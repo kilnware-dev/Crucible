@@ -1,6 +1,6 @@
 class Member {
     fn Member() = default;
-    fn Member(Member& source) = delete;
+    delete fn Member(Member& source);
 }
 class Owner { Member member; }
 fn main() -> i32 { Owner a; Owner b(a); return 0; }

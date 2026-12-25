@@ -33,3 +33,11 @@ reject = "CAT1006"
 [popcount]
 source = "popcount.cb"
 run = { exit = 0 }
+
+[overloads_and_address]
+source = "overloads_and_address.cb"
+run = { exit = 0 }
+
+[unsupported_template_specialization]
+source = "unsupported_template_specialization.cb"
+reject = "CAT1006"

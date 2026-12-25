@@ -18,3 +18,4 @@ local/
 
 # Files
 *.exe
+CMakeUserPresets.json

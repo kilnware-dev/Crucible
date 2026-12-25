@@ -337,3 +337,135 @@ run = { exit = 0 }
 [explicit_integer_conversion_control]
 source = "explicit_integer_conversion_control.cb"
 run = { exit = 0 }
+
+[temporary_mutable_receiver]
+source = "temporary_mutable_receiver.cb"
+run = { exit = 0 }
+
+[integer_limit_visibility]
+source = "integer_limit_visibility.cb"
+run = { exit = 0 }
+
+[integer_limit_no_import]
+source = "integer_limit_no_import.cb"
+reject = "CAT1006"
+
+[user_constructor_suppresses_default]
+source = "user_constructor_suppresses_default.cb"
+reject = "CAT1006"
+
+[copy_move_only_default]
+source = "copy_move_only_default.cb"
+run = { exit = 0 }
+
+[mutability_pointer_source]
+source = "mutability_pointer_source.cb"
+run = { exit = 0 }
+
+[literal_meta_arithmetic]
+source = "literal_meta_arithmetic.cb"
+run = { exit = 0 }
+
+[literal_unsigned_range]
+source = "literal_unsigned_range.cb"
+reject = "CAT1006"
+
+[literal_signed_range]
+source = "literal_signed_range.cb"
+reject = "CAT1006"
+
+[literal_var_rejected]
+source = "literal_var_rejected.cb"
+reject = "CAT1006"
+
+[deleted_free_function]
+source = "deleted_free_function.cb"
+reject = "CAT1006"
+
+[deleted_redeclaration]
+source = "deleted_redeclaration.cb"
+reject = "CAT1006"
+
+[qualified_primitive_receiver]
+source = "qualified_primitive_receiver.cb"
+run = { exit = 0 }
+
+[qualified_primitive_virtual]
+source = "qualified_primitive_virtual.cb"
+reject = "CAT1006"
+
+[leading_override]
+source = "leading_override.cb"
+run = { exit = 0 }
+
+[override_without_base]
+source = "override_without_base.cb"
+reject = "CAT1006"
+
+[covariant_reference]
+source = "covariant_reference.cb"
+run = { exit = 0 }
+
+[covariant_unrelated_rejected]
+source = "covariant_unrelated_rejected.cb"
+reject = "CAT1006"
+
+[local_class_enum_alias]
+source = "local_class_enum_alias.cb"
+run = { exit = 0 }
+
+[local_type_outside_scope]
+source = "local_type_outside_scope.cb"
+reject = "CAT1006"
+
+[nested_types_and_alias]
+source = "nested_types_and_alias.cb"
+run = { exit = 0 }
+
+[private_nested_type]
+source = "private_nested_type.cb"
+reject = "CAT1006"
+
+[enum_out_of_range]
+source = "enum_out_of_range.cb"
+reject = "CAT1006"
+
+[enum_successor_overflow]
+source = "enum_successor_overflow.cb"
+reject = "CAT1006"
+
+[wide_character_wrap]
+source = "wide_character_wrap.cb"
+run = { exit = 0 }
+
+[function_pointer_failure_match]
+source = "function_pointer_failure_match.cb"
+run = { exit = 0 }
+
+[function_pointer_failure_widen]
+source = "function_pointer_failure_widen.cb"
+reject = "CAT1006"
+
+[function_pointer_failure_drop]
+source = "function_pointer_failure_drop.cb"
+reject = "CAT1006"
+
+[const_reference_marker_preserves_access]
+source = "const_reference_marker_preserves_access.cb"
+run = { exit = 0 }
+
+[const_reference_marker_cannot_upgrade]
+source = "const_reference_marker_cannot_upgrade.cb"
+reject = "CAT1006"
+
+[local_union_type]
+source = "local_union_type.cb"
+run = { exit = 0 }
+
+[integer_limit_include_only]
+source = "integer_limit_include_only.cb"
+reject = "CAT1006"
+
+[function_pointer_ordinary_widen]
+source = "function_pointer_ordinary_widen.cb"
+reject = "CAT1006"

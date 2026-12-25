@@ -64,7 +64,7 @@ reject = "CAT1006"
 
 [value_exit]
 source = "value_exit.cb"
-reject = "CAT1006"
+run = { exit = 0 }
 
 [explicit_destruction]
 source = "explicit_destruction.cb"
@@ -93,3 +93,7 @@ reject = "CAT1006"
 [missing_declaration_semicolon]
 source = "missing_declaration_semicolon.cb"
 reject = "CAT1003"
+
+[retained_raise_cleanup]
+source = "retained_raise_cleanup.cb"
+run = { exit = 0 }

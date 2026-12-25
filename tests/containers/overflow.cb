@@ -1,5 +1,6 @@
 include <std>;
 import <std>;
+import <std::limits>;
 extern "C" fn puts(char* text) -> discard i32;
 
 fn exercise() -> void | std::allocation_failure {

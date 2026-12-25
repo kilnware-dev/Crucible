@@ -1,14 +1,18 @@
 [local]
 source = "local.cb"
-run = { exit = 0 }
+reject = "CAT1006"
+
+[member_without_shared]
+source = "member_without_shared.cb"
+reject = "CAT1003"
 
 [nontrivial]
 source = "nontrivial.cb"
-run = { exit = 0, stdout = "destroyed\n" }
+run = { exit = 0, stdout = "first visit returned\nsecond visit returned\ndestroyed\n" }
 
 [threads]
 source = "threads.cb"
-run = { exit = 0 }
+run = { exit = 0, stdout = "worker returned\nworker second\nworker first\njoined\n" }
 
 [shared]
 source = "shared.cb"

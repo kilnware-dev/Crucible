@@ -1,13 +1,13 @@
 include <std>;
 import <std::memory>;
 import <std::error>;
-
-fn exercise() -> void | std::allocation_failure {
+fn exercise() -> i32 | std::allocation_failure {
     mut char* storage = (mut char*)(std::malloc(16, #alignof(char)) ?? (mut void*));
+    if (storage == nullptr) { return 1; }
+    storage[0] = 'a'; storage[15] = 'z';
+    i32 status = 0;
+    if (storage[0] != 'a' || storage[15] != 'z') { status = 2; }
     std::free(storage);
+    return status;
 }
-
-fn main() -> i32 {
-    discard exercise();
-    return 0;
-}
+fn main() -> i32 { exercise() ?? { case i32 status: return status; case std::allocation_failure: return 3; }; }

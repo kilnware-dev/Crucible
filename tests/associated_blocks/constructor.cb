@@ -3,8 +3,8 @@ mut i32 destructions = 0;
 class Item {
     i32 n;
     fn Item() { constructions = constructions + 1; this.n = 1; }
-    fn Item(Item& other) = delete;
-    fn Item(Item$ other) = delete;
+    delete fn Item(Item& other);
+    delete fn Item(Item$ other);
     fn ~Item() { destructions = destructions + 1; }
     fn set(mut this, i32 value) { this.n = value; }
 }

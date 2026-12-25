@@ -14,7 +14,7 @@ fn main() -> i32 {
     var snapshot = [=]() -> i32 { return original; };
     original = 12;
     if (snapshot() != 7 || counter != 5) { return 3; }
-    var init = [number = 11]() -> i32 { number = number + 1; return number; };
+    var init = [number = (i32)11]() -> i32 { number = number + 1; return number; };
     if (@init() != 12) { return 4; }
     return 0;
 }

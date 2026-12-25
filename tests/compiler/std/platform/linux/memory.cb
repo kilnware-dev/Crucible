@@ -18,7 +18,7 @@ namespace std {
         usize remainder = actual_bytes % actual_alignment;
         if (remainder != 0) {
             usize padding = actual_alignment - remainder;
-            if (actual_bytes > usize::max - padding) { return allocation_failure(bytes, alignment); }
+            if (actual_bytes > (~(usize)0) - padding) { return allocation_failure(bytes, alignment); }
             actual_bytes = actual_bytes + padding;
         }
         mut void* storage = clib::aligned_alloc(actual_alignment, actual_bytes);

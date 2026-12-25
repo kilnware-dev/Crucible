@@ -6,7 +6,7 @@ fn operation(i32 which) -> void | i32 | bool {
 fn forward(i32 which) -> void | i32 | bool {
     operation(which) ?? {
         case void: yield;
-        default err: return err;
+        return default err: return err;
     };
 }
 fn check_void() -> i32 {

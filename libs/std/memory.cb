@@ -24,7 +24,7 @@ namespace std {
         fn unique(mut value_t* ptr, deleter_t$ deleter)
             : this.ptr = ptr, this.deleter = $deleter {}
 
-        fn unique(unique& other) = delete;
+        delete fn unique(unique& other);
 
         template<typename... argument_t> requires constructible<value_t, argument_t...>
         fn make(argument_t... arguments) -> unique<value_t> | allocation_failure ! var {

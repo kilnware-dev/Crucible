@@ -2,6 +2,7 @@ include <clib>;
 import <clib>;
 include <std>;
 import <std>;
+import <std::limits>;
 
 fn exercise() -> void | std::allocation_failure | std::overflow {
     std::string zero = std::to_string((i32)0) ?? std::string;

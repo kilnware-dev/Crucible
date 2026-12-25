@@ -1,2 +1,2 @@
-class Item { fn Item() = delete; }
+class Item { delete fn Item(); }
 fn main() -> i32 { Item value; return 0; }

@@ -3,8 +3,8 @@ mut i32 destructions = 0;
 class Resource {
     i32 n;
     fn Resource() { constructions = constructions + 1; this.n = 1; }
-    fn Resource(Resource& other) = delete;
-    fn Resource(Resource$ other) = delete;
+    delete fn Resource(Resource& other);
+    delete fn Resource(Resource$ other);
     fn ~Resource() { destructions = destructions + 1; }
 }
 fn factory() -> Resource { return Resource(); }

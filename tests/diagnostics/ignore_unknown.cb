@@ -1,4 +1,5 @@
 fn main() -> i32 {
-    #ignore(CAT1006) nonexistent();
+    i32 value = 0;
+    #ignore(CAT9999) value = 1;
     return 0;
 }

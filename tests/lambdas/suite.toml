@@ -30,9 +30,9 @@ run = { exit = 0 }
 source = "immutable_capture.cb"
 reject = "CAT1006"
 
-[inconsistent_result]
-source = "inconsistent_result.cb"
-reject = "CAT1006"
+[heterogeneous_result]
+source = "heterogeneous_result.cb"
+run = { exit = 0 }
 
 [lifetime]
 source = "lifetime.cb"

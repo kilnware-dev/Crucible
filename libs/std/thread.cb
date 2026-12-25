@@ -244,7 +244,7 @@ namespace std {
             this.node = node;
             register_stop_node(this.state, node);
         }
-        fn stop_callback(stop_callback& other) = delete;
+        delete fn stop_callback(stop_callback& other);
         fn ~stop_callback() {
             unregister_stop_node(this.state, this.node);
             release_stop_node(this.node);
@@ -352,7 +352,7 @@ namespace std {
             this.handle = start_thread(this.state, @id, $bound);
         }
 
-        fn thread(thread& other) = delete;
+        delete fn thread(thread& other);
         fn ~thread() {
             if (this.handle != nullptr) {
                 discard request_stop_state(this.state);

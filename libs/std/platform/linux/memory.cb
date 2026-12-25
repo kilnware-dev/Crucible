@@ -1,3 +1,4 @@
+import <std::limits>;
 import <clib>;
 import <std::error>;
 

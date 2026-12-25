@@ -43,8 +43,8 @@ namespace std::desktop {
             }
             win32::ShowWindow(this.handle, win32::ShowCommand::SHOW);
         }
-        fn window(window& other) = delete;
-        fn operator=(mut this, window& other) = delete;
+        delete fn window(window& other);
+        delete fn operator=(mut this, window& other);
         fn ~window() {
             discard win32::DestroyWindow(this.handle);
         }

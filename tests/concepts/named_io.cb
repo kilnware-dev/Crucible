@@ -4,8 +4,8 @@ namespace std::io {
     class device {}
     fn write(mut device* destination, void* data, usize size) -> usize | failure { return size; }
     fn read_to(mut device* source, mut void* data, usize size) -> usize | failure { return size; }
-    template<writer_t> concept writer { fn std::io::write(mut writer_t*, void*, usize) -> usize | failure; }
-    template<reader_t> concept reader { fn std::io::read_to(mut reader_t*, mut void*, usize) -> usize | failure; }
+    template<typename writer_t> concept writer { fn std::io::write(mut writer_t*, void*, usize) -> usize | failure; }
+    template<typename reader_t> concept reader { fn std::io::read_to(mut reader_t*, mut void*, usize) -> usize | failure; }
     template<typename writer_t> requires writer<writer_t> fn foo() -> i32 { return 3; }
     template<typename reader_t> requires reader<reader_t> fn read_check() -> i32 { return 5; }
 }

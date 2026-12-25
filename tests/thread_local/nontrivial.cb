@@ -6,10 +6,13 @@ class object {
 }
 
 fn visit() {
-    thread_local object value;
+    thread_local shared object value;
 }
 
 fn main() -> i32 {
     visit();
+    puts("first visit returned");
+    visit();
+    puts("second visit returned");
     return 0;
 }

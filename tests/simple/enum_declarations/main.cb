@@ -1,11 +1,13 @@
+include <std>;
+import <std::limits>;
 ;
 enum Flags : u08;
 class Container { ; class Nested {};; }
 enum class status : i32;
 fn get() -> status { return status::ready; }
-enum Flags : u08 { First, Second, Combined = First | Second, Next, Wrapped = 200 + 100, Shifted = (1 << 7) - 1 };
+enum Flags : u08 { First, Second, Combined = First | Second, Next, Intermediate = 200 + 100 - 100, Shifted = (1 << 7) - 1 };
 enum class status : i32 { ready, pending, failure = -4, next, };
-enum class wide : u128 { big = 1 << 127, max = ~0, restart = 0, wrapped = max + 1 }
+enum class wide : u128 { big = 1 << 127, max = u128::max, restart = 0, successor = restart + 1 }
 enum class signed_wide : i128 { min = i128::min }
 enum counter : usize { zero, one }
 enum offset : ptrdiff { negative = -1 }
@@ -20,8 +22,8 @@ fn main() -> i32 {
     if ((u08)Next != 2) { return 4; }
     if ((u128)wide::big != ((u128)1 << (u128)127) || (u128)wide::max != u128::max) { return 5; }
     if ((i128)signed_wide::min != i128::min) { return 6; }
-    if ((u08)Wrapped != 44) { return 7; }
+    if ((u08)Intermediate != 200) { return 7; }
     if ((u08)Shifted != 127) { return 8; }
-    if (wide::wrapped != wide::restart) { return 9; }
+    if ((u128)wide::successor != 1) { return 9; }
     return 0;
 }

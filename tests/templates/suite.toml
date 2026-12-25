@@ -69,3 +69,19 @@ run = { exit = 0 }
 [function_parameter_pack]
 source = "function_parameter_pack.cb"
 run = { exit = 0 }
+
+[bare_parameter_rejected]
+source = "bare_parameter_rejected.cb"
+reject = "CAT1003"
+
+[generic_operator]
+source = "generic_operator.cb"
+run = { exit = 0 }
+
+[explicit_function_specialization]
+source = "explicit_function_specialization.cb"
+run = { exit = 0 }
+
+[untyped_identity_rejected]
+source = "untyped_identity_rejected.cb"
+reject = "CAT1006"

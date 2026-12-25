@@ -1,11 +1,4 @@
-fn next() -> i32 {
-    thread_local i32 counter = 0;
-    counter = counter + 1;
-    return counter;
-}
-
 fn main() -> i32 {
-    if (next() != 1) { return 1; }
-    if (next() != 1) { return 2; }
-    return 0;
+    thread_local i32 value = 0;
+    return value;
 }

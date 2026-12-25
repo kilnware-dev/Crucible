@@ -4,7 +4,7 @@ fn operation(i32 which) ! i32 | bool {
     raise true;
 }
 fn forward(i32 which) ! i32 | bool {
-    operation(which) ?? { default err: raise err; };
+    operation(which) ?? { raise default err: raise err; };
 }
 fn check(i32 which) -> i32 {
     forward(which) ?? {

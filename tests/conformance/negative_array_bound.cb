@@ -1,1 +1,1 @@
-fn main() -> i32 { i32[i32::min] values; return 0; }
+fn main() -> i32 { i32[-1] values; return 0; }

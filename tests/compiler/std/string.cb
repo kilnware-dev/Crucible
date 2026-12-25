@@ -42,7 +42,7 @@ namespace std {
 
         fn reserve(mut this, usize capacity) -> void | allocation_failure | overflow {
             if (capacity <= this.capacity) { return; }
-            if (capacity >= usize::max / #sizeof(char_t)) { return overflow(); }
+            if (capacity >= (~(usize)0) / #sizeof(char_t)) { return overflow(); }
 
             usize bytes = (capacity + 1) * #sizeof(char_t);
             usize alignment = #alignof(char_t);
@@ -84,7 +84,7 @@ namespace std {
 
         fn append(mut this, char_t* data, usize length) -> void | allocation_failure | overflow {
             if (length == 0) { return; }
-            if (length > usize::max - this.length) { return overflow(); }
+            if (length > (~(usize)0) - this.length) { return overflow(); }
 
             usize required = this.length + length;
 
@@ -129,7 +129,7 @@ namespace std {
         fn operator+(this, basic_string& other) -> basic_string | allocation_failure | overflow {
             basic_string result;
 
-            if (other.length > usize::max - this.length) { return overflow(); }
+            if (other.length > (~(usize)0) - this.length) { return overflow(); }
 
             @result.reserve(this.length + other.length) ?? void;
             @result.append(this) ?? void;

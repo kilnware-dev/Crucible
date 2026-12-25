@@ -10,6 +10,7 @@ include "error.cb";
 include "filesystem/main.cb";
 include "math/main.cb";
 include "memory.cb";
+include "limits.cb";
 include "numbers.cb";
 include "optional.cb";
 include "platform/main.cb";
@@ -21,6 +22,9 @@ include "vector.cb";
 
 
 module std {
+    module limits {
+        import "limits.cb";
+    }
     module cli {
     	import "cli.cb";
     }

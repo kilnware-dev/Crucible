@@ -1,3 +1,5 @@
+include <std>;
+import <std::limits>;
 fn signed_divide(i128 a, i128 b) -> i128 { return a / b; }
 fn signed_remainder(i128 a, i128 b) -> i128 { return a % b; }
 fn unsigned_divide(u128 a, u128 b) -> u128 { return a / b; }

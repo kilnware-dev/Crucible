@@ -3,6 +3,6 @@ fn identity(T value) -> T { return value; }
 fn main() -> i32 {
     i64 wide = 29;
     if (identity(wide) != wide) { return 1; }
-    if (identity(42) != 42) { return 2; }
+    if (identity<i32>(42) != 42 || identity((i32)42) != 42) { return 2; }
     return 0;
 }

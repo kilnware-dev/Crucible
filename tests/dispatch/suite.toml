@@ -10,9 +10,9 @@ run = { exit = 0, stdout = "second\nfirst\nhandler\n" }
 source = "construction_failure_propagation.cb"
 run = { exit = 0, stdout = "second\nfirst\n" }
 
-[fallible_move_rejected]
-source = "fallible_move_rejected.cb"
-reject = "CAT1006"
+[fallible_move]
+source = "fallible_move.cb"
+run = { exit = 0, stdout = "source destroyed\nhandled\n" }
 
 
 [typed_construction]
@@ -30,3 +30,35 @@ run = { exit = 0, stdout = "copy\ndestroy\ndestroy\nmove\ndestroy\ndestroy\n" }
 [unbraced_constructor]
 source = "unbraced_constructor.cb"
 run = { exit = 0, stdout = "inferred\ndestroy\ndirect\ndestroy\nyield\ndestroy\n" }
+
+[combined_result_propagation]
+source = "combined_result_propagation.cb"
+run = { exit = 0 }
+
+[combined_missing_ordinary]
+source = "combined_missing_ordinary.cb"
+reject = "CAT1006"
+
+[combined_incompatible_failure]
+source = "combined_incompatible_failure.cb"
+reject = "CAT1006"
+
+[separate_channel_defaults]
+source = "separate_channel_defaults.cb"
+run = { exit = 0 }
+
+[overlapping_channel_defaults]
+source = "overlapping_channel_defaults.cb"
+reject = "CAT1006"
+
+[failure_payload_construction_fails]
+source = "failure_payload_construction_fails.cb"
+run = { exit = 0 }
+
+[array_element_construction_failure]
+source = "array_element_construction_failure.cb"
+run = { exit = 0 }
+
+[raised_payload_relinquishment]
+source = "raised_payload_relinquishment.cb"
+run = { exit = 0 }

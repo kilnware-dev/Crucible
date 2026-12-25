@@ -177,3 +177,27 @@ run = { exit = 0 }
 [destructor_defaulted_copy]
 source = "destructor_defaulted_copy.cb"
 run = { exit = 0 }
+
+[nested_array_abandonment]
+source = "nested_array_abandonment.cb"
+run = { exit = 0, stdout = "after\n" }
+
+[move_before_abandon]
+source = "move_before_abandon.cb"
+run = { exit = 0 }
+
+[abandoned_array_use]
+source = "abandoned_array_use.cb"
+reject = "CAT1006"
+
+[destructor_failure_escape]
+source = "destructor_failure_escape.cb"
+reject = "CAT1006"
+
+[destructor_handled_failure]
+source = "destructor_handled_failure.cb"
+run = { exit = 0 }
+
+[standalone_relinquishment_not_move]
+source = "standalone_relinquishment_not_move.cb"
+run = { exit = 0 }

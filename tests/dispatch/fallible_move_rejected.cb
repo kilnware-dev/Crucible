@@ -1,4 +1,0 @@
-class Item {
-    fn Item(Item$ source) ! bool { raise true; }
-}
-fn main() -> i32 { return 0; }

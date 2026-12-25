@@ -25,7 +25,7 @@ fn main() -> i32 {
     auto(fixed) i32 unchanged = read;
     cell object;
     object.number = 7;
-    i32& shared = read_global();
-    if (source != 3 || copied != 4 || unchanged != 5 || object.read() != 7 || shared != 6) { return 1; }
+    i32& global_alias = read_global();
+    if (source != 3 || copied != 4 || unchanged != 5 || object.read() != 7 || global_alias != 6) { return 1; }
     return 0;
 }
