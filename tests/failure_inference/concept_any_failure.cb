@@ -1,0 +1,23 @@
+class infallible {
+    fn infallible(i32 value) {}
+}
+class fallible {
+    fn fallible(i32 value) ! i32 {
+        if (value != 0) { raise value; }
+    }
+}
+
+template<typename value_t>
+concept arbitrary_failure {
+    fn value_t::value_t(i32) ! var;
+}
+
+template<typename value_t> requires arbitrary_failure<value_t>
+fn check(value_t* value) -> i32 { return 0; }
+
+fn main() -> i32 {
+    infallible a(0);
+    fallible b(0) ?? { case i32: return 1; };
+    if (check(&a) != 0 || check(&b) != 0) { return 2; }
+    return 0;
+}

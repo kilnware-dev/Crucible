@@ -1,0 +1,2 @@
+fn value() -> var { return (i32)7; return true; }
+fn main() -> i32 { value() ?? { case i32 n: return n - 7; case bool: return 1; }; }

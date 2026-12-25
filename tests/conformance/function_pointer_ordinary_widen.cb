@@ -1,0 +1,3 @@
+fn value() -> i32 { return 7; }
+using Callback = (fn() -> i32 | bool)*;
+fn main() -> i32 { Callback f = &value; return 0; }

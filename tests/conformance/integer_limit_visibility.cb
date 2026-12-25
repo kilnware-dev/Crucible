@@ -1,0 +1,9 @@
+include <std>;
+import <std::limits>;
+fn main() -> i32 {
+    if (u08::max != 255 || i32::min != -2147483648) { return 1; }
+    if (i08::min != -128 || i16::max != 32767 || u16::max != 65535) { return 2; }
+    if (u64::max != (u64)0xffffffffffffffff || u128::max != (u128)0xffffffffffffffffffffffffffffffff) { return 3; }
+    if (usize::max != ~(usize)0 || ptrdiff::min >= 0 || ptrdiff::max <= 0) { return 4; }
+    return 0;
+}

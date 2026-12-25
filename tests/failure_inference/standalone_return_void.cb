@@ -1,0 +1,21 @@
+fn empty() -> var {
+    return;
+}
+
+fn maybe(bool flag) -> var {
+    if (flag) { return (i32)7; }
+}
+
+fn main() -> i32 {
+    empty();
+    i32 value = maybe(true) ?? {
+        case i32 result: yield result;
+        case void: return 1;
+    };
+    if (value != 7) { return 2; }
+    maybe(false) ?? {
+        case i32: return 3;
+        case void: return 0;
+    };
+    return 4;
+}

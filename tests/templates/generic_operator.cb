@@ -1,0 +1,5 @@
+class Number {
+    i32 n;
+    template<typename T> fn operator+(this, T rhs) -> i32 { return this.n + (i32)rhs; }
+}
+fn main() -> i32 { Number value; value.n = 7; i64 rhs = 8; return value + rhs - 15; }

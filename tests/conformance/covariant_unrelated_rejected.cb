@@ -1,0 +1,4 @@
+class Other {}
+class Base { virtual fn get(this) -> Base* { return nullptr; } }
+class Derived : public Base { override fn get(this) -> Other* { return nullptr; } }
+fn main() -> i32 { return 0; }

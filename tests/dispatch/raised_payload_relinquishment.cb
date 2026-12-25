@@ -1,0 +1,4 @@
+mut i32 destroyed = 0;
+class Error { i32 n; fn Error(i32 value) { this.n = value; } fn Error(Error$ source) { this.n = source.n; } fn ~Error() { destroyed += 1; } }
+fn operation() ! Error { raise Error(7); }
+fn main() -> i32 { operation() ?? { case Error payload: { Error destination($payload); if (destination.n != 7) { return 1; } } yield; }; if (destroyed != 2) { return 2; } return 0; }

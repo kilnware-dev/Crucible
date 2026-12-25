@@ -1,0 +1,4 @@
+class ErrorB {}
+class ErrorA { fn ErrorA() ! ErrorB { raise ErrorB(); } }
+fn operation() ! ErrorA | ErrorB { raise ErrorA(); }
+fn main() -> i32 { operation() ?? { case ErrorA: return 1; case ErrorB: return 0; }; return 2; }
