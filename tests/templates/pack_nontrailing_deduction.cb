@@ -1,0 +1,2 @@
+template<typename Last, typename... T> fn invalid(T... args, Last tail) {}
+fn main() -> i32 { i32 a = 1; bool b = true; invalid(a, b); return 0; }

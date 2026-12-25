@@ -469,3 +469,7 @@ reject = "CAT1006"
 [function_pointer_ordinary_widen]
 source = "function_pointer_ordinary_widen.cb"
 reject = "CAT1006"
+
+[character_explicit_integer_operands]
+source = "character_explicit_integer_operands.cb"
+run = { exit = 0 }

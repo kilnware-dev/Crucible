@@ -1,0 +1,2 @@
+template<typename... T> fn count(T... args) -> usize { return #countof(T); }
+fn main() -> i32 { discard count(42); return 0; }

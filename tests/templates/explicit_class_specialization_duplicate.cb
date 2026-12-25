@@ -1,0 +1,4 @@
+template<typename T> class Box {}
+template<> class Box<i32> {}
+template<> class Box<i32> {}
+fn main() -> i32 { return 0; }

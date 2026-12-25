@@ -201,3 +201,7 @@ run = { exit = 0 }
 [standalone_relinquishment_not_move]
 source = "standalone_relinquishment_not_move.cb"
 run = { exit = 0 }
+
+[owning_array_move_before_abandon]
+source = "owning_array_move_before_abandon.cb"
+run = { exit = 0 }

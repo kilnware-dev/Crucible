@@ -1,0 +1,8 @@
+template<typename L, typename R> class Pair {}
+template<typename... T> class List {}
+template<typename... L> class Left {
+    template<typename... R> fn zip(this, R... args) -> List<Pair<L, R>...> {
+        return List<Pair<L, R>...>();
+    }
+}
+fn main() -> i32 { Left<i32, i64> left; bool b = true; discard left.zip(b); return 0; }

@@ -85,3 +85,75 @@ run = { exit = 0 }
 [untyped_identity_rejected]
 source = "untyped_identity_rejected.cb"
 reject = "CAT1006"
+
+[pack_patterns]
+source = "pack_patterns.cb"
+run = { exit = 0 }
+
+[pack_value_index]
+source = "pack_value_index.cb"
+run = { exit = 0 }
+
+[pack_function_patterns]
+source = "pack_function_patterns.cb"
+run = { exit = 0 }
+
+[pack_zip]
+source = "pack_zip.cb"
+run = { exit = 0 }
+
+[pack_zip_mismatch]
+source = "pack_zip_mismatch.cb"
+reject = "CAT1006"
+
+[pack_nonfinal_class]
+source = "pack_nonfinal_class.cb"
+reject = "CAT1006"
+
+[pack_default_rejected]
+source = "pack_default_rejected.cb"
+reject = "CAT1006"
+
+[pack_unexpanded]
+source = "pack_unexpanded.cb"
+reject = "CAT1006"
+
+[pack_nontrailing_deduction]
+source = "pack_nontrailing_deduction.cb"
+reject = "CAT1006"
+
+[pack_literal_deduction]
+source = "pack_literal_deduction.cb"
+reject = "CAT1006"
+
+[generic_constructor_rejected]
+source = "generic_constructor_rejected.cb"
+reject = "CAT1006"
+
+[generic_operator_rejected]
+source = "generic_operator_rejected.cb"
+reject = "CAT1006"
+
+[explicit_function_specialization_mismatch]
+source = "explicit_function_specialization_mismatch.cb"
+reject = "CAT1006"
+
+[explicit_class_specialization_duplicate]
+source = "explicit_class_specialization_duplicate.cb"
+reject = "CAT1006"
+
+[pack_base_and_initializer]
+source = "pack_base_and_initializer.cb"
+run = { exit = 0 }
+
+[pack_following_deduced_parameter]
+source = "pack_following_deduced_parameter.cb"
+run = { exit = 0 }
+
+[pack_class_pattern_deduction]
+source = "pack_class_pattern_deduction.cb"
+run = { exit = 0 }
+
+[pack_conflicting_deduction]
+source = "pack_conflicting_deduction.cb"
+reject = "CAT1006"

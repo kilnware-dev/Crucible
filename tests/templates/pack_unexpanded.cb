@@ -1,0 +1,2 @@
+template<typename... T> class Invalid { T value; }
+fn main() -> i32 { Invalid<i32, bool> v; return 0; }

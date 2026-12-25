@@ -62,3 +62,11 @@ run = { exit = 0 }
 [raised_payload_relinquishment]
 source = "raised_payload_relinquishment.cb"
 run = { exit = 0 }
+
+[fallible_move_partial_destination]
+source = "fallible_move_partial_destination.cb"
+run = { exit = 0 }
+
+[fallible_move_partial_source]
+source = "fallible_move_partial_source.cb"
+run = { exit = 0 }

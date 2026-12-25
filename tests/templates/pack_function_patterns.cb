@@ -1,0 +1,16 @@
+fn combine(i32* first, bool* second) -> i32 { if (*second) { return *first; } return 0; }
+template<typename... T> fn pointers(T*... args) -> i32 { return combine(args...); }
+fn incremented(i32 a, i32 b) -> i32 { return a * 10 + b; }
+template<typename... T> fn forward(T... args) -> i32 { return incremented((args + 1)...); }
+template<typename... T> fn count(T... args) -> usize { return #countof(T); }
+template<typename Last, typename... T> fn nontrailing(T... args, Last tail) -> usize {
+    return #countof(T);
+}
+fn main() -> i32 {
+    i32 a = 1; i32 b = 2; bool yes = true;
+    if (pointers(&a, &yes) != 1) { return 1; }
+    if (forward(a, b) != 23) { return 2; }
+    if (count<i32>(a, yes) != 2) { return 3; }
+    if (nontrailing<bool, i32, i32>(a, b, yes) != 2) { return 4; }
+    return 0;
+}

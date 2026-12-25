@@ -1,0 +1,13 @@
+template<typename L, typename R> class Pair {}
+template<typename... T> class List {}
+template<typename... L> class Left {
+    template<typename... R> fn zip(this, R... args) -> List<Pair<L, R>...> {
+        return List<Pair<L, R>...>();
+    }
+}
+fn check(List<Pair<i32, bool>, Pair<i64, char>>* p) -> i32 { return 0; }
+fn main() -> i32 {
+    Left<i32, i64> left; bool b = true; char c = 'a';
+    var result = left.zip(b, c);
+    return check(&result);
+}
