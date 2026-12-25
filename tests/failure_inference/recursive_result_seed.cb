@@ -1,0 +1,2 @@
+fn count(i32 n) -> var { if (n == 0) { return (i32)0; } return count(n - 1) + 1; }
+fn main() -> i32 { return count(4) - 4; }

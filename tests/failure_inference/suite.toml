@@ -1,0 +1,87 @@
+[positions]
+source = "positions.cb"
+run = { exit = 0 }
+
+[handled]
+source = "handled.cb"
+run = { exit = 0 }
+
+[handler_failure]
+source = "handler_failure.cb"
+run = { exit = 0 }
+
+[constructors]
+source = "constructors.cb"
+run = { exit = 0, stdout = "cleanup\nhandler\n" }
+
+[ordinary_propagation]
+source = "ordinary_propagation.cb"
+run = { exit = 0 }
+
+[concept_any_failure]
+source = "concept_any_failure.cb"
+run = { exit = 0 }
+
+[missing_failure]
+source = "missing_failure.cb"
+reject = "CAT1006"
+
+[move_failure]
+source = "move_failure.cb"
+run = { exit = 0 }
+
+[recursive]
+source = "recursive.cb"
+run = { exit = 0 }
+
+[standalone_return_single]
+source = "standalone_return_single.cb"
+run = { exit = 0 }
+
+[standalone_return_alternatives]
+source = "standalone_return_alternatives.cb"
+run = { exit = 0 }
+
+[standalone_return_void]
+source = "standalone_return_void.cb"
+run = { exit = 0 }
+
+[standalone_return_and_failure]
+source = "standalone_return_and_failure.cb"
+run = { exit = 0 }
+
+[overlapping_channels]
+source = "overlapping_channels.cb"
+reject = "CAT1006"
+
+[alias_overlap]
+source = "alias_overlap.cb"
+reject = "CAT1006"
+
+[failure_only_overload]
+source = "failure_only_overload.cb"
+reject = "CAT1006"
+
+[singleton_mixed_return]
+source = "singleton_mixed_return.cb"
+run = { exit = 0 }
+
+[unreachable_return_inference]
+source = "unreachable_return_inference.cb"
+run = { exit = 0 }
+
+[unreachable_raise_inference]
+source = "unreachable_raise_inference.cb"
+run = { exit = 0 }
+
+[recursive_result_seed]
+source = "recursive_result_seed.cb"
+run = { exit = 0 }
+
+[recursive_result_no_seed]
+source = "recursive_result_no_seed.cb"
+reject = "CAT1006"
+
+[discarded_meta_returns_and_raises]
+source = "discarded_meta_returns_and_raises.cb"
+run = { exit = 0 }

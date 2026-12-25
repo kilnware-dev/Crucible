@@ -1,0 +1,5 @@
+mut i32 constructed = 0;
+mut i32 destroyed = 0;
+class Item { fn Item() ! bool { if (constructed == 2) { raise true; } constructed += 1; } fn ~Item() { destroyed += 1; } }
+class Owner { Item[3] items; }
+fn main() -> i32 { discard Owner() ?? { case bool: if (constructed == 2 && destroyed == 2) { return 0; } return 1; }; return 2; }

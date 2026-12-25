@@ -1,0 +1,23 @@
+fn source(bool flag) -> i32 | bool {
+    if (flag) { return true; }
+    return (i32)9;
+}
+
+fn forward(bool flag) -> i32 | var {
+    return source(flag) ?? i32;
+}
+
+fn main() -> i32 {
+    i32 success = forward(false) ?? {
+        case i32 value: yield value;
+        case bool: return 1;
+    };
+    if (success != 9) { return 2; }
+    i32 failure = forward(true) ?? {
+        case i32: return 3;
+        case bool value:
+            if (value) { return 0; }
+            return 4;
+    };
+    return 5;
+}

@@ -1,0 +1,2 @@
+fn value() -> i32 | var { return (i32)9; }
+fn main() -> i32 { i32 x = value(); return x - 9; }

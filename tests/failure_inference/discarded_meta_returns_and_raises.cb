@@ -1,0 +1,5 @@
+fn value() -> var ! var {
+    meta if (false) { return true; raise (i32)2; }
+    return (i32)7;
+}
+fn main() -> i32 { i32 result = value(); return result - 7; }

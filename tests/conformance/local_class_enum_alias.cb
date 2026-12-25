@@ -1,0 +1,7 @@
+fn main() -> i32 {
+    class Local { i32 n; }
+    enum class choice : i32 { yes = 7 }
+    using Alias = Local;
+    Alias value; value.n = (i32)choice::yes;
+    return value.n - 7;
+}

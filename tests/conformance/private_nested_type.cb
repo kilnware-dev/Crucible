@@ -1,0 +1,2 @@
+class Outer { private: class Inner {} }
+fn main() -> i32 { Outer::Inner x; return 0; }

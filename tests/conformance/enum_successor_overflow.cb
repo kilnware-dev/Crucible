@@ -1,0 +1,2 @@
+enum class Code : u08 { max = 255, invalid }
+fn main() -> i32 { return 0; }

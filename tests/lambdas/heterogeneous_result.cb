@@ -1,0 +1,6 @@
+fn main() -> i32 {
+    var callback = [](bool condition) -> var { if (condition) { return (i32)7; } return true; };
+    callback(true) ?? { case i32 number: if (number != 7) { return 1; } yield; case bool: return 2; };
+    callback(false) ?? { case i32: return 3; case bool value: if (!value) { return 4; } yield; };
+    return 0;
+}

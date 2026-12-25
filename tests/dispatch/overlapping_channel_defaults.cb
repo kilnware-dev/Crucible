@@ -1,0 +1,2 @@
+fn source() -> i32 | bool { return (i32)7; }
+fn main() -> i32 { source() ?? { return default: return 0; default: return 1; }; }
