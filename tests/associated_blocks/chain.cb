@@ -1,0 +1,10 @@
+mut i32 count = 0;
+class Item {
+    i32 n;
+    fn Item() { count = count + 1; this.n = 1; }
+}
+fn main() -> i32 {
+    var value = Item() { this.n = this.n + 1; } { this.n = this.n * 3; };
+    if (count != 1) { return 1; }
+    return value.n - 6;
+}

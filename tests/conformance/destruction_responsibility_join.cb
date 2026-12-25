@@ -1,0 +1,6 @@
+class Item { fn ~Item() {} }
+fn check(bool explicit) {
+    Item item;
+    if (explicit) { item.~Item(); }
+}
+fn main() -> i32 { check(true); return 0; }

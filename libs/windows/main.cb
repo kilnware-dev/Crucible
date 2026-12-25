@@ -1,0 +1,20 @@
+include <kernel32>;
+include <user32>;
+include <gdi32>;
+include <shell32>;
+include <Synchronization>;
+include "types.cb";
+include "concurrency.cb";
+include "window.cb";
+include "error.cb";
+include "shared_library.cb";
+
+// @GPT : Please expand on these. I want to just be able to use win32.
+
+module windows {
+    import "shared_library.cb";
+    import "types.cb";
+    import "concurrency.cb";
+    import "window.cb";
+    import "error.cb";
+}

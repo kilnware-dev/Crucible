@@ -1,0 +1,1 @@
+fn main() -> i32 { u08 a = 1; u16 b = 2; a += b; return 0; }

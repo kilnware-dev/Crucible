@@ -1,0 +1,11 @@
+include "api.cb";
+
+fn before_import() -> i32 {
+    return value();
+}
+
+import "api.cb";
+
+fn main() -> i32 {
+    return before_import();
+}

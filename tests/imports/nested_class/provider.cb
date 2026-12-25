@@ -1,0 +1,3 @@
+namespace io {
+    export class sink::native { i32 descriptor; }
+}

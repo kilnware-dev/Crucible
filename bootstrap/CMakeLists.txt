@@ -1,0 +1,291 @@
+cmake_minimum_required(VERSION 3.25)
+
+project(Crucible VERSION 0.2 LANGUAGES CXX)
+include(CTest)
+
+option(CRUCIBLE_ENABLE_ASAN "Build Crucible with AddressSanitizer" OFF)
+
+find_package(CLI11 CONFIG REQUIRED)
+find_package(nlohmann_json CONFIG REQUIRED)
+find_package(magic_enum CONFIG REQUIRED)
+find_package(LLVM CONFIG REQUIRED)
+find_package(Threads REQUIRED)
+
+set(CRUCIBLE_ARCHIVE_TOOL_NAME llvm-ar)
+if(WIN32)
+    set(CRUCIBLE_ARCHIVE_TOOL_NAME llvm-lib)
+endif()
+
+find_program(CRUCIBLE_ARCHIVE_TOOL
+    NAMES "${CRUCIBLE_ARCHIVE_TOOL_NAME}"
+    HINTS "${LLVM_TOOLS_BINARY_DIR}"
+)
+
+llvm_map_components_to_libnames(LLVM_COMPONENT_LIBRARIES
+    Analysis
+    AsmParser
+    BitReader
+    BitWriter
+    CodeGen
+    Core
+    MC
+    Passes
+    native
+    nativecodegen
+    Support
+    Target
+    TransformUtils
+)
+
+set(CRUCIBLE_COMPILER_SOURCES
+    src/core/arena_allocator.cpp
+    src/core/diagnostic.cpp
+    src/core/identifier_table.cpp
+    src/driver/command_line.cpp
+    src/driver/compilation_session.cpp
+    src/driver/daemon/daemon.cpp
+    src/driver/daemon/coordinator.cpp
+    src/driver/daemon/lsp/session.cpp
+    src/driver/daemon/shell.cpp
+    src/driver/daemon/local_transport.cpp
+    src/driver/daemon/manifest.cpp
+    src/frontend/ast/build.cpp
+    src/frontend/ast/construction/common.cpp
+    src/frontend/ast/construction/type.cpp
+    src/frontend/ast/construction/validation.cpp
+    src/frontend/ast/construction/expression.cpp
+    src/frontend/ast/construction/statement.cpp
+    src/frontend/ast/construction/requirements.cpp
+    src/frontend/ast/construction/function.cpp
+    src/frontend/ast/construction/class.cpp
+    src/frontend/ast/construction/materialize.cpp
+    src/frontend/ast/construction/declaration.cpp
+    src/frontend/ast/builder.cpp
+    src/frontend/ast/storage.cpp
+    src/frontend/ast/type/type.cpp
+    src/frontend/lexer/lexer.cpp
+    src/frontend/lexer/literals.cpp
+    src/frontend/parser/descent.cpp
+    src/frontend/source.cpp
+    src/frontend/source_registration.cpp
+    src/frontend/completion.cpp
+    src/intermediate/class_instance.cpp
+    src/intermediate/construction_lowering.cpp
+    src/intermediate/class_conversion.cpp
+    src/intermediate/default_construction.cpp
+    src/intermediate/expression_lowering.cpp
+    src/intermediate/construction/member_call.cpp
+    src/intermediate/construction/local.cpp
+    src/intermediate/type/layout.cpp
+    src/intermediate/type/indexed.cpp
+    src/intermediate/type/lookup.cpp
+    src/intermediate/type/overload.cpp
+    src/intermediate/expression/unary.cpp
+    src/intermediate/expression/binary.cpp
+    src/intermediate/expression/conversion.cpp
+    src/intermediate/expression/call.cpp
+    src/intermediate/expression/lambda.cpp
+    src/intermediate/expression/dispatch.cpp
+    src/backend/llvm/instructions.cpp
+    src/backend/llvm/functions.cpp
+    src/intermediate/function_instance.cpp
+    src/intermediate/instantiation/instantiator.cpp
+    src/intermediate/lifetime_lowering.cpp
+    src/intermediate/loop_lowering.cpp
+    src/intermediate/lvalue_lowering.cpp
+    src/intermediate/program.cpp
+    src/intermediate/program_storage.cpp
+    src/intermediate/result_dispatch_lowering.cpp
+    src/intermediate/statement_lowering.cpp
+    src/intermediate/statement/expression.cpp
+    src/frontend/library/load.cpp
+    src/frontend/library/build.cpp
+    src/driver/session/timings.cpp
+    src/driver/session/parsing.cpp
+    src/driver/session/state.cpp
+    src/frontend/ast/environment.cpp
+    src/intermediate/type_resolution.cpp
+    src/backend/llvm/backend.cpp
+    src/backend/llvm/lowering.cpp
+    src/frontend/library/interface.cpp
+    src/frontend/library/native.cpp
+)
+
+add_executable(Crucible
+    src/main.cpp
+    ${CRUCIBLE_COMPILER_SOURCES}
+)
+
+set_target_properties(Crucible PROPERTIES
+    OUTPUT_NAME crucible
+)
+
+function(crucible_configure_target target)
+    target_compile_features(${target} PRIVATE cxx_std_23)
+    target_include_directories(${target} PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    )
+    target_include_directories(${target} SYSTEM PRIVATE
+        ${LLVM_INCLUDE_DIRS}
+    )
+endfunction()
+
+function(crucible_link_llvm target)
+    target_link_libraries(${target} PRIVATE
+        ${LLVM_COMPONENT_LIBRARIES}
+        Threads::Threads
+    )
+endfunction()
+
+function(crucible_configure_compiler target)
+    crucible_configure_target(${target})
+
+    target_link_libraries(${target} PRIVATE
+        nlohmann_json::nlohmann_json
+        CLI11::CLI11
+        magic_enum::magic_enum
+    )
+    crucible_link_llvm(${target})
+
+    if(CRUCIBLE_ARCHIVE_TOOL)
+        file(TO_CMAKE_PATH
+            "${CRUCIBLE_ARCHIVE_TOOL}"
+            CRUCIBLE_ARCHIVE_PATH
+        )
+
+        target_compile_definitions(${target} PRIVATE
+            CRUCIBLE_ARCHIVER="${CRUCIBLE_ARCHIVE_PATH}"
+        )
+    endif()
+
+    if(WIN32)
+        target_link_libraries(${target} PRIVATE
+            Advapi32
+            Shell32
+        )
+    endif()
+
+    if(MSVC)
+        find_package(LLD CONFIG REQUIRED)
+
+        target_link_libraries(${target} PRIVATE
+            lldCOFF
+            lldCommon
+        )
+
+        string(REPLACE "\\" "/"
+            MSVC_LIBRARY_PATHS "$ENV{LIB}"
+        )
+
+        string(REPLACE ";" "|"
+            MSVC_LIBRARY_PATHS "${MSVC_LIBRARY_PATHS}"
+        )
+
+        target_compile_definitions(${target} PRIVATE
+            CRUCIBLE_MSVC_LIBRARY_PATHS="${MSVC_LIBRARY_PATHS}"
+        )
+    else()
+        target_compile_definitions(${target} PRIVATE
+            CRUCIBLE_LINKER_DRIVER="${CMAKE_CXX_COMPILER}"
+        )
+    endif()
+
+    if(CRUCIBLE_ENABLE_ASAN)
+        target_compile_definitions(${target} PRIVATE
+            _DISABLE_STRING_ANNOTATION
+            _DISABLE_VECTOR_ANNOTATION
+        )
+
+        if(MSVC)
+            target_compile_options(${target} PRIVATE /fsanitize=address)
+            target_link_options(${target} PRIVATE /INCREMENTAL:NO)
+            set_target_properties(${target} PROPERTIES
+                COMPILE_PDB_NAME ${target}_asan
+                PDB_NAME ${target}_asan
+            )
+        else()
+            target_compile_options(${target} PRIVATE
+                -fsanitize=address
+                -fno-omit-frame-pointer
+            )
+            target_link_options(${target} PRIVATE -fsanitize=address)
+        endif()
+    endif()
+endfunction()
+
+crucible_configure_compiler(Crucible)
+if(CRUCIBLE_ENABLE_ASAN)
+    set_target_properties(Crucible PROPERTIES OUTPUT_NAME crucible_asan)
+endif()
+
+# Installation
+
+if(DEFINED ENV{KILNWARE_ROOT})
+    file(TO_CMAKE_PATH
+        "$ENV{KILNWARE_ROOT}"
+        CRUCIBLE_INSTALL_PREFIX
+    )
+
+    set(CMAKE_INSTALL_PREFIX
+        "${CRUCIBLE_INSTALL_PREFIX}"
+        CACHE PATH "Installation prefix" FORCE
+    )
+endif()
+
+install(
+    TARGETS Crucible
+    RUNTIME DESTINATION bin
+)
+
+if(BUILD_TESTING)
+    find_package(Catch2 3 CONFIG REQUIRED)
+    find_package(Python3 3.11 REQUIRED COMPONENTS Interpreter)
+
+    add_executable(CrucibleTest
+        src/tests/main.cpp
+        src/tests/cinnabar/ast.cpp
+        src/tests/cinnabar/descent.cpp
+        src/tests/cinnabar/diagnostics.cpp
+        src/tests/cinnabar/grammar.cpp
+        src/tests/cinnabar/libraries.cpp
+        src/tests/cinnabar/session.cpp
+        src/tests/cinnabar/storage.cpp
+        src/tests/daemon/coordinator.cpp
+        src/tests/gll/headers.cpp
+        src/tests/lexer/cache.cpp
+        src/tests/semantic/completion.cpp
+        src/tests/semantic/navigation.cpp
+        ${CRUCIBLE_COMPILER_SOURCES}
+    )
+    set_target_properties(CrucibleTest PROPERTIES OUTPUT_NAME crucible_test)
+    crucible_configure_compiler(CrucibleTest)
+    target_link_libraries(CrucibleTest PRIVATE Catch2::Catch2)
+
+    include(Catch)
+    catch_discover_tests(CrucibleTest DISCOVERY_MODE PRE_TEST
+        PROPERTIES LABELS cpp TIMEOUT 30)
+
+    # CTest is the bootstrap test entry point; the executable also supports Catch2
+    # listing and filtering. External suites retain their process isolation.
+    set(CRUCIBLE_TEST_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../tests")
+    if(MSVC)
+        set(CRUCIBLE_CRASH_PROBE_ARGS --crash-probe $<TARGET_FILE:CrucibleTest> --crash-probe-config $<CONFIG>)
+    endif()
+    add_test(NAME runner_self_test COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CRUCIBLE_TEST_ROOT}/test_runner.py" ${CRUCIBLE_CRASH_PROBE_ARGS})
+    add_test(NAME daemon_integration COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/integration.py" $<TARGET_FILE:Crucible> --native)
+    add_test(NAME lsp_editor COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/lsp.py" $<TARGET_FILE:Crucible>)
+    add_test(NAME manifest_shell COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/manifest/shell.py" $<TARGET_FILE:Crucible> --native)
+    add_test(NAME native_libraries COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/libraries/native.py" $<TARGET_FILE:Crucible>)
+    set_tests_properties(runner_self_test daemon_integration
+        lsp_editor manifest_shell native_libraries PROPERTIES LABELS integration)
+    # The executable regression suite runs separately via tests/run.py.
+    # Bound the continuous LSP smoke test even if a pipe read/write stalls.
+    set_tests_properties(runner_self_test lsp_editor PROPERTIES TIMEOUT 30)
+    # These are multi-case runners, each with its own operation timeout.
+    set_tests_properties(daemon_integration manifest_shell native_libraries PROPERTIES TIMEOUT 1800)
+endif()

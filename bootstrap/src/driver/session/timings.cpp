@@ -1,0 +1,53 @@
+#include "intermediate/native_symbol.hpp"
+#include "driver/compilation_session.hpp"
+#include "frontend/library/interface.hpp"
+#include "frontend/ast/builder.hpp"
+#include "frontend/source_registration.hpp"
+#include "frontend/token_name.hpp"
+#include "intermediate/instantiation/instantiator.hpp"
+#include "intermediate/ast_lowerer.hpp"
+
+#include <algorithm>
+#include <set>
+#include <vector>
+#include <atomic>
+#include <exception>
+#include <thread>
+
+void CompilationPhaseTimings::print_phase(std::ostream& output, const char* name,
+                                          std::chrono::nanoseconds duration) const {
+    const auto microseconds = std::chrono::duration_cast<std::chrono::microseconds>(duration).count();
+    output << "  " << name << ": " << microseconds << " us\n";
+}
+
+void CompilationPhaseTimings::print(std::ostream& output) const {
+    output << "Compilation timings:\n";
+    print_phase(output, "input read", input_read);
+    print_phase(output, "built-in registration", builtin_registration);
+    print_phase(output, "lexing", lexing);
+    print_phase(output, "include and import registration", source_registration);
+    print_phase(output, "parsing", parsing);
+    output << "Parser statistics:\n";
+    output << "  tokens: " << parser_statistics.tokens << '\n';
+    output << "  handwritten files: " << parser_statistics.descent_files << '\n';
+    output << "  handwritten syntax nodes: " << parser_statistics.descent_nodes << '\n';
+    print_phase(output, "AST construction", ast_construction);
+    print_phase(output, "intermediate lowering and instantiation", intermediate_lowering);
+    print_phase(output, "LLVM setup", backend.llvm_setup);
+    print_phase(output, "IR to LLVM lowering", backend.ir_lowering);
+    print_phase(output, "LLVM verification", backend.verification);
+    print_phase(output, "artifact emission", backend.artifact_emission);
+    print_phase(output, "linking", backend.linking);
+    print_phase(output, "total", total);
+    output << "Session work:\n"
+           << "  files lexed: " << files_lexed << "\n"
+           << "  tokens lexed: " << tokens_lexed << "\n"
+           << "  files parsed: " << files_parsed << "\n"
+           << "  syntax trees reused: " << files_reused << "\n"
+           << "  AST files built: " << ast_files_built << "\n"
+           << "  intermediate passes: " << intermediate_passes << "\n"
+           << "  backend passes: " << backend_passes << "\n"
+           << "  interner symbols: " << interner_symbols << "\n"
+           << "  interner bytes: " << interner_bytes << "\n"
+           << "  interner reclaimed: " << (interner_reclaimed ? "yes" : "no") << "\n";
+}

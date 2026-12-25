@@ -1,0 +1,396 @@
+#include "frontend/ast/construction/state.hpp"
+
+namespace frontend::ast {
+
+// A dynamic declaration is precisely a default-initialized variable of pointer
+// to function type. It deliberately adds no foreign function or native symbol.
+core::Result<planned_statement> ast_builder::build_state::plan_dynamic(syntax_node::ID item, std::string abi) {
+    auto parsed = tree.children(item);
+    const bool foreign = parsed.size() == 10;
+    const usize shift = foreign ? 2 : 0;
+    if (foreign) {
+        auto explicit_abi = std::string(sources.identifier_table().find(tokens[tree.position(parsed.at(1).begin()).token_index].text));
+        abi = std::move(explicit_abi);
+    }
+    if (!abi.empty() && abi != "\"C\"" && abi != "\"system\"") return unsupported(item, "unknown function ABI");
+    planned_statement result{};
+    result.kind = planned_statement::Kind::Variable;
+    result.type = Token::Kind::identifier;
+    result.span = span_of(item);
+    result.syntax = item;
+    result.name = tokens[tree.position(parsed.at(2 + shift).begin()).token_index].text;
+    mark_child(parsed.at(2 + shift), SK::variable, true);
+    auto& type = result.declared_type;
+    type.function_type = true;
+    type.function_abi = std::move(abi);
+    type.pointer_depth = 1;
+    type.span = result.span;
+    auto returned = tree.children(parsed.at(6 + shift).id);
+    if (returned.empty()) {
+        planned_type nothing{};
+        nothing.kind = Token::Kind::kw_void; nothing.span = result.span;
+        type.template_arguments.push_back(nothing);
+    } else {
+        auto return_type = token_type(returned.at(1).id);
+        if (!return_type) return std::unexpected(return_type.error());
+        type.template_arguments.push_back(std::move(*return_type));
+    }
+    for (auto child : tree.children(parsed.at(4 + shift).id)) {
+        auto parameter = tree.children(child.id);
+        if (parameter.front().is_token())
+            return unsupported(child.id, "dynamic function cannot declare a receiver");
+        auto param_type = token_type(parameter.front().id);
+        if (!param_type) return std::unexpected(param_type.error());
+        type.template_arguments.push_back(std::move(*param_type));
+        if (parameter.size() == 2) mark_child(parameter.at(1), SK::parameter, true);
+    }
+    return result;
+}
+
+core::Result<planned_statement> ast_builder::build_state::plan_variable(syntax_node::ID item) {
+    planned_statement planned{};
+    planned.span = span_of(item);
+    planned.syntax = item;
+    auto variable = tree.children(item);
+    planned.kind = planned_statement::Kind::Variable;
+    if (variable.at(0).is_token()) {
+        planned.name = tokens[tree.position(variable.at(1).begin()).token_index].text;
+        mark_child(variable.at(1), SK::variable, true);
+        if (auto valid = validate_expression(variable.at(3).id); !valid) {
+            return std::unexpected(valid.error());
+        }
+        planned.expression = variable.at(3).id;
+    } else {
+        auto parsed_type = token_type(variable.at(0).id);
+        if (!parsed_type) {
+            return std::unexpected(parsed_type.error());
+        }
+        planned.type = Token::Kind::identifier;
+        planned.declared_type = *parsed_type;
+        planned.name = tokens[tree.position(variable.at(1).begin()).token_index].text;
+        mark_child(variable.at(1), SK::variable, true);
+        if (variable.size() == 6 || variable.size() == 10) {
+            planned.has_constructor_initializer = true;
+            if (variable.size() == 10) {
+                planned.constructor_dispatch = variable.at(7).id;
+                if (auto valid = validate_dispatch_branches(planned.constructor_dispatch); !valid)
+                    return std::unexpected(valid.error());
+            }
+            for (auto child : tree.children(variable.at(3).id)) {
+                if (auto valid = validate_expression(child.id); !valid) return std::unexpected(valid.error());
+                planned.arguments.push_back(child.id);
+            }
+        } else if (variable.size() >= 5) {
+            if (auto valid = validate_expression(variable.at(3).id); !valid) {
+                return std::unexpected(valid.error());
+            }
+            planned.expression = variable.at(3).id;
+        }
+    }
+    return planned;
+}
+
+core::Result<std::vector<planned_statement>> ast_builder::build_state::plan_block(syntax_node::ID block_id) {
+    if (tree.get(block_id).kind == syntax_kind::expression_statement) {
+        auto empty = tree.children(block_id);
+        if (empty.size() == 1 && empty.at(0).is_token()) return std::vector<planned_statement>{};
+        if (empty.size() == 1) {
+            planned_statement planned{};
+            planned.kind = planned_statement::Kind::Expression;
+            planned.span = span_of(block_id);
+            planned.expression = empty.at(0).id;
+            if (auto valid = validate_expression(planned.expression); !valid) return std::unexpected(valid.error());
+            return std::vector<planned_statement>{std::move(planned)};
+        }
+        return unsupported(block_id, "expected a compound or empty statement");
+    }
+    auto block = tree.children(block_id);
+    return plan_sequence(block.at(1).id);
+}
+
+core::Result<std::vector<planned_statement>> ast_builder::build_state::plan_sequence(syntax_node::ID sequence_id) {
+    const bool dispatch_branch = tree.get(sequence_id).kind == syntax_kind::dispatch_statements;
+    std::vector<planned_statement> result;
+    for (;;) {
+        auto sequence = tree.children(sequence_id);
+        if (sequence.empty()) {
+            break;
+        }
+        const auto element = sequence.at(0).id;
+        if (tree.get(element).kind == syntax_kind::switch_label) {
+            auto label = tree.children(element);
+            planned_statement planned{};
+            planned.kind = planned_statement::Kind::SwitchLabel;
+            planned.span = span_of(element);
+            if (label.size() == 3) {
+                const auto& operand = label.at(1);
+                if (operand.is_token()) {
+                    const auto spelling = sources.identifier_table().find(tokens[tree.position(operand.begin()).token_index].text);
+                    auto digits = spelling.substr(spelling.find('\'') + 1);
+                    digits.remove_suffix(1);
+                    u64 value{};
+                    if (digits.front() != '\\') value = static_cast<unsigned char>(digits.front());
+                    else {
+                        digits.remove_prefix(1);
+                        switch (digits.front()) {
+                        case 'a': value = 7; break;
+                        case 'b': value = 8; break;
+                        case 'f': value = 12; break;
+                        case 'n': value = 10; break;
+                        case 'r': value = 13; break;
+                        case 't': value = 9; break;
+                        case 'v': value = 11; break;
+                        case '\'': case '"': case '\\': case '?': value = digits.front(); break;
+                        default:
+                            try {
+                                const bool hex = digits.front() == 'x' || digits.front() == 'u' || digits.front() == 'U';
+                                if (hex) digits.remove_prefix(1);
+                                value = std::stoull(std::string(digits), nullptr, hex ? 16 : 8);
+                            } catch (const std::exception&) { return unsupported(element, "character case constant out of range"); }
+                        }
+                    }
+                    planned.name = sources.identifier_table().intern(std::to_string(value));
+                } else {
+                    planned.expression = operand.id;
+                    if (auto valid = validate_expression(planned.expression); !valid) return std::unexpected(valid.error());
+                }
+            }
+            result.push_back(std::move(planned));
+            sequence_id = sequence.at(1).id;
+            continue;
+        }
+        auto statement = tree.children(element);
+        const bool storage_modifier = statement.front().is_token();
+        const bool thread_local_storage = storage_modifier &&
+            statement.front().value.terminal == Token::Kind::kw_thread_local;
+        const bool shared = storage_modifier && (!thread_local_storage ||
+            (statement.size() > 2 && statement.at(1).is_token() &&
+             statement.at(1).value.terminal == Token::Kind::kw_shared));
+        const syntax_node::ID item = statement.at(thread_local_storage && shared ? 2 : storage_modifier ? 1 : 0).id;
+        const auto item_rule = tree.get(item).kind;
+        planned_statement planned{};
+        planned.span = span_of(item);
+        planned.syntax = item;
+        if (dispatch_branch && item_rule == syntax_kind::yield_statement) {
+            auto action = tree.children(item);
+            auto tail = tree.children(sequence.at(1).id);
+
+            if (!tail.empty()) return unsupported(item, "yield must end the dispatch branch");
+            if (action.size() != 2) return unsupported(item, "dispatch yield values require a merge value; only yield of void is supported");
+            // A final void yield is equivalent to normal completion of this
+            // scoped branch, including destruction of its owned payload.
+            break;
+        }
+        if (item_rule == syntax_kind::return_statement || item_rule == syntax_kind::raise_statement) {
+            auto returned = tree.children(item);
+            planned.kind = item_rule == syntax_kind::raise_statement ? planned_statement::Kind::Raise : planned_statement::Kind::Return;
+            if (returned.size() == 3) {
+                if (auto valid = validate_expression(returned.at(1).id); !valid) {
+                    return std::unexpected(valid.error());
+                }
+                planned.expression = returned.at(1).id;
+            }
+        } else if (item_rule == syntax_kind::discard_statement) {
+            auto discarded = tree.children(item);
+            planned.kind = planned_statement::Kind::Discard;
+            planned.abandon = tokens[tree.position(discarded.front().begin()).token_index].kind == Token::Kind::kw_abandon;
+            planned.expression = discarded.at(1).id;
+            if (auto valid = validate_expression(planned.expression); !valid) {
+                return std::unexpected(valid.error());
+            }
+        } else if (item_rule == syntax_kind::break_statement) {
+            planned.kind = planned_statement::Kind::Break;
+        } else if (item_rule == syntax_kind::continue_statement) {
+            planned.kind = planned_statement::Kind::Continue;
+        } else if (item_rule == syntax_kind::switch_statement) {
+            auto selection = tree.children(item);
+            planned.kind = planned_statement::Kind::Switch;
+            planned.condition = selection.at(2).id;
+            if (auto valid = validate_expression(planned.condition); !valid) return std::unexpected(valid.error());
+            auto body = plan_sequence(selection.at(5).id);
+            if (!body) return std::unexpected(body.error());
+            planned.children = std::move(*body);
+        } else if (item_rule == syntax_kind::while_statement) {
+            auto loop = tree.children(item);
+            planned.kind = planned_statement::Kind::While;
+            planned.condition = loop.at(2).id;
+            if (auto valid = validate_expression(planned.condition); !valid) {
+                return std::unexpected(valid.error());
+            }
+            auto body = plan_block(loop.at(4).id);
+            if (!body) {
+                return std::unexpected(body.error());
+            }
+            planned.children = std::move(*body);
+        } else if (item_rule == syntax_kind::block) {
+            planned.kind = planned_statement::Kind::Block;
+            auto nested = plan_block(item);
+            if (!nested) {
+                return std::unexpected(nested.error());
+            }
+            planned.children = std::move(*nested);
+        } else if (item_rule == syntax_kind::conditional_statement) {
+            auto conditional = tree.children(item);
+            planned.kind = planned_statement::Kind::Conditional;
+            planned.condition = conditional.at(2).id;
+            if (auto valid = validate_expression(planned.condition); !valid) {
+                return std::unexpected(valid.error());
+            }
+
+            const auto plan_conditional_branch = [&](syntax_node::ID branch_node)
+                -> core::Result<std::vector<planned_statement>> {
+                auto branch = tree.children(branch_node);
+                const syntax_node::ID branch_item = branch.at(0).id;
+                if (tree.get(branch_item).kind != syntax_kind::block &&
+                    tree.get(branch_item).kind != syntax_kind::expression_statement) {
+                    return unsupported(branch_item, "conditional branch must be a compound statement");
+                }
+                return plan_block(branch_item);
+            };
+
+            auto then_branch = plan_conditional_branch(conditional.at(4).id);
+            if (!then_branch) {
+                return std::unexpected(then_branch.error());
+            }
+            planned.children = std::move(*then_branch);
+
+            auto else_clause = tree.children(conditional.at(5).id);
+            if (!else_clause.empty()) {
+                auto else_branch = plan_conditional_branch(else_clause.at(1).id);
+                if (!else_branch) {
+                    return std::unexpected(else_branch.error());
+                }
+                planned.alternate_children = std::move(*else_branch);
+            }
+        } else if (item_rule == syntax_kind::for_statement) {
+            auto loop = tree.children(item);
+            auto initializer = tree.children(loop.at(2).id);
+            planned.kind = planned_statement::Kind::For;
+            if (initializer.size() == 1) {
+                planned.expression = initializer.at(0).id;
+            } else {
+                auto loop_type = token_type(initializer.at(0).id);
+                if (!loop_type) return std::unexpected(loop_type.error());
+                planned.declared_type = *loop_type;
+                planned.name = tokens[tree.position(initializer.at(1).begin()).token_index].text;
+                mark_child(initializer.at(1), SK::variable, true);
+                planned.expression = initializer.at(3).id;
+            }
+            planned.condition = loop.at(4).id;
+            planned.increment = loop.at(6).id;
+            if (auto valid = validate_expression(planned.expression); !valid) {
+                return std::unexpected(valid.error());
+            }
+            if (auto valid = validate_expression(planned.condition); !valid) {
+                return std::unexpected(valid.error());
+            }
+            if (auto valid = validate_expression(planned.increment); !valid) {
+                return std::unexpected(valid.error());
+            }
+            auto body = plan_block(loop.at(8).id);
+            if (!body) {
+                return std::unexpected(body.error());
+            }
+            planned.children = std::move(*body);
+        } else if (item_rule == syntax_kind::expression_statement) {
+            auto expression_statement = tree.children(item);
+            if (expression_statement.size() == 1 && expression_statement.at(0).is_token()) {
+                planned.kind = planned_statement::Kind::Block;
+            } else {
+                planned.kind = planned_statement::Kind::Expression;
+                planned.expression = expression_statement.at(0).id;
+                if (auto valid = validate_expression(planned.expression); !valid) {
+                    return std::unexpected(valid.error());
+                }
+            }
+        } else if (item_rule == syntax_kind::variable) {
+            auto variable = plan_variable(item);
+            if (!variable) return std::unexpected(variable.error());
+            planned = std::move(*variable);
+            planned.shared = shared;
+            planned.thread_local_storage = thread_local_storage;
+        } else {
+            return unsupported(item, "statement is not supported yet");
+        }
+        result.push_back(std::move(planned));
+        sequence_id = sequence.at(1).id;
+    }
+    return result;
+}
+
+Statement::ID ast_builder::build_state::build_block(SourceSpan block_span, const std::vector<planned_statement>& children) {
+    std::vector<Statement::ID> statements;
+    for (const planned_statement& statement : children) {
+        if (statement.kind == planned_statement::Kind::Return || statement.kind == planned_statement::Kind::Raise) {
+            const Expression::ID expression = statement.expression ? build_expression(statement.expression) : Expression::ID{};
+            statements.push_back(context.statements.emplace<stmt::Return>(statement.span, stmt::Return{expression, statement.kind == planned_statement::Kind::Raise}));
+        } else if (statement.kind == planned_statement::Kind::Block) {
+            statements.push_back(build_block(statement.span, statement.children));
+        } else if (statement.kind == planned_statement::Kind::Expression) {
+            const Expression::ID expression = build_expression(statement.expression);
+            statements.push_back(context.statements.emplace<stmt::Expression>(statement.span, stmt::Expression{expression}));
+        } else if (statement.kind == planned_statement::Kind::Conditional) {
+            const Expression::ID condition = build_expression(statement.condition);
+            const Statement::ID then_branch = build_block(statement.span, statement.children);
+            const Statement::ID else_branch = statement.alternate_children.empty()
+                ? Statement::ID{}
+                : build_block(statement.span, statement.alternate_children);
+            statements.push_back(context.statements.emplace<stmt::Conditional>(statement.span,
+                stmt::Conditional{condition, then_branch, else_branch}));
+        } else if (statement.kind == planned_statement::Kind::For) {
+            const Type::ID variable_type = statement.name
+                ? materialize_type(qualify_type(statement.declared_type, active_type_scope, active_type_parameters), active_type_parameters) : Type::ID{};
+            const Expression::ID initializer = build_expression(statement.expression);
+            const Expression::ID condition = build_expression(statement.condition);
+            const Expression::ID increment = build_expression(statement.increment);
+            const Statement::ID body = build_block(statement.span, statement.children);
+            statements.push_back(context.statements.emplace<stmt::For>(statement.span,
+                stmt::For{variable_type, statement.name, initializer, condition, increment, body}));
+        } else if (statement.kind == planned_statement::Kind::Discard) {
+            const Expression::ID expression = build_expression(statement.expression);
+            statements.push_back(context.statements.emplace<stmt::Discard>(statement.span,
+                stmt::Discard{expression, statement.abandon}));
+        } else if (statement.kind == planned_statement::Kind::Break) {
+            statements.push_back(context.statements.emplace<stmt::Break>(statement.span, stmt::Break{}));
+        } else if (statement.kind == planned_statement::Kind::Continue) {
+            statements.push_back(context.statements.emplace<stmt::Continue>(statement.span, stmt::Continue{}));
+        } else if (statement.kind == planned_statement::Kind::Switch) {
+            const auto selector = build_expression(statement.condition);
+            const auto body = build_block(statement.span, statement.children);
+            statements.push_back(context.statements.emplace<stmt::Switch>(statement.span, stmt::Switch{selector, body}));
+        } else if (statement.kind == planned_statement::Kind::SwitchLabel) {
+            const auto value = statement.expression ? build_expression(statement.expression) : statement.name ?
+                context.expressions.emplace<expr::Integer>(statement.span, expr::Integer{statement.name}) : Expression::ID{};
+            statements.push_back(context.statements.emplace<stmt::SwitchLabel>(statement.span, stmt::SwitchLabel{value}));
+        } else if (statement.kind == planned_statement::Kind::While) {
+            const Expression::ID condition = build_expression(statement.condition);
+            const Statement::ID body = build_block(statement.span, statement.children);
+            statements.push_back(context.statements.emplace<stmt::While>(statement.span,
+                stmt::While{condition, body}));
+        } else {
+            const Expression::ID initializer = statement.expression ? build_expression(statement.expression) : Expression::ID{};
+            std::vector<Expression::ID> constructor_arguments;
+            constructor_arguments.reserve(statement.arguments.size());
+            for (syntax_node::ID argument : statement.arguments) {
+                constructor_arguments.push_back(build_expression(argument));
+            }
+            Type::ID type{};
+            if (statement.type != Token::Kind::none) {
+                type = statement.type == Token::Kind::identifier
+                    ? materialize_type(qualify_type(statement.declared_type, active_type_scope, active_type_parameters), active_type_parameters)
+                    : context.types.builtin_id(statement.type);
+            }
+            Expression::ID dispatch{};
+            if (statement.constructor_dispatch)
+                dispatch = context.expressions.emplace<expr::ResultDispatch>(statement.span,
+                    build_dispatch_branches(statement.constructor_dispatch, {}));
+            const auto variable = context.declarations.emplace<decl::Variable>(statement.span,
+                decl::Variable{statement.name, type, initializer, std::move(constructor_arguments),
+                               statement.has_constructor_initializer, statement.shared, dispatch, statement.thread_local_storage});
+            statements.push_back(context.statements.emplace<stmt::Declaration>(statement.span, stmt::Declaration{variable}));
+        }
+    }
+    return context.statements.emplace<stmt::Block>(block_span, stmt::Block{std::move(statements)});
+}
+
+} // namespace frontend::ast

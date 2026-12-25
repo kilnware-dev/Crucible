@@ -1,0 +1,20 @@
+include <clib>;
+import <clib>;
+include <std>;
+include "lexer.cb";
+
+import "lexer.cb";
+import <std>;
+
+fn exercise() -> void | std::allocation_failure | std::overflow {
+    std::string test_string;
+    @test_string.append("Hello", 5) ?? void;
+    @test_string.append(" ", 1) ?? void;
+    @test_string.append("World", 5) ?? void;
+    clib::puts(test_string.cstr());
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    discard exercise();
+    return 0;
+}

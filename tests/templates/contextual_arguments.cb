@@ -1,0 +1,16 @@
+template<typename T>
+fn select(T first, T second) -> T { return second; }
+template<typename T>
+fn pointer(T value) -> T { return value; }
+template<typename T>
+fn pointee(T* value) -> T { return *value; }
+fn accept(i64 width, i64 height) -> i32 { if (width != 1280 || height != 720) { return 1; } return 0; }
+
+fn main() -> i32 {
+    i64 wide = 29;
+    if (select(wide, 42) != (i64)42) { return 1; }
+    if (select(42, wide) != wide) { return 2; }
+    if (pointer<void*>(nullptr) != nullptr) { return 3; }
+    if (pointee(&wide) != wide) { return 4; }
+    return accept(1280, 720);
+}

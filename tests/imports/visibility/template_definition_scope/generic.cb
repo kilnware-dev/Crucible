@@ -1,0 +1,1 @@
+export template<typename T> fn value(T input) -> i32 { return helper(); }

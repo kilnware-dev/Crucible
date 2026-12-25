@@ -1,0 +1,4 @@
+template<typename T> class Box { T value; }
+using Alias = i32;
+fn read(Box<i32>& box) -> i32 { return box.value; }
+fn main() -> i32 { Box<Alias> box; return read(box); }

@@ -1,0 +1,8 @@
+enum class A : i32 { X = 1 }
+enum class B : i32 { X = 1 }
+fn main() -> i32 {
+    A a = A::X;
+    B b = (B)(i32)a;
+    if ((i32)b != 1) { return 1; }
+    return 0;
+}

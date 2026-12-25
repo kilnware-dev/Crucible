@@ -1,0 +1,17 @@
+fn main() -> i32 {
+    i32 value = 42;
+    i32* original = &value;
+    void* erased = original;
+    i32* restored = (i32*)erased;
+    if (restored != original || *restored != 42) { return 1; }
+    void* empty = nullptr;
+    if ((i32*)empty != nullptr) { return 2; }
+    mut i32 writable = 9;
+    mut i32* mutable_original = &writable;
+    mut void* mutable_erased = (mut void*)mutable_original;
+    mut i32* mutable_restored = (mut i32*)mutable_erased;
+    if (mutable_restored != mutable_original) { return 3; }
+    *mutable_restored = 17;
+    if (writable != 17) { return 4; }
+    return 0;
+}

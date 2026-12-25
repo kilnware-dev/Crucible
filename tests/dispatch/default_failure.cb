@@ -1,0 +1,24 @@
+fn operation(i32 which) -> i32 ! bool | usize {
+    if (which == 0) { return 7; }
+    if (which == 1) { raise true; }
+    raise (usize)9;
+}
+fn forward(i32 which) -> i32 | bool | usize {
+    i32 value = operation(which) ?? { default err: return err; };
+    return value;
+}
+fn check_success() -> i32 {
+    forward(0) ?? { case i32 value: return value; default: return 0; };
+}
+fn check_bool() -> bool {
+    forward(1) ?? { case bool value: return value; default: return false; };
+}
+fn check_size() -> usize {
+    forward(2) ?? { case usize value: return value; default: return 0; };
+}
+fn main() -> i32 {
+    if (check_success() != 7) { return 1; }
+    if (check_bool() != true) { return 2; }
+    if (check_size() != 9) { return 3; }
+    return 0;
+}

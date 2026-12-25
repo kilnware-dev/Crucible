@@ -1,0 +1,12 @@
+class Value {
+    i32 value;
+    fn Value() = default;
+    fn Value(Value& source) { this.value = source.value + 1; }
+    fn ~Value() {}
+}
+fn main() -> i32 {
+    Value value;
+    value.value = 4;
+    var callback = [copy = Value(value)]() -> i32 { return copy.value; };
+    return callback() - 5;
+}

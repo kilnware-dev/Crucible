@@ -1,0 +1,4 @@
+template<typename A, typename B> class Pair;
+template<typename T> class Pair<T, i32> { T a; }
+template<typename T> class Pair<i32, T> { T b; }
+fn main() -> i32 { Pair<i32, i32> p; return 0; }

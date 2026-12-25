@@ -1,0 +1,6 @@
+class Item { fn Item(i32 n) {} }
+fn main() -> i32 {
+    Item supplied(1);
+    Item value;
+    return 0;
+}

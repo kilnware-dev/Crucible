@@ -1,0 +1,15 @@
+concept Windows {
+    typename std::platform::Windows;
+}
+
+concept Linux {
+    typename std::platform::Linux;
+}
+
+meta if (Windows) {
+    include "windows/main.cb";
+    export import "windows/main.cb";
+} else if (Linux) {
+    include "linux/main.cb";
+    export import "linux/main.cb";
+}

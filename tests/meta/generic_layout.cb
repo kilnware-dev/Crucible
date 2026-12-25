@@ -1,0 +1,10 @@
+template<typename T> fn size(T value) -> usize { return #sizeof(T); }
+template<typename T> fn alignment(T value) -> usize { return #alignof(T); }
+fn main() -> i32 {
+    i32 a = 0;
+    u64 b = 0;
+    if (size(a) != #sizeof(i32)) { return 1; }
+    if (size(b) != #sizeof(u64)) { return 2; }
+    if (alignment(b) != #alignof(u64)) { return 3; }
+    return 0;
+}

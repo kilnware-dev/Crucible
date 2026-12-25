@@ -1,0 +1,32 @@
+[partial_construction_cleanup]
+source = "partial_construction_cleanup.cb"
+run = { exit = 0, stdout = "second\nfirst\n" }
+
+[cleanup_before_dispatch]
+source = "cleanup_before_dispatch.cb"
+run = { exit = 0, stdout = "second\nfirst\nhandler\n" }
+
+[construction_failure_propagation]
+source = "construction_failure_propagation.cb"
+run = { exit = 0, stdout = "second\nfirst\n" }
+
+[fallible_move_rejected]
+source = "fallible_move_rejected.cb"
+reject = "CAT1006"
+
+
+[typed_construction]
+source = "typed_construction.cb"
+run = { exit = 0, stdout = "second\nfirst\nhandler\n" }
+
+[owning_constructor_payload]
+source = "owning_constructor_payload.cb"
+run = { exit = 0, stdout = "direct handler\npayload destroyed\ninferred handler\npayload destroyed\npropagated handler\npayload destroyed\nowner destroyed\nowner destroyed\n" }
+
+[payload_copy_move]
+source = "payload_copy_move.cb"
+run = { exit = 0, stdout = "copy\ndestroy\ndestroy\nmove\ndestroy\ndestroy\n" }
+
+[unbraced_constructor]
+source = "unbraced_constructor.cb"
+run = { exit = 0, stdout = "inferred\ndestroy\ndirect\ndestroy\nyield\ndestroy\n" }

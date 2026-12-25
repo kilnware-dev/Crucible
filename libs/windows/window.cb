@@ -1,0 +1,70 @@
+import "types.cb";
+namespace win32 {
+    export enum class WindowStyle : u32 { OVERLAPPEDWINDOW = 0x00CF0000 };
+    export enum class ExtendedWindowStyle : u32 { NONE = 0 };
+    export enum class ClassStyle : u32 { NONE = 0 };
+    export enum class ShowCommand : i32 { HIDE = 0, SHOW = 5 };
+    export enum class WindowMessage : u32 { DESTROY = 2, CLOSE = 16 };
+    export using WNDPROC = (extern "system" fn(HWND, WindowMessage, WPARAM, LPARAM) -> LRESULT)*;
+
+    export class POINT {
+        i32 x;
+        i32 y;
+    };
+    export class MSG {
+        HWND hwnd;
+        WindowMessage message;
+        WPARAM wParam;
+        LPARAM lParam;
+        DWORD time;
+        POINT pt;
+        DWORD lPrivate;
+    };
+    export class WNDCLASSA {
+        ClassStyle style;
+        WNDPROC lpfnWndProc;
+        i32 cbClsExtra;
+        i32 cbWndExtra;
+        HINSTANCE hInstance;
+        HICON hIcon;
+        HCURSOR hCursor;
+        HBRUSH hbrBackground;
+        char* lpszMenuName;
+        char* lpszClassName;
+    };
+    export class WNDCLASSW {
+        ClassStyle style;
+        WNDPROC lpfnWndProc;
+        i32 cbClsExtra;
+        i32 cbWndExtra;
+        HINSTANCE hInstance;
+        HICON hIcon;
+        HCURSOR hCursor;
+        HBRUSH hbrBackground;
+        LPCWSTR lpszMenuName;
+        LPCWSTR lpszClassName;
+    };
+
+    export extern "system" fn RegisterClassA(WNDCLASSA* windowClass) -> ATOM;
+    export extern "system" fn UnregisterClassA(char* name, HINSTANCE instance) -> BOOL;
+    export extern "system" fn DefWindowProcA(HWND window, WindowMessage message, WPARAM wParam, LPARAM lParam) -> LRESULT;
+    export extern "system" fn RegisterClassW(WNDCLASSW* windowClass) -> ATOM;
+    export extern "system" fn UnregisterClassW(LPCWSTR name, HINSTANCE instance) -> BOOL;
+    export extern "system" fn CreateWindowExW(ExtendedWindowStyle exStyle, LPCWSTR className, LPCWSTR title, WindowStyle style, i32 x, i32 y, i32 width, i32 height, HWND parent, HMENU menu, HINSTANCE instance, mut void* parameter) -> HWND;
+    export extern "system" fn CreateWindowExA(ExtendedWindowStyle exStyle, char* className, char* title, WindowStyle style, i32 x, i32 y, i32 width, i32 height, HWND parent, HMENU menu, HINSTANCE instance, mut void* parameter) -> HWND;
+    export extern "system" fn PeekMessageA(mut MSG* message, HWND window, UINT minimum, UINT maximum, u32 remove) -> BOOL;
+    export extern "system" fn DispatchMessageA(MSG* message) -> discard LRESULT;
+    export extern "system" fn PeekMessageW(mut MSG* message, HWND window, UINT minimum, UINT maximum, u32 remove) -> BOOL;
+    export extern "system" fn IsWindow(HWND window) -> BOOL;
+    export extern "system" fn SetPropW(HWND window, LPCWSTR name, HANDLE value) -> BOOL;
+    export extern "system" fn GetPropW(HWND window, LPCWSTR name) -> HANDLE;
+    export extern "system" fn RemovePropW(HWND window, LPCWSTR name) -> HANDLE;
+    export extern "system" fn SetWindowPos(HWND window, HWND after, i32 x, i32 y, i32 width, i32 height, u32 flags) -> BOOL;
+    export extern "system" fn ShowWindow(HWND window, ShowCommand command) -> discard BOOL;
+    export extern "system" fn DestroyWindow(HWND window) -> BOOL;
+    export extern "system" fn DefWindowProcW(HWND window, WindowMessage message, WPARAM wParam, LPARAM lParam) -> LRESULT;
+    export extern "system" fn GetMessageW(mut MSG* message, HWND window, UINT minimum, UINT maximum) -> BOOL;
+    export extern "system" fn TranslateMessage(MSG* message) -> discard BOOL;
+    export extern "system" fn DispatchMessageW(MSG* message) -> discard LRESULT;
+    export extern "system" fn PostQuitMessage(i32 exitCode);
+}

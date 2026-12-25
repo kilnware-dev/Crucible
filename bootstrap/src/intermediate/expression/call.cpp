@@ -1,0 +1,501 @@
+#include "intermediate/expression_lowering.hpp"
+#include "intermediate/ast_lowerer.hpp"
+
+#include "frontend/ast/expr/call.hpp"
+#include "frontend/ast/expr/boolean.hpp"
+#include "frontend/ast/expr/nullptr.hpp"
+#include "frontend/ast/expr/binary.hpp"
+#include "frontend/ast/expr/conversion.hpp"
+#include "frontend/ast/expr/integer.hpp"
+#include "frontend/ast/expr/reference.hpp"
+#include "frontend/ast/expr/string.hpp"
+#include "frontend/ast/expr/size.hpp"
+#include "frontend/ast/expr/unary.hpp"
+#include "frontend/ast/expr/result_dispatch.hpp"
+
+#include <string>
+#include <string_view>
+#include <utility>
+
+namespace intermediate {
+
+core::Result<std::vector<frontend::ast::Expression::ID>> ast_lowerer::expand_arguments(
+    FunctionBuild& build, const std::vector<frontend::ast::Expression::ID>& arguments) {
+    const auto unary_kind = context.expressions.kind<frontend::ast::expr::Unary>();
+    std::vector<frontend::ast::Expression::ID> expanded;
+    for (auto argument : arguments) {
+        if (argument.kind == unary_kind) {
+            const auto unary = context.expressions.get<frontend::ast::expr::Unary>(argument);
+            if (unary.operation == frontend::Token::Kind::punc_ellipsis) {
+                auto operand = unary.operand;
+                auto marker = frontend::Token::Kind::none;
+                if (operand.kind == unary_kind) {
+                    const auto marked = context.expressions.get<frontend::ast::expr::Unary>(operand);
+                    marker = marked.operation;
+                    operand = marked.operand;
+                }
+                const auto name = context.expressions.get<frontend::ast::expr::Reference>(operand).name;
+                const auto found = build.parameter_packs.find(name);
+                if (found == build.parameter_packs.end())
+                    return std::unexpected(core::Error {core::ErrorCode::SemanticError, argument.span, "argument expansion requires a function parameter pack"});
+                for (auto element : found->second) {
+                    auto reference = context.expressions.emplace<frontend::ast::expr::Reference>(
+                        argument.span, frontend::ast::expr::Reference{element});
+                    if (marker != frontend::Token::Kind::none)
+                        reference = context.expressions.emplace<frontend::ast::expr::Unary>(
+                            argument.span, frontend::ast::expr::Unary{marker, reference});
+                    expanded.push_back(reference);
+                }
+                continue;
+            }
+        }
+        expanded.push_back(argument);
+    }
+    return expanded;
+}
+
+core::Result<Value::ID> ast_lowerer::lower_call_expression(FunctionBuild& build, frontend::ast::Expression::ID expression, Type expected) {
+    const auto integer_kind = context.expressions.kind<frontend::ast::expr::Integer>();
+    const auto nullptr_kind = context.expressions.kind<frontend::ast::expr::Nullptr>();
+    const auto reference_kind = context.expressions.kind<frontend::ast::expr::Reference>();
+    const auto unary_kind = context.expressions.kind<frontend::ast::expr::Unary>();
+    auto call = context.expressions.get<frontend::ast::expr::Call>(expression);
+    auto expanded = expand_arguments(build, call.arguments);
+    if (!expanded) return std::unexpected(expanded.error());
+    call.arguments = std::move(*expanded);
+    if (call.type_owner) return lower_member_call(build, call, expression.span);
+    if (call.callee_expression.index) {
+        auto designator = call.callee_expression;
+        if (designator.kind == unary_kind) {
+            const auto& unary = context.expressions.get<frontend::ast::expr::Unary>(designator);
+            if (unary.operation == frontend::Token::Kind::punc_star) {
+                auto operand = lower_expression(build, unary.operand);
+                if (!operand) return operand;
+                const auto type = build.value_types.at(*operand);
+                if (const auto* def = program.find(type.class_type); def && def->function_signature) {
+                    if (type.pointer_depth == 1)
+                        return lower_indirect_call(build, *operand, call.arguments, expression.span);
+                    if (type.pointer_depth == 2) {
+                        Type loaded_type{type.class_type, 1};
+                        const auto loaded = make_value(build, loaded_type, expression.span);
+                        Function::Instruction load{};
+                        load.kind = Function::Instruction::Kind::Load;
+                        load.type = loaded_type;
+                        load.result = loaded;
+                        load.span = expression.span;
+                        load.arguments = {*operand};
+                        append_instruction(build, std::move(load));
+                        return lower_indirect_call(build, loaded, call.arguments, expression.span);
+                    }
+                }
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "indirect callee must designate a function pointer"});
+            }
+        }
+        auto callee = lower_expression(build, designator);
+        if (!callee) return callee;
+        if (find_lambda(build.value_types.at(*callee)))
+            return lower_lambda_call(build, *callee, call.arguments, expression.span, call.mutable_receiver, call.explicit_arguments);
+        return lower_indirect_call(build, *callee, call.arguments, expression.span);
+    }
+    // Primitive type names are reserved tokens, not function designators.
+    // The AST also retains the spelling before lexical namespace qualification.
+    if (!call.receiver.index && !call.explicit_template_list && call.arguments.empty()) {
+        const auto name = call.unqualified_name ? call.unqualified_name : call.source_name;
+        for (const auto& definition : program.classes) {
+            if (!definition.scoped_enum && definition.builtin_type != frontend::Token::Kind::none &&
+                definition.name == name) {
+                return lower_value_initialization(build, Type{definition.id, 0}, expression.span);
+            }
+        }
+    }
+    if (!call.receiver.index) {
+        bool local = false;
+        const auto local_name = call.unqualified_name ? call.unqualified_name : call.source_name;
+        for (const auto& scope : std::span(build.scopes).subspan(build.lookup_scope_floor))
+            for (const auto& binding : scope)
+                if (binding.name == local_name) local = true;
+        if (!local) {
+            auto global = lookup_global(build, local_name, expression.span);
+            if (!global) return std::unexpected(global.error());
+            if (*global && (!call.explicit_template_list || find_lambda((**global).type))) {
+                const auto location = **global;
+                const auto callee = make_value(build, location.type, expression.span);
+                Function::Instruction load{};
+                load.kind = Function::Instruction::Kind::Load;
+                load.type = location.type;
+                load.result = callee;
+                load.span = expression.span;
+                load.arguments = {location.address};
+                append_instruction(build, std::move(load));
+                if (find_lambda(location.type)) {
+                    build.designated_values.emplace(callee, location.address);
+                    if (call.mutable_receiver && location.readonly)
+                        return std::unexpected(core::Error {core::ErrorCode::SemanticError, expression.span, "mutable lambda call requires a mutable receiver"});
+                    return lower_lambda_call(build, callee, call.arguments, expression.span, call.mutable_receiver, call.explicit_arguments);
+                }
+                if (call.mutable_receiver)
+                    return std::unexpected(core::Error {core::ErrorCode::SemanticError, expression.span, "mutable call requires a closure receiver"});
+                return lower_indirect_call(build, callee, call.arguments, expression.span);
+            }
+        }
+        if (local) {
+            sources.mark(expression.span, local_name, core::SemanticKind::variable);
+            auto reference = context.expressions.emplace<frontend::ast::expr::Reference>(
+                expression.span, frontend::ast::expr::Reference{local_name});
+            auto callee = lower_expression(build, reference);
+            if (!callee) return callee;
+            if (find_lambda(build.value_types.at(*callee)))
+                return lower_lambda_call(build, *callee, call.arguments, expression.span, call.mutable_receiver, call.explicit_arguments);
+            const auto type = build.value_types.at(*callee);
+            if (!type.pointer_depth && builtin_kind(type) == frontend::Token::Kind::none) {
+                auto invocation = call;
+                invocation.receiver = reference;
+                invocation.source_name = sources.identifier_table().intern("operator()");
+                return lower_member_call(build, invocation, expression.span);
+            }
+            if (call.mutable_receiver || call.explicit_template_list)
+                return std::unexpected(core::Error {core::ErrorCode::SemanticError, expression.span, "marked or templated call requires a closure receiver"});
+            return lower_indirect_call(build, *callee, call.arguments, expression.span);
+        }
+        if (call.mutable_receiver)
+            return std::unexpected(core::Error {core::ErrorCode::SemanticError, expression.span, "mutable call requires a named closure"});
+    }
+    if (call.receiver.kind && call.receiver.index) {
+        if (sources.identifier_table().find(call.source_name).starts_with("~")) {
+            return lower_explicit_destruction(build, call, expression.span);
+        }
+        std::optional<LValue> resolved_receiver;
+        if (call.indirect_receiver) {
+            auto receiver = lower_arrow_receiver(build, call.receiver, expression.span);
+            if (!receiver) return std::unexpected(receiver.error());
+            resolved_receiver = *receiver;
+        } else if (call.receiver.kind == unary_kind &&
+            context.expressions.get<frontend::ast::expr::Unary>(call.receiver).operation == frontend::Token::Kind::punc_star) {
+            // A member call through unary indirection must likewise evaluate the
+            // operator only once, even if the member is a method rather than a field.
+            auto value = lower_expression(build, call.receiver);
+            if (!value) return value;
+            if (!*value) return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "indirection has no member receiver"});
+            auto type = build.value_types.at(*value);
+            if (!type.pointer_depth) {
+                auto receiver = operator_receiver(build, *value, expression.span);
+                if (!receiver) return std::unexpected(receiver.error());
+                resolved_receiver = *receiver;
+            } else if (type.pointer_depth == 1) {
+                const bool readonly = type.reference_access == 1;
+                --type.pointer_depth;
+                type.reference_access = 0;
+                resolved_receiver = LValue{*value, type, readonly};
+            } else {
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "member call requires an object receiver"});
+            }
+        }
+        // A field holding a callable pointer uses the same indirect-call
+        // operation as a local pointer, rather than member overload lookup.
+        auto member = context.expressions.emplace<frontend::ast::expr::MemberAccess>(expression.span,
+            frontend::ast::expr::MemberAccess{call.receiver, call.source_name, call.indirect_receiver});
+        auto field = lower_lvalue(build, member, resolved_receiver);
+        if (field) {
+            if (const auto* def = program.find(field->type.class_type);
+                def && ((def->function_signature && field->type.pointer_depth == 1) || find_lambda(field->type))) {
+                auto callee = make_value(build, field->type, expression.span);
+                Function::Instruction load{};
+                load.kind = Function::Instruction::Kind::Load;
+                load.type = field->type;
+                load.result = callee;
+                load.span = expression.span;
+                load.arguments = {field->address};
+                append_instruction(build, std::move(load));
+                if (find_lambda(field->type)) {
+                    build.designated_values.emplace(callee, field->address);
+                    if (call.mutable_receiver && field->readonly)
+                        return std::unexpected(core::Error {core::ErrorCode::SemanticError, expression.span, "mutable lambda call requires a mutable receiver"});
+                    return lower_lambda_call(build, callee, call.arguments, expression.span, call.mutable_receiver, call.explicit_arguments);
+                }
+                return lower_indirect_call(build, callee, call.arguments, expression.span);
+            }
+            if (!field->type.pointer_depth && builtin_kind(field->type) == frontend::Token::Kind::none) {
+                auto invocation = call;
+                invocation.receiver = member;
+                invocation.indirect_receiver = false;
+                invocation.source_name = sources.identifier_table().intern("operator()");
+                return lower_member_call(build, invocation, expression.span, {}, {}, {}, false, *field);
+            }
+        }
+        return lower_member_call(build, call, expression.span, {}, {}, {}, false, resolved_receiver);
+    }
+
+    if (!call.explicit_template_list) {
+        for (usize index = 0; index < build.template_parameters.size(); ++index) {
+            const auto& parameter = build.template_parameters[index];
+            if (parameter.kind != frontend::ast::TemplateParameterList::Parameter::Kind::Type ||
+                parameter.name != call.source_name) {
+                continue;
+            }
+            if (index >= build.template_arguments.size() ||
+                build.template_arguments[index].kind != TemplateArgument::Kind::Type) {
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
+                                                   "type parameter has no concrete type argument"});
+            }
+            auto type = materialize_type(build.template_arguments[index].type, expression.span);
+            if (!type) {
+                return std::unexpected(type.error());
+            }
+            if (call.arguments.empty()) return lower_value_initialization(build, *type, expression.span);
+            if (find_lambda(*type) && call.arguments.size() == 1) {
+                auto source = copy_source(build, call.arguments.front(), *type);
+                if (!source) return std::unexpected(source.error());
+                if (*source) return copy_value(build, *type, (**source).address, expression.span);
+                auto value = lower_expression(build, call.arguments.front(), *type);
+                if (!value) return value;
+                if (!*value || build.value_types.at(*value) != *type)
+                    return std::unexpected(core::Error {core::ErrorCode::SemanticError, expression.span, "closure constructor argument has the wrong type"});
+                return copy_for_value(build, *value, expression.span);
+            }
+            break;
+        }
+    }
+
+    const auto& class_declarations = context.declarations.pool<frontend::ast::decl::Class>();
+    const auto class_kind = context.declarations.kind<frontend::ast::decl::Class>();
+    bool names_visible_class = false;
+    for (usize index = 0; index < class_declarations.size(); ++index) {
+        const auto& declaration = class_declarations[index];
+        if (declaration.name != call.source_name) {
+            continue;
+        }
+
+        const frontend::ast::Declaration::ID declaration_id{
+            class_kind, frontend::ast::Declaration::Index{static_cast<u32>(index + 1)}, declaration.span};
+        if (declaration_is_visible(declaration_id, expression.span.file, expression.span.offset)) {
+            names_visible_class = true;
+            break;
+        }
+    }
+    if (names_visible_class) {
+        sources.mark(expression.span, call.source_name, core::SemanticKind::class_name);
+        return lower_class_constructor_call(build, call, expression.span);
+    }
+
+    const bool full_expression = build.temporary_scope_root.kind == expression.kind &&
+        build.temporary_scope_root.index == expression.index;
+    std::vector<CallArgument> designations;
+    std::vector<Value::ID> temporary_flags(call.arguments.size());
+    std::vector<Value::ID> arguments(call.arguments.size());
+    std::vector<Type> argument_types;
+    argument_types.reserve(call.arguments.size());
+    for (usize index = 0; index < call.arguments.size(); ++index) {
+        auto info = inspect_argument(build, call.arguments[index]);
+        if (!info) return std::unexpected(info.error());
+        const auto argument = info->expression;
+        auto designator = argument;
+        if (argument.kind == unary_kind) {
+            const auto& unary = context.expressions.get<frontend::ast::expr::Unary>(argument);
+            if (unary.operation == frontend::Token::Kind::punc_ampersand) designator = unary.operand;
+        }
+        if (designator.kind == reference_kind && !info->location.address) {
+            const auto name = context.expressions.get<frontend::ast::expr::Reference>(designator).name;
+            bool local = false;
+            for (const auto& scope : std::span(build.scopes).subspan(build.lookup_scope_floor))
+                for (const auto& binding : scope) if (binding.name == name) local = true;
+            if (!local) {
+                const auto& functions = context.declarations.pool<frontend::ast::decl::Function>();
+                for (usize i = 0; i < functions.size(); ++i) {
+                    const auto& fn = functions[i];
+                    frontend::ast::Declaration::ID id{context.declarations.kind<frontend::ast::decl::Function>(),
+                        frontend::ast::Declaration::Index{static_cast<u32>(i + 1)}, fn.span};
+                    if (fn.name == name && declaration_is_visible(id, expression.span.file, expression.span.offset)) {
+                        info->function_name = name;
+                        break;
+                    }
+                }
+            }
+        }
+        designations.push_back(*info);
+        if (info->consuming && info->location.address) {
+            argument_types.push_back(info->location.type);
+            continue;
+        }
+        if (argument.kind == integer_kind || argument.kind == nullptr_kind || info->function_name) {
+            argument_types.push_back(Type{});
+            continue;
+        }
+
+        auto value = lower_expression(build, argument);
+        if (!value) {
+            return std::unexpected(value.error());
+        }
+
+        if (!build.value_types.contains(*value)) {
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, argument.span, "cannot determine argument type"});
+        }
+
+        arguments[index] = *value;
+        const auto actual = build.value_types.at(*value);
+        argument_types.push_back(actual);
+        if (!info->location.address) {
+            if (const auto location = build.designated_values.find(*value);
+                location != build.designated_values.end() && location->second) {
+                info->location = {location->second, actual, build.readonly_designations.contains(*value)};
+                designations.back().location = info->location;
+            }
+        }
+        if (full_expression && !info->location.address && !actual.reference_access &&
+            !info->marked && !info->consuming && !build.raised_outcomes.contains(*value)) {
+            const auto* definition = program.find(actual.class_type);
+            if (definition && !definition->result_type && !is_void_type(actual)) {
+                Value::ID address{};
+                // Adopt materialized construction storage, especially the
+                // receiver of an associated block, rather than make a second
+                // physical object for a borrowed argument.
+                consume_associated_value(build, *value, argument.span);
+                if (auto storage = build.construction_storage.find(*value); storage != build.construction_storage.end()) {
+                    address = storage->second;
+                    build.construction_storage.erase(storage);
+                } else {
+                    Type pointer = actual;
+                    ++pointer.pointer_depth;
+                    address = make_value(build, pointer, argument.span);
+                    Function::Instruction allocation{};
+                    allocation.kind = Function::Instruction::Kind::Allocate;
+                    allocation.result = address;
+                    allocation.type = pointer;
+                    allocation.operand_type = actual;
+                    allocation.span = argument.span;
+                    append_instruction(build, std::move(allocation));
+                    Function::Instruction store{};
+                    store.kind = Function::Instruction::Kind::Store;
+                    store.type = actual;
+                    store.span = argument.span;
+                    store.arguments = {address, *value};
+                    append_instruction(build, std::move(store));
+                }
+                auto& binding = build.scopes.back().emplace_back(LocalBinding{{}, {}, address, actual});
+                initialize_destruction_flag(build, binding, argument.span);
+                temporary_flags[index] = binding.destruction_flag;
+                designations.back().location = {address, actual, true};
+            }
+        }
+    }
+    std::vector<Type> explicit_types;
+    for (auto syntax : call.explicit_arguments) {
+        auto type = resolve_body_type(build, syntax, expression.span);
+        if (!type) return std::unexpected(type.error());
+        explicit_types.push_back(*type);
+    }
+    auto candidates = visible_candidates(expression, call, argument_types, designations, explicit_types);
+    if (!candidates) {
+        return std::unexpected(candidates.error());
+    }
+
+    const CandidateMatch& selected = candidates->front();
+    const auto& selected_function = function(selected.declaration);
+    sources.mark(expression.span, call.source_name, core::SemanticKind::function, false,
+        sources.declaration_name(selected_function.span, selected_function.name, core::SemanticKind::function));
+    const auto& selected_parameters = context.parameter_lists.at(selected_function.parameters.index());
+    const auto& selected_template_parameters = context.template_parameter_lists.at(selected_function.template_parameters.index()).parameters;
+    const TypeSubstitution substitution{selected.arguments, selected_template_parameters, {}, selected.mutabilities};
+    for (usize index = 0; index < call.arguments.size(); ++index) {
+        auto parameter_type = [&] {
+            LookupGuard guard(instantiation_lookup, selected_template_parameters.empty() ? SourceSpan{} : usage_lookup(expression.span));
+            return resolve_parameter_at(selected_parameters, index, substitution, selected_function.span);
+        }();
+        if (!parameter_type) {
+            return std::unexpected(parameter_type.error());
+        }
+
+        if (!parameter_type->reference_access && temporary_flags[index]) {
+            // A by-value parameter acquires the value; the source temporary
+            // must not run a second destructor.
+            set_destruction_flag(build, temporary_flags[index], false, call.arguments[index].span);
+        }
+        if (parameter_type->reference_access) {
+            if (parameter_type->reference_access == 3) {
+                auto source = relocate_location(build, designations[index].expression);
+                if (!source) return std::unexpected(source.error());
+                designations[index].location = *source;
+            }
+            auto value = qualify_reference(build, designations[index].location.address, *parameter_type, call.arguments[index].span);
+            if (!value) return value;
+            arguments[index] = *value;
+        } else if (!arguments[index]) {
+            auto value = lower_expression(build, call.arguments[index], *parameter_type);
+            if (!value) {
+                return std::unexpected(value.error());
+            }
+            arguments[index] = *value;
+        } else if (build.value_types.at(arguments[index]) != *parameter_type) {
+            auto converted = convert_implicit(build, arguments[index], *parameter_type, call.arguments[index].span);
+            if (!converted) return converted;
+            arguments[index] = *converted;
+        }
+        if (!parameter_type->reference_access) {
+            auto copied = copy_for_value(build, arguments[index], call.arguments[index].span);
+            if (!copied) return std::unexpected(copied.error());
+            arguments[index] = *copied;
+        }
+    }
+
+    const auto& default_parameters = selected.default_declaration
+        ? context.parameter_lists.at(function(selected.default_declaration).parameters.index()) : selected_parameters;
+    for (usize index = call.arguments.size(); index < selected_parameters.types.size(); ++index) {
+        if (index >= default_parameters.defaults.size() || !default_parameters.defaults[index].kind) break;
+        const auto argument = default_parameters.defaults[index];
+        DefaultArgumentScope default_scope(build);
+        auto parameter_type = resolve_parameter_at(selected_parameters, index, substitution, selected_function.span);
+        if (!parameter_type) return std::unexpected(parameter_type.error());
+        auto info = inspect_argument(build, argument);
+        if (!info) return std::unexpected(info.error());
+        if (parameter_type->reference_access) {
+            if ((parameter_type->reference_access == 2) != info->marked || !info->location.address)
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError, argument.span, "default argument cannot bind to reference parameter"});
+            auto value = qualify_reference(build, info->location.address, *parameter_type, argument.span);
+            if (!value) return std::unexpected(value.error());
+            arguments.push_back(*value);
+        } else {
+            auto value = lower_expression(build, argument, *parameter_type);
+            if (!value) return std::unexpected(value.error());
+            auto copied = copy_for_value(build, *value, argument.span);
+            if (!copied) return std::unexpected(copied.error());
+            arguments.push_back(*copied);
+        }
+    }
+
+    InstanceKey key{};
+    key.declaration = {context.declarations.kind<frontend::ast::decl::Function>(),
+                       frontend::ast::Declaration::Index{static_cast<u32>(selected.declaration.index() + 1)}};
+    key.template_arguments = selected.arguments;
+    key.mutabilities = selected.mutabilities;
+    key.definition_lookup = {selected_function.span.file, selected_function.span.offset};
+    const auto [request, inserted] = request_instance(std::move(key), expression.span);
+    static_cast<void>(inserted);
+    const Function::ID callee = ensure_function_slot(request);
+    LookupGuard signature_lookup(instantiation_lookup, selected_template_parameters.empty() ? SourceSpan{} : usage_lookup(expression.span));
+    auto return_type = resolve_function_result(selected_function, substitution, selected_function.span);
+    if (!return_type) {
+        return std::unexpected(return_type.error());
+    }
+
+    auto transport = resolve_transport(selected_function, *return_type, substitution, selected_function.span);
+    if (!transport) return std::unexpected(transport.error());
+    const Value::ID result = is_void_type(*transport)
+        ? Value::ID{} : make_value(build, *transport, expression.span);
+    Function::Instruction instruction{};
+    instruction.kind = Function::Instruction::Kind::Call;
+    instruction.result = result;
+    instruction.type = *transport;
+    instruction.span = expression.span;
+    instruction.callee = callee;
+    if (result && selected_function.discardable) build.discardable_calls.insert(result);
+    instruction.arguments = std::move(arguments);
+    append_instruction(build, std::move(instruction));
+
+    if (!result && expected != Type{}) {
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
+                                           "void function call cannot be used as a value"});
+    }
+
+    return finish_call(build, result, *transport, *return_type, expression.span);
+}
+
+} // namespace intermediate

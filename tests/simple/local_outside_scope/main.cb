@@ -1,0 +1,6 @@
+fn main() -> i32 {
+    {
+        i32 inner = 83;
+    }
+    return inner;
+}

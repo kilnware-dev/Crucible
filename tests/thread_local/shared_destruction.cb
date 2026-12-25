@@ -1,0 +1,24 @@
+extern "C" fn puts(char* text) -> discard i32;
+
+class trace {
+    char* label;
+    fn trace(char* label) : this.label = label {}
+    fn ~trace() { puts(this.label); }
+}
+
+thread_local trace global("global");
+
+fn touch_global() { puts(global.label); }
+
+fn visit() {
+    thread_local shared trace first("first");
+    thread_local shared trace second("second");
+}
+
+fn main() -> i32 {
+    touch_global();
+    visit();
+    visit();
+    puts("main done");
+    return 0;
+}

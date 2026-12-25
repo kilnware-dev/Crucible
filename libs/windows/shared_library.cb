@@ -1,0 +1,39 @@
+import "types.cb";
+
+namespace win32 {
+    export using FARPROC = (extern "system" fn() -> ptrdiff)*;
+    export using DLL_DIRECTORY_COOKIE = mut void*;
+
+    export enum class LoadLibraryFlags : u32 {
+        NONE = 0,
+        DONT_RESOLVE_DLL_REFERENCES = 0x00000001,
+        LOAD_LIBRARY_AS_DATAFILE = 0x00000002,
+        LOAD_WITH_ALTERED_SEARCH_PATH = 0x00000008,
+        LOAD_IGNORE_CODE_AUTHZ_LEVEL = 0x00000010,
+        LOAD_LIBRARY_AS_IMAGE_RESOURCE = 0x00000020,
+        LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE = 0x00000040,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR = 0x00000100,
+        LOAD_LIBRARY_SEARCH_APPLICATION_DIR = 0x00000200,
+        LOAD_LIBRARY_SEARCH_USER_DIRS = 0x00000400,
+        LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x00000800,
+        LOAD_LIBRARY_SEARCH_DEFAULT_DIRS = 0x00001000
+    };
+
+
+
+    export extern "system" fn LoadLibraryA(char* name) -> HMODULE;
+    export extern "system" fn LoadLibraryW(LPCWSTR name) -> HMODULE;
+    export extern "system" fn LoadLibraryExA(char* name, HANDLE file, LoadLibraryFlags flags) -> HMODULE;
+    export extern "system" fn LoadLibraryExW(LPCWSTR name, HANDLE file, LoadLibraryFlags flags) -> HMODULE;
+    export extern "system" fn FreeLibrary(HMODULE handle) -> BOOL;
+    export extern "system" fn FreeLibraryAndExitThread(HMODULE handle, DWORD exitCode);
+    export extern "system" fn GetProcAddress(HMODULE handle, char* name) -> FARPROC;
+
+    export extern "system" fn SetDllDirectoryA(char* path) -> BOOL;
+    export extern "system" fn SetDllDirectoryW(LPCWSTR path) -> BOOL;
+    export extern "system" fn GetDllDirectoryA(DWORD size, mut char* buffer) -> DWORD;
+    export extern "system" fn GetDllDirectoryW(DWORD size, mut u16* buffer) -> DWORD;
+    export extern "system" fn SetDefaultDllDirectories(LoadLibraryFlags flags) -> BOOL;
+    export extern "system" fn AddDllDirectory(LPCWSTR path) -> DLL_DIRECTORY_COOKIE;
+    export extern "system" fn RemoveDllDirectory(DLL_DIRECTORY_COOKIE cookie) -> BOOL;
+}

@@ -1,0 +1,18 @@
+extern "C" fn puts(char* text) -> discard i32;
+
+class First { fn ~First() { puts("first"); } }
+class Second { fn ~Second() { puts("second"); } }
+class Broken {
+    fn Broken() ! bool { raise true; }
+    fn ~Broken() { puts("broken"); }
+}
+class Owner {
+    First first;
+    Second second;
+    Broken broken;
+    fn ~Owner() { puts("owner"); }
+}
+fn main() -> i32 {
+    discard Owner() ?? { case bool failure: return 0; };
+    return 1;
+}

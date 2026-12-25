@@ -1,0 +1,20 @@
+include <std>;
+import <std>;
+
+class object {
+    i32 first;
+    i32 second;
+    fn object(i32 first, i32 second) : this.first = first, this.second = second {}
+}
+fn exercise() -> i32 | std::allocation_failure {
+    var owner = std::unique<object>::make(42, 17) ?? std::unique<object>;
+    object* pointer = owner.get();
+    if (pointer->first != 42 || pointer->second != 17) { return 1; }
+    var relocated = $owner;
+    object* relocated_pointer = relocated.get();
+    if (relocated_pointer != pointer || relocated_pointer->first != 42 || relocated_pointer->second != 17) { return 2; }
+    return 0;
+}
+fn main() -> i32 {
+    exercise() ?? { case i32 result: return result; default: return 3; };
+}

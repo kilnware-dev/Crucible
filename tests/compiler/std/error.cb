@@ -1,0 +1,27 @@
+import "string.cb";
+
+
+namespace std {
+    export class error {
+        string message;
+    }
+
+    export class overflow {
+    }
+
+    export class allocation_failure {
+        usize amount;
+        usize alignment;
+
+        fn allocation_failure(usize amount, usize alignment)
+            : this.amount = amount, this.alignment = alignment {}
+    }
+
+    export class out_of_range {
+        usize index;
+        usize size;
+
+        fn out_of_range(usize index, usize size)
+            : this.index = index, this.size = size {}
+    }
+}

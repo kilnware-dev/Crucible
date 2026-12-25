@@ -1,0 +1,21 @@
+extern "C" fn puts(char* text) -> discard i32;
+
+class Item {
+    fn ~Item() { puts("destroy"); }
+}
+
+fn check(bool explicit) {
+    Item item;
+    if (explicit) {
+        item.~Item();
+        puts("leaving");
+        return;
+    }
+    puts("leaving");
+}
+
+fn main() -> i32 {
+    check(true);
+    check(false);
+    return 0;
+}

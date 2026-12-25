@@ -1,0 +1,8 @@
+fn main() -> i32 {
+    mut i32[2][3] matrix;
+    matrix[1][2] = 9;
+    if (matrix[0][2] != 0) { return 1; }
+    if (matrix[1][2] != 9) { return 2; }
+    if (#sizeof(i32[2][3]) != 6 * #sizeof(i32)) { return 3; }
+    return 0;
+}

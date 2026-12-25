@@ -1,0 +1,6 @@
+export class File {
+private:
+    i32 descriptor;
+public:
+    fn value(this) -> i32 { return 42; }
+}

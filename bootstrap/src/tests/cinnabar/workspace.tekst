@@ -1,0 +1,80 @@
+{
+    "activeFolder": "C:/Users/lefloysi/Documents/Projects/Crucible/bootstrap/src/tests/cinnabar",
+    "buildProfiles": {
+    },
+    "console": {
+        "height": 220,
+        "lastShell": {
+            "arguments": [
+            ],
+            "name": "Command Prompt 10.0.19045.6466",
+            "path": "C:/WINDOWS/system32/cmd.exe"
+        },
+        "tree": {
+            "active": true,
+            "selected": -1,
+            "tabs": [
+            ],
+            "type": "dock"
+        }
+    },
+    "explorerScroll": 0,
+    "folders": [
+        {
+            "browsePath": "C:/Users/lefloysi/Documents/Projects/Crucible/bootstrap/src/tests/cinnabar",
+            "collapsed": false,
+            "expanded": [
+            ],
+            "height": 722,
+            "path": "C:/Users/lefloysi/Documents/Projects/Crucible/bootstrap/src/tests/cinnabar",
+            "scroll": 0
+        }
+    ],
+    "format": "Tekst workspace",
+    "ignoredProjectFiles": [
+    ],
+    "layout": {
+        "active": true,
+        "selected": 0,
+        "tabs": [
+            {
+                "kind": "text",
+                "path": "C:/Users/lefloysi/Documents/Projects/Crucible/bootstrap/src/tests/cinnabar/session.cpp",
+                "view": {
+                    "anchor": 18975,
+                    "breadcrumbs": true,
+                    "cursor": 18975,
+                    "folds": [
+                    ],
+                    "hints": true,
+                    "horizontalScroll": 0,
+                    "minimap": true,
+                    "render": false,
+                    "renderView": {
+                        "anchor": 0,
+                        "cursor": 0,
+                        "horizontalScroll": 0,
+                        "verticalScroll": 0
+                    },
+                    "verticalScroll": 379,
+                    "wordWrap": false,
+                    "zoom": 11
+                }
+            }
+        ],
+        "type": "panel"
+    },
+    "problems": {
+        "width": 340
+    },
+    "projectConfiguration": {
+        "config": "",
+        "database": "",
+        "folders": {
+        }
+    },
+    "sidePanels": {
+        "leftWidth": 240,
+        "rightWidth": 240
+    }
+}

@@ -1,0 +1,51 @@
+import <windows>;
+import <clib>;
+
+namespace std {
+    // All values use integer nanoseconds. Clock domains are distinct.
+    export class duration {
+        fn duration() {}
+        fn duration(i128 nanoseconds) : this.count = nanoseconds {}
+        fn nanoseconds(this) -> i128 { return this.count; }
+        i128 count;
+    }
+
+    export class timepoint {
+        fn timepoint() {}
+        fn timepoint(i128 nanoseconds) : this.count = nanoseconds {}
+        fn nanoseconds(this) -> i128 { return this.count; }
+        i128 count;
+    }
+
+    export class timestamp {
+        fn timestamp() {}
+        fn timestamp(i128 nanoseconds) : this.count = nanoseconds {}
+        fn nanoseconds(this) -> i128 { return this.count; }
+        i128 count;
+    }
+
+    export class timespan {
+        fn timespan(timepoint first, timepoint last) : this.first = first, this.last = last {}
+        fn start(this) -> timepoint { return this.first; }
+        fn end(this) -> timepoint { return this.last; }
+        fn elapsed(this) -> duration { return duration(this.last.nanoseconds() - this.first.nanoseconds()); }
+        timepoint first;
+        timepoint last;
+    }
+    // @GPT : Should be ::now and ::utc
+    export fn monotonic_now() -> timepoint {
+        i64 ticks;
+        i64 frequency;
+        if (win32::QueryPerformanceFrequency(&frequency) == win32::BOOL::FALSE || frequency <= 0) { clib::abort(); }
+        if (win32::QueryPerformanceCounter(&ticks) == win32::BOOL::FALSE) { clib::abort(); }
+        return timepoint(((i128)ticks * (i128)1000000000) / (i128)frequency);
+    }
+
+    // @GPT : why do you keep using win32 in the fucking public source...
+    export fn utc_now() -> timestamp {
+        u64 ticks;
+        win32::GetSystemTimePreciseAsFileTime(&ticks);
+        // @GPT : Explain your magic numbers. put them on the stack first
+        return timestamp(((i128)ticks - (i128)116444736000000000) * (i128)100);
+    }
+}

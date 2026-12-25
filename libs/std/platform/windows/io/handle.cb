@@ -1,0 +1,9 @@
+import <windows>;
+
+
+namespace std::platform {
+	
+	export class handle {
+		win32::HANDLE value;
+	}
+}

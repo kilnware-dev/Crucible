@@ -1,0 +1,8 @@
+class object {
+  private:
+    using value_t = i32;
+}
+fn main() -> i32 {
+    object::value_t value = 0;
+    return value;
+}

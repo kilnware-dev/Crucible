@@ -1,0 +1,13 @@
+class Foo {
+    fn test(this) = delete;
+}
+
+template<typename T>
+requires concept { fn T::test(this); }
+fn use(T& value) {}
+
+fn main() -> i32 {
+    Foo foo;
+    use(foo);
+    return 0;
+}

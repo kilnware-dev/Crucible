@@ -1,0 +1,4 @@
+include "outer.cb";
+include "provider.cb";
+import "outer.cb";
+fn main() -> i32 { io::sink s; return s.value(); }

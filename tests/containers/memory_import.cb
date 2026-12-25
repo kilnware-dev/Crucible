@@ -1,0 +1,13 @@
+include <std>;
+import <std::memory>;
+import <std::error>;
+
+fn exercise() -> void | std::allocation_failure {
+    mut char* storage = (mut char*)(std::malloc(16, #alignof(char)) ?? (mut void*));
+    std::free(storage);
+}
+
+fn main() -> i32 {
+    discard exercise();
+    return 0;
+}

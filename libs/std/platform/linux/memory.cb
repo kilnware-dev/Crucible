@@ -1,0 +1,26 @@
+import <clib>;
+import <std::error>;
+
+namespace std {
+    export fn malloc(usize bytes, usize alignment) -> mut void* | allocation_failure {
+        if (alignment == 0) { return allocation_failure(bytes, alignment); }
+        usize remaining = alignment;
+        while (remaining > 1) {
+            if (remaining % 2 != 0) { return allocation_failure(bytes, alignment); }
+            remaining = remaining / 2;
+        }
+        usize actual = bytes;
+        if (actual == 0) { actual = 1; }
+        usize remainder = actual % alignment;
+        if (remainder != 0) {
+            usize padding = alignment - remainder;
+            if (actual > usize::max - padding) { return allocation_failure(bytes, alignment); }
+            actual += padding;
+        }
+        mut void* storage = clib::aligned_alloc(alignment, actual);
+        if (storage == nullptr) { return allocation_failure(bytes, alignment); }
+        return storage;
+    }
+
+    export fn free(mut void* storage) { clib::free(storage); }
+}

@@ -1,0 +1,12 @@
+module amalgam {
+    module widget {
+        include "widget.cb";
+        import "widget.cb";
+    }
+    module bytes {
+        include "bytes.cb";
+        import "bytes.cb";
+    }
+}
+import <amalgam::widget>;
+fn main() -> i32 { return amalgam::bytes::secret(); }

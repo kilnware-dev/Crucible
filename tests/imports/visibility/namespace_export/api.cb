@@ -1,0 +1,1 @@
+namespace std::io { export fn value() -> i32 { return 42; } }

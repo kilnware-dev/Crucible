@@ -1,0 +1,11 @@
+namespace clib {
+    export extern "C" fn memcpy(mut void* destination, void* source, usize size) -> discard mut void*;
+    export extern "C" fn memmove(mut void* destination, void* source, usize size) -> discard mut void*;
+    export extern "C" fn memset(mut void* destination, i32 value, usize size) -> discard mut void*;
+    export extern "C" fn memcmp(void* lhs, void* rhs, usize size) -> i32;
+	export extern "C" fn puts(char* text) -> discard i32;
+	export extern "C" fn fopen(char* path, char* mode) -> mut void*;
+	export extern "C" fn fclose(mut void* stream) -> discard i32;
+	export extern "C" fn malloc(usize size) -> mut void*;
+	export extern "C" fn free(mut void* ptr);
+}

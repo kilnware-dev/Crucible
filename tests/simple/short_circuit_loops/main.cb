@@ -1,0 +1,26 @@
+fn probe(mut i32& calls) -> bool { calls += 1; return true; }
+
+fn main() -> i32 {
+    mut i32 calls = 0;
+    mut i32 count = 0;
+    while (count < 4 && (count < 4 || probe(@calls))) {
+        ++count;
+        if (count == 2) { continue; }
+    }
+    if (count != 4) { return 1; }
+    while (false && probe(@calls)) { return 2; }
+
+    mut i32 total = 0;
+    for (mut i32 i = 0; i < 5 && (i < 5 || probe(@calls)); ++i) {
+        if (i == 1) { continue; }
+        if (i == 4) { break; }
+        total += i;
+    }
+    if (total != 5) { return 3; }
+    for (mut i32 j = 0; j < 1 || false && probe(@calls); ++j) {
+        ++total;
+    }
+    if (total != 6) { return 4; }
+    if (calls != 0) { return 5; }
+    return 0;
+}

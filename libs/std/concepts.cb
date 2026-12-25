@@ -1,0 +1,25 @@
+namespace std {
+    // @GPT : We need intrisics for... hmm. we need them for trivially etc.
+    export template<typename value_t, typename... argument_t>
+    concept constructible {
+        // @GPT : I added var to all of these so it matches because they can raise anything they want.
+        fn value_t::value_t(argument_t...) ! var;
+    }
+    export template<typename value_t>
+    concept movable {
+        fn value_t::value_t(value_t$) ! var;
+    }
+    export template<typename value_t>
+    concept copyable {
+        fn value_t::value_t(value_t&) ! var;
+    }
+    // @GPT : These go in different files
+    export template<typename value_t>
+    concept source {
+    	fn value_t::read_bytes(span<const byte>) -> usize;
+    }
+    export template<typename value_t>
+    concept sink {
+    	fn value_t::write_bytes(span<byte>) -> void;
+    }
+}

@@ -1,0 +1,12 @@
+class Value {
+    fn ~Value() {}
+}
+class Receiver {
+    fn accept(this, Value value) {}
+}
+fn main() -> i32 {
+    Receiver receiver;
+    Value value;
+    receiver.accept(value);
+    return 0;
+}

@@ -1,0 +1,179 @@
+[responsibility_transfer]
+source = "responsibility_transfer.cb"
+run = { exit = 0, stdout = "consume\ndestroy\nafter\n" }
+
+[explicit_discharge]
+source = "explicit_discharge.cb"
+run = { exit = 0, stdout = "destroy\nafter explicit\nafter scope\n" }
+
+[member_order]
+source = "member_order.cb"
+run = { exit = 0, stdout = "owner\nsecond\nfirst\n" }
+
+[array_order]
+source = "array_order.cb"
+run = { exit = 0, stdout = "three\ntwo\none\n" }
+
+[temporary_cleanup]
+source = "temporary_cleanup.cb"
+run = { exit = 0, stdout = "inspect\ndestroy\nafter\n" }
+
+[abandonment]
+source = "abandonment.cb"
+run = { exit = 0, stdout = "after\n" }
+
+[surviving_subobjects]
+source = "surviving_subobjects.cb"
+run = { exit = 0, stdout = "abandoned\n" }
+
+[member_relocation]
+source = "member_relocation.cb"
+run = { exit = 0, stdout = "move distinct\ndestroy 11\ndestroy 11\nrestored\ndestroy 11\n" }
+
+[abandon_non_reference]
+source = "abandon_non_reference.cb"
+reject = "CAT1006"
+
+[member_consumption]
+source = "member_consumption.cb"
+run = { exit = 0, stdout = "accept\ndestroy\nafter\n" }
+
+[conditional_discharge]
+source = "conditional_discharge.cb"
+run = { exit = 0, stdout = "destroy\nleaving\nleaving\ndestroy\n" }
+
+[multidimensional_array]
+source = "multidimensional_array.cb"
+run = { exit = 0 }
+
+[array_zero_bound]
+source = "array_zero_bound.cb"
+run = { exit = 0, stdout = "" }
+
+[implicit_member_copy]
+source = "implicit_member_copy.cb"
+reject = "CAT1006"
+
+[implicit_free_copy]
+source = "implicit_free_copy.cb"
+reject = "CAT1006"
+
+[explicit_free_transfer]
+source = "explicit_free_transfer.cb"
+run = { exit = 0, stdout = "accept\ndestroy\nafter\n" }
+
+[constructor_no_default]
+source = "constructor_no_default.cb"
+reject = { code = "CAT1006", message = "constructor" }
+
+[constructor_explicit_default]
+source = "constructor_explicit_default.cb"
+run = { exit = 0 }
+
+[constructor_private]
+source = "constructor_private.cb"
+reject = "CAT1006"
+
+[constructor_private_expression]
+source = "constructor_private_expression.cb"
+reject = "CAT1006"
+
+[constructor_private_defaulted]
+source = "constructor_private_defaulted.cb"
+reject = "CAT1006"
+
+[constructor_deleted_default]
+source = "constructor_deleted_default.cb"
+reject = "CAT1006"
+
+[constructor_member_no_default]
+source = "constructor_member_no_default.cb"
+reject = "CAT1006"
+
+[program_storage]
+source = "program_storage.cb"
+run = { exit = 0, stdout = "global constructed\nclass constructed\nmain\nlocal constructed\nmain done\nlocal destroyed\nclass destroyed\nglobal destroyed\n" }
+
+[shared_lazy]
+source = "shared_lazy.cb"
+run = { exit = 0, stdout = "" }
+
+[shared_private]
+source = "shared_private.cb"
+reject = "CAT1006"
+
+[global_duplicate]
+source = "global_duplicate.cb"
+reject = "CAT1006"
+
+[global_pointer]
+source = "global_pointer.cb"
+run = { exit = 0 }
+
+[shared_retry]
+source = "shared_retry.cb"
+run = { exit = 0, stdout = "attempt\nattempt\nconstructed\nmain done\ndestroyed\n" }
+
+[global_initialization]
+source = "global_initialization.cb"
+run = { exit = 0 }
+
+[generated_explicit_copy]
+source = "generated_explicit_copy.cb"
+run = { exit = 0 }
+
+[custom_explicit_copy]
+source = "custom_explicit_copy.cb"
+run = { exit = 0 }
+
+[constructor_generated_copy]
+source = "constructor_generated_copy.cb"
+run = { exit = 0 }
+
+[destructor_no_copy]
+source = "destructor_no_copy.cb"
+reject = "CAT1006"
+
+[member_deleted_copy]
+source = "member_deleted_copy.cb"
+reject = "CAT1006"
+
+[defaulted_copy]
+source = "defaulted_copy.cb"
+run = { exit = 0 }
+
+[defaulted_move]
+source = "defaulted_move.cb"
+run = { exit = 0 }
+
+[deleted_move]
+source = "deleted_move.cb"
+reject = "CAT1006"
+
+[nontrivial_copy_inferred]
+source = "nontrivial_copy_inferred.cb"
+reject = "CAT1006"
+
+[nontrivial_copy_return]
+source = "nontrivial_copy_return.cb"
+reject = "CAT1006"
+
+[nontrivial_copy_assignment]
+source = "nontrivial_copy_assignment.cb"
+reject = "CAT1006"
+
+[recursive_copy_rejected]
+source = "recursive_copy_rejected.cb"
+reject = "CAT1006"
+
+[tagged_copy_move]
+source = "tagged_copy_move.cb"
+run = { exit = 0 }
+
+[custom_implicit_copy]
+source = "custom_implicit_copy.cb"
+run = { exit = 0 }
+
+[destructor_defaulted_copy]
+source = "destructor_defaulted_copy.cb"
+run = { exit = 0 }

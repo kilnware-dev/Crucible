@@ -1,0 +1,3 @@
+module library {
+    export fn secret() -> i32 { return 42; }
+}

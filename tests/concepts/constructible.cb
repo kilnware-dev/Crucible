@@ -1,0 +1,13 @@
+class object {
+    fn object(i32 first, bool second) {}
+}
+template<typename value_t, typename... argument_t>
+concept constructible {
+    fn value_t::value_t(argument_t...);
+}
+template<typename value_t> requires constructible<value_t, i32, bool>
+fn check(value_t* value) -> i32 { return 0; }
+fn main() -> i32 {
+    object value(1, true);
+    return check(&value);
+}

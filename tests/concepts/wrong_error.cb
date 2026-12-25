@@ -1,0 +1,11 @@
+include <std>;
+import <std>;
+
+class Foo {
+    fn to_string(this) -> std::string | std::overflow { return std::overflow(); }
+}
+fn main() -> i32 {
+    Foo foo;
+    discard std::to_string(foo);
+    return 0;
+}

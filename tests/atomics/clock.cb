@@ -1,0 +1,12 @@
+include <std>;
+import <std::chrono>;
+fn main() -> i32 {
+    std::timepoint first = std::monotonic_now();
+    std::timepoint last = std::monotonic_now();
+    std::timespan interval(first, last);
+    std::duration elapsed = interval.elapsed();
+    if (elapsed.nanoseconds() < 0) { return 1; }
+    std::timestamp now = std::utc_now();
+    if (now.nanoseconds() <= 0) { return 2; }
+    return 0;
+}

@@ -1,0 +1,24 @@
+include <std>;
+
+concept Windows { typename std::platform::Windows; }
+concept Linux { typename std::platform::Linux; }
+
+meta if (Windows) {
+    import <std::desktop>;
+    fn main() -> i32 {
+        discard std::desktop::window("Invalid", 0, 0) ?? {
+            case std::desktop::invalid_dimensions: return 0;
+            default: return 2;
+        };
+        return 3;
+    }
+} else if (Linux) {
+    fn main() -> i32 {
+        mut std::os::event_queue queue;
+        mut std::window window;
+        @window.open(@queue, "Invalid", 0, 0);
+        if (window.alive()) { return 1; }
+        @window.close();
+        return 0;
+    }
+}

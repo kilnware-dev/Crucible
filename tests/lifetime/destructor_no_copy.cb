@@ -1,0 +1,2 @@
+class Value { i32 n; fn ~Value() {} }
+fn main() -> i32 { Value a; Value b(a); return 0; }

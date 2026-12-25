@@ -1,0 +1,9 @@
+module amalgam {
+    namespace amalgam {
+        include "widget.cb";
+        import "widget.cb";
+        fn answer() -> i32 { return value(); }
+    }
+}
+import <amalgam>;
+fn main() -> i32 { return amalgam::answer(); }

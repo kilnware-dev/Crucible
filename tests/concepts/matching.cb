@@ -1,0 +1,21 @@
+class Value {
+    fn read(this, i32 index) -> i32 { return index; }
+    fn write(mut this, i32 index) -> i32 { return index; }
+    fn borrow(auto this) -> auto(this) i32& { return this.value; }
+    fn create(i32 n) -> i32 { return n; }
+    i32 value;
+}
+
+template<typename T>
+requires concept {
+    fn T::read(this, i32 index) -> i32;
+    fn T::write(mut this, i32 index) -> i32;
+    fn T::borrow(this) -> i32&;
+    fn T::create(i32 n) -> i32;
+}
+fn apply(T& value) -> i32 { return value.read(7); }
+
+fn main() -> i32 {
+    Value value;
+    return apply(value) - 7;
+}

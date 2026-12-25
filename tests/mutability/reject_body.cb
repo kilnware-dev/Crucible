@@ -1,0 +1,8 @@
+fn change(auto i32& value) {
+    value = 2;
+}
+fn main() -> i32 {
+    const i32 value = 1;
+    change(value);
+    return 0;
+}

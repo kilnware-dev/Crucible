@@ -1,0 +1,8 @@
+import "error.cb";
+import "string.cb";
+
+export fn usize::to_string(usize value) -> std::string | std::allocation_failure | std::overflow {
+	std::string result;
+	@result.append("0") ?? void;
+	return $result;
+}

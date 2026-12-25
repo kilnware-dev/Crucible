@@ -1,0 +1,5 @@
+include "left.cb";
+include "right.cb";
+import "left.cb";
+import "right.cb";
+fn main() -> i32 { return value(); }

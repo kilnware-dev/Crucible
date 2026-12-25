@@ -1,0 +1,104 @@
+{
+    "activeFolder": "C:/Users/lefloysi/Documents/Projects/Crucible/tests",
+    "buildProfiles": {
+    },
+    "console": {
+        "height": 220,
+        "lastShell": {
+            "arguments": [
+            ],
+            "name": "Command Prompt 10.0.19045.6466",
+            "path": "C:/WINDOWS/system32/cmd.exe"
+        },
+        "tree": {
+            "active": true,
+            "selected": -1,
+            "tabs": [
+            ],
+            "type": "dock"
+        }
+    },
+    "explorerScroll": 0,
+    "folders": [
+        {
+            "browsePath": "C:/Users/lefloysi/Documents/Projects/Crucible/tests",
+            "collapsed": false,
+            "expanded": [
+            ],
+            "height": 722,
+            "path": "C:/Users/lefloysi/Documents/Projects/Crucible/tests",
+            "scroll": 0
+        }
+    ],
+    "format": "Tekst workspace",
+    "ignoredProjectFiles": [
+    ],
+    "layout": {
+        "active": true,
+        "selected": 1,
+        "tabs": [
+            {
+                "kind": "text",
+                "path": "C:/Users/lefloysi/Documents/Projects/Crucible/tests/suite.toml",
+                "view": {
+                    "anchor": 0,
+                    "breadcrumbs": true,
+                    "cursor": 0,
+                    "folds": [
+                    ],
+                    "hints": true,
+                    "horizontalScroll": 0,
+                    "minimap": true,
+                    "render": false,
+                    "renderView": {
+                        "anchor": 0,
+                        "cursor": 0,
+                        "horizontalScroll": 0,
+                        "verticalScroll": 0
+                    },
+                    "verticalScroll": 875,
+                    "wordWrap": false,
+                    "zoom": 11
+                }
+            },
+            {
+                "kind": "text",
+                "path": "C:/Users/lefloysi/Documents/Projects/Crucible/tests/run.py",
+                "view": {
+                    "anchor": 11376,
+                    "breadcrumbs": true,
+                    "cursor": 11376,
+                    "folds": [
+                    ],
+                    "hints": true,
+                    "horizontalScroll": 0,
+                    "minimap": true,
+                    "render": false,
+                    "renderView": {
+                        "anchor": 0,
+                        "cursor": 0,
+                        "horizontalScroll": 0,
+                        "verticalScroll": 0
+                    },
+                    "verticalScroll": 205,
+                    "wordWrap": false,
+                    "zoom": 11
+                }
+            }
+        ],
+        "type": "panel"
+    },
+    "problems": {
+        "width": 340
+    },
+    "projectConfiguration": {
+        "config": "",
+        "database": "",
+        "folders": {
+        }
+    },
+    "sidePanels": {
+        "leftWidth": 240,
+        "rightWidth": 240
+    }
+}

@@ -1,0 +1,8 @@
+class Box {
+    fn Box(Box& input) = delete;
+}
+fn main() -> i32 {
+    Box original;
+    discard Box(original);
+    return 0;
+}

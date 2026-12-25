@@ -1,0 +1,6 @@
+enum class A : u32 { X = 1 };
+enum class B : u32 { X = 1 };
+fn main() -> i32 {
+    A a = A::X;
+    switch (a) { case B::X: return 1; default: return 0; }
+}

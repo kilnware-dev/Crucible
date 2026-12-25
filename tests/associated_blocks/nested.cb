@@ -1,0 +1,22 @@
+class Item {
+    i32 n;
+    fn set(mut this, i32 value) { this.n = value; }
+    fn run(mut this) -> i32 {
+        var outer = this;
+        var item = Item() {
+            @this.set(2);
+            mut Item& associated = this;
+            var inner = Item() {
+                @this.set(3);
+                associated.n = associated.n + 4;
+                outer.n = 9;
+            };
+            this.n = this.n + inner.n;
+        };
+        return item.n + this.n;
+    }
+}
+fn main() -> i32 {
+    Item item = Item() { this.n = 0; };
+    return @item.run() - 18;
+}

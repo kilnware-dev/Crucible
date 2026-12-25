@@ -1,0 +1,4 @@
+concept Absent { typename test_environment::NeverPresent; }
+meta if (Absent) { fn selected() -> i32 { return unknown_function(); } }
+else { fn selected() -> i32 { return 46; } }
+fn main() -> i32 { return selected(); }

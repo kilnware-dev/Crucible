@@ -1,0 +1,347 @@
+#include "intermediate/native_symbol.hpp"
+#include "core/intrinsic.hpp"
+#include <llvm/IR/Intrinsics.h>
+#include <set>
+#include "backend/llvm/lowering.hpp"
+
+#include <llvm/ADT/APInt.h>
+#include <llvm/ADT/SmallVector.h>
+#include <llvm/Support/ConvertUTF.h>
+#include <llvm/TargetParser/Triple.h>
+#include <llvm/ADT/StringRef.h>
+#include <llvm/IR/BasicBlock.h>
+#include <llvm/IR/Constants.h>
+#include <llvm/IR/Function.h>
+#include <llvm/IR/Verifier.h>
+
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace backend {
+
+llvm_lowerer::llvm_lowerer(const intermediate::Program& program, llvm::Module& module, llvm::LLVMContext& context,
+                           const IdentifierTable& identifiers)
+    : program(program), module(module), context(context), identifiers(identifiers) {}
+
+frontend::Token::Kind llvm_lowerer::builtin_kind(const intermediate::Type& type) const noexcept {
+    const intermediate::ClassDefinition* definition = program.find(type.class_type);
+    return definition == nullptr ? frontend::Token::Kind::none : definition->builtin_type;
+}
+
+llvm::Type* llvm_lowerer::lower_type(const intermediate::Type& type) const {
+    if (const auto* definition = program.find(type.class_type); definition && definition->function_signature) {
+        if (type.pointer_depth) return llvm::PointerType::get(context, 0);
+        return nullptr; // function signatures are not object types
+    }
+    if (type.pointer_depth) return llvm::PointerType::get(context, 0);
+    if (const auto* definition = program.find(type.class_type); definition && definition->array_count) {
+        auto* element = lower_type(definition->array_element);
+        return element ? llvm::ArrayType::get(element, definition->array_count) : nullptr;
+    }
+    llvm::Type* lowered = nullptr;
+    const frontend::Token::Kind builtin = builtin_kind(type);
+    if (builtin == frontend::Token::Kind::none) {
+        const auto definition = classes.find(type.class_type);
+        lowered = definition == classes.end() ? nullptr : definition->second;
+    } else {
+        switch (builtin) {
+    case frontend::Token::Kind::kw_void: lowered = llvm::Type::getVoidTy(context); break;
+    case frontend::Token::Kind::kw_bool: lowered = llvm::Type::getInt1Ty(context); break;
+    case frontend::Token::Kind::kw_i08:
+    case frontend::Token::Kind::kw_u08:
+    case frontend::Token::Kind::kw_char: lowered = llvm::Type::getInt8Ty(context); break;
+    case frontend::Token::Kind::kw_i16:
+    case frontend::Token::Kind::kw_u16:
+    case frontend::Token::Kind::kw_wchar: lowered = llvm::Type::getInt16Ty(context); break;
+    case frontend::Token::Kind::kw_i32:
+    case frontend::Token::Kind::kw_u32:
+    case frontend::Token::Kind::kw_wwchar: lowered = llvm::Type::getInt32Ty(context); break;
+    case frontend::Token::Kind::kw_i64:
+    case frontend::Token::Kind::kw_u64: lowered = llvm::Type::getInt64Ty(context); break;
+    case frontend::Token::Kind::kw_i128:
+    case frontend::Token::Kind::kw_u128: lowered = llvm::IntegerType::get(context, 128); break;
+    case frontend::Token::Kind::kw_f32: lowered = llvm::Type::getFloatTy(context); break;
+    case frontend::Token::Kind::kw_f64: lowered = llvm::Type::getDoubleTy(context); break;
+    case frontend::Token::Kind::kw_ptrdiff:
+    case frontend::Token::Kind::kw_usize:
+        lowered = llvm::IntegerType::get(context, module.getDataLayout().getPointerSizeInBits());
+        break;
+    default: return nullptr;
+        }
+    }
+    if (lowered == nullptr) {
+        return nullptr;
+    }
+    for (u32 depth = 0; depth < type.pointer_depth; ++depth) {
+        lowered = llvm::PointerType::get(context, 0);
+    }
+    return lowered;
+}
+
+bool llvm_lowerer::is_signed_integer(frontend::Token::Kind type) const noexcept {
+    switch (type) {
+    case frontend::Token::Kind::kw_i08:
+    case frontend::Token::Kind::kw_i16:
+    case frontend::Token::Kind::kw_i32:
+    case frontend::Token::Kind::kw_i64:
+    case frontend::Token::Kind::kw_i128:
+    case frontend::Token::Kind::kw_ptrdiff:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool llvm_lowerer::is_floating(frontend::Token::Kind type) const noexcept {
+    return type == frontend::Token::Kind::kw_f32 || type == frontend::Token::Kind::kw_f64;
+}
+
+std::string llvm_lowerer::decode_string_literal(std::string_view spelling) const {
+    const usize opening_quote = spelling.find('"');
+    if (opening_quote == std::string_view::npos || spelling.size() <= opening_quote + 1 || spelling.back() != '"') {
+        return {};
+    }
+
+    std::string decoded;
+    decoded.reserve(spelling.size() - opening_quote - 2);
+
+    for (usize index = opening_quote + 1; index + 1 < spelling.size(); ++index) {
+        const char character = spelling[index];
+        if (character != '\\') {
+            decoded.push_back(character);
+            continue;
+        }
+
+        if (++index + 1 >= spelling.size()) {
+            return {};
+        }
+
+        switch (spelling[index]) {
+        case '\'': decoded.push_back('\''); break;
+        case '"': decoded.push_back('"'); break;
+        case '?': decoded.push_back('?'); break;
+        case '\\': decoded.push_back('\\'); break;
+        case 'a': decoded.push_back('\a'); break;
+        case 'b': decoded.push_back('\b'); break;
+        case 'f': decoded.push_back('\f'); break;
+        case 'n': decoded.push_back('\n'); break;
+        case 'r': decoded.push_back('\r'); break;
+        case 't': decoded.push_back('\t'); break;
+        case 'v': decoded.push_back('\v'); break;
+        default: decoded.push_back(spelling[index]); break;
+        }
+    }
+
+    return decoded;
+}
+
+core::Result<void> llvm_lowerer::declare_classes() {
+    for (const intermediate::ClassDefinition& definition : program.classes) {
+        if (definition.builtin_type != frontend::Token::Kind::none || definition.function_signature || definition.array_count) {
+            continue;
+        }
+        const std::string name = "cinnabar." + std::string{identifiers.find(definition.name)} + "." +
+                                 std::to_string(definition.id.index());
+        llvm::StructType* generated = llvm::StructType::create(context, name);
+        classes.emplace(definition.id, generated);
+    }
+
+    return {};
+}
+
+core::Result<void> llvm_lowerer::lower_classes() {
+    for (const intermediate::ClassDefinition& definition : program.classes) {
+        if (definition.builtin_type != frontend::Token::Kind::none || definition.function_signature || definition.array_count) {
+            continue;
+        }
+        if (definition.incomplete) continue;
+        if (definition.result_type) {
+            std::vector<llvm::Type*> fields;
+            fields.reserve(definition.result_alternatives.size() + 1);
+            fields.push_back(llvm::Type::getInt32Ty(context));
+            for (usize index = 0; index < definition.result_alternatives.size(); ++index) {
+                llvm::Type* type = lower_type(program.result_storage_type({definition.id, 0}, index));
+                if (type == nullptr) {
+                    return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, definition.span,
+                                                       "LLVM cannot represent this result alternative"});
+                }
+                fields.push_back(type->isVoidTy() ? llvm::Type::getInt8Ty(context) : type);
+            }
+            classes.at(definition.id)->setBody(fields, false);
+            continue;
+        }
+
+        std::vector<llvm::Type*> fields;
+        fields.reserve(definition.fields.size());
+        for (const intermediate::ClassDefinition::Field& field : definition.fields) {
+            llvm::Type* type = lower_type(field.type);
+            if (type == nullptr || type->isVoidTy()) {
+                return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, field.span,
+                                                   "LLVM cannot represent this class field type"});
+            }
+
+            fields.push_back(type);
+        }
+
+        // Distinct empty objects must occupy distinct storage.
+        if (fields.empty()) fields.push_back(llvm::Type::getInt8Ty(context));
+        classes.at(definition.id)->setBody(fields, false);
+    }
+
+    return {};
+}
+
+llvm::CallingConv::ID calling_convention(const llvm::Module& module, std::string_view abi) {
+    if (abi == "\"system\"" && llvm::Triple(module.getTargetTriple()).isOSWindows()) {
+        const llvm::Triple triple(module.getTargetTriple());
+        if (triple.getArch() == llvm::Triple::x86) return llvm::CallingConv::X86_StdCall;
+        if (triple.getArch() == llvm::Triple::x86_64) return llvm::CallingConv::Win64;
+    }
+    return llvm::CallingConv::C;
+}
+
+std::string llvm_lowerer::function_name(const intermediate::Function& function) const {
+    const std::string source_name{identifiers.find(function.name)};
+    if (!function.native_symbol.empty())return function.native_symbol;
+    if (function.external || function.native_extern || !function.function_abi.empty()) {
+        const usize separator = source_name.rfind("::");
+        return separator == std::string::npos ? source_name : source_name.substr(separator + 2);
+    }
+    return intermediate::NativeMangler(program, identifiers).function(function) + "#" + std::to_string(function.id.index());
+}
+
+core::Result<void> llvm_lowerer::declare_functions() {
+    std::set<std::string> definitions;
+    for (const intermediate::Function& function : program.functions) {
+        std::vector<llvm::Type*> parameters;
+        parameters.reserve(function.parameters.size());
+        for (const intermediate::Function::Parameter& parameter : function.parameters) {
+            llvm::Type* type = lower_type(parameter.type);
+            if (type == nullptr || type->isVoidTy()) {
+                return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, parameter.span,
+                                                   "LLVM cannot represent this function parameter type"});
+            }
+
+            parameters.push_back(type);
+        }
+        llvm::Type* result = lower_type(function.return_type);
+        if (result == nullptr) {
+            return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, function.span,
+                                               "LLVM cannot represent this function result type"});
+        }
+
+        llvm::FunctionType* signature = llvm::FunctionType::get(result, parameters, false);
+        if (function.function_abi == core::intrinsic_binding) {
+            using I = core::Intrinsic;
+            const auto operation = core::find_intrinsic(identifiers.find(function.name));
+            const auto symbol = "$intrinsic." + intermediate::NativeMangler(program, identifiers).function(function);
+            auto* implementation = module.getFunction(symbol);
+            if (!implementation) {
+                implementation = llvm::Function::Create(signature, llvm::GlobalValue::InternalLinkage, symbol, module);
+                auto* entry = llvm::BasicBlock::Create(context, "entry", implementation);
+                llvm::IRBuilder<> builder(entry);
+                if (operation == I::PopulationCount) {
+                    auto* intrinsic = llvm::Intrinsic::getOrInsertDeclaration(&module, llvm::Intrinsic::ctpop, {result});
+                    builder.CreateRet(builder.CreateCall(intrinsic, {implementation->getArg(0)}));
+                } else {
+                    using O = llvm::AtomicOrdering;
+                    using R = llvm::AtomicRMWInst;
+                    const O orders[] = {O::Monotonic, O::Acquire, O::Release, O::AcquireRelease, O::SequentiallyConsistent};
+                    const bool cas = operation == I::AtomicCompareExchange;
+                    const bool fence = operation == I::AtomicFence;
+                    const bool load = operation == I::AtomicLoad;
+                    const bool store = operation == I::AtomicStore;
+                    auto* invalid = llvm::BasicBlock::Create(context, "invalid_order", implementation);
+                    auto* selector = implementation->getArg(cas ? 3 : parameters.size() - 1);
+                    auto* dispatch = builder.CreateSwitch(selector, invalid, 5);
+                    llvm::Type* element = fence ? nullptr : store ? parameters[1] : result;
+                    auto alignment = fence ? llvm::Align(1) : module.getDataLayout().getABITypeAlign(element);
+                    auto emit = [&](O success, O failure) {
+                        auto* address = implementation->getArg(0);
+                        if (fence) {
+                            builder.CreateFence(success);
+                            builder.CreateRetVoid();
+                        } else if (load) {
+                            auto* value = builder.CreateAlignedLoad(element, address, alignment);
+                            value->setAtomic(success);
+                            builder.CreateRet(value);
+                        } else if (store) {
+                            auto* value = builder.CreateAlignedStore(implementation->getArg(1), address, alignment);
+                            value->setAtomic(success);
+                            builder.CreateRetVoid();
+                        } else if (cas) {
+                            auto* pair = builder.CreateAtomicCmpXchg(address, implementation->getArg(1),
+                                implementation->getArg(2), alignment, success, failure);
+                            pair->setWeak(false);
+                            builder.CreateRet(builder.CreateExtractValue(pair, {0}));
+                        } else {
+                            auto opcode = R::Xchg;
+                            switch (operation) {
+                            case I::AtomicFetchAdd: opcode = R::Add; break;
+                            case I::AtomicFetchSub: opcode = R::Sub; break;
+                            case I::AtomicFetchAnd: opcode = R::And; break;
+                            case I::AtomicFetchOr: opcode = R::Or; break;
+                            case I::AtomicFetchXor: opcode = R::Xor; break;
+                            default: break;
+                            }
+                            builder.CreateRet(builder.CreateAtomicRMW(opcode, address, implementation->getArg(1),
+                                alignment, success));
+                        }
+                    };
+                    for (unsigned i = 0; i < 5; ++i) {
+                        if ((load && (i == 2 || i == 3)) || (store && (i == 1 || i == 3)) || (fence && i == 0)) continue;
+                        auto* block = llvm::BasicBlock::Create(context, "order", implementation);
+                        dispatch->addCase(builder.getInt8(i), block);
+                        builder.SetInsertPoint(block);
+                        if (!cas) { emit(orders[i], O::Monotonic); continue; }
+                        auto* failures = builder.CreateSwitch(implementation->getArg(4), invalid, 3);
+                        for (unsigned j : {0u, 1u, 4u}) {
+                            if (j == 1 && i != 1 && i != 3 && i != 4) continue;
+                            if (j == 4 && i != 4) continue;
+                            auto* branch = llvm::BasicBlock::Create(context, "failure_order", implementation);
+                            failures->addCase(builder.getInt8(j), branch);
+                            builder.SetInsertPoint(branch);
+                            emit(orders[i], orders[j]);
+                        }
+                    }
+                    builder.SetInsertPoint(invalid);
+                    auto* trap = llvm::Intrinsic::getOrInsertDeclaration(&module, llvm::Intrinsic::trap);
+                    builder.CreateCall(trap);
+                    builder.CreateUnreachable();
+                }
+            }
+            functions.emplace(function.id, implementation);
+            continue;
+        }
+        auto linkage = (function.program_lifetime_helper || function.anonymous_lambda) ? llvm::GlobalValue::InternalLinkage : (!program.library_name.empty() && !function.external && function.native_symbol.empty() && function.function_abi.empty())
+            ? llvm::GlobalValue::InternalLinkage:llvm::GlobalValue::ExternalLinkage;
+        const auto symbol = function_name(function);
+        if (!function.external && !definitions.insert(symbol).second)
+            return std::unexpected(core::Error(core::ErrorCode::SemanticError, function.span, "duplicate native function definition: "+symbol));
+        if (auto* existing = module.getFunction(symbol)) {
+            if ((function.external || function.native_extern || !function.function_abi.empty()) && existing->isDeclaration() && existing->getFunctionType() == signature && existing->getCallingConv() == calling_convention(module, function.function_abi)) {
+                if (!function.external) existing->setDLLStorageClass(llvm::GlobalValue::DefaultStorageClass);
+                functions.emplace(function.id, existing); continue;
+            }
+            return std::unexpected(core::Error(core::ErrorCode::SemanticError, function.span, "duplicate native function symbol: "+symbol));
+        }
+        if (module.getNamedValue(symbol))
+            return std::unexpected(core::Error(core::ErrorCode::SemanticError, function.span, "native symbol already names non-function storage: "+symbol));
+        llvm::Function* generated = llvm::Function::Create(signature, linkage, symbol, module);
+        if (generated == nullptr) {
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, function.span,
+                                               "could not declare the LLVM function"});
+        }
+
+        generated->setCallingConv(calling_convention(module, function.function_abi));
+#if defined(_WIN32)
+        if (function.external && function.dynamic_import)generated->setDLLStorageClass(llvm::GlobalValue::DLLImportStorageClass);
+#endif
+        functions.emplace(function.id, generated);
+    }
+    return {};
+}
+
+} // namespace backend

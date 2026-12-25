@@ -1,0 +1,15 @@
+include <std>;
+import <std::memory>;
+import <std::error>;
+import <std::vector>;
+import <std::string>;
+import <std::bytes>;
+import <std::io>;
+
+fn main() -> i32 {
+    std::vector<i32> values;
+    std::string text;
+    std::io::file file;
+    if (std::bytes::equal(nullptr, nullptr, 0)) { return 42; }
+    return 0;
+}

@@ -1,0 +1,11 @@
+class Value {
+    fn a(this) -> i32 { return 1; }
+    fn b(this) -> i32 { return 2; }
+}
+template<T> concept A { fn T::a(this) -> i32; }
+template<T> concept B { fn T::b(this) -> i32; }
+template<typename T> requires A<T> && B<T>
+fn choose(T value) -> i32;
+template<typename T> requires B<T> && A<T>
+fn choose(T value) -> i32 { return 7; }
+fn main() -> i32 { return choose(Value()); }

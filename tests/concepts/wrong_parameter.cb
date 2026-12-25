@@ -1,0 +1,13 @@
+class Foo {
+    fn test(this, i32 value) -> i32 { return value; }
+}
+
+template<typename T>
+requires concept { fn T::test(this, i64 value) -> i32; }
+fn accept(T& value) {}
+
+fn main() -> i32 {
+    Foo foo;
+    accept(foo);
+    return 0;
+}

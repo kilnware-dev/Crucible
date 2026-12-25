@@ -1,0 +1,26 @@
+fn operation(i32 which) -> void | i32 | bool {
+    if (which == 0) { return; }
+    if (which == 1) { return 7; }
+    return true;
+}
+fn forward(i32 which) -> void | i32 | bool {
+    operation(which) ?? {
+        case void: yield;
+        default err: return err;
+    };
+}
+fn check_void() -> i32 {
+    forward(0) ?? { case void: return 0; default: return 1; };
+}
+fn check_integer() -> i32 {
+    forward(1) ?? { case i32 value: return value; default: return 0; };
+}
+fn check_boolean() -> bool {
+    forward(2) ?? { case bool value: return value; default: return false; };
+}
+fn main() -> i32 {
+    if (check_void() != 0) { return 1; }
+    if (check_integer() != 7) { return 2; }
+    if (check_boolean() != true) { return 3; }
+    return 0;
+}

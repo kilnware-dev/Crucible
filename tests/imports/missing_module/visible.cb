@@ -1,0 +1,7 @@
+include "module.cb";
+import <sample>;
+fn main() -> i32 {
+    var window = sample::Window(1280, 720);
+    if (window.width != 1280 || window.height != 720) { return 1; }
+    return 0;
+}

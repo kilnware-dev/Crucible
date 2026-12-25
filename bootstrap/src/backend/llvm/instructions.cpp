@@ -1,0 +1,549 @@
+#include "core/integer_literal.hpp"
+#include "intermediate/native_symbol.hpp"
+#include <set>
+#include <algorithm>
+#include "backend/llvm/lowering.hpp"
+
+#include <llvm/ADT/APInt.h>
+#include <llvm/ADT/SmallVector.h>
+#include <llvm/Support/ConvertUTF.h>
+#include <llvm/TargetParser/Triple.h>
+#include <llvm/ADT/StringRef.h>
+#include <llvm/IR/BasicBlock.h>
+#include <llvm/IR/Constants.h>
+#include <llvm/IR/Function.h>
+#include <llvm/IR/Verifier.h>
+
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace backend {
+
+core::Result<llvm::Value*> llvm_lowerer::lower_instruction(const intermediate::Function::Instruction& instruction,
+                                                           llvm::IRBuilder<>& builder) {
+    if (instruction.kind == intermediate::Function::Instruction::Kind::SizeOf ||
+        instruction.kind == intermediate::Function::Instruction::Kind::AlignOf) {
+        auto* measured = lower_type(instruction.operand_type);
+        auto* result = lower_type(instruction.type);
+        if (!measured || !measured->isSized() || !result || !result->isIntegerTy())
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span,
+                                               "cannot measure this object type"});
+        const auto& layout = module.getDataLayout();
+        const auto amount = instruction.kind == intermediate::Function::Instruction::Kind::SizeOf
+            ? layout.getTypeAllocSize(measured).getFixedValue() : layout.getABITypeAlign(measured).value();
+        return llvm::ConstantInt::get(result, amount);
+    }
+    if (instruction.kind == intermediate::Function::Instruction::Kind::Integer) {
+        llvm::Type* type = lower_type(instruction.type);
+        if (type == nullptr || !type->isIntegerTy()) {
+            return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, instruction.span,
+                                               "integer literals currently require an integer result type"});
+        }
+
+        const unsigned width = llvm::cast<llvm::IntegerType>(type)->getBitWidth();
+        auto digits = instruction.integer;
+        const auto radix = core::normalize_integer_digits(digits);
+        const bool negative = !digits.empty() && digits.front() == '-';
+        if (negative || (!digits.empty() && digits.front() == '+')) digits.erase(0, 1);
+        llvm::APInt magnitude;
+        if (digits.empty() || llvm::StringRef(digits).getAsInteger(radix, magnitude) || magnitude.getActiveBits() > width)
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span, "invalid or out-of-range integer literal"});
+        auto value = magnitude.zextOrTrunc(width);
+        if (negative) value = -value;
+        return llvm::ConstantInt::get(context, value);
+    }
+    if (instruction.kind == intermediate::Function::Instruction::Kind::Floating) {
+        auto* type = lower_type(instruction.type);
+        if (!type || !type->isFloatingPointTy()) {
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span,
+                                               "floating literal requires a floating-point result type"});
+        }
+        return llvm::ConstantFP::get(type, llvm::StringRef{instruction.integer});
+    }
+    if (instruction.kind == intermediate::Function::Instruction::Kind::Boolean) {
+        llvm::Type* type = lower_type(instruction.type);
+        if (type == nullptr || !type->isIntegerTy(1)) {
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span,
+                                               "boolean literal requires the bool type"});
+        }
+
+        return llvm::ConstantInt::get(type, instruction.boolean ? 1 : 0);
+    }
+    if (instruction.kind == intermediate::Function::Instruction::Kind::NullPointer) {
+        llvm::Type* type = lower_type(instruction.type);
+        if (type == nullptr || !type->isPointerTy()) {
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span,
+                                               "nullptr requires a pointer IR type"});
+        }
+
+        return llvm::ConstantPointerNull::get(llvm::cast<llvm::PointerType>(type));
+    }
+    if (instruction.kind == intermediate::Function::Instruction::Kind::ZeroInitialize) {
+        llvm::Type* type = lower_type(instruction.type);
+        if (type == nullptr || type->isVoidTy() || type->isFunctionTy()) {
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span,
+                                               "IR zero initialization has an invalid value type"});
+        }
+        return llvm::Constant::getNullValue(type);
+    }
+    if (instruction.kind == intermediate::Function::Instruction::Kind::String) {
+        const std::string value = decode_string_literal(instruction.string_literal);
+        if (builtin_kind(instruction.type) == frontend::Token::Kind::kw_wchar) {
+            llvm::SmallVector<llvm::UTF16, 32> utf16;
+            if (!llvm::convertUTF8ToUTF16String(value, utf16))
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span, "invalid UTF-8 string literal"});
+            utf16.push_back(0);
+            auto* data = llvm::ConstantDataArray::get(context, llvm::ArrayRef<llvm::UTF16>(utf16));
+            auto* global = new llvm::GlobalVariable(module, data->getType(), true,
+                llvm::GlobalValue::PrivateLinkage, data, "wstring");
+            global->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+            return global;
+        }
+        return builder.CreateGlobalString(value, "string", 0, &module);
+    }
+
+    if (instruction.kind == intermediate::Function::Instruction::Kind::Parameter) {
+        llvm::Function* parent = builder.GetInsertBlock()->getParent();
+        if (instruction.parameter_index >= parent->arg_size()) {
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span,
+                                               "IR parameter index is outside the function signature"});
+        }
+
+        auto argument = parent->arg_begin();
+        std::advance(argument, static_cast<std::ptrdiff_t>(instruction.parameter_index));
+        return &*argument;
+    }
+
+    if (instruction.kind == intermediate::Function::Instruction::Kind::Load) {
+        if (instruction.arguments.size() != 1) {
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span,
+                                               "IR load instruction requires one pointer operand"});
+        }
+
+        const auto address = values.find(instruction.arguments.front());
+        llvm::Type* type = lower_type(instruction.type);
+        if (address == values.end() || type == nullptr || !address->second->getType()->isPointerTy()) {
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span,
+                                               "IR load instruction has an invalid pointer or result type"});
+        }
+
+        return builder.CreateLoad(type, address->second, "load");
+    }
+
+    if (instruction.kind == intermediate::Function::Instruction::Kind::GlobalAddress) {
+        auto* global = storage.at(instruction.field_index);
+        if (!global) return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span, "unknown program storage slot"});
+        return global;
+    }
+    if (instruction.kind == intermediate::Function::Instruction::Kind::RegisterDestruction) {
+        auto* signature = llvm::FunctionType::get(builder.getInt32Ty(), {builder.getPtrTy()}, false);
+        // The Windows CRT keeps a separate LIFO destructor list for each thread.
+        auto registration = module.getOrInsertFunction(instruction.boolean ? "__tlregdtor" : "atexit", signature);
+        builder.CreateCall(registration, {functions.at(instruction.callee)});
+        return static_cast<llvm::Value*>(nullptr);
+    }
+    if (instruction.kind == intermediate::Function::Instruction::Kind::Allocate) {
+        llvm::Type* type = lower_type(instruction.operand_type);
+        if (type == nullptr) {
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span,
+                                               "IR allocation has an invalid element type"});
+        }
+
+        if (instruction.boolean) {
+            // Raised class payloads outlive the raising stack frame.
+            const auto& layout = module.getDataLayout();
+            auto* size_type = layout.getIntPtrType(context);
+            auto* pointer = llvm::PointerType::getUnqual(context);
+            auto malloc = module.getOrInsertFunction("malloc",
+                llvm::FunctionType::get(pointer, {size_type}, false));
+            auto* size = llvm::ConstantInt::get(size_type, std::max<u64>(1, layout.getTypeAllocSize(type).getFixedValue()));
+            auto* address = builder.CreateCall(malloc, {size}, "failure.storage");
+            auto* parent = builder.GetInsertBlock()->getParent();
+            auto* failed = llvm::BasicBlock::Create(context, "failure.oom", parent);
+            auto* ready = llvm::BasicBlock::Create(context, "failure.ready", parent);
+            builder.CreateCondBr(builder.CreateIsNull(address), failed, ready);
+            builder.SetInsertPoint(failed);
+            auto abort = module.getOrInsertFunction("abort", llvm::FunctionType::get(builder.getVoidTy(), false));
+            builder.CreateCall(abort);
+            builder.CreateUnreachable();
+            builder.SetInsertPoint(ready);
+            return address;
+        }
+        return builder.CreateAlloca(type, nullptr, "local");
+    }
+
+    if (instruction.kind == intermediate::Function::Instruction::Kind::FreePayload) {
+        auto* pointer = llvm::PointerType::getUnqual(context);
+        auto free = module.getOrInsertFunction("free",
+            llvm::FunctionType::get(builder.getVoidTy(), {pointer}, false));
+        builder.CreateCall(free, {values.at(instruction.arguments.at(0))});
+        return static_cast<llvm::Value*>(nullptr);
+    }
+
+    if (instruction.kind == intermediate::Function::Instruction::Kind::FieldAddress) {
+        if (instruction.arguments.size() != 1) {
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span,
+                                               "IR field address requires one object pointer"});
+        }
+
+        const auto object = values.find(instruction.arguments.front());
+        llvm::Type* object_type = lower_type(instruction.operand_type);
+        if (object != values.end() && object_type && object_type->isArrayTy() && object->second->getType()->isPointerTy()) {
+            return builder.CreateGEP(object_type, object->second,
+                {builder.getInt32(0), builder.getInt64(instruction.field_index)}, "element.address");
+        }
+        if (object == values.end() || object_type == nullptr || !object_type->isStructTy() ||
+            !object->second->getType()->isPointerTy()) {
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span,
+                                               "IR field address has an invalid object or class type"});
+        }
+        return builder.CreateStructGEP(object_type, object->second,
+            static_cast<unsigned>(instruction.field_index), "field.address");
+    }
+
+    if (instruction.kind == intermediate::Function::Instruction::Kind::PointerOffset) {
+        if (instruction.arguments.size() != 2) {
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span,
+                                               "IR pointer offset requires a pointer and an integer index"});
+        }
+
+        const auto pointer = values.find(instruction.arguments[0]);
+        const auto index = values.find(instruction.arguments[1]);
+        llvm::Type* element_type = lower_type(instruction.operand_type);
+        if (pointer == values.end() || index == values.end() || element_type == nullptr ||
+            !pointer->second->getType()->isPointerTy() || !index->second->getType()->isIntegerTy()) {
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span,
+                                               "IR pointer offset has an invalid pointer, index, or element type"});
+        }
+        return builder.CreateGEP(element_type, pointer->second, index->second, "element.address");
+    }
+
+    if (instruction.kind == intermediate::Function::Instruction::Kind::MakeResult) {
+        const auto definition = program.find(instruction.type.class_type);
+        llvm::Type* result_type = lower_type(instruction.type);
+        if (definition == nullptr || !definition->result_type || result_type == nullptr ||
+            instruction.result_alternative_index >= definition->result_alternatives.size()) {
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span,
+                                               "IR result construction has an invalid alternative"});
+        }
+
+        llvm::Value* result = llvm::UndefValue::get(result_type);
+        llvm::Value* tag = llvm::ConstantInt::get(llvm::Type::getInt32Ty(context),
+            instruction.result_alternative_index);
+        result = builder.CreateInsertValue(result, tag, 0, "result.tag");
+        if (!instruction.arguments.empty()) {
+            if (instruction.arguments.size() != 1) {
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span,
+                                                   "IR result construction requires at most one payload"});
+            }
+
+            const auto payload = values.find(instruction.arguments.front());
+            if (payload == values.end()) {
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span,
+                                                   "IR result construction refers to an undefined payload"});
+            }
+            result = builder.CreateInsertValue(result, payload->second,
+                instruction.result_alternative_index + 1, "result.payload");
+        }
+        return result;
+    }
+
+    if (instruction.kind == intermediate::Function::Instruction::Kind::ResultAlternativeCheck) {
+        if (instruction.arguments.size() != 1) {
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span,
+                                               "IR result alternative check requires one result value"});
+        }
+
+        const auto value = values.find(instruction.arguments.front());
+        const auto definition = program.find(instruction.operand_type.class_type);
+        if (value == values.end() || definition == nullptr || !definition->result_type ||
+            !value->second->getType()->isStructTy() ||
+            instruction.result_alternative_index >= definition->result_alternatives.size()) {
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span,
+                                               "IR result alternative check has invalid operands"});
+        }
+
+        llvm::Value* tag = builder.CreateExtractValue(value->second, 0, "result.tag");
+        llvm::Value* expected = llvm::ConstantInt::get(tag->getType(), instruction.result_alternative_index);
+        return builder.CreateICmpEQ(tag, expected, "result.matches");
+    }
+
+    if (instruction.kind == intermediate::Function::Instruction::Kind::ResultPayload) {
+        if (instruction.arguments.size() != 1) {
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span,
+                                               "IR result payload extraction requires one result value"});
+        }
+
+        const auto value = values.find(instruction.arguments.front());
+        const auto definition = program.find(instruction.operand_type.class_type);
+        if (value == values.end() || definition == nullptr || !definition->result_type ||
+            instruction.result_alternative_index >= definition->result_alternatives.size()) {
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span,
+                                               "IR result payload extraction has invalid operands"});
+        }
+
+        return builder.CreateExtractValue(value->second,
+            static_cast<unsigned>(instruction.result_alternative_index + 1), "result.payload");
+    }
+
+    if (instruction.kind == intermediate::Function::Instruction::Kind::Store) {
+        if (instruction.arguments.size() != 2) {
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span,
+                                               "IR store instruction requires an address and a value"});
+        }
+
+        const auto address = values.find(instruction.arguments[0]);
+        const auto value = values.find(instruction.arguments[1]);
+        if (address == values.end() || value == values.end() || !address->second->getType()->isPointerTy()) {
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span,
+                                               "IR store instruction has an invalid address or value"});
+        }
+
+        builder.CreateStore(value->second, address->second);
+        return static_cast<llvm::Value*>(nullptr);
+    }
+
+    if (instruction.kind == intermediate::Function::Instruction::Kind::Binary) {
+        if (instruction.arguments.size() != 2) {
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span,
+                                               "IR binary instruction requires two operands"});
+        }
+
+        const auto left = values.find(instruction.arguments[0]);
+        const auto right = values.find(instruction.arguments[1]);
+        if (left == values.end() || right == values.end()) {
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span,
+                                               "IR binary instruction refers to an undefined operand"});
+        }
+
+        const bool floating = is_floating(builtin_kind(instruction.operand_type));
+        const bool signed_integer = is_signed_integer(builtin_kind(instruction.operand_type));
+        const auto operation = instruction.operation;
+        if (operation == frontend::Token::Kind::punc_plus) {
+            return floating ? builder.CreateFAdd(left->second, right->second, "add") : builder.CreateAdd(left->second, right->second, "add", false, signed_integer);
+        }
+
+        if (operation == frontend::Token::Kind::punc_minus) {
+            return floating ? builder.CreateFSub(left->second, right->second, "sub") : builder.CreateSub(left->second, right->second, "sub", false, signed_integer);
+        }
+
+        if (operation == frontend::Token::Kind::punc_star) {
+            return floating ? builder.CreateFMul(left->second, right->second, "mul") : builder.CreateMul(left->second, right->second, "mul", false, signed_integer);
+        }
+
+        if (operation == frontend::Token::Kind::punc_slash) {
+            if (floating) {
+                return builder.CreateFDiv(left->second, right->second, "div");
+            }
+
+            return signed_integer ? builder.CreateSDiv(left->second, right->second, "div")
+                                  : builder.CreateUDiv(left->second, right->second, "div");
+        }
+
+        if (operation == frontend::Token::Kind::punc_percent) {
+            return signed_integer ? builder.CreateSRem(left->second, right->second, "rem")
+                                  : builder.CreateURem(left->second, right->second, "rem");
+        }
+
+        if (operation == frontend::Token::Kind::punc_ampersand) {
+            return builder.CreateAnd(left->second, right->second, "and");
+        }
+
+        if (operation == frontend::Token::Kind::punc_pipe) {
+            return builder.CreateOr(left->second, right->second, "or");
+        }
+
+        if (operation == frontend::Token::Kind::punc_caret) {
+            return builder.CreateXor(left->second, right->second, "xor");
+        }
+
+        if (operation == frontend::Token::Kind::punc_lchevron_lchevron) {
+            return builder.CreateShl(left->second, right->second, "shl");
+        }
+
+        if (operation == frontend::Token::Kind::punc_rchevron_rchevron) {
+            return signed_integer ? builder.CreateAShr(left->second, right->second, "shr")
+                                  : builder.CreateLShr(left->second, right->second, "shr");
+        }
+
+        if (operation == frontend::Token::Kind::punc_ampersandampersand) {
+            return builder.CreateAnd(left->second, right->second, "and");
+        }
+
+        if (operation == frontend::Token::Kind::punc_pipepipe) {
+            return builder.CreateOr(left->second, right->second, "or");
+        }
+
+        if (floating) {
+            if (operation == frontend::Token::Kind::punc_equalequal) {
+                return builder.CreateFCmpOEQ(left->second, right->second, "eq");
+            }
+
+            if (operation == frontend::Token::Kind::punc_exclamationequal) {
+                return builder.CreateFCmpONE(left->second, right->second, "ne");
+            }
+
+            if (operation == frontend::Token::Kind::punc_lchevron) {
+                return builder.CreateFCmpOLT(left->second, right->second, "lt");
+            }
+
+            if (operation == frontend::Token::Kind::punc_lchevron_equal) {
+                return builder.CreateFCmpOLE(left->second, right->second, "le");
+            }
+
+            if (operation == frontend::Token::Kind::punc_rchevron) {
+                return builder.CreateFCmpOGT(left->second, right->second, "gt");
+            }
+
+            if (operation == frontend::Token::Kind::punc_rchevron_equal) {
+                return builder.CreateFCmpOGE(left->second, right->second, "ge");
+            }
+        } else {
+            if (operation == frontend::Token::Kind::punc_equalequal) {
+                return builder.CreateICmpEQ(left->second, right->second, "eq");
+            }
+
+            if (operation == frontend::Token::Kind::punc_exclamationequal) {
+                return builder.CreateICmpNE(left->second, right->second, "ne");
+            }
+
+            if (operation == frontend::Token::Kind::punc_lchevron) {
+                return signed_integer ? builder.CreateICmpSLT(left->second, right->second, "lt")
+                                      : builder.CreateICmpULT(left->second, right->second, "lt");
+            }
+
+            if (operation == frontend::Token::Kind::punc_lchevron_equal) {
+                return signed_integer ? builder.CreateICmpSLE(left->second, right->second, "le")
+                                      : builder.CreateICmpULE(left->second, right->second, "le");
+            }
+
+            if (operation == frontend::Token::Kind::punc_rchevron) {
+                return signed_integer ? builder.CreateICmpSGT(left->second, right->second, "gt")
+                                      : builder.CreateICmpUGT(left->second, right->second, "gt");
+            }
+
+            if (operation == frontend::Token::Kind::punc_rchevron_equal) {
+                return signed_integer ? builder.CreateICmpSGE(left->second, right->second, "ge")
+                                      : builder.CreateICmpUGE(left->second, right->second, "ge");
+            }
+        }
+
+        return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, instruction.span,
+                                           "LLVM lowering does not support this binary operator"});
+    }
+
+    if (instruction.kind == intermediate::Function::Instruction::Kind::Conversion) {
+        if (instruction.arguments.size() != 1) {
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span,
+                                               "IR conversion instruction requires one operand"});
+        }
+
+        const auto operand = values.find(instruction.arguments.front());
+        if (operand == values.end()) {
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span,
+                                               "IR conversion refers to an undefined operand"});
+        }
+
+        llvm::Type* source = lower_type(instruction.operand_type);
+        llvm::Type* target = lower_type(instruction.type);
+        if (source == nullptr || target == nullptr) {
+            return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, instruction.span,
+                                               "LLVM cannot represent this conversion"});
+        }
+
+        if (target->isIntegerTy(1) && (source->isIntegerTy() || source->isPointerTy())) {
+            return builder.CreateICmpNE(operand->second, llvm::Constant::getNullValue(source), "truth");
+        }
+
+        if (source == target) {
+            return operand->second;
+        }
+
+        // The native target's pointer width determines the integer address representation.
+        // Narrow signed inputs are sign extended; pointer-to-integer casts zero extend or
+        // truncate the address bits. No lifetime or object provenance is established here.
+        if (source->isIntegerTy() && target->isPointerTy()) {
+            auto* address_type = module.getDataLayout().getIntPtrType(context);
+            auto* address = builder.CreateIntCast(operand->second, address_type,
+                is_signed_integer(builtin_kind(instruction.operand_type)), "address.bits");
+            return builder.CreateIntToPtr(address, target, "address.pointer");
+        }
+
+        if (source->isPointerTy() && target->isIntegerTy()) {
+            return builder.CreatePtrToInt(operand->second, target, "address.integer");
+        }
+
+        if (source->isIntegerTy() && target->isIntegerTy()) {
+            return builder.CreateIntCast(operand->second, target, is_signed_integer(builtin_kind(instruction.operand_type)), "cast");
+        }
+
+        if (source->isIntegerTy() && target->isFloatingPointTy()) {
+            return is_signed_integer(builtin_kind(instruction.operand_type))
+                ? builder.CreateSIToFP(operand->second, target, "cast") : builder.CreateUIToFP(operand->second, target, "cast");
+        }
+
+        if (source->isFloatingPointTy() && target->isIntegerTy()) {
+            return is_signed_integer(builtin_kind(instruction.type))
+                ? builder.CreateFPToSI(operand->second, target, "cast") : builder.CreateFPToUI(operand->second, target, "cast");
+        }
+
+        if (source->isFloatingPointTy() && target->isFloatingPointTy()) {
+            return builder.CreateFPCast(operand->second, target, "cast");
+        }
+
+        return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, instruction.span,
+                                           "LLVM cannot lower this conversion category"});
+    }
+
+    if (instruction.kind == intermediate::Function::Instruction::Kind::FunctionAddress) {
+        const auto callee = functions.find(instruction.callee);
+        if (callee == functions.end())
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span, "unknown function address"});
+        return callee->second;
+    }
+    if (instruction.kind == intermediate::Function::Instruction::Kind::IndirectCall) {
+        const auto* definition = program.find(instruction.operand_type.class_type);
+        if (!definition || !definition->function_signature || definition->signature_types.empty())
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span, "invalid indirect call signature"});
+        std::vector<llvm::Type*> parameters;
+        for (usize i = 1; i < definition->signature_types.size(); ++i)
+            parameters.push_back(lower_type(definition->signature_types[i]));
+        auto* signature = llvm::FunctionType::get(lower_type(definition->signature_types.front()), parameters, false);
+        std::vector<llvm::Value*> arguments;
+        for (usize i = 1; i < instruction.arguments.size(); ++i)
+            arguments.push_back(values.at(instruction.arguments[i]));
+        auto* call = builder.CreateCall(signature, values.at(instruction.arguments.front()), arguments,
+                                        signature->getReturnType()->isVoidTy() ? "" : "indirect.call");
+        call->setCallingConv(calling_convention(module, definition->function_abi));
+        return call;
+    }
+    if (instruction.kind != intermediate::Function::Instruction::Kind::Call) {
+        return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, instruction.span,
+                                           "LLVM lowering does not support this IR instruction"});
+    }
+
+    const auto callee = functions.find(instruction.callee);
+    if (callee == functions.end()) {
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span,
+                                           "IR call refers to an undeclared function instance"});
+    }
+
+    std::vector<llvm::Value*> arguments;
+    arguments.reserve(instruction.arguments.size());
+    for (intermediate::Value::ID argument : instruction.arguments) {
+        const auto value = values.find(argument);
+        if (value == values.end()) {
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span,
+                                               "IR call argument refers to an undefined value"});
+        }
+
+        arguments.push_back(value->second);
+    }
+    auto* call = builder.CreateCall(callee->second, arguments, callee->second->getReturnType()->isVoidTy() ? "" : "call");
+    call->setCallingConv(callee->second->getCallingConv());
+    return call;
+}
+
+} // namespace backend

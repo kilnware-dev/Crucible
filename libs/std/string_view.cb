@@ -1,0 +1,6 @@
+import <std::error>;
+import <std::string>;
+
+namespace std {
+	// @GPT : moved to string file please remove   
+}

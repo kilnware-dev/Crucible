@@ -1,0 +1,2 @@
+class std::io::sink {}
+fn main() -> i32 { return 0; }

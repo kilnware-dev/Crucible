@@ -1,0 +1,10 @@
+namespace demo {
+    export class Number { fn read(this, i32 index) -> i32 { return index; } }
+    export template<T> concept readable { fn T::read(this, i32) -> i32; }
+    namespace math {
+        export template<typename T, usize N> requires readable<T> class vec;
+        export template<typename T> requires readable<T> class vec<T, 2> { T x; T y; }
+        export template<typename T> using vec2 = vec<T, 2>;
+    }
+}
+fn main() -> i32 { demo::math::vec2<demo::Number> value; return value.x.read(0); }

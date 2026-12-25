@@ -1,0 +1,2 @@
+export extern fn value() -> i32;
+export extern fn value() -> i32;

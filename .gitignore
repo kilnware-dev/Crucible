@@ -6,6 +6,8 @@ build/
 .out/
 out/
 
+tests/__pycache__
+
 # Editor
 .vs/
 .obsidian/

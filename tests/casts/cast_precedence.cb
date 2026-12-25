@@ -1,0 +1,14 @@
+using Wide = i32;
+fn main() -> i32 {
+    u08 value = 200;
+    u08 two = 2;
+    u08* pointer = &value;
+    if ((Wide)value * (Wide)two != 400) { return 1; }
+    if ((Wide)(value * two) != 144) { return 2; }
+    if ((Wide)*pointer != 200) { return 3; }
+    u16 outside = 257;
+    if ((Wide)(u08)outside != 1) { return 4; }
+    if ((value) + two != 202) { return 5; }
+    if ((Wide)(value) != 200) { return 6; }
+    return 0;
+}

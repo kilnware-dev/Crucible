@@ -1,0 +1,19 @@
+fn combine(i32 first, bool second) -> i32 {
+    if (second) { return first; }
+    return 0;
+}
+template<typename... argument_t>
+fn forward(argument_t... arguments) -> i32 {
+    return combine(arguments...);
+}
+template<typename... argument_t>
+fn count(argument_t... arguments) -> usize {
+    return #countof(argument_t);
+}
+fn main() -> i32 {
+    i32 number = 42;
+    if (count() != 0) { return 1; }
+    if (count(number, true) != 2) { return 2; }
+    if (forward(number, true) != 42) { return 3; }
+    return 0;
+}

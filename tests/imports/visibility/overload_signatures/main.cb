@@ -1,0 +1,7 @@
+fn value(i32 x) -> i32 { return 19; }
+fn value(i64 x) -> i32 { return 23; }
+fn main() -> i32 {
+    i32 a = 1;
+    i64 b = 1;
+    return value(a) + value(b);
+}

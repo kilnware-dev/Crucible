@@ -1,0 +1,17 @@
+extern "C" fn puts(char* text) -> discard i32;
+
+class Element {
+    i32 id;
+    fn ~Element() {
+        if (this.id == 1) { puts("one"); }
+        if (this.id == 2) { puts("two"); }
+        if (this.id == 3) { puts("three"); }
+    }
+}
+fn main() -> i32 {
+    mut Element[3] items;
+    items[0].id = 1;
+    items[1].id = 2;
+    items[2].id = 3;
+    return 0;
+}

@@ -1,0 +1,4 @@
+include <amalgam>;
+import <amalgam>;
+
+fn main() -> i32 { return 0; }

@@ -1,0 +1,1 @@
+export template<typename T> class Box { T item; }

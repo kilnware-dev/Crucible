@@ -1,0 +1,7 @@
+fn main() -> i32 {
+    mut i32 value = 42;
+    i32* readonly = &value;
+    void* erased = (void*)readonly;
+    mut i32* writable = (mut i32*)erased;
+    return 0;
+}

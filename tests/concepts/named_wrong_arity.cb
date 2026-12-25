@@ -1,0 +1,3 @@
+template<T> concept readable { fn read(T*); }
+template<typename T> requires readable<T, T> fn apply(T& value) {}
+fn main() -> i32 { return 0; }

@@ -1,0 +1,3 @@
+include "private_api.cb";
+import "private_api.cb";
+fn main() -> i32 { Wrapper value; return value.read(); }

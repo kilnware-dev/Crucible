@@ -1,0 +1,6 @@
+using Callback = (fn() -> i32)*;
+fn main() -> i32 {
+    i32 value = 7;
+    Callback callback = [value]() -> i32 { return value; };
+    return callback();
+}

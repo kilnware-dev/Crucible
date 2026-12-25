@@ -1,0 +1,4 @@
+extern "C" fn value(i32 first) -> i32;
+extern "C" fn value(i32 second) -> i32;
+extern "C" fn value(i32 argument) -> i32 { return argument; }
+fn main() -> i32 { return value(42); }

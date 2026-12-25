@@ -1,0 +1,13 @@
+template<typename type_t>
+fn identity(type_t value) -> type_t {
+    return value;
+}
+
+fn main() -> i32 {
+    i32 narrow = 23;
+    i64 wide = 4294967297;
+
+    if (identity(wide) != wide) { return 1; }
+
+    return identity(narrow);
+}

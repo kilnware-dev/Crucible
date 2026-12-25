@@ -1,0 +1,1 @@
+export fn helper() -> i32 { return 42; }

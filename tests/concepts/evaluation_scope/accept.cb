@@ -1,0 +1,7 @@
+import "concept.cb";
+import "operation.cb";
+
+export template<typename value_t> requires available<value_t>
+fn accept(value_t value) -> i32 {
+    return 0;
+}

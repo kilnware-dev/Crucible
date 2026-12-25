@@ -1,0 +1,30 @@
+include <std>;
+import <std>;
+extern "C" fn puts(char* text) -> discard i32;
+
+fn exercise() -> void | std::allocation_failure | std::overflow {
+    std::string text;
+    puts(text.cstr());
+    @text.append("abc", 3) ?? void;
+    char* original = text.cstr();
+    @text.append(original, 3) ?? void;
+    if (text.size() != 6) { return; }
+    if (text.data()[6] != char()) { return; }
+    puts(text.cstr());
+    @text.pop_back();
+    puts(text.cstr());
+    @text.resize(0) ?? void;
+    puts(text.cstr());
+    @text.assign("new", 3) ?? void;
+    puts(text.cstr());
+    @text.clear();
+    @text.clear();
+    @text.append("reuse") ?? void;
+    puts(text.cstr());
+}
+
+fn main() -> i32 {
+    // Successful completion is asserted via output; an early failure cannot pass.
+    discard exercise();
+    return 0;
+}

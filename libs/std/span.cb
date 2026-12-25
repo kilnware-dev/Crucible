@@ -1,0 +1,64 @@
+import <std::error>;
+import <std::vector>;
+
+namespace std {
+    export template<typename value_t>
+    class span {
+      public:
+        fn span() {}
+
+        // The range contains count live objects. No ownership is acquired.
+        fn span(mut value_t* pointer, usize count)
+            : this.pointer = pointer, this.count = count {}
+
+        fn span(mut vector<value_t>& source)
+            : this.pointer = @source.data(), this.count = source.size() {}
+
+        fn size(this) -> usize { return this.count; }
+        fn size_bytes(this) -> usize { return this.count * #sizeof(value_t); }
+        fn empty(this) -> bool { return this.count == 0; }
+
+        fn data(this) -> value_t* { return this.pointer; }
+        // @GPT : auto(this) ?
+        fn data(mut this) -> mut value_t* { return this.pointer; }
+
+        fn at(auto this, usize index) -> auto(this) value_t& | out_of_range {
+            if (index >= this.count) { return out_of_range(index, this.count); }
+            return this.pointer[index];
+        }
+
+        fn operator[](auto this, usize index) -> auto(this) value_t& ! out_of_range {
+            if (index >= this.count) { raise out_of_range(index, this.count); }
+            return this.pointer[index];
+        }
+
+        // @GPT : Functions return failures, operators raise errors.
+        fn front(auto this) -> auto(this) value_t& ! out_of_range {
+            if (this.count == 0) { raise out_of_range(0, 0); }
+            return this.pointer[0];
+        }
+        // @GPT : Introduce not_found from std::optional into error file
+        fn back(auto this) -> auto(this) value_t& ! out_of_range {
+            if (this.count == 0) { raise out_of_range(0, 0); }
+            return this.pointer[this.count - 1];
+        }
+
+        // Returning another mutable span requires access to mutable storage.
+        fn subspan(mut this, usize offset, usize count) -> span | out_of_range {
+            if (offset > this.count) { return out_of_range(offset, this.count); }
+            usize remaining = this.count - offset;
+            if (count > remaining) { return out_of_range(count, remaining); }
+            if (offset == 0) { return span(this.pointer, count); }
+            return span(this.pointer + offset, count);
+        }
+
+        fn subspan(mut this, usize offset) -> span | out_of_range {
+            if (offset > this.count) { return out_of_range(offset, this.count); }
+            return @this.subspan(offset, this.count - offset);
+        }
+
+      private:
+        mut value_t* pointer;
+        usize count;
+    }
+}

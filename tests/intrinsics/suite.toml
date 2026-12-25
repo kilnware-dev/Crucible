@@ -1,0 +1,35 @@
+[population_count]
+source = "population_count.cb"
+run = { exit = 0 }
+
+[template]
+source = "template.cb"
+run = { exit = 0 }
+
+[unknown]
+source = "unknown.cb"
+reject = "CAT1006"
+
+[wrong_signature]
+source = "wrong_signature.cb"
+reject = "CAT1006"
+
+[body]
+source = "body.cb"
+reject = "CAT1006"
+
+[address]
+source = "address.cb"
+run = { exit = 0 }
+
+[enum]
+source = "enum.cb"
+reject = "CAT1006"
+
+[visibility]
+source = "visibility.cb"
+reject = "CAT1006"
+
+[popcount]
+source = "popcount.cb"
+run = { exit = 0 }

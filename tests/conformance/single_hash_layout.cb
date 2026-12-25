@@ -1,0 +1,7 @@
+template<typename... T> fn count() -> usize { return #countof(T); }
+fn main() -> i32 {
+    if (#sizeof(i32[3]) != 12) { return 1; }
+    if (#alignof(i32[3]) < #alignof(i32)) { return 2; }
+    if (count<i32, char>() != 2 || count<>() != 0) { return 3; }
+    return 0;
+}

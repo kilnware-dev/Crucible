@@ -1,0 +1,362 @@
+import <std::error>;
+import <std::memory>;
+
+namespace std {
+    // char_t is a character code unit. Capacity excludes the trailing zero.
+
+    export template<typename char_t>
+    class basic_string {
+      public:
+        fn basic_string() {}
+
+        fn ~basic_string() {
+            @this.release_storage();
+        }
+
+        fn reserve(mut this, usize capacity) -> void | allocation_failure | overflow {
+            if (capacity <= this.capacity) { return; }
+            if (capacity >= usize::max / #sizeof(char_t)) { return overflow(); }
+
+            mut char_t* storage = (mut char_t*)(std::malloc((capacity + 1) * #sizeof(char_t), #alignof(char_t)) ?? mut void*);
+
+            for (usize i = 0; i < this.length; ++i) {
+                new char_t($this.data[i]) @ (storage + i);
+            }
+            new char_t() @ (storage + this.length);
+
+            if (this.data != nullptr) {
+                discard $this.data[this.length];
+            }
+            std::free(this.data);
+            this.data = storage;
+            this.capacity = capacity;
+        }
+
+        fn resize(mut this, usize length) -> void | allocation_failure | overflow {
+            if (length <= this.length) {
+                @this.truncate(length);
+                return;
+            }
+
+            @this.ensure_capacity(length) ?? void;
+            discard $this.data[this.length];
+            for (usize i = this.length; i < length; ++i) {
+                new char_t() @ (this.data + i);
+            }
+            this.length = length;
+            new char_t() @ (this.data + this.length);
+        }
+
+        // The source may designate this string, including its terminating zero.
+        fn append(mut this, char_t* data, usize length) -> void | allocation_failure | overflow {
+            if (length == 0) { return; }
+            if (length > this.max_size() - this.length) { return overflow(); }
+
+            usize previous = this.length;
+            usize required = previous + length;
+            usize offset = usize::max;
+            if (required > this.capacity) {
+                if (this.data != nullptr) {
+                    for (usize i = 0; i <= previous; ++i) {
+                        if (data == this.data + i) {
+                            offset = i;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            @this.resize(required) ?? void;
+            if (offset != usize::max) { data = this.data + offset; }
+
+            // Copy backwards: an aliased source may include the old terminator.
+            for (usize i = length; i > 0; --i) {
+                this.data[previous + (i - 1)] = data[i - 1];
+            }
+        }
+
+        fn append(mut this, basic_string& other) -> void | allocation_failure | overflow {
+            @this.append(other.data, other.length) ?? void;
+        }
+
+        fn append(mut this, char_t* data) -> void | allocation_failure | overflow {
+            usize length = 0;
+            while (data[length] != char_t()) { ++length; }
+            @this.append(data, length) ?? void;
+        }
+
+        fn assign(mut this, char_t* data, usize length) -> void | allocation_failure | overflow {
+            // Build before releasing this storage, including when data aliases it.
+            std::basic_string<char_t> replacement;
+            @replacement.append(data, length) ?? void;
+            @this.release_storage();
+            this.data = replacement.data;
+            this.length = replacement.length;
+            this.capacity = replacement.capacity;
+            replacement.data = nullptr;
+            replacement.length = 0;
+            replacement.capacity = 0;
+        }
+
+        // A printable representation rather than a copy: quote and escape.
+        fn to_string(this) -> basic_string | allocation_failure | overflow {
+            std::basic_string<char_t> result;
+            @result.push_back((char_t)34) ?? void;
+            for (usize i = 0; i < this.length; ++i) {
+                @result.append_escaped(this.data[i]) ?? void;
+            }
+            @result.push_back((char_t)34) ?? void;
+            return $result;
+        }
+
+        fn clone(this) -> basic_string | allocation_failure | overflow {
+            std::basic_string<char_t> result;
+            @result.append(this.data, this.length) ?? void;
+            return $result;
+        }
+
+        fn concat(this, char_t* other) -> basic_string | allocation_failure | overflow {
+            std::basic_string<char_t> result;
+            usize other_length = 0;
+            while (other[other_length] != char_t()) { ++other_length; }
+            if (other_length > this.max_size() - this.length) { return overflow(); }
+            @result.reserve(this.length + other_length) ?? void;
+            @result.append(this.data, this.length) ?? void;
+            @result.append(other, other_length) ?? void;
+            return $result;
+        }
+
+        // Valid until mutation; the terminator is not an indexable character.
+        fn at(auto this, usize index) -> auto(this) char_t& | out_of_range {
+            if (index >= this.length) { return out_of_range(index, this.length); }
+            return this.data[index];
+        }
+
+        fn operator[](auto this, usize index) -> auto(this) char_t& ! out_of_range {
+            if (index >= this.length) { raise out_of_range(index, this.length); }
+            return this.data[index];
+        }
+
+        fn push_back(mut this, char_t value) -> void | allocation_failure | overflow {
+            @this.append(&value, 1) ?? void;
+        }
+
+        fn pop_back(mut this) {
+            if (this.length != 0) { @this.truncate(this.length - 1); }
+        }
+
+        fn clear(mut this) {
+            @this.truncate(0);
+        }
+
+        fn length(this) -> usize { return this.length; }
+        fn size(this) -> usize { return this.length; }
+        fn capacity(this) -> usize { return this.capacity; }
+        fn max_size(this) -> usize { return (usize::max / #sizeof(char_t)) - 1; }
+        fn empty(this) -> bool { return this.length == 0; }
+
+        fn data(this) -> char_t* { return this.cstr(); }
+
+        fn cstr(this) -> char_t* {
+            if (this.data == nullptr) { return &this.terminator; }
+            return this.data;
+        }
+
+      private:
+        // Escape delimiter characters and common control code units.
+        // Numeric spellings avoid the bootstrap's missing character literals.
+        fn append_escaped(mut this, char_t unit) -> void | allocation_failure | overflow {
+            char_t escaped;
+            if (unit == (char_t)0)  { escaped = (char_t)48; }   // NUL
+            if (unit == (char_t)8)  { escaped = (char_t)98; }   // backspace
+            if (unit == (char_t)9)  { escaped = (char_t)116; }  // tab
+            if (unit == (char_t)10) { escaped = (char_t)110; }  // newline
+            if (unit == (char_t)12) { escaped = (char_t)102; }  // form feed
+            if (unit == (char_t)13) { escaped = (char_t)114; }  // carriage return
+            if (unit == (char_t)34) { escaped = (char_t)34; }   // quote
+            if (unit == (char_t)92) { escaped = (char_t)92; }   // backslash
+            if (escaped != char_t()) {
+                @this.push_back((char_t)92) ?? void;
+                unit = escaped;
+            }
+            @this.push_back(unit) ?? void;
+        }
+
+        fn ensure_capacity(mut this, usize required) -> void | allocation_failure | overflow {
+            if (required <= this.capacity) { return; }
+            usize limit = (usize::max / #sizeof(char_t)) - 1;
+            if (required > limit) { return overflow(); }
+            usize grown = this.capacity;
+            if (grown == 0) { grown = 1; }
+            if (grown <= limit / 2) { grown = grown * 2; }
+            else { grown = limit; }
+            if (grown < required) { grown = required; }
+            @this.reserve(grown) ?? void;
+        }
+
+        fn truncate(mut this, usize length) {
+            if (length == this.length) { return; }
+            discard $this.data[this.length];
+            for (usize i = this.length; i > length; --i) {
+                discard $this.data[i - 1];
+            }
+            this.length = length;
+            new char_t() @ (this.data + length);
+        }
+
+        fn release_storage(mut this) {
+            @this.truncate(0);
+            if (this.data != nullptr) {
+                discard $this.data[0];
+            }
+            std::free(this.data);
+            this.data = nullptr;
+            this.capacity = 0;
+        }
+
+        mut char_t* data;
+        usize capacity;
+        usize length;
+        char_t terminator;
+    }
+
+    export template<typename char_t>
+    class string_view {
+      public:
+
+        fn string_view() {}
+
+        // A count-based view need not have a terminating zero.
+        fn string_view(char_t* pointer, usize count)
+            : this.pointer = pointer, this.count = count {}
+
+        fn string_view(char_t* terminated) {
+            this.pointer = terminated;
+            while (terminated[this.count] != char()) { ++this.count; }
+        }
+
+        fn string_view(basic_string<char_t>& source)
+            : this.pointer = source.data(), this.count = source.size() {}
+
+        fn size(this) -> usize { return this.count; }
+        fn length(this) -> usize { return this.count; }
+        fn empty(this) -> bool { return this.count == 0; }
+
+        fn data(this) -> char_t* { return this.pointer; }
+        fn at(this, usize index) -> char_t& | out_of_range {
+            if (index >= this.count) { return out_of_range(index, this.count); }
+            return this.pointer[index];
+        }
+
+        fn operator[](this, usize index) -> char_t& ! out_of_range {
+            if (index >= this.count) { raise out_of_range(index, this.count); }
+            return this.pointer[index];
+        }
+
+        fn front(this) -> char_t& | out_of_range {
+            if (this.count == 0) { return out_of_range(0, 0); }
+            return this.pointer[0];
+        }
+
+        fn back(this) -> char_t& | out_of_range {
+            if (this.count == 0) { return out_of_range(0, 0); }
+            return this.pointer[this.count - 1];
+        }
+
+        fn substr(this, usize offset, usize count) -> basic_string_view | out_of_range {
+            if (offset > this.count) { return out_of_range(offset, this.count); }
+            usize remaining = this.count - offset;
+            if (count > remaining) { count = remaining; }
+
+            if (offset == 0) { return string_view(this.pointer, count); }
+            return string_view(this.pointer + offset, count);
+        }
+
+        fn substr(this, usize offset) -> basic_string_view | out_of_range {
+            return this.substr(offset, usize::max);
+        }
+        fn compare(this, basic_string_view& other) -> i32 {
+            usize common = this.count;
+            if (common > other.count) { common = other.count; }
+            for (usize index = 0; index < common; ++index) {
+                u08 left = (u08)this.pointer[index];
+                u08 right = (u08)other.pointer[index];
+                if (left < right) { return -1; }
+                if (left > right) { return 1; }
+            }
+            if (this.count < other.count) { return -1; }
+            if (this.count > other.count) { return 1; }
+            return 0;
+        }
+
+        fn equals(this, basic_string_view& other) -> bool {
+            return this.compare(other) == 0;
+        }
+
+        fn starts_with(this, basic_string_view& prefix) -> bool {
+            if (prefix.count > this.count) { return false; }
+            return this.matches_at(prefix, 0);
+        }
+
+        fn ends_with(this, basic_string_view& suffix) -> bool {
+            if (suffix.count > this.count) { return false; }
+            return this.matches_at(suffix, this.count - suffix.count);
+        }
+
+        fn find(this, basic_string_view& needle, usize position) -> usize | not_found {
+            if (position > this.count) { return string_view::npos; }
+            if (needle.count > this.count - position) { return string_view::npos; }
+            if (needle.count == 0) { return position; }
+            usize last = this.count - needle.count;
+            usize index = position;
+            while (true) {
+                if (this.matches_at(needle, index)) { return index; }
+                if (index == last) { break; }
+                ++index;
+            }
+            return not_found();
+        }
+
+        fn find(this, basic_string_view& needle) -> usize | not_found {
+            return this.find(needle, 0);
+        }
+
+        fn find(this, char_t needle, usize position) -> usize | not_found {
+            for (usize index = position; index < this.count; ++index) {
+                if (this.pointer[index] == needle) { return index; }
+            }
+            return not_found();
+        }
+
+        fn find(this, char_t needle) -> usize | not_found{ return this.find(needle, 0); }
+
+      private:
+        fn matches_at(this, string_view& needle, usize position) -> bool {
+            for (usize index = 0; index < needle.count; ++index) {
+                if (this.pointer[position + index] != needle.pointer[index]) { return false; }
+            }
+            return true;
+        }
+
+        char_t* pointer;
+        usize count;
+    }
+
+
+
+    export using string = basic_string<char>;
+    export using string_view = basic_string_view<char>;
+    export using wstring = basic_string<wchar>;
+    export using wstring_view = basic_string_view<wchar>;
+    export using dstring = basic_string<dchar>;
+    export using dstring_view = basic_string_view<dchar>;
+    // @GPT : dchar should be wwchar for double char
+
+
+    export template<typename obj_t>
+    requires concept { fn obj_t::to_string(this) -> string | allocation_failure | overflow; }
+    fn to_string(obj_t& obj) -> string | allocation_failure | overflow {
+        // @GPT : This should be valid since you are returning a temporary it automatically moves
+        return obj.to_string() ?? std::string;
+    }
+}

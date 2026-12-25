@@ -1,0 +1,12 @@
+class Value {
+    i32 n;
+    fn Value() = default;
+    fn Value(Value$ source) = default;
+}
+fn main() -> i32 {
+    Value a;
+    a.n = 7;
+    Value b($a);
+    var c = Value($b);
+    return c.n - 7;
+}

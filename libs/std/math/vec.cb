@@ -1,0 +1,312 @@
+namespace std::math {
+    // Primary templates
+
+    export template<typename num_t, usize width>
+    requires is_number<num_t>
+    class vec;
+
+    export template<typename num_t, usize width>
+    requires is_number<num_t>
+    class pos;
+
+    export template<typename num_t, usize width>
+    requires is_number<num_t>
+    class dim;
+
+    export template<typename num_t, usize width, usize height>
+    requires is_number<num_t>
+    class mat;
+
+
+    // Vectors
+
+    export template<typename num_t>
+    requires is_number<num_t>
+    class vec<num_t, 2> {
+        num_t x;
+        num_t y;
+    }
+
+    export template<typename num_t>
+    requires is_number<num_t>
+    class vec<num_t, 3> {
+        num_t x;
+        num_t y;
+        num_t z;
+    }
+
+    export template<typename num_t>
+    requires is_number<num_t>
+    class vec<num_t, 4> {
+        num_t x;
+        num_t y;
+        num_t z;
+        num_t w;
+    }
+
+
+    // Positions
+
+    export template<typename num_t>
+    requires is_number<num_t>
+    class pos<num_t, 2> {
+        num_t x;
+        num_t y;
+    }
+
+    export template<typename num_t>
+    requires is_number<num_t>
+    class pos<num_t, 3> {
+        num_t x;
+        num_t y;
+        num_t z;
+    }
+
+
+    // Dimensions
+
+    export template<typename num_t>
+    requires is_number<num_t>
+    class dim<num_t, 2> {
+        num_t width;
+        num_t height;
+    }
+
+    export template<typename num_t>
+    requires is_number<num_t>
+    class dim<num_t, 3> {
+        num_t width;
+        num_t height;
+        num_t depth;
+    }
+
+
+    // Matrices (column-major)
+
+    export template<typename num_t, usize width, usize height>
+    requires is_number<num_t>
+    class mat {
+        vec<num_t, height> columns[width];
+    }
+
+
+    // Rectangle
+
+    export template<typename num_t = f32>
+    requires is_number<num_t>
+    class rect {
+        pos<num_t, 2> position;
+        dim<num_t, 2> size;
+
+        fn left(this) -> num_t {
+            return position.x;
+        }
+
+        fn top(this) -> num_t {
+            return position.y;
+        }
+
+        fn right(this) -> num_t {
+            return position.x + size.width;
+        }
+
+        fn bottom(this) -> num_t {
+            return position.y + size.height;
+        }
+
+        fn area(this) -> num_t {
+            return size.width * size.height;
+        }
+
+        fn empty(this) -> bool {
+            return size.width <= 0
+                || size.height <= 0;
+        }
+
+        fn center(this) -> pos<num_t, 2> {
+            return pos<num_t, 2>(
+                position.x + size.width / 2,
+                position.y + size.height / 2
+            );
+        }
+
+        fn contains(this, pos<num_t, 2> point) -> bool {
+            return point.x >= left()
+                && point.x < right()
+                && point.y >= top()
+                && point.y < bottom();
+        }
+
+        fn intersects(this, rect<num_t>& other) -> bool {
+            return !empty()
+                && !other.empty()
+                && left() < other.right()
+                && right() > other.left()
+                && top() < other.bottom()
+                && bottom() > other.top();
+        }
+
+        fn translate(mut this, vec<num_t, 2> offset) -> void {
+            position.x += offset.x;
+            position.y += offset.y;
+        }
+    }
+
+
+    // Axis-aligned box
+
+    export template<typename num_t = f32>
+    requires is_number<num_t>
+    class box {
+        pos<num_t, 3> position;
+        dim<num_t, 3> size;
+
+        fn min_x(this) -> num_t {
+            return position.x;
+        }
+
+        fn min_y(this) -> num_t {
+            return position.y;
+        }
+
+        fn min_z(this) -> num_t {
+            return position.z;
+        }
+
+        fn max_x(this) -> num_t {
+            return position.x + size.width;
+        }
+
+        fn max_y(this) -> num_t {
+            return position.y + size.height;
+        }
+
+        fn max_z(this) -> num_t {
+            return position.z + size.depth;
+        }
+
+        fn volume(this) -> num_t {
+            return size.width * size.height * size.depth;
+        }
+
+        fn surface_area(this) -> num_t {
+            return 2 * (
+                size.width * size.height
+                + size.width * size.depth
+                + size.height * size.depth
+            );
+        }
+
+        fn empty(this) -> bool {
+            return size.width <= 0
+                || size.height <= 0
+                || size.depth <= 0;
+        }
+
+        fn center(this) -> pos<num_t, 3> {
+            return pos<num_t, 3>(
+                position.x + size.width / 2,
+                position.y + size.height / 2,
+                position.z + size.depth / 2
+            );
+        }
+
+        fn contains(this, pos<num_t, 3> point) -> bool {
+            return point.x >= min_x()
+                && point.x < max_x()
+                && point.y >= min_y()
+                && point.y < max_y()
+                && point.z >= min_z()
+                && point.z < max_z();
+        }
+
+        fn intersects(this, box<num_t>& other) -> bool {
+            return !empty()
+                && !other.empty()
+                && min_x() < other.max_x()
+                && max_x() > other.min_x()
+                && min_y() < other.max_y()
+                && max_y() > other.min_y()
+                && min_z() < other.max_z()
+                && max_z() > other.min_z();
+        }
+
+        fn translate(mut this, vec<num_t, 3> offset) -> void {
+            position.x += offset.x;
+            position.y += offset.y;
+            position.z += offset.z;
+        }
+    }
+
+
+    // Vector aliases
+
+    export template<typename num_t = f32>
+    using vec2 = vec<num_t, 2>;
+
+    export template<typename num_t = f32>
+    using vec3 = vec<num_t, 3>;
+
+    export template<typename num_t = f32>
+    using vec4 = vec<num_t, 4>;
+
+
+    // Position aliases
+
+    export template<typename num_t = f32>
+    using pos2 = pos<num_t, 2>;
+
+    export template<typename num_t = f32>
+    using pos3 = pos<num_t, 3>;
+
+
+    // Dimension aliases
+
+    export template<typename num_t = f32>
+    using dim2 = dim<num_t, 2>;
+
+    export template<typename num_t = f32>
+    using dim3 = dim<num_t, 3>;
+
+
+    // Square matrix aliases
+
+    export template<typename num_t = f32>
+    using mat2 = mat<num_t, 2, 2>;
+
+    export template<typename num_t = f32>
+    using mat3 = mat<num_t, 3, 3>;
+
+    export template<typename num_t = f32>
+    using mat4 = mat<num_t, 4, 4>;
+
+
+    // Rectangular matrix aliases
+
+    export template<typename num_t = f32>
+    using mat2x2 = mat<num_t, 2, 2>;
+
+    export template<typename num_t = f32>
+    using mat2x3 = mat<num_t, 2, 3>;
+
+    export template<typename num_t = f32>
+    using mat2x4 = mat<num_t, 2, 4>;
+
+    export template<typename num_t = f32>
+    using mat3x2 = mat<num_t, 3, 2>;
+
+    export template<typename num_t = f32>
+    using mat3x3 = mat<num_t, 3, 3>;
+
+    export template<typename num_t = f32>
+    using mat3x4 = mat<num_t, 3, 4>;
+
+    export template<typename num_t = f32>
+    using mat4x2 = mat<num_t, 4, 2>;
+
+    export template<typename num_t = f32>
+    using mat4x3 = mat<num_t, 4, 3>;
+
+    export template<typename num_t = f32>
+    using mat4x4 = mat<num_t, 4, 4>;
+}

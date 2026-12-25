@@ -1,0 +1,6 @@
+class Item { i32 n; }
+fn main() -> i32 {
+    Item item;
+    discard $item;
+    return item.n;
+}

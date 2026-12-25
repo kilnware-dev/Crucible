@@ -1,0 +1,18 @@
+import "types.cb";
+namespace win32 {
+    export extern "system" fn GetLastError() -> DWORD;
+    export enum class error_code : u32 {
+        success                   = 0,
+        file_not_found            = 2,
+        path_not_found            = 3,
+        access_denied             = 5,
+        not_enough_memory         = 8,
+        out_of_memory             = 14,
+        mod_not_found             = 126,
+        proc_not_found            = 127,
+        bad_exe_format            = 193,
+        exe_machine_type_mismatch = 216,
+        dll_init_failed           = 1114,
+        dll_not_found             = 1157
+    };
+}

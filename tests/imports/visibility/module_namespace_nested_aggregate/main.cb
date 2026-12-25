@@ -1,0 +1,8 @@
+module amalgam {
+    module bytes {
+        include "api.cb";
+        import "api.cb";
+    }
+}
+import <amalgam>;
+fn main() -> amalgam::bytes::number { return amalgam::bytes::answer(); }

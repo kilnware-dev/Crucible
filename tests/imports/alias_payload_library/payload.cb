@@ -1,0 +1,4 @@
+module payload {
+    include "value.cb";
+    import "value.cb";
+}

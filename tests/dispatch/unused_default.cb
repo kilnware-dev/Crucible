@@ -1,0 +1,8 @@
+fn operation() -> i32 | bool { return true; }
+fn main() -> i32 {
+    operation() ?? {
+        default err: return unknown_name;
+        case i32: return 1;
+        case bool: return 0;
+    };
+}

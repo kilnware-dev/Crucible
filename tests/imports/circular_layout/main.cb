@@ -1,0 +1,4 @@
+module a { include "a.cb"; import "a.cb"; }
+module b { include "b.cb"; import "b.cb"; }
+import <a>;
+fn main() -> i32 { a::object value; return 0; }

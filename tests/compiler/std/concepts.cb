@@ -1,0 +1,11 @@
+#ifdef WINDOWS
+import "platform/windows/marker.cb";
+#endif
+#ifdef LINUX
+import "platform/linux/marker.cb";
+#endif
+
+namespace std {
+    export concept windows { platform::windows; }
+    export concept linux { platform::linux; }
+}

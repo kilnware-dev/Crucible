@@ -1,0 +1,9 @@
+include "concept.cb";
+include "operation.cb";
+include "accept.cb";
+import "accept.cb";
+
+fn main() -> i32 {
+    i32 value = 42;
+    return accept(value);
+}

@@ -1,0 +1,6 @@
+fn truth(bool value) -> bool { return value; }
+fn main() -> i32 {
+    i64 value = 5;
+    if (truth(value)) { return 1; }
+    return 0;
+}

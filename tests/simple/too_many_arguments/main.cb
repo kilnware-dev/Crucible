@@ -1,0 +1,7 @@
+fn identity(i32 value) -> i32 {
+    return value;
+}
+
+fn main() -> i32 {
+    return identity(1, 2);
+}

@@ -1,0 +1,89 @@
+#pragma once
+
+#include "frontend/ast/context.hpp"
+#include "intermediate/function.hpp"
+#include "intermediate/instantiation/instantiator.hpp"
+#include "intermediate/statement_lowering.hpp"
+
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+namespace intermediate {
+
+struct FunctionBuild {
+    struct LoopTargets {
+        Function::BasicBlock::ID break_target;
+        Function::BasicBlock::ID continue_target;
+        usize scope_depth{};
+    };
+
+    Function function;
+    Type ordinary_return_type;
+    bool deduce_lambda_result{};
+    bool deduced_lambda_result{};
+    usize expression_depth{};
+    // Scope index of each active associated receiver, innermost last.
+    struct AssociatedScope {
+        usize index;
+        bool permits_exit;
+    };
+    std::vector<AssociatedScope> associated_scopes;
+    struct LambdaTemporary {
+        Type type;
+        Value::ID pointer_slot;
+        Value::ID active_flag;
+    };
+    std::vector<LambdaTemporary> lambda_temporaries;
+    std::unordered_map<Value::ID, Value::ID, Value::ID::Hash> associated_temporaries;
+    std::vector<Type> failure_types;
+    SourceSpan failure_capture{};
+    bool arrow_dispatch_active{};
+    struct CapturedArrowFailure {
+        Type type;
+        Value::ID payload;
+        Function::BasicBlock::ID block;
+    };
+    std::vector<CapturedArrowFailure> captured_arrow_failures;
+    Function::BasicBlock::ID arrow_capture_origin;
+    std::unordered_set<Value::ID, Value::ID::Hash> mixed_arrow_outcomes;
+    struct ConstructedMember { Type type; Value::ID address; };
+    std::vector<ConstructedMember> constructed_members;
+    struct ConstructorOutcome { Type type; Value::ID address; bool placement; };
+    std::unordered_map<Value::ID, ConstructorOutcome, Value::ID::Hash> constructor_outcomes;
+    std::unordered_set<Value::ID, Value::ID::Hash> raised_outcomes;
+    // Successful value construction keeps its original designation.
+    std::unordered_map<Value::ID, Value::ID, Value::ID::Hash> construction_storage;
+    // Loads of existing objects are designations converted to values, not newly
+    // constructed temporaries. Check the copy rule only at ownership boundaries.
+    std::unordered_map<Value::ID, Value::ID, Value::ID::Hash> designated_values;
+    std::unordered_set<Value::ID, Value::ID::Hash> readonly_designations;
+    SourceSpan raise_operand{};
+    std::unordered_set<Value::ID, Value::ID::Hash> failure_storage;
+    std::vector<std::vector<LocalBinding>> scopes;
+    usize lookup_scope_floor{};
+    std::unordered_map<IdentifierTable::Symbol, std::vector<IdentifierTable::Symbol>, IdentifierTable::Symbol::Hash> parameter_packs;
+    std::unordered_map<Value::ID, Type, Value::ID::Hash> value_types;
+    std::vector<frontend::ast::TemplateParameterList::Parameter> template_parameters;
+    std::vector<instantiation::TemplateArgument> template_arguments;
+    frontend::ast::decl::Class::ID owner_class;
+    std::vector<std::pair<IdentifierTable::Symbol, bool>> mutabilities;
+    bool readonly_receiver{};
+    std::unordered_set<Value::ID, Value::ID::Hash> discardable_calls;
+    u32 next_value{1};
+    Function::BasicBlock::ID current_block;
+    std::vector<LoopTargets> loop_targets;
+    bool root_block_pending{true};
+    frontend::ast::Expression::ID temporary_scope_root;
+};
+
+struct DefaultArgumentScope {
+    FunctionBuild& build;
+    usize previous;
+    explicit DefaultArgumentScope(FunctionBuild& state) : build(state), previous(state.lookup_scope_floor) {
+        build.lookup_scope_floor = build.scopes.size();
+    }
+    ~DefaultArgumentScope() { build.lookup_scope_floor = previous; }
+};
+
+} // namespace intermediate

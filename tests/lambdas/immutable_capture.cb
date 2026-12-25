@@ -1,0 +1,6 @@
+fn main() -> i32 {
+    const i32 number = 7;
+    var callback = [number]() { number = 2; };
+    @callback();
+    return 0;
+}

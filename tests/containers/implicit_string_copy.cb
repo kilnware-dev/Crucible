@@ -1,0 +1,9 @@
+include <std>;
+import <std>;
+fn main() -> i32 {
+    std::vector<std::string> strings;
+    std::string hello;
+    @hello.assign("Hello", 5) ?? { case void: yield; default failure: return 1; };
+    @strings.push_back(hello) ?? { case void: yield; default failure: return 2; };
+    return 0;
+}

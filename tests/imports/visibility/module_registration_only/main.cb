@@ -1,0 +1,4 @@
+module aggregate { include "api.cb";
+}
+import <aggregate>;
+fn main() -> i32 { return value(); }

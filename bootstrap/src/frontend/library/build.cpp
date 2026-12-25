@@ -1,0 +1,209 @@
+#include "frontend/library/detail.hpp"
+#include "core/intrinsic.hpp"
+
+namespace frontend::library {
+
+core::Result<Interface> build(std::string name, backend::ArtifactKind kind, const std::filesystem::path& output,
+                              const SourceFileTable& sources, const ast::ast_context& context, intermediate::Program& program,
+                              const std::filesystem::path& foreign_link, const std::filesystem::path& foreign_runtime) {
+    if (!valid_library_name(name))return fail("library name must be a Cinnabar identifier");
+    Interface value; value.native_packages = sources.native_binding_names(); value.name = name; value.abi = host_abi(); value.link_file = link_path(output, kind).filename().string();
+    if (kind == backend::ArtifactKind::shared_library)value.runtime_file = output.filename().string();
+    for (const auto& dep:sources.library_dependencies())if (dep != name && !sources.is_source_library(dep))value.dependencies.push_back(dep);
+    const bool contract = kind == backend::ArtifactKind::library_interface && foreign_link.empty();
+    value.foreign = kind == backend::ArtifactKind::library_interface && !contract;
+    if (contract)value.link_file.clear();
+    if (value.foreign) {
+        if (foreign_link.empty())return fail("foreign interface requires a native link file");
+        value.link_file = foreign_link.string();
+        value.runtime_file = foreign_runtime.string();
+    } else if (!contract) {
+        program.library_name = name;
+        for (const auto& [slot, id] : program.thread_local_accessors) {
+            auto& accessor = program.functions.at(id.index());
+            if (!accessor.external)
+                accessor.native_symbol = name + "::tls::" + std::string(sources.identifier_table().find(program.named_storage.at(slot).name));
+        }
+    }
+    const auto& declarations = context.declarations.pool<ast::decl::Function>();
+    // Rich interface: retain declaration/layout/template syntax and resolved
+    // file import edges. Concrete non-template instances use native symbols;
+    // generic instances are instantiated in the consumer as usual.
+    const auto deduced_mutability = [&](const ast::decl::Function& fn) {
+        if (fn.receiver_deduced) return true;
+        const auto& types = context.parameter_lists.at(fn.parameters.index()).types;
+        return std::any_of(types.begin(), types.end(), [&](auto id) {
+            return context.types.get(id).kind == ast::TypeKind::Dependent &&
+                context.type_syntax.get(context.types.dependent(id).syntax).qualifier == Token::Kind::kw_auto;
+        });
+    };
+    bool rich = contract;
+    for (const auto& global : context.globals)
+        if (!sources.get(global.declaration.span.file).imported_library_source && (global.exported || symbol_context(sources.get(global.declaration.span.file), global.declaration.span.offset))) rich = true;
+    // Native implementation modules may expose only type completions or extern definitions.
+    if (is_library(kind)) for (const auto& fn : declarations)
+        if (fn.native_extern && !sources.get(fn.span.file).imported_library_source) rich = true;
+    // Native-only archives need no public module or exported CBI declarations.
+    bool has_module = false;
+    for (const auto& file:sources.all())if (!file->imported_library_source && !file->modules.empty())has_module = true;
+    // Explicit exports also matter when a function is not part of a public
+    // Cinnabar module (a plugin may only be accessed via a native loader).
+    if (kind == backend::ArtifactKind::shared_library) {
+        for (auto& fn : program.functions) {
+            if (fn.external || !fn.exported || !fn.native_symbol.empty() ||
+                fn.declaration.kind != context.declarations.kind<ast::decl::Function>()) continue;
+            const auto& decl = declarations.at(fn.declaration.index.index());
+            if (sources.get(decl.span.file).imported_library_source || decl.owner_class ||
+                deduced_mutability(decl) || !context.template_parameter_lists.at(decl.template_parameters.index()).parameters.empty()) continue;
+            if (!decl.function_abi.empty() || decl.native_extern) {
+                const std::string source_name{sources.identifier_table().find(decl.name)};
+                const auto separator = source_name.rfind("::");
+                fn.native_symbol = separator == std::string::npos ? source_name : source_name.substr(separator + 2);
+            } else {
+                fn.native_symbol = name + "::" + intermediate::NativeMangler(program, sources.identifier_table()).function(fn);
+            }
+        }
+    }
+    if (is_library(kind) && !has_module)return value;
+    for (const auto& file:sources.all())if (!file->imported_library_source)for (const auto& module:file->modules) {
+        const auto exposed = [&](SourceSpan span, bool exported) { return module_exposes(sources, module.name, span, exported); };
+        for (const auto& cls:context.declarations.pool<ast::decl::Class>())if (exposed(cls.span, cls.exported))rich = true;
+        for (const auto& alias:context.type_aliases)if (exposed(alias.span, alias.exported))rich = true;
+        for (const auto& entry:context.concepts)if (exposed(entry.span, entry.exported))rich = true;
+        for (const auto& fn:declarations)if (exposed(fn.span, fn.exported) && ((fn.function_abi == core::intrinsic_binding) || (!value.foreign && fn.external) || (!value.foreign && !fn.function_abi.empty()) || fn.owner_class || fn.explicit_constraint || !context.template_parameter_lists.at(fn.template_parameters.index()).parameters.empty() || fn.return_alternatives.size()>1 || !fn.failure_types.empty() || deduced_mutability(fn)))rich = true;
+        for (const auto& fn:program.functions)if (exposed(fn.span, fn.exported)) {
+            if (!native_type(program, fn.return_type))rich = true;
+            for (const auto& parameter:fn.parameters)if (!native_type(program, parameter.type))rich = true;
+        }
+    }
+    if (rich) {
+        if (value.foreign) {
+            for (const auto& decl : declarations)
+                if (!decl.external && (decl.exported || symbol_context(sources.get(decl.span.file), decl.span.offset))) return fail("foreign interface contains a function definition", decl.span);
+        }
+        // Import edges resolve against the producer's dependency scope.
+        // Re-exporting whole external modules still needs explicit provenance.
+        std::unordered_map<SourceFile::ID, usize, SourceFile::ID::Hash> indices;
+        for (const auto& file:sources.all())if (!file->interface_only && !file->imported_library_source && !file->foreign_source) { indices.emplace(file->id, value.sources.size()); value.sources.push_back(SourceRecord{.contents = file->contents}); }
+        for (const auto& file:sources.all())if (indices.contains(file->id)) {
+            auto& record = value.sources[indices.at(file->id)];
+            const auto append_file = [&](const SourceFile::Import& edge) {
+                if (!indices.contains(edge.target)) return false;
+                record.imports.push_back({indices.at(edge.target), edge.offset, edge.exported});
+                return true;
+            };
+            const auto append_module = [&](const SourceFile::ModuleImport& edge) {
+                record.module_imports.push_back({edge.name, edge.offset, edge.exported});
+            };
+            for (const auto& edge : file->imports)
+                if (!append_file(edge)) return fail("rich interface imports an external source");
+            for (const auto& edge : file->module_imports) append_module(edge);
+            for (const auto& module : file->modules) {
+                for (const auto& edge : module.imports)
+                    if (!append_file(edge)) return fail("rich interface imports an external source");
+                for (const auto& edge : module.modules)
+                    if (edge.offset != module.offset && !std::any_of(file->modules.begin(), file->modules.end(), [&](const auto& nested) { return nested.offset == edge.offset; }))
+                        append_module(edge);
+                if (value.source_modules.contains(module.name)) return fail("ambiguous exported module: " + module.name);
+                auto& list = value.source_modules[module.name];
+                for (auto member : module_source_files(sources, module.name)) {
+                    if (!indices.contains(member)) return fail("rich interface reexports external library");
+                    list.push_back(indices.at(member));
+                }
+            }
+        }
+
+        std::unordered_map<SourceFile::ID, usize, SourceFile::ID::Hash> ordinals;
+        std::vector<usize> ordinal; for (const auto& decl:declarations)ordinal.push_back(ordinals[decl.span.file]++);
+        const auto& classes = context.declarations.pool<ast::decl::Class>();
+        for (auto& fn:program.functions) {
+            if ((contract && fn.native_symbol.empty()) || (fn.external && fn.native_symbol.empty()) || fn.declaration.kind != context.declarations.kind<ast::decl::Function>())continue;
+            const auto idx = fn.declaration.index.index(); const auto& decl = declarations.at(idx);
+            if (!indices.contains(decl.span.file) || deduced_mutability(decl) || !context.template_parameter_lists.at(decl.template_parameters.index()).parameters.empty())continue;
+            if (decl.owner_class && !context.template_parameter_lists.at(classes.at(decl.owner_class.index()).template_parameters.index()).parameters.empty())continue;
+            auto file = indices.at(decl.span.file); auto symbol = std::string(name) + "::"+intermediate::NativeMangler(program, sources.identifier_table()).function(fn);
+            if (!fn.native_symbol.empty()) symbol = fn.native_symbol;
+            else if (decl.native_extern || !decl.function_abi.empty()) {
+                const std::string source_name{sources.identifier_table().find(decl.name)};
+                const auto separator = source_name.rfind("::");
+                symbol = separator == std::string::npos ? source_name : source_name.substr(separator + 2);
+            }
+            if (!value.sources[file].symbols.emplace(ordinal[idx], symbol).second)return fail("multiple concrete instances for one declaration", decl.span);
+            fn.native_symbol = std::move(symbol);
+        }
+        return value;
+    }
+
+    std::map<usize, usize> function_records; std::set<std::string> symbols;
+    std::set<std::string> seen_modules;
+    for (const auto& file:sources.all())if (!file->imported_library_source)for (const auto& module:file->modules) {
+        if (!seen_modules.insert(module.name).second || sources.library_modules.contains(module.name))
+            return fail("ambiguous exported module: "+module.name, SourceSpan{module.offset, 0, file->id});
+        auto& ids = value.modules[module.name];
+        const auto exposed = [&](SourceSpan span, bool exported) { return module_exposes(sources, module.name, span, exported); };
+        for (const auto& type:context.declarations.pool<ast::decl::Class>())
+            if (exposed(type.span, type.exported))return fail("CBI v1 does not yet support exported classes", type.span);
+        for (const auto& alias:context.type_aliases)
+            if (exposed(alias.span, alias.exported))return fail("CBI v1 does not yet support exported aliases", alias.span);
+        for (usize i = 0; i<declarations.size(); ++i) {
+            const auto& declaration = declarations[i];
+            if (!exposed(declaration.span, declaration.exported))continue;
+            if (declaration.external != value.foreign || !declaration.native_symbol.empty() || declaration.owner_class || declaration.explicit_constraint ||
+               !context.template_parameter_lists.at(declaration.template_parameters.index()).parameters.empty() ||
+               declaration.return_alternatives.size()>1 || !declaration.failure_types.empty())
+                return fail("CBI v1 supports only defined, non-template free functions with builtin signatures", declaration.span);
+            if (auto existing = function_records.find(i); existing != function_records.end()) {
+                if (std::find(ids.begin(), ids.end(), existing->second) == ids.end()) ids.push_back(existing->second);
+                continue;
+            }
+            auto fn = std::find_if(program.functions.begin(), program.functions.end(), [&](const intermediate::Function& fn) {
+                return fn.declaration.kind == context.declarations.kind<ast::decl::Function>() && fn.declaration.index.index() == i;
+            });
+            if (fn == program.functions.end())return fail("exported function not lowered", declaration.span);
+            Function record; record.name = std::string(sources.identifier_table().find(declaration.name));
+            auto result = native_type(program, fn->return_type); if (!result)return fail("unsupported exported return type", declaration.span);
+            record.result = *result;
+            record.discardable = declaration.discardable; record.function_abi = declaration.function_abi;
+            for (const auto& param:fn->parameters) { auto type = native_type(program, param.type); if (!type)return fail("unsupported exported parameter type", declaration.span); record.parameters.push_back(*type); }
+            auto separator = record.name.rfind("::");
+            record.symbol = value.foreign ? (separator == std::string::npos ? record.name:record.name.substr(separator + 2)):mangle(name, record);
+            if (!symbols.insert(record.symbol).second) {
+                auto existing = std::find_if(value.functions.begin(), value.functions.end(),
+                    [&](const Function& prior) { return prior.symbol == record.symbol; });
+                const auto same_type = [](const Type& a, const Type& b) {
+                    return a.builtin == b.builtin && a.pointers == b.pointers;
+                };
+                if (!declaration.external || existing == value.functions.end() || existing->name != record.name ||
+                    existing->function_abi != record.function_abi || existing->discardable != record.discardable ||
+                    !same_type(existing->result, record.result) || existing->parameters.size() != record.parameters.size() ||
+                    !std::equal(existing->parameters.begin(), existing->parameters.end(), record.parameters.begin(), same_type))
+                    return fail("duplicate exported native symbol", declaration.span);
+                auto index = static_cast<usize>(existing - value.functions.begin());
+                function_records.emplace(i, index);
+                if (std::find(ids.begin(), ids.end(), index) == ids.end()) ids.push_back(index);
+                fn->native_symbol = record.symbol;
+                continue;
+            }
+            fn->native_symbol = record.symbol;
+            auto index = value.functions.size(); function_records.emplace(i, index); ids.push_back(index); value.functions.push_back(std::move(record));
+        }
+    }
+    if (value.modules.empty())return fail("library must declare at least one module");
+    return value;
+}
+void write_interface(const std::filesystem::path& file, const Interface& value) {
+    auto bytes = encode(value);
+    // Write via a sibling temporary file and publish only a complete descriptor.
+    auto temp = file; temp += ".tmp";
+    try {
+        std::ofstream out(temp, std::ios::binary | std::ios::trunc); out.write(bytes.data(), static_cast<std::streamsize>(bytes.size())); out.close();
+        require(static_cast<bool>(out), "could not write Cinnabar interface");
+#ifdef _WIN32
+        if (!MoveFileExW(temp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+            throw std::runtime_error("could not publish Cinnabar interface");
+#else
+        std::filesystem::rename(temp, file);
+#endif
+    } catch (...) { std::error_code ec; std::filesystem::remove(temp, ec); throw; }
+}
+} // namespace frontend::library

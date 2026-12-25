@@ -1,0 +1,10 @@
+fn no_value() {
+}
+
+fn take(i32 value) -> i32 {
+    return value;
+}
+
+fn main() -> i32 {
+    return take(no_value());
+}

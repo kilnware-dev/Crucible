@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+"""Run Cinnabar executable tests described by suite.toml files."""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import json
+import os
+import re
+import shutil
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import tomllib
+
+from shell_runner import STATUS, run_shell
+from process_runner import exit_description, run_process
+
+ROOT = Path(__file__).resolve().parent
+
+
+class TestError(Exception):
+    pass
+
+
+def load_suites(root):
+    cases = []
+    for suite in sorted(root.rglob("suite.toml")):
+        try:
+            data = tomllib.loads(suite.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, tomllib.TOMLDecodeError) as exc:
+            raise TestError(f"{suite}: {exc}") from exc
+        prefix = suite.parent.relative_to(root).as_posix()
+        for name, case in data.items():
+            label = f"{prefix}/{name}" if prefix != "." else name
+            if not isinstance(case, dict) or set(case) - {"source", "compile", "run", "reject"}:
+                raise TestError(f"{label}: expected a test table with known fields")
+            source = case.get("source")
+            if not isinstance(source, str) or not source or Path(source).is_absolute():
+                raise TestError(f"{label}: source must be a relative path")
+            source_path = (suite.parent / source).resolve()
+            if not source_path.is_relative_to(suite.parent.resolve()) or not source_path.is_file():
+                raise TestError(f"{label}: source must be an existing file inside the suite directory")
+            outcomes = set(case) & {"compile", "run", "reject"}
+            if len(outcomes) != 1:
+                raise TestError(f"{label}: specify exactly one of compile, run, or reject")
+            kind = next(iter(outcomes))
+            expectation = case[kind]
+            if kind == "compile" and expectation is not True:
+                raise TestError(f"{label}: compile must be true")
+            if kind == "reject":
+                if isinstance(expectation, dict):
+                    if (set(expectation) != {"code", "message"} or
+                        any(not isinstance(value, str) or not value for value in expectation.values())):
+                        raise TestError(f"{label}: reject needs a code and message substring")
+                elif not isinstance(expectation, str) or not expectation:
+                    raise TestError(f"{label}: reject must be a diagnostic code")
+            if kind == "run":
+                if (not isinstance(expectation, dict) or set(expectation) - {"exit", "stdout", "stderr"}
+                    or type(expectation.get("exit")) is not int or not 0 <= expectation["exit"] <= 255
+                    or any(not isinstance(expectation[k], str) for k in ("stdout", "stderr") if k in expectation)):
+                    raise TestError(f"{label}: run needs exit (0..255) and optional stdout/stderr strings")
+            cases.append((label, source_path, kind, expectation))
+    return cases
+
+
+def execute(command, cwd, timeout, commands=None):
+    try:
+        if commands is not None:
+            return run_shell(command, cwd=cwd, input=commands, timeout=timeout, allow_failure=True)
+        return run_process(command, cwd=cwd, capture_output=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired, RuntimeError) as exc:
+        raise TestError(f"could not complete {command!r}: {exc}") from exc
+
+
+def details(result):
+    return (f"exit: {exit_description(result.returncode)}\nstdout:\n{result.stdout.decode('utf-8', errors='replace')}"
+            f"\nstderr:\n{result.stderr.decode('utf-8', errors='replace')}")
+
+
+def normalized_output(value):
+    return value.replace(b"\r\n", b"\n")
+
+
+def run_case(compiler, case, work, timeout):
+    label, source, kind, expected = case
+    output = work / ".build" / "debug" / ("program.exe" if os.name == "nt" else "program")
+    manifest = work / "cinnabar.yaml"
+    # Match the root manifest's semantic platform environment. Keep host
+    # selection native; the compiler resolves the matching target types.
+    platforms = (
+        "platforms:\n"
+        "  host:\n    triple: host\n    inherit-target-types: true\n"
+        "  windows:\n    triple: x86_64-pc-windows-msvc\n"
+        "    types:\n      - std::platform::Windows\n"
+        "  linux:\n    triple: x86_64-unknown-linux-gnu\n"
+        "    types:\n      - std::platform::Linux\n"
+    )
+    manifest.write_text('version: "2026.12"\ndefault_target: program\n' + platforms + 'targets:\n  program:\n    type: executable\n    entry: ' + json.dumps(source.resolve().as_posix(), ensure_ascii=False) + '\n', encoding="utf-8")
+    # Register the same project libraries as the root manifest. clib is an
+    # interface contract backed by the platform CRT, not a provider package.
+    source_text = source.read_text(encoding="utf-8")
+    libraries = set(re.findall(r"\binclude\s*<\s*(std|clib|windows|amalgam)\s*>\s*;", source_text))
+    if "amalgam" in libraries:
+        libraries.add("std")
+    if "std" in libraries:
+        libraries.add("clib")
+        if os.name == "nt":
+            libraries.add("windows")
+    repo = ROOT.parent
+    with manifest.open("a", encoding="utf-8") as out:
+        for name, library_kind in (("clib", "interface"), ("windows", "static"), ("std", "static"), ("amalgam", "static")):
+            if name in libraries:
+                entry = json.dumps((repo / "libs" / name / "main.cb").as_posix())
+                out.write(f"  {name}:\n    type: {library_kind}\n    entry: {entry}\n")
+    # A fixture may declare its own project libraries, independently of STD.
+    fixture = source.parent / "libraries.json"
+    if fixture.is_file():
+        with manifest.open("a", encoding="utf-8") as out:
+            for name, definition in json.loads(fixture.read_text(encoding="utf-8")).items():
+                entry = json.dumps((source.parent / definition["entry"]).resolve().as_posix())
+                out.write(f"  {name}:\n    type: {definition['type']}\n    entry: {entry}\n")
+    # Native package providers must be resolved from the repository, not
+    # from the temporary test directory. Match the root manifest.
+    if os.name == "nt":
+        providers = (
+            repo / "libraries",
+            Path(r"C:\Program Files (x86)\Windows Kits\10\Lib\10.0.26100.0\um\x64"),
+        )
+        with manifest.open("a", encoding="utf-8") as out:
+            out.write("providers:\n")
+            for provider in providers:
+                path = json.dumps(provider.resolve().as_posix(), ensure_ascii=False)
+                out.write(f"  - type: directory\n    path: {path}\n")
+
+    command = [str(compiler), str(manifest)]
+    result = execute(command, work, timeout, b"check program\nexit\n" if kind == "reject" else b"build program\nexit\n")
+    context = f"command: {command!r}\n{details(result)}"
+    # Do not let a dependency diagnostic satisfy a negative program test.
+    startup, marker, _ = result.stdout.partition(b"[startup] Opening selected target")
+    if not marker:
+        startup, marker, _ = result.stdout.partition(b"[startup] Opening default target")
+    if marker and (b"Build failed" in startup or b"dependency cycle" in result.stderr):
+        raise TestError(f"library startup failed\n{context}")
+    # Libraries are now built asynchronously after the startup announcement.
+    dependency_failures = re.findall(rb"\[([^\]\r\n]+)\] Build failed", result.stdout)
+    if any(name != b"program" for name in dependency_failures):
+        raise TestError(f"library startup failed\n{context}")
+    completed = getattr(result, "command_results", None)
+    if completed:
+        terminal = STATUS.findall(completed[-1])[-1]
+        if terminal != (b"Build failed" if kind == "reject" else b"Build succeeded"):
+            raise TestError(f"unexpected terminal compilation status {terminal!r}\n{context}")
+    if kind == "reject":
+        if result.returncode != 0 or b"Build failed" not in result.stdout:
+            raise TestError(f"expected diagnostic failure from check\n{context}")
+        diagnostics = getattr(result, "command_results", [result.stdout])[-1]
+        errors = re.findall(rb"error (CAT[0-9]+):([^\r\n]*)", diagnostics)
+        code = expected["code"] if isinstance(expected, dict) else expected
+        messages = [message for actual, message in errors if actual == code.encode()]
+        if not messages:
+            raise TestError(f"expected diagnostic {code!r}; got {errors!r}\n{context}")
+        if isinstance(expected, dict) and not any(expected["message"].encode() in message for message in messages):
+            raise TestError(f"expected diagnostic message {expected['message']!r}\n{context}")
+        return
+    if fixture.is_file() and (b"Build failed" in result.stdout or b"dependency cycle" in result.stderr):
+        raise TestError(f"library startup failed\n{context}")
+    if result.returncode != 0 or b"Build succeeded" not in result.stdout or not output.is_file():
+        raise TestError(f"compilation failed or produced no executable\n{context}")
+    if kind == "run":
+        result = execute([str(output)], work, timeout)
+        context = f"command: {[str(output)]!r}\n{details(result)}"
+        if result.returncode != expected["exit"]:
+            raise TestError(f"expected exit {expected['exit']}\n{context}")
+        for stream in ("stdout", "stderr"):
+            if stream in expected and normalized_output(getattr(result, stream)) != normalized_output(expected[stream].encode("utf-8")):
+                raise TestError(f"unexpected {stream}; expected {expected[stream]!r}\n{context}")
+
+
+def run_worker(compiler, case, work, timeout):
+    try:
+        print(f"START {case[0]}", flush=True)
+        work.mkdir()
+        run_case(compiler, case, work, timeout)
+        return None
+    except (TestError, OSError) as exc:
+        return str(exc)
+
+
+def run_cases(compiler, cases, root, timeout, jobs):
+    failures = 0
+    with ThreadPoolExecutor(max_workers=min(jobs, len(cases))) as pool:
+        pending = {pool.submit(run_worker, compiler, case, root / str(index), timeout): case[0]
+                   for index, case in enumerate(cases)}
+        for future in as_completed(pending):
+            label = pending[future]
+            error = future.result()
+            if error is None:
+                print(f"PASS {label}", flush=True)
+            else:
+                failures += 1
+                print(f"FAIL {label}: {error}", file=sys.stderr, flush=True)
+    return failures
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--list", action="store_true", help="list selected test IDs without running")
+    parser.add_argument("--compiler", type=Path, help="path to compiler executable")
+    parser.add_argument("--suite", help="suite path relative to tests (use . for the root suite)")
+    parser.add_argument("--test", help="full test ID, relative to tests")
+    parser.add_argument("--timeout", type=float, default=30, help="seconds per compiler or program invocation")
+    parser.add_argument("-j", "--jobs", type=int, default=min(4, os.cpu_count() or 1),
+                        help="concurrent tests (default: up to 4; 1 for serial execution)")
+    args = parser.parse_args(argv)
+    if args.jobs < 1:
+        parser.error("--jobs must be positive")
+    if not 0 < args.timeout < float("inf"):
+        parser.error("--timeout must be a positive finite number")
+    if not args.list and args.compiler is None:
+        parser.error("--compiler is required unless --list is used")
+    try:
+        cases = load_suites(ROOT)
+        if args.suite is not None:
+            cases = [c for c in cases if (c[0].rsplit('/', 1)[0] if '/' in c[0] else '.') == args.suite]
+        if args.test is not None:
+            cases = [c for c in cases if c[0] == args.test]
+        if not cases:
+            raise TestError("no tests found or selected")
+        if args.list:
+            for case in cases:
+                print(case[0])
+            return 0
+        compiler = Path(shutil.which(str(args.compiler)) or args.compiler).resolve()
+        if not compiler.is_file():
+            raise TestError(f"compiler does not exist: {compiler}")
+        with tempfile.TemporaryDirectory(prefix="crucible-tests-") as temp:
+            failures = run_cases(compiler, cases, Path(temp), args.timeout, args.jobs)
+        print(f"{len(cases) - failures} passed, {failures} failed")
+        return 1 if failures else 0
+    except TestError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

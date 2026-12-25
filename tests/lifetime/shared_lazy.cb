@@ -1,0 +1,15 @@
+extern "C" fn puts(char* text) -> discard i32;
+class Trace {
+    fn Trace() { puts("unexpected construction"); }
+    fn ~Trace() { puts("unexpected destruction"); }
+}
+fn never_called() { shared Trace value; }
+fn run(i32 initial) -> i32 {
+    shared mut i32 value = initial;
+    value = value + 1;
+    return value;
+}
+fn main() -> i32 {
+    if (run(5) != 6 || run(100) != 7) { return 1; }
+    return 0;
+}

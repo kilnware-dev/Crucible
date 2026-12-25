@@ -1,0 +1,14 @@
+extern "C" fn puts(char* text) -> discard i32;
+class Base { fn ~Base() { puts("base"); } }
+class First { fn ~First() { puts("first"); } }
+class Second { fn ~Second() { puts("second"); } }
+class Owner : public Base {
+    First first;
+    Second second;
+    fn ~Owner() { puts("owner"); }
+}
+fn main() -> i32 {
+    { Owner owner; }
+    puts("after");
+    return 0;
+}

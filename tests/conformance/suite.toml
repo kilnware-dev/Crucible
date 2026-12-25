@@ -1,0 +1,339 @@
+[special_receivers]
+source = "special_receivers.cb"
+run = { exit = 0 }
+
+[ordinary_receiver]
+source = "ordinary_receiver.cb"
+run = { exit = 0 }
+
+[receiver_missing_marker]
+source = "receiver_missing_marker.cb"
+reject = "CAT1006"
+
+[receiver_extra_marker]
+source = "receiver_extra_marker.cb"
+reject = "CAT1006"
+
+[receiver_const]
+source = "receiver_const.cb"
+reject = "CAT1006"
+
+[integer_to_bool]
+source = "integer_to_bool.cb"
+reject = "CAT1006"
+
+[bool_to_integer]
+source = "bool_to_integer.cb"
+reject = "CAT1006"
+
+[bool_argument_to_integer]
+source = "bool_argument_to_integer.cb"
+reject = "CAT1006"
+
+[pointer_condition]
+source = "pointer_condition.cb"
+reject = "CAT1006"
+
+[integer_condition]
+source = "integer_condition.cb"
+reject = "CAT1006"
+
+[integer_logical_not]
+source = "integer_logical_not.cb"
+reject = "CAT1006"
+
+[integer_logical_and]
+source = "integer_logical_and.cb"
+reject = "CAT1006"
+
+[integer_logical_or]
+source = "integer_logical_or.cb"
+reject = "CAT1006"
+
+[integer_loop_condition]
+source = "integer_loop_condition.cb"
+reject = "CAT1006"
+
+[integer_conditional_expression]
+source = "integer_conditional_expression.cb"
+reject = "CAT1006"
+
+[mixed_integer_add]
+source = "mixed_integer_add.cb"
+reject = "CAT1006"
+
+[mixed_integer_bitwise]
+source = "mixed_integer_bitwise.cb"
+reject = "CAT1006"
+
+[same_type_arithmetic]
+source = "same_type_arithmetic.cb"
+run = { exit = 0 }
+
+[switch_implicit_next]
+source = "switch_implicit_next.cb"
+reject = "CAT1006"
+
+[switch_implicit_end]
+source = "switch_implicit_end.cb"
+reject = "CAT1006"
+
+[switch_nested_break]
+source = "switch_nested_break.cb"
+reject = "CAT1006"
+
+[switch_final_fallthrough]
+source = "switch_final_fallthrough.cb"
+reject = "CAT1006"
+
+[switch_selector_once]
+source = "switch_selector_once.cb"
+run = { exit = 0 }
+
+[dispatch_branch_sequence]
+source = "dispatch_branch_sequence.cb"
+run = { exit = 0 }
+
+[dispatch_implicit_next]
+source = "dispatch_implicit_next.cb"
+reject = "CAT1006"
+
+[dispatch_implicit_end]
+source = "dispatch_implicit_end.cb"
+reject = "CAT1006"
+
+[dispatch_nested_break]
+source = "dispatch_nested_break.cb"
+reject = "CAT1006"
+
+[dispatch_conditional_completion]
+source = "dispatch_conditional_completion.cb"
+reject = "CAT1006"
+
+[character_types]
+source = "character_types.cb"
+run = { exit = 0 }
+
+[character_to_integer]
+source = "character_to_integer.cb"
+reject = "CAT1006"
+
+[integer_to_character]
+source = "integer_to_character.cb"
+reject = "CAT1006"
+
+[wchar_to_integer]
+source = "wchar_to_integer.cb"
+reject = "CAT1006"
+
+[dchar_to_integer]
+source = "dchar_to_integer.cb"
+reject = "CAT1006"
+
+[integer_to_wchar]
+source = "integer_to_wchar.cb"
+reject = "CAT1006"
+
+[integer_to_dchar]
+source = "integer_to_dchar.cb"
+reject = "CAT1006"
+
+[empty_subobject_lifetimes]
+source = "empty_subobject_lifetimes.cb"
+run = { exit = 0 }
+
+[pointer_storage_reuse]
+source = "pointer_storage_reuse.cb"
+run = { exit = 0 }
+
+[mutable_pointer_designation]
+source = "mutable_pointer_designation.cb"
+run = { exit = 0 }
+
+[pointer_write_const_designation]
+source = "pointer_write_const_designation.cb"
+reject = "CAT1006"
+
+[pointer_const_upgrade]
+source = "pointer_const_upgrade.cb"
+reject = "CAT1006"
+
+[enum_scoped_to_integer]
+source = "enum_scoped_to_integer.cb"
+reject = "CAT1006"
+
+[enum_unscoped_to_bool]
+source = "enum_unscoped_to_bool.cb"
+reject = "CAT1006"
+
+[enum_scoped_to_bool]
+source = "enum_scoped_to_bool.cb"
+reject = "CAT1006"
+
+[enum_integer_to_unscoped]
+source = "enum_integer_to_unscoped.cb"
+reject = "CAT1006"
+
+[nullptr_to_bool]
+source = "nullptr_to_bool.cb"
+reject = "CAT1006"
+
+[nullptr_explicit_bool]
+source = "nullptr_explicit_bool.cb"
+run = { exit = 0 }
+
+[single_hash_layout]
+source = "single_hash_layout.cb"
+run = { exit = 0 }
+
+[destruction_responsibility_join]
+source = "destruction_responsibility_join.cb"
+reject = "CAT1006"
+
+[relocated_identity_join]
+source = "relocated_identity_join.cb"
+reject = "CAT1006"
+
+[relocated_identity_use]
+source = "relocated_identity_use.cb"
+reject = "CAT1006"
+
+[default_constructor_type_call_missing]
+source = "default_constructor_type_call_missing.cb"
+reject = "CAT1006"
+
+[nondefault_constructor_available]
+source = "nondefault_constructor_available.cb"
+run = { exit = 0 }
+
+[responsibility_order]
+source = "responsibility_order.cb"
+run = { exit = 0, stdout = "consume\nfirst\nsecond\nafter\n" }
+
+[dispatch_branch_cleanup]
+source = "dispatch_branch_cleanup.cb"
+run = { exit = 0, stdout = "handler\nlocal\nafter\n" }
+
+[dispatch_void_termination]
+source = "dispatch_void_termination.cb"
+run = { exit = 0 }
+
+[character_arithmetic]
+source = "character_arithmetic.cb"
+run = { exit = 0 }
+
+[explicit_bool_class_construction]
+source = "explicit_bool_class_construction.cb"
+run = { exit = 0 }
+
+[implicit_bool_class_conversion]
+source = "implicit_bool_class_conversion.cb"
+reject = "CAT1006"
+
+[base_reference_designation]
+source = "base_reference_designation.cb"
+run = { exit = 0 }
+
+[base_member_destruction_order]
+source = "base_member_destruction_order.cb"
+run = { exit = 0, stdout = "owner\nsecond\nfirst\nbase\nafter\n" }
+
+[enum_character_base_rejected]
+source = "enum_character_base_rejected.cb"
+reject = "CAT1006"
+
+[deduced_mutable_body]
+source = "deduced_mutable_body.cb"
+run = { exit = 0 }
+
+[dependent_extra_marker]
+source = "dependent_extra_marker.cb"
+reject = "CAT1006"
+
+[enum_cross_same_base]
+source = "enum_cross_same_base.cb"
+reject = "CAT1006"
+
+[enum_integer_bridge]
+source = "enum_integer_bridge.cb"
+run = { exit = 0 }
+
+[enum_shift_width]
+source = "enum_shift_width.cb"
+reject = "CAT1006"
+
+[enum_constant_divide_zero]
+source = "enum_constant_divide_zero.cb"
+reject = "CAT1006"
+
+[pointer_logical_operand]
+source = "pointer_logical_operand.cb"
+reject = "CAT1006"
+
+[boolean_literal_argument]
+source = "boolean_literal_argument.cb"
+reject = "CAT1006"
+
+[integer_boolean_return]
+source = "integer_boolean_return.cb"
+reject = "CAT1006"
+
+[boolean_integer_return]
+source = "boolean_integer_return.cb"
+reject = "CAT1006"
+
+[template_matching_deduction]
+source = "template_matching_deduction.cb"
+run = { exit = 0 }
+
+[concept_single_constrained_witness]
+source = "concept_single_constrained_witness.cb"
+run = { exit = 0 }
+
+[default_with_copy_constructor]
+source = "default_with_copy_constructor.cb"
+run = { exit = 0 }
+
+[default_with_move_constructor]
+source = "default_with_move_constructor.cb"
+run = { exit = 0 }
+
+[member_explicit_default_available]
+source = "member_explicit_default_available.cb"
+run = { exit = 0 }
+
+[readonly_receiver_body]
+source = "readonly_receiver_body.cb"
+reject = "CAT1006"
+
+[postfix_mutable_receiver]
+source = "postfix_mutable_receiver.cb"
+run = { exit = 0 }
+
+[mixed_integer_subtract]
+source = "mixed_integer_subtract.cb"
+reject = "CAT1006"
+
+[mixed_integer_compound_assignment]
+source = "mixed_integer_compound_assignment.cb"
+reject = "CAT1006"
+
+[zero_array_member]
+source = "zero_array_member.cb"
+run = { exit = 0, stdout = "" }
+
+[negative_array_bound]
+source = "negative_array_bound.cb"
+reject = "CAT1006"
+
+[default_with_copy_and_move]
+source = "default_with_copy_and_move.cb"
+run = { exit = 0 }
+
+[default_argument_constructor]
+source = "default_argument_constructor.cb"
+run = { exit = 0 }
+
+[explicit_integer_conversion_control]
+source = "explicit_integer_conversion_control.cb"
+run = { exit = 0 }

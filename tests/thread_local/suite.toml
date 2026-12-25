@@ -1,0 +1,19 @@
+[local]
+source = "local.cb"
+run = { exit = 0 }
+
+[nontrivial]
+source = "nontrivial.cb"
+run = { exit = 0, stdout = "destroyed\n" }
+
+[threads]
+source = "threads.cb"
+run = { exit = 0 }
+
+[shared]
+source = "shared.cb"
+run = { exit = 0 }
+
+[shared_destruction]
+source = "shared_destruction.cb"
+run = { exit = 0, stdout = "global\nmain done\nsecond\nfirst\nglobal\n" }

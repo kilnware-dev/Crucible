@@ -1,0 +1,7 @@
+fn select(auto i32& a, auto(a) i32& b) -> auto(a) i32& { return b; }
+fn main() -> i32 {
+    i32 a = 1;
+    const i32 b = 2;
+    discard select(@a, @b);
+    return 0;
+}

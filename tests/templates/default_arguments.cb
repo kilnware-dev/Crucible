@@ -1,0 +1,7 @@
+template<typename T = i32> fn value() -> T { return T(); }
+template<typename T = i32> fn identity(T input) -> T { return input; }
+fn main() -> i32 {
+    if (value() != 0) { return 1; }
+    if (identity(true) != true) { return 2; }
+    return 0;
+}

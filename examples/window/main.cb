@@ -1,0 +1,6 @@
+include <std>;
+import <std::desktop>;
+
+fn main() -> i32 {
+    return 0;
+}

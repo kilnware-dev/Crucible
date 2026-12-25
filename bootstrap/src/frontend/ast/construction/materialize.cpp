@@ -1,0 +1,192 @@
+#include "frontend/ast/construction/state.hpp"
+
+namespace frontend::ast {
+
+TemplateParameterList::ID ast_builder::build_state::materialize_template_parameters(const std::vector<planned_template_parameter>& parameters, const std::vector<planned_template_parameter>& type_parameters) {
+    TemplateParameterList list;
+    list.parameters.reserve(parameters.size());
+    for (const planned_template_parameter& parameter : parameters) {
+        const Type::ID value_type = parameter.kind == TemplateParameterList::Parameter::Kind::Value
+            ? materialize_type(parameter.value_type, type_parameters) : Type::ID{};
+        const Type::ID default_type = parameter.has_default
+            ? materialize_type(parameter.default_type, type_parameters) : Type::ID{};
+        list.parameters.push_back({parameter.kind, parameter.name, value_type, default_type, parameter.span, parameter.pack});
+    }
+    context.template_parameter_lists.push_back(std::move(list));
+    return TemplateParameterList::ID{static_cast<u32>(context.template_parameter_lists.size())};
+}
+
+void ast_builder::build_state::materialize_requirements(const std::vector<planned_requirement>& requirements, const std::vector<planned_template_parameter>& parameters, std::vector<decl::Function::OperationRequirement>& out) {
+    for (const auto& requirement : requirements) {
+        decl::Function::OperationRequirement req;
+        if (requirement.owner_type.name) req.owner_type = materialize_type(requirement.owner_type, parameters);
+        req.name = requirement.name;
+        req.has_receiver = requirement.has_receiver;
+        req.receiver_mutable = requirement.receiver_mutable;
+        req.span = requirement.span;
+        for (const auto& type : requirement.parameters)
+            req.parameters.push_back(materialize_type(type, parameters));
+        for (const auto& type : requirement.results)
+            req.results.push_back(materialize_type(type, parameters));
+        for (const auto& type : requirement.failures)
+            req.failures.push_back(materialize_type(type, parameters));
+        out.push_back(std::move(req));
+    }
+}
+
+std::vector<Declaration::ID> ast_builder::build_state::materialize() {
+for (const auto& plan : concepts) {
+    NamedConcept entry{plan.name, plan.span, plan.exported, materialize_template_parameters(plan.type_parameters, plan.type_parameters), {}};
+    materialize_requirements(plan.requirements, plan.type_parameters, entry.requirements);
+    context.concepts.push_back(std::move(entry));
+}
+for (const planned_alias& alias : aliases) {
+    context.type_aliases.push_back({alias.name, materialize_type(alias.target, alias.template_parameters), alias.span, alias.exported});
+    context.type_aliases.back().template_parameters = materialize_template_parameters(alias.template_parameters, alias.template_parameters);
+    context.type_aliases.back().enclosing_parameter_count = alias.enclosing_parameter_count;
+    context.type_aliases.back().private_owner = alias.private_owner;
+    for (const auto& part : alias.alternatives)
+        context.type_aliases.back().alternatives.push_back(materialize_type(part, alias.template_parameters));
+}
+
+std::vector<Declaration::ID> declarations_out;
+for (auto& global : globals) {
+    active_namespace_prefix = global.scope;
+    active_type_scope = global.scope;
+    active_type_parameters.clear();
+    auto& variable = global.variable;
+    if (variable.type != Token::Kind::none)
+        variable.declared_type = qualify_type(variable.declared_type, global.scope, {});
+    const auto block = build_block(variable.span, {variable});
+    const auto statement = context.statements.get<stmt::Block>(block).statements.front();
+    const auto declaration = context.statements.get<stmt::Declaration>(statement).declaration;
+    declarations_out.push_back(declaration);
+    context.globals.push_back({declaration, statement, qualify_symbol(variable.name, global.scope),
+                               global.owner, global.exported, global.private_member, global.foreign_abi, global.external});
+}
+std::vector<decl::Function::ID> function_ids;
+function_ids.reserve(functions.size());
+for (const planned_function& function : functions) {
+    active_namespace_prefix = function.namespace_prefix;
+    active_type_scope = active_namespace_prefix;
+    if (function.owner_class) {
+        const std::string name(sources.identifier_table().find(function.name));
+        active_type_scope = name.substr(0, name.rfind("::") + 2);
+    }
+    active_type_parameters = function.type_parameters;
+    if (context.parameter_lists.size() >= std::numeric_limits<u32>::max() ||
+        context.template_parameter_lists.size() >= std::numeric_limits<u32>::max() ||
+        context.declarations.pool<decl::Function>().size() >= std::numeric_limits<u32>::max()) {
+        throw std::overflow_error("AST function storage exhausted");
+    }
+
+    ParameterList parsed_parameters;
+    for (const planned_parameter& parameter : function.parameters) {
+        parsed_parameters.names.push_back(parameter.name);
+        parsed_parameters.types.push_back(materialize_type(parameter.type, function.type_parameters));
+        parsed_parameters.defaults.push_back(parameter.default_expression ? build_expression(parameter.default_expression) : Expression::ID{});
+    }
+    context.parameter_lists.push_back(std::move(parsed_parameters));
+    const ParameterList::ID parameter_id{static_cast<u32>(context.parameter_lists.size())};
+    const TemplateParameterList::ID template_id = materialize_template_parameters(
+        function.template_parameters, function.type_parameters);
+
+    const auto body = function.deleted ? Statement::ID{} : build_block(function.body_span, function.statements);
+    std::vector<Type::ID> result_types;
+    result_types.reserve(function.result_types.size());
+    for (const planned_type& result_type : function.result_types) {
+        result_types.push_back(materialize_type(result_type, function.type_parameters));
+    }
+    const decl::Function::ID function_id{static_cast<u32>(context.declarations.pool<decl::Function>().size() + 1)};
+    decl::Function payload{};
+    payload.id = function_id;
+    payload.owner_class = function.owner_class;
+    payload.kind = function.kind;
+    payload.name = function.name;
+    payload.template_parameters = template_id;
+    payload.parameters = parameter_id;
+    payload.return_type = result_types.empty() ? Type::ID{} : result_types.front();
+    payload.return_alternatives = std::move(result_types);
+    payload.failure_types.reserve(function.failure_types.size());
+    for (const planned_type& failure_type : function.failure_types) {
+        payload.failure_types.push_back(materialize_type(failure_type, function.type_parameters));
+    }
+    payload.private_member = function.private_member;
+    payload.implicit_constructor = function.implicit_constructor;
+    payload.defaulted = function.defaulted;
+    materialize_requirements(function.requirements, function.type_parameters, payload.requirements);
+    for (const auto& reference : function.concept_references) {
+        decl::Function::ConceptReference ref{reference.name, {}, reference.span};
+        for (const auto& arg : reference.template_arguments) ref.arguments.push_back(materialize_type(arg, function.type_parameters));
+        payload.concept_references.push_back(std::move(ref));
+    }
+    payload.constraint_terms = function.constraint_terms;
+    payload.forward_declaration = function.forward_declaration;
+    payload.body = body;
+    payload.constructor_initializers.reserve(function.constructor_initializers.size());
+    for (const planned_constructor_initializer& initializer : function.constructor_initializers) {
+        payload.constructor_initializers.push_back({initializer.member, build_expression(initializer.expression),
+                                                     initializer.span});
+    }
+    payload.has_receiver = function.has_receiver;
+    payload.receiver_mutable = function.receiver_mutable;
+    payload.receiver_deduced = function.receiver_deduced;
+    payload.exported = function.exported;
+    payload.external = function.external;
+    payload.function_abi = function.function_abi;
+    payload.native_extern = function.native_extern;
+    payload.discardable = function.discardable;
+    payload.span = function.span;
+    declarations_out.push_back(context.declarations.emplace<decl::Function>(function.span, std::move(payload)));
+    function_ids.push_back(function_id);
+}
+for (const planned_class& parsed_class : classes) {
+    if (context.template_parameter_lists.size() >= std::numeric_limits<u32>::max() ||
+        context.declarations.pool<decl::Class>().size() >= std::numeric_limits<u32>::max()) {
+        throw std::overflow_error("AST class storage exhausted");
+    }
+    const TemplateParameterList::ID template_id = materialize_template_parameters(
+        parsed_class.template_parameters, parsed_class.template_parameters);
+    std::vector<decl::Class::Field> fields;
+    fields.reserve(parsed_class.fields.size());
+    for (const planned_field& field : parsed_class.fields)
+        fields.push_back({field.name, materialize_type(field.type, parsed_class.template_parameters), field.span, field.private_member});
+    const decl::Class::ID class_id{static_cast<u32>(context.declarations.pool<decl::Class>().size() + 1)};
+    std::vector<decl::Function::ID> methods;
+    methods.reserve(parsed_class.method_indices.size());
+    for (usize method_index : parsed_class.method_indices) {
+        methods.push_back(function_ids.at(method_index));
+    }
+    decl::Class payload{};
+    payload.id = class_id;
+    payload.name = parsed_class.name;
+    payload.template_parameters = template_id;
+    payload.specialization = parsed_class.specialization;
+    for (const auto& arg : parsed_class.specialization_arguments)
+        payload.specialization_arguments.push_back(materialize_type(arg, parsed_class.template_parameters));
+    payload.constraint.id = decl::Function::ID{static_cast<u32>(class_id.index() + 1)};
+    payload.constraint.name = parsed_class.name;
+    payload.constraint.span = parsed_class.span;
+    payload.constraint.template_parameters = template_id;
+    materialize_requirements(parsed_class.constraint.requirements, parsed_class.template_parameters, payload.constraint.requirements);
+    for (const auto& reference : parsed_class.constraint.concept_references) {
+        decl::Function::ConceptReference ref{reference.name, {}, reference.span};
+        for (const auto& arg : reference.template_arguments)
+            ref.arguments.push_back(materialize_type(arg, parsed_class.template_parameters));
+        payload.constraint.concept_references.push_back(std::move(ref));
+    }
+    payload.constraint.constraint_terms = parsed_class.constraint.constraint_terms;
+    payload.fields = std::move(fields);
+    payload.methods = std::move(methods);
+    payload.exported = parsed_class.exported;
+    payload.incomplete = parsed_class.incomplete;
+    payload.enum_base = parsed_class.enum_base;
+    payload.unscoped_enum = parsed_class.unscoped_enum;
+    payload.enumerators = parsed_class.enumerators;
+    payload.span = parsed_class.span;
+    declarations_out.push_back(context.declarations.emplace<decl::Class>(parsed_class.span, std::move(payload)));
+}
+return declarations_out;
+}
+
+} // namespace frontend::ast

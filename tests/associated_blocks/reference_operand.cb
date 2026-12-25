@@ -1,0 +1,7 @@
+class Item { i32 n; }
+fn borrow(Item& item) -> Item& { return item; }
+fn main() -> i32 {
+    Item item;
+    borrow(item) {}
+    return 0;
+}

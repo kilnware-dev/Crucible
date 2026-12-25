@@ -1,0 +1,6 @@
+class Resource { fn ~Resource() {} }
+fn main() -> i32 {
+    Resource value;
+    var callback = [value]() {};
+    return 0;
+}

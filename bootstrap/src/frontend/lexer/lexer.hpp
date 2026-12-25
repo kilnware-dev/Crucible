@@ -1,0 +1,28 @@
+#pragma once
+
+#include "frontend/token.hpp"
+
+#include <string_view>
+
+namespace frontend {
+    TokenBuffer lex(std::string_view source, IdentifierTable& interner, std::vector<Token>* comments = nullptr);
+    // Raw editor tokens; no preprocessor or parser state is reused.
+    class LexicalCache {
+    public:
+        void update(std::string_view source);
+        const std::vector<Token>& tokens() const { return previous_tokens; }
+        const std::vector<Token>& comments() const { return previous_comments; }
+        usize relexed_tokens() const { return scanned; }
+        usize retained_bytes() const {
+            return previous.capacity() + identifiers.storage_bytes() +
+                (previous_tokens.capacity() + previous_comments.capacity()) * sizeof(Token);
+        }
+        TokenBuffer copy_tokens(IdentifierTable& destination) const;
+    private:
+        std::string previous;
+        IdentifierTable identifiers;
+        std::vector<Token> previous_tokens, previous_comments;
+        usize scanned{};
+    };
+} // namespace frontend
+

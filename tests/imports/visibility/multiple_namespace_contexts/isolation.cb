@@ -1,0 +1,9 @@
+include "wrapper.cb";
+module amalgam {
+    import "wrapper.cb";
+}
+module std {
+    import "wrapper.cb";
+}
+import <std>;
+fn main() -> i32 { return std::value(); }

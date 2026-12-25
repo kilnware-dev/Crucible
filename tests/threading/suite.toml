@@ -1,0 +1,7 @@
+[stop]
+source = "stop.cb"
+run = { exit = 0 }
+
+[join]
+source = "join.cb"
+run = { exit = 0 }

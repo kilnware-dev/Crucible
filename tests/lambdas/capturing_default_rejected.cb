@@ -1,0 +1,7 @@
+template<typename closure_t>
+fn create(closure_t source) -> closure_t { return closure_t(); }
+fn main() -> i32 {
+    i32 n = 3;
+    var result = create([n]() -> i32 { return n; });
+    return result();
+}

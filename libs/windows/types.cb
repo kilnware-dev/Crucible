@@ -1,0 +1,34 @@
+namespace win32 {
+    export using HANDLE = mut void*;
+    export using HWND = class HWND_t*;
+    export using HINSTANCE = class HINSTANCE_t*;
+    export using HMODULE = HINSTANCE;
+    export using HICON = class HICON_t*;
+    export using HCURSOR = HICON;
+    export using HBRUSH = class HBRUSH_t*;
+    export using HMENU = class HMENU_t*;
+
+    export enum class BOOL : i32 { FALSE = 0, TRUE = 1 };
+    export enum class DWORD : u32 {};
+    export enum class UINT : u32 {};
+    export enum class ATOM : u16 {};
+    export using WPARAM = usize;
+    export using LPARAM = ptrdiff;
+    export using LRESULT = ptrdiff;
+    export using LPCWSTR = wchar*;
+
+    export enum class ModuleHandleFlags : u32 {
+        NONE = 0,
+        PIN = 0x00000001,
+        UNCHANGED_REFCOUNT = 0x00000002,
+        FROM_ADDRESS = 0x00000004
+    };
+
+    export extern "system" fn GetModuleHandleA(char* name) -> HMODULE;
+    export extern "system" fn GetModuleHandleW(LPCWSTR name) -> HMODULE;
+    export extern "system" fn GetModuleHandleExA(ModuleHandleFlags flags, char* name, mut HMODULE* handle) -> BOOL;
+    export extern "system" fn GetModuleHandleExW(ModuleHandleFlags flags, LPCWSTR name, mut HMODULE* handle) -> BOOL;
+    export extern "system" fn GetModuleFileNameA(HMODULE handle, mut char* filename, DWORD size) -> DWORD;
+    export extern "system" fn GetModuleFileNameW(HMODULE handle, mut u16* filename, DWORD size) -> DWORD;
+
+}

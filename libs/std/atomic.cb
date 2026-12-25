@@ -1,0 +1,85 @@
+import <windows>;
+import <clib>;
+
+namespace std::atomic {
+    // @GPT : Respect clang format
+    export enum class order : u08 { relaxed = 0, acquire = 1, release = 2, acq_rel = 3, seq_cst = 4 };
+
+    extern "intrinsic" {
+        // @GPT : These should not be specification defined, but implementation defined.
+        template<typename value_t> fn atomic_load(value_t& object, u08 ordering) -> value_t;
+        template<typename value_t> fn atomic_store(mut value_t& object, value_t value, u08 ordering);
+        template<typename value_t> fn atomic_compare_exchange(mut value_t& object, value_t expected, value_t desired, u08 success, u08 failure) -> value_t;
+        fn atomic_fence(u08 ordering);
+        template<typename value_t> fn atomic_exchange(mut value_t& object, value_t value, u08 ordering) -> value_t;
+        template<typename value_t> fn atomic_fetch_add(mut value_t& object, value_t value, u08 ordering) -> value_t;
+        template<typename value_t> fn atomic_fetch_sub(mut value_t& object, value_t value, u08 ordering) -> value_t;
+        template<typename value_t> fn atomic_fetch_and(mut value_t& object, value_t value, u08 ordering) -> value_t;
+        template<typename value_t> fn atomic_fetch_or(mut value_t& object, value_t value, u08 ordering) -> value_t;
+        template<typename value_t> fn atomic_fetch_xor(mut value_t& object, value_t value, u08 ordering) -> value_t;
+    }
+
+    // @GPT : Clang format bro you gotta put it on two lines as everything else too...
+    export template<typename value_t>
+    fn load(value_t& object, order ordering = order::seq_cst) -> value_t { return atomic_load<value_t>(object, (u08)ordering); }
+
+    export template<typename value_t>
+    fn store(mut value_t& object, value_t value, order ordering = order::seq_cst) { atomic_store<value_t>(@object, value, (u08)ordering); }
+
+    export template<typename value_t>
+    fn compare_exchange(mut value_t& object, mut value_t& expected, value_t desired, order success, order failure) -> bool {
+        value_t observed = atomic_compare_exchange<value_t>(@object, expected, desired, (u08)success, (u08)failure);
+        if (observed == expected) { return true; }
+        expected = observed;
+        return false;
+    }
+    export template<typename value_t>
+    fn compare_exchange(mut value_t& object, mut value_t& expected, value_t desired) -> bool {
+        return compare_exchange<value_t>(@object, @expected, desired, order::seq_cst, order::seq_cst);
+    }
+
+    export fn fence(order ordering = order::seq_cst) { atomic_fence((u08)ordering); }
+
+    export template<typename value_t>
+    fn exchange(mut value_t& object, value_t value, order ordering = order::seq_cst) -> value_t {
+        return atomic_exchange<value_t>(@object, value, (u08)ordering);
+    }
+
+    export template<typename value_t>
+    fn fetch_add(mut value_t& object, value_t value, order ordering = order::seq_cst) -> value_t {
+        return atomic_fetch_add<value_t>(@object, value, (u08)ordering);
+    }
+
+    export template<typename value_t>
+    fn fetch_sub(mut value_t& object, value_t value, order ordering = order::seq_cst) -> value_t {
+        return atomic_fetch_sub<value_t>(@object, value, (u08)ordering);
+    }
+
+    export template<typename value_t>
+    fn fetch_and(mut value_t& object, value_t value, order ordering = order::seq_cst) -> value_t {
+        return atomic_fetch_and<value_t>(@object, value, (u08)ordering);
+    }
+    template<typename value_t>
+    fn fetch_or(mut value_t& object, value_t value, order ordering = order::seq_cst) -> value_t {
+        return atomic_fetch_or<value_t>(@object, value, (u08)ordering);
+    }
+
+    export template<typename value_t>
+    fn fetch_xor(mut value_t& object, value_t value, order ordering = order::seq_cst) -> value_t {
+        return atomic_fetch_xor<value_t>(@object, value, (u08)ordering);
+    }
+
+    export template<typename value_t>
+    fn wait(value_t& object, value_t old, order ordering = order::seq_cst) {
+        while (load<value_t>(object, ordering) == old) {
+            if (win32::WaitOnAddress(&object, &old, #sizeof(value_t), (u32)0xffffffff) == win32::BOOL::FALSE) {
+                clib::abort();
+            }
+        }
+    }
+    // @GPT : Don't use win32 in the public facing CB file it shold be within the platform file.
+    export template<typename value_t>
+    fn notify_one(value_t& object) { win32::WakeByAddressSingle(&object); }
+    export template<typename value_t>
+    fn notify_all(value_t& object) { win32::WakeByAddressAll(&object); }
+}

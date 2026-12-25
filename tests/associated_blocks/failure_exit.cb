@@ -1,0 +1,10 @@
+mut i32 count = 0;
+class Guard { fn ~Guard() { count = count + 1; } }
+fn operation() ! bool { raise true; }
+fn run() ! bool {
+    Guard() { operation() ?? { default err: raise err; }; }
+}
+fn main() -> i32 {
+    run() ?? { case bool failed: if (failed && count == 1) { return 0; } return 1; };
+    return 2;
+}

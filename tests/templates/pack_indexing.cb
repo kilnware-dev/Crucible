@@ -1,0 +1,7 @@
+template<typename... T> class Pair { T[0] first; T[1] second; }
+fn main() -> i32 {
+    Pair<i32, bool> pair;
+    if (pair.first != 0) { return 1; }
+    if (pair.second != false) { return 2; }
+    return 0;
+}

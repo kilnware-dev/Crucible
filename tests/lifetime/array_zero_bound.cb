@@ -1,0 +1,14 @@
+extern "C" fn puts(char* text) -> discard i32;
+class Element {
+    fn Element() { puts("constructed"); }
+    fn ~Element() { puts("destroyed"); }
+}
+fn main() -> i32 {
+    i32[0] empty;
+    Element[0] elements;
+    i32[2][0] nested;
+    if (#sizeof(i32[0]) != 0) { return 1; }
+    if (#sizeof(Element[0]) != 0) { return 2; }
+    if (#sizeof(i32[2][0]) != 0) { return 3; }
+    return 0;
+}

@@ -1,0 +1,103 @@
+#include "intermediate/instantiation/instantiator.hpp"
+
+#include <limits>
+#include <stdexcept>
+#include <utility>
+
+namespace intermediate::instantiation {
+
+void combine_hash(usize& seed, usize value) noexcept {
+    seed ^= value + static_cast<usize>(0x9e3779b9) + (seed << 6) + (seed >> 2);
+}
+
+usize hash_argument(const TemplateArgument& argument) noexcept {
+    usize result = static_cast<usize>(argument.kind);
+    combine_hash(result, hash_type(argument.type));
+    for (u08 byte : argument.value) combine_hash(result, byte);
+    combine_hash(result, argument.value.size());
+    for (const TemplateArgument& element : argument.elements) combine_hash(result, hash_argument(element));
+    combine_hash(result, argument.elements.size());
+    return result;
+}
+
+bool CanonicalType::operator==(const CanonicalType& other) const {
+    return class_type == other.class_type && pointer_depth == other.pointer_depth && reference_access == other.reference_access;
+}
+
+bool TemplateArgument::operator==(const TemplateArgument& other) const {
+    return kind == other.kind && type == other.type && value == other.value && elements == other.elements;
+}
+
+usize hash_type(const CanonicalType& type) noexcept {
+    usize result = type.class_type ? type.class_type.index() + 1 : 0;
+    combine_hash(result, type.pointer_depth);
+    combine_hash(result, type.reference_access);
+    return result;
+}
+
+usize InstanceKey::Hash::operator()(const InstanceKey& key) const noexcept {
+    usize result = key.declaration.kind ? key.declaration.kind.index() + 1 : 0;
+    combine_hash(result, key.declaration.index ? key.declaration.index.index() + 1 : 0);
+    combine_hash(result, key.definition_lookup.file ? key.definition_lookup.file.index() + 1 : 0);
+    combine_hash(result, key.definition_lookup.offset);
+    combine_hash(result, key.usage_lookup.file ? key.usage_lookup.file.index() + 1 : 0);
+    combine_hash(result, key.usage_lookup.offset);
+    for (const TemplateArgument& argument : key.owner_arguments) combine_hash(result, hash_argument(argument));
+    combine_hash(result, key.owner_arguments.size());
+    for (const TemplateArgument& argument : key.template_arguments) combine_hash(result, hash_argument(argument));
+    combine_hash(result, key.template_arguments.size());
+    for (const auto& [name, mut] : key.mutabilities) {
+        combine_hash(result, name.index());
+        combine_hash(result, mut);
+    }
+    return result;
+}
+
+std::pair<InstanceRequest::ID, bool> Instantiator::request(InstanceKey key, SourceSpan use_span) {
+    if (const auto found = by_key.find(key); found != by_key.end()) {
+        return {found->second, false};
+    }
+    if (instances.size() >= std::numeric_limits<u32>::max()) {
+        throw std::overflow_error("instantiation request storage exhausted");
+    }
+
+    const InstanceRequest::ID id{static_cast<u32>(instances.size() + 1)};
+    instances.push_back(InstanceRequest{id, std::move(key), InstanceRequest::State::Queued, active, use_span});
+    by_key.emplace(instances.back().key, id);
+    pending.push_back(id);
+    return {id, true};
+}
+
+core::Result<void> Instantiator::run(std::span<const InstanceKey> roots, const Processor& process) {
+    for (const InstanceKey& root : roots) request(root);
+
+    while (!pending.empty()) {
+        const InstanceRequest::ID id = pending.front();
+        pending.pop_front();
+        if (instances.at(id.index()).state != InstanceRequest::State::Queued) {
+            continue;
+        }
+
+        instances.at(id.index()).state = InstanceRequest::State::Processing;
+        active = id;
+        auto result = process(*this, id);
+        active = {};
+        if (!result) {
+            instances.at(id.index()).state = InstanceRequest::State::Failed;
+            return std::unexpected(result.error());
+        }
+        instances.at(id.index()).state = InstanceRequest::State::Complete;
+    }
+    return {};
+}
+
+const InstanceRequest& Instantiator::get(InstanceRequest::ID id) const {
+    if (!id || id.index() >= instances.size()) {
+        throw std::out_of_range("invalid instantiation request identifier");
+    }
+    return instances[id.index()];
+}
+
+const std::vector<InstanceRequest>& Instantiator::requests() const noexcept { return instances; }
+
+} // namespace intermediate::instantiation

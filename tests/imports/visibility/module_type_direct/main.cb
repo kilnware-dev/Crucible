@@ -1,0 +1,6 @@
+module amalgam {
+    include "api.cb";
+    import "api.cb";
+}
+import <amalgam>;
+fn main() -> amalgam::number { return amalgam::answer(); }

@@ -1,0 +1,77 @@
+export import <platform::memory>;
+import <std::concepts>;
+import <std::error>;
+
+
+namespace std {
+
+    export template<typename value_t>
+    class default_deleter {
+        fn operator()(this, mut value_t* ptr) {
+            discard $*ptr;
+            std::free(ptr);
+        }
+    }
+
+    export template<typename value_t, typename deleter_t = default_deleter<value_t>>
+    class unique {
+      public:
+        fn unique() {}
+
+        fn unique(mut value_t* ptr)
+            : this.ptr = ptr {}
+
+        fn unique(mut value_t* ptr, deleter_t$ deleter)
+            : this.ptr = ptr, this.deleter = $deleter {}
+
+        fn unique(unique& other) = delete;
+
+        template<typename... argument_t> requires constructible<value_t, argument_t...>
+        fn make(argument_t... arguments) -> unique<value_t> | allocation_failure ! var {
+            mut value_t* storage = (mut value_t*)(std::malloc(#sizeof(value_t), #alignof(value_t)) ?? mut void*);
+            new value_t(arguments...) @ (storage);
+            unique<value_t> result(storage);
+            return $result;
+        }
+        fn ~unique() {
+            // @GPT : Use this.reset
+
+            // No if check, the deleter is expected to make sure it safely delets (std::free(nullptr) is defined behavior btw)
+            this.deleter(this.ptr);
+        }
+
+        fn get(auto this) -> auto(this) value_t* {
+            return @this.ptr;
+        }
+
+        fn get_deleter(auto this) -> auto(this) deleter_t& {
+            return @this.deleter;
+        }
+
+
+        fn release(mut this) -> mut value_t* {
+            mut value_t* ptr = this.ptr;
+            this.ptr = nullptr;
+
+            return ptr;
+        }
+
+        // @GPT : Use ptr = nullptr
+        fn reset(mut this) {
+            mut value_t* ptr = @this.release();
+
+            this.deleter(ptr);
+        }
+
+        fn reset(mut this, mut value_t* ptr) {
+            if (this.ptr != ptr) {
+                @this.reset();
+                this.ptr = ptr;
+            }
+        }
+
+      private:
+        mut value_t* ptr;
+        deleter_t deleter;
+    }
+}

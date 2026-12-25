@@ -1,0 +1,15 @@
+using value_t = i32;
+fn first(value_t a, i32 b) -> i32 { return a; }
+fn second(i32 a, i32 b) -> i32 { return b; }
+fn identity(value_t x) -> i32 { return x; }
+fn main() -> i32 {
+    value_t a = later();
+    var b = identity(identity(23));
+    if (a != 19) { return 1; }
+    if (b != 23) { return 2; }
+    if (first(a, b) != 19) { return 3; }
+    if (second(a, b) != 23) { return 4; }
+    if (later() != a) { return 5; }
+    { i32 c = a + b; return (((c))); }
+}
+fn later() -> i32 { return 19; }

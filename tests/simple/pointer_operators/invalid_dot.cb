@@ -1,0 +1,8 @@
+class target {
+    i32 value;
+}
+fn main() -> i32 {
+    target object;
+    target* pointer = &object;
+    return pointer.value;
+}

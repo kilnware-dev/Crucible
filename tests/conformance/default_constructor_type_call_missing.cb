@@ -1,0 +1,5 @@
+class Item { fn Item(i32 n) {} }
+fn main() -> i32 {
+    discard Item();
+    return 0;
+}

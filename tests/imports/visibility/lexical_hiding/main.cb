@@ -1,0 +1,5 @@
+namespace outer {
+    fn value() -> i32 { return 42; }
+    namespace inner { fn value(i32 x) -> i32 { return x; } fn read() -> i32 { return value(); } }
+}
+fn main() -> i32 { return outer::inner::read(); }

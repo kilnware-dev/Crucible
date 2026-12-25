@@ -1,0 +1,4 @@
+module holder {
+    include "storage.cb";
+    import "storage.cb";
+}

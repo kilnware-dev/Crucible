@@ -1,0 +1,125 @@
+import <std::error>;
+import <std::memory>;
+import <std::string>;
+import <std::numbers>;
+
+namespace std {
+    // Owns raw storage; exactly length elements are live. T must be movable.
+    export template<typename element_t>
+    class vector {
+      public:
+        fn vector() {}
+
+        fn ~vector() {
+            @this.truncate(0);
+            std::free(this.data);
+        }
+
+        fn reserve(mut this, usize capacity) -> void | allocation_failure | overflow {
+            if (capacity <= this.capacity) { return; }
+            if (capacity > usize::max / #sizeof(element_t)) { return overflow(); }
+
+            mut element_t* storage = (mut element_t*)(std::malloc(capacity * #sizeof(element_t), #alignof(element_t)) ?? mut void*);
+
+            for (usize i = 0; i < this.length; ++i) {
+                new element_t($this.data[i]) @ (storage + i);
+            }
+            std::free(this.data);
+            this.data = storage;
+            this.capacity = capacity;
+        }
+
+        fn emplace_back(mut this) -> mut element_t& | allocation_failure | overflow {
+            @this.prepare_back() ?? void;
+            mut element_t& element = new element_t() @ (this.data + this.length);
+            this.length = this.length + 1;
+            return element;
+        }
+
+        // The owning value remains valid while the vector grows.
+        fn push_back(mut this, element_t value) -> void | allocation_failure | overflow {
+            @this.prepare_back() ?? void;
+            new element_t($value) @ (this.data + this.length);
+            this.length = this.length + 1;
+        }
+
+        fn resize(mut this, usize length) -> void | allocation_failure | overflow {
+            if (length < this.length) {
+                @this.truncate(length);
+                return;
+            }
+            @this.ensure_capacity(length) ?? void;
+            while (this.length < length) {
+                new element_t() @ (this.data + this.length);
+                this.length = this.length + 1;
+            }
+        }
+
+        fn pop_back(mut this) {
+            if (this.length != 0) { @this.truncate(this.length - 1); }
+        }
+
+        fn clear(mut this) { @this.truncate(0); }
+        fn length(this) -> usize { return this.length; }
+        fn size(this) -> usize { return this.length; }
+        fn capacity(this) -> usize { return this.capacity; }
+        fn max_size(this) -> usize { return usize::max / #sizeof(element_t); }
+        fn empty(this) -> bool { return this.length == 0; }
+
+        fn data(this) -> element_t* { return this.data; }
+        fn data(mut this) -> mut element_t* { return this.data; }
+
+        fn at(auto this, usize index) -> auto(this) element_t& | out_of_range {
+            if (index >= this.length) { return out_of_range(index, this.length); }
+            return this.data[index];
+        }
+
+        fn operator[](auto this, usize index) -> auto(this) element_t& ! out_of_range {
+            if (index >= this.length) { raise out_of_range(index, this.length); }
+            return this.data[index];
+        }
+
+        fn to_string(this) -> string | allocation_failure | overflow {
+            std::string result;
+            @result.append("[") ?? void;
+            for (usize i = 0; i < this.length; ++i) {
+                if (i != 0) { @result.append(", ") ?? void; }
+                element_t& element = this.data[i];
+                std::string formatted = std::to_string(element) ?? std::string;
+                @result.append(formatted) ?? void;
+            }
+            @result.append("]") ?? void;
+            return $result;
+        }
+
+      private:
+        fn truncate(mut this, usize length) {
+            while (this.length > length) {
+                this.length = this.length - 1;
+                discard $this.data[this.length];
+            }
+        }
+
+        fn ensure_capacity(mut this, usize required) -> void | allocation_failure | overflow {
+            if (required <= this.capacity) { return; }
+            usize limit = usize::max / #sizeof(element_t);
+            if (required > limit) { return overflow(); }
+
+            usize grown = this.capacity;
+            if (grown == 0) { grown = 1; }
+            if (grown <= limit / 2) { grown = grown * 2; }
+            else { grown = limit; }
+            if (grown < required) { grown = required; }
+            @this.reserve(grown) ?? void;
+        }
+
+        fn prepare_back(mut this) -> void | allocation_failure | overflow {
+            if (this.length == this.max_size()) { return overflow(); }
+            @this.ensure_capacity(this.length + 1) ?? void;
+        }
+
+        mut element_t* data;
+        usize capacity;
+        usize length;
+    };
+}

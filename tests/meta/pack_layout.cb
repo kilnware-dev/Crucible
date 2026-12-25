@@ -1,0 +1,6 @@
+template<typename... T> fn second_size() -> usize { return #sizeof(T[1]); }
+fn main() -> i32 {
+    if (second_size<bool, i32>() != #sizeof(i32)) { return 1; }
+    if (second_size<i32, u64>() != #sizeof(u64)) { return 2; }
+    return 0;
+}

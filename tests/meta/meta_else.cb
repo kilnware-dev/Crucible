@@ -1,0 +1,7 @@
+concept Absent { typename test_environment::NeverPresent; }
+meta if (Absent) {
+    include "must_not_exist.cb";
+} else {
+    fn selected() -> i32 { return 42; }
+}
+fn main() -> i32 { return selected(); }

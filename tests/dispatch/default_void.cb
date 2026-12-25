@@ -1,0 +1,4 @@
+fn operation() -> i32 | void { return; }
+fn main() -> i32 {
+    operation() ?? { default err: return 0; };
+}

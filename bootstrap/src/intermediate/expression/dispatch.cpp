@@ -1,0 +1,549 @@
+#include "intermediate/expression_lowering.hpp"
+#include "intermediate/ast_lowerer.hpp"
+
+#include "frontend/ast/expr/call.hpp"
+#include "frontend/ast/expr/boolean.hpp"
+#include "frontend/ast/expr/nullptr.hpp"
+#include "frontend/ast/expr/binary.hpp"
+#include "frontend/ast/expr/conversion.hpp"
+#include "frontend/ast/expr/integer.hpp"
+#include "frontend/ast/expr/reference.hpp"
+#include "frontend/ast/expr/string.hpp"
+#include "frontend/ast/expr/size.hpp"
+#include "frontend/ast/expr/unary.hpp"
+#include "frontend/ast/expr/result_dispatch.hpp"
+
+#include <algorithm>
+#include <string>
+#include <string_view>
+#include <utility>
+
+namespace intermediate {
+
+core::Result<Value::ID> ast_lowerer::lower_associated_block(FunctionBuild& build,
+    frontend::ast::Expression::ID expression) {
+    using I = Function::Instruction;
+    const auto& associated = context.expressions.get<frontend::ast::expr::AssociatedBlock>(expression);
+    auto operand = lower_expression(build, associated.operand);
+    if (!operand) return std::unexpected(operand.error());
+    auto invalid = [&]() {
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
+            "associated block requires a fresh class object value"});
+    };
+    if (!*operand || build.designated_values.contains(*operand)) return invalid();
+    const auto type = build.value_types.at(*operand);
+    const auto* definition = program.find(type.class_type);
+    if (type.pointer_depth || type.reference_access || !definition ||
+        definition->builtin_type != frontend::Token::Kind::none ||
+        definition->result_type || definition->array_count || definition->function_signature)
+        return invalid();
+
+    consume_associated_value(build, *operand, expression.span);
+    auto pointer = type;
+    ++pointer.pointer_depth;
+    Value::ID address{};
+    if (auto storage = build.construction_storage.find(*operand); storage != build.construction_storage.end()) {
+        address = storage->second;
+        if (build.failure_storage.contains(address))
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
+                "associated block on failure payload storage is not supported"});
+        build.construction_storage.erase(storage);
+    } else {
+        address = make_value(build, pointer, expression.span);
+        I allocate{};
+        allocate.kind = I::Kind::Allocate; allocate.result = address;
+        allocate.type = pointer; allocate.operand_type = type; allocate.span = expression.span;
+        append_instruction(build, std::move(allocate));
+        I store{};
+        store.kind = I::Kind::Store; store.type = type; store.span = expression.span;
+        store.arguments = {address, *operand};
+        append_instruction(build, std::move(store));
+    }
+
+    // The owner is outside the compound statement's local scope. The lexical
+    // receiver borrows the same address; it does not acquire destruction rights.
+    const auto scope = build.scopes.size();
+    build.scopes.emplace_back();
+    build.scopes.back().push_back(LocalBinding{{}, {}, address, type});
+    build.scopes.back().push_back(LocalBinding{sources.identifier_table().intern("this"), {}, address,
+        type, false, true});
+    const bool standalone = build.expression_depth == 1 &&
+        build.temporary_scope_root.kind == expression.kind &&
+        build.temporary_scope_root.index == expression.index;
+    const bool permits_exit = standalone && build.lambda_temporaries.empty();
+    build.associated_scopes.push_back({scope, permits_exit});
+    const bool saved_readonly = build.readonly_receiver;
+    build.readonly_receiver = false;
+
+    // Statements in the compound statement have their own full expressions.
+    // In particular, do not clean an enclosing call's temporary receivers here.
+    const auto saved_depth = build.expression_depth;
+    auto saved_temporaries = std::move(build.lambda_temporaries);
+    build.lambda_temporaries.clear();
+    build.expression_depth = 0;
+    const bool saved_root = build.root_block_pending;
+    build.root_block_pending = false;
+    auto body = lower_statement(build, associated.body);
+    build.root_block_pending = saved_root;
+    build.expression_depth = saved_depth;
+    build.lambda_temporaries = std::move(saved_temporaries);
+    build.readonly_receiver = saved_readonly;
+    build.associated_scopes.pop_back();
+    build.scopes.pop_back();
+    if (!body) return std::unexpected(body.error());
+    if (build.function.blocks.at(build.current_block.index()).terminator.kind !=
+        Function::BasicBlock::Terminator::Kind::None) {
+        if (permits_exit) return Value::ID{};
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
+            "associated block must complete normally to produce its value"});
+    }
+
+    // Reload after executing the body and cleaning its locals. Keep the physical
+    // construction storage for the destination or standalone cleanup.
+    const auto result = make_value(build, type, expression.span);
+    I load{};
+    load.kind = I::Kind::Load; load.type = type; load.result = result;
+    load.span = expression.span; load.arguments = {address};
+    append_instruction(build, std::move(load));
+    build.construction_storage.emplace(result, address);
+    // Nested evaluations may be skipped or interrupted. Only a value reaching
+    // an ownership boundary is discharged. The hoisted activity flag protects
+    // paths that did not construct this receiver.
+    if (build.expression_depth > 1)
+        build.associated_temporaries.emplace(result, register_lambda_temporary(build, type, address, expression.span));
+    return result;
+}
+
+
+core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, frontend::ast::Expression::ID expression,
+                                                       Type expected) {
+    const auto& interner = sources.identifier_table();
+    if (expression.kind == context.expressions.kind<frontend::ast::expr::AssociatedBlock>()) {
+        if (expected.reference_access)
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
+                "associated block result is an owned value, not a reference"});
+        return lower_associated_block(build, expression);
+    }
+    if (expression.kind == context.expressions.kind<frontend::ast::expr::Lambda>())
+        return lower_lambda(build, expression);
+    if (expected.reference_access) return bind_reference(build, expression, expected);
+    const auto integer_kind = context.expressions.kind<frontend::ast::expr::Integer>();
+    const auto boolean_kind = context.expressions.kind<frontend::ast::expr::Boolean>();
+    const auto nullptr_kind = context.expressions.kind<frontend::ast::expr::Nullptr>();
+    const auto string_kind = context.expressions.kind<frontend::ast::expr::String>();
+    const auto reference_kind = context.expressions.kind<frontend::ast::expr::Reference>();
+    const auto member_kind = context.expressions.kind<frontend::ast::expr::MemberAccess>();
+    const auto subscript_kind = context.expressions.kind<frontend::ast::expr::Subscript>();
+    const auto call_kind = context.expressions.kind<frontend::ast::expr::Call>();
+    const auto new_kind = context.expressions.kind<frontend::ast::expr::New>();
+    const auto binary_kind = context.expressions.kind<frontend::ast::expr::Binary>();
+    const auto conversion_kind = context.expressions.kind<frontend::ast::expr::Conversion>();
+    const auto size_of_kind = context.expressions.kind<frontend::ast::expr::SizeOf>();
+    const auto align_of_kind = context.expressions.kind<frontend::ast::expr::AlignOf>();
+    const auto unary_kind = context.expressions.kind<frontend::ast::expr::Unary>();
+    const auto result_dispatch_kind = context.expressions.kind<frontend::ast::expr::ResultDispatch>();
+    if (expression.kind == result_dispatch_kind) {
+        return lower_result_dispatch(build, context.expressions.get<frontend::ast::expr::ResultDispatch>(expression),
+                                     expression.span);
+    }
+    if (expression.kind == context.expressions.kind<frontend::ast::expr::CountOf>()) {
+        const auto name = context.expressions.get<frontend::ast::expr::CountOf>(expression).pack;
+        for (usize i = build.template_parameters.size(); i > 0; --i) {
+            const usize index = i - 1;
+            if (build.template_parameters[index].name != name) continue;
+            if (!build.template_parameters[index].pack || index >= build.template_arguments.size() ||
+                build.template_arguments[index].kind != TemplateArgument::Kind::Pack) break;
+            const Type type = builtin_type(frontend::Token::Kind::kw_usize);
+            if (expected != Type{} && expected != type)
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "pack cardinality requires usize"});
+            const auto result = make_value(build, type, expression.span);
+            Function::Instruction instruction{};
+            instruction.kind = Function::Instruction::Kind::Integer;
+            instruction.result = result;
+            instruction.type = type;
+            instruction.span = expression.span;
+            instruction.integer = std::to_string(build.template_arguments[index].elements.size());
+            append_instruction(build, std::move(instruction));
+            return result;
+        }
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "#countof requires a bound template parameter pack"});
+    }
+    if (expression.kind == size_of_kind || expression.kind == align_of_kind) {
+        const frontend::ast::Type::ID operand_syntax = expression.kind == size_of_kind
+            ? context.expressions.get<frontend::ast::expr::SizeOf>(expression).type
+            : context.expressions.get<frontend::ast::expr::AlignOf>(expression).type;
+        auto operand_type = resolve_body_type(build, operand_syntax, expression.span);
+        if (!operand_type) {
+            return std::unexpected(operand_type.error());
+        }
+
+        if (auto completed = complete_class(*operand_type, expression.span); !completed) return std::unexpected(completed.error());
+        if (is_void_type(*operand_type))
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
+                                               "cannot measure void"});
+
+        const Type result_type = builtin_type(frontend::Token::Kind::kw_usize);
+        if (result_type == Type{} || (expected != Type{} && expected != result_type)) {
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
+                                               "type query result requires usize"});
+        }
+
+        const Value::ID result = make_value(build, result_type, expression.span);
+        Function::Instruction instruction{};
+        instruction.kind = expression.kind == size_of_kind
+            ? Function::Instruction::Kind::SizeOf : Function::Instruction::Kind::AlignOf;
+        instruction.result = result;
+        instruction.type = result_type;
+        instruction.operand_type = *operand_type;
+        instruction.span = expression.span;
+        append_instruction(build, std::move(instruction));
+        return result;
+    }
+
+    if (expression.kind == unary_kind) {
+        return lower_unary_expression(build, expression, expected);
+    }
+
+    if (expression.kind == new_kind) {
+        return lower_placement_construction(build, context.expressions.get<frontend::ast::expr::New>(expression),
+                                            expression.span);
+    }
+
+    if (expression.kind == integer_kind) {
+        const auto& integer = context.expressions.get<frontend::ast::expr::Integer>(expression);
+        if (is_floating_literal(expression)) {
+            if (!is_floating_type(expected))
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
+                    "floating literal requires an f32 or f64 context (use an explicit cast if needed)"});
+            const auto result = make_value(build, expected, expression.span);
+            Function::Instruction instruction{};
+            instruction.kind = Function::Instruction::Kind::Floating;
+            instruction.result = result;
+            instruction.type = expected;
+            instruction.span = expression.span;
+            instruction.integer = std::string{interner.find(integer.digits)};
+            std::erase(instruction.integer, '\'');
+            append_instruction(build, std::move(instruction));
+            return result;
+        }
+        const Type type = expected == Type{} ? builtin_type(frontend::Token::Kind::kw_i32) : expected;
+        if (const auto* def = program.find(type.class_type); def && def->scoped_enum)
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "integer cannot implicitly convert to scoped enum"});
+        if (!is_integer_type(type)) {
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "integer literal requires an integer context"});
+        }
+
+        const Value::ID result = make_value(build, type, expression.span);
+        Function::Instruction instruction{};
+        instruction.kind = Function::Instruction::Kind::Integer;
+        instruction.result = result;
+        instruction.type = type;
+        instruction.span = expression.span;
+        instruction.integer = std::string{interner.find(integer.digits)};
+        append_instruction(build, std::move(instruction));
+        return result;
+    }
+    if (expression.kind == boolean_kind) {
+        const auto& literal = context.expressions.get<frontend::ast::expr::Boolean>(expression);
+        const Type type = builtin_type(frontend::Token::Kind::kw_bool);
+        if (expected != Type{} && expected != type) {
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
+                                               "boolean literal has the wrong type"});
+        }
+
+        const Value::ID result = make_value(build, type, expression.span);
+        Function::Instruction instruction{};
+        instruction.kind = Function::Instruction::Kind::Boolean;
+        instruction.result = result;
+        instruction.type = type;
+        instruction.span = expression.span;
+        instruction.boolean = literal.value;
+        append_instruction(build, std::move(instruction));
+        return result;
+    }
+    if (expression.kind == nullptr_kind) {
+        if (expected.pointer_depth == 0) {
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
+                                               "nullptr requires a pointer context"});
+        }
+
+        const Value::ID result = make_value(build, expected, expression.span);
+        Function::Instruction instruction{};
+        instruction.kind = Function::Instruction::Kind::NullPointer;
+        instruction.result = result;
+        instruction.type = expected;
+        instruction.span = expression.span;
+        append_instruction(build, std::move(instruction));
+        return result;
+    }
+    if (expression.kind == string_kind) {
+        const auto& string = context.expressions.get<frontend::ast::expr::String>(expression);
+        const auto spelling = interner.find(string.value);
+        const auto type = builtin_type(spelling.starts_with("L\"") ? frontend::Token::Kind::kw_wchar : frontend::Token::Kind::kw_char, 1);
+        const Value::ID result = make_value(build, type, expression.span);
+        Function::Instruction instruction{};
+        instruction.kind = Function::Instruction::Kind::String;
+        instruction.result = result;
+        instruction.type = type;
+        instruction.span = expression.span;
+        instruction.string_literal = std::string{interner.find(string.value)};
+        append_instruction(build, std::move(instruction));
+        return result;
+    }
+    if (expression.kind == subscript_kind) {
+        auto overloaded = lower_class_subscript(build, expression);
+        if (!overloaded) return std::unexpected(overloaded.error());
+        if (overloaded->has_value()) {
+            const auto value = **overloaded;
+            if (!value || build.raised_outcomes.contains(value)) return value;
+            Type type = build.value_types.at(value);
+            if (!type.reference_access) return value;
+            type.reference_access = 0;
+            --type.pointer_depth;
+            const auto loaded = make_value(build, type, expression.span);
+            Function::Instruction load{};
+            load.kind = Function::Instruction::Kind::Load; load.result = loaded;
+            load.type = type; load.arguments = {value}; load.span = expression.span;
+            append_instruction(build, std::move(load));
+            build.designated_values.emplace(loaded, value);
+            return loaded;
+        }
+    }
+    if (expression.kind == member_kind || expression.kind == subscript_kind) {
+        auto lvalue = lower_lvalue(build, expression);
+        if (!lvalue) {
+            return std::unexpected(lvalue.error());
+        }
+
+        const Value::ID result = make_value(build, lvalue->type, expression.span);
+        Function::Instruction load{};
+        load.kind = Function::Instruction::Kind::Load;
+        load.result = result;
+        load.type = lvalue->type;
+        load.span = expression.span;
+        load.arguments.push_back(lvalue->address);
+        append_instruction(build, std::move(load));
+        build.designated_values.emplace(result, lvalue->address);
+        if (lvalue->readonly) build.readonly_designations.insert(result);
+        return result;
+    }
+    if (expression.kind == reference_kind) {
+        const auto& reference = context.expressions.get<frontend::ast::expr::Reference>(expression);
+        for (auto scope = build.scopes.rbegin(); scope != build.scopes.rend() - build.lookup_scope_floor; ++scope) {
+            for (auto binding = scope->rbegin(); binding != scope->rend(); ++binding) {
+                if (binding->name == reference.name) {
+                    sources.mark(expression.span, reference.name, binding->parameter ? core::SemanticKind::parameter : core::SemanticKind::variable, false, binding->declaration, type_definition(binding->type));
+                    if (binding->relocated)
+                        return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "use of relocated binding"});
+                    if (!binding->address) {
+                        if (binding->borrowed) build.designated_values.try_emplace(binding->value);
+                        return binding->value;
+                    }
+
+                    const Value::ID result = make_value(build, binding->type, expression.span);
+                    Function::Instruction load{};
+                    load.kind = Function::Instruction::Kind::Load;
+                    load.result = result;
+                    load.type = binding->type;
+                    load.span = expression.span;
+                    load.arguments.push_back(binding->address);
+                    append_instruction(build, std::move(load));
+                    build.designated_values.emplace(result, binding->address);
+                    if (binding->readonly) build.readonly_designations.insert(result);
+                    const auto* def = program.find(binding->type.class_type);
+                    if (expected != Type{} && expected != binding->type && !binding->type.pointer_depth && def && def->unscoped_enum)
+                        return convert_implicit(build, result, expected, expression.span);
+                    return result;
+                }
+            }
+        }
+
+        for (usize n = build.template_parameters.size(); n > 0; --n) {
+            const usize i = n - 1;
+            if (build.template_parameters[i].name != reference.name) continue;
+            if (i >= build.template_arguments.size() || build.template_arguments[i].kind != TemplateArgument::Kind::Value) break;
+            const auto& arg = build.template_arguments[i];
+            Type type{arg.type.class_type, arg.type.pointer_depth, arg.type.reference_access};
+            if (expected != Type{} && expected != type)
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "value template parameter has the wrong type"});
+            u64 number{};
+            for (usize b = arg.value.size(); b > 0; --b) number = (number << 8) | arg.value[b - 1];
+            auto result = make_value(build, type, expression.span);
+            Function::Instruction constant{};
+            constant.kind = Function::Instruction::Kind::Integer;
+            constant.result = result;
+            constant.type = type;
+            constant.span = expression.span;
+            constant.integer = std::to_string(number);
+            append_instruction(build, std::move(constant));
+            return result;
+        }
+
+        auto global = lookup_global(build, reference.name, expression.span);
+        if (!global) return std::unexpected(global.error());
+        if (*global) {
+            const auto location = **global;
+            auto value = make_value(build, location.type, expression.span);
+            Function::Instruction load{};
+            load.kind = Function::Instruction::Kind::Load;
+            load.result = value;
+            load.type = location.type;
+            load.arguments = {location.address};
+            load.span = expression.span;
+            append_instruction(build, std::move(load));
+            build.designated_values.emplace(value, location.address);
+            return value;
+        }
+
+        if (const auto* def = program.find(expected.class_type); def && def->function_signature && expected.pointer_depth == 1)
+            return lower_function_address(build, reference.name, expected, expression.span);
+
+        const std::string_view qualified_name{interner.find(reference.name)};
+        const auto& enum_declarations = context.declarations.pool<frontend::ast::decl::Class>();
+        const frontend::ast::decl::Class* enum_owner = nullptr;
+        std::string enum_value;
+        usize best_rank = 0;
+        bool ambiguous = false;
+        const std::string function_name{interner.find(build.function.name)};
+        for (const auto& decl : enum_declarations) {
+            if (!decl.unscoped_enum || decl.incomplete) continue;
+            const auto full = interner.find(decl.name);
+            auto split = full.rfind("::");
+            std::string prefix = split == std::string_view::npos ? std::string{} : std::string(full.substr(0, split + 2));
+            for (const auto& [name, value] : decl.enumerators) {
+                std::string member{interner.find(name)};
+                usize rank = 0;
+                if (qualified_name == prefix + member) rank = 1;
+                if (qualified_name == member && !prefix.empty() && function_name.starts_with(prefix))
+                    rank = prefix.size() + 1;
+                if (!rank) continue;
+                frontend::ast::Declaration::ID id{context.declarations.kind<frontend::ast::decl::Class>(),
+                    frontend::ast::Declaration::Index{static_cast<u32>(decl.id.index() + 1)}, decl.span};
+                if (!declaration_is_visible(id, expression.span.file, expression.span.offset)) continue;
+                if (rank == best_rank) ambiguous = true;
+                if (rank > best_rank) {
+                    enum_owner = &decl;
+                    enum_value = value;
+                    best_rank = rank;
+                    ambiguous = false;
+                }
+            }
+        }
+        if (ambiguous)
+            return std::unexpected(core::Error{core::ErrorCode::AmbiguousSyntax, expression.span, "ambiguous unscoped enumerator"});
+        if (enum_owner) {
+            InstanceKey key{};
+            key.declaration = {context.declarations.kind<frontend::ast::decl::Class>(),
+                frontend::ast::Declaration::Index{static_cast<u32>(enum_owner->id.index() + 1)}};
+            key.definition_lookup = {enum_owner->span.file, enum_owner->span.offset};
+            auto [request, inserted] = request_instance(std::move(key), expression.span);
+            Type type{ensure_class_slot(request), 0};
+            const auto value = make_value(build, type, expression.span);
+            Function::Instruction constant{};
+            constant.kind = Function::Instruction::Kind::Integer;
+            constant.result = value;
+            constant.type = type;
+            constant.integer = enum_value;
+            constant.span = expression.span;
+            append_instruction(build, std::move(constant));
+            if (expected != Type{} && expected != type) return convert_implicit(build, value, expected, expression.span);
+            return value;
+        }
+        const usize separator = qualified_name.rfind("::");
+        if (separator != std::string_view::npos) {
+            const std::string spelling{qualified_name.substr(0, separator)};
+            const std::string constant_name{qualified_name.substr(separator + 2)};
+            std::string class_name = spelling;
+            // Relative type qualifiers follow the same enclosing-scope walk
+            // as other named types and globals. E.g. in std::atomic::fence,
+            // order::seq_cst names std::atomic::order::seq_cst.
+            auto scope = function_name;
+            auto parent = scope.rfind("::");
+            scope = parent == std::string::npos ? "" : scope.substr(0, parent + 2);
+            while (!scope.empty()) {
+                const auto candidate = scope + spelling;
+                const auto kind = context.declarations.kind<frontend::ast::decl::Class>();
+                bool visible = false;
+                for (usize index = 0; index < enum_declarations.size(); ++index) {
+                    const auto& decl = enum_declarations[index];
+                    if (decl.specialization || interner.find(decl.name) != candidate) continue;
+                    if (declaration_is_visible({kind, frontend::ast::Declaration::Index{static_cast<u32>(index + 1)}, decl.span},
+                            expression.span.file, expression.span.offset)) {
+                        visible = true;
+                        break;
+                    }
+                }
+                if (visible) { class_name = candidate; break; }
+                scope.resize(scope.size() - 2);
+                parent = scope.rfind("::");
+                scope = parent == std::string::npos ? "" : scope.substr(0, parent + 2);
+            }
+            // An enum may first be used through a qualified enumerator, before
+            // any declaration has required its underlying nominal type.
+            const auto& declarations = context.declarations.pool<frontend::ast::decl::Class>();
+            for (usize index = 0; index < declarations.size(); ++index) {
+                const auto& decl = declarations[index];
+                if (decl.enum_base == frontend::Token::Kind::none || decl.unscoped_enum || decl.incomplete || interner.find(decl.name) != class_name) continue;
+                frontend::ast::Declaration::ID id{context.declarations.kind<frontend::ast::decl::Class>(),
+                    frontend::ast::Declaration::Index{static_cast<u32>(index + 1)}, decl.span};
+                if (!declaration_is_visible(id, expression.span.file, expression.span.offset)) continue;
+                InstanceKey key{};
+                key.declaration = {id.kind, id.index};
+                key.definition_lookup = {decl.span.file, decl.span.offset};
+                auto [request, inserted] = request_instance(std::move(key), expression.span);
+                ensure_class_slot(request);
+            }
+
+            for (const ClassDefinition& definition : program.classes) {
+                if (definition.unscoped_enum || interner.find(definition.name) != class_name) {
+                    continue;
+                }
+                if (definition.declaration.index &&
+                    !declaration_is_visible(definition.declaration, expression.span.file, expression.span.offset)) {
+                    continue;
+                }
+
+                for (const ClassDefinition::Constant& constant : definition.constants) {
+                    if (interner.find(constant.name) != constant_name) {
+                        continue;
+                    }
+                    sources.mark(expression.span, constant.name, core::SemanticKind::enum_member, false,
+                        sources.declaration_name(definition.span, constant.name, core::SemanticKind::enum_member),
+                        type_definition(constant.type));
+                    if (expected != Type{} && expected != constant.type) {
+                        return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
+                                                           "static constant has the wrong type"});
+                    }
+
+                    const Value::ID result = make_value(build, constant.type, expression.span);
+                    Function::Instruction instruction{};
+                    instruction.kind = Function::Instruction::Kind::Integer;
+                    instruction.result = result;
+                    instruction.type = constant.type;
+                    instruction.span = expression.span;
+                    instruction.integer = constant.integer;
+                    append_instruction(build, std::move(instruction));
+                    return result;
+                }
+            }
+        }
+
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
+                                           "unknown local name '" + std::string{interner.find(reference.name)} + "'"});
+    }
+
+    if (expression.kind == binary_kind) {
+        return lower_binary_expression(build, expression, expected);
+    }
+
+    if (expression.kind == conversion_kind) {
+        return lower_conversion_expression(build, expression, expected);
+    }
+
+    if (expression.kind == call_kind) {
+        return lower_call_expression(build, expression, expected);
+    }
+    return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, expression.span, "expression kind is not lowerable yet"});
+}
+
+} // namespace intermediate

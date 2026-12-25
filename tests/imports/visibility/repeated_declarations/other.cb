@@ -1,0 +1,1 @@
+export extern fn value() -> i32 { return 42; }

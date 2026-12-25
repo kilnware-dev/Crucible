@@ -1,0 +1,21 @@
+template<typename T, usize N> class Vec;
+template<typename T> class Vec<T, 3> { T x; T y; T z; }
+template<> class Vec<i32, 3> { i32 selected; }
+template<typename T> class Vec<T, 4> { T other; }
+fn read(Vec<i32, 3>& value) -> i32 { return value.selected; }
+fn main() -> i32 {
+    Vec<i32, 3> a;
+    Vec<i32, 0x3> b;
+    Vec<f32, 3> c;
+    Vec<i32, 4> d;
+    a.selected = 7;
+    b.selected = 8;
+    c.x = 1.0;
+    c.y = 2.0;
+    c.z = 3.0;
+    d.other = 9;
+    if (read(a) != 7 || read(b) != 8) { return 1; }
+    if (c.x != 1.0 || c.y != 2.0 || c.z != 3.0) { return 2; }
+    if (d.other != 9) { return 3; }
+    return 0;
+}

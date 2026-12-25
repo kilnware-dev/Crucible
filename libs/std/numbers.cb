@@ -1,0 +1,110 @@
+import <std::error>;
+import <std::memory>;
+import <std::string>;
+
+namespace std {
+    export enum class byte : u08 {}
+    // Visit decimal places from most significant to least significant.
+    // Avoid wide integer division (which can require non-MSVC runtime helpers).
+    fn append_decimal(mut string& result, mut u128& remaining, u128 place) -> void | allocation_failure | overflow {
+        u128 limit = u128::max / 10;
+        if (place <= limit) {
+            u128 next = place * 10;
+            if (remaining >= next) {
+                append_decimal(@result, @remaining, next) ?? void;
+            }
+        }
+        u128 digit = 0;
+        while (remaining >= place) {
+            remaining = remaining - place;
+            ++digit;
+        }
+        @result.push_back((char)(digit + 48)) ?? void;
+    }
+
+    fn unsigned_to_string(u128 value) -> string | allocation_failure | overflow {
+        std::string result;
+        append_decimal(@result, @value, 1) ?? void;
+        return $result;
+    }
+
+    fn signed_to_string(i128 value) -> string | allocation_failure | overflow {
+        std::string result;
+        u128 magnitude;
+        if (value < 0) {
+            @result.append("-") ?? void;
+            // Do not negate the minimum signed value or rely on overflow.
+            i128 adjusted = value + 1;
+            i128 positive = ((i128)0) - adjusted;
+            magnitude = (u128)positive;
+            magnitude = magnitude + 1;
+        } else {
+            magnitude = (u128)value;
+        }
+        append_decimal(@result, @magnitude, 1) ?? void;
+        return $result;
+    }
+
+    export fn to_string(i08 value) -> string | allocation_failure | overflow {
+        std::string result = signed_to_string((i128)value) ?? std::string;
+        return $result;
+    }
+    export fn to_string(i16 value) -> string | allocation_failure | overflow {
+        std::string result = signed_to_string((i128)value) ?? std::string;
+        return $result;
+    }
+    export fn to_string(i32 value) -> string | allocation_failure | overflow {
+        std::string result = signed_to_string((i128)value) ?? std::string;
+        return $result;
+    }
+    export fn to_string(i64 value) -> string | allocation_failure | overflow {
+        std::string result = signed_to_string((i128)value) ?? std::string;
+        return $result;
+    }
+    export fn to_string(i128 value) -> string | allocation_failure | overflow {
+        std::string result = signed_to_string((i128)value) ?? std::string;
+        return $result;
+    }
+    export fn to_string(ptrdiff value) -> string | allocation_failure | overflow {
+        std::string result = signed_to_string((i128)value) ?? std::string;
+        return $result;
+    }
+    export fn to_string(u08 value) -> string | allocation_failure | overflow {
+        std::string result = unsigned_to_string((u128)value) ?? std::string;
+        return $result;
+    }
+    export fn to_string(u16 value) -> string | allocation_failure | overflow {
+        std::string result = unsigned_to_string((u128)value) ?? std::string;
+        return $result;
+    }
+    export fn to_string(u32 value) -> string | allocation_failure | overflow {
+        std::string result = unsigned_to_string((u128)value) ?? std::string;
+        return $result;
+    }
+    export fn to_string(u64 value) -> string | allocation_failure | overflow {
+        std::string result = unsigned_to_string((u128)value) ?? std::string;
+        return $result;
+    }
+    export fn to_string(u128 value) -> string | allocation_failure | overflow {
+        std::string result = unsigned_to_string((u128)value) ?? std::string;
+        return $result;
+    }
+    export fn to_string(usize value) -> string | allocation_failure | overflow {
+        std::string result = unsigned_to_string((u128)value) ?? std::string;
+        return $result;
+    }
+    export fn to_string(bool value) -> string | allocation_failure | overflow {
+        std::string result;
+        if (value) {
+            @result.append("true") ?? void;
+        } else {
+            @result.append("false") ?? void;
+        }
+        return $result;
+    }
+
+    export fn usize::to_string(usize value) -> std::string | std::allocation_failure | std::overflow {
+        std::string result = std::to_string(value) ?? std::string;
+        return $result;
+    }
+}

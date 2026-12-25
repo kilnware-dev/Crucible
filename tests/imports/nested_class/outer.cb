@@ -1,0 +1,8 @@
+export import "provider.cb";
+namespace io {
+    export class sink {
+        class native;
+        native impl;
+        fn value(this) -> i32 { return 42; }
+    }
+}

@@ -1,0 +1,4 @@
+include "outer.cb";
+include "provider.cb";
+namespace io { class sink::native {} }
+fn main() -> i32 { return 0; }

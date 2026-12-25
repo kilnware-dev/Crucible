@@ -1,0 +1,36 @@
+import "../../clib.cb";
+import "clib.cb";
+
+namespace std {
+    namespace bytes {
+        export fn copy(mut void* destination, void* source, usize size) {
+            if (size == 0) { return; }
+            clib::memcpy(destination, source, size);
+        }
+
+        export fn move(mut void* destination, void* source, usize size) {
+            if (size == 0) { return; }
+            clib::memmove(destination, source, size);
+        }
+
+        export fn fill(mut void* destination, u08 value, usize size) {
+            if (size == 0) { return; }
+            clib::memset(destination, (i32)value, size);
+        }
+
+        export fn zero(mut void* destination, usize size) {
+            if (size == 0) { return; }
+            clib::memset(destination, 0, size);
+        }
+
+        export fn compare(void* lhs, void* rhs, usize size) -> i32 {
+            if (size == 0) { return 0; }
+            return clib::memcmp(lhs, rhs, size);
+        }
+
+        export fn equal(void* lhs, void* rhs, usize size) -> bool {
+            if (size == 0) { return true; }
+            return clib::memcmp(lhs, rhs, size) == 0;
+        }
+    }
+}

@@ -1,0 +1,2 @@
+template<T> concept readable { fn read(T*) -> i32 | failure; }
+fn main() -> i32 { return 0; }

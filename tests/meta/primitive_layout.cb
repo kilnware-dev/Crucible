@@ -1,0 +1,7 @@
+fn main() -> i32 {
+    if (#sizeof(i32) != 4) { return 1; }
+    if (#sizeof(u64) != 8) { return 2; }
+    if (#alignof(i32) == 0) { return 3; }
+    if (#sizeof(i32) % #alignof(i32) != 0) { return 4; }
+    return 0;
+}

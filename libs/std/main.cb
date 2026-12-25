@@ -1,0 +1,76 @@
+
+include <clib>;
+
+include "atomic.cb";
+include "bytes.cb";
+include "chrono.cb";
+include "cli.cb";
+include "concepts.cb";
+include "error.cb";
+include "filesystem/main.cb";
+include "math/main.cb";
+include "memory.cb";
+include "numbers.cb";
+include "optional.cb";
+include "platform/main.cb";
+include "span.cb";
+include "string.cb";
+include "string_view.cb";
+include "thread.cb";
+include "vector.cb";
+
+
+module std {
+    module cli {
+    	import "cli.cb";
+    }
+    module thread {
+        import "thread.cb";
+    }
+    module chrono {
+        import "chrono.cb";
+    }
+    module atomic {
+        import "atomic.cb";
+    }
+    module concepts {
+        import "concepts.cb";
+    }
+    module optional {
+        import "optional.cb";
+    }
+    module error {
+        import "error.cb";
+    }
+    module memory {
+        import "memory.cb";
+    }
+    module desktop {
+        // @GPT : There should be a public facing source for these three that export imports them.
+        import <platform::desktop>;
+    }
+    module lib {
+        import <platform::lib>;
+    }
+    module io {
+        import <platform::io>;
+    }
+    module bytes {
+        import "bytes.cb";
+    }
+    module string {
+        import "string.cb";
+    }
+    module vector {
+        import "vector.cb";
+    }
+    module span {
+        import "span.cb";
+    }
+    module math {
+        import "math/main.cb";
+    }
+    module numbers {
+        import "numbers.cb";
+    }
+}

@@ -1,0 +1,7 @@
+fn main() -> i32 {
+    if (true) {
+        return 73;
+    } else {
+        return 0;
+    }
+}

@@ -1,0 +1,385 @@
+#include "intermediate/expression_lowering.hpp"
+#include "intermediate/ast_lowerer.hpp"
+
+#include "frontend/ast/expr/call.hpp"
+#include "frontend/ast/expr/boolean.hpp"
+#include "frontend/ast/expr/nullptr.hpp"
+#include "frontend/ast/expr/binary.hpp"
+#include "frontend/ast/expr/conversion.hpp"
+#include "frontend/ast/expr/integer.hpp"
+#include "frontend/ast/expr/reference.hpp"
+#include "frontend/ast/expr/string.hpp"
+#include "frontend/ast/expr/size.hpp"
+#include "frontend/ast/expr/unary.hpp"
+#include "frontend/ast/expr/result_dispatch.hpp"
+
+#include <string>
+#include <string_view>
+#include <utility>
+
+namespace intermediate {
+
+core::Result<Value::ID> ast_lowerer::lower_binary_expression(FunctionBuild& build, frontend::ast::Expression::ID expression, Type expected) {
+    const auto integer_kind = context.expressions.kind<frontend::ast::expr::Integer>();
+    const auto nullptr_kind = context.expressions.kind<frontend::ast::expr::Nullptr>();
+    const auto binary = context.expressions.get<frontend::ast::expr::Binary>(expression);
+    if (binary.operation == frontend::Token::Kind::punc_ampersandampersand ||
+        binary.operation == frontend::Token::Kind::punc_pipepipe) {
+        const Type type = builtin_type(frontend::Token::Kind::kw_bool);
+        auto left = lower_expression(build, binary.left, type);
+        if (!left) return left;
+        Type address_type = type;
+        ++address_type.pointer_depth;
+        const auto address = make_value(build, address_type, expression.span);
+        Function::Instruction allocation{};
+        allocation.kind = Function::Instruction::Kind::Allocate;
+        allocation.result = address;
+        allocation.type = address_type;
+        allocation.operand_type = type;
+        allocation.span = expression.span;
+        append_instruction(build, std::move(allocation));
+        const auto store = [&](Value::ID value) {
+            Function::Instruction instruction{};
+            instruction.kind = Function::Instruction::Kind::Store;
+            instruction.type = type;
+            instruction.span = expression.span;
+            instruction.arguments = {address, value};
+            append_instruction(build, std::move(instruction));
+        };
+        store(*left);
+        const auto origin = build.current_block;
+        const auto rhs = add_block(build);
+        const auto merge = add_block(build);
+        const bool conjunction = binary.operation == frontend::Token::Kind::punc_ampersandampersand;
+        build.function.blocks.at(origin.index()).terminator = Function::BasicBlock::Terminator {
+            .kind = Function::BasicBlock::Terminator::Kind::ConditionalBranch,
+            .condition = *left,
+            .target = conjunction ? rhs : merge,
+            .alternate_target = conjunction ? merge : rhs,
+            .span = expression.span
+        };
+        build.current_block = rhs;
+        auto right = lower_expression(build, binary.right, type);
+        if (!right) return right;
+        store(*right);
+        build.function.blocks.at(build.current_block.index()).terminator = Function::BasicBlock::Terminator {
+            .kind = Function::BasicBlock::Terminator::Kind::Branch,
+            .target = merge,
+            .span = expression.span
+        };
+        build.current_block = merge;
+        Function::Instruction load{};
+        load.kind = Function::Instruction::Kind::Load;
+        load.result = make_value(build, type, expression.span);
+        load.type = type;
+        load.span = expression.span;
+        load.arguments = {address};
+        const auto result = load.result;
+        append_instruction(build, std::move(load));
+        return result;
+    }
+    auto compound_operation = frontend::Token::Kind::none;
+    switch (binary.operation) {
+    case frontend::Token::Kind::punc_plusequal: compound_operation = frontend::Token::Kind::punc_plus; break;
+    case frontend::Token::Kind::punc_minusequal: compound_operation = frontend::Token::Kind::punc_minus; break;
+    case frontend::Token::Kind::punc_starequal: compound_operation = frontend::Token::Kind::punc_star; break;
+    case frontend::Token::Kind::punc_slashequal: compound_operation = frontend::Token::Kind::punc_slash; break;
+    case frontend::Token::Kind::punc_percentequal: compound_operation = frontend::Token::Kind::punc_percent; break;
+    case frontend::Token::Kind::punc_ampersandequal: compound_operation = frontend::Token::Kind::punc_ampersand; break;
+    case frontend::Token::Kind::punc_pipeequal: compound_operation = frontend::Token::Kind::punc_pipe; break;
+    case frontend::Token::Kind::punc_caretequal: compound_operation = frontend::Token::Kind::punc_caret; break;
+    case frontend::Token::Kind::punc_lchevron_lchevron_equal: compound_operation = frontend::Token::Kind::punc_lchevron_lchevron; break;
+    case frontend::Token::Kind::punc_rchevron_rchevron_equal: compound_operation = frontend::Token::Kind::punc_rchevron_rchevron; break;
+    default: break;
+    }
+    if (compound_operation != frontend::Token::Kind::none) {
+        auto location = lower_lvalue(build, binary.left);
+        if (!location) return std::unexpected(location.error());
+        if (location->readonly || !is_integer_type(location->type))
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
+                                               "compound assignment requires a mutable integer designation"});
+        auto right = lower_expression(build, binary.right, location->type);
+        if (!right) return right;
+        if (!*right || build.value_types.at(*right) != location->type)
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
+                                               "compound assignment operand has the wrong type"});
+        Function::Instruction load{};
+        load.kind = Function::Instruction::Kind::Load;
+        load.type = location->type;
+        load.result = make_value(build, location->type, expression.span);
+        load.span = expression.span;
+        load.arguments = {location->address};
+        const auto left = load.result;
+        append_instruction(build, std::move(load));
+        Function::Instruction operation{};
+        operation.kind = Function::Instruction::Kind::Binary;
+        operation.type = location->type;
+        operation.operand_type = location->type;
+        operation.result = make_value(build, location->type, expression.span);
+        operation.span = expression.span;
+        operation.operation = compound_operation;
+        operation.arguments = {left, *right};
+        const auto result = operation.result;
+        append_instruction(build, std::move(operation));
+        Function::Instruction store{};
+        store.kind = Function::Instruction::Kind::Store;
+        store.type = location->type;
+        store.span = expression.span;
+        store.arguments = {location->address, result};
+        append_instruction(build, std::move(store));
+        return result;
+    }
+    if (binary.operation == frontend::Token::Kind::punc_equal) {
+        auto lvalue = lower_lvalue(build, binary.left);
+        if (!lvalue) {
+            return std::unexpected(lvalue.error());
+        }
+        for (const auto& associated : build.associated_scopes)
+            if (lvalue->address == build.scopes[associated.index].front().address)
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
+                    "cannot replace the associated receiver"});
+        if (lvalue->readonly) return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "assignment through immutable designation"});
+        if (auto completed = complete_class(lvalue->type, expression.span); !completed) return std::unexpected(completed.error());
+        auto value = lower_expression(build, binary.right, lvalue->type);
+        if (!value) {
+            return std::unexpected(value.error());
+        }
+        if (build.value_types.at(*value) != lvalue->type) {
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, binary.right.span,
+                                               "assigned value has the wrong type"});
+        }
+
+        using I = Function::Instruction;
+        using Term = Function::BasicBlock::Terminator;
+        const bool object = !lvalue->type.pointer_depth &&
+            builtin_kind(lvalue->type) == frontend::Token::Kind::none;
+        if (object) {
+            for (const auto& scope : build.scopes) {
+                for (const auto& binding : scope) {
+                    if (binding.address == lvalue->address && binding.relocated)
+                        return std::unexpected(core::Error {core::ErrorCode::SemanticError, expression.span,
+                            "assignment source evaluation relocated the destination"});
+                }
+            }
+            const auto found = build.designated_values.find(*value);
+            if (found != build.designated_values.end()) {
+                auto allowed = implicit_copyable(lvalue->type, expression.span);
+                if (!allowed) return std::unexpected(allowed.error());
+                if (!*allowed) return std::unexpected(core::Error {core::ErrorCode::SemanticError, expression.span,
+                    "built-in assignment from a designation requires an implicitly copyable type"});
+                const auto source = found->second;
+                if (source) {
+                    // Evaluate both designations once, then skip exact self-assignment.
+                    const auto origin = build.current_block;
+                    const auto replace = add_block(build);
+                    const auto done = add_block(build);
+                    build.current_block = origin;
+                    const auto boolean = builtin_type(frontend::Token::Kind::kw_bool);
+                    const auto same = make_value(build, boolean, expression.span);
+                    I compare{};
+                    compare.kind = I::Kind::Binary; compare.result = same; compare.type = boolean;
+                    compare.operand_type = build.value_types.at(lvalue->address);
+                    compare.operation = frontend::Token::Kind::punc_equalequal;
+                    compare.arguments = {lvalue->address, source}; compare.span = expression.span;
+                    append_instruction(build, std::move(compare));
+                    build.function.blocks.at(origin.index()).terminator = Term {
+                        .kind = Term::Kind::ConditionalBranch, .condition = same,
+                        .target = done, .alternate_target = replace, .span = expression.span};
+                    build.current_block = replace;
+                    auto destroyed = destroy_object(build, lvalue->type, lvalue->address, expression.span);
+                    if (!destroyed) return std::unexpected(destroyed.error());
+                    // A fallible copy after destruction would require tracking an
+                    // unoccupied destination on its failure paths. Reject for now.
+                    auto copied = copy_object(build, lvalue->type, lvalue->address, source, expression.span, false, true);
+                    if (!copied) return std::unexpected(copied.error());
+                    build.function.blocks.at(build.current_block.index()).terminator = Term {
+                        .kind = Term::Kind::Branch, .target = done, .span = expression.span};
+                    build.current_block = done;
+                } else {
+                    auto copied = copy_for_value(build, *value, expression.span);
+                    if (!copied) return copied;
+                    value = *copied;
+                    auto destroyed = destroy_object(build, lvalue->type, lvalue->address, expression.span);
+                    if (!destroyed) return std::unexpected(destroyed.error());
+                    I store{};
+                    store.kind = I::Kind::Store; store.type = lvalue->type;
+                    store.arguments = {lvalue->address, *value}; store.span = expression.span;
+                    append_instruction(build, std::move(store));
+                }
+            } else {
+                consume_associated_value(build, *value, expression.span);
+                auto destroyed = destroy_object(build, lvalue->type, lvalue->address, expression.span);
+                if (!destroyed) return std::unexpected(destroyed.error());
+                I store{};
+                store.kind = I::Kind::Store; store.type = lvalue->type;
+                store.arguments = {lvalue->address, *value}; store.span = expression.span;
+                append_instruction(build, std::move(store));
+            }
+            const auto result = make_value(build, lvalue->type, expression.span);
+            I load{};
+            load.kind = I::Kind::Load; load.type = lvalue->type; load.result = result;
+            load.arguments = {lvalue->address}; load.span = expression.span;
+            append_instruction(build, std::move(load));
+            build.designated_values.emplace(result, lvalue->address);
+            return result;
+        }
+        I store{};
+        store.kind = I::Kind::Store;
+        store.type = lvalue->type;
+        store.span = expression.span;
+        store.arguments = {lvalue->address, *value};
+        append_instruction(build, std::move(store));
+        return *value;
+    }
+
+    const bool comparison = binary.operation == frontend::Token::Kind::punc_equalequal ||
+                            binary.operation == frontend::Token::Kind::punc_exclamationequal ||
+                            binary.operation == frontend::Token::Kind::punc_lchevron ||
+                            binary.operation == frontend::Token::Kind::punc_rchevron ||
+                            binary.operation == frontend::Token::Kind::punc_lchevron_equal ||
+                            binary.operation == frontend::Token::Kind::punc_rchevron_equal;
+    Value::ID contextual_right{};
+    Type contextual_left = comparison ? Type{} : expected;
+    if (comparison && binary.left.kind == nullptr_kind) {
+        auto right = lower_expression(build, binary.right);
+        if (!right) return right;
+        contextual_right = *right;
+        contextual_left = build.value_types.at(*right);
+    }
+    auto left = lower_expression(build, binary.left, contextual_left);
+    if (!left) {
+        return std::unexpected(left.error());
+    }
+
+    if (!*left) return std::unexpected(core::Error{core::ErrorCode::SemanticError, binary.left.span,
+        "binary operator requires a value operand"});
+    Type left_type = build.value_types.at(*left);
+    if (binary.operation == frontend::Token::Kind::punc_star) {
+        auto object_type = left_type;
+        if (object_type.reference_access) { --object_type.pointer_depth; object_type.reference_access = 0; }
+        const auto* cls = program.find(object_type.class_type);
+        if (!object_type.pointer_depth && cls && cls->builtin_type == frontend::Token::Kind::none &&
+            !cls->result_type && !cls->array_count && !cls->function_signature) {
+            auto receiver = operator_receiver(build, *left, expression.span);
+            if (!receiver) return std::unexpected(receiver.error());
+            frontend::ast::expr::Call call{};
+            call.source_name = sources.identifier_table().intern("operator*");
+            call.arguments = {binary.right};
+            auto result = lower_member_call(build, call, expression.span, {}, {}, {}, false, *receiver, true);
+            if (!result) return result;
+            return read_designation(build, *result, expression.span);
+        }
+    }
+    if (const auto* def = program.find(left_type.class_type); def && def->unscoped_enum && !left_type.pointer_depth) {
+        left_type = builtin_type(def->builtin_type);
+        left = convert_implicit(build, *left, left_type, expression.span);
+        if (!left) return left;
+    }
+    Type right_expected = comparison ? left_type : expected;
+    if (binary.right.kind == integer_kind && !comparison)
+        right_expected = left_type.pointer_depth ? builtin_type(frontend::Token::Kind::kw_usize) : left_type;
+    auto right = contextual_right ? core::Result<Value::ID>{contextual_right} : lower_expression(build, binary.right, right_expected);
+    if (!right) {
+        return std::unexpected(right.error());
+    }
+
+    Type right_type = build.value_types.at(*right);
+    if (const auto* def = program.find(right_type.class_type); def && def->unscoped_enum && !right_type.pointer_depth) {
+        right_type = builtin_type(def->builtin_type);
+        right = convert_implicit(build, *right, right_type, expression.span);
+        if (!right) return right;
+    }
+    if (binary.operation == frontend::Token::Kind::punc_plus &&
+        ((left_type.pointer_depth > 0 && is_integer_type(right_type)) ||
+         (right_type.pointer_depth > 0 && is_integer_type(left_type)))) {
+        const Type pointer_type = left_type.pointer_depth > 0 ? left_type : right_type;
+        if (expected != Type{} && pointer_type != expected) {
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
+                                               "pointer arithmetic result has the wrong type"});
+        }
+        if (const auto* def = program.find(pointer_type.class_type); def && def->function_signature && pointer_type.pointer_depth == 1)
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "function pointer arithmetic is invalid"});
+        Type element_type = pointer_type;
+        --element_type.pointer_depth;
+        if (auto completed = complete_class(element_type, expression.span); !completed) return std::unexpected(completed.error());
+        const Value::ID result = make_value(build, pointer_type, expression.span);
+        Function::Instruction offset{};
+        offset.kind = Function::Instruction::Kind::PointerOffset;
+        offset.result = result;
+        offset.type = pointer_type;
+        offset.operand_type = element_type;
+        offset.span = expression.span;
+        offset.arguments = left_type.pointer_depth > 0 ? std::vector<Value::ID>{*left, *right}
+                                                       : std::vector<Value::ID>{*right, *left};
+        append_instruction(build, std::move(offset));
+        return result;
+    }
+
+    if (const auto* def = program.find(left_type.class_type); def && def->scoped_enum && !left_type.pointer_depth && !comparison)
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "arithmetic on scoped enum is prohibited"});
+    const bool pointer_comparison = comparison && left_type.pointer_depth > 0 && left_type == right_type;
+    if ((left_type.pointer_depth || right_type.pointer_depth) && !pointer_comparison)
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "invalid pointer operation"});
+    if (left_type != right_type || (builtin_kind(left_type) == frontend::Token::Kind::none && !pointer_comparison) ||
+        (builtin_kind(left_type) == frontend::Token::Kind::kw_void && !pointer_comparison)) {
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
+                                           "binary operator operands must have the same scalar type"});
+    }
+
+    if ((binary.operation == frontend::Token::Kind::punc_ampersand ||
+         binary.operation == frontend::Token::Kind::punc_pipe ||
+         binary.operation == frontend::Token::Kind::punc_caret ||
+         binary.operation == frontend::Token::Kind::punc_lchevron_lchevron ||
+         binary.operation == frontend::Token::Kind::punc_rchevron_rchevron) && !is_integer_type(left_type))
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
+                                           "bitwise and shift operators require integer operands"});
+
+    const bool any_comparison = comparison ||
+                            binary.operation == frontend::Token::Kind::punc_lchevron ||
+                            binary.operation == frontend::Token::Kind::punc_rchevron ||
+                            binary.operation == frontend::Token::Kind::punc_lchevron_equal ||
+                            binary.operation == frontend::Token::Kind::punc_rchevron_equal;
+    const bool logical = binary.operation == frontend::Token::Kind::punc_ampersandampersand ||
+                         binary.operation == frontend::Token::Kind::punc_pipepipe;
+    const bool arithmetic = binary.operation == frontend::Token::Kind::punc_plus ||
+                            binary.operation == frontend::Token::Kind::punc_minus ||
+                            binary.operation == frontend::Token::Kind::punc_star ||
+                            binary.operation == frontend::Token::Kind::punc_slash ||
+                            binary.operation == frontend::Token::Kind::punc_percent ||
+                            binary.operation == frontend::Token::Kind::punc_ampersand ||
+                            binary.operation == frontend::Token::Kind::punc_pipe ||
+                            binary.operation == frontend::Token::Kind::punc_caret ||
+                            binary.operation == frontend::Token::Kind::punc_lchevron_lchevron ||
+                            binary.operation == frontend::Token::Kind::punc_rchevron_rchevron;
+    if (!any_comparison && !logical && !arithmetic) {
+        return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, expression.span,
+                                           "this binary operator has no IR operation yet"});
+    }
+
+    if (any_comparison || logical) {
+        if (logical && builtin_kind(left_type) != frontend::Token::Kind::kw_bool) {
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
+                                               "logical operators require boolean operands"});
+        }
+    } else if (builtin_kind(left_type) == frontend::Token::Kind::kw_bool) {
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
+                                           "arithmetic operators do not accept boolean operands"});
+    }
+
+    const Type result_type = any_comparison || logical
+        ? builtin_type(frontend::Token::Kind::kw_bool)
+        : left_type;
+    const Value::ID result = make_value(build, result_type, expression.span);
+    Function::Instruction instruction{};
+    instruction.kind = Function::Instruction::Kind::Binary;
+    instruction.result = result;
+    instruction.type = result_type;
+    instruction.span = expression.span;
+    instruction.operation = binary.operation;
+    instruction.operand_type = left_type;
+    instruction.arguments = {*left, *right};
+    append_instruction(build, std::move(instruction));
+    return result;
+}
+
+} // namespace intermediate

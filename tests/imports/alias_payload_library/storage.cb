@@ -1,0 +1,17 @@
+template<typename T>
+using storage_t = T | void;
+
+template<typename T>
+fn empty_storage() -> storage_t<T> { return; }
+
+export template<typename T>
+class holder {
+    fn holder() : this.storage = empty_storage<T>() {}
+    fn empty(this) -> bool {
+        this.storage ?? {
+            case T: return false;
+            case void: return true;
+        };
+    }
+    storage_t<T> storage;
+}

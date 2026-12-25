@@ -1,0 +1,8 @@
+class Handle;
+fn main() -> i32 {
+    Handle* handle = (Handle*)(usize)6;
+    if ((usize)handle != 6) { return 1; }
+    Handle* empty = (Handle*)(usize)0;
+    if (empty != nullptr) { return 2; }
+    return 0;
+}

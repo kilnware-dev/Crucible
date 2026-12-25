@@ -1,0 +1,2 @@
+template<typename T> requires missing<T> fn apply(T& value) {}
+fn main() -> i32 { return 0; }

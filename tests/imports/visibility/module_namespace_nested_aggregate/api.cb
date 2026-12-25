@@ -1,0 +1,4 @@
+namespace amalgam::bytes {
+    export using number = i32;
+    export fn answer() -> number { return 42; }
+}

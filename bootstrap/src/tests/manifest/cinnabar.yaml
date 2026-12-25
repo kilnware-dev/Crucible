@@ -1,0 +1,17 @@
+version: "12-2026"
+
+project:
+  name: Example
+  version: "0.1.0"
+  description: "Two targets from one project"
+
+default_target: app
+
+targets:
+  app:
+    type: executable
+    entry: main.cb
+    source-paths: []
+  app-ir:
+    type: llvm-ir
+    entry: main.cb

@@ -1,0 +1,8 @@
+template<typename... T> fn invalid() -> usize {
+    return #sizeof(T[2]);
+}
+
+fn main() -> i32 {
+    discard invalid<i32, bool>();
+    return 0;
+}

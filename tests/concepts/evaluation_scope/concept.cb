@@ -1,0 +1,4 @@
+export template<typename value_t>
+concept available {
+    fn value_t::operation(value_t) -> i32;
+}

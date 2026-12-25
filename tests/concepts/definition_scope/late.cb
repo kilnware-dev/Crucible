@@ -1,0 +1,1 @@
+export fn i32::late(i32 value) -> i32 { return value; }

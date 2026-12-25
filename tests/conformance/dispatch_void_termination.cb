@@ -1,0 +1,16 @@
+fn operation(bool choice) -> void | i32 {
+    if (choice) { return; }
+    return (i32)5;
+}
+fn check(bool choice) -> i32 {
+    i32 n = 0;
+    operation(choice) ?? {
+        case void: n = 1; yield;
+        case i32 value: n = value; yield;
+    };
+    return n;
+}
+fn main() -> i32 {
+    if (check(true) != 1 || check(false) != 5) { return 1; }
+    return 0;
+}

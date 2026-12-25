@@ -1,0 +1,18 @@
+template<typename closure_t>
+fn roundtrip(closure_t source) -> closure_t {
+    closure_t copy(source);
+    closure_t moved($copy);
+    var result = closure_t($moved);
+    return $result;
+}
+template<typename closure_t>
+fn empty(closure_t source) -> closure_t {
+    return closure_t();
+}
+fn main() -> i32 {
+    i32 n = 8;
+    var callback = [n]() -> i32 { return n; };
+    var transferred = roundtrip(callback);
+    var without_state = empty([]() -> i32 { return 7; });
+    return transferred() + without_state() - 15;
+}

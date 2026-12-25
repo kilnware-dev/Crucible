@@ -1,0 +1,2 @@
+fn select(auto i32& a) -> auto(b) i32& { return a; }
+fn main() -> i32 { return 0; }

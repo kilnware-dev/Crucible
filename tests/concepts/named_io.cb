@@ -1,0 +1,19 @@
+namespace std { class timeout {} class interrupted {} class would_block {} class permission_denied {} class device_failure {} }
+namespace std::io {
+    using failure = timeout | interrupted | would_block | permission_denied | device_failure;
+    class device {}
+    fn write(mut device* destination, void* data, usize size) -> usize | failure { return size; }
+    fn read_to(mut device* source, mut void* data, usize size) -> usize | failure { return size; }
+    template<writer_t> concept writer { fn std::io::write(mut writer_t*, void*, usize) -> usize | failure; }
+    template<reader_t> concept reader { fn std::io::read_to(mut reader_t*, mut void*, usize) -> usize | failure; }
+    template<typename writer_t> requires writer<writer_t> fn foo() -> i32 { return 3; }
+    template<typename reader_t> requires reader<reader_t> fn read_check() -> i32 { return 5; }
+}
+template<typename T> requires std::io::writer<T> fn bar(T& value) -> i32 { return 7; }
+fn main() -> i32 {
+    std::io::device device;
+    if (std::io::foo<std::io::device>() != 3) { return 1; }
+    if (std::io::read_check<std::io::device>() != 5) { return 2; }
+    if (bar(device) != 7) { return 3; }
+    return 0;
+}

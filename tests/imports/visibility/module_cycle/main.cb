@@ -1,0 +1,6 @@
+module a { import <b>; }
+module b { import <a>; include "api.cb";
+import "api.cb";
+}
+import <a>;
+fn main() -> i32 { return value(); }

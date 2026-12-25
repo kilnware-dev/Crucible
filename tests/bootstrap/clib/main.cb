@@ -1,0 +1,7 @@
+include <clib>;
+import <clib>;
+
+fn main() -> i32 {
+    clib::puts("clib compiles");
+    return 0;
+}

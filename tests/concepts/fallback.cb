@@ -1,0 +1,14 @@
+class Foo {}
+
+template<typename T>
+requires concept { fn T::missing(this) -> i32; }
+fn select(T& value) -> i32 {
+    return value.missing();
+}
+
+fn select(Foo& value) -> i32 { return 7; }
+
+fn main() -> i32 {
+    Foo foo;
+    return select(foo) - 7;
+}

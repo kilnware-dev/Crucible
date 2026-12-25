@@ -1,0 +1,2 @@
+fn truth(bool value) -> bool { return value; }
+fn main() -> i32 { discard truth((i32)42); return 0; }

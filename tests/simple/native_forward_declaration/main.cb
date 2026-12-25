@@ -1,0 +1,4 @@
+export fn value(i32 argument) -> i32;
+export fn unused() -> void;
+fn value(i32 argument) -> i32 { return argument; }
+fn main() -> i32 { return value(42); }

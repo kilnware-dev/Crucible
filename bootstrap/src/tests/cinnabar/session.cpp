@@ -1,0 +1,505 @@
+#include "driver/compilation_session.hpp"
+#include "tests/project.hpp"
+#include "frontend/meta_selection.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+#include <chrono>
+#include <fstream>
+#include <random>
+#include <stop_token>
+
+namespace {
+core::DiagnosticOptions json_diagnostics() {
+    core::DiagnosticOptions options;
+    options.format = core::DiagnosticFormat::json;
+    return options;
+}
+}
+
+TEST_CASE("Compilation session revisions and clean diagnostic equivalence") {
+    using namespace driver;
+    TempProject fixture;
+    const auto entry = fixture.dir / "main.cb";
+    const std::string good = "fn main() -> i32 { return 42; }";
+    const std::string bad = "fn main() -> i32 { return 42 }";
+    fixture.write("main.cb", good);
+    CompilationSession session;
+    const auto opened = session.open_project(ProjectSettings{.entry = entry});
+    auto initial = session.check(json_diagnostics());
+    REQUIRE(initial.status == CompilationStatus::success);
+    REQUIRE(initial.revision == opened);
+    REQUIRE((initial.settings && initial.settings->entry == std::filesystem::weakly_canonical(entry)));
+    REQUIRE(initial.inputs.size() == 1);
+    REQUIRE(initial.inputs.front().origin == DocumentOrigin::disk);
+    REQUIRE(*initial.inputs.front().contents == good);
+    REQUIRE(initial.timings.files_lexed == 1);
+    REQUIRE(initial.timings.files_parsed == 1);
+    REQUIRE(initial.timings.ast_files_built == 1);
+    const auto warm = session.check(json_diagnostics());
+    REQUIRE(warm.revision == initial.revision);
+    REQUIRE(warm.inputs.front().version == initial.inputs.front().version);
+    REQUIRE(warm.inputs.front().contents == initial.inputs.front().contents);
+    REQUIRE(warm.timings.interner_symbols == initial.timings.interner_symbols);
+    REQUIRE(warm.timings.parser_statistics.descent_nodes == initial.timings.parser_statistics.descent_nodes);
+
+    const auto edited = session.update_document(entry, bad);
+    REQUIRE(edited > opened);
+    REQUIRE(session.update_document(entry, bad) == edited);
+    auto invalid = session.check(json_diagnostics());
+    REQUIRE(invalid.status == CompilationStatus::diagnostics_error);
+    REQUIRE(invalid.revision == edited);
+    REQUIRE(invalid.inputs.front().origin == DocumentOrigin::editor);
+    REQUIRE(*initial.inputs.front().contents == good); // old snapshot remains immutable
+
+    CompilationSession clean;
+    clean.open_project(ProjectSettings{.entry = entry});
+    clean.update_document(entry, bad);
+    auto oracle = clean.check(json_diagnostics());
+    REQUIRE(oracle.status == invalid.status);
+    REQUIRE(oracle.diagnostics == invalid.diagnostics);
+
+    fixture.write("main.cb", "fn main() -> i32 { return 9; }");
+    REQUIRE(session.check(json_diagnostics()).diagnostics == invalid.diagnostics);
+    const auto closed = session.close_document(entry);
+    auto restored = session.check(json_diagnostics());
+    REQUIRE(restored.status == CompilationStatus::success);
+    REQUIRE(restored.revision == closed);
+    REQUIRE(restored.diagnostics.empty());
+    REQUIRE(restored.inputs.front().origin == DocumentOrigin::disk);
+
+    fixture.write("main.cb", bad);
+    auto disk_edit = session.check(json_diagnostics());
+    REQUIRE(disk_edit.revision > restored.revision);
+    REQUIRE(disk_edit.status == CompilationStatus::diagnostics_error);
+    REQUIRE(disk_edit.diagnostics == oracle.diagnostics);
+
+    const auto removed = session.remove_document(entry);
+    auto deleted = session.check(json_diagnostics());
+    REQUIRE(deleted.status == CompilationStatus::input_error);
+    REQUIRE(deleted.revision == removed);
+    REQUIRE(deleted.inputs.front().origin == DocumentOrigin::deleted);
+    REQUIRE(std::filesystem::exists(entry)); // tombstone is not a disk write
+    session.close_document(entry);
+    std::filesystem::remove(entry);
+    auto missing = session.check(json_diagnostics());
+    REQUIRE(missing.status == CompilationStatus::input_error);
+    REQUIRE(missing.inputs.front().origin == DocumentOrigin::missing);
+    fixture.write("main.cb", good);
+    auto recovered = session.check(json_diagnostics());
+    REQUIRE(recovered.status == CompilationStatus::success);
+    REQUIRE(recovered.revision > missing.revision);
+    REQUIRE(recovered.diagnostics.empty());
+
+    std::stop_source cancelled;
+    cancelled.request_stop();
+    REQUIRE(session.check(json_diagnostics(), cancelled.get_token()).status == CompilationStatus::cancelled);
+    REQUIRE(session.revision() == recovered.revision);
+    session.close_project();
+    REQUIRE(session.check().status == CompilationStatus::input_error);
+    REQUIRE(session.open_project(ProjectSettings{.entry = entry}) > recovered.revision);
+    REQUIRE(session.check().status == CompilationStatus::success);
+}
+
+TEST_CASE("Compilation session replaces registration closure and supports virtual files") {
+    using namespace driver;
+    TempProject fixture;
+    const auto entry = fixture.dir / "main.cb";
+    const auto included = fixture.dir / "extra.cb";
+    fixture.write("main.cb", "include \"extra.cb\"; import \"extra.cb\"; fn main() -> i32 { return 0; }");
+    CompilationSession session;
+    session.open_project(ProjectSettings{.entry = entry});
+    auto missing = session.check(json_diagnostics());
+    REQUIRE(missing.status == CompilationStatus::diagnostics_error);
+    REQUIRE(missing.inputs.size() == 2);
+    session.update_document(included, "fn helper() -> i32 { return 1; }");
+    auto present = session.check(json_diagnostics());
+    REQUIRE(present.status == CompilationStatus::success);
+    REQUIRE(present.timings.files_lexed == 2);
+    REQUIRE(present.timings.files_parsed == 2);
+    REQUIRE(!std::filesystem::exists(included));
+    session.remove_document(included);
+    auto deleted = session.check(json_diagnostics());
+    REQUIRE(deleted.status == CompilationStatus::diagnostics_error);
+    REQUIRE(deleted.diagnostics == missing.diagnostics);
+
+    session.update_document(entry, "fn main() -> i32 { return 0; }");
+    auto unregistered = session.check(json_diagnostics());
+    REQUIRE(unregistered.status == CompilationStatus::success);
+    REQUIRE(unregistered.inputs.size() == 1);
+    REQUIRE(unregistered.timings.files_parsed == 1);
+    REQUIRE(unregistered.diagnostics.empty());
+}
+
+TEST_CASE("Compilation session reclaims historical interner between revisions") {
+    using namespace driver;
+    TempProject fixture;
+    const auto entry = fixture.dir / "main.cb";
+    fixture.write("main.cb", "fn main() -> i32 { return 1; }");
+    CompilationSession session;
+    session.open_project(ProjectSettings{.entry = entry, .interner_byte_limit = 1});
+    auto first = session.check();
+    REQUIRE(first.status == CompilationStatus::success);
+    for (int i = 0; i < 10; ++i) {
+        session.update_document(entry, "fn main() -> i32 { return " + std::to_string(i + 10) + "; }");
+        auto next = session.check();
+        REQUIRE(next.status == CompilationStatus::success);
+        REQUIRE(next.timings.interner_reclaimed);
+        REQUIRE(next.timings.interner_symbols == first.timings.interner_symbols);
+    }
+}
+
+namespace {
+// This is only an IR observation seam, not a native backend substitute.
+// It deliberately returns an error so no result can claim a native artifact.
+std::vector<std::string> observed_ir;
+std::size_t emission_attempts{};
+core::Result<void> observe_ir(const intermediate::Program& program, const std::filesystem::path&,
+                             backend::ArtifactKind, const IdentifierTable& identifiers, backend::CompilationTimings&, std::stop_token) {
+    ++emission_attempts;
+    observed_ir.clear();
+    for (const auto& function : program.functions) {
+        observed_ir.emplace_back(identifiers.find(function.name));
+        for (const auto& block : function.blocks) {
+            for (const auto& instruction : block.instructions) {
+                observed_ir.push_back(std::to_string(static_cast<unsigned>(instruction.kind)) + ":" + instruction.integer);
+            }
+            observed_ir.push_back("terminator:" + std::to_string(static_cast<unsigned>(block.terminator.kind)));
+        }
+    }
+    return std::unexpected(core::Error(core::ErrorCode::UnsupportedFeature, {}, "test stopped before native emission"));
+}
+}
+
+TEST_CASE("Compilation session lowers current revision before artifact request") {
+    using namespace driver;
+    TempProject fixture;
+    const auto entry = fixture.dir / "main.cb";
+    const auto output = fixture.dir / "main.obj";
+    fixture.write("main.cb", "fn main() -> i32 { return 12; }");
+    CompilationSession session{&observe_ir};
+    session.open_project(ProjectSettings{.entry = entry});
+    auto validation = session.validate();
+    REQUIRE(validation.status == CompilationStatus::success);
+    REQUIRE(validation.timings.intermediate_passes == 1);
+    REQUIRE(validation.timings.backend_passes == 0);
+    auto first = session.request_artifact(backend::ArtifactKind::object, output);
+    REQUIRE(first.status == CompilationStatus::diagnostics_error); // deliberate observer rejection
+    REQUIRE(!first.artifact);
+    REQUIRE(first.timings.intermediate_passes == 1);
+    REQUIRE(first.timings.backend_passes == 1);
+    REQUIRE(first.diagnostics.find("test stopped before native emission") != std::string::npos);
+    const auto initial_ir = observed_ir;
+    REQUIRE(!initial_ir.empty());
+    const auto before = emission_attempts;
+    session.update_document(entry, "fn main() -> i32 { return 13 }");
+    auto invalid = session.request_artifact(backend::ArtifactKind::object, output);
+    REQUIRE(invalid.status == CompilationStatus::diagnostics_error);
+    REQUIRE(invalid.timings.backend_passes == 0);
+    REQUIRE(emission_attempts == before);
+    session.update_document(entry, "fn main() -> i32 { return 13; }");
+    auto edited = session.request_artifact(backend::ArtifactKind::object, output);
+    REQUIRE(edited.status == CompilationStatus::diagnostics_error);
+    REQUIRE(edited.timings.backend_passes == 1);
+    REQUIRE(observed_ir != initial_ir);
+    const auto revised_ir = observed_ir;
+    CompilationSession clean{&observe_ir};
+    clean.open_project(ProjectSettings{.entry = entry});
+    clean.update_document(entry, "fn main() -> i32 { return 13; }");
+    const auto oracle = clean.request_artifact(backend::ArtifactKind::object, output);
+    REQUIRE(oracle.status == edited.status);
+    REQUIRE(observed_ir == revised_ir);
+    REQUIRE(!std::filesystem::exists(output));
+}
+
+TEST_CASE("Non-void results require explicit discard unless the outer expression permits it") {
+    using namespace driver;
+    TempProject fixture;
+    auto entry = fixture.dir / "main.cb";
+    const std::string declarations = R"(
+fn required() -> i32 { return 7; }
+fn optional() -> discard i32 { return 8; }
+fn nothing() {}
+extern "C" fn puts(char* text) -> discard i32;
+class Example {
+    fn required(this) -> i32 { return 1; }
+    fn optional(this) -> discard i32 { return 2; }
+}
+)";
+    fixture.write("main.cb", declarations + "fn main() -> i32 { return 0; }");
+    CompilationSession session;
+    session.open_project(ProjectSettings{.entry = entry});
+    for (const std::string body : {
+        "discard required(); optional(); (optional()); nothing(); puts(\"ok\");",
+        "i32 x = 0; x = required(); ++x; for (x = 0; x < 2; ++x) {}",
+        "Example x; x.optional(); discard x.required();",
+        "for (optional(); false; optional()) {}"
+    }) {
+        INFO(body);
+        session.update_document(entry, declarations + "fn main() -> i32 { " + body + " return 0; }");
+        auto result = session.validate(json_diagnostics());
+        INFO(result.diagnostics);
+        REQUIRE(result.status == CompilationStatus::success);
+    }
+    for (const std::string body : {
+        "required();", "7;", "i32 x = 1; x;", "optional() + 1;",
+        "i32 x = 1; (x = 2) + 1;", "Example x; x.required();",
+        "for (required(); false; optional()) {}",
+        "for (i32 i = 0; i < 1; required()) {}"
+    }) {
+        INFO(body);
+        session.update_document(entry, declarations + "fn main() -> i32 { " + body + " return 0; }");
+        auto result = session.validate(json_diagnostics());
+        INFO(result.diagnostics);
+        REQUIRE(result.status == CompilationStatus::diagnostics_error);
+        REQUIRE(result.diagnostics.find("unused non-void result") != std::string::npos);
+    }
+}
+
+TEST_CASE("Function pointers retain signatures through storage and indirect calls") {
+    using namespace driver;
+    TempProject fixture;
+    fixture.write("main.cb", R"cb(
+        using Signature = fn(i32) -> i32;
+        using Callback = Signature*;
+        using System = (extern "system" fn(i32) -> i32)*;
+        fn increment(i32 x) -> i32 { return x + 1; }
+        fn increment(i64 x) -> i64 { return x + 1; }
+        extern "system" fn sys(i32 x) -> i32 { return x; }
+        fn select() -> Callback { return &increment; }
+        fn apply(Callback cb, i32 x) -> i32 { return cb(x); }
+        class Holder { public: Callback cb; };
+        fn main() -> i32 {
+            Callback p = &increment;
+            System q = &sys;
+            Holder h;
+            h.cb = p;
+            i32 a = h.cb(1);
+            i32 b = apply(&increment, a);
+            i32 c = select()(b);
+            return q(c);
+        }
+    )cb");
+    CompilationSession session(&backend::compile);
+    session.open_project(ProjectSettings{.entry = fixture.dir / "main.cb"});
+    REQUIRE(session.validate().status == CompilationStatus::success);
+    REQUIRE(session.request_artifact(backend::ArtifactKind::object, fixture.dir / "callbacks.obj").status ==
+            CompilationStatus::success);
+}
+
+TEST_CASE("Unresolved member on a boolean literal is a semantic error") {
+    TempProject fixture;
+    fixture.write("main.cb", "fn main() -> i32 { return true.member; }");
+    driver::CompilationSession session;
+    session.open_project(driver::ProjectSettings{.entry = fixture.dir / "main.cb"});
+    const auto result = session.validate(json_diagnostics());
+    INFO(result.diagnostics);
+    REQUIRE(result.status == driver::CompilationStatus::diagnostics_error);
+    REQUIRE(result.diagnostics.find("CAT1006") != std::string::npos);
+}
+
+TEST_CASE("Invalid function pointer and opaque handle operations are diagnosed") {
+    using namespace driver;
+    TempProject fixture;
+    fixture.write("main.cb", "");
+    CompilationSession session;
+    session.open_project(ProjectSettings{.entry = fixture.dir / "main.cb"});
+    for (const auto* body : {
+        "Callback p = &other;",
+        "Callback p = &f; p = p + 1;",
+        "Callback p = &f; ++p;",
+        "Callback p = &system_f;",
+        "Handle h; Other o = h;",
+        "Handle h; h = h + 1;",
+        "Status s = 1;",
+        "Status s = Status::GOOD; s = s + s;"
+    }) {
+        session.update_document(fixture.dir / "main.cb", std::string{
+            "using Callback = (fn(i32) -> i32)*; "
+            "using Handle = class Handle_t*; using Other = class Other_t*; "
+            "enum class Status : i32 { GOOD = 0 }; "
+            "fn f(i32 x) -> i32 { return x; } "
+            "fn other(i64 x) -> i64 { return x; } "
+            "extern \"system\" fn system_f(i32 x) -> i32 { return x; } "
+            "fn main() -> i32 { "} + body + " return 0; }");
+        REQUIRE(session.validate().status == CompilationStatus::diagnostics_error);
+    }
+}
+
+TEST_CASE("Wide strings lower to null-terminated UTF-16 data") {
+    using namespace driver;
+    TempProject fixture;
+    fixture.write("main.cb",
+        "extern \"C\" fn consume(wchar* text); "
+        "fn main() -> i32 { consume(L\"Hi\"); return 0; }");
+    CompilationSession session(&backend::compile);
+    session.open_project(ProjectSettings{.entry = fixture.dir / "main.cb"});
+    const auto ir = fixture.dir / "wide.ll";
+    REQUIRE(session.request_artifact(backend::ArtifactKind::llvm_ir, ir).status == CompilationStatus::success);
+    std::ifstream input(ir);
+    const std::string text{std::istreambuf_iterator<char>(input), {}};
+    REQUIRE(text.find("[3 x i16]") != std::string::npos);
+    REQUIRE(text.find("i16 72, i16 105, i16 0") != std::string::npos);
+}
+
+
+TEST_CASE("Meta selection chooses source registration per build variant") {
+    TempProject fixture;
+    fixture.write("main.cb", R"cb(
+concept Selected { typename std::platform::Windows; }
+meta if (Selected) { include "selected.cb"; }
+else { include "missing.cb"; }
+fn main() -> i32 { return 0; }
+)cb");
+    fixture.write("selected.cb", R"cb(
+concept Selected { typename std::platform::Windows; }
+meta if (!Selected) { include "also-missing.cb"; }
+)cb");
+    driver::CompilationSession session;
+    driver::ProjectSettings settings{.entry = fixture.dir / "main.cb"};
+    settings.defines = {"std::platform::Windows"};
+    session.open_project(settings);
+    REQUIRE(session.check().status == driver::CompilationStatus::success);
+    settings.defines.clear();
+    session.open_project(settings);
+    REQUIRE(session.check().status != driver::CompilationStatus::success);
+}
+
+TEST_CASE("Meta dependency selection preserves offsets and comments") {
+    const std::string source = "/*\n#ifdef NOT_A_DIRECTIVE\n*/\n"
+        "concept Selected { typename std::platform::Windows; }\r\n"
+        "meta if (Selected) { include \"active.cb\"; }\r\n"
+        "else { include \"inactive.cb\"; }\r\n";
+    IdentifierTable identifiers;
+    auto result = frontend::select_meta_dependencies(source, identifiers, {"std::platform::Windows"});
+    REQUIRE(result.size() == source.size());
+    REQUIRE(result.find("active.cb") == source.find("active.cb"));
+    REQUIRE(result.find("inactive.cb") == std::string::npos);
+    REQUIRE(result.find("#ifdef NOT_A_DIRECTIVE") == source.find("#ifdef NOT_A_DIRECTIVE"));
+    for (usize i = 0; i < source.size(); ++i)
+        if (source[i] == '\r' || source[i] == '\n') REQUIRE(result[i] == source[i]);
+}
+
+TEST_CASE("Preprocessor directives are not Cinnabar source selection") {
+    TempProject fixture;
+    fixture.write("main.cb", "");
+    driver::CompilationSession session;
+    session.open_project(driver::ProjectSettings{.entry = fixture.dir / "main.cb"});
+    for (const auto* directive : {"#define LOCAL\n", "#ifdef X\n", "#else\n",
+                                  "#ifdef X\n#endif\n", "#ifndef X\n#endif\n"}) {
+        INFO(directive);
+        session.update_document(fixture.dir / "main.cb",
+            std::string(directive) + "fn main() -> i32 { return 0; }");
+        const auto result = session.check(json_diagnostics());
+        INFO(result.diagnostics);
+        INFO(result.message);
+        // The specification requires rejection, not a particular driver status.
+        // An input rejection must still explain the error; accepting a balanced
+        // conditional directive is a language defect, not an allowed outcome.
+        CHECK((result.status == driver::CompilationStatus::diagnostics_error ||
+               result.status == driver::CompilationStatus::input_error));
+        CHECK_FALSE((result.diagnostics.empty() && result.message.empty()));
+    }
+}
+
+TEST_CASE("Qualified calls in namespaces respect relative imports and disk edits") {
+    using namespace driver;
+    TempProject fixture;
+    std::filesystem::create_directory(fixture.dir / "windows");
+    fixture.write("clib.cb", "namespace clib { export extern \"C\" fn puts(char* text) -> discard i32; }");
+    fixture.write("windows/clib.cb", "namespace clib { export fn platform() -> i32 { return 1; } }");
+    fixture.write("main.cb", "include \"clib.cb\"; include \"windows/clib.cb\"; include \"windows/memory.cb\"; import \"windows/memory.cb\"; fn main() -> i32 { return std::probe(); }");
+    const auto body = "namespace std { export fn probe() -> i32 { clib::puts(\"malloc called\"); return clib::platform(); } }";
+    fixture.write("windows/memory.cb", std::string("import \"clib.cb\"; ") + body);
+    CompilationSession session;
+    session.open_project(ProjectSettings{.entry = fixture.dir / "main.cb"});
+    const auto missing = session.validate(json_diagnostics());
+    INFO(missing.diagnostics);
+    INFO(missing.message);
+    REQUIRE(missing.status == CompilationStatus::diagnostics_error);
+    REQUIRE(missing.diagnostics.find("clib::puts") != std::string::npos);
+    REQUIRE(missing.diagnostics.find("exported declaration is not imported here") != std::string::npos);
+    fixture.write("windows/memory.cb", std::string("import \"../clib.cb\"; import \"clib.cb\"; ") + body);
+    const auto fixed = session.validate(json_diagnostics());
+    INFO(fixed.diagnostics);
+    INFO(fixed.message);
+    REQUIRE(fixed.revision > missing.revision);
+    REQUIRE(fixed.status == CompilationStatus::success);
+}
+
+TEST_CASE("Incomplete import diagnostic points to the import keyword") {
+    TempProject fixture;
+    fixture.write("main.cb", "import\n\nnamespace std::io {}\n");
+    driver::CompilationSession session;
+    session.open_project(driver::ProjectSettings{.entry = fixture.dir / "main.cb"});
+    const auto result = session.check(json_diagnostics());
+    REQUIRE(result.status == driver::CompilationStatus::diagnostics_error);
+    REQUIRE(result.diagnostics.find("missing import target") != std::string::npos);
+    REQUIRE(result.diagnostics.find("lchevron") == std::string::npos);
+}
+
+TEST_CASE("Manifest platform concepts select only the active dependency") {
+    TempProject fixture;
+    fixture.write("main.cb", R"cb(
+concept Windows { typename std::platform::Windows; }
+concept Linux { typename std::platform::Linux; }
+meta if (Windows) { include "windows.cb"; }
+else if (Linux) { include "linux.cb"; }
+else { include "missing.cb"; }
+fn main() -> i32 { return 0; }
+)cb");
+    fixture.write("windows.cb", "");
+    fixture.write("linux.cb", "");
+    driver::CompilationSession session;
+    driver::ProjectSettings settings{.entry = fixture.dir / "main.cb"};
+    settings.defines = {"std::platform::Windows"};
+    session.open_project(settings);
+    REQUIRE(session.check().status == driver::CompilationStatus::success);
+    settings.defines = {"std::platform::Linux"};
+    session.open_project(settings);
+    REQUIRE(session.check().status == driver::CompilationStatus::success);
+    settings.defines.clear();
+    session.open_project(settings);
+    REQUIRE(session.check().status != driver::CompilationStatus::success);
+}
+
+TEST_CASE("Layout intrinsics at the beginning of a line are not directives") {
+    const std::string source = "#sizeof(i32)\n#alignof(i32)\n";
+    REQUIRE(frontend::preprocess(source, {}) == source);
+}
+
+TEST_CASE("Syntax diagnostics recover at independent semicolon boundaries") {
+    using namespace driver;
+    TempProject fixture;
+    fixture.write("main.cb", "fn main() -> i32 { return +; return +; return 0; }");
+    CompilationSession session;
+    session.open_project(ProjectSettings{.entry = fixture.dir / "main.cb"});
+    const auto result = session.check(json_diagnostics());
+    REQUIRE(result.status == CompilationStatus::diagnostics_error);
+    const auto first = result.diagnostics.find("CAT1001");
+    REQUIRE(first != std::string::npos);
+    REQUIRE(result.diagnostics.find("CAT1001", first + 7) != std::string::npos);
+}
+
+TEST_CASE("Cached syntax is rebuilt against the current semantic environment") {
+    using namespace driver;
+    TempProject fixture;
+    fixture.write("main.cb", "include \"api.cb\"; import \"api.cb\"; fn main() -> i32 { return value(); }");
+    fixture.write("api.cb", "export fn value() -> i32 { return 1; }");
+    CompilationSession session;
+    session.open_project(ProjectSettings{.entry = fixture.dir / "main.cb"});
+    frontend::SourceFileTable::LexicalCaches lexical;
+    ParseCache syntax;
+    auto compile = [&] {
+        return session.compile(CompileRequest{.diagnostics = json_diagnostics(), .validate_intermediate = true,
+            .lexical_caches = &lexical, .parse_cache = &syntax});
+    };
+    REQUIRE(compile().status == CompilationStatus::success);
+    session.update_document(fixture.dir / "api.cb", "export fn changed() -> i32 { return 1; }");
+    auto invalid = compile();
+    REQUIRE(invalid.status == CompilationStatus::diagnostics_error);
+    REQUIRE(invalid.timings.files_reused == 1);
+    CompilationSession oracle;
+    oracle.open_project(ProjectSettings{.entry = fixture.dir / "main.cb"});
+    oracle.update_document(fixture.dir / "api.cb", "export fn changed() -> i32 { return 1; }");
+    REQUIRE(invalid.diagnostics == oracle.validate(json_diagnostics()).diagnostics);
+}

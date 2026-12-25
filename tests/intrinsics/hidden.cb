@@ -1,0 +1,3 @@
+extern "intrinsic" {
+    fn population_count(u64 value) -> u64;
+}

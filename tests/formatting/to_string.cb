@@ -1,0 +1,43 @@
+include <clib>;
+import <clib>;
+include <std>;
+import <std>;
+
+fn exercise() -> void | std::allocation_failure | std::overflow {
+    i32 negative = -123;
+    std::string number = std::to_string(negative) ?? std::string;
+    clib::puts(number.cstr());
+    std::string size = usize::to_string(123) ?? std::string;
+    clib::puts(size.cstr());
+
+    std::string text;
+    @text.append("hello") ?? void;
+    std::string quoted = std::to_string(text) ?? std::string;
+    clib::puts(quoted.cstr());
+
+    std::vector<i32> values;
+    @values.push_back(1) ?? void;
+    @values.push_back(2) ?? void;
+    @values.push_back(3) ?? void;
+    std::string formatted = std::to_string(values) ?? std::string;
+    clib::puts(formatted.cstr());
+
+    std::vector<std::string> strings;
+    std::string first;
+    @first.append("hello") ?? void;
+    @strings.push_back($first) ?? void;
+    std::string second;
+    @second.append("world") ?? void;
+    @strings.push_back($second) ?? void;
+    std::string list = std::to_string(strings) ?? std::string;
+    clib::puts(list.cstr());
+
+    std::vector<std::vector<i32>> nested;
+    @nested.push_back($values) ?? void;
+    std::string nested_text = std::to_string(nested) ?? std::string;
+    clib::puts(nested_text.cstr());
+}
+
+fn main() -> i32 {
+    exercise() ?? { case void: return 0; default: return 1; };
+}

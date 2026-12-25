@@ -1,0 +1,2 @@
+include <a>;
+module b { include "b_object.cb"; import "b_object.cb"; }

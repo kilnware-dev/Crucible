@@ -1,0 +1,18 @@
+template<typename T, usize N> class Storage {
+    T[N] elements;
+    fn count(this) -> usize { return N; }
+}
+template<usize N> class Forward { Storage<i32, N> data; }
+template<usize N> class Storage<i32, N> {
+    i32[N] elements;
+    fn count(this) -> usize { return N; }
+}
+fn main() -> i32 {
+    Forward<3> a;
+    Storage<i32, 4> b;
+    if (a.data.count() != 3 || b.count() != 4) { return 1; }
+    a.data.elements[2] = 17;
+    b.elements[3] = 29;
+    if (a.data.elements[2] != 17 || b.elements[3] != 29) { return 2; }
+    return 0;
+}

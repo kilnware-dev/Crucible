@@ -1,0 +1,5 @@
+module outer { module inner { include "api.cb";
+import "api.cb";
+} }
+import <outer::inner>;
+fn main() -> i32 { return value(); }

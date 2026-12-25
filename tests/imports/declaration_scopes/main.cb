@@ -1,0 +1,19 @@
+include "provider.cb";
+include "facade.cb";
+import "facade.cb";
+fn main() -> i32 {
+    api::number value = api::scope_add(2);
+    if (value != 42) { return 1; }
+    api::scope_count = 41;
+    if (api::scope_add(2) != 43) { return 2; }
+    api::callback = &api::scope_system;
+    if (api::callback(41) != 42) { return 3; }
+    api::c_callback = &api::scope_add;
+    if (api::c_callback(1) != 42) { return 4; }
+    api::packet packet;
+    if (packet.value != 0) { return 5; }
+    if ((u08)api::mode::ready != 1) { return 6; }
+    if (api::current_mode() != 1) { return 7; }
+    if (api::local_packet() != 0) { return 8; }
+    return plain() - 2;
+}

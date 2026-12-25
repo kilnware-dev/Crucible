@@ -1,0 +1,8 @@
+class first {
+    i32 number;
+    fn operator ->(this) -> first& { return this; }
+}
+fn main() -> i32 {
+    first value;
+    return value->number;
+}

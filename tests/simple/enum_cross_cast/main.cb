@@ -1,0 +1,3 @@
+enum class A : i32 { X = 1 };
+enum class B : u16 { X = 1 };
+fn main() -> i32 { A a = A::X; B b = (B)a; return 0; }

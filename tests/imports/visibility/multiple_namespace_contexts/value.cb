@@ -1,0 +1,4 @@
+namespace amalgam {
+    fn hidden() -> i32 { return 14; }
+    export fn value() -> i32 { return hidden(); }
+}

@@ -1,0 +1,4 @@
+fn operation() -> i32 | bool { return 1; }
+fn main() -> i32 {
+    operation() ?? { default: return 0; default: return 1; };
+}

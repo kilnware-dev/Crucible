@@ -1,0 +1,10 @@
+BasedOnStyle: LLVM
+IndentWidth: 4
+
+Language: Cpp
+DerivePointerAlignment: false
+PointerAlignment: Left
+NamespaceIndentation: All
+ColumnLimit: 150
+InsertBraces: true
+BreakTemplateDeclarations: Yes

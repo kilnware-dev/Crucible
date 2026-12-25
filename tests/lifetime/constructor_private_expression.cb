@@ -1,0 +1,2 @@
+class Item { private: fn Item(i32 n) {} }
+fn main() -> i32 { var value = Item(1); return 0; }

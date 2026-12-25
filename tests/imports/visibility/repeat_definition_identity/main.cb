@@ -1,0 +1,4 @@
+include "api.cb";
+include "api.cb";
+import "api.cb";
+fn main() -> i32 { return value(); }

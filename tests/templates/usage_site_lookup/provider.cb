@@ -1,0 +1,4 @@
+namespace sample {
+    export using Result = i32;
+    export fn make_result() -> i32 { return 42; }
+}

@@ -1,0 +1,77 @@
+class target {
+    i32 number;
+    fn get(this) -> i32 { return this.number; }
+}
+class proxy {
+    mut target* ptr;
+    mut i32* calls;
+
+    fn proxy(mut target* ptr, mut i32* calls)
+        : this.ptr = ptr, this.calls = calls {}
+
+    fn operator *(auto this) -> auto(this) target& {
+        *this.calls += 1;
+        return *this.ptr;
+    }
+
+    fn operator ->(this) -> mut target* {
+        *this.calls += 1;
+        return this.ptr;
+    }
+}
+class scalar {
+    fn operator *(this) -> i32 { return 7; }
+    fn operator *(this, i32 factor) -> i32 { return 7 * factor; }
+}
+class outer_proxy {
+    mut target* ptr;
+    mut i32* calls;
+    fn outer_proxy(mut target* ptr, mut i32* calls)
+        : this.ptr = ptr, this.calls = calls {}
+    fn operator ->(this) -> proxy {
+        *this.calls += 1;
+        return proxy(this.ptr, this.calls);
+    }
+}
+class reference_proxy {
+    outer_proxy* ptr;
+    fn reference_proxy(outer_proxy* ptr) : this.ptr = ptr {}
+    fn operator ->(this) -> outer_proxy& { return *this.ptr; }
+}
+class multiplier {
+    i32 number;
+    fn operator *(mut this, i32 factor) -> mut i32& {
+        this.number *= factor;
+        return this.number;
+    }
+}
+fn read(target& value) -> i32 { return value.number; }
+fn main() -> i32 {
+    target object;
+    i32 calls = 0;
+    proxy wrapper(&object, &calls);
+    (*wrapper).number = 20;
+    if (calls != 1) { return 1; }
+    wrapper->number = 42;
+    if (calls != 2) { return 2; }
+    if (wrapper->get() != 42 || calls != 3) { return 3; }
+    if ((*wrapper).get() != 42 || calls != 4) { return 4; }
+    if (read(*wrapper) != 42 || calls != 5) { return 7; }
+    scalar value;
+    if (*value != 7 || value * 3 != 21) { return 5; }
+    outer_proxy outer(&object, &calls);
+    reference_proxy reference(&outer);
+    reference->number = 43;
+    if (calls != 7 || object.number != 43) { return 8; }
+    if (reference->get() != 43 || calls != 9) { return 9; }
+    multiplier product;
+    product.number = 2;
+    (product * 3) = 10;
+    if (product.number != 10) { return 10; }
+    object.number = 42;
+    mut i32* count = &calls;
+    *count = 8;
+    target* raw = &object;
+    if (raw->get() != 42 || *count != 8 || 3 * 4 != 12) { return 6; }
+    return 0;
+}

@@ -1,0 +1,2 @@
+import <b>;
+namespace a { export class object { b::object* other; } export fn answer() -> i32 { return 42; } }

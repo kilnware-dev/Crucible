@@ -1,0 +1,2 @@
+include "b.cb";
+export import "b.cb";

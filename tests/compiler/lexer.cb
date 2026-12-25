@@ -1,0 +1,7 @@
+extern "C" fn fgetc(void* stream) -> i32;
+extern "C" fn isspace(i32 character) -> i32;
+extern "C" fn isalnum(i32 character) -> i32;
+
+export fn count_tokens(void* stream) -> i32 {
+	return 1;
+}

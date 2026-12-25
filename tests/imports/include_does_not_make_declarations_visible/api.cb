@@ -1,0 +1,3 @@
+export fn hidden_value() -> i32 {
+    return 53;
+}

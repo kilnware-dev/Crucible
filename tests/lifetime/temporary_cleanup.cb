@@ -1,0 +1,12 @@
+extern "C" fn puts(char* text) -> discard i32;
+
+class Item {
+    fn ~Item() { puts("destroy"); }
+}
+
+fn inspect(Item& value) { puts("inspect"); }
+fn main() -> i32 {
+    inspect(Item());
+    puts("after");
+    return 0;
+}

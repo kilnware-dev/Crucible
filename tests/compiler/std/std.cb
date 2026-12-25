@@ -1,0 +1,34 @@
+#ifdef WINDOWS
+include "platform/windows/main.cb";
+#else
+#ifdef LINUX
+include "platform/linux/main.cb";
+#endif
+#endif
+
+include "concepts.cb";
+include "error.cb";
+include "memory.cb";
+include "string.cb";
+include "clib.cb";
+include "vector.cb";
+include "numbers.cb";
+
+module std {
+    import "concepts.cb";
+    import "clib.cb";
+    import "error.cb";
+    import "memory.cb";
+    import "string.cb";
+    import "vector.cb";
+    import "numbers.cb";
+#ifdef WINDOWS
+    import "platform/windows/memory.cb";
+    import "platform/windows/bytes.cb";
+#else
+#ifdef LINUX
+    import "platform/linux/memory.cb";
+    import "platform/linux/bytes.cb";
+#endif
+#endif
+}

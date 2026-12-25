@@ -1,0 +1,6 @@
+include <std>;
+import <std>;
+fn main() -> i32 {
+    std::vector<i32> values;
+    return values[0];
+}

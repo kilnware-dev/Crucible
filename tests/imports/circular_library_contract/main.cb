@@ -1,0 +1,5 @@
+include <a>;
+include <b>;
+import <a>;
+import <b>;
+fn main() -> i32 { a::object first; b::object second; return a::answer(); }

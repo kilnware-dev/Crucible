@@ -1,0 +1,410 @@
+import <std::atomic>;
+import <std::chrono>;
+import <std::memory>;
+import <std::error>;
+import <windows>;
+import <clib>;
+
+namespace std {
+    // All list traversal and changes to executing_thread take place under the
+    // state lock. A removed executing node has its own independent reference.
+    using stop_action = (fn(mut void*) -> void)*;
+    class stop_node {
+        mut stop_node* next;
+        mut void* context;
+        stop_action invoke;
+        stop_action dispose;
+        u32 references;
+        u32 running;
+        u32 executing_thread;
+    }
+
+    class stop_state {
+        fn stop_state() : this.references = 1, this.sources = 1 {}
+        u32 references;
+        u32 sources;
+        u32 locked;
+        u32 requested;
+        mut stop_node* first;
+    }
+
+    // @GPT : This should be a generic for any creation (including arrays), and NOT ABORT wth
+    fn create_stop_state() -> mut stop_state* {
+        mut stop_state* state = nullptr;
+        std::malloc(#sizeof(stop_state), #alignof(stop_state)) ?? {
+            case mut void* storage: { state = (mut stop_state*)storage; }
+            case allocation_failure: { clib::abort(); }
+        };
+        new stop_state() @ (state);
+        return state;
+    }
+
+    // @GPT : Dont randomly fucking abort
+    fn retain_stop_state(mut stop_state* state) {
+        if (state == nullptr) { return; }
+        mut u32& count = state->references;
+        if (atomic::fetch_add<u32>(@count, 1, atomic::order::relaxed) == 0xffffffff) { clib::abort(); }
+    }
+
+    fn release_stop_state(mut stop_state* state) {
+        if (state == nullptr) { return; }
+        mut u32& count = state->references;
+        if (atomic::fetch_sub<u32>(@count, 1, atomic::order::acq_rel) == 1) {
+            discard $*state;
+            std::free(state);
+        }
+    }
+
+    fn retain_stop_source(mut stop_state* state) {
+        if (state == nullptr) { return; }
+        retain_stop_state(state);
+        mut u32& count = state->sources;
+        if (atomic::fetch_add<u32>(@count, 1, atomic::order::relaxed) == 0xffffffff) { clib::abort(); }
+    }
+
+    fn release_stop_source(mut stop_state* state) {
+        if (state == nullptr) { return; }
+        mut u32& count = state->sources;
+        discard atomic::fetch_sub<u32>(@count, 1, atomic::order::release);
+        release_stop_state(state);
+    }
+
+    fn lock_stop_state(mut stop_state* state) {
+        mut u32& flag = state->locked;
+        while (atomic::exchange<u32>(@flag, 1, atomic::order::acquire) != 0) {
+            atomic::wait<u32>(flag, 1, atomic::order::relaxed);
+        }
+    }
+    // @GPT : these should all be members
+    fn unlock_stop_state(mut stop_state* state) {
+        mut u32& flag = state->locked;
+        atomic::store<u32>(@flag, 0, atomic::order::release);
+        atomic::notify_one(flag);
+    }
+
+    fn retain_stop_node(mut stop_node* node) {
+        mut u32& count = node->references;
+        if (atomic::fetch_add<u32>(@count, 1, atomic::order::relaxed) == 0xffffffff) { clib::abort(); }
+    }
+
+    fn release_stop_node(mut stop_node* node) {
+        mut u32& count = node->references;
+        if (atomic::fetch_sub<u32>(@count, 1, atomic::order::acq_rel) == 1) {
+            stop_action dispose = node->dispose;
+            dispose(node->context);
+            discard $*node;
+            std::free(node);
+        }
+    }
+
+    fn stop_requested_state(stop_state* state) -> bool {
+        if (state == nullptr) { return false; }
+        u32& requested = state->requested;
+        return atomic::load(requested, atomic::order::acquire) != 0;
+    }
+
+    fn request_stop_state(mut stop_state* state) -> bool {
+        if (state == nullptr) { return false; }
+        retain_stop_state(state);
+        lock_stop_state(state);
+        if (stop_requested_state(state)) {
+            unlock_stop_state(state);
+            release_stop_state(state);
+            return false;
+        }
+        mut u32& requested = state->requested;
+        atomic::store<u32>(@requested, 1, atomic::order::release);
+        while (state->first != nullptr) {
+            mut stop_node* node = state->first;
+            state->first = node->next;
+            node->next = nullptr;
+            retain_stop_node(node);
+            node->executing_thread = win32::GetCurrentThreadId();
+            mut u32& running = node->running;
+            atomic::store<u32>(@running, 1, atomic::order::release);
+            unlock_stop_state(state);
+            stop_action callback = node->invoke;
+            callback(node->context);
+            lock_stop_state(state);
+            node->executing_thread = 0;
+            atomic::store<u32>(@running, 0, atomic::order::release);
+            atomic::notify_all(running);
+            unlock_stop_state(state);
+            release_stop_node(node);
+            lock_stop_state(state);
+        }
+        unlock_stop_state(state);
+        release_stop_state(state);
+        return true;
+    }
+
+    fn register_stop_node(mut stop_state* state, mut stop_node* node) {
+        if (state == nullptr) { return; }
+        lock_stop_state(state);
+        if (!stop_requested_state(state)) {
+            node->next = state->first;
+            state->first = node;
+            unlock_stop_state(state);
+            return;
+        }
+        unlock_stop_state(state);
+        // A late registration runs synchronously before construction returns.
+        stop_action callback = node->invoke;
+        callback(node->context);
+    }
+
+    fn unregister_stop_node(mut stop_state* state, mut stop_node* node) {
+        if (state == nullptr) { return; }
+        lock_stop_state(state);
+        mut stop_node* previous = nullptr;
+        mut stop_node* current = state->first;
+        while (current != nullptr) {
+            if (current == node) {
+                if (previous == nullptr) { state->first = current->next; }
+                else { previous->next = current->next; }
+                node->next = nullptr;
+                break;
+            }
+            previous = current;
+            current = current->next;
+        }
+        bool executing_here = node->executing_thread == win32::GetCurrentThreadId();
+        unlock_stop_state(state);
+        if (!executing_here) {
+            u32& running = node->running;
+            atomic::wait<u32>(running, 1, atomic::order::acquire);
+        }
+    }
+
+    export class stop_token {
+      public:
+        fn stop_token() {}
+        fn stop_token(mut stop_state* state) : this.state = state { retain_stop_state(state); }
+        fn stop_token(stop_token& source) : this.state = source.state { retain_stop_state(this.state); }
+        fn ~stop_token() { release_stop_state(this.state); }
+        // @GPT : Respect clang format ; use some spacing
+        fn stop_requested(this) -> bool { return stop_requested_state(this.state); }
+        fn stop_possible(this) -> bool {
+            if (this.state == nullptr) { return false; }
+            if (stop_requested_state(this.state)) { return true; }
+            u32& sources = this.state->sources;
+            return atomic::load(sources, atomic::order::acquire) != 0;
+        }
+        fn shared_state(this) -> mut stop_state* { return this.state; }
+      private:
+        mut stop_state* state;
+    }
+
+    export class stop_source {
+      public:
+        fn stop_source() : this.state = create_stop_state() {}
+        fn stop_source(stop_source& source) : this.state = source.state { retain_stop_source(this.state); }
+        fn stop_source(mut stop_state* state) : this.state = state { retain_stop_source(state); }
+        fn ~stop_source() { release_stop_source(this.state); }
+        fn get_token(this) -> stop_token { return stop_token(this.state); }
+        fn stop_requested(this) -> bool { return stop_requested_state(this.state); }
+        fn request_stop(this) -> bool { return request_stop_state(this.state); }
+      private:
+        mut stop_state* state;
+    } // @GPT : Geez use some newlines everywhere
+
+    export template<typename callback_t>
+    class stop_callback {
+      public:
+        fn stop_callback(stop_token& token, callback_t callback) {
+            this.state = token.shared_state();
+            retain_stop_state(this.state);
+            mut callback_t* storage = nullptr;
+            // @GPT : newlines, dont abort, creation should be create and delete templated with amount argument
+            std::malloc(#sizeof(callback_t), #alignof(callback_t)) ?? {
+                case mut void* memory: { storage = (mut callback_t*)memory; }
+                case allocation_failure: { clib::abort(); }
+            };
+            new callback_t($callback) @ (storage);
+            mut stop_node* node = nullptr;
+            std::malloc(#sizeof(stop_node), #alignof(stop_node)) ?? {
+                case mut void* memory: { node = (mut stop_node*)memory; }
+                case allocation_failure: { clib::abort(); }
+            };
+            new stop_node() @ (node);
+            node->references = 1;
+            node->context = storage;
+            stop_action invoke = [](mut void* context) {
+                mut callback_t* value = (mut callback_t*)context;
+                callback_t& action = *value;
+                action();
+            };
+            stop_action dispose = [](mut void* context) {
+                mut callback_t* value = (mut callback_t*)context;
+                discard $*value;
+                std::free(value);
+            };
+            node->invoke = invoke;
+            node->dispose = dispose;
+            this.node = node;
+            register_stop_node(this.state, node);
+        }
+        fn stop_callback(stop_callback& other) = delete;
+        fn ~stop_callback() {
+            unregister_stop_node(this.state, this.node);
+            release_stop_node(this.node);
+            release_stop_state(this.state);
+        }
+      private:
+        mut stop_state* state;
+        mut stop_node* node;
+    }
+}
+
+namespace std {
+    using thread_action = (fn(mut void*) -> void)*;
+    class thread_packet {
+        thread_action invoke;
+        mut void* data;
+    }
+
+    // Only the native entry uses the system calling convention. The packet
+    // transfers exclusively to the worker after successful creation.
+    extern "system" fn thread_entry(mut void* context) -> u32 {
+        mut thread_packet* packet = (mut thread_packet*)context;
+        thread_action invoke = packet->invoke;
+        mut void* data = packet->data;
+        discard $*packet;
+        std::free(packet);
+        invoke(data);
+        return 0;
+    }
+
+    template<typename callable_t>
+    class thread_payload {
+        fn thread_payload(mut stop_state* state, callable_t$ callable)
+            : this.token = stop_token(state), this.callable = $callable {}
+        stop_token token;
+        callable_t callable;
+    }
+
+    template<typename callable_t>
+    fn start_thread(mut stop_state* state, mut u32& id, callable_t$ callable) -> win32::HANDLE {
+        mut thread_payload<callable_t>* data = nullptr;
+        std::malloc(
+            #sizeof(thread_payload<callable_t>), #alignof(thread_payload<callable_t>)) ?? {
+            case mut void* memory: { data = (mut thread_payload<callable_t>*)memory; }
+            case allocation_failure: { clib::abort(); }
+        };
+        new thread_payload<callable_t>(state, $callable) @ (data);
+        mut thread_packet* packet = nullptr;
+        std::malloc(#sizeof(thread_packet), #alignof(thread_packet)) ?? {
+            case mut void* memory: { packet = (mut thread_packet*)memory; }
+            case allocation_failure: { clib::abort(); }
+        };
+        new thread_packet() @ (packet);
+        packet->data = data;
+        thread_action invoke = [](mut void* context) {
+            mut thread_payload<callable_t>* data = (mut thread_payload<callable_t>*)context;
+            callable_t& action = data->callable;
+            stop_token token(data->token);
+            action($token);
+            discard $*data;
+            std::free(data);
+        };
+        packet->invoke = invoke;
+        win32::HANDLE handle = win32::CreateThread(nullptr, 0, &thread_entry, packet, 0, &id);
+        if (handle == nullptr) {
+            discard $*packet;
+            std::free(packet);
+            discard $*data;
+            std::free(data);
+            clib::abort();
+        }
+        return handle;
+    }
+    // @GPT : no win32 in the public facing. only in the platform. dont fucking abort on me, actually it might be fine here
+    fn join_thread(win32::HANDLE handle, u32 id) {
+        if (id == win32::GetCurrentThreadId()) { clib::abort(); }
+        if (win32::WaitForSingleObject(handle, (u32)0xffffffff) != 0) { clib::abort(); }
+        if (win32::CloseHandle(handle) == win32::BOOL::FALSE) { clib::abort(); }
+    }
+
+    export class thread {
+      public:
+        fn thread() {}
+
+        template<typename callable_t>
+        fn thread(callable_t callable) {
+            this.state = create_stop_state();
+            mut u32& id = this.id;
+            this.handle = start_thread<callable_t>(this.state, @id, $callable);
+        }
+        // @GPT : what is this first_t second_t witchery what the heck
+        template<typename callable_t, typename first_t>
+        fn thread(callable_t callable, first_t first) {
+            var bound = [$callable, $first](stop_token token) { callable($token, first); };
+            this.state = create_stop_state();
+            mut u32& id = this.id;
+            this.handle = start_thread(this.state, @id, $bound);
+        }
+
+        template<typename callable_t, typename first_t, typename second_t>
+        fn thread(callable_t callable, first_t first, second_t second) {
+            var bound = [$callable, $first, $second](stop_token token) { callable($token, first, second); };
+            this.state = create_stop_state();
+            mut u32& id = this.id;
+            this.handle = start_thread(this.state, @id, $bound);
+        }
+
+        fn thread(thread& other) = delete;
+        fn ~thread() {
+            if (this.handle != nullptr) {
+                discard request_stop_state(this.state);
+                join_thread(this.handle, this.id);
+            }
+            release_stop_source(this.state);
+        }
+
+        fn joinable(this) -> bool { return this.handle != nullptr; }
+        fn get_id(this) -> u32 { return this.id; }
+        fn native_handle(this) -> win32::HANDLE { return this.handle; }
+        fn get_stop_token(this) -> stop_token { return stop_token(this.state); }
+        fn get_stop_source(this) -> stop_source { return stop_source(this.state); }
+        fn request_stop(this) -> bool { return request_stop_state(this.state); }
+
+        fn join(mut this) {
+            if (this.handle == nullptr) { clib::abort(); }
+            join_thread(this.handle, this.id);
+            this.handle = nullptr;
+            this.id = 0;
+        }
+
+        fn detach(mut this) {
+            if (this.handle == nullptr) { clib::abort(); }
+            if (win32::CloseHandle(this.handle) == win32::BOOL::FALSE) { clib::abort(); }
+            this.handle = nullptr;
+            this.id = 0;
+        }
+
+        fn hardware_concurrency() -> u32 { return win32::GetActiveProcessorCount((u16)0xffff); }
+
+      private:
+        // @GPT : there is litterally a standard handle
+        win32::HANDLE handle;
+        u32 id;
+        mut stop_state* state;
+    }
+
+    // @GPT : this should be a free function no ? std::this_thread::sleep and std::this_thread::id() or something
+    export fn current_thread_id() -> u32 { return win32::GetCurrentThreadId(); }
+    export fn yield_thread() { discard win32::SwitchToThread(); }
+    export fn sleep_for(duration interval) {
+        i128 remaining = interval.nanoseconds();
+        if (remaining <= 0) { return; }
+        i128 milliseconds = remaining / (i128)1000000;
+        if (remaining % (i128)1000000 != 0) { milliseconds = milliseconds + (i128)1; }
+        // @GPT : Explain your magic numbers and operations. use some damn newlines
+        while (milliseconds > (i128)0xfffffffe) {
+            win32::Sleep((u32)0xfffffffe);
+            milliseconds = milliseconds - (i128)0xfffffffe;
+        }
+        // @GPT : Again, this should be abstracted in fucking chrono bruh
+        win32::Sleep((u32)milliseconds);
+    }
+}

@@ -1,0 +1,7 @@
+fn main() -> i32 {
+    ;;
+    if (true) ; else ;
+    while (false) ;
+    for (i32 i = 0; i < 3; ++i) ;
+    return 0;
+}

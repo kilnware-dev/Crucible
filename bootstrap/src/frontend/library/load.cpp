@@ -1,0 +1,297 @@
+#include "frontend/library/detail.hpp"
+
+namespace frontend::library {
+
+core::Result<void> discover_sources(const Search& search, const Read& read, SourceFileTable& sources,
+                                    SourceFile::ID entry, std::span<const std::filesystem::path> source_paths,
+                                    core::Diagnostics& diagnostics) {
+    try {
+        std::set<std::string> checked;
+        // Each newly registered source library can itself register other libraries.
+        for (usize i = 0; i<sources.library_dependencies().size(); ++i) {
+            auto name = sources.library_dependencies()[i];
+            if (!checked.insert(name).second)continue;
+            if (checked.size()>256)throw std::runtime_error("library dependency limit exceeded");
+            if (name == search.current_library || search.project_contracts.contains(name) || search.editor_projects.contains(name)) continue;
+            auto candidate = locate(search, read, name);
+            if (!candidate || !candidate->source)continue;
+            sources.add(candidate->path, *candidate->data); sources.add_source_library(name);
+            if (sources.collect_semantic) sources.library_navigation_paths[name] = candidate->path;
+            if (candidate->native_binding) {
+                require(valid_native_package_name(name), "invalid native package name");
+                sources.add_native_binding(name);
+            }
+            register_source_closure(sources, entry, source_paths, diagnostics);
+            if (diagnostics.has_errors())return {};
+        }
+        return {};
+    } catch (const std::exception& e) { return fail(e.what()); }
+}
+core::Result<void> load(const Search& search, const Read& read, SourceFileTable& sources,
+                        ast::ast_context& context, intermediate::Program& program) {
+    try {
+        struct Resolved{Interface value; std::filesystem::path descriptor, link, runtime;};
+        std::map<std::string, Resolved> resolved;
+        std::vector<std::string> order;
+        // A source-only contract has no native artifact to wait for. Snapshot its
+        // registered sources in memory; the normal parser and lowerer still validate them.
+        std::map<std::string, std::vector<std::filesystem::path>> contract_paths;
+        std::map<std::string, std::vector<std::vector<SourceFile::Directive>>> contract_directives;
+        std::map<std::string, std::map<std::string, SourceFile::EditorLocation>> contract_modules;
+        auto contract_interface = [&](const std::string& name, const std::filesystem::path& entry,
+                                    const ProjectSource* project, const Search& scope) {
+            SourceFileTable files{sources.identifier_table(), read,
+                project ? project->frontends : std::map<std::string, std::string>{},
+                project ? project->defines : scope.defines};
+            core::Diagnostics diagnostics;
+            files.collect_semantic = sources.collect_semantic;
+            files.lexical_caches = sources.lexical_caches;
+            files.cancellation = sources.cancellation;
+            auto root = files.load(entry);
+            if (project) {
+                require(static_cast<bool>(search.read_directory), "missing editor directory snapshot reader");
+                const auto header = [](const auto& path) {
+                    const auto ext = path.extension();
+                    return ext == ".h" || ext == ".hh" || ext == ".hpp" ||
+                           ext == ".hxx" || ext == ".inc" || ext == ".inl";
+                };
+                std::set<std::filesystem::path> scanned;
+                auto collect = [&](auto && self, const std::filesystem::path& path) -> void {
+                    if (!scanned.insert(path).second) return;
+                    require(scanned.size() <= 16384, "too many editor project source inputs");
+                    if (std::filesystem::is_directory(path)) {
+                        const auto listing = search.read_directory(path);
+                        for (usize offset = 0; offset < listing.size();) {
+                            const auto end = listing.find('\0', offset);
+                            require(end != std::string::npos, "invalid source directory snapshot");
+                            const auto child = path / listing.substr(offset + 1, end - offset - 1);
+                            if (listing[offset] == 'd' || child.extension() == ".cb" ||
+                                header(child) || files.has_foreign_frontend(child)) self(self, child);
+                            offset = end + 1;
+                        }
+                    } else if (path.extension() == ".cb" || files.has_foreign_frontend(path)) {
+                        files.load(path);
+                    } else if (header(path)) {
+                        if (!read(path)) throw std::runtime_error("missing native header: " + path.string());
+                    } else if (!std::filesystem::exists(path) && path.extension().empty()) {
+                        search.read_directory(path);
+                        throw std::runtime_error("missing source directory: " + path.string());
+                    } else {
+                        throw std::runtime_error("no frontend configured for " + path.string());
+                    }
+                };
+                for (const auto& path : project->sources) collect(collect, path);
+            }
+            const auto paths = project ? std::span<const std::filesystem::path>{project->source_paths} :
+                                         std::span<const std::filesystem::path>{};
+            register_source_closure(files, root, paths, diagnostics);
+            if (project && !diagnostics.has_errors()) {
+                auto discovered = discover_sources(scope, read, files, root, paths, diagnostics);
+                if (!discovered) throw std::runtime_error("could not discover editor project dependencies: " + name);
+            }
+            if (diagnostics.has_errors()) throw std::runtime_error("could not register project sources: " + name);
+            Interface value; value.name = name; value.abi = host_abi();
+            for (const auto& dependency : files.library_dependencies())
+                if (!files.is_source_library(dependency)) value.dependencies.push_back(dependency);
+            value.native_packages = files.native_binding_names();
+            std::map<usize, usize> indices;
+            for (const auto& file:files.all()) {
+                if (file->foreign_source) continue;
+                indices.emplace(file->id.index(), value.sources.size());
+                contract_paths[name].push_back(file->canonical_path);
+                contract_directives[name].push_back(file->directives);
+                value.sources.push_back(SourceRecord{.contents = file->contents});
+            }
+            for (const auto& file:files.all()) {
+                if (file->foreign_source) continue;
+                auto& record = value.sources.at(indices.at(file->id.index()));
+                const auto append_file = [&](const SourceFile::Import& edge) {
+                    record.imports.push_back({indices.at(edge.target.index()), edge.offset, edge.exported});
+                };
+                const auto append_module = [&](const SourceFile::ModuleImport& edge) {
+                    record.module_imports.push_back({edge.name, edge.offset, edge.exported});
+                };
+                for (const auto& edge : file->imports) append_file(edge);
+                for (const auto& edge : file->module_imports) append_module(edge);
+                for (const auto& module : file->modules) {
+                    for (const auto& edge : module.imports) append_file(edge);
+                    for (const auto& edge : module.modules)
+                        if (!std::any_of(file->modules.begin(), file->modules.end(), [&](const auto& nested) { return nested.offset == edge.offset; }))
+                            append_module(edge);
+                    require(!value.source_modules.contains(module.name), "ambiguous project contract module");
+                    if (sources.collect_semantic)
+                        contract_modules[name][module.name] = module_declaration_location(*file, module);
+                    auto& members = value.source_modules[module.name];
+                    for (auto id:module_source_files(files, module.name))members.push_back(indices.at(id.index()));
+                }
+            }
+            if (!project) require(!value.source_modules.empty(), "project contract has no modules");
+            return value;
+        };
+        std::set<std::string> native_only;
+        auto resolve = [&](auto && self, const std::string& name, const Search& scope)->void {
+            if (name == search.current_library || resolved.contains(name) || native_only.contains(name))return;
+            require(valid_library_name(name), "invalid library identifier");
+            require(resolved.size()<256, "library dependency limit exceeded");
+            // Project contracts are source interfaces, not artifact prerequisites.
+            // Do not observe their published CBI: publication must not invalidate
+            // a consumer that participates in the same semantic dependency cycle.
+            if (auto source = search.editor_projects.find(name); source != search.editor_projects.end()) {
+                const auto& input = source->second;
+                auto own_scope = search;
+                own_scope.current_library = name;
+                own_scope.library_paths = input.library_paths;
+                own_scope.providers = input.providers;
+                own_scope.configured_providers = input.configured_providers;
+                own_scope.defines = input.defines;
+                auto value = contract_interface(name, input.entry, &input, own_scope);
+                resolved.emplace(name, Resolved{value, input.entry, {}, {}});
+                sources.library_navigation_paths[name] = input.entry;
+                for (const auto& dep : value.dependencies) self(self, dep, own_scope);
+                order.push_back(name);
+                return;
+            }
+            if (auto contract = scope.project_contracts.find(name); contract != scope.project_contracts.end()) {
+                auto value = contract_interface(name, contract->second, nullptr, scope);
+                resolved.emplace(name, Resolved{value, contract->second, {}, {}});
+                if (sources.collect_semantic) sources.library_navigation_paths[name] = contract->second;
+                for (const auto& dep:value.dependencies)self(self, dep, scope);
+                order.push_back(name); return;
+            }
+            auto candidate = locate(scope, read, name);
+            if (!candidate) {
+                if (search.project_libraries.contains(name))throw std::runtime_error("project library has no built interface: "+name);
+                native_only.insert(name);
+                return;
+            }
+            if (candidate->source)throw std::runtime_error("source library used as a precompiled dependency: "+name);
+            auto descriptor = candidate->path; auto data = candidate->data;
+            auto value = decode(*data);
+            require(value.name == name, "library interface identifier mismatch");
+            std::filesystem::path link;
+            if (!search.editor_only && !value.link_file.empty()) {
+            link = SourceFileTable::canonicalize(descriptor.parent_path() / value.link_file);
+            auto native = read(link);
+            if (!native)throw std::runtime_error("missing native library: "+link.string());
+            require(artifact_fingerprint(*native) == value.link_fingerprint, "native library does not match its Cinnabar interface");
+            }
+            std::filesystem::path runtime;
+            if (!search.editor_only && !value.runtime_file.empty()) {
+                runtime = SourceFileTable::canonicalize(descriptor.parent_path() / value.runtime_file);
+                auto native_runtime = read(runtime);
+                if (!native_runtime)throw std::runtime_error("missing runtime library: "+runtime.string());
+                require(artifact_fingerprint(*native_runtime) == value.runtime_fingerprint, "runtime library does not match its Cinnabar interface");
+            }
+            resolved.emplace(name, Resolved{value, descriptor, link, runtime});
+            if (sources.collect_semantic) sources.library_navigation_paths[name] = descriptor;
+            for (const auto& dep:value.dependencies)self(self, dep, scope);
+            order.push_back(name);
+        };
+        for (const auto& name:sources.library_dependencies())if (!sources.is_source_library(name))resolve(resolve, name, search);
+        for (auto it = order.rbegin(); it != order.rend(); ++it) {
+            const auto& dep = resolved.at(*it);
+            if (!dep.link.empty())program.native_links.push_back(dep.link);
+            if (!dep.runtime.empty() && std::find(program.runtime_libraries.begin(), program.runtime_libraries.end(), dep.runtime) == program.runtime_libraries.end())
+                program.runtime_libraries.push_back(dep.runtime);
+        }
+        // Source bindings and recorded CBI requirements may name built-in system libraries.
+        // Never link a same-named native package for an ordinary source-only library.
+        std::set<std::string> bound;
+        auto bind = [&](const std::string& name) {
+            if (!bound.insert(name).second)return;
+            auto native = find_native_package(name);
+            if (!native)throw std::runtime_error("no built-in native library for Cinnabar binding; configure an interface target with an explicit native-library path: "+name);
+            for (const auto& link:native->links) { if (!read(link))throw std::runtime_error("missing native artifact: "+link.string()); if (std::find(program.native_links.begin(), program.native_links.end(), link) == program.native_links.end())program.native_links.push_back(link); }
+            for (const auto& runtime:native->runtimes) { if (!read(runtime))throw std::runtime_error("missing native runtime: "+runtime.string()); if (std::find(program.runtime_libraries.begin(), program.runtime_libraries.end(), runtime) == program.runtime_libraries.end())program.runtime_libraries.push_back(runtime); }
+            for (const auto& path:native->include_paths)if (std::find(program.native_include_paths.begin(), program.native_include_paths.end(), path) == program.native_include_paths.end())program.native_include_paths.push_back(path);
+        };
+        // Native artifacts are a build concern. Their absence cannot hide
+        // source declarations in an unbuilt editor workspace.
+        if (!search.editor_only) {
+            for (auto it = order.rbegin(); it != order.rend(); ++it)for (const auto& package:resolved.at(*it).value.native_packages)bind(package);
+            for (const auto& package:sources.native_binding_names())bind(package);
+            for (const auto& name:native_only)bind(name);
+        }
+        // Materialize the entire interface graph, but keep transitive modules
+        // in each imported library's own scope. Only direct modules are public.
+        std::map<std::string, SourceFileTable::ModuleMap> exports;
+        std::map<std::string, SourceFileTable::ModuleLocations> editor_exports;
+        const auto module_location = [&](const std::string& library, const std::string& module,
+                                         const std::filesystem::path& descriptor) {
+            if (!sources.collect_semantic) return;
+            SourceFile::EditorLocation location {descriptor};
+            if (auto provider = contract_modules.find(library); provider != contract_modules.end()) {
+                if (auto found = provider->second.find(module); found != provider->second.end()) location = found->second;
+            }
+            editor_exports[library][module].push_back(std::move(location));
+        };
+        for (const auto& name:order) {
+            const auto& dep = resolved.at(name);
+            std::vector<SourceFile::ID> ids;
+            if (!dep.value.sources.empty()) {
+                for (usize i = 0; i<dep.value.sources.size(); ++i) { auto path = dep.descriptor; path += ".source-"+std::to_string(i) + ".cb";
+                    auto id = sources.add(path, dep.value.sources[i].contents, true); auto& file = sources.get(id); file.imported_library_source = true; file.library_owner = name; file.library_dynamic = !dep.runtime.empty(); file.library_symbols = dep.value.sources[i].symbols; ids.push_back(id);
+                    if (auto paths = contract_paths.find(name); paths != contract_paths.end()) {
+                        file.editor_source_path = paths->second.at(i);
+                        file.directives = contract_directives.at(name).at(i);
+                    }
+                }
+                for (usize i = 0; i<ids.size(); ++i) { auto& file = sources.get(ids[i]); for (const auto& edge:dep.value.sources[i].imports)file.imports.push_back({ids.at(edge.file), edge.offset, edge.exported}); for (const auto& edge:dep.value.sources[i].module_imports)file.module_imports.push_back({edge.name, edge.offset, edge.exported}); if (dep.value.module_contexts) restore_module_contexts(file); }
+                for (const auto& [module, indices]:dep.value.source_modules) { SourceFileTable::ModuleMembers members; for (auto id:indices)members.push_back(ids.at(id)); exports[name][module].push_back(std::move(members));
+                    module_location(name, module, dep.descriptor);
+                }
+                continue;
+            }
+            for (usize i = 0; i<dep.value.functions.size(); ++i) {
+                const auto& fn = dep.value.functions[i];
+                auto virtual_path = dep.descriptor;
+                virtual_path += ".declaration-"+std::to_string(i);
+                auto id = sources.add(virtual_path, ""); sources.get(id).interface_only = true; ids.push_back(id);
+                const SourceSpan span{0, 0, id};
+                ast::ParameterList params;
+                for (usize j = 0; j<fn.parameters.size(); ++j) {
+                    params.types.push_back(materialize(context, fn.parameters[j], span));
+                    params.names.push_back(sources.identifier_table().intern("arg"+std::to_string(j)));
+                }
+                context.parameter_lists.push_back(std::move(params));
+                context.template_parameter_lists.emplace_back();
+                ast::decl::Function payload;
+                payload.name = sources.identifier_table().intern(fn.name);
+                payload.return_type = materialize(context, fn.result, span);
+                payload.return_alternatives.push_back(payload.return_type);
+                payload.parameters = ast::ParameterList::ID{static_cast<u32>(context.parameter_lists.size())};
+                payload.template_parameters = ast::TemplateParameterList::ID{static_cast<u32>(context.template_parameter_lists.size())};
+                payload.exported = true; payload.external = true; payload.function_abi = fn.function_abi; payload.discardable = fn.discardable; payload.native_symbol = fn.symbol; payload.dynamic_import = !dep.runtime.empty(); payload.span = span;
+                auto declaration = context.declarations.emplace<ast::decl::Function>(span, std::move(payload));
+                context.declarations.get<ast::decl::Function>(declaration).id = ast::decl::Function::ID{static_cast<u32>(declaration.index.index() + 1)};
+            }
+            for (const auto& [module, indices]:dep.value.modules) {
+                SourceFileTable::ModuleMembers members;
+                for (auto index:indices)members.push_back(ids.at(index));
+                exports[name][module].push_back(std::move(members));
+                module_location(name, module, dep.descriptor);
+            }
+        }
+        auto merge = [](auto& into, const auto& from) { for (const auto& [module, groups]:from)for (const auto& group:groups)into[module].push_back(group); };
+        if (!search.current_library.empty())for (const auto& file:sources.all())if (!file->imported_library_source)for (const auto& module:file->modules) {
+            exports[search.current_library][module.name].push_back(module_source_files(sources, module.name));
+            if (sources.collect_semantic)
+                editor_exports[search.current_library][module.name].push_back(module_declaration_location(*file, module));
+        }
+        for (const auto& name:order) {
+            auto& scope = sources.library_scopes[name];
+            merge(scope, exports[name]);
+            if (sources.collect_semantic) merge(sources.library_scope_locations[name], editor_exports[name]);
+            for (const auto& dependency:resolved.at(name).value.dependencies) {
+                merge(scope, exports[dependency]);
+                if (sources.collect_semantic) merge(sources.library_scope_locations[name], editor_exports[dependency]);
+            }
+        }
+        for (const auto& name:sources.library_dependencies())if (!sources.is_source_library(name) && name != search.current_library) {
+            merge(sources.library_modules, exports[name]);
+            if (sources.collect_semantic) merge(sources.library_module_locations, editor_exports[name]);
+        }
+        return {};
+    } catch (const std::exception& e) { return fail(e.what()); }
+}
+} // namespace frontend::library

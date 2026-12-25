@@ -1,0 +1,12 @@
+template<typename T>
+fn inner(T value) -> T {
+    return missing(value);
+}
+template<typename T>
+fn outer(T value) -> T {
+    return inner(value);
+}
+fn main() -> i32 {
+    i32 value = 5;
+    return outer(value);
+}

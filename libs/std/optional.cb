@@ -1,0 +1,97 @@
+import <std::concepts>;
+import <platform::lib>;
+import <std::error>;
+import <clib>;
+
+
+namespace std {
+    export class no_value {}
+
+
+    export template<typename value_t>
+    class optional {
+      public:
+        fn optional()
+            : this.storage = void {}
+
+        fn optional(value_t value)
+            : this.storage = $value {}
+
+        fn has_value(this) -> bool {
+            this.storage ?? {
+                case value_t: return true;
+                case void: return false;
+            };
+        }
+
+        fn value(auto this) -> auto(this) value_t& | no_value {
+            this.storage ?? {
+                case value_t& payload: return @payload;
+                case void: return no_value();
+            };
+        }
+
+        fn value_or(this, value_t& fallback) -> value_t {
+            this.storage ?? {
+                case value_t& payload: return payload;
+                case void: return fallback;
+            };
+        }
+
+        fn reset(mut this) {
+            this.storage = void;
+        }
+
+        fn set(mut this, value_t value) {
+            this.storage = $value;
+        }
+
+        template<typename... argument_t>
+        requires constructible<value_t, argument_t...>
+        fn emplace(mut this, argument_t... arguments) { // somehow raise all failures of the constructor
+            value_t value(arguments...) ?? {
+                default: clib::puts("emplace failed uh oh"); return;   
+            };
+            this.storage = engaged_optional_storage<value_t>($value);
+        }
+
+        fn take(mut this) -> value_t | no_value {
+            ($this.storage) ?? {
+                case value_t payload: {
+                    new optional_storage<value_t>(void) @ (&this.storage);
+                    return $payload;
+                }
+                case void: {
+                    new optional_storage<value_t>(void) @ (&this.storage);
+                    return no_value();
+                }
+            };
+        }
+        
+        fn swap(mut this, mut optional& other) {
+            if (&this.storage == &other.storage) { return; }
+            var saved = $this.storage;
+            new optional_storage<value_t>($other.storage) @ (&this.storage);
+            new optional_storage<value_t>($saved) @ (&other.storage);
+        }
+
+        fn operator=(mut this, value_t other) {
+        	this.storage = engaged_optional_storage<value_t>($other);
+        }
+        fn operator->(auto this) -> auto(this) value_t* ! no_value {
+        	this.value() ?? {
+                case value_t& value: return &value;
+                case no_value error: raise error;
+            };
+        }
+        fn operator*(auto this) -> auto(this) value_t& ! no_value {
+        	this.value() ?? {
+                case value_t& value: return @value;
+                case no_value error: raise error;
+            };
+        }
+      private:
+        using optional_storage = value_t | void;
+        optional_storage<value_t> storage;
+    }
+}

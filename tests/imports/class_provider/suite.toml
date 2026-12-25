@@ -1,0 +1,15 @@
+[private_by_value]
+source = "private_by_value.cb"
+run = { exit = 42 }
+
+[representation_linux]
+source = "representation_linux.cb"
+run = { exit = 42 }
+
+[representation_windows]
+source = "representation_windows.cb"
+run = { exit = 43 }
+
+[hidden_layout_diagnostic]
+source = "hidden_layout_diagnostic.cb"
+reject = { code = "CAT1006", message = "class definition is not visible" }

@@ -1,0 +1,2 @@
+namespace sample { class Token {} fn value(Token t) -> i32 { return 42; } }
+fn main() -> i32 { sample::Token t; return sample::value(t); }

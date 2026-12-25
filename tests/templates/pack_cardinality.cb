@@ -1,0 +1,10 @@
+template<typename... T> class Pack {
+    fn count(this) -> usize { return #countof(T); }
+}
+fn main() -> i32 {
+    Pack<i32, bool, f32> multiple;
+    Pack<> empty;
+    if (multiple.count() != 3) { return 1; }
+    if (empty.count() != 0) { return 2; }
+    return 0;
+}

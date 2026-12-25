@@ -1,0 +1,3 @@
+class Item { fn ~Item() {} }
+class Outer { Item member; }
+fn main() -> i32 { Outer a; var b = a; return 0; }

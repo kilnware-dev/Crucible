@@ -1,0 +1,7 @@
+class scalar {
+    fn operator ->(this) -> i32 { return 42; }
+}
+fn main() -> i32 {
+    scalar object;
+    return object->value;
+}

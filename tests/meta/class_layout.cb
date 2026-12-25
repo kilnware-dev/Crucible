@@ -1,0 +1,8 @@
+class Pair { i32 first; i32 second; }
+class Mixed { bool first; u64 second; bool third; }
+fn main() -> i32 {
+    if (#sizeof(Pair) < 2 * #sizeof(i32)) { return 1; }
+    if (#alignof(Mixed) < #alignof(u64)) { return 2; }
+    if (#sizeof(Mixed) % #alignof(Mixed) != 0) { return 3; }
+    return 0;
+}

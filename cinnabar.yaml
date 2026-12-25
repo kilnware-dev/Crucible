@@ -1,3 +1,68 @@
-cinnabar: catalyst
-edition: "2026-12"
+version: "2026.12"
 
+project:
+  name: Crucible
+
+compiler: crucible
+
+default_target: crucible
+
+output-directory: .build
+
+defaults:
+  platform: host
+  profile: debug
+
+platforms:
+  host:
+    triple: host
+    # Resolve semantic types from the matching target platform.
+    inherit-target-types: true
+  windows:
+    triple: x86_64-pc-windows-msvc
+    types:
+      - std::platform::Windows
+  linux:
+    triple: x86_64-unknown-linux-gnu
+    types:
+      - std::platform::Linux
+  android:
+    triple: aarch64-unknown-linux-android30
+    types:
+      - std::platform::Android
+
+profiles:
+  debug:
+    optimization: O0
+  release:
+    optimization: O2
+
+# Provider instances are searched in order; local source and CBI libraries.
+providers:
+  - type: directory
+    path: libraries
+  - type: directory
+    path: C:\Program Files (x86)\Windows Kits\10\Lib\10.0.26100.0\um\x64
+  # - type: vcpkg
+  #   path: C:/path/to/vcpkg
+
+# External frontend executable by extension. Built-in .cb is implicit.
+frontends:
+  .c: clang
+  .cpp: clang++
+subfolders:
+  - examples
+
+targets:
+  clib:
+    type: interface
+    entry: libs/clib/main.cb
+  windows:
+    type: static
+    entry: libs/windows/main.cb
+  std:
+    type: static
+    entry: libs/std/main.cb
+  crucible:
+    type: executable
+    entry: src/main.cb

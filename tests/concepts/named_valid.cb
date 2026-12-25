@@ -1,0 +1,5 @@
+class Value { fn read(this, i32 index) -> i32 { return index; } }
+template<T> concept readable { fn T::read(this, i32) -> i32; }
+template<typename T> requires readable<T>
+fn apply(T& value) -> i32 { return value.read(7); }
+fn main() -> i32 { Value value; return apply(value) - 7; }

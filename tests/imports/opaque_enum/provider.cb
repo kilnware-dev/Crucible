@@ -1,0 +1,3 @@
+export enum class state : i32;
+enum class state : i32 { hidden = 17 }
+export fn get() -> state { return state::hidden; }

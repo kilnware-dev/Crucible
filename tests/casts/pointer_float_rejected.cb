@@ -1,0 +1,6 @@
+class Handle;
+fn main() -> i32 {
+    f64 number = 6.0;
+    Handle* handle = (Handle*)number;
+    return 0;
+}

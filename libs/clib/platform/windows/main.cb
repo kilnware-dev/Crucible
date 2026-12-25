@@ -1,0 +1,4 @@
+namespace clib {
+    export extern "C" fn _aligned_malloc(usize size, usize alignment) -> mut void*;
+    export extern "C" fn _aligned_free(mut void* ptr);
+}

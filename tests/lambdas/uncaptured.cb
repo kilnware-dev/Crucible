@@ -1,0 +1,5 @@
+fn main() -> i32 {
+    i32 number = 7;
+    var callback = []() -> i32 { return number; };
+    return callback();
+}

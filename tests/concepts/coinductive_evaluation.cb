@@ -1,0 +1,5 @@
+class Value {}
+template<T> concept Recursive { fn operation(T) -> i32; }
+template<typename T> requires Recursive<T>
+fn operation(T value) -> i32 { return 7; }
+fn main() -> i32 { return operation(Value()); }

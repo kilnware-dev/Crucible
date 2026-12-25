@@ -1,0 +1,8 @@
+class Value {}
+class Failure {}
+class Other {}
+using failure = Failure | Other;
+fn write(mut Value* value, void* data, usize size) -> usize | Failure | Other { return size; }
+template<T> concept writer { fn write(mut T*, void*, usize) -> usize | failure; }
+template<typename T> requires writer<T> fn apply(T& value) -> i32 { return 0; }
+fn main() -> i32 { Value value; return apply(value); }

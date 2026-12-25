@@ -1,0 +1,3 @@
+class Item { fn ~Item() {} }
+fn copy(Item& a) -> Item { return a; }
+fn main() -> i32 { Item a; var b = copy(a); return 0; }

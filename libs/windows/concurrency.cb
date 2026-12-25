@@ -1,0 +1,16 @@
+import "types.cb";
+namespace win32 {
+    export extern "system" fn WaitOnAddress(void* address, void* compare_address, usize size, u32 milliseconds) -> BOOL;
+    export extern "system" fn WakeByAddressSingle(void* address);
+    export extern "system" fn WakeByAddressAll(void* address);
+    export extern "system" fn QueryPerformanceCounter(mut i64* result) -> BOOL;
+    export extern "system" fn QueryPerformanceFrequency(mut i64* result) -> BOOL;
+    export extern "system" fn GetSystemTimePreciseAsFileTime(mut u64* result);
+    export extern "system" fn CloseHandle(HANDLE handle) -> BOOL;
+    export extern "system" fn WaitForSingleObject(HANDLE handle, u32 milliseconds) -> u32;
+    export extern "system" fn GetCurrentThreadId() -> u32;
+    export extern "system" fn Sleep(u32 milliseconds);
+    export extern "system" fn GetActiveProcessorCount(u16 group) -> u32;
+    export extern "system" fn SwitchToThread() -> BOOL;
+    export extern "system" fn CreateThread(mut void* attributes, usize stack_size, (extern "system" fn(mut void*) -> u32)* entry, mut void* context, u32 flags, mut u32* thread_id) -> HANDLE;
+}

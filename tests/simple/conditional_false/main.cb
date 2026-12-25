@@ -1,0 +1,8 @@
+fn choose(bool flag) -> i32 {
+    if (flag) { return 17; } else { return 29; }
+}
+fn main() -> i32 {
+    if (choose(false) != 29) { return 1; }
+    if (choose(true) != 17) { return 2; }
+    return 0;
+}

@@ -1,0 +1,425 @@
+"""LSP smoke test; run with a built Crucible executable as the sole argument."""
+import io
+import json
+import os
+import socket
+import time
+import pathlib
+import queue
+import subprocess
+import sys
+import tempfile
+import threading
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[4] / "tests"))
+from process_runner import Process, exit_description
+
+exe = pathlib.Path(sys.argv[1]).resolve()
+
+with tempfile.TemporaryDirectory() as directory:
+    root = pathlib.Path(directory)
+    main = root / "main.cb"
+    api = root / "api.cb"
+    manifest = root / "cinnabar.yaml"
+    manifest.write_text("""version: "12-2026"
+project:
+  name: LSPTest
+default_target: app
+targets:
+  app:
+    type: executable
+    entry: main.cb
+  dep:
+    type: static
+    entry: dep/main.cb
+    source-paths:
+      - dep-src
+  backend:
+    type: shared
+    entry: backend/main.cb
+""")
+    text = 'include "api.cb"; import "api.cb";\nfn main() -> i32 { Thing item; return helper(2); }\n'
+    old_api = "export fn helper(i32 n) -> i32 { return n; }\nexport class Thing { public: i32 value; }\n"
+    main.write_text(text)
+    api.write_text(old_api)
+    dep = root / "dep" / "main.cb"
+    unit = root / "dep-src" / "unit.cb"
+    dep.parent.mkdir()
+    unit.parent.mkdir()
+    dep.write_text('module Dep { include "unit.cb"; import "unit.cb"; }')
+    dep_text = "export fn answer() -> i32 { return 42; }"
+    unit.write_text(dep_text)
+    backend = root / "backend" / "main.cb"
+    backend.parent.mkdir()
+    backend_text = "fn backend_helper(i32 value) -> i32 { return value; }\nexport fn backend_entry() -> i32 { return backend_helper(7); }\n"
+    backend.write_text(backend_text)
+    text = text.replace('import "api.cb";', 'import "api.cb"; include <dep>; import <Dep>;')
+    text = text.replace("helper(2)", "helper(answer())")
+    main.write_text(text)
+    process = Process([str(exe), str(manifest)],
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT)
+    console = queue.Queue()
+    def read_console():
+        for line in process.stdout:
+            console.put(line.decode(errors="replace").strip())
+    console_thread = threading.Thread(target=read_console, daemon=True)
+    console_thread.start()
+
+    def connect():
+        deadline = time.monotonic() + 30
+        if os.name == "nt":
+            endpoint = rf"\\.\pipe\Crucible.Lsp.{process.pid}"
+        else:
+            endpoint = str(pathlib.Path(tempfile.gettempdir()) / f"crucible-{os.geteuid()}" / f"lsp-{process.pid}.sock")
+        while time.monotonic() < deadline:
+            if process.poll() is not None:
+                raise RuntimeError(f"Crucible exited before exposing its endpoint: {exit_description(process.returncode)}")
+            try:
+                if os.name == "nt":
+                    stream = open(endpoint, "r+b", buffering=0)
+                    def write_all(data):
+                        # A raw named-pipe write can be shorter than the frame.
+                        while data:
+                            written = stream.write(data)
+                            if not written:
+                                raise EOFError("named pipe closed while writing")
+                            data = data[written:]
+                    return io.BufferedReader(stream), write_all, stream.close
+                stream = socket.socket(socket.AF_UNIX)
+                try:
+                    stream.connect(endpoint)
+                    return stream.makefile("rb"), stream.sendall, stream.close
+                except OSError:
+                    stream.close()
+                    raise
+            except OSError:
+                time.sleep(0.05)
+        raise TimeoutError("workspace endpoint not ready")
+
+    def start_connection():
+        incoming, write, close = connect()
+        messages = queue.Queue()
+        def reader():
+            try:
+                while True:
+                    try:
+                        header = incoming.readline()
+                    except OSError as error:
+                        if os.name == "nt" and getattr(error, "winerror", None) in (109, 232, 233):
+                            raise EOFError("connection closed") from error
+                        raise
+                    if not header:
+                        raise EOFError("connection closed")
+                    assert header.startswith(b"Content-Length:"), header
+                    size = int(header.split(b":", 1)[1])
+                    assert incoming.readline() in (b"\r\n", b"\n")
+                    messages.put(json.loads(incoming.read(size)))
+            except Exception as error:
+                messages.put(error)
+            finally:
+                incoming.close()
+                close()
+        threading.Thread(target=reader, daemon=True).start()
+        return messages, write
+
+    def send(method, params=None, request_id=None):
+        msg = {"jsonrpc": "2.0", "method": method}
+        if params is not None:
+            msg["params"] = params
+        if request_id is not None:
+            msg["id"] = request_id
+        body = json.dumps(msg).encode()
+        write(f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
+
+    def response(request_id):
+        deadline = time.monotonic() + 30
+        while True:
+            msg = next_message(deadline, f"response {request_id}")
+            if isinstance(msg, Exception):
+                raise msg
+            if msg.get("id") == request_id:
+                assert "error" not in msg, msg
+                return msg["result"]
+
+    def opened(path, contents, version=1):
+        send("textDocument/didOpen", {"textDocument": {
+            "uri": path.as_uri(), "languageId": "cinnabar", "version": version, "text": contents}})
+
+    def tokens(path, request_id):
+        send("textDocument/semanticTokens/full", {"textDocument": {"uri": path.as_uri()}}, request_id)
+        data = response(request_id)["data"]
+        result = []
+        line = column = 0
+        assert len(data) % 5 == 0
+        for i in range(0, len(data), 5):
+            dl, dc, length, kind, modifiers = data[i:i+5]
+            column = dc if dl else column + dc
+            line += dl
+            result.append((line, column, length, legend[kind], modifiers))
+        return result
+
+    def next_message(deadline, description):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(f"timed out waiting for {description}")
+        try:
+            return messages.get(timeout=remaining)
+        except queue.Empty as exc:
+            raise TimeoutError(f"timed out waiting for {description}") from exc
+
+    try:
+        print("LSP: workspace configuration and reconnect", flush=True)
+        messages, write = start_connection()
+        send("initialize", {"capabilities": {}, "initializationOptions": {"cinnabarWorkspaceOnly": True}}, 40)
+        response(40)
+        send("initialized", {})
+        send("cinnabar/configurations", {}, 41)
+        assert response(41)["target"] == "app"
+        send("cinnabar/configure", {"target": "dep"}, 42)
+        assert response(42)["target"] == "dep"
+        send("shutdown", request_id=43)
+        response(43)
+        send("exit")
+        deadline = time.monotonic() + 30
+        while True:
+            item = next_message(deadline, "LSP disconnect")
+            if isinstance(item, Exception):
+                assert isinstance(item, EOFError), item
+                break
+        assert process.poll() is None, "LSP disconnect must not exit the console"
+
+        print("LSP: semantic navigation and workspace diagnostics", flush=True)
+        messages, write = start_connection()
+        send("initialize", {"capabilities": {}}, 1)
+        capabilities = response(1)["capabilities"]
+        assert capabilities["definitionProvider"] and capabilities["typeDefinitionProvider"]
+        assert capabilities["hoverProvider"] and ":" in capabilities["completionProvider"]["triggerCharacters"]
+        legend = capabilities["semanticTokensProvider"]["legend"]["tokenTypes"]
+        send("initialized", {})
+        send("cinnabar/configurations", {}, 44)
+        assert response(44)["target"] == "dep", "configuration must survive reconnect"
+        process.stdin.write(b"target app\n")
+        process.stdin.flush()
+        deadline = time.monotonic() + 30
+        while True:
+            message = next_message(deadline, "configuration change")
+            if isinstance(message, Exception):
+                raise message
+            if message.get("method") == "cinnabar/configurationsChanged" and message["params"]["target"] == "app":
+                break
+        opened(main, text)
+        # Navigation must point to the source even with CLI-built libraries.
+        for request_id, line, column, expected, start in (
+            (30, 0, text.index("include <dep>"), dep, 0),
+            (31, 0, text.index("import <Dep>"), dep, 7),
+            (32, 1, text.splitlines()[1].index("answer"), unit, dep_text.index("answer")),
+        ):
+            send("textDocument/definition", {"textDocument": {"uri": main.as_uri()},
+                 "position": {"line": line, "character": column}}, request_id)
+            definition = response(request_id)
+            assert definition["uri"] == expected.as_uri(), definition
+            assert definition["range"]["start"] == {"line": 0, "character": start}, definition
+        # Go to a file which is not yet open in the editor.
+        for request_id, offset in ((25, text.index("include")), (26, text.index("api.cb")),
+                                   (27, text.index("import")), (28, text.rindex("api.cb"))):
+            send("textDocument/definition", {"textDocument": {"uri": main.as_uri()},
+                 "position": {"line": 0, "character": offset}}, request_id)
+            definition = response(request_id)
+            assert definition["uri"] == api.as_uri(), definition
+            assert definition["range"]["start"] == {"line": 0, "character": 0}, definition
+        # A dynamically loaded backend is not imported by the active app.
+        # Its open implementation must still receive resolved references.
+        opened(backend, backend_text)
+        backend_tokens = tokens(backend, 70)
+        use_column = backend_text.splitlines()[1].index("backend_helper")
+        assert any(t[:4] == (1, use_column, len("backend_helper"), "function") and not t[4]
+                   for t in backend_tokens), backend_tokens
+        send("textDocument/definition", {"textDocument": {"uri": backend.as_uri()},
+             "position": {"line": 1, "character": use_column}}, 71)
+        definition = response(71)
+        assert definition["uri"] == backend.as_uri() and definition["range"]["start"] == {
+            "line": 0, "character": backend_text.index("backend_helper")}, definition
+        send("cinnabar/configurations", {}, 72)
+        assert response(72)["target"] == "app"
+        send("textDocument/didClose", {"textDocument": {"uri": backend.as_uri()}})
+        opened(api, old_api)
+        assert any(token[3] == "function" and token[4] & 1 for token in tokens(api, 2))
+        main_tokens = tokens(main, 3)
+        assert any(token[3] == "function" and token[0] == 1 for token in main_tokens)
+        assert any(token[3] == "controlKeyword" and token[0] == 1 for token in main_tokens)
+        def goto(method, path, line, character, request_id):
+            send(method, {"textDocument": {"uri": path.as_uri()},
+                          "position": {"line": line, "character": character}}, request_id)
+            return response(request_id)
+        definition = goto("textDocument/definition", main, 1, text.splitlines()[1].index("helper"), 20)
+        assert definition["uri"] == api.as_uri()
+        assert definition["range"]["start"] == {"line": 0, "character": old_api.index("helper")}
+        assert goto("textDocument/definition", main, 1, text.splitlines()[1].index("helper") + len("helper"), 29) == definition
+        completion = goto("textDocument/completion", main, 1, text.splitlines()[1].index("helper") + 2, 50)
+        helper = next(item for item in completion["items"] if item["label"] == "helper")
+        assert helper["kind"] == 3 and "i32" in helper["detail"]
+        assert helper["textEdit"]["range"]["start"]["character"] == text.splitlines()[1].index("helper")
+        assert helper["textEdit"]["range"]["end"]["character"] == text.splitlines()[1].index("helper") + len("helper")
+        hover = goto("textDocument/hover", main, 1, text.splitlines()[1].index("helper"), 51)
+        assert "helper" in hover["contents"]["value"] and "i32" in hover["contents"]["value"]
+        assert any(t[3] == "keyword" and t[2] == 3 for t in main_tokens)  # i32
+        type_definition = goto("textDocument/typeDefinition", main, 1, text.splitlines()[1].index("item"), 23)
+        assert type_definition["uri"] == api.as_uri()
+        assert type_definition["range"]["start"] == {"line": 1, "character": 13}
+        second_f12 = goto("textDocument/definition", main, 1, text.splitlines()[1].index("item"), 24)
+        assert second_f12 == type_definition
+        # Change the second buffer without saving. Its old version must not win.
+        new_api = old_api.replace("helper", "changed")
+        send("textDocument/didChange", {"textDocument": {"uri": api.as_uri(), "version": 2},
+            "contentChanges": [{"range": {"start": {"line": 0, "character": 10},
+                                          "end": {"line": 0, "character": 16}}, "text": "changed"}]})
+        assert any(t[:4] == (0, 10, 7, "function") for t in tokens(api, 4))
+        assert api.read_text() == old_api
+        # The first document has its own version sequence.
+        edited = text.replace("helper", "changed")
+        send("textDocument/didChange", {"textDocument": {"uri": main.as_uri(), "version": 2},
+                                      "contentChanges": [{"text": edited}]})
+        assert any(t[2] == 7 and t[3] == "function" for t in tokens(main, 5))
+        # Bursts overwrite pending work; navigation must refer to the final
+        # snapshot, never to an earlier intermediate edit.
+        for version in range(3, 43):
+            burst = edited if version == 42 else edited.replace("changed", "intermediate_" + str(version))
+            send("textDocument/didChange", {"textDocument": {"uri": main.as_uri(), "version": version},
+                                           "contentChanges": [{"text": burst}]})
+        final = goto("textDocument/definition", main, 1, edited.splitlines()[1].index("changed"), 52)
+        assert final["uri"] == api.as_uri(), final
+        assert final["range"]["start"] == {"line": 0, "character": 10}, final
+        send("textDocument/didClose", {"textDocument": {"uri": api.as_uri()}})
+        assert any(t[:4] == (0, 10, 6, "function") for t in tokens(api, 6))
+        # A dependency error is a normal failed build result with structured
+        # snapshot diagnostics, not a JSON-RPC exception containing console text.
+        broken_dep = "export fn answer() -> i32 { return +; }"
+        opened(unit, broken_dep)
+        # Native automatic compilation reports diagnostics even before an
+        # explicit Build/Run request.
+        deadline = time.monotonic() + 30
+        while True:
+            msg = next_message(deadline, "dependency build diagnostics")
+            if isinstance(msg, Exception):
+                raise msg
+            if msg.get("method") == "cinnabar/buildDiagnostics":
+                reports = msg["params"]["targets"]
+                if any(report["target"] == "dep" and not report["success"] and
+                       "unit.cb" in report["diagnostics"] for report in reports):
+                    break
+            assert time.monotonic() < deadline, "automatic build diagnostics not received"
+        send("cinnabar/build", {}, 45)
+        failed = response(45)
+        assert not failed["success"] and failed["target"] == "dep", failed
+        items = json.loads(failed["diagnostics"])["diagnostics"]
+        assert any(item["code"] == "CAT1001" and item["location"]["line"] == 0
+                   and "unit.cb" in item["location"]["path"] for item in items), items
+        send("textDocument/didClose", {"textDocument": {"uri": unit.as_uri()}})
+        # Configuration is read again on a saved manifest notification, not IDE restart.
+        manifest.write_text(manifest.read_text() + "  second:\n    type: executable\n    entry: main.cb\n")
+        send("workspace/didChangeWatchedFiles", {"changes": [{"uri": manifest.as_uri(), "type": 2}]})
+        send("cinnabar/configurations", {}, 21)
+        config = response(21)
+        assert "second" in config["targets"], config
+        send("cinnabar/configure", {"target": "second"}, 22)
+        assert response(22)["target"] == "second"
+        send("shutdown", request_id=7)
+        response(7)
+        send("exit")
+        deadline = time.monotonic() + 30
+        while True:
+            item = next_message(deadline, "LSP disconnect")
+            if isinstance(item, Exception):
+                assert isinstance(item, EOFError), item
+                break
+        assert process.poll() is None
+        print("LSP: Visual Studio semantic tokens and incremental edits", flush=True)
+        messages, write = start_connection()
+        send("initialize", {"capabilities": {}, "initializationOptions": {"cinnabarVisualStudio": True}}, 60)
+        response(60)
+        send("initialized", {})
+        opened(main, text)
+        deadline = time.monotonic() + 30
+        while True:
+            msg = next_message(deadline, "immediate lexical highlighting")
+            if isinstance(msg, Exception):
+                raise msg
+            if msg.get("method") == "cinnabar/semanticTokens":
+                packet = msg["params"]
+                if packet["uri"] == main.as_uri() and not packet["complete"]:
+                    assert packet["data"], packet
+                    break
+            assert time.monotonic() < deadline, "immediate lexical highlighting not received"
+        opened(backend, backend_text)
+        deadline = time.monotonic() + 30
+        while True:
+            msg = next_message(deadline, "backend semantic tokens")
+            if isinstance(msg, Exception):
+                raise msg
+            if msg.get("method") == "cinnabar/semanticTokens":
+                packet = msg["params"]
+                if packet["uri"] == backend.as_uri() and packet["complete"]:
+                    line = column = 0
+                    found = False
+                    data = packet["data"]
+                    for i in range(0, len(data), 5):
+                        dl, dc, length, kind, modifiers = data[i:i+5]
+                        column = dc if dl else column + dc
+                        line += dl
+                        if (line, column, length, packet["legend"][kind]) == (
+                                1, use_column, len("backend_helper"), "function") and not modifiers:
+                            found = True
+                    assert found, packet
+                    break
+            assert time.monotonic() < deadline, "backend semantic highlighting not received"
+        send("textDocument/didClose", {"textDocument": {"uri": backend.as_uri()}})
+        # A burst of incremental edits must be applied in order. The final
+        # version removes the invalid prefix from every intermediate version.
+        frames = []
+        def append_edit(version, end, replacement):
+            body = json.dumps({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
+                "textDocument": {"uri": main.as_uri(), "version": version},
+                "contentChanges": [{"range": {"start": {"line": 0, "character": 0},
+                    "end": {"line": 0, "character": end}}, "text": replacement}]}}).encode()
+            frames.append(f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
+        for version in range(2, 42):
+            append_edit(version, 0, "x")
+        append_edit(42, 40, "")
+        write(b"".join(frames))
+        deadline = time.monotonic() + 30
+        last_version = 1
+        while True:
+            msg = next_message(deadline, "latest incremental semantic tokens")
+            if isinstance(msg, Exception):
+                raise msg
+            if msg.get("method") == "cinnabar/semanticTokens" and msg["params"]["uri"] == main.as_uri():
+                packet = msg["params"]
+                assert packet["version"] >= last_version, packet
+                last_version = packet["version"]
+                if last_version == 42:
+                    assert packet["data"], packet
+                    break
+            assert time.monotonic() < deadline, "latest incremental edit was not analyzed"
+        send("shutdown", request_id=61)
+        response(61)
+        send("exit")
+        process.stdin.write(b"exit\n")
+        process.stdin.flush()
+        assert process.wait(timeout=30) == 0, exit_description(process.returncode)
+    finally:
+        failed = sys.exc_info()[0] is not None
+        original_exit = process.poll()
+        try:
+            process.close_tree()
+        finally:
+            console_thread.join(timeout=5)
+            if failed:
+                print(f"Crucible exit: {exit_description(original_exit)}; console output:", file=sys.stderr)
+                while not console.empty():
+                    print(console.get_nowait(), file=sys.stderr)
+            try:
+                process.stdin.close()
+            except BrokenPipeError:
+                pass
+            process.stdout.close()

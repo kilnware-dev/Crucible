@@ -1,0 +1,7 @@
+class Implementation { fn read(this) -> i32 { return 42; } }
+export class Wrapper {
+private:
+    Implementation implementation;
+public:
+    fn read(this) -> i32 { return this.implementation.read(); }
+}

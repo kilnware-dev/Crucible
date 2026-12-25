@@ -1,0 +1,51 @@
+[primitive_layout]
+source = "primitive_layout.cb"
+run = { exit = 0 }
+
+[generic_layout]
+source = "generic_layout.cb"
+run = { exit = 0 }
+
+[class_layout]
+source = "class_layout.cb"
+run = { exit = 0 }
+
+[pack_count]
+source = "pack_count.cb"
+run = { exit = 0 }
+
+[pack_layout]
+source = "pack_layout.cb"
+run = { exit = 0 }
+
+[sizeof_void]
+source = "sizeof_void.cb"
+reject = "CAT1006"
+
+[alignof_void]
+source = "alignof_void.cb"
+reject = "CAT1006"
+
+[count_nonpack]
+source = "count_nonpack.cb"
+reject = "CAT1006"
+
+[meta_else]
+source = "meta_else.cb"
+run = { exit = 42 }
+
+[meta_negation]
+source = "meta_negation.cb"
+run = { exit = 43 }
+
+[meta_first_match]
+source = "meta_first_match.cb"
+run = { exit = 44 }
+
+[meta_selected_import]
+source = "meta_selected_import.cb"
+run = { exit = 45 }
+
+[meta_discarded_semantics]
+source = "meta_discarded_semantics.cb"
+run = { exit = 46 }

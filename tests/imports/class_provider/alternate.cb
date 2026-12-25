@@ -1,0 +1,3 @@
+include "windows.cb";
+import "windows.cb";
+fn main() -> i32 { File f; return f.value(); }

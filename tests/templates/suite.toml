@@ -1,0 +1,71 @@
+[specialization_identity]
+source = "specialization_identity.cb"
+run = { exit = 0 }
+
+[pack_cardinality]
+source = "pack_cardinality.cb"
+run = { exit = 0 }
+
+[pack_indexing]
+source = "pack_indexing.cb"
+run = { exit = 0 }
+
+[default_arguments]
+source = "default_arguments.cb"
+run = { exit = 0 }
+
+[pack_index_out_of_bounds]
+source = "pack_index_out_of_bounds.cb"
+reject = "CAT1006"
+
+[class_specializations]
+source = "class_specializations.cb"
+run = { exit = 0 }
+
+[class_specialization_ambiguity]
+source = "class_specialization_ambiguity.cb"
+reject = "CAT1006"
+
+[class_specialization_incomplete]
+source = "class_specialization_incomplete.cb"
+reject = "CAT1006"
+
+[value_class_arguments]
+source = "value_class_arguments.cb"
+run = { exit = 0 }
+
+[class_specialization_ordering]
+source = "class_specialization_ordering.cb"
+run = { exit = 0 }
+
+[class_specialization_constraints]
+source = "class_specialization_constraints.cb"
+run = { exit = 0 }
+
+[class_specialization_redeclaration]
+source = "class_specialization_redeclaration.cb"
+run = { exit = 0 }
+
+[class_specialization_primary_constraint]
+source = "class_specialization_primary_constraint.cb"
+reject = "CAT1006"
+
+[alias_arrays]
+source = "alias_arrays.cb"
+run = { exit = 0 }
+
+[class_specialization_namespace_constraint]
+source = "class_specialization_namespace_constraint.cb"
+run = { exit = 0 }
+
+[contextual_arguments]
+source = "contextual_arguments.cb"
+run = { exit = 0 }
+
+[pointer_ordering]
+source = "pointer_ordering.cb"
+run = { exit = 0 }
+
+[function_parameter_pack]
+source = "function_parameter_pack.cb"
+run = { exit = 0 }

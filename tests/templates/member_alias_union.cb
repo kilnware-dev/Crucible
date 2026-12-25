@@ -1,0 +1,37 @@
+fn empty() -> void | i32 { return; }
+fn engaged() -> void | i32 { return 42; }
+class number {
+    using value_t = i32;
+    value_t value;
+}
+template<typename T>
+class storage {
+    using value_t = T;
+    using storage_t = void | value_t;
+
+    fn storage(storage_t initial) : this.value = $initial {}
+    fn read(this) -> i32 {
+        this.value ?? {
+            case void: return 0;
+            case T payload: return payload;
+        };
+    }
+
+    void | T value;
+}
+fn main() -> i32 {
+    number::value_t count = 42;
+    void | i32 result = engaged();
+    void | i32 direct = 42;
+    direct ?? {
+        case void: return 3;
+        case i32 payload: if (payload != count) { return 4; } yield;
+    };
+    result ?? {
+        case void: return 1;
+        case i32 payload: if (payload != count) { return 2; } yield;
+    };
+    storage<i32> first(empty());
+    storage<i32> second(engaged());
+    return first.read() + second.read() - 42;
+}

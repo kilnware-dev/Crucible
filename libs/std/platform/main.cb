@@ -1,0 +1,31 @@
+concept Windows { typename std::platform::Windows; }
+concept Linux { typename std::platform::Linux; }
+
+meta if (Windows) {
+    include "windows/main.cb";
+}
+meta if (Linux) {
+    include "linux/memory.cb";
+}
+
+module platform {
+    meta if (Windows) {
+        module memory {
+            import "windows/memory.cb";
+        }
+        module desktop {
+            import "windows/window.cb";
+        }
+        module lib {
+            import "windows/lib.cb";
+        }
+        module io {
+            import "windows/io/main.cb";
+        }
+    }
+    meta if (Linux) {
+        module memory {
+            import "linux/memory.cb";
+        }
+    }
+}

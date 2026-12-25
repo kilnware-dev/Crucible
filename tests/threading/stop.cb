@@ -1,0 +1,20 @@
+include <std>;
+import <std::thread>;
+import <std::atomic>;
+
+mut u32 callbacks = 0;
+fn notify() { discard std::atomic::fetch_add<u32>(@callbacks, 1); }
+using action = (fn() -> void)*;
+
+fn main() -> i32 {
+    std::stop_source source;
+    std::stop_token token = source.get_token();
+    if (token.stop_requested() || !token.stop_possible()) { return 1; }
+    action handler = &notify;
+    std::stop_callback<action> registration(token, handler);
+    if (!source.request_stop() || source.request_stop()) { return 2; }
+    if (!token.stop_requested() || std::atomic::load(callbacks) != 1) { return 3; }
+    std::stop_callback<action> late(token, handler);
+    if (std::atomic::load(callbacks) != 2) { return 4; }
+    return 0;
+}

@@ -1,0 +1,18 @@
+template<typename value_t> requires available<value_t>
+fn accept(value_t value) -> i32 {
+    return 0;
+}
+
+template<typename value_t>
+concept available {
+    fn value_t::operation(value_t) -> i32;
+}
+
+fn i32::operation(i32 value) -> i32 {
+    return value;
+}
+
+fn main() -> i32 {
+    i32 value = 42;
+    return accept(value);
+}

@@ -1,0 +1,5 @@
+class Value {
+    fn Value() = default;
+    fn Value(Value$ source) = delete;
+}
+fn main() -> i32 { Value a; Value b($a); return 0; }

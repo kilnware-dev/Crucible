@@ -1,0 +1,7 @@
+fn main() -> i32 {
+    usize previous = 1;
+    usize i = 2;
+    usize result = previous + (i - 1);
+    if (result != 2) { return 1; }
+    return 0;
+}

@@ -1,0 +1,7 @@
+fn main() -> i32 {
+    if (2 + 3 * 4 != 14) { return 1; }
+    if ((2 + 3) * 4 != 20) { return 2; }
+    if (20 - 5 - 3 != 12) { return 3; }
+    if (20 / 5 * 2 != 8) { return 4; }
+    return 0;
+}

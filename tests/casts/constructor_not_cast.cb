@@ -1,0 +1,10 @@
+class Box {
+    i32 value;
+    fn Box(i32 number) { this.value = number; }
+}
+fn main() -> i32 {
+    i32 number = 42;
+    Box constructed = Box(number);
+    Box converted = (Box)number;
+    return 0;
+}

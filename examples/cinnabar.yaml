@@ -1,0 +1,7 @@
+extends: ../cinnabar.yaml
+default_target: window_example
+
+targets:
+  window_example:
+    type: executable
+    entry: window/main.cb

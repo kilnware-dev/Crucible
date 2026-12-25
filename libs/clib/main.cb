@@ -1,0 +1,7 @@
+include "common.cb";
+include "platform/main.cb";
+
+module clib {
+    import "common.cb";
+    import "platform/main.cb";
+}

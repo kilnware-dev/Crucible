@@ -1,0 +1,5 @@
+import "../../clib.cb";
+
+namespace clib {
+    export extern "C" fn aligned_alloc(usize alignment, usize size) -> mut void*;
+}

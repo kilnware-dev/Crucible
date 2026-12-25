@@ -1,0 +1,2 @@
+class Item { private: fn Item() {} }
+fn main() -> i32 { Item value; return 0; }

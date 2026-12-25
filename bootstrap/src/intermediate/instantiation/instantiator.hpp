@@ -1,0 +1,103 @@
+#pragma once
+
+#include "core/diagnostic.hpp"
+#include "frontend/ast/decl/declaration.hpp"
+#include "frontend/token.hpp"
+#include "frontend/source.hpp"
+
+#include <deque>
+#include <functional>
+#include <span>
+#include <unordered_map>
+#include <variant>
+#include <vector>
+
+namespace intermediate {
+struct Class;
+}
+
+namespace intermediate::instantiation {
+
+struct DeclarationIdentity {
+    frontend::ast::Declaration::Kind kind;
+    frontend::ast::Declaration::Index index;
+
+    bool operator==(const DeclarationIdentity&) const = default;
+};
+
+struct TemplateArgument;
+
+struct CanonicalType {
+    identifier<Class> class_type;
+    u32 pointer_depth{};
+    u08 reference_access{};
+
+    bool operator==(const CanonicalType& other) const;
+};
+
+struct TemplateArgument {
+    enum class Kind : u08 { Type, Value, Pack };
+
+    Kind kind{Kind::Type};
+    CanonicalType type{};
+    std::vector<u08> value;
+    std::vector<TemplateArgument> elements;
+
+    bool operator==(const TemplateArgument& other) const;
+};
+
+void combine_hash(usize& seed, usize value) noexcept;
+usize hash_type(const CanonicalType& type) noexcept;
+usize hash_argument(const TemplateArgument& argument) noexcept;
+
+struct LookupPoint {
+    frontend::SourceFile::ID file;
+    usize offset{};
+
+    bool operator==(const LookupPoint&) const = default;
+};
+
+struct InstanceKey {
+    DeclarationIdentity declaration;
+    std::vector<TemplateArgument> owner_arguments;
+    std::vector<TemplateArgument> template_arguments;
+    LookupPoint definition_lookup;
+    LookupPoint usage_lookup;
+    std::vector<std::pair<IdentifierTable::Symbol, bool>> mutabilities;
+
+    bool operator==(const InstanceKey&) const = default;
+
+    struct Hash {
+        usize operator()(const InstanceKey& key) const noexcept;
+    };
+};
+
+struct InstanceRequest {
+    using ID = identifier<InstanceRequest>;
+
+    enum class State : u08 { Queued, Processing, Complete, Failed };
+
+    ID id;
+    InstanceKey key;
+    State state{State::Queued};
+    ID parent{};
+    SourceSpan use_span{};
+};
+
+class Instantiator {
+public:
+    using Processor = std::function<core::Result<void>(Instantiator&, InstanceRequest::ID)>;
+
+    std::pair<InstanceRequest::ID, bool> request(InstanceKey key, SourceSpan use_span = {});
+    core::Result<void> run(std::span<const InstanceKey> roots, const Processor& process);
+    const InstanceRequest& get(InstanceRequest::ID id) const;
+    const std::vector<InstanceRequest>& requests() const noexcept;
+
+private:
+    std::vector<InstanceRequest> instances;
+    std::unordered_map<InstanceKey, InstanceRequest::ID, InstanceKey::Hash> by_key;
+    std::deque<InstanceRequest::ID> pending;
+    InstanceRequest::ID active{};
+};
+
+} // namespace intermediate::instantiation

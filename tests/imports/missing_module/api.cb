@@ -1,0 +1,8 @@
+namespace sample {
+    export class Window {
+        i32 width;
+        i32 height;
+        fn Window(i32 width, i32 height) : this.width = width, this.height = height {}
+    }
+    export fn value() -> i32 { return 7; }
+}

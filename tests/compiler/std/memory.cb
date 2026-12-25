@@ -1,0 +1,67 @@
+import <std>;
+
+namespace std {
+    export template<typename ptr_t>
+    class default_deleter {
+        fn operator()(this, ptr_t ptr) {
+            discard $*ptr;
+            free(ptr);
+        }
+    }
+
+    export template<typename ptr_t, typename deleter_t = default_deleter<ptr_t>>
+    class unique {
+        fn unique() {}
+
+        fn unique(ptr_t ptr)
+            : this.ptr = ptr {}
+
+        fn unique(ptr_t ptr, deleter_t$ deleter)
+            : this.ptr = ptr, this.deleter = $deleter {}
+
+        fn unique(unique& other) = delete;
+        fn operator=(mut this, unique& other) = delete;
+
+        fn ~unique() {
+            @this.reset();
+        }
+
+        fn get(this) -> ptr_t {
+            return this.ptr;
+        }
+
+        fn get_deleter(this) -> deleter_t& {
+            return this.deleter;
+        }
+
+        fn get_deleter(mut this) -> mut deleter_t& {
+            return this.deleter;
+        }
+
+        fn release(mut this) -> ptr_t {
+            ptr_t ptr = this.ptr;
+            this.ptr = nullptr;
+
+            return ptr;
+        }
+
+        fn reset(mut this) {
+            ptr_t ptr = @this.release();
+
+            if (ptr != nullptr) {
+                this.deleter(ptr);
+            }
+        }
+
+        fn reset(mut this, ptr_t ptr) {
+            if (this.ptr != ptr) {
+                @this.reset();
+                this.ptr = ptr;
+            }
+        }
+
+      private:
+        ptr_t ptr;
+        deleter_t deleter;
+    }
+}

@@ -1,0 +1,2 @@
+import <a>;
+namespace b { export class object { a::object* other; } }
