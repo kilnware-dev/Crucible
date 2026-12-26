@@ -1,0 +1,12 @@
+fn identify(char c) -> i32 { return 1; }
+fn identify(u08 u) -> i32 { return 2; }
+fn main(i32 argc, char** argv) -> i32 {
+    char c = (char)0xf0;
+    u32 mask = 0x3c; i32 count = 2; i32 increment = 32;
+    if (identify(c & (char)mask) != 1 || (u08)(c & (char)mask) != 0x30) { return 1; }
+    if (identify(c >> (char)count) != 1 || (u08)(c >> (char)count) != 0x3c) { return 2; }
+    if ((u08)(c + (char)increment) != 16) { return 3; }
+    c &= (char)mask;
+    if ((u08)c != 0x30) { return 4; }
+    return 0;
+}

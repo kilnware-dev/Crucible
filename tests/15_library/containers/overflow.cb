@@ -1,0 +1,22 @@
+include <std>;
+import <std>;
+import <std::limits>;
+extern "C" fn puts(char* text) -> discard i32;
+
+fn exercise() -> void | std::allocation_failure {
+    std::string text;
+    std::overflow string_error = @text.reserve(usize::max) ?? std::overflow;
+    if (text.length() != 0) { return; }
+    if (text.capacity() != 0) { return; }
+    puts("string overflow");
+    std::vector<i32> items;
+    std::overflow vector_error = @items.reserve(usize::max) ?? std::overflow;
+    if (items.length() != 0) { return; }
+    if (items.capacity() != 0) { return; }
+    puts("vector overflow");
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    discard exercise();
+    return 0;
+}

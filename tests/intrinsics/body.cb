@@ -1,5 +1,0 @@
-extern "intrinsic" {
-    fn population_count(u64 value) -> u64 { return value; }
-}
-
-fn main() -> i32 { return 0; }

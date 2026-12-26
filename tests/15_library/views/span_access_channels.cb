@@ -1,0 +1,15 @@
+include <std>;
+import <std>;
+fn main(i32 argc, char** argv) -> i32 {
+    std::span<i32> empty;
+    empty.front() ?? {
+        case i32&: return 1;
+        case std::out_of_range: yield;
+    };
+    empty.back() ?? {
+        case i32&: return 2;
+        case std::out_of_range: yield;
+    };
+    discard empty[0] ?? { case std::out_of_range: return 0; };
+    return 3;
+}

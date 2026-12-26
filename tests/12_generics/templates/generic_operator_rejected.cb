@@ -1,0 +1,4 @@
+class Number {
+    template<typename T> fn operator+(this, T rhs) -> i32 { return (i32)rhs; }
+}
+fn main(i32 argc, char** argv) -> i32 { Number value; discard value + value; return 0; }

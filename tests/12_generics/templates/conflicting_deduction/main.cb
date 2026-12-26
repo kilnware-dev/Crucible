@@ -1,0 +1,14 @@
+template<typename type_t>
+fn same_type(type_t first, type_t second) -> type_t {
+    return first;
+}
+
+fn wide_value() -> i64 {
+    return 1;
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    i32 narrow = 1;
+    discard same_type(narrow, wide_value());
+    return 0;
+}

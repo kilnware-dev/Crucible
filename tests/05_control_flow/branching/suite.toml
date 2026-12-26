@@ -1,0 +1,12 @@
+[pointer_condition]
+source = "pointer_condition.cb"
+reject = "CAT1006"
+
+[integer_condition]
+source = "integer_condition.cb"
+reject = "CAT1006"
+
+
+[integer_conditional_expression]
+source = "integer_conditional_expression.cb"
+reject = "CAT1006"

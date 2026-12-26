@@ -1,0 +1,19 @@
+[local_class_enum_alias]
+source = "local_class_enum_alias.cb"
+run = { exit = 0 }
+
+[local_type_outside_scope]
+source = "local_type_outside_scope.cb"
+reject = "CAT1006"
+
+[nested_types_and_alias]
+source = "nested_types_and_alias.cb"
+run = { exit = 0 }
+
+[private_nested_type]
+source = "private_nested_type.cb"
+reject = "CAT1006"
+
+[local_union_type]
+source = "local_union_type.cb"
+run = { exit = 0 }

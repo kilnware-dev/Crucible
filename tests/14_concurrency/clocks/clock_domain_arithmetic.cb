@@ -1,0 +1,19 @@
+include <std>;
+import <std::chrono>;
+fn main(i32 argc, char** argv) -> i32 {
+    i128 first_count = 9223372036854775808;
+    i128 last_count = first_count + (i128)129;
+    std::timepoint first(first_count);
+    std::timepoint last(last_count);
+    std::timespan interval(first, last);
+    std::timespan reversed(last, first);
+    std::duration forward = interval.elapsed();
+    std::duration backward = reversed.elapsed();
+    std::timestamp epoch(0);
+    if (first.nanoseconds() != first_count) { return 1; }
+    if (last.nanoseconds() != last_count) { return 2; }
+    if (forward.nanoseconds() != (i128)129) { return 3; }
+    if (backward.nanoseconds() != (i128)-129) { return 4; }
+    if (epoch.nanoseconds() != (i128)0) { return 5; }
+    return 0;
+}

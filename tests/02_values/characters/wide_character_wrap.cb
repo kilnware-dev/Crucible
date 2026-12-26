@@ -1,0 +1,6 @@
+fn main(i32 argc, char** argv) -> i32 {
+    wchar wide = (wchar)65535; wchar one = (wchar)1;
+    dchar deep = (dchar)0xffffffff; dchar unit = (dchar)1;
+    if ((u16)(wide + one) != 0 || (u32)(deep + unit) != 0) { return 1; }
+    return 0;
+}

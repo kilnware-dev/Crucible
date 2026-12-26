@@ -43,6 +43,34 @@ class RunnerTests(unittest.TestCase):
         with self.assertRaises(run.TestError):
             run.load_suites(self.root)
 
+    def test_platform_restricted_case_discovery_and_skip(self):
+        suite = self.root / "suite.toml"
+        suite.write_text('[native]\nsource = "main.cb"\nplatforms = ["win32"]\ncompile = true\n', encoding="utf-8")
+        self.assertEqual(run.load_suites(self.root)[0][4], ("win32",))
+        output = StringIO()
+        with patch.object(run, "ROOT", self.root), patch.object(run.sys, "platform", "linux"), redirect_stdout(output):
+            self.assertEqual(run.main(["--compiler", "not-required"]), 0)
+        self.assertIn("SKIP native: requires win32", output.getvalue())
+        self.assertIn("0 passed, 0 failed, 1 skipped", output.getvalue())
+        for invalid in ('[]', '["other"]', '["linux", "linux"]', '"win32"'):
+            suite.write_text(f'[native]\nsource = "main.cb"\nplatforms = {invalid}\ncompile = true\n', encoding="utf-8")
+            with self.assertRaises(run.TestError):
+                run.load_suites(self.root)
+
+    def test_conformance_filter_and_draft_skip(self):
+        suite = self.root / "suite.toml"
+        suite.write_text('[draft]\nsource = "main.cb"\nbasis = "draft"\ncompile = true\n'
+                         '[implementation]\nsource = "main.cb"\nbasis = "implementation"\ncompile = true\n'
+                         '[normative]\nsource = "main.cb"\ncompile = true\n', encoding="utf-8")
+        output = StringIO()
+        with patch.object(run, "ROOT", self.root), redirect_stdout(output):
+            self.assertEqual(run.main(["--list", "--conformance-only"]), 0)
+        self.assertEqual(output.getvalue(), "normative\n")
+        output = StringIO()
+        with patch.object(run, "ROOT", self.root), redirect_stdout(output):
+            self.assertEqual(run.main(["--compiler", "not-required", "--test", "draft"]), 0)
+        self.assertIn("unresolved draft expectation", output.getvalue())
+
     def test_compile_requires_output(self):
         case = ("test", self.source, "compile", True)
         result = subprocess.CompletedProcess([], 0, b"Build succeeded", b"")
@@ -105,6 +133,7 @@ class RunnerTests(unittest.TestCase):
         with patch.object(run, "execute", return_value=result):
             run.run_case(Path("compiler"), ("test", self.source, "reject", "CAT1009"), self.root, 1)
         manifest = (self.root / "cinnabar.yaml").read_text(encoding="utf-8")
+        self.assertIn("compiler: ", manifest)
         platforms = manifest.split("\nplatforms:\n", 1)[1].split("\ntargets:\n", 1)[0]
         self.assertIn("  host:\n    triple: host\n    inherit-target-types: true", platforms)
         self.assertIn("  windows:\n    triple: x86_64-pc-windows-msvc\n    types:\n      - std::platform::Windows", platforms)
@@ -164,6 +193,25 @@ class RunnerTests(unittest.TestCase):
         with patch.object(run, "run_case") as fake, redirect_stdout(StringIO()):
             self.assertEqual(run.run_cases(Path("compiler"), cases, self.root, 1, 1), 0)
         self.assertEqual([call.args[1][0] for call in fake.call_args_list], ["a", "b"])
+
+    def test_numbered_stages_finish_before_next_stage(self):
+        barrier = Barrier(2, timeout=5)
+        lock = Lock()
+        completed = []
+        cases = [(name, self.source, "compile", True) for name in
+                 ("01_next/topic/c", "00_foundation/topic/a", "00_foundation/topic/b")]
+        def fake(compiler, case, work, timeout):
+            if case[0].startswith("00_"):
+                barrier.wait()
+                with lock:
+                    completed.append(case[0])
+            else:
+                with lock:
+                    self.assertEqual(len(completed), 2)
+                    completed.append(case[0])
+        with patch.object(run, "run_case", side_effect=fake), redirect_stdout(StringIO()):
+            self.assertEqual(run.run_cases(Path("compiler"), cases, self.root, 1, 2), 0)
+        self.assertEqual(completed[-1], "01_next/topic/c")
 
     def test_asynchronous_shell_waits_for_terminal_status(self):
         # A subprocess test double for the console protocol, not a compiler.

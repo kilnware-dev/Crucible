@@ -1,0 +1,2 @@
+enum class status : i08 { invalid = 127 + 1 }
+fn main(i32 argc, char** argv) -> i32 { return 0; }

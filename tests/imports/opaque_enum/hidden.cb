@@ -1,3 +1,0 @@
-include "provider.cb";
-import "provider.cb";
-fn main() -> i32 { state value = state::hidden; return 0; }

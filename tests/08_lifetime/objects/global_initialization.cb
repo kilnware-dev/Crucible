@@ -1,0 +1,12 @@
+mut i32 counter = 0;
+fn advance() -> i32 {
+    counter = counter + 1;
+    return counter;
+}
+mut i32 first = advance();
+class Values { shared mut i32 second = advance(); }
+mut i32 third = advance();
+fn main(i32 argc, char** argv) -> i32 {
+    if (first != 1 || Values::second != 2 || third != 3 || counter != 3) { return 1; }
+    return 0;
+}

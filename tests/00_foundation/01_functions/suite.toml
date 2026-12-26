@@ -1,0 +1,43 @@
+[entry_point]
+source = "entry_point.cb"
+run = { exit = 0 }
+
+[ordinary_call]
+source = "ordinary_call.cb"
+run = { exit = 0 }
+
+[parameter_and_local]
+source = "parameter_and_local.cb"
+run = { exit = 0 }
+
+[void_function]
+source = "void_function.cb"
+run = { exit = 0 }
+
+[unknown_function]
+source = "unknown_function/main.cb"
+reject = "CAT1006"
+
+[too_few_arguments]
+source = "too_few_arguments/main.cb"
+reject = "CAT1006"
+
+[too_many_arguments]
+source = "too_many_arguments/main.cb"
+reject = "CAT1006"
+
+[incompatible_argument]
+source = "incompatible_argument/main.cb"
+reject = "CAT1006"
+
+[missing_return_operand]
+source = "missing_return_operand/main.cb"
+reject = "CAT1006"
+
+[entry_missing_arguments]
+source = "entry_missing_arguments.cb"
+reject = "CAT1006"
+
+[entry_wrong_argument_type]
+source = "entry_wrong_argument_type.cb"
+reject = "CAT1006"

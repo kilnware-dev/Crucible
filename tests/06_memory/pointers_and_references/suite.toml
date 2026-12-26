@@ -1,0 +1,39 @@
+[pointer_storage_reuse]
+source = "pointer_storage_reuse.cb"
+run = { exit = 0 }
+
+[mutable_pointer_designation]
+source = "mutable_pointer_designation.cb"
+run = { exit = 0 }
+
+[pointer_write_const_designation]
+source = "pointer_write_const_designation.cb"
+reject = "CAT1006"
+
+[pointer_const_upgrade]
+source = "pointer_const_upgrade.cb"
+reject = "CAT1006"
+
+[nullptr_to_bool]
+source = "nullptr_to_bool.cb"
+reject = "CAT1006"
+
+[pointer_logical_operand]
+source = "pointer_logical_operand.cb"
+reject = "CAT1006"
+
+[mutability_pointer_source]
+source = "mutability_pointer_source.cb"
+run = { exit = 0 }
+
+[const_reference_marker_preserves_access]
+source = "const_reference_marker_preserves_access.cb"
+run = { exit = 0 }
+
+[const_reference_marker_cannot_upgrade]
+source = "const_reference_marker_cannot_upgrade.cb"
+reject = "CAT1006"
+
+[inferred_value_from_reference]
+source = "inferred_value_from_reference.cb"
+run = { exit = 0 }

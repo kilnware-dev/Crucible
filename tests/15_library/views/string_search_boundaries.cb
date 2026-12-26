@@ -1,0 +1,20 @@
+include <std>;
+import <std>;
+fn main(i32 argc, char** argv) -> i32 {
+    std::string_view text("ababa");
+    std::string_view needle("aba");
+    std::string_view empty;
+    std::string_view greater("ababb");
+    std::string_view prefix("ab");
+    if (text.find(needle, 1) != 2) { return 1; }
+    if (text.find(needle, 3) != std::string_view::npos) { return 2; }
+    if (text.find(empty, text.size()) != text.size()) { return 3; }
+    if (text.find(empty, 6) != std::string_view::npos) { return 4; }
+    if (!text.starts_with(empty) || !text.ends_with(empty)) { return 5; }
+    if (text.compare(greater) >= 0 || greater.compare(text) <= 0) { return 6; }
+    if (prefix.compare(text) >= 0 || !text.equals(text)) { return 7; }
+    text.substr(6, 0) ?? {
+        case std::string_view: return 8;
+        case std::out_of_range: return 0;
+    };
+}

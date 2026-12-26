@@ -1,0 +1,15 @@
+mut i32 count = 0;
+class Guard { fn ~Guard() { count = count + 1; } }
+fn main(i32 argc, char** argv) -> i32 {
+    i32 i = 0;
+    while (i < 3) {
+        i = i + 1;
+        Guard() {
+            if (i == 1) { continue; }
+            if (i == 2) { break; }
+        }
+        return 1;
+    }
+    if (i != 2 || count != 2) { return 2; }
+    return 0;
+}

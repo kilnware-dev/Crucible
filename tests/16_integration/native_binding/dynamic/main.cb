@@ -1,0 +1,27 @@
+dynamic fn callback(i32 value) -> i32;
+fn increment(i32 value) -> i32 { return value + 1; }
+fn decrement(i32 value) -> i32 { return value - 1; }
+extern "C" fn foreign(i32 value) -> i32 { return value; }
+extern "C" {
+    dynamic fn c_callback(i32 value) -> i32;
+}
+namespace demo {
+    dynamic fn action();
+}
+extern "C" dynamic fn single(i32 value) -> i32;
+fn main(i32 argc, char** argv) -> i32 {
+    if (callback != nullptr) { return 1; }
+    callback = &increment;
+    var first = callback(10);
+    callback = &decrement;
+    var second = callback(10);
+    c_callback = &foreign;
+    var third = c_callback(10);
+    single = &foreign;
+    var fourth = single(10);
+    callback = nullptr;
+    if (callback != nullptr) { return 2; }
+    if (first != 11) { return 3; }
+    if (second != 9) { return 4; }
+    return third + fourth - 20;
+}

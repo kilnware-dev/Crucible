@@ -1,0 +1,19 @@
+[short_circuit_loops]
+source = "short_circuit_loops/main.cb"
+run = { exit = 0 }
+
+[integer_loop_condition]
+source = "integer_loop_condition.cb"
+reject = "CAT1006"
+
+[empty_bodies]
+source = "empty_bodies.cb"
+run = { exit = 0 }
+
+[do_and_continue]
+source = "do_and_continue.cb"
+run = { exit = 0 }
+
+[initializer_scope]
+source = "initializer_scope.cb"
+reject = "CAT1006"

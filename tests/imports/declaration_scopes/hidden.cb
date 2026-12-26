@@ -1,4 +1,0 @@
-include "provider.cb";
-include "facade.cb";
-import "facade.cb";
-fn main() -> i32 { return hidden(); }

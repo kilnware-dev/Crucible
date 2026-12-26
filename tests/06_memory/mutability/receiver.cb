@@ -1,0 +1,14 @@
+class cell {
+    fn cell() {}
+    fn get(auto this) -> auto(this) i32& { return @this.value; }
+    i32 value;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    cell object;
+    cell& readonly = object;
+    i32& read = readonly.get();
+    mut i32& write = @object.get();
+    write = 3;
+    if (read != 3) { return 1; }
+    return 0;
+}

@@ -1,2 +1,0 @@
-template<typename T> fn count(T value) -> usize { return #countof(T); }
-fn main() -> i32 { i32 value = 0; usize n = count(value); return 0; }

@@ -1,0 +1,2 @@
+class Item { i32 n; }
+fn main(i32 argc, char** argv) -> i32 { Item() {} this.n = 2; return 0; }

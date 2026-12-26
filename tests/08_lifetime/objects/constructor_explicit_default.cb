@@ -1,0 +1,14 @@
+class Item {
+    i32 n;
+    fn Item(i32 n) { this.n = n; }
+    fn Item() = default;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    Item value;
+    if (value.n != 0) { return 1; }
+    Item supplied(42);
+    if (supplied.n != 42) { return 2; }
+    Item expression = Item();
+    if (expression.n != 0) { return 3; }
+    return 0;
+}

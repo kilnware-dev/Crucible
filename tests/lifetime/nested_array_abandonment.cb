@@ -1,4 +1,0 @@
-extern "C" fn puts(char* text) -> discard i32;
-class Item { fn ~Item() { puts("destroyed"); } }
-class Owner { Item[2] items; Item another; }
-fn main() -> i32 { Owner owner; abandon $owner; puts("after"); return 0; }

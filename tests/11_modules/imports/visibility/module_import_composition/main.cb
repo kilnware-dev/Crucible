@@ -1,0 +1,14 @@
+module leaf {
+    fn value() -> i32 { return 42; }
+}
+module aggregate {
+    import <leaf>;
+    fn answer() -> i32 { return value(); }
+}
+import <aggregate>;
+fn audit_result(i32 argc, char** argv) -> i32 { return answer(); }
+
+fn main(i32 argc, char** argv) -> i32 {
+    if (audit_result(argc, argv) != 42) { return 1; }
+    return 0;
+}

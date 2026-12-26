@@ -1,8 +1,0 @@
-class Flag {
-    fn operator bool(this) { return true; }
-}
-fn main() -> i32 {
-    Flag value;
-    if (value) { return 1; }
-    return 0;
-}

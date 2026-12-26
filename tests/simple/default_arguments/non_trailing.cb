@@ -1,2 +1,0 @@
-fn invalid(i32 first = 1, i32 second) -> i32 { return first + second; }
-fn main() -> i32 { return 0; }

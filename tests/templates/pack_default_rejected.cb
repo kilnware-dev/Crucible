@@ -1,2 +1,0 @@
-template<typename... T = i32> class Invalid {}
-fn main() -> i32 { return 0; }

@@ -1,3 +1,0 @@
-include "a.cb";
-import "a.cb";
-fn main() -> i32 { return value(); }

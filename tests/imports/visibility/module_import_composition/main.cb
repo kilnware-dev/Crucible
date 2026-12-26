@@ -1,9 +1,0 @@
-module leaf {
-    fn value() -> i32 { return 42; }
-}
-module aggregate {
-    import <leaf>;
-    fn answer() -> i32 { return value(); }
-}
-import <aggregate>;
-fn main() -> i32 { return answer(); }

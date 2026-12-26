@@ -1,1 +1,0 @@
-fn main() -> i32 { union Local { i32 first; i64 second; } using Alias = Local; if (#sizeof(Alias) < #sizeof(i64)) { return 1; } return 0; }

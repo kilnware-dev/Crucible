@@ -1,0 +1,9 @@
+class Value {
+    fn ~Value() {}
+}
+fn accept(Value value) {}
+fn main(i32 argc, char** argv) -> i32 {
+    Value value;
+    accept(value);
+    return 0;
+}

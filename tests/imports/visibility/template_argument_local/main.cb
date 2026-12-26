@@ -1,4 +1,0 @@
-include "api.cb";
-import "api.cb";
-class Text {}
-fn main() -> i32 { Box<Text> box; return 42; }

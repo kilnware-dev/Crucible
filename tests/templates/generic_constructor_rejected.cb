@@ -1,4 +1,0 @@
-class Object {
-    template<typename T> fn Object(T value) {}
-}
-fn main() -> i32 { i32 v = 1; Object invalid(v, v); return 0; }

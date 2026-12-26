@@ -1,5 +1,0 @@
-namespace outer {
-    namespace left { fn value() -> i32 { return 42; } }
-    namespace right { fn read() -> i32 { return value(); } }
-}
-fn main() -> i32 { return outer::right::read(); }

@@ -1,0 +1,2 @@
+fn value() ! var { return; raise true; }
+fn main(i32 argc, char** argv) -> i32 { value() ?? { case bool: return 1; }; return 0; }

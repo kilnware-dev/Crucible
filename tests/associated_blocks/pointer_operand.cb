@@ -1,2 +1,0 @@
-class Item { i32 n; }
-fn main() -> i32 { Item item; (&item) {} return 0; }

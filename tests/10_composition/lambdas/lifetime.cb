@@ -1,0 +1,15 @@
+mut i32 count = 0;
+class Resource {
+    i32 value;
+    fn ~Resource() { count = count + 1; }
+}
+fn main(i32 argc, char** argv) -> i32 {
+    {
+        Resource resource;
+        resource.value = 9;
+        var callback = [$resource]() -> i32 { return resource.value; };
+        var moved = $callback;
+        if (moved() != 9 || count != 0) { return 1; }
+    }
+    return count - 1;
+}

@@ -1,0 +1,13 @@
+fn main(i32 argc, char** argv) -> i32 {
+    f32 a = 1.5;
+    f32 b = 0.5;
+    f32 total = a + b;
+    f32 quotient = a / b;
+    f64 c = 4;
+    f64 d = 2;
+    f64 product = c * d;
+    f64 difference = c - d;
+    if (total != 2 || quotient != 3 || product != 8 || difference != 2) { return 1; }
+    if (!(a > b) || !(c >= d) || a == b || c < d) { return 2; }
+    return 0;
+}

@@ -1,0 +1,7 @@
+enum class mask : u32 { one = 1 }
+
+extern "intrinsic" {
+    fn population_count(mask value) -> mask;
+}
+
+fn main(i32 argc, char** argv) -> i32 { return 0; }

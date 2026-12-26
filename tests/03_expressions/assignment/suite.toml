@@ -1,0 +1,3 @@
+[compound_operators]
+source = "compound_operators/main.cb"
+run = { exit = 0 }

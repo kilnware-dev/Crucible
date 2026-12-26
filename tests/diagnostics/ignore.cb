@@ -1,5 +1,0 @@
-fn main() -> i32 {
-    i32 value;
-    #ignore(CAT2001) value = 42;
-    return value;
-}

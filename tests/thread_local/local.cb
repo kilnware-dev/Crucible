@@ -1,4 +1,0 @@
-fn main() -> i32 {
-    thread_local i32 value = 0;
-    return value;
-}

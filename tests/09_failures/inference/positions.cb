@@ -1,0 +1,36 @@
+class unused_error {}
+
+fn direct(i32 which) ! var {
+    if (which == 1) { raise (i32)7; }
+    if (which == 2) { raise true; }
+}
+
+fn first(i32 which) ! var | unused_error {
+    direct(which);
+}
+
+fn middle(i32 which) ! i32 | var | unused_error {
+    first(which);
+}
+
+fn last(i32 which) ! bool | var {
+    middle(which);
+}
+
+fn check(i32 which) -> i32 {
+    last(which) ?? {
+        case i32 code: return code;
+        case bool value:
+            if (value) { return 11; }
+            return 12;
+        case unused_error: return 13;
+    };
+    return 0;
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    if (check(0) != 0) { return 1; }
+    if (check(1) != 7) { return 2; }
+    if (check(2) != 11) { return 3; }
+    return 0;
+}

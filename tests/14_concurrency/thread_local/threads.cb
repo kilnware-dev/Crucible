@@ -1,0 +1,89 @@
+using entry = (extern "system" fn(mut void*) -> u32)*;
+extern "system" {
+    fn CreateThread(mut void* attributes, usize stack_size, entry start, mut void* parameter,
+                    u32 flags, mut u32* id) -> mut void*;
+    fn WaitForSingleObject(mut void* handle, u32 milliseconds) -> u32;
+    fn GetExitCodeThread(mut void* handle, mut u32* code) -> i32;
+    fn CloseHandle(mut void* handle) -> i32;
+}
+
+extern "C" fn puts(char* text) -> discard i32;
+
+thread_local mut i32 global_counter = 41;
+
+namespace state {
+    thread_local mut i32 counter = 10;
+}
+
+class Counter {
+    thread_local shared mut i32 value = 20;
+}
+
+class Trace {
+    char* label;
+    fn Trace(char* label) : this.label = label {}
+    fn ~Trace() { puts(this.label); }
+}
+
+fn next_namespace() -> i32 {
+    state::counter = state::counter + 1;
+    return state::counter;
+}
+
+fn next_member() -> i32 {
+    Counter first;
+    Counter second;
+    first.value = first.value + 1;
+    if (second.value != Counter::value) { return -1; }
+    return second.value;
+}
+
+fn visit() {
+    thread_local shared Trace first("worker first");
+    thread_local shared Trace second("worker second");
+}
+
+fn next_global() -> i32 {
+    global_counter = global_counter + 1;
+    return global_counter;
+}
+
+fn next() -> i32 {
+    thread_local shared mut i32 counter = 0;
+    counter = counter + 1;
+    return counter;
+}
+
+extern "system" fn worker(mut void* parameter) -> u32 {
+    if (next_global() != 42) { return 6; }
+    if (next_global() != 43) { return 7; }
+    if (next() != 1) { return 1; }
+    if (next() != 2) { return 2; }
+    if (next_namespace() != 11 || next_namespace() != 12) { return 8; }
+    if (next_member() != 21 || next_member() != 22) { return 9; }
+    visit();
+    visit();
+    puts("worker returned");
+    return 0;
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    if (next_global() != 42) { return 6; }
+    if (next() != 1) { return 1; }
+    if (next_namespace() != 11 || next_member() != 21) { return 8; }
+    mut void* handle = CreateThread(nullptr, 0, &worker, nullptr, 0, nullptr);
+    if (handle == nullptr) { return 2; }
+    if (WaitForSingleObject(handle, (u32)0xffffffff) != 0) {
+        discard CloseHandle(handle);
+        return 3;
+    }
+    u32 result;
+    i32 status = GetExitCodeThread(handle, &result);
+    discard CloseHandle(handle);
+    if (status == 0 || result != 0) { return 4; }
+    if (next() != 2) { return 5; }
+    if (next_global() != 43) { return 7; }
+    if (next_namespace() != 12 || next_member() != 22) { return 9; }
+    puts("joined");
+    return 0;
+}

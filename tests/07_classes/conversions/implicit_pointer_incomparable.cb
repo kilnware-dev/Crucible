@@ -1,0 +1,6 @@
+fn choose(char* a, void* b, void* c) -> i32 { return 1; }
+fn choose(void* a, char* b, char* c) -> i32 { return 2; }
+fn main(i32 argc, char** argv) -> i32 {
+    char* pointer = nullptr;
+    return choose(pointer, pointer, pointer);
+}

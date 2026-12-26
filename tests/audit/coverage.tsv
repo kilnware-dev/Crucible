@@ -1,0 +1,676 @@
+test_id	source	expected_kind	expected_outcome	basis	platforms	related_spec_labels
+00_foundation/01_functions/entry_point	00_foundation/01_functions/entry_point.cb	run	"{""exit"":0}"	conformance		sec:executable-entry-point
+00_foundation/01_functions/ordinary_call	00_foundation/01_functions/ordinary_call.cb	run	"{""exit"":0}"	conformance		sec:declarations sec:function-calls sec:return-statements sec:executable-entry-point
+00_foundation/01_functions/parameter_and_local	00_foundation/01_functions/parameter_and_local.cb	run	"{""exit"":0}"	conformance		sec:declarations sec:function-calls sec:return-statements sec:executable-entry-point
+00_foundation/01_functions/void_function	00_foundation/01_functions/void_function.cb	run	"{""exit"":0}"	conformance		sec:declarations sec:function-calls sec:return-statements sec:executable-entry-point
+00_foundation/01_functions/unknown_function	00_foundation/01_functions/unknown_function/main.cb	reject	"""CAT1006"""	conformance		sec:declarations sec:function-calls sec:return-statements sec:executable-entry-point
+00_foundation/01_functions/too_few_arguments	00_foundation/01_functions/too_few_arguments/main.cb	reject	"""CAT1006"""	conformance		sec:declarations sec:function-calls sec:return-statements sec:executable-entry-point
+00_foundation/01_functions/too_many_arguments	00_foundation/01_functions/too_many_arguments/main.cb	reject	"""CAT1006"""	conformance		sec:declarations sec:function-calls sec:return-statements sec:executable-entry-point
+00_foundation/01_functions/incompatible_argument	00_foundation/01_functions/incompatible_argument/main.cb	reject	"""CAT1006"""	conformance		sec:declarations sec:function-calls sec:return-statements sec:executable-entry-point
+00_foundation/01_functions/missing_return_operand	00_foundation/01_functions/missing_return_operand/main.cb	reject	"""CAT1006"""	conformance		sec:declarations sec:function-calls sec:return-statements sec:executable-entry-point
+00_foundation/01_functions/entry_missing_arguments	00_foundation/01_functions/entry_missing_arguments.cb	reject	"""CAT1006"""	conformance		sec:executable-entry-point
+00_foundation/01_functions/entry_wrong_argument_type	00_foundation/01_functions/entry_wrong_argument_type.cb	reject	"""CAT1006"""	conformance		sec:executable-entry-point
+00_foundation/02_scope/unknown_variable	00_foundation/02_scope/unknown_variable/main.cb	reject	"""CAT1006"""	conformance		sec:scopes
+00_foundation/02_scope/local_outside_scope	00_foundation/02_scope/local_outside_scope/main.cb	reject	"""CAT1006"""	conformance		sec:scopes
+00_foundation/03_conditionals/conditional_branches	00_foundation/03_conditionals/conditional/main.cb	run	"{""exit"":0}"	conformance		sec:statement-grammar
+00_foundation/03_conditionals/conditional_false_path	00_foundation/03_conditionals/conditional_false/main.cb	run	"{""exit"":0}"	conformance		sec:statement-grammar
+00_foundation/04_syntax/missing_closing_parenthesis	00_foundation/04_syntax/missing_closing_parenthesis/main.cb	reject	"""CAT1002"""	conformance		sec:statement-grammar sec:expression-grammar
+00_foundation/04_syntax/empty_statements	00_foundation/04_syntax/empty.cb	run	"{""exit"":0}"	conformance		sec:statement-grammar sec:expression-grammar
+01_lexical/literals/radix_literals	01_lexical/literals/radix_literals.cb	run	"{""exit"":0}"	conformance		sec:lexical-conventions
+01_lexical/literals/comments	01_lexical/literals/comments.cb	run	"{""exit"":0}"	conformance		sec:lexical-conventions
+01_lexical/literals/digit_separators	01_lexical/literals/digit_separators.cb	run	"{""exit"":0}"	draft		sec:lexical-conventions
+02_values/characters/character_types	02_values/characters/character_types.cb	run	"{""exit"":0}"	conformance		sec:primitive-types sec:character-arithmetic sec:conversions
+02_values/characters/character_to_integer	02_values/characters/character_to_integer.cb	reject	"""CAT1006"""	conformance		sec:primitive-types sec:character-arithmetic sec:conversions
+02_values/characters/integer_to_character	02_values/characters/integer_to_character.cb	reject	"""CAT1006"""	conformance		sec:primitive-types sec:character-arithmetic sec:conversions
+02_values/characters/wchar_to_integer	02_values/characters/wchar_to_integer.cb	reject	"""CAT1006"""	conformance		sec:primitive-types sec:character-arithmetic sec:conversions
+02_values/characters/dchar_to_integer	02_values/characters/dchar_to_integer.cb	reject	"""CAT1006"""	conformance		sec:primitive-types sec:character-arithmetic sec:conversions
+02_values/characters/integer_to_wchar	02_values/characters/integer_to_wchar.cb	reject	"""CAT1006"""	conformance		sec:primitive-types sec:character-arithmetic sec:conversions
+02_values/characters/integer_to_dchar	02_values/characters/integer_to_dchar.cb	reject	"""CAT1006"""	conformance		sec:primitive-types sec:character-arithmetic sec:conversions
+02_values/characters/character_arithmetic	02_values/characters/character_arithmetic.cb	run	"{""exit"":0}"	conformance		sec:primitive-types sec:character-arithmetic sec:conversions
+02_values/characters/wide_character_wrap	02_values/characters/wide_character_wrap.cb	run	"{""exit"":0}"	conformance		sec:primitive-types sec:character-arithmetic sec:conversions
+02_values/characters/character_explicit_integer_operands	02_values/characters/character_explicit_integer_operands.cb	run	"{""exit"":0}"	conformance		sec:primitive-types sec:character-arithmetic sec:conversions
+02_values/characters/integer_character_shift_count	02_values/characters/integer_character_shift_count.cb	run	"{""exit"":0}"	conformance		sec:primitive-types sec:character-arithmetic sec:conversions
+02_values/enumerations/enum_scoped_to_integer	02_values/enumerations/enum_scoped_to_integer.cb	reject	"""CAT1006"""	conformance		sec:types sec:conversions
+02_values/enumerations/enum_unscoped_to_bool	02_values/enumerations/enum_unscoped_to_bool.cb	reject	"""CAT1006"""	conformance		sec:types sec:conversions
+02_values/enumerations/enum_scoped_to_bool	02_values/enumerations/enum_scoped_to_bool.cb	reject	"""CAT1006"""	conformance		sec:types sec:conversions
+02_values/enumerations/enum_integer_to_unscoped	02_values/enumerations/enum_integer_to_unscoped.cb	reject	"""CAT1006"""	conformance		sec:types sec:conversions
+02_values/enumerations/enum_character_base_rejected	02_values/enumerations/enum_character_base_rejected.cb	reject	"""CAT1006"""	conformance		sec:types sec:conversions
+02_values/enumerations/enum_cross_same_base	02_values/enumerations/enum_cross_same_base.cb	reject	"""CAT1006"""	conformance		sec:types sec:conversions
+02_values/enumerations/enum_integer_bridge	02_values/enumerations/enum_integer_bridge.cb	run	"{""exit"":0}"	conformance		sec:types sec:conversions
+02_values/enumerations/enum_shift_result_out_of_range	02_values/enumerations/enum_shift_result_out_of_range.cb	reject	"""CAT1006"""	conformance		sec:types sec:conversions
+02_values/enumerations/enum_constant_divide_zero	02_values/enumerations/enum_constant_divide_zero.cb	reject	"""CAT1006"""	conformance		sec:types sec:conversions
+02_values/enumerations/enum_out_of_range	02_values/enumerations/enum_out_of_range.cb	reject	"""CAT1006"""	conformance		sec:types sec:conversions
+02_values/enumerations/enum_successor_overflow	02_values/enumerations/enum_successor_overflow.cb	reject	"""CAT1006"""	conformance		sec:types sec:conversions
+02_values/enumerations/enum_casts	02_values/enumerations/enum_casts/main.cb	run	"{""exit"":0}"	conformance		sec:types sec:conversions
+02_values/enumerations/enum_cross_cast	02_values/enumerations/enum_cross_cast/main.cb	reject	"""CAT1006"""	conformance		sec:types sec:conversions
+02_values/enumerations/enum_bitwise_reject	02_values/enumerations/enum_bitwise_reject/main.cb	reject	"""CAT1006"""	conformance		sec:types sec:conversions
+02_values/enumerations/enum_implicit_reject	02_values/enumerations/enum_implicit_reject/main.cb	reject	"""CAT1006"""	conformance		sec:types sec:conversions
+02_values/enumerations/unscoped_enum	02_values/enumerations/unscoped_enum/main.cb	run	"{""exit"":0}"	conformance		sec:types sec:conversions
+02_values/enumerations/enum_declarations	02_values/enumerations/enum_declarations/main.cb	run	"{""exit"":0}"	conformance		sec:types sec:conversions
+02_values/enumerations/enum_declarations_base_mismatch	02_values/enumerations/enum_declarations/base_mismatch.cb	reject	"""CAT1006"""	conformance		sec:types sec:conversions
+02_values/enumerations/enum_declarations_scope_mismatch	02_values/enumerations/enum_declarations/scope_mismatch.cb	reject	"""CAT1006"""	conformance		sec:types sec:conversions
+02_values/enumerations/enum_declarations_duplicate	02_values/enumerations/enum_declarations/duplicate.cb	reject	"""CAT1006"""	conformance		sec:types sec:conversions
+02_values/enumerations/enum_declarations_bad_base	02_values/enumerations/enum_declarations/bad_base.cb	reject	"""CAT1006"""	conformance		sec:types sec:conversions
+02_values/enumerations/enum_declarations_wide_overflow	02_values/enumerations/enum_declarations/wide_overflow.cb	reject	"""CAT1006"""	conformance		sec:types sec:conversions
+02_values/enumerations/enum_explicit_wrapping	02_values/enumerations/enum_declarations/explicit_wrapping.cb	run	"{""exit"":0}"	conformance		sec:types sec:conversions
+02_values/enumerations/enum_declarations_promoted_signed_overflow	02_values/enumerations/enum_declarations/promoted_signed_overflow.cb	reject	"""CAT1006"""	conformance		sec:types sec:conversions
+02_values/enumerations/enum_unbounded_literal_shift	02_values/enumerations/enum_unbounded_literal_shift.cb	run	"{""exit"":0}"	conformance		sec:types sec:conversions
+02_values/enumerations/enum_integral_numeric_literal	02_values/enumerations/enum_integral_numeric_literal.cb	run	"{""exit"":0}"	conformance		sec:types sec:conversions
+02_values/enumerations/enum_fractional_literal_rejected	02_values/enumerations/enum_fractional_literal_rejected.cb	reject	"""CAT1006"""	conformance		sec:types sec:conversions
+02_values/initialization/primitive_default_construction	02_values/initialization/primitive_default/main.cb	run	"{""exit"":0}"	conformance		sec:construction sec:primitive-types
+02_values/initialization/void_default_construction	02_values/initialization/void_default/main.cb	reject	"""CAT1006"""	conformance		sec:construction sec:primitive-types
+02_values/literals/literal_meta_arithmetic	02_values/literals/literal_meta_arithmetic.cb	run	"{""exit"":0}"	conformance		sec:lexical-conventions sec:primitive-types sec:conversions sec:expressions
+02_values/literals/literal_unsigned_range	02_values/literals/literal_unsigned_range.cb	reject	"""CAT1006"""	conformance		sec:lexical-conventions sec:primitive-types sec:conversions sec:expressions
+02_values/literals/literal_signed_range	02_values/literals/literal_signed_range.cb	reject	"""CAT1006"""	conformance		sec:lexical-conventions sec:primitive-types sec:conversions sec:expressions
+02_values/literals/literal_var_rejected	02_values/literals/literal_var_rejected.cb	reject	"""CAT1006"""	conformance		sec:lexical-conventions sec:primitive-types sec:conversions sec:expressions
+02_values/literals/floating_literals	02_values/literals/floating_literals/main.cb	run	"{""exit"":0}"	conformance		sec:lexical-conventions sec:primitive-types sec:conversions sec:expressions
+02_values/literals/fractional_literal_integer_rejected	02_values/literals/fractional_literal_integer_rejected/main.cb	reject	"""CAT1006"""	conformance		sec:lexical-conventions sec:primitive-types sec:conversions sec:expressions
+02_values/literals/floating_explicit_integer_conversion	02_values/literals/floating_explicit_integer_conversion.cb	run	"{""exit"":0}"	conformance		sec:lexical-conventions sec:primitive-types sec:conversions sec:expressions
+02_values/literals/floating_typed_implicit_integer_rejected	02_values/literals/floating_typed_implicit_integer_rejected.cb	reject	"""CAT1006"""	conformance		sec:lexical-conventions sec:primitive-types sec:conversions sec:expressions
+02_values/literals/floating_untyped_var_rejected	02_values/literals/floating_untyped_var_rejected.cb	reject	"""CAT1006"""	conformance		sec:lexical-conventions sec:primitive-types sec:conversions sec:expressions
+02_values/literals/literal_unsigned_assignment_range	02_values/literals/literal_unsigned_assignment_range.cb	reject	"""CAT1006"""	conformance		sec:lexical-conventions sec:primitive-types sec:conversions sec:expressions
+02_values/literals/literal_unsigned_parameter_range	02_values/literals/literal_unsigned_parameter_range.cb	reject	"""CAT1006"""	conformance		sec:lexical-conventions sec:primitive-types sec:conversions sec:expressions
+02_values/literals/literal_unsigned_return_range	02_values/literals/literal_unsigned_return_range.cb	reject	"""CAT1006"""	conformance		sec:lexical-conventions sec:primitive-types sec:conversions sec:expressions
+02_values/literals/unified_numeric_literals	02_values/literals/unified_numeric_literals.cb	run	"{""exit"":0}"	conformance		sec:lexical-conventions sec:primitive-types sec:conversions sec:expressions
+02_values/literals/fractional_literal_quotient_rejected	02_values/literals/fractional_literal_quotient_rejected.cb	reject	"""CAT1006"""	conformance		sec:lexical-conventions sec:primitive-types sec:conversions sec:expressions
+02_values/literals/unbounded_literal_shift	02_values/literals/unbounded_literal_shift.cb	run	"{""exit"":0}"	conformance		sec:lexical-conventions sec:primitive-types sec:conversions sec:expressions
+02_values/literals/typed_integer_to_float_rejected	02_values/literals/typed_integer_to_float_rejected.cb	reject	"""CAT1006"""	conformance		sec:lexical-conventions sec:primitive-types sec:conversions sec:expressions
+02_values/literals/typed_float_widen_rejected	02_values/literals/typed_float_widen_rejected.cb	reject	"""CAT1006"""	conformance		sec:lexical-conventions sec:primitive-types sec:conversions sec:expressions
+02_values/literals/typed_integer_widen_rejected	02_values/literals/typed_integer_widen_rejected.cb	reject	"""CAT1006"""	conformance		sec:lexical-conventions sec:primitive-types sec:conversions sec:expressions
+02_values/literals/explicit_numeric_crossing	02_values/literals/explicit_numeric_crossing.cb	run	"{""exit"":0}"	conformance		sec:lexical-conventions sec:primitive-types sec:conversions sec:expressions
+03_expressions/arithmetic/mixed_integer_add	03_expressions/arithmetic/mixed_integer_add.cb	reject	"""CAT1006"""	conformance		sec:expressions sec:conversions
+03_expressions/arithmetic/mixed_integer_bitwise	03_expressions/arithmetic/mixed_integer_bitwise.cb	reject	"""CAT1006"""	conformance		sec:expressions sec:conversions
+03_expressions/arithmetic/same_type_arithmetic	03_expressions/arithmetic/same_type_arithmetic.cb	run	"{""exit"":0}"	conformance		sec:expressions sec:conversions
+03_expressions/arithmetic/mixed_integer_subtract	03_expressions/arithmetic/mixed_integer_subtract.cb	reject	"""CAT1006"""	conformance		sec:expressions sec:conversions
+03_expressions/arithmetic/mixed_integer_compound_assignment	03_expressions/arithmetic/mixed_integer_compound_assignment.cb	reject	"""CAT1006"""	conformance		sec:expressions sec:conversions
+03_expressions/arithmetic/explicit_integer_conversion_control	03_expressions/arithmetic/explicit_integer_conversion_control.cb	run	"{""exit"":0}"	conformance		sec:expressions sec:conversions
+03_expressions/arithmetic/wide_integer_division	03_expressions/arithmetic/wide_integer_division/main.cb	run	"{""exit"":0}"	conformance		sec:expressions sec:conversions
+03_expressions/arithmetic/mixed_integer_comparison	03_expressions/arithmetic/mixed_integer_comparison.cb	reject	"""CAT1006"""	conformance		sec:expressions sec:conversions
+03_expressions/arithmetic/mixed_integer_equality	03_expressions/arithmetic/mixed_integer_equality.cb	reject	"""CAT1006"""	conformance		sec:expressions sec:conversions
+03_expressions/arithmetic/increment_decrement	03_expressions/arithmetic/increment_decrement.cb	run	"{""exit"":0}"	conformance		sec:expressions sec:conversions
+03_expressions/arithmetic/increment_readonly_rejected	03_expressions/arithmetic/increment_readonly_rejected.cb	reject	"""CAT1006"""	conformance		sec:expressions sec:conversions
+03_expressions/arithmetic/floating_same_type_arithmetic	03_expressions/arithmetic/floating_same_type_arithmetic.cb	run	"{""exit"":0}"	conformance		sec:expressions sec:conversions
+03_expressions/arithmetic/prefix_designation	03_expressions/arithmetic/prefix_designation.cb	run	"{""exit"":0}"	conformance		sec:expressions sec:conversions
+03_expressions/arithmetic/mixed_float_arithmetic_rejected	03_expressions/arithmetic/mixed_float_arithmetic_rejected.cb	reject	"""CAT1006"""	conformance		sec:expressions sec:conversions
+03_expressions/arithmetic/mixed_integer_float_arithmetic_rejected	03_expressions/arithmetic/mixed_integer_float_arithmetic_rejected.cb	reject	"""CAT1006"""	conformance		sec:expressions sec:conversions
+03_expressions/assignment/compound_operators	03_expressions/assignment/compound_operators/main.cb	run	"{""exit"":0}"	conformance		sec:expressions sec:statement-grammar
+03_expressions/bitwise/bitwise_operators	03_expressions/bitwise/bitwise_operators/main.cb	run	"{""exit"":0}"	conformance		sec:expressions
+03_expressions/bitwise/typed_shift_counts	03_expressions/bitwise/typed_shift_counts.cb	run	"{""exit"":0}"	conformance		sec:expressions
+03_expressions/logical/integer_to_bool	03_expressions/logical/integer_to_bool.cb	reject	"""CAT1006"""	conformance		sec:expressions
+03_expressions/logical/bool_to_integer	03_expressions/logical/bool_to_integer.cb	reject	"""CAT1006"""	conformance		sec:expressions
+03_expressions/logical/integer_logical_not	03_expressions/logical/integer_logical_not.cb	reject	"""CAT1006"""	conformance		sec:expressions
+03_expressions/logical/integer_logical_and	03_expressions/logical/integer_logical_and.cb	reject	"""CAT1006"""	conformance		sec:expressions
+03_expressions/logical/integer_logical_or	03_expressions/logical/integer_logical_or.cb	reject	"""CAT1006"""	conformance		sec:expressions
+03_expressions/logical/nullptr_explicit_bool	03_expressions/logical/nullptr_explicit_bool.cb	run	"{""exit"":0}"	conformance		sec:expressions
+03_expressions/logical/logical_operators	03_expressions/logical/logical_operators/main.cb	run	"{""exit"":0}"	conformance		sec:expressions
+03_expressions/precedence/expression_precedence	03_expressions/precedence/precedence/main.cb	run	"{""exit"":0}"	conformance		sec:expression-grammar
+04_declarations/functions/bool_argument_to_integer	04_declarations/functions/bool_argument_to_integer.cb	reject	"""CAT1006"""	conformance		sec:declarations sec:function-calls sec:native-external-linkage sec:return-statements
+04_declarations/functions/boolean_literal_argument	04_declarations/functions/boolean_literal_argument.cb	reject	"""CAT1006"""	conformance		sec:declarations sec:function-calls sec:native-external-linkage sec:return-statements
+04_declarations/functions/integer_boolean_return	04_declarations/functions/integer_boolean_return.cb	reject	"""CAT1006"""	conformance		sec:declarations sec:function-calls sec:native-external-linkage sec:return-statements
+04_declarations/functions/boolean_integer_return	04_declarations/functions/boolean_integer_return.cb	reject	"""CAT1006"""	conformance		sec:declarations sec:function-calls sec:native-external-linkage sec:return-statements
+04_declarations/functions/deleted_free_function	04_declarations/functions/deleted_free_function.cb	reject	"""CAT1006"""	conformance		sec:declarations sec:function-calls sec:native-external-linkage sec:return-statements
+04_declarations/functions/deleted_redeclaration	04_declarations/functions/deleted_redeclaration.cb	reject	"""CAT1006"""	conformance		sec:declarations sec:function-calls sec:native-external-linkage sec:return-statements
+04_declarations/functions/contextual_integer_argument	04_declarations/functions/contextual_integer_argument/main.cb	run	"{""exit"":0}"	conformance		sec:declarations sec:function-calls sec:native-external-linkage sec:return-statements
+04_declarations/functions/core_calls_and_locals	04_declarations/functions/core_calls/main.cb	run	"{""exit"":0}"	conformance		sec:declarations sec:function-calls sec:native-external-linkage sec:return-statements
+04_declarations/functions/native_forward_declaration	04_declarations/functions/native_forward_declaration/main.cb	run	"{""exit"":0}"	conformance		sec:declarations sec:function-calls sec:native-external-linkage sec:return-statements
+04_declarations/functions/native_forward_declaration_missing_definition	04_declarations/functions/native_forward_declaration/missing.cb	reject	"{""code"":""CAT1006"",""message"":""selected declaration has no visible definition""}"	conformance		sec:declarations sec:function-calls sec:native-external-linkage sec:return-statements
+04_declarations/functions/native_forward_declaration_missing_address	04_declarations/functions/native_forward_declaration/address.cb	reject	"{""code"":""CAT1006"",""message"":""selected declaration has no visible definition""}"	conformance		sec:declarations sec:function-calls sec:native-external-linkage sec:return-statements
+04_declarations/functions/default_arguments	04_declarations/functions/default_arguments/main.cb	run	"{""exit"":0}"	conformance		sec:declarations sec:function-calls sec:native-external-linkage sec:return-statements
+04_declarations/functions/default_arguments_non_trailing	04_declarations/functions/default_arguments/non_trailing.cb	reject	"""CAT1007"""	conformance		sec:declarations sec:function-calls sec:native-external-linkage sec:return-statements
+04_declarations/functions/call_argument_tail	04_declarations/functions/arguments.cb	run	"{""exit"":0}"	conformance		sec:declarations sec:function-calls sec:native-external-linkage sec:return-statements
+04_declarations/scope/declaration_scopes	04_declarations/scope/declaration_scopes/main.cb	run	"{""exit"":0}"	conformance		sec:scopes sec:declarations sec:program-storage
+04_declarations/scope/declaration_scopes_type_mismatch	04_declarations/scope/declaration_scopes/type_mismatch.cb	reject	"""CAT1006"""	conformance		sec:scopes sec:declarations sec:program-storage
+04_declarations/scope/declaration_scopes_duplicate	04_declarations/scope/declaration_scopes/duplicate.cb	reject	"""CAT1006"""	conformance		sec:scopes sec:declarations sec:program-storage
+04_declarations/scope/declaration_scopes_abi_mismatch	04_declarations/scope/declaration_scopes/abi_mismatch.cb	reject	"""CAT1006"""	conformance		sec:scopes sec:declarations sec:program-storage
+04_declarations/scope/declaration_scopes_wrong_order	04_declarations/scope/declaration_scopes/wrong_order.cb	reject	"""CAT1001"""	conformance		sec:scopes sec:declarations sec:program-storage
+05_control_flow/branching/pointer_condition	05_control_flow/branching/pointer_condition.cb	reject	"""CAT1006"""	conformance		sec:statement-grammar sec:expressions
+05_control_flow/branching/integer_condition	05_control_flow/branching/integer_condition.cb	reject	"""CAT1006"""	conformance		sec:statement-grammar sec:expressions
+05_control_flow/branching/integer_conditional_expression	05_control_flow/branching/integer_conditional_expression.cb	reject	"""CAT1006"""	conformance		sec:statement-grammar sec:expressions
+05_control_flow/loops/short_circuit_loops	05_control_flow/loops/short_circuit_loops/main.cb	run	"{""exit"":0}"	conformance		sec:statement-grammar sec:scopes
+05_control_flow/loops/integer_loop_condition	05_control_flow/loops/integer_loop_condition.cb	reject	"""CAT1006"""	conformance		sec:statement-grammar sec:scopes
+05_control_flow/loops/empty_bodies	05_control_flow/loops/empty_bodies.cb	run	"{""exit"":0}"	conformance		sec:statement-grammar sec:scopes
+05_control_flow/loops/do_and_continue	05_control_flow/loops/do_and_continue.cb	run	"{""exit"":0}"	conformance		sec:statement-grammar sec:scopes
+05_control_flow/loops/initializer_scope	05_control_flow/loops/initializer_scope.cb	reject	"""CAT1006"""	conformance		sec:statement-grammar sec:scopes
+05_control_flow/switch/switch_statements	05_control_flow/switch/switch/main.cb	run	"{""exit"":0}"	conformance		sec:statement-grammar sec:static-reachability
+05_control_flow/switch/switch_duplicate	05_control_flow/switch/switch/duplicate.cb	reject	"""CAT1006"""	conformance		sec:statement-grammar sec:static-reachability
+05_control_flow/switch/switch_bypassed_initialization	05_control_flow/switch/switch/bypassed_initialization.cb	reject	"{""code"":""CAT1006"",""message"":""bypasses variable initialization""}"	conformance		sec:statement-grammar sec:static-reachability
+05_control_flow/switch/switch_nonconstant	05_control_flow/switch/switch/nonconstant.cb	reject	"""CAT1006"""	conformance		sec:statement-grammar sec:static-reachability
+05_control_flow/switch/switch_case_out_of_range	05_control_flow/switch/switch/overflow.cb	reject	"""CAT1006"""	conformance		sec:statement-grammar sec:static-reachability
+05_control_flow/switch/switch_scoped_enum_mismatch	05_control_flow/switch/switch/scoped_mismatch.cb	reject	"""CAT1006"""	conformance		sec:statement-grammar sec:static-reachability
+05_control_flow/switch/switch_scoped_enum_match	05_control_flow/switch/switch/scoped_match.cb	run	"{""exit"":0}"	conformance		sec:statement-grammar sec:static-reachability
+05_control_flow/switch/switch_scoped_enum_integer_rejected	05_control_flow/switch/switch_scoped_enum_integer_rejected.cb	reject	"""CAT1006"""	conformance		sec:statement-grammar sec:static-reachability
+05_control_flow/switch/switch_scoped_enum_explicit_cast	05_control_flow/switch/switch_scoped_enum_explicit_cast.cb	run	"{""exit"":0}"	conformance		sec:statement-grammar sec:static-reachability
+05_control_flow/switch/switch_implicit_next	05_control_flow/switch/switch_implicit_next.cb	reject	"""CAT1006"""	conformance		sec:statement-grammar sec:static-reachability
+05_control_flow/switch/switch_implicit_end	05_control_flow/switch/switch_implicit_end.cb	reject	"""CAT1006"""	conformance		sec:statement-grammar sec:static-reachability
+05_control_flow/switch/switch_nested_break	05_control_flow/switch/switch_nested_break.cb	reject	"""CAT1006"""	conformance		sec:statement-grammar sec:static-reachability
+05_control_flow/switch/switch_final_fallthrough	05_control_flow/switch/switch_final_fallthrough.cb	reject	"""CAT1006"""	conformance		sec:statement-grammar sec:static-reachability
+05_control_flow/switch/switch_selector_once	05_control_flow/switch/switch_selector_once.cb	run	"{""exit"":0}"	conformance		sec:statement-grammar sec:static-reachability
+06_memory/arrays/zero_array_member	06_memory/arrays/zero_array_member.cb	run	"{""exit"":0,""stdout"":""""}"	conformance		sec:objects sec:construction sec:types sec:storage-reuse
+06_memory/arrays/negative_array_bound	06_memory/arrays/negative_array_bound.cb	reject	"""CAT1006"""	conformance		sec:objects sec:construction sec:types sec:storage-reuse
+06_memory/mutability/mutability_dependent_reference	06_memory/mutability/dependent.cb	run	"{""exit"":0}"	conformance		sec:type-specifiers sec:function-calls sec:return-statements
+06_memory/mutability/mutability_reject_dependent	06_memory/mutability/reject_dependent.cb	reject	"""CAT1006"""	conformance		sec:type-specifiers sec:function-calls sec:return-statements
+06_memory/mutability/mutability_reject_assignment	06_memory/mutability/reject_assignment.cb	reject	"""CAT1006"""	conformance		sec:type-specifiers sec:function-calls sec:return-statements
+06_memory/mutability/mutability_reject_upgrade	06_memory/mutability/reject_upgrade.cb	reject	"""CAT1006"""	conformance		sec:type-specifiers sec:function-calls sec:return-statements
+06_memory/mutability/mutability_unknown_source	06_memory/mutability/unknown_source.cb	reject	"""CAT1006"""	conformance		sec:type-specifiers sec:function-calls sec:return-statements
+06_memory/mutability/mutability_body_checked_after_deduction	06_memory/mutability/reject_body.cb	reject	"""CAT1006"""	conformance		sec:type-specifiers sec:function-calls sec:return-statements
+06_memory/mutability/mutability_receiver_specializations	06_memory/mutability/receiver.cb	run	"{""exit"":0}"	conformance		sec:type-specifiers sec:function-calls sec:return-statements
+06_memory/mutability/mutability_reject_receiver_upgrade	06_memory/mutability/reject_receiver.cb	reject	"""CAT1006"""	conformance		sec:type-specifiers sec:function-calls sec:return-statements
+06_memory/mutability/mutability_reject_missing_marker	06_memory/mutability/reject_missing_marker.cb	reject	"""CAT1006"""	conformance		sec:type-specifiers sec:function-calls sec:return-statements
+06_memory/mutability/auto_explicit_mutability_source	06_memory/mutability/explicit_source.cb	run	"{""exit"":0}"	conformance		sec:type-specifiers sec:function-calls sec:return-statements
+06_memory/mutability/auto_explicit_mutability_source_readonly	06_memory/mutability/explicit_source_readonly.cb	reject	"""CAT1006"""	conformance		sec:type-specifiers sec:function-calls sec:return-statements
+06_memory/mutability/mutable_reference_return_missing_marker	06_memory/mutability/mutable_reference_return_missing_marker.cb	reject	"""CAT1006"""	conformance		sec:type-specifiers sec:function-calls sec:return-statements
+06_memory/mutability/mutable_reference_return_readonly_source	06_memory/mutability/mutable_reference_return_readonly_source.cb	reject	"""CAT1006"""	conformance		sec:type-specifiers sec:function-calls sec:return-statements
+06_memory/mutability/mutable_reference_return_explicit_marker	06_memory/mutability/mutable_reference_return_explicit_marker.cb	run	"{""exit"":0}"	conformance		sec:type-specifiers sec:function-calls sec:return-statements
+06_memory/pointers/logical_pointer	06_memory/pointers/logical_pointer/main.cb	run	"{""exit"":0}"	conformance		sec:pointer-conversions sec:pointer-differences sec:storage-reuse
+06_memory/pointers/pointer_difference	06_memory/pointers/pointer_difference.cb	run	"{""exit"":0}"	conformance		sec:pointer-conversions sec:pointer-differences sec:storage-reuse
+06_memory/pointers_and_references/pointer_storage_reuse	06_memory/pointers_and_references/pointer_storage_reuse.cb	run	"{""exit"":0}"	conformance		sec:type-specifiers sec:storage-reuse sec:conversions
+06_memory/pointers_and_references/mutable_pointer_designation	06_memory/pointers_and_references/mutable_pointer_designation.cb	run	"{""exit"":0}"	conformance		sec:type-specifiers sec:storage-reuse sec:conversions
+06_memory/pointers_and_references/pointer_write_const_designation	06_memory/pointers_and_references/pointer_write_const_designation.cb	reject	"""CAT1006"""	conformance		sec:type-specifiers sec:storage-reuse sec:conversions
+06_memory/pointers_and_references/pointer_const_upgrade	06_memory/pointers_and_references/pointer_const_upgrade.cb	reject	"""CAT1006"""	conformance		sec:type-specifiers sec:storage-reuse sec:conversions
+06_memory/pointers_and_references/nullptr_to_bool	06_memory/pointers_and_references/nullptr_to_bool.cb	reject	"""CAT1006"""	conformance		sec:type-specifiers sec:storage-reuse sec:conversions
+06_memory/pointers_and_references/pointer_logical_operand	06_memory/pointers_and_references/pointer_logical_operand.cb	reject	"""CAT1006"""	conformance		sec:type-specifiers sec:storage-reuse sec:conversions
+06_memory/pointers_and_references/mutability_pointer_source	06_memory/pointers_and_references/mutability_pointer_source.cb	run	"{""exit"":0}"	conformance		sec:type-specifiers sec:storage-reuse sec:conversions
+06_memory/pointers_and_references/const_reference_marker_preserves_access	06_memory/pointers_and_references/const_reference_marker_preserves_access.cb	run	"{""exit"":0}"	conformance		sec:type-specifiers sec:storage-reuse sec:conversions
+06_memory/pointers_and_references/const_reference_marker_cannot_upgrade	06_memory/pointers_and_references/const_reference_marker_cannot_upgrade.cb	reject	"""CAT1006"""	conformance		sec:type-specifiers sec:storage-reuse sec:conversions
+06_memory/pointers_and_references/inferred_value_from_reference	06_memory/pointers_and_references/inferred_value_from_reference.cb	run	"{""exit"":0}"	conformance		sec:type-specifiers sec:storage-reuse sec:conversions
+07_classes/constructors/default_constructor_type_call_missing	07_classes/constructors/default_constructor_type_call_missing.cb	reject	"""CAT1006"""	conformance		sec:construction sec:copy-construction sec:relocation-from-temporary-reference sec:declarations
+07_classes/constructors/nondefault_constructor_available	07_classes/constructors/nondefault_constructor_available.cb	run	"{""exit"":0}"	conformance		sec:construction sec:copy-construction sec:relocation-from-temporary-reference sec:declarations
+07_classes/constructors/default_with_copy_constructor	07_classes/constructors/default_with_copy_constructor.cb	run	"{""exit"":0}"	conformance		sec:construction sec:copy-construction sec:relocation-from-temporary-reference sec:declarations
+07_classes/constructors/default_with_move_constructor	07_classes/constructors/default_with_move_constructor.cb	run	"{""exit"":0}"	conformance		sec:construction sec:copy-construction sec:relocation-from-temporary-reference sec:declarations
+07_classes/constructors/member_explicit_default_available	07_classes/constructors/member_explicit_default_available.cb	run	"{""exit"":0}"	conformance		sec:construction sec:copy-construction sec:relocation-from-temporary-reference sec:declarations
+07_classes/constructors/default_with_copy_and_move	07_classes/constructors/default_with_copy_and_move.cb	run	"{""exit"":0}"	conformance		sec:construction sec:copy-construction sec:relocation-from-temporary-reference sec:declarations
+07_classes/constructors/default_argument_constructor	07_classes/constructors/default_argument_constructor.cb	run	"{""exit"":0}"	conformance		sec:construction sec:copy-construction sec:relocation-from-temporary-reference sec:declarations
+07_classes/constructors/user_constructor_suppresses_default	07_classes/constructors/user_constructor_suppresses_default.cb	reject	"""CAT1006"""	conformance		sec:construction sec:copy-construction sec:relocation-from-temporary-reference sec:declarations
+07_classes/constructors/copy_move_only_default	07_classes/constructors/copy_move_only_default.cb	run	"{""exit"":0}"	conformance		sec:construction sec:copy-construction sec:relocation-from-temporary-reference sec:declarations
+07_classes/conversions/void_pointer_roundtrip	07_classes/conversions/void_pointer_roundtrip.cb	run	"{""exit"":0}"	conformance		sec:conversions sec:pointer-conversions sec:function-calls
+07_classes/conversions/pointer_float_rejected	07_classes/conversions/pointer_float_rejected.cb	reject	"""CAT1006"""	conformance		sec:conversions sec:pointer-conversions sec:function-calls
+07_classes/conversions/implicit_integer_pointer_rejected	07_classes/conversions/implicit_integer_pointer_rejected.cb	reject	"""CAT1006"""	conformance		sec:conversions sec:pointer-conversions sec:function-calls
+07_classes/conversions/class_conversion	07_classes/conversions/class_conversion.cb	run	"{""exit"":0}"	conformance		sec:conversions sec:pointer-conversions sec:function-calls
+07_classes/conversions/deleted_conversion	07_classes/conversions/deleted_conversion.cb	reject	"""CAT1006"""	conformance		sec:conversions sec:pointer-conversions sec:function-calls
+07_classes/conversions/implicit_pointer_overloads	07_classes/conversions/implicit_pointer_overloads.cb	run	"{""exit"":0}"	conformance		sec:conversions sec:pointer-conversions sec:function-calls
+07_classes/conversions/implicit_pointer_reverse_rejected	07_classes/conversions/implicit_pointer_reverse_rejected.cb	reject	"""CAT1006"""	conformance		sec:conversions sec:pointer-conversions sec:function-calls
+07_classes/conversions/implicit_pointer_incomparable	07_classes/conversions/implicit_pointer_incomparable.cb	reject	"""CAT1008"""	conformance		sec:conversions sec:pointer-conversions sec:function-calls
+07_classes/conversions/constructor_overloads	07_classes/conversions/constructor_overloads.cb	run	"{""exit"":0}"	conformance		sec:conversions sec:pointer-conversions sec:function-calls
+07_classes/conversions/implicit_truth_promotion	07_classes/conversions/implicit_truth_promotion.cb	reject	"""CAT1006"""	conformance		sec:conversions sec:pointer-conversions sec:function-calls
+07_classes/conversions/wide_integer_literal	07_classes/conversions/wide_integer_literal.cb	run	"{""exit"":0}"	conformance		sec:conversions sec:pointer-conversions sec:function-calls
+07_classes/conversions/explicit_bool_conversion	07_classes/conversions/explicit_bool_conversion.cb	run	"{""exit"":0}"	conformance		sec:conversions sec:pointer-conversions sec:function-calls
+07_classes/conversions/explicit_bool_implicit_assignment	07_classes/conversions/explicit_bool_implicit_assignment.cb	reject	"""CAT1006"""	conformance		sec:conversions sec:pointer-conversions sec:function-calls
+07_classes/conversions/explicit_bool_implicit_condition	07_classes/conversions/explicit_bool_implicit_condition.cb	reject	"""CAT1006"""	conformance		sec:conversions sec:pointer-conversions sec:function-calls
+07_classes/conversions/implicit_bool_conversion_function	07_classes/conversions/implicit_bool_conversion_function.cb	reject	"""CAT1006"""	conformance		sec:conversions sec:pointer-conversions sec:function-calls
+07_classes/conversions/constructor_not_cast	07_classes/conversions/constructor_not_cast.cb	reject	"""CAT1006"""	conformance		sec:conversions sec:pointer-conversions sec:function-calls
+07_classes/conversions/implicit_constructor_not_cast	07_classes/conversions/implicit_constructor_not_cast.cb	reject	"""CAT1006"""	conformance		sec:conversions sec:pointer-conversions sec:function-calls
+07_classes/conversions/conversion_not_constructor	07_classes/conversions/conversion_not_constructor.cb	reject	"""CAT1006"""	conformance		sec:conversions sec:pointer-conversions sec:function-calls
+07_classes/conversions/readonly_pointer_cast	07_classes/conversions/readonly_pointer_cast.cb	reject	"""CAT1006"""	conformance		sec:conversions sec:pointer-conversions sec:function-calls
+07_classes/conversions/readonly_pointer_erasure_cast	07_classes/conversions/readonly_pointer_erasure_cast.cb	reject	"""CAT1006"""	conformance		sec:conversions sec:pointer-conversions sec:function-calls
+07_classes/conversions/readonly_pointer_roundtrip_cast	07_classes/conversions/readonly_pointer_roundtrip_cast.cb	reject	"""CAT1006"""	conformance		sec:conversions sec:pointer-conversions sec:function-calls
+07_classes/conversions/cast_precedence	07_classes/conversions/cast_precedence.cb	run	"{""exit"":0}"	conformance		sec:conversions sec:pointer-conversions sec:function-calls
+07_classes/conversions/explicit_bool_class_construction	07_classes/conversions/explicit_bool_class_construction.cb	run	"{""exit"":0}"	conformance		sec:conversions sec:pointer-conversions sec:function-calls
+07_classes/conversions/implicit_bool_class_conversion	07_classes/conversions/implicit_bool_class_conversion.cb	reject	"""CAT1006"""	conformance		sec:conversions sec:pointer-conversions sec:function-calls
+07_classes/inheritance/base_reference_designation	07_classes/inheritance/base_reference_designation.cb	run	"{""exit"":0}"	conformance		sec:class-definitions sec:virtual-functions
+07_classes/inheritance/leading_override	07_classes/inheritance/leading_override.cb	run	"{""exit"":0}"	conformance		sec:class-definitions sec:virtual-functions
+07_classes/inheritance/override_without_base	07_classes/inheritance/override_without_base.cb	reject	"""CAT1006"""	conformance		sec:class-definitions sec:virtual-functions
+07_classes/inheritance/covariant_reference	07_classes/inheritance/covariant_reference.cb	run	"{""exit"":0}"	conformance		sec:class-definitions sec:virtual-functions
+07_classes/inheritance/covariant_unrelated_rejected	07_classes/inheritance/covariant_unrelated_rejected.cb	reject	"""CAT1006"""	conformance		sec:class-definitions sec:virtual-functions
+07_classes/nested_and_local_types/local_class_enum_alias	07_classes/nested_and_local_types/local_class_enum_alias.cb	run	"{""exit"":0}"	conformance		sec:nested-types sec:local-types
+07_classes/nested_and_local_types/local_type_outside_scope	07_classes/nested_and_local_types/local_type_outside_scope.cb	reject	"""CAT1006"""	conformance		sec:nested-types sec:local-types
+07_classes/nested_and_local_types/nested_types_and_alias	07_classes/nested_and_local_types/nested_types_and_alias.cb	run	"{""exit"":0}"	conformance		sec:nested-types sec:local-types
+07_classes/nested_and_local_types/private_nested_type	07_classes/nested_and_local_types/private_nested_type.cb	reject	"""CAT1006"""	conformance		sec:nested-types sec:local-types
+07_classes/nested_and_local_types/local_union_type	07_classes/nested_and_local_types/local_union_type.cb	run	"{""exit"":0}"	conformance		sec:nested-types sec:local-types
+07_classes/pointer_operators/pointer_operators	07_classes/pointer_operators/pointer_operators/main.cb	run	"{""exit"":0}"	conformance		sec:expressions sec:function-calls sec:return-statements
+07_classes/pointer_operators/pointer_operator_readonly	07_classes/pointer_operators/pointer_operators/readonly.cb	reject	"""CAT1006"""	conformance		sec:expressions sec:function-calls sec:return-statements
+07_classes/pointer_operators/pointer_operator_invalid_arrow	07_classes/pointer_operators/pointer_operators/invalid_arrow.cb	reject	"""CAT1006"""	conformance		sec:expressions sec:function-calls sec:return-statements
+07_classes/pointer_operators/pointer_operator_invalid_dot	07_classes/pointer_operators/pointer_operators/invalid_dot.cb	reject	"""CAT1006"""	conformance		sec:expressions sec:function-calls sec:return-statements
+07_classes/pointer_operators/pointer_operator_invalid_arity	07_classes/pointer_operators/pointer_operators/invalid_arity.cb	reject	"""CAT1006"""	conformance		sec:expressions sec:function-calls sec:return-statements
+07_classes/pointer_operators/pointer_operator_circular_arrow	07_classes/pointer_operators/pointer_operators/circular_arrow.cb	reject	"""CAT1006"""	conformance		sec:expressions sec:function-calls sec:return-statements
+07_classes/pointer_operators/pointer_operator_invalid_star_arity	07_classes/pointer_operators/pointer_operators/invalid_star_arity.cb	reject	"""CAT1006"""	conformance		sec:expressions sec:function-calls sec:return-statements
+07_classes/qualified_members/qualified_primitive_receiver	07_classes/qualified_members/qualified_primitive_receiver.cb	run	"{""exit"":0}"	conformance		sec:qualified-function-definitions sec:declarations
+07_classes/qualified_members/qualified_primitive_virtual	07_classes/qualified_members/qualified_primitive_virtual.cb	reject	"""CAT1006"""	conformance		sec:qualified-function-definitions sec:declarations
+07_classes/receivers/special_receivers	07_classes/receivers/special_receivers.cb	run	"{""exit"":0}"	conformance		sec:function-calls sec:type-specifiers sec:return-statements
+07_classes/receivers/ordinary_receiver	07_classes/receivers/ordinary_receiver.cb	run	"{""exit"":0}"	conformance		sec:function-calls sec:type-specifiers sec:return-statements
+07_classes/receivers/receiver_missing_marker	07_classes/receivers/receiver_missing_marker.cb	reject	"""CAT1006"""	conformance		sec:function-calls sec:type-specifiers sec:return-statements
+07_classes/receivers/receiver_extra_marker	07_classes/receivers/receiver_extra_marker.cb	reject	"""CAT1006"""	conformance		sec:function-calls sec:type-specifiers sec:return-statements
+07_classes/receivers/receiver_const	07_classes/receivers/receiver_const.cb	reject	"""CAT1006"""	conformance		sec:function-calls sec:type-specifiers sec:return-statements
+07_classes/receivers/deduced_mutable_body	07_classes/receivers/deduced_mutable_body.cb	run	"{""exit"":0}"	conformance		sec:function-calls sec:type-specifiers sec:return-statements
+07_classes/receivers/dependent_extra_marker	07_classes/receivers/dependent_extra_marker.cb	reject	"""CAT1006"""	conformance		sec:function-calls sec:type-specifiers sec:return-statements
+07_classes/receivers/readonly_receiver_body	07_classes/receivers/readonly_receiver_body.cb	reject	"""CAT1006"""	conformance		sec:function-calls sec:type-specifiers sec:return-statements
+07_classes/receivers/postfix_mutable_receiver	07_classes/receivers/postfix_mutable_receiver.cb	run	"{""exit"":0}"	conformance		sec:function-calls sec:type-specifiers sec:return-statements
+07_classes/receivers/temporary_mutable_receiver	07_classes/receivers/temporary_mutable_receiver.cb	run	"{""exit"":0}"	conformance		sec:function-calls sec:type-specifiers sec:return-statements
+08_lifetime/objects/empty_subobject_lifetimes	08_lifetime/objects/empty_subobject_lifetimes.cb	run	"{""exit"":0}"	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/destruction_responsibility_join	08_lifetime/objects/destruction_responsibility_join.cb	reject	"""CAT1006"""	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/relocated_identity_join	08_lifetime/objects/relocated_identity_join.cb	reject	"""CAT1006"""	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/relocated_identity_use	08_lifetime/objects/relocated_identity_use.cb	reject	"""CAT1006"""	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/responsibility_order	08_lifetime/objects/responsibility_order.cb	run	"{""exit"":0,""stdout"":""consume\nfirst\nsecond\nafter\n""}"	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/base_member_destruction_order	08_lifetime/objects/base_member_destruction_order.cb	run	"{""exit"":0,""stdout"":""owner\nsecond\nfirst\nbase\nafter\n""}"	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/responsibility_transfer	08_lifetime/objects/responsibility_transfer.cb	run	"{""exit"":0,""stdout"":""consume\ndestroy\nafter\n""}"	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/explicit_discharge	08_lifetime/objects/explicit_discharge.cb	run	"{""exit"":0,""stdout"":""destroy\nafter explicit\nafter scope\n""}"	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/member_order	08_lifetime/objects/member_order.cb	run	"{""exit"":0,""stdout"":""owner\nsecond\nfirst\n""}"	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/array_order	08_lifetime/objects/array_order.cb	run	"{""exit"":0,""stdout"":""three\ntwo\none\n""}"	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/temporary_cleanup	08_lifetime/objects/temporary_cleanup.cb	run	"{""exit"":0,""stdout"":""inspect\ndestroy\nafter\n""}"	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/abandonment	08_lifetime/objects/abandonment.cb	run	"{""exit"":0,""stdout"":""after\n""}"	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/surviving_subobjects	08_lifetime/objects/surviving_subobjects.cb	run	"{""exit"":0,""stdout"":""abandoned\n""}"	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/member_relocation	08_lifetime/objects/member_relocation.cb	run	"{""exit"":0,""stdout"":""move distinct\ndestroy 11\ndestroy 11\nrestored\ndestroy 11\n""}"	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/abandon_non_reference	08_lifetime/objects/abandon_non_reference.cb	reject	"""CAT1006"""	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/member_consumption	08_lifetime/objects/member_consumption.cb	run	"{""exit"":0,""stdout"":""accept\ndestroy\nafter\n""}"	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/conditional_discharge	08_lifetime/objects/conditional_discharge.cb	run	"{""exit"":0,""stdout"":""destroy\nleaving\nleaving\ndestroy\n""}"	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/multidimensional_array	08_lifetime/objects/multidimensional_array.cb	run	"{""exit"":0}"	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/array_zero_bound	08_lifetime/objects/array_zero_bound.cb	run	"{""exit"":0,""stdout"":""""}"	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/implicit_member_copy	08_lifetime/objects/implicit_member_copy.cb	reject	"""CAT1006"""	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/implicit_free_copy	08_lifetime/objects/implicit_free_copy.cb	reject	"""CAT1006"""	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/explicit_free_transfer	08_lifetime/objects/explicit_free_transfer.cb	run	"{""exit"":0,""stdout"":""accept\ndestroy\nafter\n""}"	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/constructor_no_default	08_lifetime/objects/constructor_no_default.cb	reject	"{""code"":""CAT1006"",""message"":""constructor""}"	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/constructor_explicit_default	08_lifetime/objects/constructor_explicit_default.cb	run	"{""exit"":0}"	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/constructor_private	08_lifetime/objects/constructor_private.cb	reject	"""CAT1006"""	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/constructor_private_expression	08_lifetime/objects/constructor_private_expression.cb	reject	"""CAT1006"""	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/constructor_private_defaulted	08_lifetime/objects/constructor_private_defaulted.cb	reject	"""CAT1006"""	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/constructor_deleted_default	08_lifetime/objects/constructor_deleted_default.cb	reject	"""CAT1006"""	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/constructor_member_no_default	08_lifetime/objects/constructor_member_no_default.cb	reject	"""CAT1006"""	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/program_storage	08_lifetime/objects/program_storage.cb	run	"{""exit"":0,""stdout"":""global constructed\nclass constructed\nmain\nlocal constructed\nmain done\nlocal destroyed\nclass destroyed\nglobal destroyed\n""}"	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/shared_lazy	08_lifetime/objects/shared_lazy.cb	run	"{""exit"":0,""stdout"":""""}"	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/shared_private	08_lifetime/objects/shared_private.cb	reject	"""CAT1006"""	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/global_duplicate	08_lifetime/objects/global_duplicate.cb	reject	"""CAT1006"""	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/global_pointer	08_lifetime/objects/global_pointer.cb	run	"{""exit"":0}"	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/shared_retry	08_lifetime/objects/shared_retry.cb	run	"{""exit"":0,""stdout"":""attempt\nattempt\nconstructed\nmain done\ndestroyed\n""}"	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/global_initialization	08_lifetime/objects/global_initialization.cb	run	"{""exit"":0}"	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/generated_explicit_copy	08_lifetime/objects/generated_explicit_copy.cb	run	"{""exit"":0}"	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/custom_explicit_copy	08_lifetime/objects/custom_explicit_copy.cb	run	"{""exit"":0}"	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/constructor_generated_copy	08_lifetime/objects/constructor_generated_copy.cb	run	"{""exit"":0}"	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/destructor_no_copy	08_lifetime/objects/destructor_no_copy.cb	reject	"""CAT1006"""	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/member_deleted_copy	08_lifetime/objects/member_deleted_copy.cb	reject	"""CAT1006"""	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/defaulted_copy	08_lifetime/objects/defaulted_copy.cb	run	"{""exit"":0}"	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/defaulted_move	08_lifetime/objects/defaulted_move.cb	run	"{""exit"":0}"	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/deleted_move	08_lifetime/objects/deleted_move.cb	reject	"""CAT1006"""	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/nontrivial_copy_inferred	08_lifetime/objects/nontrivial_copy_inferred.cb	reject	"""CAT1006"""	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/nontrivial_copy_return	08_lifetime/objects/nontrivial_copy_return.cb	reject	"""CAT1006"""	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/nontrivial_copy_assignment	08_lifetime/objects/nontrivial_copy_assignment.cb	reject	"""CAT1006"""	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/recursive_copy_rejected	08_lifetime/objects/recursive_copy_rejected.cb	reject	"""CAT1006"""	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/tagged_copy_move	08_lifetime/objects/tagged_copy_move.cb	run	"{""exit"":0}"	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/custom_implicit_copy	08_lifetime/objects/custom_implicit_copy.cb	run	"{""exit"":0}"	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/destructor_defaulted_copy	08_lifetime/objects/destructor_defaulted_copy.cb	run	"{""exit"":0}"	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/nested_array_abandonment	08_lifetime/objects/nested_array_abandonment.cb	run	"{""exit"":0,""stdout"":""after\n""}"	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/move_before_abandon	08_lifetime/objects/move_before_abandon.cb	run	"{""exit"":0}"	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/abandoned_array_use	08_lifetime/objects/abandoned_array_use.cb	reject	"""CAT1006"""	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/destructor_failure_escape	08_lifetime/objects/destructor_failure_escape.cb	reject	"""CAT1006"""	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/destructor_handled_failure	08_lifetime/objects/destructor_handled_failure.cb	run	"{""exit"":0}"	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/standalone_relinquishment_not_move	08_lifetime/objects/standalone_relinquishment_not_move.cb	run	"{""exit"":0}"	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/owning_array_move_before_abandon	08_lifetime/objects/owning_array_move_before_abandon.cb	run	"{""exit"":0}"	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/discard_result_active_payload	08_lifetime/objects/discard_result.cb	run	"{""exit"":0,""stdout"":""first\nsecond\ndone\n""}"	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+08_lifetime/objects/reconstructed_member_order	08_lifetime/objects/reconstructed_member_order.cb	run	"{""exit"":0}"	conformance		sec:objects sec:construction sec:destruction sec:destruction-responsibility sec:relocation-expressions sec:relocated-identities sec:storage-reuse
+09_failures/dispatch/dispatch_branch_sequence	09_failures/dispatch/dispatch_branch_sequence.cb	run	"{""exit"":0}"	conformance		sec:result-dispatch sec:constructor-failures sec:yield-statements
+09_failures/dispatch/dispatch_implicit_next	09_failures/dispatch/dispatch_implicit_next.cb	reject	"""CAT1006"""	conformance		sec:result-dispatch sec:constructor-failures sec:yield-statements
+09_failures/dispatch/dispatch_implicit_end	09_failures/dispatch/dispatch_implicit_end.cb	reject	"""CAT1006"""	conformance		sec:result-dispatch sec:constructor-failures sec:yield-statements
+09_failures/dispatch/dispatch_nested_break	09_failures/dispatch/dispatch_nested_break.cb	reject	"""CAT1006"""	conformance		sec:result-dispatch sec:constructor-failures sec:yield-statements
+09_failures/dispatch/dispatch_conditional_completion	09_failures/dispatch/dispatch_conditional_completion.cb	reject	"""CAT1006"""	conformance		sec:result-dispatch sec:constructor-failures sec:yield-statements
+09_failures/dispatch/dispatch_branch_cleanup	09_failures/dispatch/dispatch_branch_cleanup.cb	run	"{""exit"":0,""stdout"":""handler\nlocal\nafter\n""}"	conformance		sec:result-dispatch sec:constructor-failures sec:yield-statements
+09_failures/dispatch/dispatch_void_termination	09_failures/dispatch/dispatch_void_termination.cb	run	"{""exit"":0}"	conformance		sec:result-dispatch sec:constructor-failures sec:yield-statements
+09_failures/dispatch/partial_construction_cleanup	09_failures/dispatch/partial_construction_cleanup.cb	run	"{""exit"":0,""stdout"":""second\nfirst\n""}"	conformance		sec:result-dispatch sec:constructor-failures sec:yield-statements
+09_failures/dispatch/cleanup_before_dispatch	09_failures/dispatch/cleanup_before_dispatch.cb	run	"{""exit"":0,""stdout"":""second\nfirst\nhandler\n""}"	conformance		sec:result-dispatch sec:constructor-failures sec:yield-statements
+09_failures/dispatch/construction_failure_propagation	09_failures/dispatch/construction_failure_propagation.cb	run	"{""exit"":0,""stdout"":""second\nfirst\n""}"	conformance		sec:result-dispatch sec:constructor-failures sec:yield-statements
+09_failures/dispatch/fallible_move	09_failures/dispatch/fallible_move.cb	run	"{""exit"":0,""stdout"":""source destroyed\nhandled\n""}"	conformance		sec:result-dispatch sec:constructor-failures sec:yield-statements
+09_failures/dispatch/typed_construction	09_failures/dispatch/typed_construction.cb	run	"{""exit"":0,""stdout"":""second\nfirst\nhandler\n""}"	conformance		sec:result-dispatch sec:constructor-failures sec:yield-statements
+09_failures/dispatch/owning_constructor_payload	09_failures/dispatch/owning_constructor_payload.cb	run	"{""exit"":0,""stdout"":""direct handler\npayload destroyed\ninferred handler\npayload destroyed\npropagated handler\npayload destroyed\nowner destroyed\nowner destroyed\n""}"	conformance		sec:result-dispatch sec:constructor-failures sec:yield-statements
+09_failures/dispatch/payload_copy_move	09_failures/dispatch/payload_copy_move.cb	run	"{""exit"":0,""stdout"":""copy\ndestroy\ndestroy\nmove\ndestroy\ndestroy\n""}"	conformance		sec:result-dispatch sec:constructor-failures sec:yield-statements
+09_failures/dispatch/unbraced_constructor	09_failures/dispatch/unbraced_constructor.cb	run	"{""exit"":0,""stdout"":""inferred\ndestroy\ndirect\ndestroy\nyield\ndestroy\n""}"	conformance		sec:result-dispatch sec:constructor-failures sec:yield-statements
+09_failures/dispatch/combined_result_propagation	09_failures/dispatch/combined_result_propagation.cb	run	"{""exit"":0}"	conformance		sec:result-dispatch sec:constructor-failures sec:yield-statements
+09_failures/dispatch/combined_missing_ordinary	09_failures/dispatch/combined_missing_ordinary.cb	reject	"""CAT1006"""	conformance		sec:result-dispatch sec:constructor-failures sec:yield-statements
+09_failures/dispatch/combined_incompatible_failure	09_failures/dispatch/combined_incompatible_failure.cb	reject	"""CAT1006"""	conformance		sec:result-dispatch sec:constructor-failures sec:yield-statements
+09_failures/dispatch/separate_channel_defaults	09_failures/dispatch/separate_channel_defaults.cb	run	"{""exit"":0}"	conformance		sec:result-dispatch sec:constructor-failures sec:yield-statements
+09_failures/dispatch/overlapping_channel_defaults	09_failures/dispatch/overlapping_channel_defaults.cb	reject	"""CAT1006"""	conformance		sec:result-dispatch sec:constructor-failures sec:yield-statements
+09_failures/dispatch/failure_payload_construction_fails	09_failures/dispatch/failure_payload_construction_fails.cb	run	"{""exit"":0}"	conformance		sec:result-dispatch sec:constructor-failures sec:yield-statements
+09_failures/dispatch/array_element_construction_failure	09_failures/dispatch/array_element_construction_failure.cb	run	"{""exit"":0}"	conformance		sec:result-dispatch sec:constructor-failures sec:yield-statements
+09_failures/dispatch/raised_payload_relinquishment	09_failures/dispatch/raised_payload_relinquishment.cb	run	"{""exit"":0}"	conformance		sec:result-dispatch sec:constructor-failures sec:yield-statements
+09_failures/dispatch/fallible_move_partial_destination	09_failures/dispatch/fallible_move_partial_destination.cb	run	"{""exit"":0}"	conformance		sec:result-dispatch sec:constructor-failures sec:yield-statements
+09_failures/dispatch/fallible_move_partial_source	09_failures/dispatch/fallible_move_partial_source.cb	run	"{""exit"":0}"	conformance		sec:result-dispatch sec:constructor-failures sec:yield-statements
+09_failures/dispatch/dispatch_typed_default_return	09_failures/dispatch/default_return.cb	run	"{""exit"":0}"	conformance		sec:result-dispatch sec:constructor-failures sec:yield-statements
+09_failures/dispatch/dispatch_default_invalid_instantiation	09_failures/dispatch/default_unhandled.cb	reject	"""CAT1006"""	conformance		sec:result-dispatch sec:constructor-failures sec:yield-statements
+09_failures/dispatch/dispatch_default_void_binding	09_failures/dispatch/default_void.cb	reject	"""CAT1006"""	conformance		sec:result-dispatch sec:constructor-failures sec:yield-statements
+09_failures/dispatch/dispatch_duplicate_default	09_failures/dispatch/duplicate_default.cb	reject	"""CAT1006"""	conformance		sec:result-dispatch sec:constructor-failures sec:yield-statements
+09_failures/dispatch/dispatch_unused_default	09_failures/dispatch/unused_default.cb	run	"{""exit"":0}"	conformance		sec:result-dispatch sec:constructor-failures sec:yield-statements
+09_failures/dispatch/dispatch_typed_default_failure	09_failures/dispatch/default_failure.cb	run	"{""exit"":0}"	conformance		sec:result-dispatch sec:constructor-failures sec:yield-statements
+09_failures/dispatch/dispatch_typed_default_raise	09_failures/dispatch/default_raise.cb	run	"{""exit"":0}"	conformance		sec:result-dispatch sec:constructor-failures sec:yield-statements
+09_failures/function_types/function_pointer_failure_match	09_failures/function_types/function_pointer_failure_match.cb	run	"{""exit"":0}"	conformance		sec:types sec:return-forms sec:constructor-failures
+09_failures/function_types/function_pointer_failure_widen	09_failures/function_types/function_pointer_failure_widen.cb	reject	"""CAT1006"""	conformance		sec:types sec:return-forms sec:constructor-failures
+09_failures/function_types/function_pointer_failure_drop	09_failures/function_types/function_pointer_failure_drop.cb	reject	"""CAT1006"""	conformance		sec:types sec:return-forms sec:constructor-failures
+09_failures/function_types/function_pointer_ordinary_widen	09_failures/function_types/function_pointer_ordinary_widen.cb	reject	"""CAT1006"""	conformance		sec:types sec:return-forms sec:constructor-failures
+09_failures/inference/positions	09_failures/inference/positions.cb	run	"{""exit"":0}"	conformance		sec:return-forms sec:return-statements sec:raise-statements
+09_failures/inference/handled	09_failures/inference/handled.cb	run	"{""exit"":0}"	conformance		sec:return-forms sec:return-statements sec:raise-statements
+09_failures/inference/handler_failure	09_failures/inference/handler_failure.cb	run	"{""exit"":0}"	conformance		sec:return-forms sec:return-statements sec:raise-statements
+09_failures/inference/constructors	09_failures/inference/constructors.cb	run	"{""exit"":0,""stdout"":""cleanup\nhandler\n""}"	conformance		sec:return-forms sec:return-statements sec:raise-statements
+09_failures/inference/ordinary_propagation	09_failures/inference/ordinary_propagation.cb	run	"{""exit"":0}"	conformance		sec:return-forms sec:return-statements sec:raise-statements
+09_failures/inference/missing_failure	09_failures/inference/missing_failure.cb	reject	"""CAT1006"""	conformance		sec:return-forms sec:return-statements sec:raise-statements
+09_failures/inference/move_failure	09_failures/inference/move_failure.cb	run	"{""exit"":0}"	conformance		sec:return-forms sec:return-statements sec:raise-statements
+09_failures/inference/recursive	09_failures/inference/recursive.cb	run	"{""exit"":0}"	conformance		sec:return-forms sec:return-statements sec:raise-statements
+09_failures/inference/standalone_return_single	09_failures/inference/standalone_return_single.cb	run	"{""exit"":0}"	conformance		sec:return-forms sec:return-statements sec:raise-statements
+09_failures/inference/standalone_return_alternatives	09_failures/inference/standalone_return_alternatives.cb	run	"{""exit"":0}"	conformance		sec:return-forms sec:return-statements sec:raise-statements
+09_failures/inference/standalone_return_void	09_failures/inference/standalone_return_void.cb	run	"{""exit"":0}"	conformance		sec:return-forms sec:return-statements sec:raise-statements
+09_failures/inference/standalone_return_and_failure	09_failures/inference/standalone_return_and_failure.cb	run	"{""exit"":0}"	conformance		sec:return-forms sec:return-statements sec:raise-statements
+09_failures/inference/overlapping_channels	09_failures/inference/overlapping_channels.cb	reject	"""CAT1006"""	conformance		sec:return-forms sec:return-statements sec:raise-statements
+09_failures/inference/alias_overlap	09_failures/inference/alias_overlap.cb	reject	"""CAT1006"""	conformance		sec:return-forms sec:return-statements sec:raise-statements
+09_failures/inference/failure_only_overload	09_failures/inference/failure_only_overload.cb	reject	"""CAT1006"""	conformance		sec:return-forms sec:return-statements sec:raise-statements
+09_failures/inference/singleton_mixed_return	09_failures/inference/singleton_mixed_return.cb	run	"{""exit"":0}"	conformance		sec:return-forms sec:return-statements sec:raise-statements
+09_failures/inference/unreachable_return_inference	09_failures/inference/unreachable_return_inference.cb	run	"{""exit"":0}"	conformance		sec:return-forms sec:return-statements sec:raise-statements
+09_failures/inference/unreachable_raise_inference	09_failures/inference/unreachable_raise_inference.cb	run	"{""exit"":0}"	conformance		sec:return-forms sec:return-statements sec:raise-statements
+09_failures/inference/recursive_result_seed	09_failures/inference/recursive_result_seed.cb	run	"{""exit"":0}"	conformance		sec:return-forms sec:return-statements sec:raise-statements
+09_failures/inference/recursive_result_no_seed	09_failures/inference/recursive_result_no_seed.cb	reject	"""CAT1006"""	conformance		sec:return-forms sec:return-statements sec:raise-statements
+09_failures/operators/fallible_arrow_tagged_union_dispatch	09_failures/operators/arrow_failure/main.cb	run	"{""exit"":0}"	conformance		sec:result-dispatch sec:constructor-failures sec:raise-statements
+10_composition/associated_blocks/constructor	10_composition/associated_blocks/constructor.cb	run	"{""exit"":0}"	conformance		sec:scope-blocks sec:full-expressions sec:scope-exit
+10_composition/associated_blocks/factory_return	10_composition/associated_blocks/factory_return.cb	run	"{""exit"":0}"	conformance		sec:scope-blocks sec:full-expressions sec:scope-exit
+10_composition/associated_blocks/standalone_order	10_composition/associated_blocks/standalone_order.cb	run	"{""exit"":0}"	conformance		sec:scope-blocks sec:full-expressions sec:scope-exit
+10_composition/associated_blocks/nested	10_composition/associated_blocks/nested.cb	run	"{""exit"":0}"	conformance		sec:scope-blocks sec:full-expressions sec:scope-exit
+10_composition/associated_blocks/parser	10_composition/associated_blocks/parser.cb	run	"{""exit"":0}"	conformance		sec:scope-blocks sec:full-expressions sec:scope-exit
+10_composition/associated_blocks/early_return	10_composition/associated_blocks/early_return.cb	run	"{""exit"":0}"	conformance		sec:scope-blocks sec:full-expressions sec:scope-exit
+10_composition/associated_blocks/loop_exit	10_composition/associated_blocks/loop_exit.cb	run	"{""exit"":0}"	conformance		sec:scope-blocks sec:full-expressions sec:scope-exit
+10_composition/associated_blocks/short_circuit	10_composition/associated_blocks/short_circuit.cb	run	"{""exit"":0}"	conformance		sec:scope-blocks sec:full-expressions sec:scope-exit
+10_composition/associated_blocks/void_operand	10_composition/associated_blocks/void_operand.cb	reject	"""CAT1006"""	conformance		sec:scope-blocks sec:full-expressions sec:scope-exit
+10_composition/associated_blocks/scalar_operand	10_composition/associated_blocks/scalar_operand.cb	reject	"""CAT1006"""	conformance		sec:scope-blocks sec:full-expressions sec:scope-exit
+10_composition/associated_blocks/borrowed_operand	10_composition/associated_blocks/borrowed_operand.cb	reject	"""CAT1006"""	conformance		sec:scope-blocks sec:full-expressions sec:scope-exit
+10_composition/associated_blocks/pointer_operand	10_composition/associated_blocks/pointer_operand.cb	reject	"""CAT1006"""	conformance		sec:scope-blocks sec:full-expressions sec:scope-exit
+10_composition/associated_blocks/private_member	10_composition/associated_blocks/private_member.cb	reject	"""CAT1006"""	conformance		sec:scope-blocks sec:full-expressions sec:scope-exit
+10_composition/associated_blocks/private_field	10_composition/associated_blocks/private_field.cb	reject	"""CAT1006"""	conformance		sec:scope-blocks sec:full-expressions sec:scope-exit
+10_composition/associated_blocks/outside_this	10_composition/associated_blocks/outside_this.cb	reject	"""CAT1006"""	conformance		sec:scope-blocks sec:full-expressions sec:scope-exit
+10_composition/associated_blocks/immutable_alias	10_composition/associated_blocks/immutable_alias.cb	reject	"""CAT1006"""	conformance		sec:scope-blocks sec:full-expressions sec:scope-exit
+10_composition/associated_blocks/value_exit	10_composition/associated_blocks/value_exit.cb	run	"{""exit"":0}"	conformance		sec:scope-blocks sec:full-expressions sec:scope-exit
+10_composition/associated_blocks/explicit_destruction	10_composition/associated_blocks/explicit_destruction.cb	reject	"""CAT1006"""	conformance		sec:scope-blocks sec:full-expressions sec:scope-exit
+10_composition/associated_blocks/relocation	10_composition/associated_blocks/relocation.cb	reject	"""CAT1006"""	conformance		sec:scope-blocks sec:full-expressions sec:scope-exit
+10_composition/associated_blocks/borrow_argument	10_composition/associated_blocks/borrow_argument.cb	run	"{""exit"":0}"	conformance		sec:scope-blocks sec:full-expressions sec:scope-exit
+10_composition/associated_blocks/chain	10_composition/associated_blocks/chain.cb	run	"{""exit"":0}"	conformance		sec:scope-blocks sec:full-expressions sec:scope-exit
+10_composition/associated_blocks/failure_exit	10_composition/associated_blocks/failure_exit.cb	run	"{""exit"":0}"	conformance		sec:scope-blocks sec:full-expressions sec:scope-exit
+10_composition/associated_blocks/reference_operand	10_composition/associated_blocks/reference_operand.cb	reject	"""CAT1006"""	conformance		sec:scope-blocks sec:full-expressions sec:scope-exit
+10_composition/associated_blocks/missing_declaration_semicolon	10_composition/associated_blocks/missing_declaration_semicolon.cb	reject	"""CAT1003"""	conformance		sec:scope-blocks sec:full-expressions sec:scope-exit
+10_composition/associated_blocks/retained_raise_cleanup	10_composition/associated_blocks/retained_raise_cleanup.cb	run	"{""exit"":0}"	conformance		sec:scope-blocks sec:full-expressions sec:scope-exit
+10_composition/lambdas/captureless	10_composition/lambdas/captureless.cb	run	"{""exit"":0}"	conformance		sec:lambda-expressions sec:full-expressions
+10_composition/lambdas/captures	10_composition/lambdas/captures.cb	run	"{""exit"":0}"	conformance		sec:lambda-expressions sec:full-expressions
+10_composition/lambdas/capturing_pointer	10_composition/lambdas/capturing_pointer.cb	reject	"""CAT1006"""	conformance		sec:lambda-expressions sec:full-expressions
+10_composition/lambdas/default_relocation	10_composition/lambdas/default_relocation.cb	reject	"""CAT1006"""	conformance		sec:lambda-expressions sec:full-expressions
+10_composition/lambdas/duplicate_capture	10_composition/lambdas/duplicate_capture.cb	reject	"""CAT1006"""	conformance		sec:lambda-expressions sec:full-expressions
+10_composition/lambdas/explicit_copy	10_composition/lambdas/explicit_copy.cb	run	"{""exit"":0}"	conformance		sec:lambda-expressions sec:full-expressions
+10_composition/lambdas/immutable_capture	10_composition/lambdas/immutable_capture.cb	reject	"""CAT1006"""	conformance		sec:lambda-expressions sec:full-expressions
+10_composition/lambdas/heterogeneous_result	10_composition/lambdas/heterogeneous_result.cb	run	"{""exit"":0}"	conformance		sec:lambda-expressions sec:full-expressions
+10_composition/lambdas/lifetime	10_composition/lambdas/lifetime.cb	run	"{""exit"":0}"	conformance		sec:lambda-expressions sec:full-expressions
+10_composition/lambdas/mutable_receiver	10_composition/lambdas/mutable_receiver.cb	reject	"""CAT1006"""	conformance		sec:lambda-expressions sec:full-expressions
+10_composition/lambdas/nested	10_composition/lambdas/nested.cb	run	"{""exit"":0}"	conformance		sec:lambda-expressions sec:full-expressions
+10_composition/lambdas/noncopyable_capture	10_composition/lambdas/noncopyable_capture.cb	reject	"""CAT1006"""	conformance		sec:lambda-expressions sec:full-expressions
+10_composition/lambdas/relocated_source	10_composition/lambdas/relocated_source.cb	reject	"""CAT1006"""	conformance		sec:lambda-expressions sec:full-expressions
+10_composition/lambdas/uncaptured	10_composition/lambdas/uncaptured.cb	reject	"""CAT1006"""	conformance		sec:lambda-expressions sec:full-expressions
+10_composition/lambdas/void_result	10_composition/lambdas/void_result.cb	reject	"""CAT1006"""	conformance		sec:lambda-expressions sec:full-expressions
+10_composition/lambdas/temporary_cleanup	10_composition/lambdas/temporary_cleanup.cb	run	"{""exit"":0}"	conformance		sec:lambda-expressions sec:full-expressions
+11_modules/imports/class_provider/private_by_value	11_modules/imports/class_provider/private_by_value.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:class-definitions sec:object-representation
+11_modules/imports/class_provider/representation_linux	11_modules/imports/class_provider/representation_linux.cb	run	"{""exit"":0}"	implementation		sec:source-files-and-modules sec:class-definitions sec:object-representation
+11_modules/imports/class_provider/representation_windows	11_modules/imports/class_provider/representation_windows.cb	run	"{""exit"":0}"	implementation		sec:source-files-and-modules sec:class-definitions sec:object-representation
+11_modules/imports/class_provider/hidden_layout_diagnostic	11_modules/imports/class_provider/hidden_layout_diagnostic.cb	reject	"{""code"":""CAT1006"",""message"":""class definition is not visible""}"	conformance		sec:source-files-and-modules sec:class-definitions sec:object-representation
+11_modules/imports/class_provider/class_provider_linux	11_modules/imports/class_provider/main.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:class-definitions sec:object-representation
+11_modules/imports/class_provider/class_provider_windows	11_modules/imports/class_provider/alternate.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:class-definitions sec:object-representation
+11_modules/imports/class_provider/class_provider_conflict	11_modules/imports/class_provider/conflict.cb	reject	"""CAT1006"""	conformance		sec:source-files-and-modules sec:class-definitions sec:object-representation
+11_modules/imports/class_provider/class_provider_redeclaration	11_modules/imports/class_provider/redeclared.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:class-definitions sec:object-representation
+11_modules/imports/import_reexports_registered_source	11_modules/imports/reexports_registered_source/main.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/import_after_include	11_modules/imports/import_after_include/main.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/include_does_not_make_declarations_visible	11_modules/imports/include_does_not_make_declarations_visible/main.cb	reject	"""CAT1006"""	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/import_exposes_only_exports	11_modules/imports/import_exposes_only_exports/main.cb	reject	"""CAT1006"""	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/import_visible_before_directive	11_modules/imports/import_visible_throughout_file/main.cb	reject	"""CAT1006"""	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/multiple_imported_sources	11_modules/imports/multiple_imports/main.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/nested_class_provider	11_modules/imports/nested_class/main.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/nested_class_duplicate	11_modules/imports/nested_class/duplicate.cb	reject	"""CAT1006"""	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/nested_class_incomplete	11_modules/imports/nested_class/incomplete.cb	reject	"""CAT1006"""	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/nested_class_inline	11_modules/imports/nested_class/inline.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_repeat_empty	11_modules/imports/visibility/repeat_empty/main.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_repeat_definition_identity	11_modules/imports/visibility/repeat_definition_identity/main.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_repeat_import	11_modules/imports/visibility/repeat_import/main.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_canonical_path_identity	11_modules/imports/visibility/canonical_path_identity/main.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_distinct_function_definitions	11_modules/imports/visibility/distinct_function_definitions/main.cb	reject	"""CAT1006"""	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_distinct_class_definitions	11_modules/imports/visibility/distinct_class_definitions/main.cb	reject	"""CAT1006"""	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_repeated_declarations	11_modules/imports/visibility/repeated_declarations/main.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_repeated_declarations_address	11_modules/imports/visibility/repeated_declarations/prototypes_only.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_repeated_foreign_declarations	11_modules/imports/visibility/repeated_declarations/foreign.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/odr_repeated_native_definitions	11_modules/imports/visibility/repeated_declarations/duplicate_definition.cb	reject	"{""code"":""CAT1006"",""message"":""ODR violation""}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_diamond_registration	11_modules/imports/visibility/diamond_registration/main.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_import_without_registration	11_modules/imports/visibility/import_without_registration/main.cb	reject	"""CAT1006"""	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_import_before_registration	11_modules/imports/visibility/import_before_registration/main.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_ordinary_import_not_transitive	11_modules/imports/visibility/ordinary_import_not_transitive/main.cb	reject	"""CAT1006"""	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_reexport_cycle	11_modules/imports/visibility/reexport_cycle/main.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_module_aggregate	11_modules/imports/visibility/module_aggregate/main.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_module_registration_only	11_modules/imports/visibility/module_registration_only/main.cb	reject	"""CAT1006"""	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_module_body_not_file_import	11_modules/imports/visibility/module_body_not_file_import/main.cb	reject	"""CAT1006"""	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_module_unknown	11_modules/imports/visibility/module_unknown/main.cb	reject	"""CAT1006"""	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_module_repeat	11_modules/imports/visibility/module_repeat/main.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_module_composition	11_modules/imports/visibility/module_composition/main.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_module_cycle	11_modules/imports/visibility/module_cycle/main.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_module_not_namespace	11_modules/imports/visibility/module_not_namespace/main.cb	reject	"""CAT1006"""	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_module_direct	11_modules/imports/visibility/module_direct/main.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_module_direct_unimported	11_modules/imports/visibility/module_direct_unimported/main.cb	reject	"""CAT1006"""	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_module_context_isolation	11_modules/imports/visibility/module_context_isolation/main.cb	reject	"""CAT1006"""	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_module_namespace	11_modules/imports/visibility/module_namespace/main.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_module_namespace_explicit	11_modules/imports/visibility/module_namespace_explicit/main.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_module_namespace_shorthand	11_modules/imports/visibility/module_namespace_explicit/shorthand.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_module_namespace_private	11_modules/imports/visibility/module_namespace_private/main.cb	reject	"""CAT1006"""	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_module_namespace_no_qualifier	11_modules/imports/visibility/module_namespace_no_qualifier/main.cb	reject	"""CAT1006"""	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_module_type_direct	11_modules/imports/visibility/module_type_direct/main.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_module_file_isolation	11_modules/imports/visibility/module_file_isolation/main.cb	reject	"""CAT1006"""	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_module_import_composition	11_modules/imports/visibility/module_import_composition/main.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_module_namespace_reexport	11_modules/imports/visibility/module_namespace_reexport/main.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_multiple_namespace_contexts	11_modules/imports/visibility/multiple_namespace_contexts/main.cb	run	"{""exit"":0}"	draft		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_multiple_namespace_contexts_isolation	11_modules/imports/visibility/multiple_namespace_contexts/isolation.cb	reject	"""CAT1006"""	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_module_namespace_unimported	11_modules/imports/visibility/module_namespace_unimported/main.cb	reject	"""CAT1006"""	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_module_namespace_nested	11_modules/imports/visibility/module_namespace_nested/main.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_module_namespace_nested_aggregate	11_modules/imports/visibility/module_namespace_nested_aggregate/main.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_module_namespace_nested_isolation	11_modules/imports/visibility/module_namespace_nested_isolation/main.cb	reject	"""CAT1006"""	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_namespace_reopen	11_modules/imports/visibility/namespace_reopen/main.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_namespace_export	11_modules/imports/visibility/namespace_export/main.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_namespace_missing_qualifier	11_modules/imports/visibility/namespace_missing_qualifier/main.cb	reject	"""CAT1006"""	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_namespace_qualified_definition	11_modules/imports/visibility/namespace_qualified_definition/main.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_qualified_class_missing_namespace	11_modules/imports/visibility/qualified_class_missing_namespace/main.cb	reject	"""CAT1006"""	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_no_adl	11_modules/imports/visibility/no_adl/main.cb	reject	"""CAT1006"""	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_qualified_call	11_modules/imports/visibility/qualified_call/main.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_template_argument_at_use	11_modules/imports/visibility/template_argument_at_use/main.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_template_argument_not_visible	11_modules/imports/visibility/template_argument_not_visible/main.cb	reject	"""CAT1006"""	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_template_argument_local	11_modules/imports/visibility/template_argument_local/main.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_template_definition_scope	11_modules/imports/visibility/template_definition_scope/main.cb	reject	"""CAT1006"""	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_template_private_helper	11_modules/imports/visibility/template_private_helper/main.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/visibility_nested_module_direct	11_modules/imports/visibility/nested_module_direct/main.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/namespace_lexical_parent	11_modules/imports/visibility/lexical_parent/main.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/namespace_sibling_isolation	11_modules/imports/visibility/sibling_isolation/main.cb	reject	"""CAT1006"""	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/odr_overload_distinct_signatures	11_modules/imports/visibility/overload_signatures/main.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/odr_same_file_duplicate	11_modules/imports/visibility/same_file_duplicate/main.cb	reject	"{""code"":""CAT1006"",""message"":""ODR violation""}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/module_nested_sibling_isolation	11_modules/imports/visibility/nested_sibling/main.cb	reject	"""CAT1006"""	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/odr_same_file_duplicate_unused	11_modules/imports/visibility/same_file_duplicate/unused.cb	reject	"{""code"":""CAT1006"",""message"":""ODR violation""}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/namespace_lexical_global	11_modules/imports/visibility/lexical_global/main.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/namespace_lexical_hiding	11_modules/imports/visibility/lexical_hiding/main.cb	reject	"""CAT1006"""	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/circular_module_pointer_layout	11_modules/imports/circular_layout/main.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/circular_module_value_layout	11_modules/imports/circular_value_layout/main.cb	reject	"{""code"":""CAT1006"",""message"":""circular class layout dependency""}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/circular_library_contract_clean_build	11_modules/imports/circular_library_contract/main.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/missing_class_import	11_modules/imports/missing_module/main.cb	reject	"{""code"":""CAT1006"",""message"":""import <sample>;""}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/missing_function_import	11_modules/imports/missing_module/function.cb	reject	"{""code"":""CAT1006"",""message"":""import <sample>;""}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/imported_constructor_literals	11_modules/imports/missing_module/visible.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/opaque_enum	11_modules/imports/opaque_enum/main.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/opaque_enum_hidden	11_modules/imports/opaque_enum/hidden.cb	reject	"""CAT1006"""	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/export_scopes	11_modules/imports/declaration_scopes/main.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/export_scopes_hidden	11_modules/imports/declaration_scopes/hidden.cb	reject	"""CAT1006"""	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+11_modules/imports/imported_alias_payload_library	11_modules/imports/alias_payload_library/main.cb	run	"{""exit"":0}"	conformance		sec:source-files-and-modules sec:scopes sec:build-and-frontends sec:templates
+12_generics/concepts/logical_ordering	12_generics/concepts/logical_ordering.cb	run	"{""exit"":0}"	conformance		sec:concepts sec:templates sec:function-template-ordering
+12_generics/concepts/constraint_equivalence	12_generics/concepts/constraint_equivalence.cb	run	"{""exit"":0}"	conformance		sec:concepts sec:templates sec:function-template-ordering
+12_generics/concepts/coinductive_evaluation	12_generics/concepts/coinductive_evaluation.cb	run	"{""exit"":0}"	conformance		sec:concepts sec:templates sec:function-template-ordering
+12_generics/concepts/evaluation_scope	12_generics/concepts/evaluation_scope/main.cb	run	"{""exit"":0}"	conformance		sec:concepts sec:templates sec:function-template-ordering
+12_generics/concepts/forward_concept	12_generics/concepts/forward_concept.cb	run	"{""exit"":0}"	conformance		sec:concepts sec:templates sec:function-template-ordering
+12_generics/concepts/recursive_missing	12_generics/concepts/recursive_missing.cb	reject	"""CAT1009"""	conformance		sec:concepts sec:templates sec:function-template-ordering
+12_generics/concepts/repeated_evaluation	12_generics/concepts/repeated_evaluation.cb	run	"{""exit"":0}"	conformance		sec:concepts sec:templates sec:function-template-ordering
+12_generics/concepts/constructible	12_generics/concepts/constructible.cb	run	"{""exit"":0}"	conformance		sec:concepts sec:templates sec:function-template-ordering
+12_generics/concepts/concept_single_constrained_witness	12_generics/concepts/concept_single_constrained_witness.cb	run	"{""exit"":0}"	conformance		sec:concepts sec:templates sec:function-template-ordering
+12_generics/concepts/concept_matching	12_generics/concepts/matching.cb	run	"{""exit"":0}"	conformance		sec:concepts sec:templates sec:function-template-ordering
+12_generics/concepts/concept_fallback	12_generics/concepts/fallback.cb	run	"{""exit"":0}"	conformance		sec:concepts sec:templates sec:function-template-ordering
+12_generics/concepts/concept_deleted	12_generics/concepts/deleted.cb	reject	"{""code"":""CAT1009"",""message"":""matching operation is deleted""}"	conformance		sec:concepts sec:templates sec:function-template-ordering
+12_generics/concepts/concept_ambiguous	12_generics/concepts/ambiguous.cb	reject	"{""code"":""CAT1009"",""message"":""matching operations are ambiguous""}"	conformance		sec:concepts sec:templates sec:function-template-ordering
+12_generics/concepts/concept_definition_scope	12_generics/concepts/definition_scope/main.cb	reject	"{""code"":""CAT1009"",""message"":""no accessible operation""}"	conformance		sec:concepts sec:templates sec:function-template-ordering
+12_generics/concepts/concept_wrong_parameter	12_generics/concepts/wrong_parameter.cb	reject	"{""code"":""CAT1009"",""message"":""ordinary parameter types do not match""}"	conformance		sec:concepts sec:templates sec:function-template-ordering
+12_generics/concepts/concept_environment	12_generics/concepts/environment.cb	run	"{""exit"":0}"	conformance		sec:concepts sec:templates sec:function-template-ordering
+12_generics/concepts/concept_named_valid	12_generics/concepts/named_valid.cb	run	"{""exit"":0}"	conformance		sec:concepts sec:templates sec:function-template-ordering
+12_generics/concepts/concept_named_missing	12_generics/concepts/named_missing.cb	reject	"{""code"":""CAT1009"",""message"":""no accessible operation""}"	conformance		sec:concepts sec:templates sec:function-template-ordering
+12_generics/concepts/concept_named_wrong_parameter	12_generics/concepts/named_wrong_parameter.cb	reject	"{""code"":""CAT1009"",""message"":""ordinary parameter types do not match""}"	conformance		sec:concepts sec:templates sec:function-template-ordering
+12_generics/concepts/concept_named_wrong_return	12_generics/concepts/named_wrong_return.cb	reject	"{""code"":""CAT1009"",""message"":""return form does not match""}"	conformance		sec:concepts sec:templates sec:function-template-ordering
+12_generics/concepts/concept_named_wrong_mutability	12_generics/concepts/named_wrong_mutability.cb	reject	"{""code"":""CAT1009"",""message"":""receiver mutability does not match""}"	conformance		sec:concepts sec:templates sec:function-template-ordering
+12_generics/concepts/concept_named_unknown_type	12_generics/concepts/named_unknown_type.cb	reject	"{""code"":""CAT1006"",""message"":""failure""}"	conformance		sec:concepts sec:templates sec:function-template-ordering
+12_generics/concepts/concept_named_unknown_concept	12_generics/concepts/named_unknown_concept.cb	reject	"{""code"":""CAT1006"",""message"":""unknown concept""}"	conformance		sec:concepts sec:templates sec:function-template-ordering
+12_generics/concepts/concept_named_wrong_arity	12_generics/concepts/named_wrong_arity.cb	reject	"{""code"":""CAT1006"",""message"":""incorrect concept template argument count""}"	conformance		sec:concepts sec:templates sec:function-template-ordering
+12_generics/concepts/concept_named_io	12_generics/concepts/named_io.cb	run	"{""exit"":0}"	conformance		sec:concepts sec:templates sec:function-template-ordering
+12_generics/concepts/concept_named_free	12_generics/concepts/named_free.cb	run	"{""exit"":0}"	conformance		sec:concepts sec:templates sec:function-template-ordering
+12_generics/concepts/concept_named_free_mutability	12_generics/concepts/named_free_mutability.cb	reject	"{""code"":""CAT1009"",""message"":""parameter mutability does not match""}"	conformance		sec:concepts sec:templates sec:function-template-ordering
+12_generics/concepts/concept_non_template_constraint	12_generics/concepts/non_template_constraint.cb	run	"{""exit"":0}"	conformance		sec:concepts sec:templates sec:function-template-ordering
+12_generics/concepts/concept_non_template_constraint_reject	12_generics/concepts/non_template_constraint_reject.cb	reject	"""CAT1006"""	conformance		sec:concepts sec:templates sec:function-template-ordering
+12_generics/concepts/concept_any_failure	12_generics/concepts/concept_any_failure.cb	run	"{""exit"":0}"	conformance		sec:concepts sec:templates sec:function-template-ordering
+12_generics/lambdas/generic	12_generics/lambdas/generic.cb	run	"{""exit"":0}"	conformance		sec:lambda-expressions sec:templates
+12_generics/lambdas/generic_callable	12_generics/lambdas/generic_callable.cb	run	"{""exit"":0}"	conformance		sec:lambda-expressions sec:templates
+12_generics/lambdas/closure_construction	12_generics/lambdas/closure_construction.cb	run	"{""exit"":0}"	conformance		sec:lambda-expressions sec:templates
+12_generics/lambdas/capturing_default_rejected	12_generics/lambdas/capturing_default_rejected.cb	reject	"""CAT1006"""	conformance		sec:lambda-expressions sec:templates
+12_generics/templates/template_matching_deduction	12_generics/templates/template_matching_deduction.cb	run	"{""exit"":0}"	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/template_transitive_specialization	12_generics/templates/transitive_specialization/main.cb	run	"{""exit"":0}"	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/template_multiple_parameters	12_generics/templates/multiple_parameters/main.cb	run	"{""exit"":0}"	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/template_multiple_specializations	12_generics/templates/multiple_specializations/main.cb	run	"{""exit"":0}"	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/template_conflicting_deduction	12_generics/templates/conflicting_deduction/main.cb	reject	"""CAT1006"""	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/template_recursive_specialization	12_generics/templates/recursive_specialization/main.cb	compile	true	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/template_usage_site_lookup	12_generics/templates/usage_site_lookup/main.cb	run	"{""exit"":0}"	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/template_literal_and_typed	12_generics/templates/literal_and_typed/main.cb	run	"{""exit"":0}"	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/member_template_pointer_lookup	12_generics/templates/member_template_pointer_lookup/main.cb	run	"{""exit"":0}"	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/generic_constructor	12_generics/templates/generic_constructor.cb	run	"{""exit"":0}"	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/template_member_alias_union	12_generics/templates/member_alias_union.cb	run	"{""exit"":0}"	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/member_alias_private	12_generics/templates/member_alias_private.cb	reject	"""CAT1006"""	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/direct_union_duplicate	12_generics/templates/union_duplicate.cb	reject	"""CAT1006"""	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/specialization_identity	12_generics/templates/specialization_identity.cb	run	"{""exit"":0}"	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/pack_cardinality	12_generics/templates/pack_cardinality.cb	run	"{""exit"":0}"	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/pack_indexing	12_generics/templates/pack_indexing.cb	run	"{""exit"":0}"	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/default_arguments	12_generics/templates/default_arguments.cb	run	"{""exit"":0}"	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/pack_index_out_of_bounds	12_generics/templates/pack_index_out_of_bounds.cb	reject	"""CAT1006"""	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/class_specializations	12_generics/templates/class_specializations.cb	run	"{""exit"":0}"	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/class_specialization_ambiguity	12_generics/templates/class_specialization_ambiguity.cb	reject	"""CAT1006"""	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/class_specialization_incomplete	12_generics/templates/class_specialization_incomplete.cb	reject	"""CAT1006"""	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/value_class_arguments	12_generics/templates/value_class_arguments.cb	run	"{""exit"":0}"	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/class_specialization_ordering	12_generics/templates/class_specialization_ordering.cb	run	"{""exit"":0}"	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/class_specialization_constraints	12_generics/templates/class_specialization_constraints.cb	run	"{""exit"":0}"	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/class_specialization_redeclaration	12_generics/templates/class_specialization_redeclaration.cb	run	"{""exit"":0}"	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/class_specialization_primary_constraint	12_generics/templates/class_specialization_primary_constraint.cb	reject	"""CAT1006"""	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/alias_arrays	12_generics/templates/alias_arrays.cb	run	"{""exit"":0}"	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/class_specialization_namespace_constraint	12_generics/templates/class_specialization_namespace_constraint.cb	run	"{""exit"":0}"	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/contextual_arguments	12_generics/templates/contextual_arguments.cb	run	"{""exit"":0}"	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/pointer_ordering	12_generics/templates/pointer_ordering.cb	run	"{""exit"":0}"	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/function_parameter_pack	12_generics/templates/function_parameter_pack.cb	run	"{""exit"":0}"	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/bare_parameter_rejected	12_generics/templates/bare_parameter_rejected.cb	reject	"""CAT1003"""	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/generic_operator	12_generics/templates/generic_operator.cb	run	"{""exit"":0}"	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/explicit_function_specialization	12_generics/templates/explicit_function_specialization.cb	run	"{""exit"":0}"	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/untyped_identity_rejected	12_generics/templates/untyped_identity_rejected.cb	reject	"""CAT1006"""	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/pack_patterns	12_generics/templates/pack_patterns.cb	run	"{""exit"":0}"	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/pack_value_index	12_generics/templates/pack_value_index.cb	run	"{""exit"":0}"	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/pack_function_patterns	12_generics/templates/pack_function_patterns.cb	run	"{""exit"":0}"	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/pack_zip	12_generics/templates/pack_zip.cb	run	"{""exit"":0}"	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/pack_zip_mismatch	12_generics/templates/pack_zip_mismatch.cb	reject	"""CAT1006"""	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/pack_nonfinal_class	12_generics/templates/pack_nonfinal_class.cb	reject	"""CAT1006"""	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/pack_default_rejected	12_generics/templates/pack_default_rejected.cb	reject	"""CAT1006"""	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/pack_unexpanded	12_generics/templates/pack_unexpanded.cb	reject	"""CAT1006"""	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/pack_nontrailing_deduction	12_generics/templates/pack_nontrailing_deduction.cb	reject	"""CAT1006"""	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/pack_literal_deduction	12_generics/templates/pack_literal_deduction.cb	reject	"""CAT1006"""	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/generic_constructor_rejected	12_generics/templates/generic_constructor_rejected.cb	reject	"""CAT1006"""	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/generic_operator_rejected	12_generics/templates/generic_operator_rejected.cb	reject	"""CAT1006"""	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/explicit_function_specialization_mismatch	12_generics/templates/explicit_function_specialization_mismatch.cb	reject	"""CAT1006"""	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/explicit_class_specialization_duplicate	12_generics/templates/explicit_class_specialization_duplicate.cb	reject	"""CAT1006"""	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/pack_base_and_initializer	12_generics/templates/pack_base_and_initializer.cb	run	"{""exit"":0}"	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/pack_following_deduced_parameter	12_generics/templates/pack_following_deduced_parameter.cb	run	"{""exit"":0}"	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/pack_class_pattern_deduction	12_generics/templates/pack_class_pattern_deduction.cb	run	"{""exit"":0}"	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/pack_conflicting_deduction	12_generics/templates/pack_conflicting_deduction.cb	reject	"""CAT1006"""	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+12_generics/templates/nested_template_diagnostic	12_generics/templates/nested.cb	reject	"{""code"":""CAT1006"",""message"":""while instantiating outer<i32>""}"	conformance		sec:templates sec:function-template-ordering sec:pack-expansion
+13_compile_time/intrinsics/population_count	13_compile_time/intrinsics/population_count.cb	run	"{""exit"":0}"	implementation		sec:intrinsic-bindings
+13_compile_time/intrinsics/template	13_compile_time/intrinsics/template.cb	run	"{""exit"":0}"	implementation		sec:intrinsic-bindings
+13_compile_time/intrinsics/unknown	13_compile_time/intrinsics/unknown.cb	reject	"""CAT1006"""	implementation		sec:intrinsic-bindings
+13_compile_time/intrinsics/wrong_signature	13_compile_time/intrinsics/wrong_signature.cb	reject	"""CAT1006"""	implementation		sec:intrinsic-bindings
+13_compile_time/intrinsics/body	13_compile_time/intrinsics/body.cb	reject	"""CAT1006"""	implementation		sec:intrinsic-bindings
+13_compile_time/intrinsics/address	13_compile_time/intrinsics/address.cb	run	"{""exit"":0}"	implementation		sec:intrinsic-bindings
+13_compile_time/intrinsics/enum	13_compile_time/intrinsics/enum.cb	reject	"""CAT1006"""	implementation		sec:intrinsic-bindings
+13_compile_time/intrinsics/visibility	13_compile_time/intrinsics/visibility.cb	reject	"""CAT1006"""	implementation		sec:intrinsic-bindings
+13_compile_time/intrinsics/popcount	13_compile_time/intrinsics/popcount.cb	run	"{""exit"":0}"	implementation		sec:intrinsic-bindings
+13_compile_time/intrinsics/unsupported_template_specialization	13_compile_time/intrinsics/unsupported_template_specialization.cb	reject	"""CAT1006"""	implementation		sec:intrinsic-bindings
+13_compile_time/meta/single_hash_layout	13_compile_time/meta/single_hash_layout.cb	run	"{""exit"":0}"	conformance		sec:templates sec:compiler-query-functions
+13_compile_time/meta/primitive_layout	13_compile_time/meta/primitive_layout.cb	run	"{""exit"":0}"	conformance		sec:templates sec:compiler-query-functions
+13_compile_time/meta/generic_layout	13_compile_time/meta/generic_layout.cb	run	"{""exit"":0}"	conformance		sec:templates sec:compiler-query-functions
+13_compile_time/meta/class_layout	13_compile_time/meta/class_layout.cb	run	"{""exit"":0}"	conformance		sec:templates sec:compiler-query-functions
+13_compile_time/meta/pack_count	13_compile_time/meta/pack_count.cb	run	"{""exit"":0}"	conformance		sec:templates sec:compiler-query-functions
+13_compile_time/meta/pack_layout	13_compile_time/meta/pack_layout.cb	run	"{""exit"":0}"	conformance		sec:templates sec:compiler-query-functions
+13_compile_time/meta/sizeof_void	13_compile_time/meta/sizeof_void.cb	reject	"""CAT1006"""	conformance		sec:templates sec:compiler-query-functions
+13_compile_time/meta/alignof_void	13_compile_time/meta/alignof_void.cb	reject	"""CAT1006"""	conformance		sec:templates sec:compiler-query-functions
+13_compile_time/meta/count_nonpack	13_compile_time/meta/count_nonpack.cb	reject	"""CAT1006"""	conformance		sec:templates sec:compiler-query-functions
+13_compile_time/meta/meta_else	13_compile_time/meta/meta_else.cb	run	"{""exit"":0}"	conformance		sec:templates sec:compiler-query-functions
+13_compile_time/meta/meta_negation	13_compile_time/meta/meta_negation.cb	run	"{""exit"":0}"	conformance		sec:templates sec:compiler-query-functions
+13_compile_time/meta/meta_first_match	13_compile_time/meta/meta_first_match.cb	run	"{""exit"":0}"	conformance		sec:templates sec:compiler-query-functions
+13_compile_time/meta/meta_selected_import	13_compile_time/meta/meta_selected_import.cb	run	"{""exit"":0}"	conformance		sec:templates sec:compiler-query-functions
+13_compile_time/meta/meta_discarded_semantics	13_compile_time/meta/meta_discarded_semantics.cb	run	"{""exit"":0}"	conformance		sec:templates sec:compiler-query-functions
+13_compile_time/meta/discarded_meta_returns_and_raises	13_compile_time/meta/discarded_meta_returns_and_raises.cb	run	"{""exit"":0}"	conformance		sec:templates sec:compiler-query-functions
+14_concurrency/atomics/operations	14_concurrency/atomics/operations.cb	run	"{""exit"":0}"	conformance		sec:standard-atomics sec:concurrent-execution
+14_concurrency/atomics/invalid_type	14_concurrency/atomics/invalid_type.cb	reject	"""CAT1006"""	implementation		sec:standard-atomics sec:concurrent-execution
+14_concurrency/atomics/wrapping	14_concurrency/atomics/wrapping.cb	run	"{""exit"":0}"	conformance		sec:standard-atomics sec:concurrent-execution
+14_concurrency/clocks/clock	14_concurrency/clocks/clock.cb	run	"{""exit"":0}"	conformance		sec:standard-chrono
+14_concurrency/clocks/clock_domain_arithmetic	14_concurrency/clocks/clock_domain_arithmetic.cb	run	"{""exit"":0}"	implementation		sec:standard-chrono
+14_concurrency/thread_local/local	14_concurrency/thread_local/local.cb	reject	"""CAT1006"""	conformance		sec:program-storage sec:destruction
+14_concurrency/thread_local/member_without_shared	14_concurrency/thread_local/member_without_shared.cb	reject	"""CAT1003"""	conformance		sec:program-storage sec:destruction
+14_concurrency/thread_local/nontrivial	14_concurrency/thread_local/nontrivial.cb	run	"{""exit"":0,""stdout"":""first visit returned\nsecond visit returned\ndestroyed\n""}"	conformance		sec:program-storage sec:destruction
+14_concurrency/thread_local/threads	14_concurrency/thread_local/threads.cb	run	"{""exit"":0,""stdout"":""worker returned\nworker second\nworker first\njoined\n""}"	implementation	win32	sec:program-storage sec:destruction
+14_concurrency/thread_local/shared	14_concurrency/thread_local/shared.cb	run	"{""exit"":0}"	conformance		sec:program-storage sec:destruction
+14_concurrency/thread_local/shared_destruction	14_concurrency/thread_local/shared_destruction.cb	run	"{""exit"":0,""stdout"":""global\nmain done\nsecond\nfirst\nglobal\n""}"	conformance		sec:program-storage sec:destruction
+14_concurrency/threading/stop	14_concurrency/threading/stop.cb	run	"{""exit"":0}"	conformance		sec:standard-threading sec:concurrent-execution
+14_concurrency/threading/join	14_concurrency/threading/join.cb	run	"{""exit"":0}"	conformance		sec:standard-threading sec:concurrent-execution
+14_concurrency/threading/token_lifetime	14_concurrency/threading/token_lifetime.cb	run	"{""exit"":0}"	conformance		sec:standard-threading sec:concurrent-execution
+15_library/containers/stdlib_string_mutation	15_library/containers/string.cb	run	"{""exit"":0,""stdout"":""\nabcabc\nabcab\n\nnew\nreuse\n""}"	implementation		sec:standard-library
+15_library/containers/stdlib_vector_lifetime	15_library/containers/vector.cb	run	"{""exit"":0,""stdout"":""move\ndestroy\ndestroy\ndestroy\ndone\ndestroy\n""}"	implementation		sec:standard-library
+15_library/containers/stdlib_vector_scalar	15_library/containers/vector_scalar.cb	run	"{""exit"":0,""stdout"":""ok\n""}"	implementation		sec:standard-library
+15_library/containers/stdlib_container_overflow	15_library/containers/overflow.cb	run	"{""exit"":0,""stdout"":""string overflow\nvector overflow\n""}"	implementation		sec:standard-library
+15_library/containers/container_reference_access	15_library/containers/references.cb	run	"{""exit"":0}"	implementation		sec:standard-library
+15_library/containers/container_index_arithmetic	15_library/containers/index_arithmetic.cb	run	"{""exit"":0}"	implementation		sec:standard-library
+15_library/containers/container_raising_subscript	15_library/containers/subscript.cb	run	"{""exit"":0}"	implementation		sec:standard-library
+15_library/containers/container_unhandled_subscript	15_library/containers/subscript_unhandled.cb	reject	"""CAT1006"""	implementation		sec:standard-library
+15_library/containers/std_bytes	15_library/containers/bytes.cb	run	"{""exit"":0,""stdout"":""ok\n""}"	implementation		sec:standard-library
+15_library/containers/stdlib_io_windows	15_library/containers/io.cb	run	"{""exit"":0}"	implementation		sec:standard-library
+15_library/containers/stdlib_hierarchical_modules	15_library/containers/module_imports.cb	run	"{""exit"":0}"	implementation		sec:standard-library
+15_library/containers/stdlib_contextual_namespace	15_library/containers/contextual_namespace.cb	run	"{""exit"":0}"	implementation		sec:standard-library
+15_library/containers/stdlib_memory_import	15_library/containers/memory_import.cb	run	"{""exit"":0}"	implementation		sec:standard-library
+15_library/containers/stdlib_vector_implicit_string_copy	15_library/containers/implicit_string_copy.cb	reject	"""CAT1006"""	implementation		sec:standard-library
+15_library/containers/stdlib_vector_explicit_string_transfer	15_library/containers/vector_explicit_string_transfer.cb	run	"{""exit"":0}"	implementation		sec:standard-library
+15_library/containers/unique_owner	15_library/containers/unique.cb	run	"{""exit"":0}"	conformance		sec:standard-unique
+15_library/containers/discard_library_results	15_library/containers/discard_library_results.cb	run	"{""exit"":0}"	implementation		sec:standard-library
+15_library/containers/nested_class_stdlib	15_library/containers/nested_class_io.cb	run	"{""exit"":0}"	implementation		sec:standard-library
+15_library/formatting/stdlib_to_string	15_library/formatting/to_string.cb	run	"{""exit"":0,""stdout"":""-123\n123\n\""hello\""\n[1, 2, 3]\n[\""hello\"", \""world\""]\n[[1, 2, 3]]\n""}"	implementation		sec:standard-library
+15_library/formatting/stdlib_to_string_limits	15_library/formatting/limits.cb	run	"{""exit"":0,""stdout"":""0\n340282366920938463463374607431768211455\n-170141183460469231731687303715884105728\ntrue\n\""\""\n[]\n\""\\\""\\\\\\n\\t\\0\""\n""}"	implementation		sec:standard-library
+15_library/formatting/concept_satisfied	15_library/formatting/concept_satisfied.cb	run	"{""exit"":0,""stdout"":""custom\n""}"	implementation		sec:standard-library
+15_library/formatting/concept_missing	15_library/formatting/concept_missing.cb	reject	"{""code"":""CAT1009"",""message"":""Foo::to_string(this)""}"	implementation		sec:standard-library
+15_library/formatting/concept_wrong_return	15_library/formatting/concept_wrong_return.cb	reject	"{""code"":""CAT1009"",""message"":""return form does not match""}"	implementation		sec:standard-library
+15_library/formatting/concept_mutable	15_library/formatting/concept_mutable.cb	reject	"{""code"":""CAT1009"",""message"":""receiver mutability does not match""}"	implementation		sec:standard-library
+15_library/formatting/concept_private	15_library/formatting/concept_private.cb	reject	"{""code"":""CAT1009"",""message"":""no accessible operation""}"	implementation		sec:standard-library
+15_library/formatting/concept_static	15_library/formatting/concept_static.cb	reject	"{""code"":""CAT1009"",""message"":""static/instance receiver does not match""}"	implementation		sec:standard-library
+15_library/formatting/concept_static_primitive	15_library/formatting/concept_static_primitive.cb	run	"{""exit"":0}"	implementation		sec:standard-library
+15_library/formatting/concept_wrong_error	15_library/formatting/concept_wrong_error.cb	reject	"{""code"":""CAT1009"",""message"":""return form does not match""}"	implementation		sec:standard-library
+15_library/hello_world/hello_world	15_library/hello_world/main.cb	run	"{""exit"":0,""stdout"":""Hello, World!\n""}"	implementation		sec:native-external-linkage
+15_library/integer_limits/integer_limit_visibility	15_library/integer_limits/integer_limit_visibility.cb	run	"{""exit"":0}"	conformance		sec:standard-integer-limits sec:source-files-and-modules
+15_library/integer_limits/integer_limit_no_import	15_library/integer_limits/integer_limit_no_import.cb	reject	"""CAT1006"""	conformance		sec:standard-integer-limits sec:source-files-and-modules
+15_library/integer_limits/integer_limit_include_only	15_library/integer_limits/integer_limit_include_only.cb	reject	"""CAT1006"""	conformance		sec:standard-integer-limits sec:source-files-and-modules
+15_library/views/span	15_library/views/span.cb	run	"{""exit"":0}"	conformance		sec:contiguous-views
+15_library/views/string_view	15_library/views/string_view.cb	run	"{""exit"":0}"	conformance		sec:contiguous-views
+15_library/views/optional	15_library/views/optional.cb	run	"{""exit"":0}"	conformance		sec:standard-optional
+15_library/views/optional_void	15_library/views/optional_void.cb	reject	"""CAT1006"""	conformance		sec:standard-optional
+15_library/views/optional_take	15_library/views/optional_take.cb	run	"{""exit"":0}"	conformance		sec:standard-optional
+15_library/views/optional_empty	15_library/views/optional_empty.cb	run	"{""exit"":0}"	conformance		sec:standard-optional
+15_library/views/span_access_channels	15_library/views/span_access_channels.cb	run	"{""exit"":0}"	conformance		sec:contiguous-views
+15_library/views/span_access_nonempty	15_library/views/span_access_nonempty.cb	run	"{""exit"":0}"	conformance		sec:contiguous-views
+15_library/views/string_view_access_channels	15_library/views/string_view_access_channels.cb	run	"{""exit"":0}"	conformance		sec:contiguous-views
+15_library/views/span_subrange_boundaries	15_library/views/span_subrange_boundaries.cb	run	"{""exit"":0}"	conformance		sec:contiguous-views
+15_library/views/string_search_boundaries	15_library/views/string_search_boundaries.cb	run	"{""exit"":0}"	conformance		sec:contiguous-views
+15_library/views/optional_mutable_payload	15_library/views/optional_mutable_payload.cb	run	"{""exit"":0}"	conformance		sec:standard-optional
+16_integration/application/stdlib_window_api	16_integration/application/window.cb	run	"{""exit"":0}"	implementation		sec:project-specification sec:standard-library
+16_integration/application/amalgam_empty_application	16_integration/application/amalgam.cb	run	"{""exit"":0}"	implementation		sec:project-specification sec:standard-library
+16_integration/bootstrap/bootstrap_clib	16_integration/bootstrap/clib/main.cb	compile	true	implementation		sec:project-specification sec:native-external-linkage
+16_integration/bootstrap/bootstrap_string	16_integration/bootstrap/string/main.cb	run	"{""exit"":0}"	implementation		sec:project-specification sec:native-external-linkage
+16_integration/bootstrap/bootstrap_numbers_to_string	16_integration/bootstrap/usize_to_string/main.cb	compile	true	implementation		sec:project-specification sec:native-external-linkage
+16_integration/compiler/compiler_main	16_integration/compiler/main.cb	run	"{""exit"":0,""stdout"":""Hello World\n""}"	implementation		sec:project-specification sec:compiler-interface
+16_integration/compiler/compiler_local_destruction	16_integration/compiler/destruction.cb	run	"{""exit"":0,""stdout"":""first\nsecond\nfirst\n""}"	implementation		sec:project-specification sec:compiler-interface
+16_integration/compiler/compiler_string_return	16_integration/compiler/string_return.cb	run	"{""exit"":0,""stdout"":""returned\n""}"	implementation		sec:project-specification sec:compiler-interface
+16_integration/compiler/compiler_parse_10k_lines	16_integration/compiler/parse_stress/main.cb	compile	true	implementation		sec:project-specification sec:compiler-interface
+16_integration/diagnostics/ignore	16_integration/diagnostics/ignore.cb	run	"{""exit"":0}"	draft		sec:warning-suppression
+16_integration/diagnostics/ignore_error	16_integration/diagnostics/ignore_error.cb	reject	"""CAT1006"""	draft		sec:warning-suppression
+16_integration/diagnostics/ignore_unknown	16_integration/diagnostics/ignore_unknown.cb	reject	"{""code"":""CAT1006"",""message"":""unknown warning identifier""}"	draft		sec:warning-suppression
+16_integration/native_binding/dynamic_function_binding	16_integration/native_binding/dynamic/main.cb	run	"{""exit"":0}"	conformance		sec:dynamic-function-bindings sec:native-external-linkage
+16_integration/native_binding/dynamic_function_wrong_abi	16_integration/native_binding/dynamic/wrong_abi.cb	reject	"""CAT1006"""	conformance		sec:dynamic-function-bindings sec:native-external-linkage
+16_integration/native_binding/dynamic_function_wrong_signature	16_integration/native_binding/dynamic/wrong_signature.cb	reject	"""CAT1006"""	conformance		sec:dynamic-function-bindings sec:native-external-linkage
+16_integration/native_binding/dynamic_function_module	16_integration/native_binding/dynamic/module.cb	run	"{""exit"":0}"	conformance		sec:dynamic-function-bindings sec:native-external-linkage
+16_integration/native_binding/dynamic_function_body_rejected	16_integration/native_binding/dynamic/body.cb	reject	"""CAT1001"""	conformance		sec:dynamic-function-bindings sec:native-external-linkage
+16_integration/native_binding/dynamic_function_unknown_abi	16_integration/native_binding/dynamic/wrong_abi_spelling.cb	reject	"""CAT1007"""	conformance		sec:dynamic-function-bindings sec:native-external-linkage
+16_integration/platform_regressions/opaque_pointer_integer	16_integration/platform_regressions/opaque_pointer_integer.cb	run	"{""exit"":0}"	implementation		sec:pointer-conversions

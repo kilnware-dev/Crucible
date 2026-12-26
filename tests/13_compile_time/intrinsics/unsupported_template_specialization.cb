@@ -1,0 +1,3 @@
+extern "intrinsic" { template<typename T> fn population_count(T value) -> T; }
+class Item {}
+fn main(i32 argc, char** argv) -> i32 { Item item; discard population_count(item); return 0; }

@@ -1,0 +1,11 @@
+[stop]
+source = "stop.cb"
+run = { exit = 0 }
+
+[join]
+source = "join.cb"
+run = { exit = 0 }
+
+[token_lifetime]
+source = "token_lifetime.cb"
+run = { exit = 0 }

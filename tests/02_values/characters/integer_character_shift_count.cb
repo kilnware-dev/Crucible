@@ -1,0 +1,14 @@
+fn identify(char value) -> i32 { return 1; }
+fn identify(u08 value) -> i32 { return 2; }
+fn main(i32 argc, char** argv) -> i32 {
+    char low = (char)0xf0;
+    wchar wide = (wchar)0x8000;
+    dchar deep = (dchar)0x80000000;
+    u32 count = 2;
+    i32 signed_count = 1;
+    if (identify(low >> count) != 1 || (u08)(low >> count) != 0x3c) { return 1; }
+    if ((u08)(low << signed_count) != 0xe0) { return 2; }
+    if ((u16)(wide >> count) != 0x2000) { return 3; }
+    if ((u32)(deep >> signed_count) != 0x40000000) { return 4; }
+    return 0;
+}

@@ -1,0 +1,5 @@
+enum class Choice : u08 { first = 1 }
+fn main(i32 argc, char** argv) -> i32 {
+    Choice choice = Choice::first;
+    switch (choice) { case 1: return 1; default: return 0; }
+}

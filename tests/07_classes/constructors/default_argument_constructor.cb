@@ -1,0 +1,11 @@
+class Item {
+    i32 n;
+    fn Item(i32 n = 7) { this.n = n; }
+}
+fn main(i32 argc, char** argv) -> i32 {
+    Item first;
+    Item second = Item();
+    Item third(23);
+    if (first.n != 7 || second.n != 7 || third.n != 23) { return 1; }
+    return 0;
+}

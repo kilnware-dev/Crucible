@@ -1,2 +1,0 @@
-include "module.cb";
-fn main() -> i32 { return sample::value(); }

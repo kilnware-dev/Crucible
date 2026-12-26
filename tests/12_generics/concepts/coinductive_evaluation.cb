@@ -1,0 +1,10 @@
+class Value {}
+template<typename T> concept Recursive { fn operation(T) -> i32; }
+template<typename T> requires Recursive<T>
+fn operation(T value) -> i32 { return 7; }
+fn audit_result(i32 argc, char** argv) -> i32 { return operation(Value()); }
+
+fn main(i32 argc, char** argv) -> i32 {
+    if (audit_result(argc, argv) != 7) { return 1; }
+    return 0;
+}

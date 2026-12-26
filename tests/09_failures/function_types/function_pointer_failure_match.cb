@@ -1,0 +1,4 @@
+class Error {}
+fn operation(bool fail) -> i32 ! Error { if (fail) { raise Error(); } return 7; }
+using Callback = (fn(bool) -> i32 ! Error)*;
+fn main(i32 argc, char** argv) -> i32 { Callback f = &operation; i32 value = f(false) ?? { case Error: return 1; }; if (value != 7) { return 2; } discard f(true) ?? { case Error: return 0; }; return 3; }

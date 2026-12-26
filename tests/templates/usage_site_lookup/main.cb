@@ -1,9 +1,0 @@
-include "generic.cb";
-include "provider.cb";
-import "generic.cb";
-import "provider.cb";
-
-fn main() -> i32 {
-    sample::Box<i32> box;
-    return box.value();
-}

@@ -1,0 +1,71 @@
+extern "C" fn puts(char* text) -> discard i32;
+
+class failure {
+  public:
+    i32 code;
+    failure* location;
+    fn failure(i32 code) {
+        this.code = code;
+        this.location = &this;
+    }
+    fn ~failure() {
+        puts("payload destroyed");
+    }
+}
+
+class marker {}
+
+class owner {
+  public:
+    owner* location;
+    fn owner(i32 code) ! failure | marker {
+        if (code != 0) { raise failure(code); }
+        this.location = &this;
+    }
+    fn ~owner() {
+        puts("owner destroyed");
+    }
+}
+
+fn propagate() ! failure | marker {
+    owner unused(7);
+}
+
+fn direct_failure() -> i32 {
+    owner item(6) ?? {
+        case failure err:
+            if (err.code != 6 || err.location != &err) { return 1; }
+            puts("direct handler");
+            return 0;
+        default: return 2;
+    };
+    return 3;
+}
+
+fn inferred_failure() -> i32 {
+    var item = owner(5) ?? {
+        case failure err:
+            if (err.code != 5 || err.location != &err) { return 4; }
+            puts("inferred handler");
+            return 0;
+        default: return 5;
+    };
+    return 6;
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    owner a(0) ?? { default: return 7; };
+    if (a.location != &a) { return 8; }
+    var b = owner(0) ?? { default: return 9; };
+    if (b.location != &b) { return 10; }
+    if (direct_failure() != 0) { return 11; }
+    if (inferred_failure() != 0) { return 12; }
+    propagate() ?? {
+        case failure err:
+            if (err.code != 7 || err.location != &err) { return 13; }
+            puts("propagated handler");
+            yield;
+        default: return 14;
+    };
+    return 0;
+}

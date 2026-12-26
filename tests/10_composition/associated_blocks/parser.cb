@@ -1,0 +1,15 @@
+class Item {
+    i32 n;
+    fn Item(i32 value) : this.n = value {}
+}
+fn main(i32 argc, char** argv) -> i32 {
+    var callback = [](i32 n) -> i32 {
+        var value = Item(n) { this.n = this.n + 1; };
+        return value.n;
+    };
+    i32 count = 0;
+    while (count < 2) { count = count + 1; }
+    for (i32 i = 0; i < 2; i = i + 1) { count = count + 1; }
+    if (callback(count) == 5) { return 0; }
+    return 1;
+}

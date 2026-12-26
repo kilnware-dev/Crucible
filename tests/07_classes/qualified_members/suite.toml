@@ -1,0 +1,7 @@
+[qualified_primitive_receiver]
+source = "qualified_primitive_receiver.cb"
+run = { exit = 0 }
+
+[qualified_primitive_virtual]
+source = "qualified_primitive_virtual.cb"
+reject = "CAT1006"

@@ -1,0 +1,18 @@
+extern "C" fn puts(char* text) -> discard i32;
+
+class object {
+    fn object() {}
+    fn ~object() { puts("destroyed"); }
+}
+
+fn visit() {
+    thread_local shared object value;
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    visit();
+    puts("first visit returned");
+    visit();
+    puts("second visit returned");
+    return 0;
+}

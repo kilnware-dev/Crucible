@@ -1,0 +1,19 @@
+[base_reference_designation]
+source = "base_reference_designation.cb"
+run = { exit = 0 }
+
+[leading_override]
+source = "leading_override.cb"
+run = { exit = 0 }
+
+[override_without_base]
+source = "override_without_base.cb"
+reject = "CAT1006"
+
+[covariant_reference]
+source = "covariant_reference.cb"
+run = { exit = 0 }
+
+[covariant_unrelated_rejected]
+source = "covariant_unrelated_rejected.cb"
+reject = "CAT1006"

@@ -1,0 +1,7 @@
+fn main(i32 argc, char** argv) -> i32 {
+    i32 number = 7;
+    mut i32& updated = ++number;
+    updated = 17;
+    if (number != 17) { return 1; }
+    return 0;
+}

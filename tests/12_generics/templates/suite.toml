@@ -1,0 +1,215 @@
+[template_matching_deduction]
+source = "template_matching_deduction.cb"
+run = { exit = 0 }
+
+[template_transitive_specialization]
+source = "transitive_specialization/main.cb"
+run = { exit = 0 }
+
+[template_multiple_parameters]
+source = "multiple_parameters/main.cb"
+run = { exit = 0 }
+
+[template_multiple_specializations]
+source = "multiple_specializations/main.cb"
+run = { exit = 0 }
+
+[template_conflicting_deduction]
+source = "conflicting_deduction/main.cb"
+reject = "CAT1006"
+
+[template_recursive_specialization]
+source = "recursive_specialization/main.cb"
+compile = true
+
+[template_usage_site_lookup]
+source = "usage_site_lookup/main.cb"
+run = { exit = 0 }
+
+[template_literal_and_typed]
+source = "literal_and_typed/main.cb"
+run = { exit = 0 }
+
+[member_template_pointer_lookup]
+source = "member_template_pointer_lookup/main.cb"
+run = { exit = 0 }
+
+[generic_constructor]
+source = "generic_constructor.cb"
+run = { exit = 0 }
+
+[template_member_alias_union]
+source = "member_alias_union.cb"
+run = { exit = 0 }
+
+[member_alias_private]
+source = "member_alias_private.cb"
+reject = "CAT1006"
+
+[direct_union_duplicate]
+source = "union_duplicate.cb"
+reject = "CAT1006"
+
+[specialization_identity]
+source = "specialization_identity.cb"
+run = { exit = 0 }
+
+[pack_cardinality]
+source = "pack_cardinality.cb"
+run = { exit = 0 }
+
+[pack_indexing]
+source = "pack_indexing.cb"
+run = { exit = 0 }
+
+[default_arguments]
+source = "default_arguments.cb"
+run = { exit = 0 }
+
+[pack_index_out_of_bounds]
+source = "pack_index_out_of_bounds.cb"
+reject = "CAT1006"
+
+[class_specializations]
+source = "class_specializations.cb"
+run = { exit = 0 }
+
+[class_specialization_ambiguity]
+source = "class_specialization_ambiguity.cb"
+reject = "CAT1006"
+
+[class_specialization_incomplete]
+source = "class_specialization_incomplete.cb"
+reject = "CAT1006"
+
+[value_class_arguments]
+source = "value_class_arguments.cb"
+run = { exit = 0 }
+
+[class_specialization_ordering]
+source = "class_specialization_ordering.cb"
+run = { exit = 0 }
+
+[class_specialization_constraints]
+source = "class_specialization_constraints.cb"
+run = { exit = 0 }
+
+[class_specialization_redeclaration]
+source = "class_specialization_redeclaration.cb"
+run = { exit = 0 }
+
+[class_specialization_primary_constraint]
+source = "class_specialization_primary_constraint.cb"
+reject = "CAT1006"
+
+[alias_arrays]
+source = "alias_arrays.cb"
+run = { exit = 0 }
+
+[class_specialization_namespace_constraint]
+source = "class_specialization_namespace_constraint.cb"
+run = { exit = 0 }
+
+[contextual_arguments]
+source = "contextual_arguments.cb"
+run = { exit = 0 }
+
+[pointer_ordering]
+source = "pointer_ordering.cb"
+run = { exit = 0 }
+
+[function_parameter_pack]
+source = "function_parameter_pack.cb"
+run = { exit = 0 }
+
+[bare_parameter_rejected]
+source = "bare_parameter_rejected.cb"
+reject = "CAT1003"
+
+[generic_operator]
+source = "generic_operator.cb"
+run = { exit = 0 }
+
+[explicit_function_specialization]
+source = "explicit_function_specialization.cb"
+run = { exit = 0 }
+
+[untyped_identity_rejected]
+source = "untyped_identity_rejected.cb"
+reject = "CAT1006"
+
+[pack_patterns]
+source = "pack_patterns.cb"
+run = { exit = 0 }
+
+[pack_value_index]
+source = "pack_value_index.cb"
+run = { exit = 0 }
+
+[pack_function_patterns]
+source = "pack_function_patterns.cb"
+run = { exit = 0 }
+
+[pack_zip]
+source = "pack_zip.cb"
+run = { exit = 0 }
+
+[pack_zip_mismatch]
+source = "pack_zip_mismatch.cb"
+reject = "CAT1006"
+
+[pack_nonfinal_class]
+source = "pack_nonfinal_class.cb"
+reject = "CAT1006"
+
+[pack_default_rejected]
+source = "pack_default_rejected.cb"
+reject = "CAT1006"
+
+[pack_unexpanded]
+source = "pack_unexpanded.cb"
+reject = "CAT1006"
+
+[pack_nontrailing_deduction]
+source = "pack_nontrailing_deduction.cb"
+reject = "CAT1006"
+
+[pack_literal_deduction]
+source = "pack_literal_deduction.cb"
+reject = "CAT1006"
+
+[generic_constructor_rejected]
+source = "generic_constructor_rejected.cb"
+reject = "CAT1006"
+
+[generic_operator_rejected]
+source = "generic_operator_rejected.cb"
+reject = "CAT1006"
+
+[explicit_function_specialization_mismatch]
+source = "explicit_function_specialization_mismatch.cb"
+reject = "CAT1006"
+
+[explicit_class_specialization_duplicate]
+source = "explicit_class_specialization_duplicate.cb"
+reject = "CAT1006"
+
+[pack_base_and_initializer]
+source = "pack_base_and_initializer.cb"
+run = { exit = 0 }
+
+[pack_following_deduced_parameter]
+source = "pack_following_deduced_parameter.cb"
+run = { exit = 0 }
+
+[pack_class_pattern_deduction]
+source = "pack_class_pattern_deduction.cb"
+run = { exit = 0 }
+
+[pack_conflicting_deduction]
+source = "pack_conflicting_deduction.cb"
+reject = "CAT1006"
+
+[nested_template_diagnostic]
+source = "nested.cb"
+reject = { code = "CAT1006", message = "while instantiating outer<i32>" }

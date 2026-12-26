@@ -1,4 +1,0 @@
-class scalar {
-    fn operator *(this, i32 left, i32 right) -> i32 { return left * right; }
-}
-fn main() -> i32 { return 0; }

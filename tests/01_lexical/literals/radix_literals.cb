@@ -1,0 +1,11 @@
+fn main(i32 argc, char** argv) -> i32 {
+    i32 decimal = 42;
+    i32 binary = 0b101010;
+    i32 octal = 0o52;
+    i32 hexadecimal = 0x2a;
+    if (decimal != binary || decimal != octal || decimal != hexadecimal) {
+        return 1;
+    }
+    if (0xFF != 255 || 0b1010 != 10 || 0o755 != 493) { return 2; }
+    return 0;
+}

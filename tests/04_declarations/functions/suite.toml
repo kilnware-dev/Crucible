@@ -1,0 +1,55 @@
+[bool_argument_to_integer]
+source = "bool_argument_to_integer.cb"
+reject = "CAT1006"
+
+[boolean_literal_argument]
+source = "boolean_literal_argument.cb"
+reject = "CAT1006"
+
+[integer_boolean_return]
+source = "integer_boolean_return.cb"
+reject = "CAT1006"
+
+[boolean_integer_return]
+source = "boolean_integer_return.cb"
+reject = "CAT1006"
+
+[deleted_free_function]
+source = "deleted_free_function.cb"
+reject = "CAT1006"
+
+[deleted_redeclaration]
+source = "deleted_redeclaration.cb"
+reject = "CAT1006"
+
+[contextual_integer_argument]
+source = "contextual_integer_argument/main.cb"
+run = { exit = 0 }
+
+[core_calls_and_locals]
+source = "core_calls/main.cb"
+run = { exit = 0 }
+
+[native_forward_declaration]
+source = "native_forward_declaration/main.cb"
+run = { exit = 0 }
+
+[native_forward_declaration_missing_definition]
+source = "native_forward_declaration/missing.cb"
+reject = { code = "CAT1006", message = "selected declaration has no visible definition" }
+
+[native_forward_declaration_missing_address]
+source = "native_forward_declaration/address.cb"
+reject = { code = "CAT1006", message = "selected declaration has no visible definition" }
+
+[default_arguments]
+source = "default_arguments/main.cb"
+run = { exit = 0 }
+
+[default_arguments_non_trailing]
+source = "default_arguments/non_trailing.cb"
+reject = "CAT1007"
+
+[call_argument_tail]
+source = "arguments.cb"
+run = { exit = 0 }

@@ -1,0 +1,55 @@
+[switch_statements]
+source = "switch/main.cb"
+run = { exit = 0 }
+
+[switch_duplicate]
+source = "switch/duplicate.cb"
+reject = "CAT1006"
+
+[switch_bypassed_initialization]
+source = "switch/bypassed_initialization.cb"
+reject = { code = "CAT1006", message = "bypasses variable initialization" }
+
+[switch_nonconstant]
+source = "switch/nonconstant.cb"
+reject = "CAT1006"
+
+[switch_case_out_of_range]
+source = "switch/overflow.cb"
+reject = "CAT1006"
+
+[switch_scoped_enum_mismatch]
+source = "switch/scoped_mismatch.cb"
+reject = "CAT1006"
+
+[switch_scoped_enum_match]
+source = "switch/scoped_match.cb"
+run = { exit = 0 }
+
+[switch_scoped_enum_integer_rejected]
+source = "switch_scoped_enum_integer_rejected.cb"
+reject = "CAT1006"
+
+[switch_scoped_enum_explicit_cast]
+source = "switch_scoped_enum_explicit_cast.cb"
+run = { exit = 0 }
+
+[switch_implicit_next]
+source = "switch_implicit_next.cb"
+reject = "CAT1006"
+
+[switch_implicit_end]
+source = "switch_implicit_end.cb"
+reject = "CAT1006"
+
+[switch_nested_break]
+source = "switch_nested_break.cb"
+reject = "CAT1006"
+
+[switch_final_fallthrough]
+source = "switch_final_fallthrough.cb"
+reject = "CAT1006"
+
+[switch_selector_once]
+source = "switch_selector_once.cb"
+run = { exit = 0 }

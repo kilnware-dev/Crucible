@@ -1,0 +1,20 @@
+fn main(i32 argc, char** argv) -> i32 {
+    i32 original = 7;
+    i32 counter = 0;
+    var callback = [original, &counter]() -> i32 {
+        counter = counter + 1;
+        original = original + 1;
+        return original;
+    };
+    if (@callback() != 8 || @callback() != 9 || original != 7 || counter != 2) { return 1; }
+    var copied = callback;
+    if (@copied() != 10 || @callback() != 10 || counter != 4) { return 2; }
+    var ref = [&]() { counter = counter + 1; };
+    ref();
+    var snapshot = [=]() -> i32 { return original; };
+    original = 12;
+    if (snapshot() != 7 || counter != 5) { return 3; }
+    var init = [number = (i32)11]() -> i32 { number = number + 1; return number; };
+    if (@init() != 12) { return 4; }
+    return 0;
+}

@@ -1,5 +1,0 @@
-class Item { fn set(mut this) {} }
-fn main() -> i32 {
-    Item() { Item& alias = this; @alias.set(); }
-    return 0;
-}

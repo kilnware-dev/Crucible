@@ -1,0 +1,27 @@
+[integer_to_bool]
+source = "integer_to_bool.cb"
+reject = "CAT1006"
+
+[bool_to_integer]
+source = "bool_to_integer.cb"
+reject = "CAT1006"
+
+[integer_logical_not]
+source = "integer_logical_not.cb"
+reject = "CAT1006"
+
+[integer_logical_and]
+source = "integer_logical_and.cb"
+reject = "CAT1006"
+
+[integer_logical_or]
+source = "integer_logical_or.cb"
+reject = "CAT1006"
+
+[nullptr_explicit_bool]
+source = "nullptr_explicit_bool.cb"
+run = { exit = 0 }
+
+[logical_operators]
+source = "logical_operators/main.cb"
+run = { exit = 0 }

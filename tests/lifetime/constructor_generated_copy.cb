@@ -1,2 +1,0 @@
-class Value { i32 n; fn Value() { this.n = 7; } }
-fn main() -> i32 { Value a; Value b(a); var c = b; return c.n - 7; }

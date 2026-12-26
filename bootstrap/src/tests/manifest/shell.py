@@ -59,7 +59,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-shell-test-") as directory:
         try:
             completion = "[app] Build succeeded" if "--native" in sys.argv[2:] or "--marker" in sys.argv[2:] else "[app] Check succeeded"
             checked = wait_for(completion)
-            (root / "main.cb").write_text("fn main() -> i32 { return 0 }")
+            (root / "main.cb").write_text("fn main(i32 argc, char** argv) -> i32 { return 0 }")
             wait_for("[app] Build failed")
             (root / "main.cb").write_bytes((source / "main.cb").read_bytes())
             wait_for(completion, checked.count(completion))
@@ -85,7 +85,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-shell-test-") as directory:
 with tempfile.TemporaryDirectory(prefix="crucible-default-manifest-") as directory:
     root = pathlib.Path(directory)
     (root / "cinnabar.yaml").write_text('version: "12-2026"\ntargets:\n  app:\n    entry: main.cb\n')
-    (root / "main.cb").write_text('fn main() -> i32 { return 0; }')
+    (root / "main.cb").write_text('fn main(i32 argc, char** argv) -> i32 { return 0; }')
     result = run_shell([str(exe)], cwd=root, input="list\nexit\n", capture_output=True, text=True, timeout=30)
     assert result.returncode == 0 and "app  executable" in result.stdout, result
     for args in (["main.cb"], ["--emit", "llvm-ir"], ["daemon", "start"], ["cinnabar.yaml", "--stats"]):
@@ -100,7 +100,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-explicit-native-") as director
         "native/bin/zlib1.dll": "runtime placeholder",
         "binding.cb": 'module compression { include "api.cb"; import "api.cb"; }',
         "api.cb": 'export extern "C" fn compressBound(u32 length) -> u32;',
-        "main.cb": 'include <zlib>; import <compression>; fn main() -> u32 { return compressBound(1); }',
+        "main.cb": 'include <zlib>; import <compression>; fn main(i32 argc, char** argv) -> i32 { return (i32)compressBound(1); }',
         "cinnabar.yaml": 'version: "12-2026"\ndefault_target: zlib\ntargets:\n  app:\n    entry: main.cb\n  zlib:\n    type: library-interface\n    entry: binding.cb\n    native-library: native/lib/zlib.lib\n    runtime-library: native/bin/zlib1.dll\n',
     }.items():
         path = root / name
@@ -118,7 +118,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-profiles-") as directory:
     root = pathlib.Path(directory)
     (root / "dependencies").mkdir()
     (root / "dependencies/api.cb").write_text('export fn value() -> i32 { return 0; }')
-    (root / "main.cb").write_text('include "api.cb"; import "api.cb"; fn main() -> i32 { return value(); }')
+    (root / "main.cb").write_text('include "api.cb"; import "api.cb"; fn main(i32 argc, char** argv) -> i32 { return value(); }')
     (root / "cinnabar.yaml").write_text('version: "2026.12"\ndefaults:\n  profile: debug\nprofiles:\n  debug:\n    optimization: O0\n  release:\n    optimization: O2\nproviders: []\ntargets:\n  app:\n    entry: main.cb\n    source-paths:\n      - dependencies\n')
     commands = "check app\nprofile release\ncheck app\nprofile list\n"
     if "--native" in sys.argv[2:]:
@@ -136,7 +136,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-provider-platform-") as direct
     (root / "libraries/math").mkdir(parents=True)
     (root / "libraries/math/main.cb").write_text('module mathematics { include "api.cb"; import "api.cb"; }')
     (root / "libraries/math/api.cb").write_text('export fn answer() -> i32 { return 7; }')
-    (root / "main.cb").write_text('include <math>; import <mathematics>; fn main() -> i32 { return answer(); }')
+    (root / "main.cb").write_text('include <math>; import <mathematics>; fn main(i32 argc, char** argv) -> i32 { return answer(); }')
     (root / "cinnabar.yaml").write_text('version: "2026.12"\noutput-directory: output\nplatforms:\n  host:\n    triple: host\n  alternate:\n    triple: host\n  incompatible:\n    triple: not-a-native-triple\nproviders:\n  - type: directory\n    path: libraries\ntargets:\n  app:\n    entry: main.cb\n')
     commands="check app\nplatform incompatible\nplatform alternate\ncheck app\nplatform list\n"
     if "--native" in sys.argv[2:]: commands+="build app\n"
@@ -149,7 +149,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-provider-platform-") as direct
 
 with tempfile.TemporaryDirectory(prefix="crucible-extension-dispatch-") as directory:
     root = pathlib.Path(directory)
-    (root / "main.cb").write_text('include "helper.cc"; extern "C" fn answer() -> i32; fn main() -> i32 { return answer(); }')
+    (root / "main.cb").write_text('include "helper.cc"; extern "C" fn answer() -> i32; fn main(i32 argc, char** argv) -> i32 { return answer(); }')
     (root / "helper.cc").write_text('extern "C" int answer() { return 7; }')
     (root / "cinnabar.yaml").write_text(f'version: "2026.12"\nfrontends:\n  .cc: {cpp_frontend}\ntargets:\n  app:\n    entry: main.cb\n')
     result = run_shell([str(exe)],cwd=root,input="trust frontends\ncheck app\nexit\n",capture_output=True,text=True,timeout=30)
@@ -159,7 +159,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-extension-dispatch-") as direc
 with tempfile.TemporaryDirectory(prefix="crucible-native-sources-") as directory:
     root = pathlib.Path(directory)
     (root / "native").mkdir()
-    (root / "main.cb").write_text('extern "C" fn answer() -> i32; fn main() -> i32 { return answer(); }')
+    (root / "main.cb").write_text('extern "C" fn answer() -> i32; fn main(i32 argc, char** argv) -> i32 { return answer(); }')
     (root / "native/answer.cpp").write_text('extern "C" int answer() { return 7; }')
     (root / "native/extra.c").write_text('int extra(void) { return 0; }')
     (root / "native/config.h").write_text('#define ANSWER 7')
@@ -177,7 +177,7 @@ if "--native" in sys.argv[2:] or "--marker" in sys.argv[2:]:
             "zzz_api.cb": 'export fn baseValue() -> i32 { return 7; }',
             "aaa.cb": 'include <zzz>; module aaa { include "aaa_api.cb"; import "aaa_api.cb"; }',
             "aaa_api.cb": 'import <zzz>; export fn value() -> i32 { return baseValue(); }',
-            "main.cb": 'include <aaa>; import <aaa>; fn main() -> i32 { return value(); }',
+            "main.cb": 'include <aaa>; import <aaa>; fn main(i32 argc, char** argv) -> i32 { return value(); }',
             "cinnabar.yaml": 'version: "2026.12"\ndefault_target: app\ntargets:\n  aaa:\n    type: static\n    entry: aaa.cb\n  zzz:\n    type: static\n    entry: zzz.cb\n  app:\n    entry: main.cb\n',
         }.items():(root/name).write_text(contents)
         result=run_shell([str(exe)],cwd=root,input="check app\nexit\n",capture_output=True,text=True,timeout=30)
@@ -193,11 +193,11 @@ with tempfile.TemporaryDirectory(prefix="crucible-nested-manifest-") as director
         "cinnabar.yaml": 'version: "2026.12"\noutput-directory: output\nsubfolders:\n  - examples\n  - tests\ntargets:\n  support:\n    type: static\n    entry: support.cb\n',
         "support.cb": 'fn support() -> i32 { return 0; }',
         "examples/cinnabar.yaml": 'extends: ../cinnabar.yaml\ndefault_target: triangle\nsubfolders:\n  - deeper\ntargets:\n  triangle:\n    entry: main.cb\n    link-targets:\n      - support\n',
-        "examples/main.cb": 'fn main() -> i32 { return 0; }',
+        "examples/main.cb": 'fn main(i32 argc, char** argv) -> i32 { return 0; }',
         "examples/deeper/cinnabar.yaml": 'extends: ../cinnabar.yaml\ntargets:\n  triangle:\n    entry: main.cb\n',
-        "examples/deeper/main.cb": 'fn main() -> i32 { return 0; }',
+        "examples/deeper/main.cb": 'fn main(i32 argc, char** argv) -> i32 { return 0; }',
         "tests/cinnabar.yaml": 'extends: ../cinnabar.yaml\ntargets:\n  triangle:\n    entry: main.cb\n',
-        "tests/main.cb": 'fn main() -> i32 { return 0; }',
+        "tests/main.cb": 'fn main(i32 argc, char** argv) -> i32 { return 0; }',
     }
     for name, contents in fixtures.items():
         path = root / name

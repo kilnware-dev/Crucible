@@ -1,0 +1,19 @@
+include <std>;
+import <std>;
+
+mut u32 started = 0;
+mut u32 finished = 0;
+fn main(i32 argc, char** argv) -> i32 {
+    {
+        std::thread worker([](std::stop_token stop) {
+            std::atomic::store<u32>(@started, 1);
+            std::atomic::notify_all(started);
+            while (!stop.stop_requested()) { std::yield_thread(); }
+            std::atomic::store<u32>(@finished, 1);
+        });
+        if (!worker.joinable()) { return 1; }
+        std::atomic::wait<u32>(started, 0);
+    }
+    if (std::atomic::load(finished) != 1) { return 2; }
+    return 0;
+}

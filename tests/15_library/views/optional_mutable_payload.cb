@@ -1,0 +1,15 @@
+include <std>;
+import <std>;
+fn main(i32 argc, char** argv) -> i32 {
+    std::optional<i32> item(17);
+    @item.value() ?? {
+        case mut i32& payload: { payload = 42; yield; }
+        case std::no_value: return 1;
+    };
+    @item.swap(@item);
+    item.value() ?? {
+        case i32& payload: { if (payload != 42) { return 2; } yield; }
+        case std::no_value: return 3;
+    };
+    return 0;
+}

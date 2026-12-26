@@ -1,0 +1,4 @@
+class scalar {
+    fn operator ->(this, i32 count) -> scalar* { return nullptr; }
+}
+fn main(i32 argc, char** argv) -> i32 { return 0; }

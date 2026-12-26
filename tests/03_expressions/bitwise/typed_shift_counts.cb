@@ -1,0 +1,9 @@
+fn main(i32 argc, char** argv) -> i32 {
+    u08 left = 128;
+    u32 count = 1;
+    i16 negative = -8;
+    if (left << count != (u08)0) { return 1; }
+    if (left >> count != (u08)64) { return 2; }
+    if (negative >> count != (i16)-4) { return 3; }
+    return 0;
+}

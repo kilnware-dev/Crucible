@@ -1,0 +1,107 @@
+[enum_scoped_to_integer]
+source = "enum_scoped_to_integer.cb"
+reject = "CAT1006"
+
+[enum_unscoped_to_bool]
+source = "enum_unscoped_to_bool.cb"
+reject = "CAT1006"
+
+[enum_scoped_to_bool]
+source = "enum_scoped_to_bool.cb"
+reject = "CAT1006"
+
+[enum_integer_to_unscoped]
+source = "enum_integer_to_unscoped.cb"
+reject = "CAT1006"
+
+[enum_character_base_rejected]
+source = "enum_character_base_rejected.cb"
+reject = "CAT1006"
+
+[enum_cross_same_base]
+source = "enum_cross_same_base.cb"
+reject = "CAT1006"
+
+[enum_integer_bridge]
+source = "enum_integer_bridge.cb"
+run = { exit = 0 }
+
+[enum_shift_result_out_of_range]
+source = "enum_shift_result_out_of_range.cb"
+reject = "CAT1006"
+
+[enum_constant_divide_zero]
+source = "enum_constant_divide_zero.cb"
+reject = "CAT1006"
+
+[enum_out_of_range]
+source = "enum_out_of_range.cb"
+reject = "CAT1006"
+
+[enum_successor_overflow]
+source = "enum_successor_overflow.cb"
+reject = "CAT1006"
+
+[enum_casts]
+source = "enum_casts/main.cb"
+run = { exit = 0 }
+
+[enum_cross_cast]
+source = "enum_cross_cast/main.cb"
+reject = "CAT1006"
+
+[enum_bitwise_reject]
+source = "enum_bitwise_reject/main.cb"
+reject = "CAT1006"
+
+[enum_implicit_reject]
+source = "enum_implicit_reject/main.cb"
+reject = "CAT1006"
+
+[unscoped_enum]
+source = "unscoped_enum/main.cb"
+run = { exit = 0 }
+
+[enum_declarations]
+source = "enum_declarations/main.cb"
+run = { exit = 0 }
+
+[enum_declarations_base_mismatch]
+source = "enum_declarations/base_mismatch.cb"
+reject = "CAT1006"
+
+[enum_declarations_scope_mismatch]
+source = "enum_declarations/scope_mismatch.cb"
+reject = "CAT1006"
+
+[enum_declarations_duplicate]
+source = "enum_declarations/duplicate.cb"
+reject = "CAT1006"
+
+[enum_declarations_bad_base]
+source = "enum_declarations/bad_base.cb"
+reject = "CAT1006"
+
+[enum_declarations_wide_overflow]
+source = "enum_declarations/wide_overflow.cb"
+reject = "CAT1006"
+
+[enum_explicit_wrapping]
+source = "enum_declarations/explicit_wrapping.cb"
+run = { exit = 0 }
+
+[enum_declarations_promoted_signed_overflow]
+source = "enum_declarations/promoted_signed_overflow.cb"
+reject = "CAT1006"
+
+[enum_unbounded_literal_shift]
+source = "enum_unbounded_literal_shift.cb"
+run = { exit = 0 }
+
+[enum_integral_numeric_literal]
+source = "enum_integral_numeric_literal.cb"
+run = { exit = 0 }
+
+[enum_fractional_literal_rejected]
+source = "enum_fractional_literal_rejected.cb"
+reject = "CAT1006"

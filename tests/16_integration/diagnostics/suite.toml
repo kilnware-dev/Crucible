@@ -1,0 +1,14 @@
+[ignore]
+basis = "draft"
+source = "ignore.cb"
+run = { exit = 0 }
+
+[ignore_error]
+basis = "draft"
+source = "ignore_error.cb"
+reject = "CAT1006"
+
+[ignore_unknown]
+basis = "draft"
+source = "ignore_unknown.cb"
+reject = { code = "CAT1006", message = "unknown warning identifier" }

@@ -1,0 +1,15 @@
+[function_pointer_failure_match]
+source = "function_pointer_failure_match.cb"
+run = { exit = 0 }
+
+[function_pointer_failure_widen]
+source = "function_pointer_failure_widen.cb"
+reject = "CAT1006"
+
+[function_pointer_failure_drop]
+source = "function_pointer_failure_drop.cb"
+reject = "CAT1006"
+
+[function_pointer_ordinary_widen]
+source = "function_pointer_ordinary_widen.cb"
+reject = "CAT1006"

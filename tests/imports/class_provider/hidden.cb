@@ -1,4 +1,0 @@
-include "forward.cb";
-include "linux.cb";
-import "forward.cb";
-fn main() -> i32 { File f; return 0; }

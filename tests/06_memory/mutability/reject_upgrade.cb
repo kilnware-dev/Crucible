@@ -1,0 +1,6 @@
+fn select(auto i32& a) -> auto(a) i32& { return @a; }
+fn main(i32 argc, char** argv) -> i32 {
+    const i32 a = 1;
+    mut i32& write = select(a);
+    return 0;
+}

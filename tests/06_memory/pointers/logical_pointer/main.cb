@@ -1,0 +1,7 @@
+fn main(i32 argc, char** argv) -> i32 {
+    i32 n = 1;
+    i32* p = &n;
+    i32* q = nullptr;
+    if (p != nullptr && q == nullptr) { return 0; }
+    return 1;
+}

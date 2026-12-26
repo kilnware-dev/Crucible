@@ -1,2 +1,0 @@
-fn accept(i32 n) {}
-fn main() -> i32 { accept(true); return 0; }

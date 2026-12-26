@@ -1,0 +1,21 @@
+fn operation(i32 which) ! i32 | bool {
+    if (which == 0) { return; }
+    if (which == 1) { raise (i32)5; }
+    raise true;
+}
+fn forward(i32 which) ! i32 | bool {
+    operation(which) ?? { raise default err: raise err; };
+}
+fn check(i32 which) -> i32 {
+    forward(which) ?? {
+        case i32 code: return code;
+        case bool value: if (value) { return 11; } return 12;
+    };
+    return 0;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    if (check(0) != 0) { return 1; }
+    if (check(1) != 5) { return 2; }
+    if (check(2) != 11) { return 3; }
+    return 0;
+}

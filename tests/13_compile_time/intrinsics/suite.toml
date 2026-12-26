@@ -1,0 +1,49 @@
+[population_count]
+basis = "implementation"
+source = "population_count.cb"
+run = { exit = 0 }
+
+[template]
+basis = "implementation"
+source = "template.cb"
+run = { exit = 0 }
+
+[unknown]
+basis = "implementation"
+source = "unknown.cb"
+reject = "CAT1006"
+
+[wrong_signature]
+basis = "implementation"
+source = "wrong_signature.cb"
+reject = "CAT1006"
+
+[body]
+basis = "implementation"
+source = "body.cb"
+reject = "CAT1006"
+
+[address]
+basis = "implementation"
+source = "address.cb"
+run = { exit = 0 }
+
+[enum]
+basis = "implementation"
+source = "enum.cb"
+reject = "CAT1006"
+
+[visibility]
+basis = "implementation"
+source = "visibility.cb"
+reject = "CAT1006"
+
+[popcount]
+basis = "implementation"
+source = "popcount.cb"
+run = { exit = 0 }
+
+[unsupported_template_specialization]
+basis = "implementation"
+source = "unsupported_template_specialization.cb"
+reject = "CAT1006"

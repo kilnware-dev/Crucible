@@ -1,0 +1,5 @@
+# Native address representation regression, not portable conformance.
+[opaque_pointer_integer]
+basis = "implementation"
+source = "opaque_pointer_integer.cb"
+run = { exit = 0 }

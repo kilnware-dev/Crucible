@@ -1,0 +1,11 @@
+using Callback = (fn(i32) -> i32)*;
+fn apply(Callback callback, i32 value) -> i32 { return callback(value); }
+fn main(i32 argc, char** argv) -> i32 {
+    var twice = [](i32 value) -> i32 { return value * 2; };
+    Callback pointer = twice;
+    if (twice(3) != 6 || pointer(4) != 8 || apply(twice, 5) != 10) { return 1; }
+    var immediate = [](i32 value) -> i32 { return value + 1; }(7);
+    if (immediate != 8) { return 2; }
+    ([]() {})();
+    return 0;
+}

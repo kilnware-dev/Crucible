@@ -1,0 +1,8 @@
+include "api.cb";
+module api { import "api.cb"; }
+import <api>;
+extern "C" fn actual(i32 v) -> i32 { return v; }
+fn main(i32 argc, char** argv) -> i32 {
+  api::f = &actual;
+  return api::f(0);
+}

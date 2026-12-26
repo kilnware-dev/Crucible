@@ -1,2 +1,0 @@
-enum class status : u08 { max = 255, overflow }
-fn main() -> i32 { return 0; }

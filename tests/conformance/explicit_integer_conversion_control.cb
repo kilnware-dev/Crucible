@@ -1,9 +1,0 @@
-fn accept(i32 n) -> i32 { return n; }
-fn convert(i64 n) -> i32 { return (i32)n; }
-fn main() -> i32 {
-    i64 wide = 41;
-    u32 unsigned_value = 17;
-    i32 copy = (i32)unsigned_value;
-    if (accept((i32)wide) != 41 || convert(wide) != 41 || copy != 17) { return 1; }
-    return 0;
-}

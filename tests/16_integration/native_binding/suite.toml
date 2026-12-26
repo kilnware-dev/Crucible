@@ -1,0 +1,23 @@
+[dynamic_function_binding]
+source = "dynamic/main.cb"
+run = { exit = 0 }
+
+[dynamic_function_wrong_abi]
+source = "dynamic/wrong_abi.cb"
+reject = "CAT1006"
+
+[dynamic_function_wrong_signature]
+source = "dynamic/wrong_signature.cb"
+reject = "CAT1006"
+
+[dynamic_function_module]
+source = "dynamic/module.cb"
+run = { exit = 0 }
+
+[dynamic_function_body_rejected]
+source = "dynamic/body.cb"
+reject = "CAT1001"
+
+[dynamic_function_unknown_abi]
+source = "dynamic/wrong_abi_spelling.cb"
+reject = "CAT1007"

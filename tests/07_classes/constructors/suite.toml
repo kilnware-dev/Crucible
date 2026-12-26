@@ -1,0 +1,35 @@
+[default_constructor_type_call_missing]
+source = "default_constructor_type_call_missing.cb"
+reject = "CAT1006"
+
+[nondefault_constructor_available]
+source = "nondefault_constructor_available.cb"
+run = { exit = 0 }
+
+[default_with_copy_constructor]
+source = "default_with_copy_constructor.cb"
+run = { exit = 0 }
+
+[default_with_move_constructor]
+source = "default_with_move_constructor.cb"
+run = { exit = 0 }
+
+[member_explicit_default_available]
+source = "member_explicit_default_available.cb"
+run = { exit = 0 }
+
+[default_with_copy_and_move]
+source = "default_with_copy_and_move.cb"
+run = { exit = 0 }
+
+[default_argument_constructor]
+source = "default_argument_constructor.cb"
+run = { exit = 0 }
+
+[user_constructor_suppresses_default]
+source = "user_constructor_suppresses_default.cb"
+reject = "CAT1006"
+
+[copy_move_only_default]
+source = "copy_move_only_default.cb"
+run = { exit = 0 }

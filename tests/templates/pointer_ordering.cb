@@ -1,9 +1,0 @@
-template<typename value_t> fn choose(value_t value) -> i32 { return 1; }
-template<typename value_t> fn choose(value_t* value) -> i32 { return 2; }
-
-fn main() -> i32 {
-    i32 value = 0;
-    if (choose(value) != 1) { return 1; }
-    if (choose(&value) != 2) { return 2; }
-    return 0;
-}

@@ -1,1 +1,0 @@
-fn main() -> i32 { i32[2] items; abandon $items; return items[0]; }

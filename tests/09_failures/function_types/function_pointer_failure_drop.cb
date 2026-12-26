@@ -1,0 +1,4 @@
+class Error {}
+fn operation() -> i32 ! Error { return 7; }
+using Callback = (fn() -> i32)*;
+fn main(i32 argc, char** argv) -> i32 { Callback f = &operation; return 0; }

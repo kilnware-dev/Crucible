@@ -1,0 +1,1 @@
+fn main(i32 argc, char** argv) -> i32 { const i32 value = 5; mut i32* p = &value; return 0; }

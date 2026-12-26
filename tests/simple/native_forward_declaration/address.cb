@@ -1,5 +1,0 @@
-fn missing() -> i32;
-fn main() -> i32 {
-    (fn() -> i32)* address = &missing;
-    return address();
-}

@@ -1,3 +1,0 @@
-namespace std::io {}
-fn std::io::value() -> i32 { return 42; }
-fn main() -> i32 { return std::io::value(); }

@@ -1,0 +1,199 @@
+import <std>;
+
+namespace std {
+    export template<typename obj_t>
+    requires concept { fn obj_t::to_string(obj_t obj) -> string | allocation_failure | overflow; }
+    fn to_string(obj_t obj) -> string {
+        return obj_t::to_string(obj);
+    }
+
+    export template<typename char_t> 
+    class basic_string {
+      public:
+        fn basic_string() {
+            this.data = nullptr;
+            this.length = 0;
+            this.capacity = 0;
+        }
+
+        fn basic_string(char_t* data, usize length) ! allocation_failure | overflow {
+            this.data = nullptr;
+            this.length = 0;
+            this.capacity = 0;
+
+            @this.append(data, length) ?? {
+                case void: yield;
+                case allocation_failure failure: raise $failure;
+                case overflow failure: raise $failure;
+            };
+        }
+
+        fn basic_string(basic_string& other) ! allocation_failure | overflow {
+            @this.append(other) ?? {
+                case void: yield;
+                case allocation_failure failure: raise $failure;
+                case overflow failure: raise $failure;
+            };
+        }
+
+        fn ~basic_string() {
+            if (this.data != nullptr) { free(this.data); }
+        }
+
+        fn reserve(mut this, usize capacity) -> void | allocation_failure | overflow {
+            if (capacity <= this.capacity) { return; }
+            if (capacity >= (~(usize)0) / #sizeof(char_t)) { return overflow(); }
+
+            usize bytes = (capacity + 1) * #sizeof(char_t);
+            usize alignment = #alignof(char_t);
+
+            mut char_t* storage = (mut char_t*)(malloc(bytes, alignment) ?? mut void*);
+
+            for (usize i = 0; i < this.length; ++i) {
+                new char_t(this.data[i]) @ (storage + i);
+                discard $this.data[i];
+            }
+
+            new char_t() @ (storage + this.length);
+
+            if (this.data != nullptr) { free(this.data); }
+
+            this.data = storage;
+            this.capacity = capacity;
+        }
+
+        fn resize(mut this, usize length) -> void | allocation_failure | overflow {
+            if (length > this.length) {
+                @this.reserve(length) ?? void;
+                discard $this.data[this.length];
+
+                for (usize i = this.length; i < length; ++i) {
+                    new char_t() @ (this.data + i);
+                }
+                this.length = length;
+                new char_t() @ (this.data + this.length);
+            } else {
+                for (usize i = this.length; i > length; --i) {
+                    discard $this.data[i - 1];
+                }
+                discard $this.data[this.length];
+                this.length = length;
+                new char_t() @ (this.data + this.length);
+            }
+        }
+
+        fn append(mut this, char_t* data, usize length) -> void | allocation_failure | overflow {
+            if (length == 0) { return; }
+            if (length > (~(usize)0) - this.length) { return overflow(); }
+
+            usize required = this.length + length;
+
+            if (required > this.capacity) {
+                usize offset = this.length;
+
+                for (usize i = 0; i < this.length; ++i) {
+                    if (data == this.data + i) {
+                        offset = i;
+                        break;
+                    }
+                }
+
+                @this.reserve(required) ?? void;
+
+                if (offset < this.length) { data = this.data + offset; }
+            }
+
+            discard $this.data[this.length];
+
+            for (usize i = 0; i < length; ++i) {
+                new char_t(data[i]) @ (this.data + this.length + i);
+            }
+
+            this.length = required;
+            new char_t() @ (this.data + this.length);
+        }
+
+        fn append(mut this, basic_string& other) -> void | allocation_failure | overflow {
+            @this.append(other.data, other.length) ?? void;
+        }
+
+        fn append(mut this, char_t* data) -> void | allocation_failure | overflow {
+            usize length = 0;
+            while (data[length] != char_t()) {
+                ++length;
+            }
+
+            @this.append(data, length) ?? void;
+        }
+
+        fn operator+(this, basic_string& other) -> basic_string | allocation_failure | overflow {
+            basic_string result;
+
+            if (other.length > (~(usize)0) - this.length) { return overflow(); }
+
+            @result.reserve(this.length + other.length) ?? void;
+            @result.append(this) ?? void;
+            @result.append(other) ?? void;
+
+            return $result;
+        }
+
+        fn operator+(this, char_t* other) -> basic_string | allocation_failure | overflow {
+            basic_string result;
+
+            @result.append(this) ?? void;
+            @result.append(other) ?? void;
+
+            return $result;
+        }
+
+        fn push_back(mut this, char_t value) -> void | allocation_failure | overflow {
+            @this.append(&value, 1) ?? void;
+        }
+
+        fn pop_back(mut this) {
+            if (this.length == 0) { return; }
+
+            discard $this.data[this.length];
+            discard $this.data[--this.length];
+            new char_t() @ (this.data + this.length);
+        }
+
+        fn clear(mut this) {
+            for (usize i = this.length; i > 0; --i) {
+                discard $this.data[i - 1];
+            }
+
+            if (this.data != nullptr) {
+                discard $this.data[this.length];
+                new char_t() @ (this.data);
+            }
+
+            this.length = 0;
+        }
+
+        fn operator[](this, usize index) -> char_t&  {
+
+            return this.data[index];
+        }
+
+        fn operator[](mut this, usize index) -> mut char_t& {
+
+            return @this.data[index];
+        }
+
+        fn length(this) -> usize { return this.length; }
+        fn capacity(this) -> usize { return this.capacity; }
+        fn empty(this) -> bool { return this.length == 0; }
+
+        fn cstr(this) -> char_t* { return this.data; }
+        fn cstr(mut this) -> mut char_t* { return this.data; }
+      private:
+        mut char_t* data;
+        usize capacity;
+        usize length;
+    };
+
+
+    export using string = basic_string<char>;
+}

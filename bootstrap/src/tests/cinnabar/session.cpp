@@ -20,8 +20,8 @@ TEST_CASE("Compilation session revisions and clean diagnostic equivalence") {
     using namespace driver;
     TempProject fixture;
     const auto entry = fixture.dir / "main.cb";
-    const std::string good = "fn main() -> i32 { return 42; }";
-    const std::string bad = "fn main() -> i32 { return 42 }";
+    const std::string good = "fn main(i32 argc, char** argv) -> i32 { return 42; }";
+    const std::string bad = "fn main(i32 argc, char** argv) -> i32 { return 42 }";
     fixture.write("main.cb", good);
     CompilationSession session;
     const auto opened = session.open_project(ProjectSettings{.entry = entry});
@@ -58,7 +58,7 @@ TEST_CASE("Compilation session revisions and clean diagnostic equivalence") {
     REQUIRE(oracle.status == invalid.status);
     REQUIRE(oracle.diagnostics == invalid.diagnostics);
 
-    fixture.write("main.cb", "fn main() -> i32 { return 9; }");
+    fixture.write("main.cb", "fn main(i32 argc, char** argv) -> i32 { return 9; }");
     REQUIRE(session.check(json_diagnostics()).diagnostics == invalid.diagnostics);
     const auto closed = session.close_document(entry);
     auto restored = session.check(json_diagnostics());
@@ -105,7 +105,7 @@ TEST_CASE("Compilation session replaces registration closure and supports virtua
     TempProject fixture;
     const auto entry = fixture.dir / "main.cb";
     const auto included = fixture.dir / "extra.cb";
-    fixture.write("main.cb", "include \"extra.cb\"; import \"extra.cb\"; fn main() -> i32 { return 0; }");
+    fixture.write("main.cb", "include \"extra.cb\"; import \"extra.cb\"; fn main(i32 argc, char** argv) -> i32 { return 0; }");
     CompilationSession session;
     session.open_project(ProjectSettings{.entry = entry});
     auto missing = session.check(json_diagnostics());
@@ -122,7 +122,7 @@ TEST_CASE("Compilation session replaces registration closure and supports virtua
     REQUIRE(deleted.status == CompilationStatus::diagnostics_error);
     REQUIRE(deleted.diagnostics == missing.diagnostics);
 
-    session.update_document(entry, "fn main() -> i32 { return 0; }");
+    session.update_document(entry, "fn main(i32 argc, char** argv) -> i32 { return 0; }");
     auto unregistered = session.check(json_diagnostics());
     REQUIRE(unregistered.status == CompilationStatus::success);
     REQUIRE(unregistered.inputs.size() == 1);
@@ -134,13 +134,13 @@ TEST_CASE("Compilation session reclaims historical interner between revisions") 
     using namespace driver;
     TempProject fixture;
     const auto entry = fixture.dir / "main.cb";
-    fixture.write("main.cb", "fn main() -> i32 { return 1; }");
+    fixture.write("main.cb", "fn main(i32 argc, char** argv) -> i32 { return 1; }");
     CompilationSession session;
     session.open_project(ProjectSettings{.entry = entry, .interner_byte_limit = 1});
     auto first = session.check();
     REQUIRE(first.status == CompilationStatus::success);
     for (int i = 0; i < 10; ++i) {
-        session.update_document(entry, "fn main() -> i32 { return " + std::to_string(i + 10) + "; }");
+        session.update_document(entry, "fn main(i32 argc, char** argv) -> i32 { return " + std::to_string(i + 10) + "; }");
         auto next = session.check();
         REQUIRE(next.status == CompilationStatus::success);
         REQUIRE(next.timings.interner_reclaimed);
@@ -175,7 +175,7 @@ TEST_CASE("Compilation session lowers current revision before artifact request")
     TempProject fixture;
     const auto entry = fixture.dir / "main.cb";
     const auto output = fixture.dir / "main.obj";
-    fixture.write("main.cb", "fn main() -> i32 { return 12; }");
+    fixture.write("main.cb", "fn main(i32 argc, char** argv) -> i32 { return 12; }");
     CompilationSession session{&observe_ir};
     session.open_project(ProjectSettings{.entry = entry});
     auto validation = session.validate();
@@ -191,12 +191,12 @@ TEST_CASE("Compilation session lowers current revision before artifact request")
     const auto initial_ir = observed_ir;
     REQUIRE(!initial_ir.empty());
     const auto before = emission_attempts;
-    session.update_document(entry, "fn main() -> i32 { return 13 }");
+    session.update_document(entry, "fn main(i32 argc, char** argv) -> i32 { return 13 }");
     auto invalid = session.request_artifact(backend::ArtifactKind::object, output);
     REQUIRE(invalid.status == CompilationStatus::diagnostics_error);
     REQUIRE(invalid.timings.backend_passes == 0);
     REQUIRE(emission_attempts == before);
-    session.update_document(entry, "fn main() -> i32 { return 13; }");
+    session.update_document(entry, "fn main(i32 argc, char** argv) -> i32 { return 13; }");
     auto edited = session.request_artifact(backend::ArtifactKind::object, output);
     REQUIRE(edited.status == CompilationStatus::diagnostics_error);
     REQUIRE(edited.timings.backend_passes == 1);
@@ -204,7 +204,7 @@ TEST_CASE("Compilation session lowers current revision before artifact request")
     const auto revised_ir = observed_ir;
     CompilationSession clean{&observe_ir};
     clean.open_project(ProjectSettings{.entry = entry});
-    clean.update_document(entry, "fn main() -> i32 { return 13; }");
+    clean.update_document(entry, "fn main(i32 argc, char** argv) -> i32 { return 13; }");
     const auto oracle = clean.request_artifact(backend::ArtifactKind::object, output);
     REQUIRE(oracle.status == edited.status);
     REQUIRE(observed_ir == revised_ir);
@@ -225,7 +225,7 @@ class Example {
     fn optional(this) -> discard i32 { return 2; }
 }
 )";
-    fixture.write("main.cb", declarations + "fn main() -> i32 { return 0; }");
+    fixture.write("main.cb", declarations + "fn main(i32 argc, char** argv) -> i32 { return 0; }");
     CompilationSession session;
     session.open_project(ProjectSettings{.entry = entry});
     for (const std::string body : {
@@ -235,7 +235,7 @@ class Example {
         "for (optional(); false; optional()) {}"
     }) {
         INFO(body);
-        session.update_document(entry, declarations + "fn main() -> i32 { " + body + " return 0; }");
+        session.update_document(entry, declarations + "fn main(i32 argc, char** argv) -> i32 { " + body + " return 0; }");
         auto result = session.validate(json_diagnostics());
         INFO(result.diagnostics);
         REQUIRE(result.status == CompilationStatus::success);
@@ -247,7 +247,7 @@ class Example {
         "for (i32 i = 0; i < 1; required()) {}"
     }) {
         INFO(body);
-        session.update_document(entry, declarations + "fn main() -> i32 { " + body + " return 0; }");
+        session.update_document(entry, declarations + "fn main(i32 argc, char** argv) -> i32 { " + body + " return 0; }");
         auto result = session.validate(json_diagnostics());
         INFO(result.diagnostics);
         REQUIRE(result.status == CompilationStatus::diagnostics_error);
@@ -268,7 +268,7 @@ TEST_CASE("Function pointers retain signatures through storage and indirect call
         fn select() -> Callback { return &increment; }
         fn apply(Callback cb, i32 x) -> i32 { return cb(x); }
         class Holder { public: Callback cb; };
-        fn main() -> i32 {
+        fn main(i32 argc, char** argv) -> i32 {
             Callback p = &increment;
             System q = &sys;
             Holder h;
@@ -288,7 +288,7 @@ TEST_CASE("Function pointers retain signatures through storage and indirect call
 
 TEST_CASE("Unresolved member on a boolean literal is a semantic error") {
     TempProject fixture;
-    fixture.write("main.cb", "fn main() -> i32 { return true.member; }");
+    fixture.write("main.cb", "fn main(i32 argc, char** argv) -> i32 { return true.member; }");
     driver::CompilationSession session;
     session.open_project(driver::ProjectSettings{.entry = fixture.dir / "main.cb"});
     const auto result = session.validate(json_diagnostics());
@@ -320,7 +320,7 @@ TEST_CASE("Invalid function pointer and opaque handle operations are diagnosed")
             "fn f(i32 x) -> i32 { return x; } "
             "fn other(i64 x) -> i64 { return x; } "
             "extern \"system\" fn system_f(i32 x) -> i32 { return x; } "
-            "fn main() -> i32 { "} + body + " return 0; }");
+            "fn main(i32 argc, char** argv) -> i32 { "} + body + " return 0; }");
         REQUIRE(session.validate().status == CompilationStatus::diagnostics_error);
     }
 }
@@ -330,7 +330,7 @@ TEST_CASE("Wide strings lower to null-terminated UTF-16 data") {
     TempProject fixture;
     fixture.write("main.cb",
         "extern \"C\" fn consume(wchar* text); "
-        "fn main() -> i32 { consume(L\"Hi\"); return 0; }");
+        "fn main(i32 argc, char** argv) -> i32 { consume(L\"Hi\"); return 0; }");
     CompilationSession session(&backend::compile);
     session.open_project(ProjectSettings{.entry = fixture.dir / "main.cb"});
     const auto ir = fixture.dir / "wide.ll";
@@ -348,7 +348,7 @@ TEST_CASE("Meta selection chooses source registration per build variant") {
 concept Selected { typename std::platform::Windows; }
 meta if (Selected) { include "selected.cb"; }
 else { include "missing.cb"; }
-fn main() -> i32 { return 0; }
+fn main(i32 argc, char** argv) -> i32 { return 0; }
 )cb");
     fixture.write("selected.cb", R"cb(
 concept Selected { typename std::platform::Windows; }
@@ -388,7 +388,7 @@ TEST_CASE("Preprocessor directives are not Cinnabar source selection") {
                                   "#ifdef X\n#endif\n", "#ifndef X\n#endif\n"}) {
         INFO(directive);
         session.update_document(fixture.dir / "main.cb",
-            std::string(directive) + "fn main() -> i32 { return 0; }");
+            std::string(directive) + "fn main(i32 argc, char** argv) -> i32 { return 0; }");
         const auto result = session.check(json_diagnostics());
         INFO(result.diagnostics);
         INFO(result.message);
@@ -407,7 +407,7 @@ TEST_CASE("Qualified calls in namespaces respect relative imports and disk edits
     std::filesystem::create_directory(fixture.dir / "windows");
     fixture.write("clib.cb", "namespace clib { export extern \"C\" fn puts(char* text) -> discard i32; }");
     fixture.write("windows/clib.cb", "namespace clib { export fn platform() -> i32 { return 1; } }");
-    fixture.write("main.cb", "include \"clib.cb\"; include \"windows/clib.cb\"; include \"windows/memory.cb\"; import \"windows/memory.cb\"; fn main() -> i32 { return std::probe(); }");
+    fixture.write("main.cb", "include \"clib.cb\"; include \"windows/clib.cb\"; include \"windows/memory.cb\"; import \"windows/memory.cb\"; fn main(i32 argc, char** argv) -> i32 { return std::probe(); }");
     const auto body = "namespace std { export fn probe() -> i32 { clib::puts(\"malloc called\"); return clib::platform(); } }";
     fixture.write("windows/memory.cb", std::string("import \"clib.cb\"; ") + body);
     CompilationSession session;
@@ -445,7 +445,7 @@ concept Linux { typename std::platform::Linux; }
 meta if (Windows) { include "windows.cb"; }
 else if (Linux) { include "linux.cb"; }
 else { include "missing.cb"; }
-fn main() -> i32 { return 0; }
+fn main(i32 argc, char** argv) -> i32 { return 0; }
 )cb");
     fixture.write("windows.cb", "");
     fixture.write("linux.cb", "");
@@ -470,7 +470,7 @@ TEST_CASE("Layout intrinsics at the beginning of a line are not directives") {
 TEST_CASE("Syntax diagnostics recover at independent semicolon boundaries") {
     using namespace driver;
     TempProject fixture;
-    fixture.write("main.cb", "fn main() -> i32 { return +; return +; return 0; }");
+    fixture.write("main.cb", "fn main(i32 argc, char** argv) -> i32 { return +; return +; return 0; }");
     CompilationSession session;
     session.open_project(ProjectSettings{.entry = fixture.dir / "main.cb"});
     const auto result = session.check(json_diagnostics());
@@ -483,7 +483,7 @@ TEST_CASE("Syntax diagnostics recover at independent semicolon boundaries") {
 TEST_CASE("Cached syntax is rebuilt against the current semantic environment") {
     using namespace driver;
     TempProject fixture;
-    fixture.write("main.cb", "include \"api.cb\"; import \"api.cb\"; fn main() -> i32 { return value(); }");
+    fixture.write("main.cb", "include \"api.cb\"; import \"api.cb\"; fn main(i32 argc, char** argv) -> i32 { return value(); }");
     fixture.write("api.cb", "export fn value() -> i32 { return 1; }");
     CompilationSession session;
     session.open_project(ProjectSettings{.entry = fixture.dir / "main.cb"});

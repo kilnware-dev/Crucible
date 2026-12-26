@@ -1,4 +1,0 @@
-class Error {}
-using Alias = Error;
-fn process(bool ok) -> var ! var { if (ok) { return Alias(); } raise Error(); }
-fn main() -> i32 { return 0; }

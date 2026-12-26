@@ -1,0 +1,2 @@
+enum class status : u128 { max = 340282366920938463463374607431768211455, overflow }
+fn main(i32 argc, char** argv) -> i32 { return 0; }

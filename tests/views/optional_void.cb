@@ -1,6 +1,0 @@
-include <std>;
-import <std>;
-fn main() -> i32 {
-    std::optional<void> impossible;
-    return 0;
-}

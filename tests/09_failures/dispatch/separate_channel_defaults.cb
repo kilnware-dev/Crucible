@@ -1,0 +1,4 @@
+class Problem {}
+fn source(i32 n) -> i32 | bool ! Problem { if (n == 0) { return (i32)7; } if (n == 1) { return true; } raise Problem(); }
+fn check(i32 n) -> i32 { source(n) ?? { case i32 value: return value; return default: return 9; raise default: return 11; }; }
+fn main(i32 argc, char** argv) -> i32 { if (check(0) != 7 || check(1) != 9 || check(2) != 11) { return 1; } return 0; }

@@ -1,0 +1,12 @@
+[operations]
+source = "operations.cb"
+run = { exit = 0 }
+
+[invalid_type]
+basis = "implementation"
+source = "invalid_type.cb"
+reject = "CAT1006"
+
+[wrapping]
+source = "wrapping.cb"
+run = { exit = 0 }

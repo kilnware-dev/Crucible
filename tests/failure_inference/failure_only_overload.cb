@@ -1,4 +1,0 @@
-class ErrorA {} class ErrorB {}
-fn process() ! ErrorA {}
-fn process() ! ErrorB {}
-fn main() -> i32 { return 0; }

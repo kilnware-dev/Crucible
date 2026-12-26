@@ -1,0 +1,15 @@
+include <std>;
+import <std>;
+fn main(i32 argc, char** argv) -> i32 {
+    std::string_view empty;
+    empty.front() ?? {
+        case char&: return 1;
+        case std::out_of_range: yield;
+    };
+    empty.back() ?? {
+        case char&: return 2;
+        case std::out_of_range: yield;
+    };
+    discard empty[0] ?? { case std::out_of_range: return 0; };
+    return 3;
+}

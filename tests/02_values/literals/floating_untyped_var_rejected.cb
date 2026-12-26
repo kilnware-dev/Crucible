@@ -1,0 +1,4 @@
+fn main(i32 argc, char** argv) -> i32 {
+    var value = 1.5;
+    return 0;
+}

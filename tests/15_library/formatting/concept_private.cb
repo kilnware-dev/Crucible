@@ -1,0 +1,12 @@
+include <std>;
+import <std>;
+
+class Foo {
+    private: fn to_string(this) -> std::string | std::allocation_failure | std::overflow { return std::overflow(); }
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    Foo foo;
+    discard std::to_string(foo);
+    return 0;
+}

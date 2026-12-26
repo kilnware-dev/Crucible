@@ -1,6 +1,0 @@
-module leaf { include "api.cb";
-import "api.cb";
-}
-module aggregate { import <leaf>; }
-import <aggregate>;
-fn main() -> i32 { return value(); }

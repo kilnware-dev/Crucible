@@ -1,5 +1,0 @@
-include "api.cb";
-
-fn main() -> i32 {
-    return hidden_value();
-}

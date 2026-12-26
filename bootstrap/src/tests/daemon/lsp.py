@@ -38,7 +38,7 @@ targets:
     type: shared
     entry: backend/main.cb
 """)
-    text = 'include "api.cb"; import "api.cb";\nfn main() -> i32 { Thing item; return helper(2); }\n'
+    text = 'include "api.cb"; import "api.cb";\nfn main(i32 argc, char** argv) -> i32 { Thing item; return helper(2); }\n'
     old_api = "export fn helper(i32 n) -> i32 { return n; }\nexport class Thing { public: i32 value; }\n"
     main.write_text(text)
     api.write_text(old_api)

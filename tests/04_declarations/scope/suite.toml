@@ -1,0 +1,19 @@
+[declaration_scopes]
+source = "declaration_scopes/main.cb"
+run = { exit = 0 }
+
+[declaration_scopes_type_mismatch]
+source = "declaration_scopes/type_mismatch.cb"
+reject = "CAT1006"
+
+[declaration_scopes_duplicate]
+source = "declaration_scopes/duplicate.cb"
+reject = "CAT1006"
+
+[declaration_scopes_abi_mismatch]
+source = "declaration_scopes/abi_mismatch.cb"
+reject = "CAT1006"
+
+[declaration_scopes_wrong_order]
+source = "declaration_scopes/wrong_order.cb"
+reject = "CAT1001"

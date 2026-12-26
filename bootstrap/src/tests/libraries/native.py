@@ -15,7 +15,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-native-lib-") as name:
     root = pathlib.Path(name)
     (root / "math.cb").write_text('module math { include "arithmetic.cb"; import "arithmetic.cb"; }')
     (root / "arithmetic.cb").write_text('export fn add(i32 a, i32 b) -> i32 { return a + b; }')
-    (root / "app.cb").write_text('include <math>; import <math>; fn main() -> i32 { return add(2, 3); }')
+    (root / "app.cb").write_text('include <math>; import <math>; fn main(i32 argc, char** argv) -> i32 { return add(2, 3); }')
     for kind in ("static", "shared"):
         (root / "cinnabar.yaml").write_text(f'version: "12-2026"\ndefault_target: math\ntargets:\n  math:\n    type: {kind}\n    entry: math.cb\n  app:\n    entry: app.cb\n')
         result = run_shell([str(exe)], cwd=root, input="build math\nbuild app\nrun --inline app\nexit\n", capture_output=True, text=True, timeout=30)
@@ -27,7 +27,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-native-rich-") as name:
     root = pathlib.Path(name)
     (root / "library.cb").write_text('module data { include "api.cb"; import "api.cb"; }')
     (root / "api.cb").write_text('export class Marker {} export template<typename T> fn identity(T x) -> T { return x; } export fn answer() -> i32 { return 7; }')
-    (root / "app.cb").write_text('include <data>; import <data>; fn main() -> i32 { i32 x = answer(); return identity(x); }')
+    (root / "app.cb").write_text('include <data>; import <data>; fn main(i32 argc, char** argv) -> i32 { i32 x = answer(); return identity(x); }')
     (root / "cinnabar.yaml").write_text('version: "2026.12"\ndefault_target: app\ntargets:\n  data:\n    type: static\n    entry: library.cb\n  app:\n    entry: app.cb\n')
     commands = "build app\nrun --inline app\nprofile release\nbuild app\nrun --inline app\nexit\n"
     result = run_shell([str(exe)],cwd=root,input=commands,capture_output=True,text=True,timeout=30)
@@ -38,7 +38,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-native-rich-") as name:
 
 with tempfile.TemporaryDirectory(prefix="crucible-native-c-") as name:
     root=pathlib.Path(name)
-    (root/"main.cb").write_text('include "native.c"; extern "C" fn answer() -> i32; fn main() -> i32 { return answer(); }')
+    (root/"main.cb").write_text('include "native.c"; extern "C" fn answer() -> i32; fn main(i32 argc, char** argv) -> i32 { return answer(); }')
     (root/"native.c").write_text('int answer(void) { return 7; }')
     (root/"cinnabar.yaml").write_text(f'version: "2026.12"\nfrontends:\n  .c: {c_frontend}\ntargets:\n  app:\n    entry: main.cb\n')
     result=run_shell([str(exe)],cwd=root,input="trust frontends\nbuild app\nrun --inline app\nexit\n",capture_output=True,text=True,timeout=30)
@@ -54,7 +54,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-native-mixed-") as name:
     (root/"native/b.cpp").write_text('#include <string>\nextern "C" int cpp_value() { return static_cast<int>(std::string("abc").size()); }\n')
     (root/"library.cb").write_text('module mixed { include "api.cb"; import "api.cb"; }')
     (root/"api.cb").write_text('extern "C" fn c_value() -> i32; extern "C" fn cpp_value() -> i32; export fn value() -> i32 { return c_value() + cpp_value(); }')
-    (root/"app.cb").write_text('include <mixed>; import <mixed>; fn main() -> i32 { return value(); }')
+    (root/"app.cb").write_text('include <mixed>; import <mixed>; fn main(i32 argc, char** argv) -> i32 { return value(); }')
     (root/"cinnabar.yaml").write_text(f'version: "2026.12"\nfrontends:\n  .c: {c_frontend}\n  .cpp: {cpp_frontend}\ndefault_target: app\ntargets:\n  mixed:\n    type: static\n    entry: library.cb\n    sources:\n      - native\n    include-paths:\n      - native\n  app:\n    entry: app.cb\n')
     result=run_shell([str(exe)],cwd=root,input="trust frontends\nbuild mixed\nbuild app\nrun --inline app\nexit\n",capture_output=True,text=True,timeout=30)
     assert result.returncode==0 and "Process exited with code 8\n" in result.stdout,(result.stdout,result.stderr)
@@ -70,7 +70,7 @@ if sys.platform.startswith("linux") or os.name == "nt":
         shutil.copytree(repo / "libs/clib", root / "clib")
         if os.name == "nt":
             shutil.copytree(repo / "libs/windows", root / "windows")
-        source = (repo / "tests/containers/bytes.cb").read_text()
+        source = (repo / "tests/15_library/containers/bytes.cb").read_text()
         (root / "app.cb").write_text(source)
         (root / "cinnabar.yaml").write_text('version: "2026.12"\ndefault_target: app\nplatforms:\n  host:\n    triple: host\n    inherit-target-types: true\n  windows:\n    triple: x86_64-pc-windows-msvc\n    types:\n      - std::platform::Windows\n  linux:\n    triple: x86_64-unknown-linux-gnu\n    types:\n      - std::platform::Linux\ntargets:\n  clib:\n    type: interface\n    entry: clib/main.cb\n  std:\n    type: static\n    entry: std/main.cb\n  app:\n    entry: app.cb\n')
         if os.name == "nt":
@@ -90,7 +90,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-type-completion-") as name:
     (root / "decl.cb").write_text('export class Handle;')
     (root / "runtime.cb").write_text('include <api>; module runtime { include "impl.cb"; import "impl.cb"; }')
     (root / "impl.cb").write_text('import <api>; export class Handle { i32 value; }')
-    (root / "app.cb").write_text('include <api>; import <api>; fn main() -> i32 { return (i32)#sizeof(Handle); }')
+    (root / "app.cb").write_text('include <api>; import <api>; fn main(i32 argc, char** argv) -> i32 { return (i32)#sizeof(Handle); }')
     (root / "cinnabar.yaml").write_text('version: "2026.12"\ndefault_target: app\ntargets:\n  api:\n    type: library-interface\n    entry: api.cb\n  runtime:\n    type: static\n    entry: runtime.cb\n  app:\n    entry: app.cb\n    link-targets:\n      - runtime\n')
     result = run_shell([str(exe)], cwd=root, input="build app\nrun --inline app\nexit\n", capture_output=True, text=True, timeout=30)
     assert result.returncode == 0 and "Process exited with code 4\n" in result.stdout, (result.stdout, result.stderr)
@@ -101,7 +101,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-named-concept-") as name:
     root = pathlib.Path(name)
     (root / "library.cb").write_text('module constraints { include "api.cb"; import "api.cb"; }')
     (root / "api.cb").write_text('export template<T> concept readable { fn T::read(this) -> i32; }')
-    (root / "app.cb").write_text('include <constraints>; import <constraints>; class Value { fn read(this) -> i32 { return 7; } } template<typename T> requires readable<T> fn apply(T& value) -> i32 { return value.read(); } fn main() -> i32 { Value value; return apply(value); }')
+    (root / "app.cb").write_text('include <constraints>; import <constraints>; class Value { fn read(this) -> i32 { return 7; } } template<typename T> requires readable<T> fn apply(T& value) -> i32 { return value.read(); } fn main(i32 argc, char** argv) -> i32 { Value value; return apply(value); }')
     (root / "cinnabar.yaml").write_text('version: "2026.12"\ndefault_target: app\ntargets:\n  constraints:\n    type: library-interface\n    entry: library.cb\n  app:\n    entry: app.cb\n')
     result = run_shell([str(exe)], cwd=root, input="build constraints\nbuild app\nrun --inline app\nexit\n", capture_output=True, text=True, timeout=30)
     assert result.returncode == 0 and "Process exited with code 7\n" in result.stdout, (result.stdout, result.stderr)
@@ -117,7 +117,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-module-context-") as name:
     (root / "widget.cb").write_text(
         'namespace amalgam { export using number = i32; fn hidden() -> i32 { return 42; } export fn answer() -> number { return hidden(); } }')
     (root / "app.cb").write_text(
-        'include <data>; import <amalgam>; fn main() -> i32 { return amalgam::answer(); }')
+        'include <data>; import <amalgam>; fn main(i32 argc, char** argv) -> i32 { return amalgam::answer(); }')
     (root / "cinnabar.yaml").write_text(
         'version: "2026.12"\ndefault_target: app\ntargets:\n  data:\n    type: static\n'
         '    entry: library.cb\n  app:\n    entry: app.cb\n')
@@ -135,11 +135,11 @@ if os.name == "nt":
         repo = pathlib.Path(__file__).resolve().parents[4]
         (root / "plugin.cb").write_text('module plugin { include "api.cb"; import "api.cb"; }')
         (root / "api.cb").write_text('export extern "C" fn answer() -> i32 { return 42; }')
-        (root / "implicit.cb").write_text('include <plugin>; import <plugin>; fn main() -> i32 { return answer(); }')
+        (root / "implicit.cb").write_text('include <plugin>; import <plugin>; fn main(i32 argc, char** argv) -> i32 { return answer(); }')
         (root / "explicit.cb").write_text(
             'include <std>; import <std>; '
             'using callback = (extern "C" fn() -> i32)*; '
-            'fn main() -> i32 { '
+            'fn main(i32 argc, char** argv) -> i32 { '
             'std::error sample("hello"); '
             'std::lib dll("plugin.dll") ?? { default: return 1; }; '
             'callback function = nullptr; '
@@ -169,7 +169,7 @@ if os.name == "nt":
 for rich in (False, True):
     with tempfile.TemporaryDirectory(prefix="crucible-library-main-") as name:
         root = pathlib.Path(name)
-        entry = 'extern "C" fn amalgam_main() -> i32; fn main() -> i32 { return amalgam_main(); }'
+        entry = 'extern "C" fn amalgam_main() -> i32; fn main(i32 argc, char** argv) -> i32 { return amalgam_main(); }'
         if rich:
             entry += ' module startup { include "marker.cb"; import "marker.cb"; }'
             (root / "marker.cb").write_text('export class Marker {}')

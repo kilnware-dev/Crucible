@@ -1,3 +1,0 @@
-extern "C" i32 scope_value;
-extern "system" i32 scope_value = 1;
-fn main() -> i32 { return 0; }

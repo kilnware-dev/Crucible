@@ -1,0 +1,1 @@
+fn main(i32 argc, char** argv) -> i32 { i32 n = 0; while (n) { break; } return 0; }

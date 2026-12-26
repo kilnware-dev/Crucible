@@ -1,0 +1,13 @@
+include <std>;
+import <std>;
+fn main(i32 argc, char** argv) -> i32 {
+    std::optional<i32> item;
+    item.value() ?? {
+        case i32&: return 1;
+        case std::no_value: yield;
+    };
+    @item.take() ?? {
+        case i32: return 2;
+        case std::no_value: return 0;
+    };
+}

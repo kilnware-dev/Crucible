@@ -1,0 +1,6 @@
+fn main(i32 argc, char** argv) -> i32 {
+    const i32 fixed = 7;
+    i32& source = fixed;
+    i32& observed = @source;
+    return observed - 7;
+}

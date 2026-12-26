@@ -1,0 +1,4 @@
+mut i32 handled = 0;
+fn fail() ! bool { raise true; }
+class Item { fn ~Item() { fail() ?? { case bool: handled += 1; yield; }; } }
+fn main(i32 argc, char** argv) -> i32 { { Item value; } return handled - 1; }

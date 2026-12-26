@@ -1,0 +1,17 @@
+class object {
+    i32 number;
+    template<typename value_t> fn object(value_t value) { this.number = (i32)value; }
+}
+template<typename value_t> class wrapper {
+    value_t stored;
+    fn wrapper(value_t value) : this.stored = value {}
+}
+fn main(i32 argc, char** argv) -> i32 {
+    i32 narrow = 42;
+    i64 wide = 17;
+    object a(narrow);
+    var b = object(wide);
+    var c = wrapper<i32>(9);
+    if (a.number != 42 || b.number != 17 || c.stored != 9) { return 1; }
+    return 0;
+}

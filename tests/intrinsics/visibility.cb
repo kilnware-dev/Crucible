@@ -1,7 +1,0 @@
-include "hidden.cb";
-import "hidden.cb";
-
-fn main() -> i32 {
-    u64 value = 7;
-    return (i32)(population_count(value));
-}

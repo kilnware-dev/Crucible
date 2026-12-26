@@ -1,0 +1,22 @@
+i32 trace;
+class Part {
+    i32 identifier;
+    fn Part(i32 number) { this.identifier = number; }
+    fn ~Part() { trace = trace * 10 + this.identifier; }
+}
+class Owner {
+    Part first;
+    Part second;
+    fn Owner() : this.first = Part(1), this.second = Part(2) {}
+}
+fn main(i32 argc, char** argv) -> i32 {
+    {
+        Owner owner;
+        mut Part* storage = &owner.first;
+        discard $owner.first;
+        new Part(1) @ (storage);
+        trace = 0;
+    }
+    if (trace != 21) { return 1; }
+    return 0;
+}

@@ -1,0 +1,12 @@
+include <std>;
+import <std>;
+fn main(i32 argc, char** argv) -> i32 {
+    std::vector<std::string> strings;
+    std::string hello;
+    @hello.assign("Hello", 5) ?? { case void: yield; default failure: return 1; };
+    @strings.push_back($hello) ?? { case void: yield; default failure: return 2; };
+    if (strings.length() != 1) { return 3; }
+    std::string& value = strings[0] ?? { default failure: return 4; };
+    if (value.length() != 5) { return 5; }
+    return 0;
+}

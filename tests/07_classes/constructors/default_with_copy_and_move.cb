@@ -1,0 +1,14 @@
+class Item {
+    i32 n;
+    fn Item(Item& source) = default;
+    fn Item(Item$ source) = default;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    Item first;
+    if (first.n != 0) { return 1; }
+    first.n = 11;
+    Item copy(first);
+    Item moved($copy);
+    if (first.n != 11 || moved.n != 11) { return 2; }
+    return 0;
+}

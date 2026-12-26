@@ -1,0 +1,8 @@
+module amalgam {
+    include "api.cb";
+    import "api.cb";
+}
+namespace amalgam {
+    fn answer() -> i32 { return value(); }
+}
+fn main(i32 argc, char** argv) -> i32 { return amalgam::answer(); }

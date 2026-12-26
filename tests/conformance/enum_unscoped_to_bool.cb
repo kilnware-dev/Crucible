@@ -1,2 +1,0 @@
-enum Code : i32 { One = 1 }
-fn main() -> i32 { Code code = One; bool b = code; return 0; }

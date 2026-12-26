@@ -1,0 +1,3 @@
+[expression_precedence]
+source = "precedence/main.cb"
+run = { exit = 0 }

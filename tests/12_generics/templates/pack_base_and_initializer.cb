@@ -1,0 +1,16 @@
+class A { i32 a; fn A() { this.a = 17; } }
+class B { i32 b; fn B() { this.b = 23; } }
+template<typename... Bases> class Derived : public Bases... {
+    fn Derived() : Bases()... {}
+}
+template<typename... T> fn sum(T... args) -> i32 {
+    i32[2] values = {args...};
+    return values[0] + values[1];
+}
+fn main(i32 argc, char** argv) -> i32 {
+    Derived<A, B> value;
+    Derived<> empty;
+    i32 a = 1; i32 b = 2;
+    if (value.a != 17 || value.b != 23 || sum(a, b) != 3) { return 1; }
+    return 0;
+}

@@ -1,0 +1,49 @@
+[stdlib_to_string]
+basis = "implementation"
+source = "to_string.cb"
+run = { exit = 0, stdout = "-123\n123\n\"hello\"\n[1, 2, 3]\n[\"hello\", \"world\"]\n[[1, 2, 3]]\n" }
+
+[stdlib_to_string_limits]
+basis = "implementation"
+source = "limits.cb"
+run = { exit = 0, stdout = "0\n340282366920938463463374607431768211455\n-170141183460469231731687303715884105728\ntrue\n\"\"\n[]\n\"\\\"\\\\\\n\\t\\0\"\n" }
+
+[concept_satisfied]
+basis = "implementation"
+source = "concept_satisfied.cb"
+run = { exit = 0, stdout = "custom\n" }
+
+[concept_missing]
+basis = "implementation"
+source = "concept_missing.cb"
+reject = { code = "CAT1009", message = "Foo::to_string(this)" }
+
+[concept_wrong_return]
+basis = "implementation"
+source = "concept_wrong_return.cb"
+reject = { code = "CAT1009", message = "return form does not match" }
+
+[concept_mutable]
+basis = "implementation"
+source = "concept_mutable.cb"
+reject = { code = "CAT1009", message = "receiver mutability does not match" }
+
+[concept_private]
+basis = "implementation"
+source = "concept_private.cb"
+reject = { code = "CAT1009", message = "no accessible operation" }
+
+[concept_static]
+basis = "implementation"
+source = "concept_static.cb"
+reject = { code = "CAT1009", message = "static/instance receiver does not match" }
+
+[concept_static_primitive]
+basis = "implementation"
+source = "concept_static_primitive.cb"
+run = { exit = 0 }
+
+[concept_wrong_error]
+basis = "implementation"
+source = "concept_wrong_error.cb"
+reject = { code = "CAT1009", message = "return form does not match" }

@@ -1,3 +1,0 @@
-template<typename T, usize N> class Vec;
-template<typename T> class Vec<T, 3> { T x; }
-fn main() -> i32 { Vec<i32, 4> v; return 0; }

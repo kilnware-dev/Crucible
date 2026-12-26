@@ -1,0 +1,25 @@
+class Cell {
+    i32 n;
+    fn write(mut this, i32 value) { this.n = value; }
+}
+class Holder { Cell field; }
+class Chain {
+    fn first(mut this) -> Chain& { return this; }
+    fn second(this) -> i32 { return 73; }
+}
+fn index(mut i32& calls) -> usize {
+    calls += 1;
+    return 0;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    Cell[1] cells;
+    i32 calls = 0;
+    @cells[index(@calls)].write(17);
+    if (calls != 1 || cells[0].n != 17) { return 1; }
+    Holder holder;
+    @holder.field.write(42);
+    if (holder.field.n != 42) { return 2; }
+    Chain chain;
+    if (@chain.first().second() != 73) { return 3; }
+    return 0;
+}

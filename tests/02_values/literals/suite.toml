@@ -1,0 +1,75 @@
+[literal_meta_arithmetic]
+source = "literal_meta_arithmetic.cb"
+run = { exit = 0 }
+
+[literal_unsigned_range]
+source = "literal_unsigned_range.cb"
+reject = "CAT1006"
+
+[literal_signed_range]
+source = "literal_signed_range.cb"
+reject = "CAT1006"
+
+[literal_var_rejected]
+source = "literal_var_rejected.cb"
+reject = "CAT1006"
+
+[floating_literals]
+source = "floating_literals/main.cb"
+run = { exit = 0 }
+
+[fractional_literal_integer_rejected]
+source = "fractional_literal_integer_rejected/main.cb"
+reject = "CAT1006"
+
+[floating_explicit_integer_conversion]
+source = "floating_explicit_integer_conversion.cb"
+run = { exit = 0 }
+
+[floating_typed_implicit_integer_rejected]
+source = "floating_typed_implicit_integer_rejected.cb"
+reject = "CAT1006"
+
+[floating_untyped_var_rejected]
+source = "floating_untyped_var_rejected.cb"
+reject = "CAT1006"
+
+[literal_unsigned_assignment_range]
+source = "literal_unsigned_assignment_range.cb"
+reject = "CAT1006"
+
+[literal_unsigned_parameter_range]
+source = "literal_unsigned_parameter_range.cb"
+reject = "CAT1006"
+
+[literal_unsigned_return_range]
+source = "literal_unsigned_return_range.cb"
+reject = "CAT1006"
+
+[unified_numeric_literals]
+source = "unified_numeric_literals.cb"
+run = { exit = 0 }
+
+[fractional_literal_quotient_rejected]
+source = "fractional_literal_quotient_rejected.cb"
+reject = "CAT1006"
+
+[unbounded_literal_shift]
+source = "unbounded_literal_shift.cb"
+run = { exit = 0 }
+
+[typed_integer_to_float_rejected]
+source = "typed_integer_to_float_rejected.cb"
+reject = "CAT1006"
+
+[typed_float_widen_rejected]
+source = "typed_float_widen_rejected.cb"
+reject = "CAT1006"
+
+[typed_integer_widen_rejected]
+source = "typed_integer_widen_rejected.cb"
+reject = "CAT1006"
+
+[explicit_numeric_crossing]
+source = "explicit_numeric_crossing.cb"
+run = { exit = 0 }

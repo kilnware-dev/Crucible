@@ -1,0 +1,13 @@
+extern "intrinsic" {
+    fn population_count(u64 value) -> u64;
+    fn population_count(u64 value) -> u64;
+    fn population_count(u32 value) -> u32;
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    u64 value = 0xff00ff;
+    if (population_count(value) != 16) { return 1; }
+    u32 smaller = 0x7;
+    if (population_count(smaller) != 3) { return 2; }
+    return 0;
+}

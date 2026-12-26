@@ -1,0 +1,3 @@
+class Base { virtual fn get(this) -> Base& { return this; } }
+class Derived : public Base { override fn get(this) -> Derived& { return this; } i32 number; }
+fn main(i32 argc, char** argv) -> i32 { Derived d; d.number = 12; Derived& derived = d.get(); Base& base = d; Base& result = base.get(); if (derived.number != 12 || &result != &base) { return 1; } return 0; }

@@ -1,0 +1,12 @@
+fn main(i32 argc, char** argv) -> i32 {
+    u08 value = 255;
+    u08 prior = value++;
+    if (prior != 255 || value != 0) { return 1; }
+    u08 updated = ++value;
+    if (updated != 1 || value != 1) { return 2; }
+    prior = value--;
+    if (prior != 1 || value != 0) { return 3; }
+    updated = --value;
+    if (updated != 255 || value != 255) { return 4; }
+    return 0;
+}

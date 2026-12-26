@@ -1,0 +1,23 @@
+class value {}
+
+template<typename type_t>
+concept first_requirement {
+    fn first(type_t) -> i32;
+}
+
+template<typename type_t>
+concept second_requirement {
+    fn second(type_t) -> i32;
+    fn missing(type_t) -> i32;
+}
+
+template<typename type_t> requires second_requirement<type_t>
+fn first(type_t argument) -> i32 { return 1; }
+
+template<typename type_t> requires first_requirement<type_t>
+fn second(type_t argument) -> i32 { return 2; }
+
+fn main(i32 argc, char** argv) -> i32 {
+    value argument;
+    return first(argument);
+}

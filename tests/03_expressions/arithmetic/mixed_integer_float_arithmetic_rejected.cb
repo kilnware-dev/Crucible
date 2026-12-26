@@ -1,0 +1,6 @@
+fn main(i32 argc, char** argv) -> i32 {
+    i32 a = 1;
+    f64 b = 2;
+    discard a + b;
+    return 0;
+}

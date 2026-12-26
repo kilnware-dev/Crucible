@@ -1,0 +1,12 @@
+include <std>;
+import <std>;
+fn main(i32 argc, char** argv) -> i32 {
+    mut i32[2] values;
+    values[0] = 7;
+    values[1] = 11;
+    std::span<i32> view(&values[0], 2);
+    i32& first = view.front() ?? { case i32& value: yield value; case std::out_of_range: return 1; };
+    i32& last = view.back() ?? { case i32& value: yield value; case std::out_of_range: return 2; };
+    if (first != 7 || last != 11) { return 3; }
+    return 0;
+}

@@ -1,0 +1,28 @@
+include <std>;
+import <std>;
+extern "C" fn puts(char* text) -> discard i32;
+
+fn exercise() -> void | std::allocation_failure | std::overflow {
+    std::vector<i32> items;
+    @items.push_back(4) ?? void;
+    @items.push_back(8) ?? void;
+    mut i32& inserted = @items.emplace_back() ?? (mut i32&);
+    @items.resize(8) ?? void;
+    if (items.size() != 8) { return; }
+    if (items.capacity() < items.size()) { return; }
+    i32* values = items.data();
+    if (values[0] != 4) { return; }
+    if (values[1] != 8) { return; }
+    if (values[7] != 0) { return; }
+    @items.clear();
+    if (items.length() != 0) { return; }
+    @items.push_back(9) ?? void;
+    values = items.data();
+    if (values[0] != 9) { return; }
+    puts("ok");
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    discard exercise();
+    return 0;
+}

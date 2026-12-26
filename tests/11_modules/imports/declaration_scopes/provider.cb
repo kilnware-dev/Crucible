@@ -1,0 +1,26 @@
+export extern "C" namespace api {
+    mut i32 scope_count;
+    fn scope_add(i32 value) -> i32;
+    enum class mode : u08 { ready = 1 }
+    fn current_mode() -> u08 { return (u08)mode::ready; }
+    class packet { i32 value; }
+    fn local_packet() -> i32 {
+        packet value;
+        packet* pointer = &value;
+        if (pointer == nullptr) { return 1; }
+        if (#sizeof(packet) < #sizeof(i32) || #alignof(packet) < #alignof(i32)) { return 2; }
+        return pointer->value;
+    }
+    using number = i32;
+    extern "system" {
+        fn scope_system(i32 value) -> i32 { return value + 1; }
+        dynamic fn callback(i32 value) -> i32;
+        extern "C" dynamic fn c_callback(i32 value) -> i32;
+    }
+}
+extern "C" namespace api {
+    mut i32 scope_count = 40;
+    fn scope_add(i32 value) -> i32 { return value + scope_count; }
+}
+fn hidden() -> i32 { return 1; }
+export { fn plain() -> i32 { return 2; } }

@@ -1,0 +1,13 @@
+include <std>;
+import <std>;
+
+fn main(i32 argc, char** argv) -> i32 {
+    std::string hello;
+    discard @hello.assign("Hello", 5);
+    std::vector<std::string> strings;
+    discard @strings.push_back($hello);
+    i32 number = 5;
+    discard std::to_string(number);
+    discard std::to_string(strings);
+    return 0;
+}

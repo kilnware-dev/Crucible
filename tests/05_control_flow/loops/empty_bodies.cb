@@ -1,0 +1,6 @@
+fn main(i32 argc, char** argv) -> i32 {
+    if (true) ; else ;
+    while (false) ;
+    for (i32 i = 0; i < 3; i = i + 1) ;
+    return 0;
+}

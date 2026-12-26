@@ -1,9 +1,0 @@
-fn main() -> i32 {
-    i32 value = 1;
-    i32* ptr = &value;
-    auto(ptr) i32 local = 2;
-    local = 3;
-    auto(*ptr) i32& pointee = *ptr;
-    if (local != 3 || pointee != 1) { return 1; }
-    return 0;
-}

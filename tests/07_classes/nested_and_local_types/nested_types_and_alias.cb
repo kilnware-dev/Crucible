@@ -1,0 +1,6 @@
+class Outer {
+    class Inner { i32 n; }
+    using Alias = Inner;
+    enum class Code : i32 { value = 5 }
+}
+fn main(i32 argc, char** argv) -> i32 { Outer::Alias x; x.n = (i32)Outer::Code::value; return x.n - 5; }

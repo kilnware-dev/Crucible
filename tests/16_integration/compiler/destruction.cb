@@ -1,0 +1,28 @@
+include <clib>;
+import <clib>;
+include <std>;
+
+import <std>;
+
+class first_resource {
+    fn ~first_resource() {
+        clib::puts("first");
+    }
+}
+
+class second_resource {
+    fn ~second_resource() {
+        clib::puts("second");
+    }
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    first_resource first;
+    second_resource second;
+
+    {
+        first_resource nested;
+    }
+
+    return 0;
+}

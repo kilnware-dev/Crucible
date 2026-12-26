@@ -1,0 +1,5 @@
+fn accept(u08 value) {}
+fn main(i32 argc, char** argv) -> i32 {
+    accept(200 + 100);
+    return 0;
+}

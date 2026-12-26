@@ -1,0 +1,13 @@
+include <std>;
+import <std::atomic>;
+fn main(i32 argc, char** argv) -> i32 {
+    u08 value = 255;
+    if (std::atomic::fetch_add<u08>(@value, 1) != 255) { return 1; }
+    if (std::atomic::load(value) != 0) { return 2; }
+    if (std::atomic::fetch_sub<u08>(@value, 1) != 0) { return 3; }
+    if (std::atomic::load(value) != 255) { return 4; }
+    i08 signed_value = 127;
+    if (std::atomic::fetch_add<i08>(@signed_value, 1) != 127) { return 5; }
+    if (std::atomic::load(signed_value) != -128) { return 6; }
+    return 0;
+}

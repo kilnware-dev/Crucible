@@ -1,0 +1,15 @@
+extern "C" fn puts(char* text) -> discard i32;
+class Element {
+    fn Element() { puts("constructed"); }
+    fn ~Element() { puts("destroyed"); }
+}
+class Owner {
+    Element[0] elements;
+    i32 value;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    Owner owner;
+    owner.value = 42;
+    if (owner.value != 42 || #sizeof(Element[0]) != 0) { return 1; }
+    return 0;
+}

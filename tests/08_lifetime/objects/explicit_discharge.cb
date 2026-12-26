@@ -1,0 +1,11 @@
+extern "C" fn puts(char* text) -> discard i32;
+
+class Item {
+    fn ~Item() { puts("destroy"); }
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    { Item value; value.~Item(); puts("after explicit"); }
+    puts("after scope");
+    return 0;
+}

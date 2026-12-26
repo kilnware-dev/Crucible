@@ -1,0 +1,2 @@
+fn nothing() {}
+fn main(i32 argc, char** argv) -> i32 { nothing() {} return 0; }

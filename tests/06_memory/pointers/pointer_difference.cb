@@ -1,0 +1,14 @@
+fn main(i32 argc, char** argv) -> i32 {
+    i32[3] values;
+    i32* first = &values[0];
+    i32* last = &values[2];
+    ptrdiff forward = last - first;
+    ptrdiff backward = first - last;
+    i32* absent = nullptr;
+    ptrdiff null_difference = absent - absent;
+    if (forward != 2 || backward != -2 || null_difference != 0) { return 1; }
+    i32 single = 1;
+    i32* one = &single;
+    if (one - one != (ptrdiff)0) { return 2; }
+    return 0;
+}

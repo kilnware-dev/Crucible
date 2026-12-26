@@ -1,0 +1,55 @@
+[mutability_dependent_reference]
+source = "dependent.cb"
+run = { exit = 0 }
+
+[mutability_reject_dependent]
+source = "reject_dependent.cb"
+reject = "CAT1006"
+
+[mutability_reject_assignment]
+source = "reject_assignment.cb"
+reject = "CAT1006"
+
+[mutability_reject_upgrade]
+source = "reject_upgrade.cb"
+reject = "CAT1006"
+
+[mutability_unknown_source]
+source = "unknown_source.cb"
+reject = "CAT1006"
+
+[mutability_body_checked_after_deduction]
+source = "reject_body.cb"
+reject = "CAT1006"
+
+[mutability_receiver_specializations]
+source = "receiver.cb"
+run = { exit = 0 }
+
+[mutability_reject_receiver_upgrade]
+source = "reject_receiver.cb"
+reject = "CAT1006"
+
+[mutability_reject_missing_marker]
+source = "reject_missing_marker.cb"
+reject = "CAT1006"
+
+[auto_explicit_mutability_source]
+source = "explicit_source.cb"
+run = { exit = 0 }
+
+[auto_explicit_mutability_source_readonly]
+source = "explicit_source_readonly.cb"
+reject = "CAT1006"
+
+[mutable_reference_return_missing_marker]
+source = "mutable_reference_return_missing_marker.cb"
+reject = "CAT1006"
+
+[mutable_reference_return_readonly_source]
+source = "mutable_reference_return_readonly_source.cb"
+reject = "CAT1006"
+
+[mutable_reference_return_explicit_marker]
+source = "mutable_reference_return_explicit_marker.cb"
+run = { exit = 0 }

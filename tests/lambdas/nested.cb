@@ -1,9 +1,0 @@
-fn main() -> i32 {
-    i32 outside = 8;
-    var outer = [=](i32 n) -> var {
-        var inner = [=]() -> i32 { return outside + n; };
-        return $inner;
-    };
-    var callback = outer(4);
-    return callback() - 12;
-}

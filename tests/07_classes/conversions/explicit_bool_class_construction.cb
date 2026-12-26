@@ -1,0 +1,9 @@
+class Box {
+    bool value;
+    implicit fn Box(bool value) { this.value = value; }
+}
+fn main(i32 argc, char** argv) -> i32 {
+    Box value = Box(true);
+    if (!value.value) { return 1; }
+    return 0;
+}

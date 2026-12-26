@@ -1,0 +1,2 @@
+fn number(bool value) -> i32 { return value; }
+fn main(i32 argc, char** argv) -> i32 { discard number(true); return 0; }

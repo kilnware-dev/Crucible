@@ -1,5 +1,0 @@
-mut i32 trace = 0;
-class Item { fn ~Item() { trace = trace * 10 + 2; } }
-class Local { fn ~Local() { trace = trace * 10 + 1; } }
-fn run() ! bool { var value = Item() { Local local; raise true; }; }
-fn main() -> i32 { run() ?? { case bool failed: if (failed && trace == 12) { return 0; } return 1; }; return 2; }

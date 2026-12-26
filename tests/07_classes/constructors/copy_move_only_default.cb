@@ -1,0 +1,6 @@
+class Item {
+    i32 number;
+    fn Item(Item& source) { this.number = source.number; }
+    fn Item(Item$ source) { this.number = source.number; }
+}
+fn main(i32 argc, char** argv) -> i32 { Item value; return value.number; }

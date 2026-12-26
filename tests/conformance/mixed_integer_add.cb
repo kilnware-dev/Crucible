@@ -1,1 +1,0 @@
-fn main() -> i32 { u08 a = 1; i32 b = 2; discard a + b; return 0; }

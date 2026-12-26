@@ -1,0 +1,47 @@
+[span]
+source = "span.cb"
+run = { exit = 0 }
+
+[string_view]
+source = "string_view.cb"
+run = { exit = 0 }
+
+[optional]
+source = "optional.cb"
+run = { exit = 0 }
+
+[optional_void]
+source = "optional_void.cb"
+reject = "CAT1006"
+
+[optional_take]
+source = "optional_take.cb"
+run = { exit = 0 }
+
+[optional_empty]
+source = "optional_empty.cb"
+run = { exit = 0 }
+
+[span_access_channels]
+source = "span_access_channels.cb"
+run = { exit = 0 }
+
+[span_access_nonempty]
+source = "span_access_nonempty.cb"
+run = { exit = 0 }
+
+[string_view_access_channels]
+source = "string_view_access_channels.cb"
+run = { exit = 0 }
+
+[span_subrange_boundaries]
+source = "span_subrange_boundaries.cb"
+run = { exit = 0 }
+
+[string_search_boundaries]
+source = "string_search_boundaries.cb"
+run = { exit = 0 }
+
+[optional_mutable_payload]
+source = "optional_mutable_payload.cb"
+run = { exit = 0 }

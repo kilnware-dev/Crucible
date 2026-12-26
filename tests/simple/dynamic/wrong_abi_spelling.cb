@@ -1,2 +1,0 @@
-extern "unknown" { dynamic fn f(); }
-fn main() -> i32 { return 0; }

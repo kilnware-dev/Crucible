@@ -1,0 +1,7 @@
+fn main(i32 argc, char** argv) -> i32 {
+    i32 separated = 4'2;
+    f64 floating = 1'2.5;
+    if (separated != 42 || 0xF'F != 255 || 1'000 != 1000) { return 1; }
+    if (floating != 12.5) { return 2; }
+    return 0;
+}

@@ -1,0 +1,88 @@
+[stdlib_string_mutation]
+basis = "implementation"
+source = "string.cb"
+run = { exit = 0, stdout = "\nabcabc\nabcab\n\nnew\nreuse\n" }
+
+[stdlib_vector_lifetime]
+basis = "implementation"
+source = "vector.cb"
+run = { exit = 0, stdout = "move\ndestroy\ndestroy\ndestroy\ndone\ndestroy\n" }
+
+[stdlib_vector_scalar]
+basis = "implementation"
+source = "vector_scalar.cb"
+run = { exit = 0, stdout = "ok\n" }
+
+[stdlib_container_overflow]
+basis = "implementation"
+source = "overflow.cb"
+run = { exit = 0, stdout = "string overflow\nvector overflow\n" }
+
+[container_reference_access]
+basis = "implementation"
+source = "references.cb"
+run = { exit = 0 }
+
+[container_index_arithmetic]
+basis = "implementation"
+source = "index_arithmetic.cb"
+run = { exit = 0 }
+
+[container_raising_subscript]
+basis = "implementation"
+source = "subscript.cb"
+run = { exit = 0 }
+
+[container_unhandled_subscript]
+basis = "implementation"
+source = "subscript_unhandled.cb"
+reject = "CAT1006"
+
+[std_bytes]
+basis = "implementation"
+source = "bytes.cb"
+run = { exit = 0, stdout = "ok\n" }
+
+[stdlib_io_windows]
+basis = "implementation"
+source = "io.cb"
+run = { exit = 0 }
+
+[stdlib_hierarchical_modules]
+basis = "implementation"
+source = "module_imports.cb"
+run = { exit = 0 }
+
+[stdlib_contextual_namespace]
+basis = "implementation"
+source = "contextual_namespace.cb"
+run = { exit = 0 }
+
+[stdlib_memory_import]
+basis = "implementation"
+source = "memory_import.cb"
+run = { exit = 0 }
+
+[stdlib_vector_implicit_string_copy]
+basis = "implementation"
+source = "implicit_string_copy.cb"
+reject = "CAT1006"
+
+[stdlib_vector_explicit_string_transfer]
+basis = "implementation"
+source = "vector_explicit_string_transfer.cb"
+run = { exit = 0 }
+
+[unique_owner]
+source = "unique.cb"
+run = { exit = 0 }
+
+[discard_library_results]
+basis = "implementation"
+source = "discard_library_results.cb"
+run = { exit = 0 }
+
+[nested_class_stdlib]
+basis = "implementation"
+source = "nested_class_io.cb"
+run = { exit = 0 }

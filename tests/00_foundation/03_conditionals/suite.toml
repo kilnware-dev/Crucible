@@ -1,0 +1,7 @@
+[conditional_branches]
+source = "conditional/main.cb"
+run = { exit = 0 }
+
+[conditional_false_path]
+source = "conditional_false/main.cb"
+run = { exit = 0 }

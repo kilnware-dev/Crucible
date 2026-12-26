@@ -1,0 +1,8 @@
+include <std>;
+import <std>;
+
+fn main(i32 argc, char** argv) -> i32 {
+    std::string value;
+    if (!value.empty() || value.length() != 0) { return 1; }
+    return 0;
+}

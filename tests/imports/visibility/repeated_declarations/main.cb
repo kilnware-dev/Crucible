@@ -1,5 +1,0 @@
-include "api.cb";
-include "other.cb";
-import "api.cb";
-import "other.cb";
-fn main() -> i32 { return value(); }

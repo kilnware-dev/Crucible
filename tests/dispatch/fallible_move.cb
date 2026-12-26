@@ -1,7 +1,0 @@
-extern "C" fn puts(char* text) -> discard i32;
-class Item {
-    fn Item() {}
-    fn Item(Item$ source) ! bool { raise true; }
-    fn ~Item() { puts("source destroyed"); }
-}
-fn main() -> i32 { Item source; discard Item($source) ?? { case bool failed: if (failed) { puts("handled"); return 0; } return 1; }; return 2; }

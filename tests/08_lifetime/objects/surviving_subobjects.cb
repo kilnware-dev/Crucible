@@ -1,0 +1,21 @@
+extern "C" fn puts(char* text) -> discard i32;
+
+class Item {
+    i32 value;
+    fn ~Item() { puts("destroy"); }
+}
+fn main(i32 argc, char** argv) -> i32 {
+    Item[2] items;
+    items[0].value = 7;
+    items[1].value = 8;
+    Item* first = &items[0];
+    Item* second = &items[1];
+    if (first->value != 7 || second->value != 8 || first == second) { return 1; }
+    abandon $items;
+    Item* copied = first;
+    if (copied != first || copied == second) { return 2; }
+    copied = second;
+    if (copied != second) { return 3; }
+    puts("abandoned");
+    return 0;
+}

@@ -1,0 +1,15 @@
+fn main(i32 argc, char** argv) -> i32 {
+    i32 count = 0;
+    do { count = count + 1; } while (false);
+    if (count != 1) { return 1; }
+    do { count = count + 1; continue; } while (false);
+    if (count != 2) { return 2; }
+    do {
+        count = count + 1;
+        if (count < 4) { continue; }
+        break;
+    } while (count < 4);
+    if (count != 4) { return 3; }
+    for (;;) { break; }
+    return 0;
+}

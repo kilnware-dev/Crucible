@@ -1,0 +1,6 @@
+class Value { fn read(this, i32 index) -> i32 { return index; } }
+template<typename T> concept readable { fn T::read(this, i32) -> i32; }
+template<typename T, usize N> requires readable<T>
+class Box;
+template<> class Box<i32, 3> { i32 value; }
+fn main(i32 argc, char** argv) -> i32 { Box<i32,3> b; return 0; }

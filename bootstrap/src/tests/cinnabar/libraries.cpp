@@ -46,7 +46,7 @@ TEST_CASE("Compiled library interface and provider resolve actual module calls")
     REQUIRE(symbols.size() == 1);
     auto exported = symbols.front();
     REQUIRE(std::filesystem::is_regular_file(f.root / "math/math.cbi"));
-    f.write("app.cb", "include <math>; import <math>; fn main() -> i32 { return add(2, 3); }");
+    f.write("app.cb", "include <math>; import <math>; fn main(i32 argc, char** argv) -> i32 { return add(2, 3); }");
     CompilationSession app(&observer);
     ProjectSettings consumer{.entry = f.root / "app.cb"};
     consumer.provider_paths = {f.root};
@@ -57,11 +57,11 @@ TEST_CASE("Compiled library interface and provider resolve actual module calls")
     REQUIRE(symbols.front() == exported);
     REQUIRE(links.size() == 1);
     REQUIRE(links.front() == std::filesystem::weakly_canonical(output));
-    app.update_document(f.root / "app.cb", "include <math>; fn main() -> i32 { return add(2, 3); }");
+    app.update_document(f.root / "app.cb", "include <math>; fn main(i32 argc, char** argv) -> i32 { return add(2, 3); }");
     REQUIRE(app.validate().status == CompilationStatus::diagnostics_error);
-    app.update_document(f.root / "app.cb", "import <math>; fn main() -> i32 { return add(2, 3); }");
+    app.update_document(f.root / "app.cb", "import <math>; fn main(i32 argc, char** argv) -> i32 { return add(2, 3); }");
     REQUIRE(app.validate().status == CompilationStatus::diagnostics_error);
-    app.update_document(f.root / "app.cb", "include <math>; import <math>; fn main() -> i32 { return private_fn(); }");
+    app.update_document(f.root / "app.cb", "include <math>; import <math>; fn main(i32 argc, char** argv) -> i32 { return private_fn(); }");
     REQUIRE(app.validate().status == CompilationStatus::diagnostics_error);
     app.close_document(f.root / "app.cb");
     f.write("math/math.lib", "bad pairing");
@@ -81,7 +81,7 @@ TEST_CASE("Handwritten extern C interface binds an explicit native library") {
     auto generated = adapter.request_artifact(backend::ArtifactKind::library_interface, f.root / "zlib/zlib.cbi");
     REQUIRE(generated.status == CompilationStatus::success);
     REQUIRE(generated.timings.backend_passes == 0);
-    f.write("app.cb", "include <zlib>; import <zlib>; fn main() -> usize { return compress_bound(1); }");
+    f.write("app.cb", "include <zlib>; import <zlib>; fn main(i32 argc, char** argv) -> i32 { return (i32)compress_bound(1); }");
     CompilationSession app(&observer); ProjectSettings consumer{.entry = f.root / "app.cb"}; consumer.library_paths = {f.root}; app.open_project(consumer);
     auto built = app.request_artifact(backend::ArtifactKind::executable, f.root / "app.exe");
     REQUIRE(built.status == CompilationStatus::success);
@@ -99,7 +99,7 @@ TEST_CASE("Shared library provider tracks native import and runtime artifacts") 
     ProjectSettings settings{.entry = f.root / "shared/main.cb"}; settings.library_name = "shared_api"; library.open_project(settings);
     auto dll = f.root / "shared/shared_api.dll";
     REQUIRE(library.request_artifact(backend::ArtifactKind::shared_library, dll).status == CompilationStatus::success);
-    f.write("consumer/main.cb", "include <shared_api>; import <shared_api>; fn main() -> i32 { return answer(); }");
+    f.write("consumer/main.cb", "include <shared_api>; import <shared_api>; fn main(i32 argc, char** argv) -> i32 { return answer(); }");
     CompilationSession app(&observer); ProjectSettings consumer{.entry = f.root / "consumer/main.cb"}; consumer.library_paths = {f.root / "shared"}; app.open_project(consumer);
     REQUIRE(app.request_artifact(backend::ArtifactKind::executable, f.root / "consumer/app.exe").status == CompilationStatus::success);
     REQUIRE(std::filesystem::is_regular_file(f.root / "consumer/shared_api.dll"));
@@ -112,7 +112,7 @@ TEST_CASE("Cinnabar provider paths resolve in declared order") {
     Fixture f;
     f.write("entry.cb", "module answer { include \"api.cb\"; import \"api.cb\"; }");
     f.write("api.cb", "export fn answer() -> i32 { return 7; }");
-    f.write("consumer.cb", "include <answer>; import <answer>; fn main() -> i32 { return answer(); }");
+    f.write("consumer.cb", "include <answer>; import <answer>; fn main(i32 argc, char** argv) -> i32 { return answer(); }");
     for (auto provider:{"first", "second"}) {
         std::filesystem::create_directories(f.root / provider);
         CompilationSession library(&observer); ProjectSettings settings{.entry = f.root / "entry.cb"}; settings.library_name = "answer"; library.open_project(settings);
@@ -135,7 +135,7 @@ TEST_CASE("Rich static interfaces preserve classes and templates alongside nativ
     REQUIRE(library.request_artifact(backend::ArtifactKind::static_library, output).status == CompilationStatus::success);
     REQUIRE(symbols.size() == 1);
     const auto symbol = symbols.front();
-    f.write("consumer.cb", "include <data>; import <data>; fn main() -> i32 { i32 x = answer(); return identity(x); }");
+    f.write("consumer.cb", "include <data>; import <data>; fn main(i32 argc, char** argv) -> i32 { i32 x = answer(); return identity(x); }");
     CompilationSession app(&observer); ProjectSettings consumer{.entry = f.root / "consumer.cb"}; consumer.provider_paths = {f.root}; app.open_project(consumer);
     REQUIRE(app.request_artifact(backend::ArtifactKind::executable, f.root / "app.exe").status == CompilationStatus::success);
     REQUIRE(imported_count == 1);
@@ -147,13 +147,13 @@ TEST_CASE("Directory provider discovers source libraries without native interfac
     Fixture f;
     f.write("libs/math/main.cb", "module mathematics { include \"api.cb\"; import \"api.cb\"; }");
     f.write("libs/math/api.cb", "export fn answer() -> i32 { return 7; }");
-    f.write("app.cb", "include <math>; import <mathematics>; fn main() -> i32 { return answer(); }");
+    f.write("app.cb", "include <math>; import <mathematics>; fn main(i32 argc, char** argv) -> i32 { return answer(); }");
     CompilationSession app(&observer); ProjectSettings settings{.entry = f.root / "app.cb"};
     settings.providers = {{frontend::library::Provider::Kind::directory, f.root / "missing"}, {frontend::library::Provider::Kind::directory, f.root / "libs"}};
     app.open_project(settings);
     REQUIRE(app.request_artifact(backend::ArtifactKind::executable, f.root / "app.exe").status == CompilationStatus::success);
     REQUIRE(links.empty());
-    app.update_document(f.root / "app.cb", "import <mathematics>; fn main() -> i32 { return answer(); }");
+    app.update_document(f.root / "app.cb", "import <mathematics>; fn main(i32 argc, char** argv) -> i32 { return answer(); }");
     REQUIRE(app.validate().status == CompilationStatus::diagnostics_error);
 }
 
@@ -161,7 +161,7 @@ TEST_CASE("Registered C sources use the configured frontend, not the Cinnabar pa
     using namespace driver;
     Fixture f;
     f.write("native.c", "int answer(void) { return 7; }");
-    f.write("app.cb", "include \"native.c\"; extern \"C\" fn answer() -> i32; fn main() -> i32 { return answer(); }");
+    f.write("app.cb", "include \"native.c\"; extern \"C\" fn answer() -> i32; fn main(i32 argc, char** argv) -> i32 { return answer(); }");
     CompilationSession app(&observer); ProjectSettings settings{.entry = f.root / "app.cb"}; settings.frontends = {{".c", "cc"}};
     app.open_project(settings);
     REQUIRE(app.validate().status == CompilationStatus::success);
@@ -206,7 +206,7 @@ TEST_CASE("Explicit native interfaces retain transitive link and runtime artifac
     for (const std::string name:{"compress", "helper", "base"}) {
         REQUIRE(std::find(dependencies.begin(), dependencies.end(), name) != dependencies.end());
     }
-    f.write("consumer.cb", "include <higher>; import <higher>; fn main() -> i32 { return size(); }");
+    f.write("consumer.cb", "include <higher>; import <higher>; fn main(i32 argc, char** argv) -> i32 { return size(); }");
     settings.entry = f.root / "consumer.cb";
     settings.library_name.clear();
     settings.library_paths = {f.root / "higher", f.root / "bindings"};
@@ -232,17 +232,17 @@ TEST_CASE("Rich library dependencies preserve private import scope") {
     REQUIRE(session.request_artifact(backend::ArtifactKind::static_library, f.root / "base/base.lib").status == CompilationStatus::success);
     settings.entry = f.root / "upper/main.cb"; settings.library_name = "upper"; settings.library_paths = {f.root / "base"}; session.open_project(settings);
     REQUIRE(session.request_artifact(backend::ArtifactKind::static_library, f.root / "upper/upper.lib").status == CompilationStatus::success);
-    f.write("consumer.cb", "include <upper>; import <upper>; fn main() -> i32 { return value(); }");
+    f.write("consumer.cb", "include <upper>; import <upper>; fn main(i32 argc, char** argv) -> i32 { return value(); }");
     settings.entry = f.root / "consumer.cb"; settings.library_name.clear(); settings.library_paths.push_back(f.root / "upper"); session.open_project(settings);
     REQUIRE(session.request_artifact(backend::ArtifactKind::executable, f.root / "app.exe").status == CompilationStatus::success);
     REQUIRE(links.size() == 2); REQUIRE(links.front().filename() == "upper.lib"); REQUIRE(links.back().filename() == "base.lib");
-    session.update_document(settings.entry, "include <upper>; import <base>; fn main() -> i32 { return baseValue(); }");
+    session.update_document(settings.entry, "include <upper>; import <base>; fn main(i32 argc, char** argv) -> i32 { return baseValue(); }");
     REQUIRE(session.validate().status == CompilationStatus::diagnostics_error);
 }
 
 TEST_CASE("Explicit source directories collect native files and track additions") {
     using namespace driver;
-    Fixture f; f.write("main.cb", "extern \"C\" fn native() -> i32; fn main() -> i32 { return native(); }");
+    Fixture f; f.write("main.cb", "extern \"C\" fn native() -> i32; fn main(i32 argc, char** argv) -> i32 { return native(); }");
     f.write("native/a.cpp", "extern \"C\" int native() { return 7; }");
     f.write("native/config.h", "#define ANSWER 7");
     CompilationSession session(&observer); ProjectSettings settings{.entry = f.root / "main.cb"}; settings.sources = {f.root / "native"}; settings.frontends = {{".c", "cc"}, {".cpp", "c++"}}; settings.external_frontends_authorized = true;
@@ -263,13 +263,13 @@ TEST_CASE("Discard marker survives a compact library interface") {
     settings.library_name = "math";
     library.open_project(settings);
     REQUIRE(library.request_artifact(backend::ArtifactKind::static_library, f.root / "math/math.lib").status == CompilationStatus::success);
-    f.write("app.cb", "include <math>; import <math>; fn main() -> i32 { optional(); return 0; }");
+    f.write("app.cb", "include <math>; import <math>; fn main(i32 argc, char** argv) -> i32 { optional(); return 0; }");
     CompilationSession app(&observer);
     ProjectSettings consumer{.entry = f.root / "app.cb"};
     consumer.provider_paths = {f.root};
     app.open_project(consumer);
     REQUIRE(app.validate().status == CompilationStatus::success);
-    app.update_document(f.root / "app.cb", "include <math>; import <math>; fn main() -> i32 { required(); return 0; }");
+    app.update_document(f.root / "app.cb", "include <math>; import <math>; fn main(i32 argc, char** argv) -> i32 { required(); return 0; }");
     auto rejected = app.validate();
     REQUIRE(rejected.status == CompilationStatus::diagnostics_error);
     REQUIRE(rejected.diagnostics.find("unused non-void result") != std::string::npos);
@@ -300,7 +300,7 @@ TEST_CASE("Source-backed CBI preserves opaque handles, enum identity and system 
     f.write("consumer.cb", R"cb(
         include <native_api>; import <native_api>;
         extern "system" fn callback(Handle handle, Message message) -> i32 { return i32(message); }
-        fn main() -> i32 {
+        fn main(i32 argc, char** argv) -> i32 {
             Window w;
             w.callback = &default_callback;
             w.handle = get_handle();
@@ -315,7 +315,7 @@ TEST_CASE("Source-backed CBI preserves opaque handles, enum identity and system 
     REQUIRE(consumer.request_artifact(backend::ArtifactKind::executable, f.root / "app.exe").status ==
             CompilationStatus::success);
     consumer.update_document(f.root / "consumer.cb",
-        "include <native_api>; import <native_api>; fn main() -> i32 { Handle h; Other o = h; return 0; }");
+        "include <native_api>; import <native_api>; fn main(i32 argc, char** argv) -> i32 { Handle h; Other o = h; return 0; }");
     REQUIRE(consumer.validate().status == CompilationStatus::diagnostics_error);
 }
 
@@ -329,20 +329,20 @@ TEST_CASE("Nested modules survive interface serialization and retain selective v
     ProjectSettings settings{.entry = f.root / "api/main.cb"};
     settings.library_name = "api"; library.open_project(settings);
     REQUIRE(library.request_artifact(backend::ArtifactKind::library_interface, f.root / "api/api.cbi").status == CompilationStatus::success);
-    f.write("app.cb", "include <api>; import <api::io>; fn main() -> i32 { return read(); }");
+    f.write("app.cb", "include <api>; import <api::io>; fn main(i32 argc, char** argv) -> i32 { return read(); }");
     CompilationSession app;
     ProjectSettings consumer{.entry = f.root / "app.cb"}; consumer.library_paths = {f.root}; app.open_project(consumer);
     REQUIRE(app.validate().status == CompilationStatus::success);
-    app.update_document(f.root / "app.cb", "include <api>; import <api::io>; fn main() -> i32 { return other(); }");
+    app.update_document(f.root / "app.cb", "include <api>; import <api::io>; fn main(i32 argc, char** argv) -> i32 { return other(); }");
     REQUIRE(app.validate().status == CompilationStatus::diagnostics_error);
-    app.update_document(f.root / "app.cb", "include <api>; import <api>; fn main() -> i32 { return read()+other(); }");
+    app.update_document(f.root / "app.cb", "include <api>; import <api>; fn main(i32 argc, char** argv) -> i32 { return read()+other(); }");
     REQUIRE(app.validate().status == CompilationStatus::success);
 }
 
 TEST_CASE("Explicit native links resolve without a Cinnabar interface") {
     using namespace driver;
     Fixture f;
-    f.write("app.cb", "fn main() -> i32 { return 0; }");
+    f.write("app.cb", "fn main(i32 argc, char** argv) -> i32 { return 0; }");
     for (auto path:{"native/compress.lib", "native/helper.lib", "native/base.lib"})f.write(path, "native marker");
     CompilationSession app(&observer);
     ProjectSettings settings{.entry = f.root / "app.cb"};

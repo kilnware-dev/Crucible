@@ -1,0 +1,7 @@
+fn value() -> u08 {
+    return 200 + 100;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    discard value();
+    return 0;
+}

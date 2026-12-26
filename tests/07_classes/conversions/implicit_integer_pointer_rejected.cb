@@ -1,0 +1,6 @@
+class Handle;
+fn main(i32 argc, char** argv) -> i32 {
+    usize address = 6;
+    Handle* handle = address;
+    return 0;
+}

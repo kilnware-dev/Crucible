@@ -1,0 +1,11 @@
+module amalgam {
+    include "api.cb";
+    import "api.cb";
+}
+import <amalgam>;
+fn audit_result(i32 argc, char** argv) -> amalgam::number { return amalgam::answer(); }
+
+fn main(i32 argc, char** argv) -> amalgam::number {
+    if (audit_result(argc, argv) != 42) { return 1; }
+    return 0;
+}

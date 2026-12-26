@@ -1,0 +1,11 @@
+using Choice = i32 | bool;
+fn choose() -> Choice { return (i32)7; }
+fn main(i32 argc, char** argv) -> i32 {
+    var a = choose();
+    Choice b(a);
+    var c = $b;
+    c ?? {
+        case i32 value: return value - 7;
+        case bool value: return 1;
+    };
+}

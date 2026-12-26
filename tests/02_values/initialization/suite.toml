@@ -1,0 +1,7 @@
+[primitive_default_construction]
+source = "primitive_default/main.cb"
+run = { exit = 0 }
+
+[void_default_construction]
+source = "void_default/main.cb"
+reject = "CAT1006"

@@ -1,0 +1,8 @@
+include "a.cb";
+import "a.cb";
+fn audit_result(i32 argc, char** argv) -> i32 { return value(); }
+
+fn main(i32 argc, char** argv) -> i32 {
+    if (audit_result(argc, argv) != 42) { return 1; }
+    return 0;
+}

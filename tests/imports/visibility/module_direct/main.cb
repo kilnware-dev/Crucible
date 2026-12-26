@@ -1,6 +1,0 @@
-module math {
-    fn value() -> i32 { return 42; }
-    fn answer() -> i32 { return value(); }
-}
-import <math>;
-fn main() -> i32 { return answer(); }

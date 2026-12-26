@@ -1,0 +1,2 @@
+class Item { i32 n; }
+fn main(i32 argc, char** argv) -> i32 { Item() { var moved = $this; } return 0; }

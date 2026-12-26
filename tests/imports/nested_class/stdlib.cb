@@ -1,3 +1,0 @@
-include <std>;
-import <std>;
-fn main() -> i32 { std::io::sink s; std::io::source r; std::io::file f; return 0; }

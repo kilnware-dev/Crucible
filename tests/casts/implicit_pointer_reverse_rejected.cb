@@ -1,6 +1,0 @@
-fn accept(char* pointer) {}
-fn main() -> i32 {
-    void* pointer = nullptr;
-    accept(pointer);
-    return 0;
-}

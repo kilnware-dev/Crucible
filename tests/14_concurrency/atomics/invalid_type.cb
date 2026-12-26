@@ -1,0 +1,2 @@
+extern "intrinsic" fn atomic_load(f32& value, u08 order) -> f32;
+fn main(i32 argc, char** argv) -> i32 { f32 value; discard atomic_load(value, 0); return 0; }

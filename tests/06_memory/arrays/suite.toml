@@ -1,0 +1,7 @@
+[zero_array_member]
+source = "zero_array_member.cb"
+run = { exit = 0, stdout = "" }
+
+[negative_array_bound]
+source = "negative_array_bound.cb"
+reject = "CAT1006"

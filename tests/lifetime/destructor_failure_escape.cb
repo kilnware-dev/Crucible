@@ -1,3 +1,0 @@
-fn fail() ! bool { raise true; }
-class Item { fn ~Item() { fail(); } }
-fn main() -> i32 { return 0; }

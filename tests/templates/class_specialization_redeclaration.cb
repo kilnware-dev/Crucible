@@ -1,4 +1,0 @@
-template<typename T, usize N> class Box;
-template<typename U> class Box<U, 3>;
-template<typename V> class Box<V, 3> { V value; }
-fn main() -> i32 { Box<i32,3> b; return b.value; }

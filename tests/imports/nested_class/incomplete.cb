@@ -1,2 +1,0 @@
-class sink { class native; native impl; }
-fn main() -> i32 { return 0; }

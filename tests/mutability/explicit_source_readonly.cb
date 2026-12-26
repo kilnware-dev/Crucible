@@ -1,6 +1,0 @@
-fn main() -> i32 {
-    const i32 source = 1;
-    auto(source) i32 other = 2;
-    other = 3;
-    return 0;
-}

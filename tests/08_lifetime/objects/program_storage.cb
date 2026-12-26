@@ -1,0 +1,43 @@
+extern "C" fn puts(char* text) -> discard i32;
+
+class First {
+    fn First() { puts("global constructed"); }
+    fn ~First() { puts("global destroyed"); }
+}
+class Second {
+    fn Second() { puts("class constructed"); }
+    fn ~Second() { puts("class destroyed"); }
+}
+class Last {
+    fn Last() { puts("local constructed"); }
+    fn ~Last() { puts("local destroyed"); }
+}
+namespace state {
+    First object;
+    mut i32 counter = 7;
+    fn increment() { counter = counter + 1; }
+}
+class Counter {
+    shared Second object;
+    shared mut i32 value = 9;
+    i32 member;
+    fn get() -> i32 { return value; }
+}
+fn next() -> i32 {
+    shared Last object;
+    shared mut i32 calls = 0;
+    calls = calls + 1;
+    return calls;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    puts("main");
+    state::increment();
+    if (state::counter != 8 || Counter::value != 9) { return 1; }
+    Counter first;
+    Counter second;
+    first.value = 12;
+    if (second.value != 12 || Counter::get() != 12) { return 2; }
+    if (next() != 1 || next() != 2) { return 3; }
+    puts("main done");
+    return 0;
+}

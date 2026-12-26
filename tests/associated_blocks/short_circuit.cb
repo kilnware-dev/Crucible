@@ -1,9 +1,0 @@
-mut i32 count = 0;
-class Item { fn ~Item() { count = count + 1; } }
-fn consume(Item item) -> bool { return true; }
-fn main() -> i32 {
-    if (false && consume(Item() {})) { return 1; }
-    if (count != 0) { return 2; }
-    if (true && consume(Item() {})) {}
-    return count - 1;
-}

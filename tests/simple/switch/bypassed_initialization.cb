@@ -1,8 +1,0 @@
-fn main() -> i32 {
-    i32 selector = 1;
-    switch (selector) {
-        case 0: i32 x = 1; break;
-        case 1: break;
-    }
-    return 0;
-}

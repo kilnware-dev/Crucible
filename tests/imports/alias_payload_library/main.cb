@@ -1,9 +1,0 @@
-include <holder>;
-include <payload>;
-import <holder>;
-import <payload>;
-fn main() -> i32 {
-    holder<payload> value;
-    if (value.empty()) { return 0; }
-    return 1;
-}

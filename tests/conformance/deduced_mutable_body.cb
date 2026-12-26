@@ -1,7 +1,0 @@
-fn change(auto i32& value) { value = 2; }
-fn main() -> i32 {
-    i32 value = 1;
-    change(@value);
-    if (value != 2) { return 1; }
-    return 0;
-}

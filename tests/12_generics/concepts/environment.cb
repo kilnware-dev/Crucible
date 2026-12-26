@@ -1,0 +1,15 @@
+namespace platform {
+    export class linux {}
+}
+concept linux { typename platform::linux; }
+concept windows { typename platform::windows; }
+requires linux && !windows
+fn selected() -> i32 { return 42; }
+requires windows
+fn selected() -> i32 { return missing_operation(); }
+fn audit_result(i32 argc, char** argv) -> i32 { return selected(); }
+
+fn main(i32 argc, char** argv) -> i32 {
+    if (audit_result(argc, argv) != 42) { return 1; }
+    return 0;
+}

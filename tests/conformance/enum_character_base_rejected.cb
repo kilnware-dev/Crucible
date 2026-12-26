@@ -1,2 +1,0 @@
-enum class Code : char {}
-fn main() -> i32 { return 0; }

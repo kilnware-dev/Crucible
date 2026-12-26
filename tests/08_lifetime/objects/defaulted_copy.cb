@@ -1,0 +1,11 @@
+class Value {
+    i32 n;
+    fn Value() = default;
+    fn Value(Value& source) = default;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    Value a;
+    a.n = 7;
+    Value b(a);
+    return b.n - 7;
+}

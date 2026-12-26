@@ -1,0 +1,7 @@
+[logical_pointer]
+source = "logical_pointer/main.cb"
+run = { exit = 0 }
+
+[pointer_difference]
+source = "pointer_difference.cb"
+run = { exit = 0 }

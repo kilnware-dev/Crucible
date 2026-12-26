@@ -10,7 +10,7 @@ TEST_CASE("Semantic navigation and definition locations") {
     const auto root = std::filesystem::weakly_canonical(fixture.dir);
     const auto main = root / "main.cb", api = root / "api.cb";
     const std::string source = "include \"api.cb\"; import \"api.cb\";\n"
-        "fn main() -> i32 { Thing item(1); i32 n = 1; { i32 n = 2; discard n; } discard Thing(3); return helper(n) + item.get() + item.value; }\n";
+        "fn main(i32 argc, char** argv) -> i32 { Thing item(1); i32 n = 1; { i32 n = 2; discard n; } discard Thing(3); return helper(n) + item.get() + item.value; }\n";
     const std::string library = "export class Thing { public: i32 value; fn Thing(i32 initial) : this.value = initial {} fn get(this) -> i32 { return this.value; } }\n"
         "export fn helper(i32 n) -> i32 { return n; }\n";
 
@@ -41,14 +41,14 @@ TEST_CASE("Semantic navigation and definition locations") {
     check(at(main, source.find("helper")).definition, api, library.find("helper"));
     check(at(main, source.find("n)")).definition, main, source.find("n ="));
     check(at(main, source.find("n; }")).definition, main, source.find("n = 2"));
-    check(at(main, source.find("Thing(3)")).definition, api, library.find("Thing(mut"));
+    check(at(main, source.find("Thing(3)")).definition, api, library.find("Thing(i32"));
     check(at(main, source.find("Thing(3)")).type_definition, api, library.find("Thing"));
     check(at(main, source.find("get()")).definition, api, library.find("get(this"));
     check(at(main, source.find("value;")).definition, api, library.find("value;"));
     check(at(main, source.find("item.get")).type_definition, api, library.find("Thing"));
     bool constructor_is_type = false;
     for (const auto& mark : result.semantic.at(api))
-        if (mark.offset == library.find("Thing(mut")) constructor_is_type = mark.kind == core::SemanticKind::class_name;
+        if (mark.offset == library.find("Thing(i32")) constructor_is_type = mark.kind == core::SemanticKind::class_name;
     REQUIRE(constructor_is_type);
     bool call_is_type = false;
     for (const auto& mark : result.semantic.at(main))
@@ -74,7 +74,7 @@ TEST_CASE("Semantic navigation and definition locations") {
     const auto module_source = "module Outer { module Inner { import \"unit.cb\"; } }\n";
     const std::string consumer =
         "include \"unit.cb\"; include \"modules.cb\"; import <Outer::Inner>;\n"
-        "fn main() -> i32 { return helper(2); }\n";
+        "fn main(i32 argc, char** argv) -> i32 { return helper(2); }\n";
     session.open_project(driver::ProjectSettings{.entry = main, .source_paths = {first, second}});
     session.update_document(main, consumer);
     session.update_document(chosen, "export fn helper(i32 n) -> i32 { return n; }\n");
@@ -112,7 +112,7 @@ TEST_CASE("Semantic navigation and definition locations") {
     const auto contract = root / "contract.cb", implementation = root / "implementation.cb";
     const std::string contract_source = "module Shared { include \"implementation.cb\"; import \"implementation.cb\"; }\n";
     const std::string implementation_source = "export fn answer() -> i32 { return 42; }\n";
-    const std::string app = "include <contract>; import <Shared>; fn main() -> i32 { return answer(); }";
+    const std::string app = "include <contract>; import <Shared>; fn main(i32 argc, char** argv) -> i32 { return answer(); }";
     driver::ProjectSettings settings{.entry = main};
     settings.project_contracts.emplace("contract", contract);
     session.open_project(std::move(settings));
@@ -131,7 +131,7 @@ TEST_CASE("Semantic navigation and definition locations") {
     const auto dep_unit = root / "dep-src" / "unit.cb";
     const auto missing_cbi = root / "unbuilt" / "dep.cbi";
     const std::string dep_source = "module Dep { include \"unit.cb\"; import \"unit.cb\"; }";
-    const std::string dep_app = "include <dep>; import <Dep>; fn main() -> i32 { return answer(); }";
+    const std::string dep_app = "include <dep>; import <Dep>; fn main(i32 argc, char** argv) -> i32 { return answer(); }";
     driver::ProjectSettings clean{.entry = main};
     clean.editor_only = true;
     clean.project_libraries["dep"] = missing_cbi.parent_path();
@@ -167,7 +167,7 @@ TEST_CASE("Semantic navigation and definition locations") {
     const std::string provider_source =
         "module Provided { include \"payload.cb\"; import \"payload.cb\"; }";
     const std::string provided_app =
-        "include <provider>; import <Provided>; fn main() -> i32 { return answer(); }";
+        "include <provider>; import <Provided>; fn main(i32 argc, char** argv) -> i32 { return answer(); }";
     driver::ProjectSettings provider_settings{.entry = main};
     provider_settings.library_paths.push_back(root);
     session.open_project(std::move(provider_settings));
@@ -189,7 +189,7 @@ TEST_CASE("Semantic navigation and definition locations") {
     interface.sources.push_back({.contents = implementation_source});
     interface.source_modules["Binary"] = {0};
     const std::string binary_app =
-        "include <binary>; import <Binary>; fn main() -> i32 { return answer(); }";
+        "include <binary>; import <Binary>; fn main(i32 argc, char** argv) -> i32 { return answer(); }";
     driver::ProjectSettings binary_settings{.entry = main};
     binary_settings.library_paths.push_back(root);
     session.open_project(std::move(binary_settings));
@@ -204,7 +204,7 @@ TEST_CASE("Semantic navigation and definition locations") {
     // Source paths in the language use UTF-8 rather than the Windows ANSI
     // code page. The same decoded path is used for registration and F12.
     const auto unicode_path = root / std::filesystem::path(u8"caf\u00e9.cb");
-    const std::string unicode_app = "include \"caf\xc3\xa9.cb\"; import \"caf\xc3\xa9.cb\"; fn main() -> i32 { return answer(); }";
+    const std::string unicode_app = "include \"caf\xc3\xa9.cb\"; import \"caf\xc3\xa9.cb\"; fn main(i32 argc, char** argv) -> i32 { return answer(); }";
     session.open_project(driver::ProjectSettings{.entry = main});
     session.update_document(main, unicode_app);
     session.update_document(unicode_path, implementation_source);
@@ -219,13 +219,13 @@ TEST_CASE("Semantic navigation and definition locations") {
         "class Item { public: i32 value; fn Item(i32 n) ! bool { "
         "if (n == 0) { raise true; } this.value = n; } }\n"
         "fn forward() ! bool { Item value(0); }\n"
-        "fn main() -> i32 { discard Item(0) ?? { case bool failure: return 0; }; return 1; }";
+        "fn main(i32 argc, char** argv) -> i32 { discard Item(0) ?? { case bool failure: return 0; }; return 1; }";
     session.open_project(driver::ProjectSettings{.entry = main});
     session.update_document(main, fallible);
     result = run();
     session.update_document(main,
         "class Item { fn Item() ! bool { raise true; } } "
-        "fn main() -> i32 { discard Item(); return 1; }");
+        "fn main(i32 argc, char** argv) -> i32 { discard Item(); return 1; }");
     result = session.compile(driver::CompileRequest{.validate_intermediate = true, .semantic_highlighting = true});
     REQUIRE(result.status != driver::CompilationStatus::success);
     REQUIRE(result.diagnostics.find("unhandled raised failure") != std::string::npos);
@@ -236,7 +236,7 @@ TEST_CASE("Semantic navigation and definition locations") {
         "class Invalid {} class Unavailable {} "
         "class Item { public: i32 value; fn Item(i32 n) ! Invalid | Unavailable { "
         "if (n == 0) { raise Invalid(); } if (n == 1) { raise Unavailable(); } this.value = n; } } "
-        "fn main() -> i32 { Item value = Item(2) ?? { case Invalid: return 1; case Unavailable: return 2; }; return value.value - 2; }");
+        "fn main(i32 argc, char** argv) -> i32 { Item value = Item(2) ?? { case Invalid: return 1; case Unavailable: return 2; }; return value.value - 2; }");
     result = run();
 
     // Compiled interfaces are native external declarations, not foreign ABI
@@ -251,7 +251,7 @@ TEST_CASE("Semantic navigation and definition locations") {
     native_settings.library_paths.push_back(root);
     session.open_project(std::move(native_settings));
     session.update_document(root / "native.cbi", frontend::library::encode(native));
-    session.update_document(main, "include <native>; import <Native>; fn main() -> i32 { return maybe() ?? { case bool failure: return 0; }; }");
+    session.update_document(main, "include <native>; import <Native>; fn main(i32 argc, char** argv) -> i32 { return maybe() ?? { case bool failure: return 0; }; }");
     result = run();
 
     // A native CBI constructor has an external symbol and a real typed
@@ -261,7 +261,7 @@ TEST_CASE("Semantic navigation and definition locations") {
         "export class Item { public: fn Item() ! Invalid | Unavailable { raise Invalid(); } }";
     session.update_document(root / "native.cbi", frontend::library::encode(native));
     session.update_document(main,
-        "include <native>; import <Native>; fn main() -> i32 { "
+        "include <native>; import <Native>; fn main(i32 argc, char** argv) -> i32 { "
         "discard Item() ?? { case Invalid: return 0; case Unavailable: return 1; }; return 2; }");
     result = run();
 }

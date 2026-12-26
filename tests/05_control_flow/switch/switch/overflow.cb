@@ -1,0 +1,5 @@
+fn main(i32 argc, char** argv) -> i32 {
+    u08 selector = 0;
+    switch (selector) { case 256: break; }
+    return 0;
+}

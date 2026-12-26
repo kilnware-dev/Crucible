@@ -1,9 +1,0 @@
-class scalar {
-    i32 value;
-    fn operator *(this) -> i32& { return this.value; }
-}
-fn main() -> i32 {
-    scalar object;
-    *object = 42;
-    return 0;
-}

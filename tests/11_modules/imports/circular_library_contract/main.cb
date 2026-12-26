@@ -1,0 +1,10 @@
+include <a>;
+include <b>;
+import <a>;
+import <b>;
+fn audit_result(i32 argc, char** argv) -> i32 { a::object first; b::object second; return a::answer(); }
+
+fn main(i32 argc, char** argv) -> i32 {
+    if (audit_result(argc, argv) != 42) { return 1; }
+    return 0;
+}

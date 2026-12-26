@@ -1,5 +1,0 @@
-include "module.cb";
-fn main() -> i32 {
-    var window = sample::Window(1280, 720);
-    return 0;
-}

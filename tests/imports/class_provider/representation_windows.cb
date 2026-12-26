@@ -1,3 +1,0 @@
-include "windows.cb";
-import "windows.cb";
-fn main() -> i32 { File value; if (#sizeof(File) != #sizeof(u64)) { return 1; } return value.value(); }

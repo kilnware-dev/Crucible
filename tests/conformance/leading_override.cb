@@ -1,3 +1,0 @@
-class Base { virtual fn value(this) -> i32 { return 1; } }
-class Derived : public Base { override fn value(this) -> i32 { return 9; } }
-fn main() -> i32 { Derived d; Base& base = d; return base.value() - 9; }

@@ -1,2 +1,0 @@
-class Item { fn ~Item() {} }
-fn main() -> i32 { Item() { mut Item& alias = this; alias.~Item(); } return 0; }

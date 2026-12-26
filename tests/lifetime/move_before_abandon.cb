@@ -1,1 +1,0 @@
-fn main() -> i32 { i32[2] items; items[0] = 17; items[1] = 23; i32 saved = $items[0]; abandon $items; return saved - 17; }

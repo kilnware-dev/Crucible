@@ -1,0 +1,10 @@
+fn main(i32 argc, char** argv) -> i32 {
+    i32 original = 7;
+    mut i32& reference = original;
+    var copy = reference;
+    copy = 9;
+    if (original != 7 || reference != 7 || copy != 9) { return 1; }
+    reference = 11;
+    if (original != 11 || copy != 9) { return 2; }
+    return 0;
+}

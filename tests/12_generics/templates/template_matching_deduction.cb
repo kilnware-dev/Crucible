@@ -1,0 +1,9 @@
+template<typename T> fn same_type(T first, T second) -> T { return second; }
+fn main(i32 argc, char** argv) -> i32 {
+    i32 narrow = 6;
+    i64 wide = 4294967297;
+    i64 another = 4294967298;
+    if (same_type(narrow, narrow) != narrow) { return 1; }
+    if (same_type(wide, another) != another) { return 2; }
+    return 0;
+}

@@ -1,0 +1,119 @@
+[logical_ordering]
+source = "logical_ordering.cb"
+run = { exit = 0 }
+
+[constraint_equivalence]
+source = "constraint_equivalence.cb"
+run = { exit = 0 }
+
+[coinductive_evaluation]
+source = "coinductive_evaluation.cb"
+run = { exit = 0 }
+
+[evaluation_scope]
+source = "evaluation_scope/main.cb"
+run = { exit = 0 }
+
+[forward_concept]
+source = "forward_concept.cb"
+run = { exit = 0 }
+
+[recursive_missing]
+source = "recursive_missing.cb"
+reject = "CAT1009"
+
+[repeated_evaluation]
+source = "repeated_evaluation.cb"
+run = { exit = 0 }
+
+[constructible]
+source = "constructible.cb"
+run = { exit = 0 }
+
+[concept_single_constrained_witness]
+source = "concept_single_constrained_witness.cb"
+run = { exit = 0 }
+
+[concept_matching]
+source = "matching.cb"
+run = { exit = 0 }
+
+[concept_fallback]
+source = "fallback.cb"
+run = { exit = 0 }
+
+[concept_deleted]
+source = "deleted.cb"
+reject = { code = "CAT1009", message = "matching operation is deleted" }
+
+[concept_ambiguous]
+source = "ambiguous.cb"
+reject = { code = "CAT1009", message = "matching operations are ambiguous" }
+
+[concept_definition_scope]
+source = "definition_scope/main.cb"
+reject = { code = "CAT1009", message = "no accessible operation" }
+
+[concept_wrong_parameter]
+source = "wrong_parameter.cb"
+reject = { code = "CAT1009", message = "ordinary parameter types do not match" }
+
+[concept_environment]
+source = "environment.cb"
+run = { exit = 0 }
+
+[concept_named_valid]
+source = "named_valid.cb"
+run = { exit = 0 }
+
+[concept_named_missing]
+source = "named_missing.cb"
+reject = { code = "CAT1009", message = "no accessible operation" }
+
+[concept_named_wrong_parameter]
+source = "named_wrong_parameter.cb"
+reject = { code = "CAT1009", message = "ordinary parameter types do not match" }
+
+[concept_named_wrong_return]
+source = "named_wrong_return.cb"
+reject = { code = "CAT1009", message = "return form does not match" }
+
+[concept_named_wrong_mutability]
+source = "named_wrong_mutability.cb"
+reject = { code = "CAT1009", message = "receiver mutability does not match" }
+
+[concept_named_unknown_type]
+source = "named_unknown_type.cb"
+reject = { code = "CAT1006", message = "failure" }
+
+[concept_named_unknown_concept]
+source = "named_unknown_concept.cb"
+reject = { code = "CAT1006", message = "unknown concept" }
+
+[concept_named_wrong_arity]
+source = "named_wrong_arity.cb"
+reject = { code = "CAT1006", message = "incorrect concept template argument count" }
+
+[concept_named_io]
+source = "named_io.cb"
+run = { exit = 0 }
+
+[concept_named_free]
+source = "named_free.cb"
+run = { exit = 0 }
+
+[concept_named_free_mutability]
+source = "named_free_mutability.cb"
+reject = { code = "CAT1009", message = "parameter mutability does not match" }
+
+[concept_non_template_constraint]
+source = "non_template_constraint.cb"
+run = { exit = 0 }
+
+[concept_non_template_constraint_reject]
+source = "non_template_constraint_reject.cb"
+reject = "CAT1006"
+
+[concept_any_failure]
+source = "concept_any_failure.cb"
+run = { exit = 0 }

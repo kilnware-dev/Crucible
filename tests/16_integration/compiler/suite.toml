@@ -1,0 +1,19 @@
+[compiler_main]
+basis = "implementation"
+source = "main.cb"
+run = { exit = 0, stdout = "Hello World\n" }
+
+[compiler_local_destruction]
+basis = "implementation"
+source = "destruction.cb"
+run = { exit = 0, stdout = "first\nsecond\nfirst\n" }
+
+[compiler_string_return]
+basis = "implementation"
+source = "string_return.cb"
+run = { exit = 0, stdout = "returned\n" }
+
+[compiler_parse_10k_lines]
+basis = "implementation"
+source = "parse_stress/main.cb"
+compile = true

@@ -1,7 +1,0 @@
-include "api.cb";
-include "other.cb";
-import "api.cb";
-fn main() -> i32 {
-    (fn() -> i32)* address = &value;
-    return address();
-}

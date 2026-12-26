@@ -1,0 +1,1 @@
+fn main(i32 argc, char** argv) -> i32 { wchar unit; u16 n = unit; return 0; }

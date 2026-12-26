@@ -1,0 +1,10 @@
+mut i32 destroyed = 0;
+class Resource { fn ~Resource() { destroyed = destroyed + 1; } }
+fn still_live() -> bool { return destroyed == 0; }
+fn main(i32 argc, char** argv) -> i32 {
+    bool result = [value = Resource()]() -> bool { return true; }() && still_live();
+    if (!result || destroyed != 1) { return 1; }
+    bool skipped = false && [value = Resource()]() -> bool { return true; }();
+    if (skipped || destroyed != 1) { return 2; }
+    return 0;
+}

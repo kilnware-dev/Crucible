@@ -1,0 +1,11 @@
+fn main(i32 argc, char** argv) -> i32 {
+    i32 first = 5;
+    i32 second = 7;
+    mut i32* writable = &first;
+    *writable = 42;
+    i32* readable = writable;
+    if (*readable != 42 || first != 42) { return 1; }
+    readable = &second;
+    if (*readable != 7 || *writable != 42) { return 2; }
+    return 0;
+}

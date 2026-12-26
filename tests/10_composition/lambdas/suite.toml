@@ -1,0 +1,63 @@
+[captureless]
+source = "captureless.cb"
+run = { exit = 0 }
+
+[captures]
+source = "captures.cb"
+run = { exit = 0 }
+
+[capturing_pointer]
+source = "capturing_pointer.cb"
+reject = "CAT1006"
+
+[default_relocation]
+source = "default_relocation.cb"
+reject = "CAT1006"
+
+[duplicate_capture]
+source = "duplicate_capture.cb"
+reject = "CAT1006"
+
+[explicit_copy]
+source = "explicit_copy.cb"
+run = { exit = 0 }
+
+[immutable_capture]
+source = "immutable_capture.cb"
+reject = "CAT1006"
+
+[heterogeneous_result]
+source = "heterogeneous_result.cb"
+run = { exit = 0 }
+
+[lifetime]
+source = "lifetime.cb"
+run = { exit = 0 }
+
+[mutable_receiver]
+source = "mutable_receiver.cb"
+reject = "CAT1006"
+
+[nested]
+source = "nested.cb"
+run = { exit = 0 }
+
+[noncopyable_capture]
+source = "noncopyable_capture.cb"
+reject = "CAT1006"
+
+[relocated_source]
+source = "relocated_source.cb"
+reject = "CAT1006"
+
+[uncaptured]
+source = "uncaptured.cb"
+reject = "CAT1006"
+
+[void_result]
+source = "void_result.cb"
+reject = "CAT1006"
+
+[temporary_cleanup]
+source = "temporary_cleanup.cb"
+run = { exit = 0 }

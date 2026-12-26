@@ -1,0 +1,11 @@
+extern "C" fn puts(char* text) -> discard i32;
+class Value {
+    fn ~Value() { puts("destroy"); }
+}
+fn accept(Value value) { puts("accept"); }
+fn main(i32 argc, char** argv) -> i32 {
+    Value value;
+    accept($value);
+    puts("after");
+    return 0;
+}

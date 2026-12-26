@@ -1,0 +1,6 @@
+fn main(i32 argc, char** argv) -> i32 {
+    i16 narrow = 1;
+    i32 wide = 1;
+    if (narrow == wide) { return 1; }
+    return 0;
+}

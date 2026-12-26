@@ -1,0 +1,676 @@
+test_id	basis	review_verdict	reason
+00_foundation/01_functions/entry_missing_arguments	conformance	aligned	Executable main with no parameters violates the approved entry signature.
+00_foundation/01_functions/entry_point	conformance	aligned	Global i32 main with two required semantic parameter types returns zero.
+00_foundation/01_functions/entry_wrong_argument_type	conformance	aligned	i64 argc differs from the mandatory semantic i32 type.
+00_foundation/01_functions/incompatible_argument	conformance	aligned	A void call cannot initialize an i32 parameter.
+00_foundation/01_functions/missing_return_operand	conformance	aligned	Nonvoid return requires an operand.
+00_foundation/01_functions/ordinary_call	conformance	correction	Ordinary zero-argument helper returns 42; verify the value internally rather than relying on an exact host exit status. Portable success check now verifies the former exit value internally.
+00_foundation/01_functions/parameter_and_local	conformance	correction	Parameter and local initialization preserve 17; verify internally rather than relying on an exact host exit status. Portable success check now verifies the former exit value internally.
+00_foundation/01_functions/too_few_arguments	conformance	aligned	No default argument supplies second required parameter.
+00_foundation/01_functions/too_many_arguments	conformance	aligned	One-parameter declaration cannot accept two ordinary arguments.
+00_foundation/01_functions/unknown_function	conformance	aligned	No declaration supplies missing; lookup must fail.
+00_foundation/01_functions/void_function	conformance	aligned	Void function permits operandless return and direct void call.
+00_foundation/02_scope/local_outside_scope	conformance	aligned	The inner declaration's scope ends before use.
+00_foundation/02_scope/unknown_variable	conformance	aligned	No binding named missing exists.
+00_foundation/03_conditionals/conditional_branches	conformance	correction	True selects 73 and skips else; check internally rather than expecting host exit 73. Portable success check now verifies the former exit value internally.
+00_foundation/03_conditionals/conditional_false_path	conformance	aligned	Boolean false selects 29 and true selects 17; both are tested.
+00_foundation/04_syntax/empty_statements	conformance	aligned	Expression statements may be empty.
+00_foundation/04_syntax/missing_closing_parenthesis	conformance	aligned	Unclosed parenthesis violates expression grammar; diagnostic code itself is implementation-specific.
+01_lexical/literals/comments	conformance	correction	Line and block comment delimiters are respected; check the resulting value internally rather than requiring exact host status 42. Portable success check now verifies the former exit value internally.
+01_lexical/literals/digit_separators	draft	draft	Digit separator spelling is listed in the open lexical provisions; preserve as opt-in.
+01_lexical/literals/radix_literals	conformance	aligned	All approved radix spellings produce 42 and other exact integer values.
+02_values/characters/character_arithmetic	conformance	aligned	Same-type operations compute the stated unsigned residues. All code-unit bit patterns explicitly confirmed.
+02_values/characters/character_explicit_integer_operands	conformance	aligned	Masking, shift and addition arithmetic is correct. All code-unit bit patterns explicitly confirmed.
+02_values/characters/character_to_integer	conformance	aligned	No implicit char-to-integer conversion.
+02_values/characters/character_types	conformance	aligned	Distinct char/wchar/dchar/u08 overloads and fixed widths distinguish the four semantic types.
+02_values/characters/dchar_to_integer	conformance	aligned	dchar is not an alias of u32 and has no implicit conversion.
+02_values/characters/integer_character_shift_count	conformance	aligned	Independently typed counts and unsigned right shifts match approved behavior. All code-unit bit patterns explicitly confirmed.
+02_values/characters/integer_to_character	conformance	aligned	No implicit typed integer-to-char conversion.
+02_values/characters/integer_to_dchar	conformance	aligned	Typed u32 requires explicit conversion to dchar.
+02_values/characters/integer_to_wchar	conformance	aligned	Typed u16 requires explicit conversion to wchar.
+02_values/characters/wchar_to_integer	conformance	aligned	wchar is not an alias of u16 and has no implicit conversion.
+02_values/characters/wide_character_wrap	conformance	aligned	65535 and 0xffffffff wrap to zero if every code-unit representation is valid. All code-unit bit patterns explicitly confirmed.
+02_values/enumerations/enum_bitwise_reject	conformance	aligned	Scoped enum operands do not participate in built-in bitwise operations.
+02_values/enumerations/enum_casts	conformance	aligned	Explicit integer-to-enum accepts both named and unnamed representable values.
+02_values/enumerations/enum_character_base_rejected	conformance	aligned	char is not an integer primitive and cannot be enum underlying type.
+02_values/enumerations/enum_constant_divide_zero	conformance	aligned	Constant division by zero is ill-formed.
+02_values/enumerations/enum_cross_cast	conformance	aligned	Distinct enum cast remains invalid with differing bases.
+02_values/enumerations/enum_cross_same_base	conformance	aligned	Direct cast across nominal enum identities is invalid even with same base.
+02_values/enumerations/enum_declarations	conformance	aligned	Forward scoped identity visibility, opaque representation, earlier enumerators and full-width values match rules; the listed literal shift is mathematical.
+02_values/enumerations/enum_declarations_bad_base	conformance	aligned	Floating type is not an allowed base.
+02_values/enumerations/enum_declarations_base_mismatch	conformance	aligned	Redeclarations must agree on underlying integer type.
+02_values/enumerations/enum_declarations_duplicate	conformance	aligned	At most one definition per enum identity.
+02_values/enumerations/enum_declarations_promoted_signed_overflow	conformance	aligned	Mathematical 128 exceeds signed i08 range.
+02_values/enumerations/enum_declarations_scope_mismatch	conformance	aligned	Redeclarations must agree on scopedness.
+02_values/enumerations/enum_declarations_wide_overflow	conformance	aligned	Successor of maximum u128 is unrepresentable.
+02_values/enumerations/enum_explicit_wrapping	conformance	aligned	Explicit narrowing of mathematical 300 gives 44, then representable enum initialization.
+02_values/enumerations/enum_fractional_literal_rejected	conformance	aligned	New test: Exact fractional literal cannot initialize an integral enumerator.
+02_values/enumerations/enum_implicit_reject	conformance	aligned	Literal integer cannot implicitly initialize a scoped enum.
+02_values/enumerations/enum_integer_bridge	conformance	aligned	Two explicit casts via integer are permitted, preserving value 1.
+02_values/enumerations/enum_integer_to_unscoped	conformance	aligned	Integer-to-enum requires explicit conversion regardless of scopedness.
+02_values/enumerations/enum_integral_numeric_literal	conformance	aligned	New test: Integral-valued decimal spelling may initialize an enumerator.
+02_values/enumerations/enum_out_of_range	conformance	aligned	200 + 100 is 300, beyond u08 range, no contextual wrapping.
+02_values/enumerations/enum_scoped_to_bool	conformance	aligned	Scoped enum cannot implicitly convert to bool.
+02_values/enumerations/enum_scoped_to_integer	conformance	aligned	Scoped enum cannot implicitly convert to underlying i32.
+02_values/enumerations/enum_shift_result_out_of_range	conformance	correction	Mathematical 1 << 8 equals 256 and fails representability, rather than a fixed-width shift restriction; change misleading ID.
+02_values/enumerations/enum_successor_overflow	conformance	aligned	Implicit successor of 255 exceeds u08 range.
+02_values/enumerations/enum_unbounded_literal_shift	conformance	aligned	New test: Enum literal shift converts final value 128, not intermediate 256.
+02_values/enumerations/enum_unscoped_to_bool	conformance	aligned	Unscoped enum cannot implicitly convert to bool.
+02_values/enumerations/unscoped_enum	conformance	aligned	Unscoped enumerator names, successors, and underlying bitwise result are 5,0,7,5,8.
+02_values/initialization/primitive_default_construction	conformance	correction	Default construction yields zero for char/i32 and false for bool; use explicit code-unit zero instead of relying on still-draft escape repertoire.
+02_values/initialization/void_default_construction	conformance	aligned	void has no object values and cannot be constructed.
+02_values/literals/explicit_numeric_crossing	conformance	aligned	New test: Explicit typed numeric crossings and fractional literal truncation.
+02_values/literals/floating_explicit_integer_conversion	conformance	aligned	Explicit representable floating-to-integer conversion truncates both signs toward zero.
+02_values/literals/floating_literals	conformance	aligned	Contextual numeric literals, explicit integer-to-float casts and same-type floating arithmetic/comparisons accord with the confirmed unified numeric literal and C++ floating operation rules.
+02_values/literals/floating_typed_implicit_integer_rejected	conformance	aligned	Typed float cannot implicitly convert to i32 under approved strict rule.
+02_values/literals/floating_untyped_var_rejected	conformance	aligned	Floating literal alone cannot establish f32/f64 inference context.
+02_values/literals/fractional_literal_integer_rejected	conformance	correction	Renamed to distinguish fractional representability from decimal spelling; i32 cannot implicitly represent 1.5.
+02_values/literals/fractional_literal_quotient_rejected	conformance	aligned	New test: Exact literal quotient 0.5 cannot implicitly convert to i32.
+02_values/literals/literal_meta_arithmetic	conformance	aligned	Final 200 fits u08 after mathematical intermediate 300; explicit cast of 300 wraps to 44.
+02_values/literals/literal_signed_range	conformance	aligned	Implicit initialization with 128 exceeds i08.
+02_values/literals/literal_unsigned_assignment_range	conformance	aligned	Implicit assignment of mathematical 300 to u08 is invalid.
+02_values/literals/literal_unsigned_parameter_range	conformance	aligned	Implicit argument conversion of mathematical 300 to u08 is invalid.
+02_values/literals/literal_unsigned_range	conformance	aligned	Implicit initialization with 300 exceeds u08.
+02_values/literals/literal_unsigned_return_range	conformance	aligned	Implicit return conversion of mathematical 300 to u08 is invalid.
+02_values/literals/literal_var_rejected	conformance	aligned	Untyped integer literal cannot independently determine var type.
+02_values/literals/typed_float_widen_rejected	conformance	aligned	New test: Typed f32 to f64 requires explicit cast.
+02_values/literals/typed_integer_to_float_rejected	conformance	aligned	New test: Typed integer-to-floating implicit conversion prohibited even if value is representable.
+02_values/literals/typed_integer_widen_rejected	conformance	aligned	New test: Distinct already typed integer types require explicit cast even for widening.
+02_values/literals/unbounded_literal_shift	conformance	aligned	New test: Literal shifts have no fixed-width intermediate and final value 128 fits u08.
+02_values/literals/unified_numeric_literals	conformance	aligned	New test: Unified numeric spellings, exact fractional literal arithmetic, integral conversion and float context.
+03_expressions/arithmetic/explicit_integer_conversion_control	conformance	aligned	Explicit i64/u32 conversions preserve representable i32 values.
+03_expressions/arithmetic/floating_same_type_arithmetic	conformance	aligned	New test: Exact binary operands cover same-type arithmetic and comparisons without assuming rounding modes.
+03_expressions/arithmetic/increment_decrement	conformance	aligned	New test: Unsigned postfix old value and prefix updated value with wrapping in both directions. Prefix designation also has an independent regression.
+03_expressions/arithmetic/increment_readonly_rejected	conformance	aligned	New test: Built-in increment requires a mutable object designation.
+03_expressions/arithmetic/mixed_float_arithmetic_rejected	conformance	aligned	New test: Mixed concrete f32 and f64 operands require an explicit conversion.
+03_expressions/arithmetic/mixed_integer_add	conformance	aligned	Unlike typed u08 and i32 arithmetic operands require casts.
+03_expressions/arithmetic/mixed_integer_bitwise	conformance	aligned	Unlike typed bitwise operands violate same-type requirement.
+03_expressions/arithmetic/mixed_integer_comparison	conformance	aligned	Unlike concrete integer types cannot be compared implicitly.
+03_expressions/arithmetic/mixed_integer_compound_assignment	conformance	aligned	Compound assignment inherits same-type operator requirement.
+03_expressions/arithmetic/mixed_integer_equality	conformance	aligned	Unlike concrete integer types cannot be compared for equality implicitly.
+03_expressions/arithmetic/mixed_integer_float_arithmetic_rejected	conformance	aligned	New test: Mixed concrete integer and floating operands require explicit conversion.
+03_expressions/arithmetic/mixed_integer_subtract	conformance	aligned	Unlike signed and unsigned 32-bit operands are distinct types.
+03_expressions/arithmetic/prefix_designation	conformance	aligned	New test: Prefix increment designates the updated mutable object.
+03_expressions/arithmetic/same_type_arithmetic	conformance	aligned	u08 sum wraps to one, casts establish i32 result 257, boolean explicit casts and signed division/remainder match rules.
+03_expressions/arithmetic/wide_integer_division	conformance	aligned	i128/u128 quotient/remainder cases stay representable and use truncation toward zero; no minimum divided by -1.
+03_expressions/assignment/compound_operators	conformance	aligned	The compound sequence computes 2 and returns zero after subtraction; all operands share contextual i32 type.
+03_expressions/bitwise/bitwise_operators	conformance	aligned	Literal-only bitwise expressions yield the listed mathematical results, including complement and shifts.
+03_expressions/bitwise/typed_shift_counts	conformance	aligned	Typed count retains u32; u08 left shift wraps, right shift logical, i16 right shift arithmetic.
+03_expressions/logical/bool_to_integer	conformance	aligned	Bool-to-integer cannot be implicit.
+03_expressions/logical/integer_logical_and	conformance	aligned	Logical AND requires two bool operands.
+03_expressions/logical/integer_logical_not	conformance	aligned	Logical negation requires bool.
+03_expressions/logical/integer_logical_or	conformance	aligned	Logical OR requires two bool operands.
+03_expressions/logical/integer_to_bool	conformance	aligned	Integer-to-bool cannot be implicit.
+03_expressions/logical/logical_operators	conformance	aligned	Short circuit skips the first two calls and evaluates the next two; logical precedence and bool negation match.
+03_expressions/logical/nullptr_explicit_bool	conformance	aligned	Explicit nullptr-to-bool is specified as false.
+03_expressions/precedence/expression_precedence	conformance	aligned	Multiplication before addition, parentheses, and left associative subtraction/division yield 14,20,12,8.
+04_declarations/functions/bool_argument_to_integer	conformance	aligned	bool cannot implicitly initialize i32 parameter.
+04_declarations/functions/boolean_integer_return	conformance	aligned	bool return operand cannot implicitly convert to i32.
+04_declarations/functions/boolean_literal_argument	conformance	aligned	Typed i32 cannot implicitly initialize bool parameter.
+04_declarations/functions/call_argument_tail	conformance	aligned	Receivers evaluate before arguments and arguments in written order; traces 1234 and 91234.
+04_declarations/functions/contextual_integer_argument	conformance	aligned	Literal 123 fits independently established usize parameter context.
+04_declarations/functions/core_calls_and_locals	conformance	correction	Alias identity, nested calls, forward name visibility and local sum are 42; verify internally instead of exact host exit status. Portable success check now verifies the former exit value internally.
+04_declarations/functions/default_arguments	conformance	aligned	Trailing defaults evaluated in declaration lookup context; partial arguments, redeclaration default, constructor and receiver examples match.
+04_declarations/functions/default_arguments_non_trailing	conformance	aligned	Defaulted ordinary parameter cannot precede a nondefault ordinary parameter.
+04_declarations/functions/deleted_free_function	conformance	aligned	Selected deleted declaration cannot be called.
+04_declarations/functions/deleted_redeclaration	conformance	aligned	Deleted operation cannot subsequently be defined normally.
+04_declarations/functions/integer_boolean_return	conformance	aligned	i32 return operand cannot implicitly convert to bool.
+04_declarations/functions/native_forward_declaration	conformance	correction	Matching body defines the forward-declared function and unused declaration is not selected; verify 42 internally. Portable success check now verifies the former exit value internally.
+04_declarations/functions/native_forward_declaration_missing_address	conformance	aligned	Owner confirmed selected ordinary calls and address formation require a definition in the target at compile time.
+04_declarations/functions/native_forward_declaration_missing_definition	conformance	aligned	Owner confirmed selected ordinary calls and address formation require a definition in the target at compile time.
+04_declarations/scope/declaration_scopes	conformance	aligned	Matching C-linkage storage definition, nested ABI scope, and compatible dynamic function assignments exercise linkage identity and initialization.
+04_declarations/scope/declaration_scopes_abi_mismatch	conformance	aligned	A redeclaration with a different ABI cannot satisfy the original external identity.
+04_declarations/scope/declaration_scopes_duplicate	conformance	aligned	Two definitions of one foreign variable identity violate definition uniqueness.
+04_declarations/scope/declaration_scopes_type_mismatch	conformance	aligned	Same foreign identity cannot have incompatible i32 and u32 declarations.
+04_declarations/scope/declaration_scopes_wrong_order	conformance	aligned	Grammar requires export before linkage on namespace declarations.
+05_control_flow/branching/integer_condition	conformance	aligned	If condition must have bool type; i32 is not bool.
+05_control_flow/branching/integer_conditional_expression	conformance	aligned	Conditional expression condition requires bool even though other ternary details are open.
+05_control_flow/branching/pointer_condition	conformance	aligned	If condition must have bool type; pointer does not implicitly convert.
+05_control_flow/loops/do_and_continue	conformance	aligned	Do executes before test, continue checks even false condition, for omitted condition is true, break transfers correctly.
+05_control_flow/loops/empty_bodies	conformance	aligned	Grammar permits empty statement bodies after if/while/for; assignments and literal contexts are valid.
+05_control_flow/loops/initializer_scope	conformance	aligned	For initializer binding is outside scope after loop.
+05_control_flow/loops/integer_loop_condition	conformance	aligned	While requires a bool condition.
+05_control_flow/loops/short_circuit_loops	conformance	aligned	Loop and short-circuit traces accord with specified control flow and confirmed built-in integer increment semantics.
+05_control_flow/switch/switch_bypassed_initialization	conformance	aligned	Every label is checked for bypassing a variable initializer even if selector excludes it.
+05_control_flow/switch/switch_case_out_of_range	conformance	aligned	256 cannot be represented in u08 selector.
+05_control_flow/switch/switch_duplicate	conformance	aligned	Duplicate case values after conversion are prohibited.
+05_control_flow/switch/switch_final_fallthrough	conformance	aligned	Fallthrough in last label lacks required following label.
+05_control_flow/switch/switch_implicit_end	conformance	aligned	Normal completion reaching switch end is forbidden.
+05_control_flow/switch/switch_implicit_next	conformance	aligned	Normal completion reaching next case is forbidden.
+05_control_flow/switch/switch_nested_break	conformance	aligned	Nested loop break does not exit the switch case.
+05_control_flow/switch/switch_nonconstant	conformance	aligned	Runtime variable is not an allowed case constant.
+05_control_flow/switch/switch_scoped_enum_explicit_cast	conformance	aligned	Explicit cast establishes matching enum type.
+05_control_flow/switch/switch_scoped_enum_integer_rejected	conformance	aligned	Raw integer case is invalid for scoped enum selector.
+05_control_flow/switch/switch_scoped_enum_match	conformance	aligned	Matching exact scoped enum labels select 10 and 20.
+05_control_flow/switch/switch_scoped_enum_mismatch	conformance	aligned	A case from another scoped enum is invalid.
+05_control_flow/switch/switch_selector_once	conformance	aligned	Selector evaluated once, explicit fallthrough yields 3, counter equals one.
+05_control_flow/switch/switch_statements	conformance	aligned	Explicit fallthrough, break and continue select expected paths; nested switch and unmatched selector rules match.
+06_memory/arrays/negative_array_bound	conformance	aligned	Negative array extent is invalid.
+06_memory/arrays/zero_array_member	conformance	aligned	Zero element count implies zero size and no element construction/destruction; containing value lives normally.
+06_memory/mutability/auto_explicit_mutability_source	conformance	aligned	Explicit source names determine references and value qualification; read-only tagged reference and global reference are permitted.
+06_memory/mutability/auto_explicit_mutability_source_readonly	conformance	aligned	auto(const source) value is readonly, assignment fails.
+06_memory/mutability/mutability_body_checked_after_deduction	conformance	aligned	Readonly deduced specialization cannot write through its parameter.
+06_memory/mutability/mutability_dependent_reference	conformance	aligned	Dependent qualification follows first parameter, return marker preserves readonly or mutable designation; both aliases see value 8.
+06_memory/mutability/mutability_receiver_specializations	conformance	aligned	Readonly and mutable receiver specializations return matching access; marker never upgrades readonly.
+06_memory/mutability/mutability_reject_assignment	conformance	aligned	Assigning through readonly reference result is prohibited.
+06_memory/mutability/mutability_reject_dependent	conformance	aligned	Const second argument cannot satisfy dependent mutable parameter.
+06_memory/mutability/mutability_reject_missing_marker	conformance	aligned	Dependent mutable parameter requires explicit argument marker.
+06_memory/mutability/mutability_reject_receiver_upgrade	conformance	aligned	Const receiver cannot produce mutable reference result.
+06_memory/mutability/mutability_reject_upgrade	conformance	aligned	Readonly result cannot bind mutable reference.
+06_memory/mutability/mutability_unknown_source	conformance	aligned	Dependent qualifier names nonexistent source binding; invalid.
+06_memory/mutability/mutable_reference_return_explicit_marker	conformance	aligned	Marked mutable source binds mutable result and write changes original.
+06_memory/mutability/mutable_reference_return_missing_marker	conformance	aligned	Explicit mutable reference result requires @ even if source is mutable.
+06_memory/mutability/mutable_reference_return_readonly_source	conformance	aligned	Marker cannot upgrade read-only source to mutable result.
+06_memory/pointers/logical_pointer	conformance	aligned	Pointer/null comparisons use pointer type and produce bool; conjunction is short-circuit.
+06_memory/pointers/pointer_difference	conformance	aligned	Same-array forward/backward differences, two null pointers, single-object self-difference produce 2,-2,0,0.
+06_memory/pointers_and_references/const_reference_marker_cannot_upgrade	conformance	aligned	Readonly source cannot bind mutable reference even with @.
+06_memory/pointers_and_references/const_reference_marker_preserves_access	conformance	aligned	Explicit access request on const reference does not remove readonly qualification.
+06_memory/pointers_and_references/inferred_value_from_reference	conformance	aligned	Value inference from ordinary reference copies designated scalar; independent copy and reference mutate separately.
+06_memory/pointers_and_references/mutability_pointer_source	conformance	aligned	auto(ptr) uses mutable pointer binding, auto(*ptr) uses readonly referent; assignments and read match.
+06_memory/pointers_and_references/mutable_pointer_designation	conformance	aligned	Mutable pointer can write, readonly conversion preserves designation and pointer values themselves may be rebound.
+06_memory/pointers_and_references/nullptr_to_bool	conformance	aligned	nullptr cannot implicitly convert to bool.
+06_memory/pointers_and_references/pointer_const_upgrade	conformance	aligned	Const target cannot initialize mut pointee designation.
+06_memory/pointers_and_references/pointer_logical_operand	conformance	aligned	Pointer is not a bool operand of logical AND.
+06_memory/pointers_and_references/pointer_storage_reuse	conformance	aligned	Old pointer copies and equality remain permitted after destruction; reconstruction via available storage returns fresh reference, relocation of fresh unowned object destroys it.
+06_memory/pointers_and_references/pointer_write_const_designation	conformance	aligned	Default readonly pointee designation cannot be written through.
+07_classes/constructors/copy_move_only_default	conformance	aligned	User copy and move constructors still leave a generated default constructor.
+07_classes/constructors/default_argument_constructor	conformance	aligned	A constructor with a default argument is callable with or without the explicit argument.
+07_classes/constructors/default_constructor_type_call_missing	conformance	aligned	A user nondefault constructor suppresses implicit default construction; empty type call has no viable constructor.
+07_classes/constructors/default_with_copy_and_move	conformance	aligned	Copy and move declarations alone do not suppress default construction.
+07_classes/constructors/default_with_copy_constructor	conformance	aligned	A defaulted copy constructor preserves the generated zero-initializing default constructor.
+07_classes/constructors/default_with_move_constructor	conformance	aligned	A defaulted move constructor preserves the generated zero-initializing default constructor.
+07_classes/constructors/member_explicit_default_available	conformance	aligned	An explicitly declared default constructor remains selectable despite another constructor and initializes the nested member.
+07_classes/constructors/nondefault_constructor_available	conformance	aligned	The declared one-parameter constructor initializes both direct and expression-created objects.
+07_classes/constructors/user_constructor_suppresses_default	conformance	aligned	A user nondefault constructor suppresses implicit default initialization.
+07_classes/conversions/cast_precedence	conformance	aligned	Cast precedence and explicit same-type arithmetic produce the asserted results.
+07_classes/conversions/class_conversion	conformance	aligned	Explicit and implicit conversion operators are distinct from constructors and dispatch correctly.
+07_classes/conversions/constructor_not_cast	conformance	aligned	A constructor is not a cast conversion operator.
+07_classes/conversions/constructor_overloads	conformance	aligned	Exact char pointer constructor beats a void-pointer conversion.
+07_classes/conversions/conversion_not_constructor	conformance	aligned	A conversion operator does not supply a constructor.
+07_classes/conversions/deleted_conversion	conformance	aligned	A selected deleted conversion operator is ill-formed.
+07_classes/conversions/explicit_bool_class_construction	conformance	aligned	Direct construction from bool is not an implicit bool conversion.
+07_classes/conversions/explicit_bool_conversion	conformance	aligned	A class can declare an explicit bool conversion operator.
+07_classes/conversions/explicit_bool_implicit_assignment	conformance	aligned	An explicit bool conversion is not selected by implicit initialization.
+07_classes/conversions/explicit_bool_implicit_condition	conformance	aligned	Boolean conditions do not invoke explicit bool casts.
+07_classes/conversions/implicit_bool_class_conversion	conformance	aligned	Implicit construction cannot bypass the prohibition on implicit bool conversion.
+07_classes/conversions/implicit_bool_conversion_function	conformance	aligned	Implicit conversion to bool is prohibited.
+07_classes/conversions/implicit_constructor_not_cast	conformance	aligned	Even an implicit constructor is not a cast conversion operator.
+07_classes/conversions/implicit_integer_pointer_rejected	conformance	aligned	Integer-to-pointer conversion must be explicit.
+07_classes/conversions/implicit_pointer_incomparable	conformance	aligned	Neither candidate is no worse on all arguments; overload selection is ambiguous.
+07_classes/conversions/implicit_pointer_overloads	conformance	aligned	Exact pointer matches, qualification and pointer erasure participate in overload selection as specified.
+07_classes/conversions/implicit_pointer_reverse_rejected	conformance	aligned	Void-pointer recovery requires an explicit conversion.
+07_classes/conversions/implicit_truth_promotion	conformance	aligned	Ordinary integer values cannot implicitly convert to bool.
+07_classes/conversions/pointer_float_rejected	conformance	aligned	A floating-point value has no direct pointer cast.
+07_classes/conversions/readonly_pointer_cast	conformance	aligned	Explicit pointer casts cannot remove readonly qualification.
+07_classes/conversions/readonly_pointer_erasure_cast	conformance	aligned	Erasure cannot remove readonly qualification.
+07_classes/conversions/readonly_pointer_roundtrip_cast	conformance	aligned	A void-pointer round trip cannot remove readonly qualification.
+07_classes/conversions/void_pointer_roundtrip	conformance	aligned	Typed pointer erasure and recovery retain designation and readonly qualification; null remains null.
+07_classes/conversions/wide_integer_literal	conformance	aligned	Wide representable literal and explicit unsigned residues obey mathematical literal rules.
+07_classes/inheritance/base_reference_designation	conformance	aligned	Base reference designates the base subobject of the derived object.
+07_classes/inheritance/covariant_reference	conformance	aligned	Covariant ordinary reference result is permitted for a derived result type.
+07_classes/inheritance/covariant_unrelated_rejected	conformance	aligned	Unrelated reference result is not covariant.
+07_classes/inheritance/leading_override	conformance	aligned	Leading override selects the derived virtual implementation.
+07_classes/inheritance/override_without_base	conformance	aligned	Override requires a matching virtual base declaration.
+07_classes/nested_and_local_types/local_class_enum_alias	conformance	aligned	Block-local class, enum and alias names are visible within the local scope.
+07_classes/nested_and_local_types/local_type_outside_scope	conformance	aligned	A block-local type cannot be named outside its scope.
+07_classes/nested_and_local_types/local_union_type	conformance	aligned	A local union is a permitted type; its size accommodates its largest member.
+07_classes/nested_and_local_types/nested_types_and_alias	conformance	aligned	Class-qualified nested types and aliases use ordinary member lookup.
+07_classes/nested_and_local_types/private_nested_type	conformance	aligned	Private nested type access from outside the class is ill-formed.
+07_classes/pointer_operators/pointer_operator_circular_arrow	conformance	aligned	Circular recursive arrow resolution is ill-formed.
+07_classes/pointer_operators/pointer_operator_invalid_arity	conformance	aligned	Arrow requires the specified unary receiver form.
+07_classes/pointer_operators/pointer_operator_invalid_arrow	conformance	aligned	Arrow operator cannot produce a scalar terminal result.
+07_classes/pointer_operators/pointer_operator_invalid_dot	conformance	aligned	Dot is not a pointer member-access operation.
+07_classes/pointer_operators/pointer_operator_invalid_star_arity	conformance	aligned	Star operator accepts only permitted unary or binary arity.
+07_classes/pointer_operators/pointer_operator_readonly	conformance	aligned	Readonly dereference result does not permit assignment.
+07_classes/pointer_operators/pointer_operators	conformance	aligned	Overloaded star and recursive arrow preserve receiver mutability and evaluate the proxy as specified.
+07_classes/qualified_members/qualified_primitive_receiver	conformance	aligned	Qualified primitive member and class-associated functions are permitted without adding layout.
+07_classes/qualified_members/qualified_primitive_virtual	conformance	aligned	A qualified external primitive member cannot declare a virtual slot.
+07_classes/receivers/deduced_mutable_body	conformance	aligned	Deduced mutability permits a mutable specialization to modify its argument.
+07_classes/receivers/dependent_extra_marker	conformance	aligned	Dependent readonly argument cannot be upgraded by an extra marker.
+07_classes/receivers/ordinary_receiver	conformance	aligned	Ordinary mutable member invocation requires explicit mutable access marker.
+07_classes/receivers/postfix_mutable_receiver	conformance	aligned	Postfix receiver marker correctly scopes evaluation and mutation of the selected object.
+07_classes/receivers/readonly_receiver_body	conformance	aligned	An ordinary readonly receiver cannot modify a member.
+07_classes/receivers/receiver_const	conformance	aligned	Readonly object cannot acquire mutable receiver access.
+07_classes/receivers/receiver_extra_marker	conformance	aligned	Unnecessary marker cannot select a readonly-only receiver declaration.
+07_classes/receivers/receiver_missing_marker	conformance	aligned	Missing mutable receiver marker prevents selection of the mutable declaration.
+07_classes/receivers/special_receivers	conformance	aligned	Constructor and destructor receive privileged mutable access even for readonly constructed objects.
+07_classes/receivers/temporary_mutable_receiver	conformance	aligned	An owned temporary offers mutable access, with readonly-only overload fallback.
+08_lifetime/objects/abandon_non_reference	conformance	aligned	Abandonment requires a relinquishing reference operand.
+08_lifetime/objects/abandoned_array_use	conformance	aligned	Abandoned array's original designation is unavailable.
+08_lifetime/objects/abandonment	conformance	aligned	Abandonment suppresses the destructor.
+08_lifetime/objects/array_order	conformance	aligned	Array destruction runs in reverse element order.
+08_lifetime/objects/array_zero_bound	conformance	aligned	Zero-bound array has zero size and constructs no elements.
+08_lifetime/objects/base_member_destruction_order	conformance	aligned	Enclosing destructor precedes reverse member order and then base destruction.
+08_lifetime/objects/conditional_discharge	conformance	aligned	Each control-flow path discharges responsibility exactly once before its own return.
+08_lifetime/objects/constructor_deleted_default	conformance	aligned	A selected deleted default constructor is ill-formed.
+08_lifetime/objects/constructor_explicit_default	conformance	aligned	Explicit default constructor remains selectable despite a separate constructor.
+08_lifetime/objects/constructor_generated_copy	conformance	aligned	An ordinary constructor does not suppress generated trivial copy.
+08_lifetime/objects/constructor_member_no_default	conformance	aligned	Generated member initialization fails when the member has no default constructor.
+08_lifetime/objects/constructor_no_default	conformance	aligned	A value declaration cannot choose a nonexistent default constructor.
+08_lifetime/objects/constructor_private	conformance	aligned	Private default constructor cannot be used from main.
+08_lifetime/objects/constructor_private_defaulted	conformance	aligned	Defaulted constructor is still subject to its private access level.
+08_lifetime/objects/constructor_private_expression	conformance	aligned	A private value constructor cannot be selected by a caller outside the class.
+08_lifetime/objects/custom_explicit_copy	conformance	aligned	Explicit copy invokes custom copy constructor and leaves source unchanged.
+08_lifetime/objects/custom_implicit_copy	conformance	aligned	Explicitly implicit copy constructor enables value initialization, argument and return; self-assignment does not destroy its own source.
+08_lifetime/objects/defaulted_copy	conformance	aligned	Explicit defaulted copy copies the data member.
+08_lifetime/objects/defaulted_move	conformance	aligned	Explicit defaulted moves preserve member data and discharge source responsibility.
+08_lifetime/objects/deleted_move	conformance	aligned	A selected deleted move is ill-formed.
+08_lifetime/objects/destruction_responsibility_join	conformance	aligned	Control-flow join cannot merge incompatible outstanding destruction responsibilities.
+08_lifetime/objects/destructor_defaulted_copy	conformance	aligned	A destructor does not prevent an explicitly defaulted copy constructor.
+08_lifetime/objects/destructor_failure_escape	conformance	aligned	Destructor cannot let raised failure escape.
+08_lifetime/objects/destructor_handled_failure	conformance	aligned	Destructor may exhaustively handle raised failure locally.
+08_lifetime/objects/destructor_no_copy	conformance	aligned	User destructor suppresses generated copy unless explicitly supplied.
+08_lifetime/objects/discard_result_active_payload	conformance	correction	Active result payload destruction is valid; split unrelated std library calls into a library-level case to avoid upward dependencies.
+08_lifetime/objects/empty_subobject_lifetimes	conformance	aligned	Distinct empty base and member lifetimes execute both constructors and destructors; complete empty object has nonzero size.
+08_lifetime/objects/explicit_discharge	conformance	aligned	Explicit destructor discharges responsibility exactly once.
+08_lifetime/objects/explicit_free_transfer	conformance	aligned	Relocated value parameter receives ownership and destroys at function exit.
+08_lifetime/objects/generated_explicit_copy	conformance	aligned	Generated copy preserves values recursively without aliasing member and array storage.
+08_lifetime/objects/global_duplicate	conformance	aligned	Two definitions of the same namespace-scope variable violate the one-definition rule.
+08_lifetime/objects/global_initialization	conformance	aligned	Namespace and class shared initialization in one source follows declaration order.
+08_lifetime/objects/global_pointer	conformance	aligned	Opaque pointer alias and global pointer initialization preserve null and namespace lookup.
+08_lifetime/objects/implicit_free_copy	conformance	aligned	A nontrivially copyable lvalue cannot implicitly initialize a value parameter.
+08_lifetime/objects/implicit_member_copy	conformance	aligned	A nontrivially copyable lvalue cannot implicitly initialize a value receiver argument.
+08_lifetime/objects/member_consumption	conformance	aligned	Explicitly relocated argument transfers value ownership to member function.
+08_lifetime/objects/member_deleted_copy	conformance	aligned	A deleted member copy makes generated enclosing copy unavailable.
+08_lifetime/objects/member_order	conformance	aligned	Class destruction runs its body then members in reverse declaration order.
+08_lifetime/objects/member_relocation	conformance	aligned	Member relocation constructs a distinct move destination, destroys source and destination, then restoration reestablishes member identity.
+08_lifetime/objects/move_before_abandon	conformance	aligned	Relocating an element and abbreviating trivial value transfer preserves its saved value before abandonment.
+08_lifetime/objects/multidimensional_array	conformance	aligned	Multidimensional indexing and array size follow the declared bounds and default initialization.
+08_lifetime/objects/nested_array_abandonment	conformance	aligned	Abandoning aggregate suppresses destruction of nested subobjects.
+08_lifetime/objects/nontrivial_copy_assignment	conformance	aligned	Nontrivial copy assignment requires an eligible copy operation.
+08_lifetime/objects/nontrivial_copy_inferred	conformance	aligned	Inferred local initialization cannot implicitly copy a nontrivially copyable class.
+08_lifetime/objects/nontrivial_copy_return	conformance	aligned	A nontrivial lvalue return requires explicit copy or relocation.
+08_lifetime/objects/owning_array_move_before_abandon	conformance	aligned	Element relocation moves the resource; abandonment skips remaining element's destructor while acquired object destroys exactly once.
+08_lifetime/objects/program_storage	conformance	aligned	Global and class shared storage initialize before main; shared local constructs on first use and destruction reverses construction.
+08_lifetime/objects/reconstructed_member_order	conformance	aligned	Reconstructed member retains its declared destruction slot; second then first yields trace 21.
+08_lifetime/objects/recursive_copy_rejected	conformance	aligned	Nontrivial member prevents recursive trivial copying of the owner.
+08_lifetime/objects/relocated_identity_join	conformance	aligned	A join cannot merge a relocated and still-owned identity.
+08_lifetime/objects/relocated_identity_use	conformance	aligned	Use of the original designation after relocation is ill-formed.
+08_lifetime/objects/responsibility_order	conformance	aligned	Relinquishing parameters acquire responsibility in argument order and destroy in reverse order.
+08_lifetime/objects/responsibility_transfer	conformance	aligned	Relinquishing reference parameter preserves original object designation and transfers destruction responsibility.
+08_lifetime/objects/shared_lazy	conformance	aligned	An unreached shared local never constructs and a reached one initializes only once.
+08_lifetime/objects/shared_private	conformance	aligned	Shared class member access respects private access.
+08_lifetime/objects/shared_retry	conformance	aligned	Failed shared-local construction can be retried; successful initialization happens once.
+08_lifetime/objects/standalone_relinquishment_not_move	conformance	aligned	Standalone relinquishing expression does not invoke move constructor and destroys at expression expiration.
+08_lifetime/objects/surviving_subobjects	conformance	aligned	Pointer values can still be copied and compared after the abandoned array's occupancy ends.
+08_lifetime/objects/tagged_copy_move	conformance	aligned	Tagged result copy and move preserve the active alternative and value.
+08_lifetime/objects/temporary_cleanup	conformance	aligned	Temporary survives its call and is destroyed at full-expression completion.
+09_failures/dispatch/array_element_construction_failure	conformance	aligned	Array construction failure destroys exactly the already constructed elements.
+09_failures/dispatch/cleanup_before_dispatch	conformance	aligned	Partial cleanup is completed before handler starts.
+09_failures/dispatch/combined_incompatible_failure	conformance	aligned	Unmatched raised failure cannot escape a function without an appropriate failure channel.
+09_failures/dispatch/combined_missing_ordinary	conformance	aligned	Nonexhaustive ordinary result dispatch is ill-formed.
+09_failures/dispatch/combined_result_propagation	conformance	aligned	Ordinary dispatch yields values while unhandled raised alternative propagates and is inferred.
+09_failures/dispatch/construction_failure_propagation	conformance	aligned	Uncaught constructor failure propagates through a declared raise channel and cleans up members.
+09_failures/dispatch/dispatch_branch_cleanup	conformance	aligned	Handler local destructor runs before continuation following yield.
+09_failures/dispatch/dispatch_branch_sequence	conformance	aligned	Compound handler branches execute local statements and yield assigned values.
+09_failures/dispatch/dispatch_conditional_completion	conformance	aligned	Conditionally yielding leaves an invalid normal completion path.
+09_failures/dispatch/dispatch_default_invalid_instantiation	conformance	aligned	Every covered default instantiation must type-check; failure payload cannot implicitly return as i32.
+09_failures/dispatch/dispatch_default_void_binding	conformance	aligned	Void alternative cannot bind a payload.
+09_failures/dispatch/dispatch_duplicate_default	conformance	aligned	Duplicate default handlers overlap.
+09_failures/dispatch/dispatch_implicit_end	conformance	aligned	Last handler may not implicitly complete.
+09_failures/dispatch/dispatch_implicit_next	conformance	aligned	A handler may not fall through implicitly into the next handler.
+09_failures/dispatch/dispatch_nested_break	conformance	aligned	A break of a nested loop does not terminate the enclosing dispatch branch.
+09_failures/dispatch/dispatch_typed_default_failure	conformance	aligned	Raised typed defaults may return their payloads as ordinary alternatives.
+09_failures/dispatch/dispatch_typed_default_raise	conformance	aligned	Raised typed defaults can re-raise each concrete payload type.
+09_failures/dispatch/dispatch_typed_default_return	conformance	aligned	Typed default per ordinary alternative preserves its concrete result type and exhaustiveness.
+09_failures/dispatch/dispatch_unused_default	conformance	aligned	A default covering no alternatives is not instantiated and its body is not checked.
+09_failures/dispatch/dispatch_void_termination	conformance	aligned	Void and value ordinary alternatives are exhaustively handled by explicit yields.
+09_failures/dispatch/failure_payload_construction_fails	conformance	aligned	A failure while constructing the raised payload propagates its actual failure instead.
+09_failures/dispatch/fallible_move	conformance	aligned	Failed move destroys relinquished source before handler.
+09_failures/dispatch/fallible_move_partial_destination	conformance	aligned	Failed move cleans partial destination and source in their respective required orders without fixing their relative ordering.
+09_failures/dispatch/fallible_move_partial_source	conformance	aligned	Failed recursive move destroys all source identities and only constructed destination subobjects; resource responsibility is conserved.
+09_failures/dispatch/overlapping_channel_defaults	conformance	aligned	An unspecialized default overlaps a channel-specific default.
+09_failures/dispatch/owning_constructor_payload	conformance	aligned	Failure payload and successful result construct into final storage and preserve their self-designations.
+09_failures/dispatch/partial_construction_cleanup	conformance	aligned	Failed aggregate construction destroys completed members in reverse order but not failed member or enclosing object.
+09_failures/dispatch/payload_copy_move	conformance	aligned	Explicitly enabled copy and relocation of failure payloads perform appropriate construction and destruction.
+09_failures/dispatch/raised_payload_relinquishment	conformance	aligned	Relinquishing handler payload into a new object discharges source and destination once.
+09_failures/dispatch/separate_channel_defaults	conformance	aligned	Separate ordinary and raised default handlers match their respective channels.
+09_failures/dispatch/typed_construction	conformance	aligned	Distinct typed failures, successful construction and partial cleanup preserve respective channels.
+09_failures/dispatch/unbraced_constructor	conformance	aligned	Unbraced direct and inferred constructor handlers perform explicit return or yield and destroy payload.
+09_failures/function_types/function_pointer_failure_drop	conformance	aligned	A potentially failing function cannot convert to an infallible pointer type.
+09_failures/function_types/function_pointer_failure_match	conformance	aligned	Function pointer matches exact ordinary and raised result sets and dispatches both outcomes.
+09_failures/function_types/function_pointer_failure_widen	conformance	aligned	Function pointer failure alternatives cannot be widened implicitly.
+09_failures/function_types/function_pointer_ordinary_widen	conformance	aligned	Function pointer ordinary alternatives cannot be widened implicitly.
+09_failures/inference/alias_overlap	conformance	aligned	Alias identity does not hide overlap between inferred channels.
+09_failures/inference/constructors	conformance	aligned	Constructor failure inference propagates through members and cleans completed subobjects.
+09_failures/inference/failure_only_overload	conformance	aligned	Failure result set alone does not distinguish overload signatures.
+09_failures/inference/handled	conformance	aligned	Locally consumed ordinary and raised alternatives do not escape into inferred failures.
+09_failures/inference/handler_failure	conformance	aligned	Failure in handler contributes to enclosing inferred failure set.
+09_failures/inference/missing_failure	conformance	aligned	Inferred failure must be handled or declared at its caller.
+09_failures/inference/move_failure	conformance	aligned	Inferred move failure discharges relinquished source before handler.
+09_failures/inference/ordinary_propagation	conformance	aligned	Abbreviated ordinary dispatch propagates unmatched alternative into inferred ordinary result set.
+09_failures/inference/overlapping_channels	conformance	aligned	A type cannot be in both ordinary and raised result channels.
+09_failures/inference/positions	conformance	aligned	Inferred failure alternatives merge into each explicit alternative set without duplication.
+09_failures/inference/recursive	conformance	aligned	Mutually recursive inference with concrete seeds converges to both failures.
+09_failures/inference/recursive_result_no_seed	conformance	aligned	Unseeded recursive result inference is ill-formed.
+09_failures/inference/recursive_result_seed	conformance	aligned	Concrete result seed permits recursive result inference.
+09_failures/inference/singleton_mixed_return	conformance	aligned	Explicit and inferred same ordinary alternative collapse to a singleton concrete result.
+09_failures/inference/standalone_return_alternatives	conformance	aligned	Several ordinary returns and abbreviated propagation infer both alternatives.
+09_failures/inference/standalone_return_and_failure	conformance	aligned	Ordinary and raised result forms infer independently.
+09_failures/inference/standalone_return_single	conformance	aligned	Single concrete return and generic specialization infer the semantic result type.
+09_failures/inference/standalone_return_void	conformance	aligned	Reachable normal completion contributes void to inferred ordinary alternatives.
+09_failures/inference/unreachable_raise_inference	conformance	aligned	Unreachable ordinary raise still participates in failure inference.
+09_failures/inference/unreachable_return_inference	conformance	aligned	Unreachable ordinary return participates in inference.
+09_failures/operators/fallible_arrow_tagged_union_dispatch	conformance	aligned	Fallible arrow propagates raised failure before invocation; ordinary function error remains ordinary dispatch alternative.
+10_composition/associated_blocks/borrow_argument	conformance	aligned	Borrowed argument sees retained object before its full-expression destruction.
+10_composition/associated_blocks/borrowed_operand	conformance	aligned	A borrowed lvalue cannot supply associated owned object.
+10_composition/associated_blocks/chain	conformance	aligned	Chained blocks modify the same constructed identity.
+10_composition/associated_blocks/constructor	conformance	aligned	Associated block modifies its directly constructed object without requiring prohibited copy or move.
+10_composition/associated_blocks/early_return	conformance	aligned	Early return cleans local and associated object in order.
+10_composition/associated_blocks/explicit_destruction	conformance	aligned	Associated object cannot be explicitly destroyed through an alias during its block.
+10_composition/associated_blocks/factory_return	conformance	aligned	Factory result and chained retained initialization directly construct nonmovable final object.
+10_composition/associated_blocks/failure_exit	conformance	aligned	Raised failure leaving standalone associated block destroys object before dispatch.
+10_composition/associated_blocks/immutable_alias	conformance	aligned	Readonly alias cannot request mutable member access.
+10_composition/associated_blocks/loop_exit	conformance	aligned	Continue and break leaving standalone block destroy its associated object.
+10_composition/associated_blocks/missing_declaration_semicolon	conformance	aligned	A retained declaration still requires its terminating semicolon.
+10_composition/associated_blocks/nested	conformance	aligned	Nested associated this shadows outer receiver; explicit aliases preserve both designations.
+10_composition/associated_blocks/outside_this	conformance	aligned	Associated this is visible only in its block.
+10_composition/associated_blocks/parser	conformance	aligned	Associated blocks parse with constructor syntax and lambda bodies distinctly.
+10_composition/associated_blocks/pointer_operand	conformance	aligned	Pointer value cannot supply an associated class object.
+10_composition/associated_blocks/private_field	conformance	aligned	Associated this does not grant private field privileges.
+10_composition/associated_blocks/private_member	conformance	aligned	Associated this does not grant private member privileges.
+10_composition/associated_blocks/reference_operand	conformance	aligned	Function returning ordinary reference does not supply an owned associated object.
+10_composition/associated_blocks/relocation	conformance	aligned	Associated this cannot be relocated during initialization.
+10_composition/associated_blocks/retained_raise_cleanup	conformance	aligned	Raised failure during retained initialization cleans local and associated class before transfer.
+10_composition/associated_blocks/scalar_operand	conformance	aligned	Scalar expression cannot supply associated class object.
+10_composition/associated_blocks/short_circuit	conformance	aligned	Short-circuit skips construction; reached value argument owns and destroys its result.
+10_composition/associated_blocks/standalone_order	conformance	aligned	Standalone scope block destroys local before associated object.
+10_composition/associated_blocks/value_exit	conformance	aligned	Interrupted retained initialization destroys local before associated object.
+10_composition/associated_blocks/void_operand	conformance	aligned	Void expression cannot supply associated class object.
+10_composition/lambdas/captureless	conformance	aligned	Captureless lambda converts to matching function pointer and is directly callable.
+10_composition/lambdas/captures	conformance	aligned	Value captures own copies, reference captures alias, mutating value capture requires marked invocation, and initialized capture has independent state.
+10_composition/lambdas/capturing_pointer	conformance	aligned	Capturing closure cannot convert to plain function pointer.
+10_composition/lambdas/default_relocation	conformance	aligned	Default relocation capture is not permitted.
+10_composition/lambdas/duplicate_capture	conformance	aligned	Capture names cannot be repeated.
+10_composition/lambdas/explicit_copy	conformance	aligned	Explicit copy construction permits a nontrivial value capture.
+10_composition/lambdas/heterogeneous_result	conformance	aligned	Inferred heterogeneous lambda result dispatches both alternatives.
+10_composition/lambdas/immutable_capture	conformance	aligned	Readonly captured binding cannot be reassigned.
+10_composition/lambdas/lifetime	conformance	aligned	Relinquishing capture and closure move transfer responsibility rather than duplicate it.
+10_composition/lambdas/mutable_receiver	conformance	aligned	Invocation with mutating capture requires mutable call marker.
+10_composition/lambdas/nested	conformance	aligned	Nested default captures retain outer value and parameter.
+10_composition/lambdas/noncopyable_capture	conformance	aligned	Nontrivial value capture needs an explicit copy or relocation.
+10_composition/lambdas/relocated_source	conformance	aligned	Original source cannot be destroyed again after relinquishing capture.
+10_composition/lambdas/temporary_cleanup	conformance	aligned	Closure temporary survives full expression; short-circuit skips construction and cleanup.
+10_composition/lambdas/uncaptured	conformance	aligned	An uncaptured automatic binding is not available in a captureless lambda.
+10_composition/lambdas/void_result	conformance	aligned	A lambda without a return form cannot return an integer.
+11_modules/imports/circular_library_contract_clean_build	conformance	correction	Source library semantic dependency cycle does not require previously produced artifact; interface and native roles distinct. Portable success check now verifies the former exit value internally.
+11_modules/imports/circular_module_pointer_layout	conformance	aligned	Mutually dependent pointer members do not require completed pointee layout.
+11_modules/imports/circular_module_value_layout	conformance	aligned	Mutually dependent by-value members require impossible circular complete layout.
+11_modules/imports/class_provider/class_provider_conflict	conformance	aligned	Two complete definitions of File in the same target violate one-definition rule.
+11_modules/imports/class_provider/class_provider_linux	conformance	correction	Selected provider exports complete File class whose method returns 42. Portable success check now verifies the former exit value internally.
+11_modules/imports/class_provider/class_provider_redeclaration	conformance	correction	Compatible forward redeclaration and imported complete class establish one identity. Portable success check now verifies the former exit value internally.
+11_modules/imports/class_provider/class_provider_windows	conformance	correction	Alternative provider exports a different complete File definition whose method returns 43. Portable success check now verifies the former exit value internally.
+11_modules/imports/class_provider/hidden_layout_diagnostic	conformance	aligned	Visible forward declaration alone cannot support by-value construction despite registered definition.
+11_modules/imports/class_provider/private_by_value	conformance	correction	Imported exported complete wrapper can contain a private non-exported by-value implementation; public method returns 42. Portable success check now verifies the former exit value internally.
+11_modules/imports/class_provider/representation_linux	implementation	implementation	Exact complete class size equal to single i32 member is ABI-specific, appropriately separate from conformance. Portable success check now verifies the former exit value internally.
+11_modules/imports/class_provider/representation_windows	implementation	implementation	Exact complete class size equal to single u64 member is ABI-specific, appropriately separate from conformance. Portable success check now verifies the former exit value internally.
+11_modules/imports/export_scopes	conformance	correction	Export and ABI scopes preserve declarations; replace exact packet size/alignment layout assertion with portable lower bound.
+11_modules/imports/export_scopes_hidden	conformance	aligned	Unexported function remains invisible through export block facade.
+11_modules/imports/import_after_include	conformance	correction	Include registers source; subsequent import exposes its exported function. Portable success check now verifies the former exit value internally.
+11_modules/imports/import_exposes_only_exports	conformance	aligned	Import does not expose a non-exported function.
+11_modules/imports/import_reexports_registered_source	conformance	correction	Facade reexports a registered source; exported function returns 47. Portable success check now verifies the former exit value internally.
+11_modules/imports/import_visible_before_directive	conformance	aligned	Import is not retroactive to earlier declaration context.
+11_modules/imports/imported_alias_payload_library	conformance	aligned	Imported library template and imported payload combine alias result alternatives under specialization.
+11_modules/imports/imported_constructor_literals	conformance	aligned	Imported class constructor receives contextual numeric literals and initializes fields.
+11_modules/imports/include_does_not_make_declarations_visible	conformance	aligned	Registration alone does not expose even an exported function.
+11_modules/imports/missing_class_import	conformance	aligned	Registered module class remains invisible without module import.
+11_modules/imports/missing_function_import	conformance	aligned	Registered module function remains invisible without module import.
+11_modules/imports/module_nested_sibling_isolation	conformance	aligned	Nested module import does not expose a sibling import.
+11_modules/imports/multiple_imported_sources	conformance	correction	Two imports expose distinct functions whose sum is 36. Portable success check now verifies the former exit value internally.
+11_modules/imports/namespace_lexical_global	conformance	correction	Lexical lookup climbs enclosing namespaces to global scope. Portable success check now verifies the former exit value internally.
+11_modules/imports/namespace_lexical_hiding	conformance	aligned	Inner declaration hides outer overload set rather than merging it.
+11_modules/imports/namespace_lexical_parent	conformance	correction	Lexical namespace lookup can find enclosing namespace function. Portable success check now verifies the former exit value internally.
+11_modules/imports/namespace_sibling_isolation	conformance	aligned	Lexical lookup does not search sibling namespace.
+11_modules/imports/nested_class_duplicate	conformance	aligned	Duplicate qualified nested class definition violates one-definition rule.
+11_modules/imports/nested_class_incomplete	conformance	aligned	Incomplete nested class cannot be embedded by value.
+11_modules/imports/nested_class_inline	conformance	aligned	Inline nested types have independent identity and initialize and store their respective widths.
+11_modules/imports/nested_class_provider	conformance	correction	Qualified nested class completed in another registered source supports enclosing object layout. Portable success check now verifies the former exit value internally.
+11_modules/imports/odr_overload_distinct_signatures	conformance	correction	Different parameter types establish distinct overload identities. Portable success check now verifies the former exit value internally.
+11_modules/imports/odr_repeated_native_definitions	conformance	aligned	Repeated native definitions violate one-definition rule.
+11_modules/imports/odr_same_file_duplicate	conformance	aligned	Repeated definition of same signature violates one-definition rule.
+11_modules/imports/odr_same_file_duplicate_unused	conformance	aligned	Repeated unused definition still violates one-definition rule.
+11_modules/imports/opaque_enum	conformance	aligned	Exported enum forward declaration establishes representation and permits by-value use without exposing enumerators.
+11_modules/imports/opaque_enum_hidden	conformance	aligned	Non-exported enum definition does not expose its enumerator names.
+11_modules/imports/visibility_canonical_path_identity	conformance	correction	Canonical path identity prevents duplicate registration and import through dot spelling. Portable success check now verifies the former exit value internally.
+11_modules/imports/visibility_diamond_registration	conformance	correction	Diamond registration and reexport reach one definition. Portable success check now verifies the former exit value internally.
+11_modules/imports/visibility_distinct_class_definitions	conformance	aligned	Identical class definitions in distinct registered files violate one-definition rule.
+11_modules/imports/visibility_distinct_function_definitions	conformance	aligned	Identical function definitions in distinct registered files violate one-definition rule.
+11_modules/imports/visibility_import_before_registration	conformance	correction	Registration ordering is independent of import directive ordering. Portable success check now verifies the former exit value internally.
+11_modules/imports/visibility_import_without_registration	conformance	aligned	Import cannot substitute for source registration.
+11_modules/imports/visibility_module_aggregate	conformance	correction	Aggregate module publishes imported declarations to the importing context. Portable success check now verifies the former exit value internally.
+11_modules/imports/visibility_module_body_not_file_import	conformance	aligned	Module body import does not automatically introduce file-level visibility.
+11_modules/imports/visibility_module_composition	conformance	correction	Module composition makes leaf declarations available through aggregate. Portable success check now verifies the former exit value internally.
+11_modules/imports/visibility_module_context_isolation	conformance	aligned	Separate module contexts do not implicitly share private declarations.
+11_modules/imports/visibility_module_cycle	conformance	correction	Cyclic module import resolves available declarations without infinite expansion. Portable success check now verifies the former exit value internally.
+11_modules/imports/visibility_module_direct	conformance	correction	Module direct declarations have ordinary internal lookup and become visible on import. Portable success check now verifies the former exit value internally.
+11_modules/imports/visibility_module_direct_unimported	conformance	aligned	Export does not make unimported module direct declaration file-visible.
+11_modules/imports/visibility_module_file_isolation	conformance	aligned	Registered module in another file does not expose its declarations without module import.
+11_modules/imports/visibility_module_import_composition	conformance	correction	Module imported into another module supplies ordinary lexical name lookup. Portable success check now verifies the former exit value internally.
+11_modules/imports/visibility_module_namespace	conformance	correction	Imported declarations retain their explicitly established namespace identity. Portable success check now verifies the former exit value internally.
+11_modules/imports/visibility_module_namespace_explicit	conformance	correction	Module body explicit namespace imports file declarations into that namespace. Portable success check now verifies the former exit value internally.
+11_modules/imports/visibility_module_namespace_nested	conformance	correction	Nested module import exposes declarations in their original namespace. Portable success check now verifies the former exit value internally.
+11_modules/imports/visibility_module_namespace_nested_aggregate	conformance	correction	Importing aggregate includes nested module declarations and preserves nested type alias. Portable success check now verifies the former exit value internally.
+11_modules/imports/visibility_module_namespace_nested_isolation	conformance	aligned	Importing one nested module does not expose sibling module declarations.
+11_modules/imports/visibility_module_namespace_no_qualifier	conformance	aligned	Importing a namespace member does not make its unqualified name globally visible.
+11_modules/imports/visibility_module_namespace_private	conformance	aligned	Non-exported helper in provider namespace stays invisible externally.
+11_modules/imports/visibility_module_namespace_reexport	conformance	correction	Reexported provider declaration retains its original namespace. Portable success check now verifies the former exit value internally.
+11_modules/imports/visibility_module_namespace_shorthand	conformance	correction	Module namespace shorthand establishes the corresponding namespace context. Portable success check now verifies the former exit value internally.
+11_modules/imports/visibility_module_namespace_unimported	conformance	aligned	A declaration in an unimported module remains invisible even when its namespace is reopened.
+11_modules/imports/visibility_module_not_namespace	conformance	aligned	Module name by itself does not establish a namespace qualifier.
+11_modules/imports/visibility_module_registration_only	conformance	aligned	Module registration alone does not publish declarations.
+11_modules/imports/visibility_module_repeat	conformance	correction	Repeated module import is idempotent. Portable success check now verifies the former exit value internally.
+11_modules/imports/visibility_module_type_direct	conformance	correction	Imported qualified alias is semantic i32 and usable as an entry result type. Portable success check now verifies the former exit value internally.
+11_modules/imports/visibility_module_unknown	conformance	aligned	Unknown module cannot be imported.
+11_modules/imports/visibility_multiple_namespace_contexts	draft	draft	Multiple receiving namespace contexts are explicitly open; test stays opt-in. Portable success check now verifies the former exit value internally.
+11_modules/imports/visibility_multiple_namespace_contexts_isolation	conformance	aligned	Explicit provider namespace identity cannot be renamed to std by import.
+11_modules/imports/visibility_namespace_export	conformance	correction	Import preserves explicit exported nested namespace identity. Portable success check now verifies the former exit value internally.
+11_modules/imports/visibility_namespace_missing_qualifier	conformance	aligned	Qualified function definition requires an established namespace.
+11_modules/imports/visibility_namespace_qualified_definition	conformance	correction	Established namespace accepts qualified function definition without previous declaration. Portable success check now verifies the former exit value internally.
+11_modules/imports/visibility_namespace_reopen	conformance	correction	Equivalent nested namespace spellings reopen the same namespace. Portable success check now verifies the former exit value internally.
+11_modules/imports/visibility_nested_module_direct	conformance	correction	Direct nested module import exposes its selected source exports. Portable success check now verifies the former exit value internally.
+11_modules/imports/visibility_no_adl	conformance	aligned	Argument-dependent lookup is not performed.
+11_modules/imports/visibility_ordinary_import_not_transitive	conformance	aligned	Ordinary import within a facade is not transitively exposed.
+11_modules/imports/visibility_qualified_call	conformance	correction	Explicit qualified function call resolves in the named namespace. Portable success check now verifies the former exit value internally.
+11_modules/imports/visibility_qualified_class_missing_namespace	conformance	aligned	Qualified class definition requires an established namespace.
+11_modules/imports/visibility_reexport_cycle	conformance	correction	Cyclic source registration and reexport are idempotent. Portable success check now verifies the former exit value internally.
+11_modules/imports/visibility_repeat_definition_identity	conformance	correction	Repeated registration of a definition does not create multiple definitions. Portable success check now verifies the former exit value internally.
+11_modules/imports/visibility_repeat_empty	conformance	aligned	Repeated registration of an empty source is idempotent.
+11_modules/imports/visibility_repeat_import	conformance	correction	Repeated import is idempotent for a single definition. Portable success check now verifies the former exit value internally.
+11_modules/imports/visibility_repeated_declarations	conformance	correction	Compatible repeated native declarations resolve to one registered definition. Portable success check now verifies the former exit value internally.
+11_modules/imports/visibility_repeated_declarations_address	conformance	correction	Address formation through imported prototypes resolves to the same registered definition. Portable success check now verifies the former exit value internally.
+11_modules/imports/visibility_repeated_foreign_declarations	conformance	correction	Compatible foreign ABI declarations with differing parameter names denote one function. Portable success check now verifies the former exit value internally.
+11_modules/imports/visibility_template_argument_at_use	conformance	correction	Template type argument is resolved in use context even if not visible in definition context. Portable success check now verifies the former exit value internally.
+11_modules/imports/visibility_template_argument_local	conformance	correction	Local source class can be substituted into imported class template. Portable success check now verifies the former exit value internally.
+11_modules/imports/visibility_template_argument_not_visible	conformance	aligned	Template argument name not imported at use is unavailable.
+11_modules/imports/visibility_template_definition_scope	conformance	correction	Definition-context helper visibility is the intended failure, but untyped literal cannot deduce T; cast the call argument to isolate it.
+11_modules/imports/visibility_template_private_helper	conformance	correction	Template can use private helper in its definition context; cast the literal argument so T is independently established. Portable success check now verifies the former exit value internally.
+12_generics/concepts/coinductive_evaluation	conformance	correction	Coinductive recursive concept evaluation permits a consistently satisfied cycle. Portable success check now verifies the former exit value internally.
+12_generics/concepts/concept_ambiguous	conformance	aligned	Incomparable constrained witnesses are ambiguous.
+12_generics/concepts/concept_any_failure	conformance	correction	Moved from failure inference to concepts; arbitrary-failure requirement matches empty and concrete failure forms.
+12_generics/concepts/concept_definition_scope	conformance	aligned	A caller-only imported operation does not enter concept evaluation's required definition environment.
+12_generics/concepts/concept_deleted	conformance	aligned	Deleted operation cannot witness a concept.
+12_generics/concepts/concept_environment	conformance	correction	Satisfied non-template constraint enables declaration; disabled body is not checked. Portable success check now verifies the former exit value internally.
+12_generics/concepts/concept_fallback	conformance	aligned	Unsatisfied constrained template is removed, allowing ordinary overload fallback.
+12_generics/concepts/concept_matching	conformance	aligned	Receiver categories, static member and deduced readonly reference result match exact concept requirements.
+12_generics/concepts/concept_named_free	conformance	aligned	Alias result alternatives match their canonical expanded type set.
+12_generics/concepts/concept_named_free_mutability	conformance	aligned	Readonly-pointee parameter cannot witness mutable-pointee requirement.
+12_generics/concepts/concept_named_io	conformance	aligned	Local mock IO concepts match free functions with aliased ordinary result alternatives and qualified lookup.
+12_generics/concepts/concept_named_missing	conformance	aligned	Absent named concept witness removes constrained candidate.
+12_generics/concepts/concept_named_unknown_concept	conformance	aligned	Unknown named concept in requires clause is ill-formed.
+12_generics/concepts/concept_named_unknown_type	conformance	aligned	Unknown nondependent failure type in requirement is ill-formed.
+12_generics/concepts/concept_named_valid	conformance	aligned	Named concept matches ordinary receiver and exact parameter/result types.
+12_generics/concepts/concept_named_wrong_arity	conformance	aligned	Incorrect concept template argument count is ill-formed.
+12_generics/concepts/concept_named_wrong_mutability	conformance	aligned	Mutable receiver does not match readonly requirement.
+12_generics/concepts/concept_named_wrong_parameter	conformance	aligned	Unsigned parameter does not match signed requirement.
+12_generics/concepts/concept_named_wrong_return	conformance	aligned	Unsigned ordinary return does not match signed requirement.
+12_generics/concepts/concept_non_template_constraint	conformance	aligned	Non-template constrained function and class member are enabled only by satisfied requirement.
+12_generics/concepts/concept_non_template_constraint_reject	conformance	aligned	Unsatisfied member constraint excludes the call.
+12_generics/concepts/concept_single_constrained_witness	conformance	aligned	A constrained member whose constraint is satisfied witnesses the anonymous requirement.
+12_generics/concepts/concept_wrong_parameter	conformance	aligned	Differing ordinary parameter types do not match concept declaration.
+12_generics/concepts/constraint_equivalence	conformance	correction	Logically equivalent constraints redeclare one function despite reordered conjunction. Portable success check now verifies the former exit value internally.
+12_generics/concepts/constructible	conformance	aligned	Variadic constructor requirement matches exact ordinary parameter sequence.
+12_generics/concepts/evaluation_scope	conformance	aligned	Concept requirement evaluation uses accepting declaration environment exposing matching operation.
+12_generics/concepts/forward_concept	conformance	aligned	Concept declared later is visible within same source scope and qualified operation witnesses it.
+12_generics/concepts/logical_ordering	conformance	correction	Conjunction implies disjunction but not conversely; more constrained viable overload wins. Portable success check now verifies the former exit value internally.
+12_generics/concepts/recursive_missing	conformance	aligned	Coinductive cycle cannot satisfy an independently missing requirement.
+12_generics/concepts/repeated_evaluation	conformance	aligned	Repeated evaluation of same concept specialization remains valid.
+12_generics/lambdas/capturing_default_rejected	conformance	correction	Capturing closure cannot default construct absent captures. Moved to owning stage.
+12_generics/lambdas/closure_construction	conformance	correction	Closure copy/move and captureless default construction preserve callable behavior. Moved to owning stage.
+12_generics/lambdas/generic	conformance	correction	Generic captureless closure supports explicit/deduced specializations and matching pointer context. Moved to owning stage.
+12_generics/lambdas/generic_callable	conformance	correction	Generic callable receives ordinary closure values; call arguments evaluate left to right. Moved to owning stage.
+12_generics/templates/alias_arrays	conformance	aligned	Dependent alias templates preserve array shape and element types.
+12_generics/templates/bare_parameter_rejected	conformance	aligned	Type template parameter requires typename keyword.
+12_generics/templates/class_specialization_ambiguity	conformance	aligned	Two incomparable partial specializations are ambiguous for intersecting arguments.
+12_generics/templates/class_specialization_constraints	conformance	aligned	Satisfied constraints distinguish otherwise equivalent partial specialization patterns.
+12_generics/templates/class_specialization_incomplete	conformance	aligned	Unmatched incomplete primary cannot be constructed.
+12_generics/templates/class_specialization_namespace_constraint	conformance	aligned	Qualified namespace constraints and aliases resolve to the selected partial specialization.
+12_generics/templates/class_specialization_ordering	conformance	aligned	Repeated, pointer and nested patterns order against the unconstrained primary.
+12_generics/templates/class_specialization_primary_constraint	conformance	aligned	A specialization cannot circumvent the primary template constraint.
+12_generics/templates/class_specialization_redeclaration	conformance	aligned	Alpha-renamed partial specializations declare and define one identity.
+12_generics/templates/class_specializations	conformance	aligned	Exact class specialization beats partial patterns; equivalent radix spelling denotes same value argument.
+12_generics/templates/contextual_arguments	conformance	aligned	Typed deduction establishes contextual type of other literal, and explicit pointer argument contextualizes nullptr.
+12_generics/templates/default_arguments	conformance	aligned	Default template argument supplies missing type without overriding deduced type.
+12_generics/templates/direct_union_duplicate	conformance	aligned	Direct repeated identical result alternative is ill-formed.
+12_generics/templates/explicit_class_specialization_duplicate	conformance	aligned	Duplicate explicitly specialized class definition violates one-definition rule.
+12_generics/templates/explicit_function_specialization	conformance	aligned	Exact explicit function specialization selected for i32; other type uses primary.
+12_generics/templates/explicit_function_specialization_mismatch	conformance	aligned	Explicit specialization must preserve primary's substituted return form.
+12_generics/templates/function_parameter_pack	conformance	aligned	Ordered parameter pack expansion supplies concrete arguments and count.
+12_generics/templates/generic_constructor	conformance	aligned	Generic constructor deduces concrete typed arguments; explicitly selected wrapper contextualizes literal.
+12_generics/templates/generic_constructor_rejected	conformance	aligned	Generic constructor arity mismatch has no viable candidate.
+12_generics/templates/generic_operator	conformance	aligned	Generic operator specializes from typed right operand and uses explicit cast.
+12_generics/templates/generic_operator_rejected	conformance	aligned	Invalid concrete specialized cast rejects overloaded generic addition.
+12_generics/templates/member_alias_private	conformance	aligned	Private member alias is inaccessible.
+12_generics/templates/member_template_pointer_lookup	conformance	aligned	Mutable function-pointer reference output deduces function type, handles failure channel and preserves address.
+12_generics/templates/nested_template_diagnostic	conformance	aligned	Nested specialization with unresolved nondependent operation is ill-formed; diagnostic text is implementation-specific.
+12_generics/templates/pack_base_and_initializer	conformance	aligned	Expanded base specifiers and initializers construct all bases; expression pack initializes array.
+12_generics/templates/pack_cardinality	conformance	aligned	Pack cardinality counts ordered elements, including empty pack.
+12_generics/templates/pack_class_pattern_deduction	conformance	aligned	Template pattern deduces type and value packs including empty specialization.
+12_generics/templates/pack_conflicting_deduction	conformance	aligned	Conflicting ordered packs cannot satisfy repeated pack pattern.
+12_generics/templates/pack_default_rejected	conformance	aligned	A template parameter pack cannot have a default.
+12_generics/templates/pack_following_deduced_parameter	conformance	aligned	Following deducible function template parameter can be resolved independently of earlier pack.
+12_generics/templates/pack_function_patterns	conformance	aligned	Function parameter packs support pointer patterns, expression expansion and explicit nontrailing arguments.
+12_generics/templates/pack_index_out_of_bounds	conformance	aligned	Pack index outside cardinality is ill-formed when instantiated.
+12_generics/templates/pack_indexing	conformance	aligned	Type-pack indexing resolves each type and default initializes members.
+12_generics/templates/pack_literal_deduction	conformance	aligned	Untyped literal cannot independently deduce pack element type.
+12_generics/templates/pack_nonfinal_class	conformance	aligned	Class template parameter pack must be final.
+12_generics/templates/pack_nontrailing_deduction	conformance	aligned	Nontrailing function pack is not deduced from argument list.
+12_generics/templates/pack_patterns	conformance	aligned	Pack expansions transform each type and value element; empty pack is supported.
+12_generics/templates/pack_unexpanded	conformance	aligned	Unexpanded type pack cannot name one member type.
+12_generics/templates/pack_value_index	conformance	aligned	Value-pack index selects the first value.
+12_generics/templates/pack_zip	conformance	aligned	Equal-cardinality packs zip corresponding elements into pair specializations.
+12_generics/templates/pack_zip_mismatch	conformance	aligned	Pack expansion with differing cardinalities is ill-formed.
+12_generics/templates/pointer_ordering	conformance	aligned	Pointer pattern is more specialized than unrestricted type parameter when conversions tie.
+12_generics/templates/specialization_identity	conformance	aligned	Aliases denote same semantic template specialization.
+12_generics/templates/template_conflicting_deduction	conformance	aligned	Conflicting independently typed arguments cannot deduce a single type.
+12_generics/templates/template_literal_and_typed	conformance	aligned	Typed argument and explicit template argument establish concrete type for literal.
+12_generics/templates/template_matching_deduction	conformance	aligned	Repeated template parameter deduces the same concrete type from both arguments.
+12_generics/templates/template_member_alias_union	conformance	aligned	Member aliases and dependent tagged result alternatives preserve type identity and active value.
+12_generics/templates/template_multiple_parameters	conformance	correction	Multiple independently deduced types retain corresponding return types. Portable success check now verifies the former exit value internally.
+12_generics/templates/template_multiple_specializations	conformance	correction	Different specializations retain full-width values. Portable success check now verifies the former exit value internally.
+12_generics/templates/template_recursive_specialization	conformance	aligned	Recursive specialization with explicit return type compiles without requiring runtime termination.
+12_generics/templates/template_transitive_specialization	conformance	correction	Nested deduction and specialization preserve both distinct widths. Portable success check now verifies the former exit value internally.
+12_generics/templates/template_usage_site_lookup	conformance	correction	Imported class specialization uses its allowed qualified member definition. Portable success check now verifies the former exit value internally.
+12_generics/templates/untyped_identity_rejected	conformance	aligned	Untyped literal alone cannot deduce unrestricted concrete type.
+12_generics/templates/value_class_arguments	conformance	aligned	Value template arguments substitute into array bounds and forwarded specialization.
+13_compile_time/intrinsics/address	implementation	implementation	Intrinsic address forms ordinary matching function pointer; specific operation remains implementation-specific.
+13_compile_time/intrinsics/body	implementation	implementation	Intrinsic declaration cannot supply user body; specific available intrinsic remains implementation-specific.
+13_compile_time/intrinsics/enum	implementation	implementation	Catalogue does not support enum population_count signature.
+13_compile_time/intrinsics/popcount	implementation	implementation	Specific popcount alias and result are implementation catalogue regression.
+13_compile_time/intrinsics/population_count	implementation	implementation	Specific population_count overload catalogue is implementation-defined; repeated declaration and stated counts agree with selected contract.
+13_compile_time/intrinsics/template	implementation	implementation	Intrinsic template specializations use implementation-defined population_count catalogue.
+13_compile_time/intrinsics/unknown	implementation	implementation	Unknown intrinsic catalogue entry must be rejected; exact name is implementation-specific.
+13_compile_time/intrinsics/unsupported_template_specialization	implementation	implementation	Unsupported intrinsic specialization is rejected against implementation catalogue.
+13_compile_time/intrinsics/visibility	implementation	implementation	Non-exported intrinsic binding is not made visible by import.
+13_compile_time/intrinsics/wrong_signature	implementation	implementation	Known intrinsic wrong signature is rejected under implementation catalogue.
+13_compile_time/meta/alignof_void	conformance	aligned	Void is not an object type with alignment.
+13_compile_time/meta/class_layout	conformance	aligned	Class size accommodates nonempty members and alignment satisfies contained object requirements.
+13_compile_time/meta/count_nonpack	conformance	aligned	Count-of requires a pack rather than an ordinary template parameter.
+13_compile_time/meta/discarded_meta_returns_and_raises	conformance	correction	Compile-time discarded return and raise do not contribute to inferred alternatives. Moved to owning stage.
+13_compile_time/meta/generic_layout	conformance	aligned	Instantiated generic size and alignment query the substituted semantic type.
+13_compile_time/meta/meta_discarded_semantics	conformance	correction	Discarded meta branch is not semantically checked. Portable success check now verifies the former exit value internally.
+13_compile_time/meta/meta_else	conformance	correction	Unselected compile-time branch does not register missing source. Portable success check now verifies the former exit value internally.
+13_compile_time/meta/meta_first_match	conformance	correction	First satisfied meta branch wins; subsequent branches are not selected. Portable success check now verifies the former exit value internally.
+13_compile_time/meta/meta_negation	conformance	correction	Negated concept selects correct branch and avoids invalid registration. Portable success check now verifies the former exit value internally.
+13_compile_time/meta/meta_selected_import	conformance	correction	Selected meta import activates provider export; alternative missing file is not registered. Portable success check now verifies the former exit value internally.
+13_compile_time/meta/pack_count	conformance	aligned	Cardinality counts repeated types as distinct ordered elements and handles empty pack.
+13_compile_time/meta/pack_layout	conformance	aligned	Pack-indexed layout query uses appropriate substituted element type.
+13_compile_time/meta/primitive_layout	conformance	aligned	Fixed-width primitives occupy stated bytes; alignment is positive and compatible with stride.
+13_compile_time/meta/single_hash_layout	conformance	aligned	Single-hash size alignment and template pack count produce specified types and values.
+13_compile_time/meta/sizeof_void	conformance	aligned	Void is not an object type with a size.
+14_concurrency/atomics/invalid_type	implementation	implementation	Intrinsic catalogue rejects unsupported floating atomic representation; direct catalogue binding is implementation-specific.
+14_concurrency/atomics/operations	conformance	aligned	Atomic actions return predecessor, compare-exchange updates expected on failure, and nonmatching wait returns.
+14_concurrency/atomics/wrapping	conformance	aligned	Atomic read-modify-write wraps both signed and unsigned at object width unlike ordinary signed arithmetic.
+14_concurrency/clocks/clock	conformance	aligned	Monotonic endpoints yield nonnegative elapsed duration; UTC is observed without ordering assumption.
+14_concurrency/clocks/clock_domain_arithmetic	implementation	implementation	Large raw clock count construction relies on unspecified native-domain range/constructor details, though subtraction expectation is coherent.
+14_concurrency/thread_local/local	conformance	aligned	Block-local thread association requires shared storage modifier.
+14_concurrency/thread_local/member_without_shared	conformance	aligned	Nonshared class data member cannot be thread_local.
+14_concurrency/thread_local/nontrivial	conformance	aligned	One shared local object per thread survives repeated calls until thread exit.
+14_concurrency/thread_local/shared	conformance	aligned	Shared thread-local block counter initializes once and retains values in that thread.
+14_concurrency/thread_local/shared_destruction	conformance	aligned	Thread-local objects destroy in reverse construction order at thread termination including main thread.
+14_concurrency/thread_local/threads	implementation	implementation	Windows thread API regression verifies isolation and reverse thread-local cleanup after native join.
+14_concurrency/threading/join	conformance	aligned	Thread destructor requests stop and joins, with atomic synchronization for shared state.
+14_concurrency/threading/stop	conformance	aligned	First stop request triggers one callback; repeated request false; late registration invokes synchronously.
+14_concurrency/threading/token_lifetime	conformance	aligned	Token retains state after sources disappear; stop_possible reflects requested state or remaining source.
+15_library/containers/container_index_arithmetic	implementation	implementation	Typed usize arithmetic is correct; retained as historical index regression rather than new library guarantee.
+15_library/containers/container_raising_subscript	implementation	implementation	Vector/string subscript uses raised range failure per approved convention; full container interface is not specified.
+15_library/containers/container_reference_access	implementation	implementation	String/vector at references exercise named error-return convention but container APIs are not fully specified.
+15_library/containers/container_unhandled_subscript	implementation	implementation	Uncaught vector subscript failure tests current container API and failure-channel rules.
+15_library/containers/discard_library_results	implementation	implementation	Discarding results of shipped vector and formatting calls is a library integration regression, not a fully specified library contract.
+15_library/containers/nested_class_stdlib	implementation	implementation	Standard-library IO object construction belongs in library stage; this is not isolated module semantics. Moved to owning stage.
+15_library/containers/std_bytes	implementation	implementation	Byte memory operations exercise current library's overlap-safe move and ordinary copy semantics; contract not specified.
+15_library/containers/stdlib_container_overflow	implementation	implementation	Reserve maximum overflow and exact postcondition capacity are implementation contract.
+15_library/containers/stdlib_contextual_namespace	implementation	implementation	Contextual namespace imports and zero-length byte equality exercise shipped std modules. Portable success check now verifies the former exit value internally.
+15_library/containers/stdlib_hierarchical_modules	implementation	implementation	Shipped hierarchical library module names and imports not all normatively specified.
+15_library/containers/stdlib_io_windows	implementation	implementation	Exact native IO layout is platform-specific rather than language guarantee.
+15_library/containers/stdlib_memory_import	implementation	implementation	Allocator API and allocation behavior are implementation-specific; construction and explicit discharge use specified language rules.
+15_library/containers/stdlib_string_mutation	implementation	implementation	String mutation and null terminator behavior are not normatively specified here; output regression is coherent.
+15_library/containers/stdlib_vector_explicit_string_transfer	implementation	implementation	Explicit string relocation transfers to vector and value retains length; full string/vector contract remains unspecified.
+15_library/containers/stdlib_vector_implicit_string_copy	implementation	implementation	String implicit copying rejected through vector push_back under shipped ownership contract.
+15_library/containers/stdlib_vector_lifetime	implementation	implementation	Exact vector capacity and relocation/destructor counts depend on container implementation.
+15_library/containers/stdlib_vector_scalar	implementation	implementation	Vector resizing, capacity and default element values are library behavior not yet fully normatively specified.
+15_library/containers/unique_owner	conformance	correction	Factory is variadic and literal-only arguments cannot deduce argument types; provide explicit i32 casts.
+15_library/formatting/concept_missing	implementation	implementation	Missing std formatting witness is valid rejection but belongs in library formatting stage. Moved to owning stage.
+15_library/formatting/concept_mutable	implementation	implementation	Wrong std formatting receiver mutability is valid rejection but belongs in library formatting stage. Moved to owning stage.
+15_library/formatting/concept_private	implementation	implementation	Private formatting witness is inaccessible; move to library stage. Moved to owning stage.
+15_library/formatting/concept_satisfied	implementation	implementation	Custom standard formatting contract depends on library; move integration case to formatting stage. Moved to owning stage.
+15_library/formatting/concept_static	implementation	implementation	Static formatting member does not match instance requirement; move to library stage. Moved to owning stage.
+15_library/formatting/concept_static_primitive	implementation	implementation	Primitive standard to_string witness depends on std; move to library formatting stage. Moved to owning stage.
+15_library/formatting/concept_wrong_error	implementation	implementation	Missing formatting error alternative fails exact match; move to library formatting stage. Moved to owning stage.
+15_library/formatting/concept_wrong_return	implementation	implementation	Wrong std formatting result form is valid rejection but belongs in library formatting stage. Moved to owning stage.
+15_library/formatting/stdlib_to_string	implementation	implementation	Exact decimal, quoted and nested-container formatting is not normatively specified.
+15_library/formatting/stdlib_to_string_limits	implementation	implementation	Extreme value rendering and escaping probe library-specific formatting and draft literal escapes.
+15_library/hello_world/hello_world	implementation	implementation	Foreign puts ABI and exact host output depend on connected C runtime; smoke regression.
+15_library/integer_limits/integer_limit_include_only	conformance	aligned	Registering std alone does not import type-associated constants.
+15_library/integer_limits/integer_limit_no_import	conformance	aligned	An integer limit is an ordinary library declaration, not a built-in member.
+15_library/integer_limits/integer_limit_visibility	conformance	aligned	Imported type-associated min/max match each specified width and positive/negative platform bounds.
+15_library/views/optional	conformance	aligned	Default optional is disengaged; value_or, emplacement, swap and reset follow contract.
+15_library/views/optional_empty	conformance	aligned	Empty optional returns no_value from both named functions.
+15_library/views/optional_mutable_payload	conformance	aligned	Mutable payload reference changes value; self-swap does not modify engagement or payload.
+15_library/views/optional_take	conformance	aligned	Optional access and take return ordinary no_value alternative; successful take disengages storage.
+15_library/views/optional_void	conformance	aligned	Optional void creates duplicate tagged alternatives and is ill-formed.
+15_library/views/span	conformance	aligned	Mutable span accesses and borrowed vector designation preserve aliasing; named at returns ordinary range alternative.
+15_library/views/span_access_channels	conformance	aligned	Empty span named front/back return ordinary error and subscript raises.
+15_library/views/span_access_nonempty	conformance	aligned	Nonempty span returns corresponding front and back references.
+15_library/views/span_subrange_boundaries	conformance	aligned	Offset equal to size is valid empty suffix; excessive offset/count return ordinary range alternative.
+15_library/views/string_search_boundaries	conformance	aligned	Empty needle, bounds, lexicographic comparison and invalid substring satisfy view contract.
+15_library/views/string_view	conformance	aligned	Substring clipping, empty search and borrowed string access match specified view operations.
+15_library/views/string_view_access_channels	conformance	aligned	Readonly string_view front/back return ordinary error and subscript raises.
+16_integration/application/amalgam_empty_application	implementation	implementation	Amalgam module registration and empty entry smoke-test shipped project integration.
+16_integration/application/stdlib_window_api	implementation	implementation	Windows/Linux window creation APIs and invalid dimensions are library-specific integration regressions.
+16_integration/bootstrap/bootstrap_clib	implementation	implementation	Compile-only C library bootstrap exercises supplied binding availability.
+16_integration/bootstrap/bootstrap_numbers_to_string	implementation	implementation	Compile-only standard number conversion tests supplied bootstrap module.
+16_integration/bootstrap/bootstrap_string	implementation	implementation	Default empty standard string is shipped-library contract.
+16_integration/compiler/compiler_local_destruction	implementation	implementation	Nested destruction ordering is normative, but this duplicate compiler bootstrap scenario is integration-specific.
+16_integration/compiler/compiler_main	implementation	implementation	Compiler-like source graph and standard string output are integration smoke tests.
+16_integration/compiler/compiler_parse_10k_lines	implementation	implementation	Large generated source registration is parser capacity stress, not a specified maximum-size conformance guarantee.
+16_integration/compiler/compiler_string_return	implementation	implementation	Returning owned std string exercises shipped library and language result transfer.
+16_integration/diagnostics/ignore	draft	draft	Ignore directive spelling/retention and warning identifier catalogue remain draft. Portable success check now verifies the former exit value internally.
+16_integration/diagnostics/ignore_error	draft	draft	Draft ignore directive should not suppress an actual error; syntax remains opt-in.
+16_integration/diagnostics/ignore_unknown	draft	draft	Unknown warning identifier behavior depends on draft diagnostic directive policy and implementation catalogue.
+16_integration/native_binding/dynamic_function_binding	conformance	aligned	Dynamic function binding initializes null, accepts compatible address and supports rebinding, invocation and clearing.
+16_integration/native_binding/dynamic_function_body_rejected	conformance	aligned	Dynamic function declaration cannot supply a function body.
+16_integration/native_binding/dynamic_function_module	conformance	aligned	Imported dynamic function variable is bindable to compatible explicit ABI function.
+16_integration/native_binding/dynamic_function_unknown_abi	conformance	aligned	Unsupported foreign ABI identifier is ill-formed; exact diagnostic is implementation-specific.
+16_integration/native_binding/dynamic_function_wrong_abi	conformance	aligned	Native function pointer cannot bind incompatible explicit C ABI.
+16_integration/native_binding/dynamic_function_wrong_signature	conformance	aligned	Wrong ordinary parameter signature cannot bind dynamic function.
+16_integration/platform_regressions/opaque_pointer_integer	implementation	implementation	Numerical mapping from integers to addresses and zero integer to null are platform policy, not portable conformance.

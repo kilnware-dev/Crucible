@@ -48,8 +48,8 @@ void settle(Coordinator& coordinator, const std::string& target = "p") {
 bool rejected(Coordinator& coordinator, std::initializer_list<std::string> fields) {
     try { request(coordinator, fields); return false; } catch (const std::runtime_error&) { return true; }
 }
-constexpr auto good = "fn main() -> i32 { return 0; }";
-constexpr auto bad = "fn main() -> i32 { return 0 }";
+constexpr auto good = "fn main(i32 argc, char** argv) -> i32 { return 0; }";
+constexpr auto bad = "fn main(i32 argc, char** argv) -> i32 { return 0 }";
 std::size_t test_emissions{};
 std::filesystem::path modify_during_emission;
 core::Result<void> observer(const intermediate::Program& program, const std::filesystem::path& output,
@@ -291,7 +291,7 @@ TEST_CASE("Build diagnostics preserve console output and structured snapshot pos
     Coordinator coordinator(&observer, fixture.root, {}, {core::DiagnosticFormat::plain});
     auto opened = request(coordinator, {"open", "p", fixture.path("main.cb")});
     // An unsaved UTF-8 comment contains four bytes but two UTF-16 code units.
-    const std::string text = "// first line\nfn main() -> i32 { /*\xf0\x9f\x98\x80*/ return +; }";
+    const std::string text = "// first line\nfn main(i32 argc, char** argv) -> i32 { /*\xf0\x9f\x98\x80*/ return +; }";
     auto edited = request(coordinator, {"update", "p", opened.fields[1], fixture.path("main.cb"), "1", text});
     auto failed = request(coordinator, {"build", "p", edited.fields[1]});
     REQUIRE(failed.fields[0] == "1");
@@ -300,7 +300,7 @@ TEST_CASE("Build diagnostics preserve console output and structured snapshot pos
     auto json = coordinator.build_diagnostics("p", failed.fields[1]);
     REQUIRE(json.find("\"diagnostics\":[") != std::string::npos);
     REQUIRE(json.find("\"line\":1") != std::string::npos);
-    REQUIRE(json.find("\"column\":34") != std::string::npos);
+    REQUIRE(json.find("\"column\":55") != std::string::npos);
     auto restored = request(coordinator, {"close-document", "p", failed.fields[1], fixture.path("main.cb"), "2"});
     REQUIRE(coordinator.build_diagnostics("p", failed.fields[1]).empty());
     auto success = request(coordinator, {"build", "p", restored.fields[1]});
@@ -359,7 +359,7 @@ TEST_CASE("Daemon ignores unrelated editor buffers and generated directory entri
 
 TEST_CASE("Daemon retains syntax trees for unchanged source files across revisions") {
     Fixture fixture;
-    fixture.write("main.cb", "include \"helper.cb\"; fn main() -> i32 { return 0; }");
+    fixture.write("main.cb", "include \"helper.cb\"; fn main(i32 argc, char** argv) -> i32 { return 0; }");
     fixture.write("helper.cb", "fn helper() -> i32 { return 1; }");
     Coordinator coordinator(nullptr, fixture.root);
     request(coordinator, {"open", "p", fixture.path("main.cb")});
@@ -367,7 +367,7 @@ TEST_CASE("Daemon retains syntax trees for unchanged source files across revisio
     auto initial = request(coordinator, {"status", "p"});
     REQUIRE(initial.fields[0] == "0");
     coordinator.update_editor_document("p", fixture.root / "main.cb", 1,
-        std::string("include \"helper.cb\"; fn main() -> i32 { return 2; }"));
+        std::string("include \"helper.cb\"; fn main(i32 argc, char** argv) -> i32 { return 2; }"));
     settle(coordinator);
     auto latest = request(coordinator, {"status", "p"});
     REQUIRE(latest.fields[0] == "0");

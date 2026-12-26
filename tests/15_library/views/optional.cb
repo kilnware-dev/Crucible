@@ -1,0 +1,16 @@
+include <std>;
+import <std>;
+
+fn main(i32 argc, char** argv) -> i32 {
+    std::optional<i32> item;
+    i32 fallback = 17;
+    if (item.has_value() || item.value_or(fallback) != 17) { return 1; }
+    @item.emplace(42);
+    if (!item.has_value() || item.value_or(fallback) != 42) { return 2; }
+    std::optional<i32> other;
+    @item.swap(@other);
+    if (item.has_value() || !other.has_value()) { return 3; }
+    @other.reset();
+    if (other.has_value()) { return 4; }
+    return 0;
+}

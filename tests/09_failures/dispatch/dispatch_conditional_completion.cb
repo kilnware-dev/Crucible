@@ -1,0 +1,11 @@
+fn operation(bool choice) -> void | i32 {
+    if (choice) { return; }
+    return (i32)5;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    operation(false) ?? {
+        case void: yield;
+        case i32 n: if (n == 5) { yield; }
+    };
+    return 0;
+}

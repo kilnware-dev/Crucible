@@ -1,0 +1,14 @@
+class Flag {
+    bool enabled;
+    fn Flag(bool value) { this.enabled = value; }
+    fn operator bool(this) { return this.enabled; }
+}
+fn main(i32 argc, char** argv) -> i32 {
+    Flag yes = Flag(true);
+    Flag no = Flag(false);
+    bool result = (bool)yes;
+    if (!result) { return 1; }
+    if ((bool)no) { return 2; }
+    if ((bool)yes) { return 0; }
+    return 3;
+}

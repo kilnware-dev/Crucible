@@ -1,2 +1,0 @@
-enum class Code : u08 { invalid = 200 + 100 }
-fn main() -> i32 { return 0; }

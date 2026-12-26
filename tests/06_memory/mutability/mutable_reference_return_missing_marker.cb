@@ -1,0 +1,8 @@
+fn borrow(mut i32& value) -> mut i32& {
+    return value;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    i32 original = 7;
+    mut i32& reference = borrow(@original);
+    return reference;
+}

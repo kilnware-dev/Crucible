@@ -1,0 +1,7 @@
+class Cell {
+  public:
+    i32 n;
+    fn read(this) -> i32 { return this.n; }
+    fn write(mut this, i32 n) { this.n = n; }
+}
+fn main(i32 argc, char** argv) -> i32 { Cell cell; cell.write(42); return 0; }

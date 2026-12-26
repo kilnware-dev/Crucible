@@ -1,5 +1,0 @@
-class Counter {
-  private:
-    shared mut i32 count = 1;
-}
-fn main() -> i32 { return Counter::count; }

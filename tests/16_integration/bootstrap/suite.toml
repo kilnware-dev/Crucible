@@ -1,0 +1,14 @@
+[bootstrap_clib]
+basis = "implementation"
+source = "clib/main.cb"
+compile = true
+
+[bootstrap_string]
+basis = "implementation"
+source = "string/main.cb"
+run = { exit = 0 }
+
+[bootstrap_numbers_to_string]
+basis = "implementation"
+source = "usize_to_string/main.cb"
+compile = true

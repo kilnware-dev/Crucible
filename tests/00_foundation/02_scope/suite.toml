@@ -1,0 +1,7 @@
+[unknown_variable]
+source = "unknown_variable/main.cb"
+reject = "CAT1006"
+
+[local_outside_scope]
+source = "local_outside_scope/main.cb"
+reject = "CAT1006"

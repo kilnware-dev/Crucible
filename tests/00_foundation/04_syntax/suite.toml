@@ -1,0 +1,7 @@
+[missing_closing_parenthesis]
+source = "missing_closing_parenthesis/main.cb"
+reject = "CAT1002"
+
+[empty_statements]
+source = "empty.cb"
+run = { exit = 0 }

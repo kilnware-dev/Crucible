@@ -1,0 +1,98 @@
+Cinnabar 0.1.1 / Crucible 0.1.1 specification audit checkpoint
+
+Second sweep: review.tsv records an individual static source/expectation review
+for every registered case; changes.tsv records moved, renamed and duplicate
+removed IDs. The audit started with 660 cases and resulted in 675.
+
+Coverage index: coverage.tsv maps every registered staged test to its expected
+outcome, classification, source and related specification clause labels. It is
+an inventory and traceability starting point, not evidence that every program
+has been executed, every clause has a dedicated test, or each diagnostic is
+uniquely attributable to the intended rule. A conformance label is a candidate
+classification; diagnostic numbers and message strings are Crucible-specific.
+
+Registered cases: 675 (617 conformance candidates,
+53 implementation regressions, 5 drafts).
+Suite manifests: 59. Numbered execution stages: 17.
+Cinnabar source files: 801. Registered entry sources: 675.
+Reachable sources by quoted include/import and project fixtures: 780.
+The 21 remaining sources are preserved below rather than deleted.
+
+Run from the repository root:
+  python tests/run.py --list
+  python tests/run.py --list --conformance-only
+  python tests/run.py --compiler PATH --conformance-only
+  python tests/run.py --compiler PATH --suite 00_foundation
+  python tests/run.py --compiler PATH --include-drafts
+  python -m unittest discover -s tests -p test_runner.py
+
+Do not treat the foundation as a proof of implementation correctness: it is a
+small set of simple, settled syntax and semantics. Numbered stage barriers
+order execution but do not prevent later tests from running after failures.
+
+Specification decisions incorporated: representability of literal arithmetic
+and enum initializers, scoped enum switch cases, explicit float-to-int casts,
+mutable reference return markers without qualification upgrades, argument-bearing
+executable entry points, ordinary standard-library named function errors versus
+operator raised failures, optional no_value, C++-style pointer/integer round trip
+rather than a guaranteed address encoding, integer character shift counts,
+and reconstructed member destruction order. Second sweep: one exact mathematical
+meta numeric literal type independent of spelling, exact literal-only division,
+unbounded literal shifts, every code-unit bit pattern valid, C++-style built-in
+integer increment/decrement, same-type floating arithmetic/comparisons,
+explicit-only conversions between distinct concrete numeric types, and
+compile-time diagnostics for missing ordinary definitions.
+
+All success cases now require zero exit status; each former nonzero success value
+is asserted within the source program instead. Two redundant cases were removed.
+Tests using non-normative shipped formatting/container contracts are explicitly
+implementation regressions. User-defined increment/decrement overload declarations
+remain unsettled.
+
+Items preserved as open rather than decided without approval:
+  - Distinct receiving namespace contexts for one file import (03 basics).
+  - Module declarations in explicit namespace declarations (03 basics).
+  - Lexical draft choices, including digit separators (03 lexical conventions).
+  - Warning suppression's remaining syntax/retention (08 compiler interface).
+  - Further open items in the specification are not closed by this audit.
+
+The shipped library and compiler implementation were intentionally not edited.
+Existing library APIs may therefore disagree with revised requirements (e.g.
+span front/back error channels and optional payload operations). A failing
+language test needs investigation against the specification, not automatic
+adjustment to match the current implementation. Compiler-internal parser and
+lexer snippets are not necessarily executable entry points. Executable
+bootstrap fixtures were updated for the entry point, but their native/C++
+harness was not executed in this audit.
+
+The existing tests/README.md was intentionally not edited per repository
+instructions. Use the runner help and staged paths above instead until the
+repository owner approves a README update.
+
+Unregistered/unreachable source inventory (preserved prototypes and draft):
+The module-in-namespace example is explicitly unresolved and therefore has no
+conformance expectation. The other 20 files are a dormant frontend and local
+standard-library prototype, not registered tests or active fixture inputs. The
+local std uses old preprocessor directives and is not a current language test.
+They are left untouched rather than silently deleting historical source.
+  11_modules/imports/visibility/module_in_namespace_deferred/main.cb
+  16_integration/compiler/frontend/lexer.cb
+  16_integration/compiler/frontend/token.cb
+  16_integration/compiler/std/clib.cb
+  16_integration/compiler/std/concepts.cb
+  16_integration/compiler/std/error.cb
+  16_integration/compiler/std/memory.cb
+  16_integration/compiler/std/numbers.cb
+  16_integration/compiler/std/platform/linux/bytes.cb
+  16_integration/compiler/std/platform/linux/clib.cb
+  16_integration/compiler/std/platform/linux/main.cb
+  16_integration/compiler/std/platform/linux/marker.cb
+  16_integration/compiler/std/platform/linux/memory.cb
+  16_integration/compiler/std/platform/windows/bytes.cb
+  16_integration/compiler/std/platform/windows/clib.cb
+  16_integration/compiler/std/platform/windows/main.cb
+  16_integration/compiler/std/platform/windows/marker.cb
+  16_integration/compiler/std/platform/windows/memory.cb
+  16_integration/compiler/std/std.cb
+  16_integration/compiler/std/string.cb
+  16_integration/compiler/std/vector.cb

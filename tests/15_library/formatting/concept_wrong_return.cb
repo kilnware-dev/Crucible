@@ -1,0 +1,12 @@
+include <std>;
+import <std>;
+
+class Foo {
+    fn to_string(this) -> i32 { return 1; }
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    Foo foo;
+    discard std::to_string(foo);
+    return 0;
+}

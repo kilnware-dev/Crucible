@@ -1,8 +1,0 @@
-module first {
-    fn secret() -> i32 { return 42; }
-}
-module second {
-    fn answer() -> i32 { return secret(); }
-}
-import <second>;
-fn main() -> i32 { return answer(); }

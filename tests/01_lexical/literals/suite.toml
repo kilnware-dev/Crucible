@@ -1,0 +1,13 @@
+[radix_literals]
+source = "radix_literals.cb"
+run = { exit = 0 }
+
+[comments]
+source = "comments.cb"
+run = { exit = 0 }
+
+# The lexical open item lists digit separators as a draft choice.
+[digit_separators]
+basis = "draft"
+source = "digit_separators.cb"
+run = { exit = 0 }

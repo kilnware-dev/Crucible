@@ -1,0 +1,43 @@
+class no_value {}
+class not_found {}
+class library {
+    i32 number;
+    mut i32* calls;
+    fn get_address(this, mut i32& output) -> void | not_found {
+        *this.calls += 1;
+        if (this.number < 0) { return not_found(); }
+        output = this.number;
+        return;
+    }
+}
+class optional_library {
+    library* ptr;
+    fn optional_library(library* ptr) : this.ptr = ptr {}
+    fn operator ->(auto this) -> auto(this) library* ! no_value {
+        if (this.ptr == nullptr) { raise no_value(); }
+        return this.ptr;
+    }
+}
+fn resolve_core(optional_library& backend_library, mut i32& output) {
+    backend_library->get_address(@output) ?? {
+        case void: yield;
+        default: return;
+    };
+}
+fn main(i32 argc, char** argv) -> i32 {
+    i32 calls = 0;
+    library lib;
+    lib.number = 42;
+    lib.calls = &calls;
+    optional_library absent(nullptr);
+    optional_library present(&lib);
+    i32 output = 0;
+    resolve_core(absent, @output);
+    if (calls != 0 || output != 0) { return 1; }
+    resolve_core(present, @output);
+    if (calls != 1 || output != 42) { return 2; }
+    lib.number = -1;
+    resolve_core(present, @output);
+    if (calls != 2 || output != 42) { return 3; }
+    return 0;
+}

@@ -1,4 +1,0 @@
-concept Absent { typename test_environment::NeverPresent; }
-meta if (!Absent) { include "provider.cb"; import "provider.cb"; }
-else { include "must_not_exist.cb"; }
-fn main() -> i32 { return answer(); }

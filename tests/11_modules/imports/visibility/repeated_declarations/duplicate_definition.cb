@@ -1,0 +1,3 @@
+extern fn value() -> i32 { return 1; }
+extern fn value() -> i32 { return 2; }
+fn main(i32 argc, char** argv) -> i32 { return value(); }

@@ -1,0 +1,10 @@
+[clock]
+source = "clock.cb"
+run = { exit = 0 }
+
+# Clock domain arithmetic through the current library construction API.
+
+[clock_domain_arithmetic]
+basis = "implementation"
+source = "clock_domain_arithmetic.cb"
+run = { exit = 0 }

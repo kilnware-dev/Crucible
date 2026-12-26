@@ -1,0 +1,29 @@
+extern "C" fn puts(char* text) -> discard i32;
+
+class Item {
+    i32 value;
+    fn Item() { this.value = 11; }
+    fn Item(Item$ source) {
+        this.value = source.value;
+        Item* source_address = &source;
+        Item* destination_address = &this;
+        if (source_address != destination_address) { puts("move distinct"); }
+    }
+    fn ~Item() {
+        if (this.value == 11) { puts("destroy 11"); }
+    }
+}
+class Owner { Item item; i32 sibling; }
+fn main(i32 argc, char** argv) -> i32 {
+    mut Owner owner;
+    Item* original_address = &owner.item;
+    mut Item* storage = &owner.item;
+    owner.sibling = 7;
+    discard $owner.item;
+    if (owner.sibling != 7) { return 1; }
+    Item& restored = new Item() @ (storage);
+    Item* restored_address = &restored;
+    if (restored_address != original_address || restored.value != 11 || owner.sibling != 7) { return 2; }
+    puts("restored");
+    return 0;
+}

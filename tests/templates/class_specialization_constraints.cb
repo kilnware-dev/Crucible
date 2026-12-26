@@ -1,9 +1,0 @@
-class Value { fn read(this, i32 index) -> i32 { return index; } }
-template<typename T> concept readable { fn T::read(this, i32) -> i32; }
-template<typename T, usize N> class Box { i32 fallback; }
-template<typename T> class Box<T, 3> { i32 ordinary; }
-template<typename T> requires readable<T>
-class Box<T, 3> { i32 constrained; }
-fn constrained(Box<Value,3>& p) -> i32 { return p.constrained; }
-fn ordinary(Box<i32,3>& p) -> i32 { return p.ordinary; }
-fn main() -> i32 { Box<Value,3> a; Box<i32,3> b; return constrained(a) + ordinary(b); }

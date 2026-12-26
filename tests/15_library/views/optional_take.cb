@@ -1,0 +1,13 @@
+include <std>;
+import <std>;
+fn exercise() -> i32 | std::no_value {
+    std::optional<i32> item(42);
+    i32& observed = item.value() ?? (i32&);
+    if (observed != 42) { return 1; }
+    i32 value = @item.take() ?? i32;
+    if (value != 42 || item.has_value()) { return 2; }
+    return 0;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    exercise() ?? { case i32 result: return result; case std::no_value: return 3; };
+}

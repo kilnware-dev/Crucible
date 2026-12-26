@@ -1,0 +1,14 @@
+fn select(auto i32& a, auto(a) i32& b) -> auto(a) i32& {
+    return @b;
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    i32 a = 1;
+    i32 b = 2;
+    const i32 fixed = 1;
+    i32& read = select(fixed, b);
+    mut i32& write = select(@a, @b);
+    write = 8;
+    if (read != 8) { return 1; }
+    return 0;
+}

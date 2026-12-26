@@ -1,9 +1,0 @@
-include "api.cb";
-include "late.cb";
-import "api.cb";
-import "late.cb";
-
-fn main() -> i32 {
-    i32 number = 42;
-    return accept(number);
-}

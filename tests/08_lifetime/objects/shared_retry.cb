@@ -1,0 +1,22 @@
+extern "C" fn puts(char* text) -> discard i32;
+class Trace {
+    fn Trace(bool fail) ! bool {
+        puts("attempt");
+        if (fail) { raise true; }
+        puts("constructed");
+    }
+    fn ~Trace() { puts("destroyed"); }
+}
+fn attempt(bool fail) ! bool {
+    shared Trace value(fail);
+}
+fn check(bool fail) -> i32 {
+    attempt(fail) ?? { case bool error: { return 1; } };
+    return 0;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    if (check(true) != 1) { return 1; }
+    if (check(false) != 0 || check(true) != 0) { return 2; }
+    puts("main done");
+    return 0;
+}

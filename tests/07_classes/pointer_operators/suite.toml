@@ -1,0 +1,27 @@
+[pointer_operators]
+source = "pointer_operators/main.cb"
+run = { exit = 0 }
+
+[pointer_operator_readonly]
+source = "pointer_operators/readonly.cb"
+reject = "CAT1006"
+
+[pointer_operator_invalid_arrow]
+source = "pointer_operators/invalid_arrow.cb"
+reject = "CAT1006"
+
+[pointer_operator_invalid_dot]
+source = "pointer_operators/invalid_dot.cb"
+reject = "CAT1006"
+
+[pointer_operator_invalid_arity]
+source = "pointer_operators/invalid_arity.cb"
+reject = "CAT1006"
+
+[pointer_operator_circular_arrow]
+source = "pointer_operators/circular_arrow.cb"
+reject = "CAT1006"
+
+[pointer_operator_invalid_star_arity]
+source = "pointer_operators/invalid_star_arity.cb"
+reject = "CAT1006"

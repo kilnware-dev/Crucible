@@ -1,8 +1,0 @@
-template<typename... T> class Types {}
-template<typename... T> fn same(Types<T...>* a, Types<T...>* b) {}
-fn main() -> i32 {
-    Types<i32, bool> a;
-    Types<i32, char> b;
-    same(&a, &b);
-    return 0;
-}

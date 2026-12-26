@@ -1,0 +1,22 @@
+extern "C" fn puts(char* text) -> discard i32;
+
+class First {
+    fn ~First() { puts("first"); }
+}
+class Second {
+    fn ~Second() { puts("second"); }
+}
+
+fn result(i32 which) -> void | First | Second {
+    if (which == 0) { return; }
+    if (which == 1) { return First(); }
+    return Second();
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    discard result(0);
+    discard result(1);
+    discard result(2);
+    puts("done");
+    return 0;
+}

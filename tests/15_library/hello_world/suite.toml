@@ -1,0 +1,4 @@
+[hello_world]
+basis = "implementation"
+source = "main.cb"
+run = { exit = 0, stdout = "Hello, World!\n" }

@@ -1,0 +1,17 @@
+fn first() ! i32 { raise (i32)7; }
+fn second() ! bool { raise true; }
+
+fn transform() ! var {
+    first() ?? {
+        case i32: second(); yield;
+    };
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    transform() ?? {
+        case bool failure:
+            if (failure) { return 0; }
+            return 1;
+    };
+    return 2;
+}

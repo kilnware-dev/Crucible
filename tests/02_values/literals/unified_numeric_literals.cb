@@ -1,0 +1,8 @@
+fn main(i32 argc, char** argv) -> i32 {
+    i32 whole = 1.0;
+    u08 integral = 2.5 + 0.5;
+    f64 half = 1 / 2;
+    f32 whole_as_float = 1;
+    if (whole != 1 || integral != 3 || half != 0.5 || whole_as_float != 1.0) { return 1; }
+    return 0;
+}

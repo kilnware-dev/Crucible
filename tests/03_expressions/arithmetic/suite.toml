@@ -1,0 +1,59 @@
+[mixed_integer_add]
+source = "mixed_integer_add.cb"
+reject = "CAT1006"
+
+[mixed_integer_bitwise]
+source = "mixed_integer_bitwise.cb"
+reject = "CAT1006"
+
+[same_type_arithmetic]
+source = "same_type_arithmetic.cb"
+run = { exit = 0 }
+
+[mixed_integer_subtract]
+source = "mixed_integer_subtract.cb"
+reject = "CAT1006"
+
+[mixed_integer_compound_assignment]
+source = "mixed_integer_compound_assignment.cb"
+reject = "CAT1006"
+
+[explicit_integer_conversion_control]
+source = "explicit_integer_conversion_control.cb"
+run = { exit = 0 }
+
+[wide_integer_division]
+source = "wide_integer_division/main.cb"
+run = { exit = 0 }
+
+[mixed_integer_comparison]
+source = "mixed_integer_comparison.cb"
+reject = "CAT1006"
+
+[mixed_integer_equality]
+source = "mixed_integer_equality.cb"
+reject = "CAT1006"
+
+[increment_decrement]
+source = "increment_decrement.cb"
+run = { exit = 0 }
+
+[increment_readonly_rejected]
+source = "increment_readonly_rejected.cb"
+reject = "CAT1006"
+
+[floating_same_type_arithmetic]
+source = "floating_same_type_arithmetic.cb"
+run = { exit = 0 }
+
+[prefix_designation]
+source = "prefix_designation.cb"
+run = { exit = 0 }
+
+[mixed_float_arithmetic_rejected]
+source = "mixed_float_arithmetic_rejected.cb"
+reject = "CAT1006"
+
+[mixed_integer_float_arithmetic_rejected]
+source = "mixed_integer_float_arithmetic_rejected.cb"
+reject = "CAT1006"

@@ -1,4 +1,0 @@
-class ErrorA {} class ErrorB {}
-fn operation() -> i32 ! ErrorA { return 7; }
-using Callback = (fn() -> i32 ! ErrorA | ErrorB)*;
-fn main() -> i32 { Callback f = &operation; return 0; }

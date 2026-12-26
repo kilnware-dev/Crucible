@@ -1,0 +1,19 @@
+namespace io {
+    class sink {
+        class native { i32 descriptor; }
+        native impl;
+    }
+    class source {
+        class native { u64 handle; }
+        native impl;
+    }
+}
+fn main(i32 argc, char** argv) -> i32 {
+    io::sink s;
+    io::source r;
+    if (s.impl.descriptor != 0 || r.impl.handle != 0) { return 1; }
+    s.impl.descriptor = 17;
+    r.impl.handle = 4294967297;
+    if (s.impl.descriptor != 17 || r.impl.handle != (u64)4294967297) { return 2; }
+    return 0;
+}

@@ -1,0 +1,35 @@
+fn signed_divide(i128 a, i128 b) -> i128 { return a / b; }
+fn signed_remainder(i128 a, i128 b) -> i128 { return a % b; }
+fn unsigned_divide(u128 a, u128 b) -> u128 { return a / b; }
+fn unsigned_remainder(u128 a, u128 b) -> u128 { return a % b; }
+
+fn main(i32 argc, char** argv) -> i32 {
+    u128 large = ((u128)1 << (u128)100) + (u128)17;
+    u128 quotient = 422550200076076467165567735131;
+    i128 negative = (i128)0 - (i128)large;
+    if (unsigned_divide(large, 3) != quotient) { return 1; }
+    if (unsigned_remainder(large, 3) != (u128)0) { return 2; }
+    if (signed_divide(negative, 3) != (i128)0 - (i128)quotient) { return 3; }
+    if (signed_remainder(negative - (i128)1, 3) != (i128)0 - (i128)1) { return 4; }
+    u128 high = (u128)1 << (u128)127;
+    u128 maximum = 340282366920938463463374607431768211455;
+    if (unsigned_divide(maximum, high + (u128)9) != (u128)1) { return 5; }
+    if (unsigned_remainder(maximum, high + (u128)9) != high - (u128)10) { return 6; }
+    if (unsigned_divide(high - (u128)1, high) != (u128)0) { return 7; }
+    if (unsigned_remainder(high - (u128)1, high) != high - (u128)1) { return 8; }
+    if (unsigned_divide(maximum, 1) != maximum) { return 9; }
+    if (unsigned_remainder(maximum, 1) != (u128)0) { return 10; }
+    if (signed_divide(negative, (i128)0 - (i128)3) != (i128)quotient) { return 11; }
+    if (signed_divide((i128)large, (i128)0 - (i128)3) != (i128)0 - (i128)quotient) { return 12; }
+    if (signed_remainder((i128)large + (i128)1, (i128)0 - (i128)3) != (i128)1) { return 13; }
+    if (signed_remainder(negative - (i128)1, (i128)0 - (i128)3) != (i128)0 - (i128)1) { return 14; }
+    i128 minimum = (-170141183460469231731687303715884105728);
+    i128 minimum_quotient = (i128)0 - (i128)56713727820156410577229101238628035242;
+    if (signed_divide(minimum, 3) != minimum_quotient) { return 15; }
+    if (signed_remainder(minimum, 3) != (i128)0 - (i128)2) { return 16; }
+    if (signed_divide(minimum, minimum) != (i128)1) { return 17; }
+    if (signed_remainder(minimum, minimum) != (i128)0) { return 18; }
+    if (unsigned_divide(0, maximum) != (u128)0) { return 19; }
+    if (signed_remainder(0, minimum) != (i128)0) { return 20; }
+    return 0;
+}

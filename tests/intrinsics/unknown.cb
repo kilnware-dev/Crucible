@@ -1,5 +1,0 @@
-extern "intrinsic" {
-    fn no_such_intrinsic(u64 value) -> u64;
-}
-
-fn main() -> i32 { return 0; }

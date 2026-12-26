@@ -1,0 +1,13 @@
+template<typename callable_t>
+fn invoke(callable_t callable) -> i32 { return callable(9); }
+mut i32 order = 0;
+fn first() -> i32 { order = order * 10 + 1; return 3; }
+fn second() -> i32 { order = order * 10 + 2; return 4; }
+fn main(i32 argc, char** argv) -> i32 {
+    i32 n = 8;
+    var callback = [n](i32 value) -> i32 { return value + n; };
+    if (invoke(callback) != 17) { return 1; }
+    var generic = [] template<typename value_t>(i32 a, value_t b) -> var { return a + b; };
+    if (generic(first(), second()) != 7 || order != 12) { return 2; }
+    return 0;
+}

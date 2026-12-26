@@ -1,0 +1,20 @@
+include <clib>;
+import <clib>;
+include <std>;
+import <std>;
+
+fn make_message() -> std::string | std::allocation_failure | std::overflow {
+    std::string message;
+    @message.append("returned", 8) ?? void;
+    return $message;
+}
+
+fn exercise() -> void | std::allocation_failure | std::overflow {
+    std::string message = make_message() ?? std::string;
+    clib::puts(message.cstr());
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    discard exercise();
+    return 0;
+}

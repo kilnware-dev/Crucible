@@ -14,8 +14,8 @@ from shell_runner import Shell, STATUS
 
 exe = pathlib.Path(sys.argv[1]).resolve()
 native = "--native" in sys.argv[2:]
-good = "fn main() -> i32 { return 0; }"
-bad = "fn main() -> i32 { return 0 }"
+good = "fn main(i32 argc, char** argv) -> i32 { return 0; }"
+bad = "fn main(i32 argc, char** argv) -> i32 { return 0 }"
 
 
 def fixture(root):

@@ -1,0 +1,8 @@
+class Base { i32 n; }
+class Derived : public Base {}
+fn main(i32 argc, char** argv) -> i32 {
+    Derived object;
+    Base& base = object;
+    if (base.n != 0) { return 1; }
+    return 0;
+}

@@ -1,0 +1,25 @@
+template<typename type_t>
+fn identity(type_t value) -> type_t {
+    return value;
+}
+
+template<typename type_t>
+fn relay(type_t value) -> type_t {
+    return identity(value);
+}
+
+fn use_wide_type(i64 value) -> i64 {
+    return relay(value);
+}
+
+fn audit_result(i32 argc, char** argv) -> i32 {
+    i32 value = 42;
+    i64 wide = 4294967297;
+    if (use_wide_type(wide) != wide) { return 1; }
+    return relay(value);
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    if (audit_result(argc, argv) != 42) { return 1; }
+    return 0;
+}

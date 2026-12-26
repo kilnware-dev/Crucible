@@ -33,7 +33,7 @@ def load_suites(root):
         prefix = suite.parent.relative_to(root).as_posix()
         for name, case in data.items():
             label = f"{prefix}/{name}" if prefix != "." else name
-            if not isinstance(case, dict) or set(case) - {"source", "compile", "run", "reject"}:
+            if not isinstance(case, dict) or set(case) - {"source", "compile", "run", "reject", "platforms", "basis"}:
                 raise TestError(f"{label}: expected a test table with known fields")
             source = case.get("source")
             if not isinstance(source, str) or not source or Path(source).is_absolute():
@@ -60,7 +60,16 @@ def load_suites(root):
                     or type(expectation.get("exit")) is not int or not 0 <= expectation["exit"] <= 255
                     or any(not isinstance(expectation[k], str) for k in ("stdout", "stderr") if k in expectation)):
                     raise TestError(f"{label}: run needs exit (0..255) and optional stdout/stderr strings")
-            cases.append((label, source_path, kind, expectation))
+            platforms = case.get("platforms", [])
+            if (not isinstance(platforms, list) or
+                any(p not in ("win32", "linux") for p in platforms) or
+                len(platforms) != len(set(platforms)) or
+                ("platforms" in case and not platforms)):
+                raise TestError(f"{label}: platforms must be a nonempty list of distinct supported hosts")
+            basis = case.get("basis", "conformance")
+            if basis not in ("conformance", "implementation", "draft"):
+                raise TestError(f"{label}: basis must be conformance, implementation, or draft")
+            cases.append((label, source_path, kind, expectation, tuple(platforms), basis))
     return cases
 
 
@@ -83,7 +92,7 @@ def normalized_output(value):
 
 
 def run_case(compiler, case, work, timeout):
-    label, source, kind, expected = case
+    label, source, kind, expected = case[:4]
     output = work / ".build" / "debug" / ("program.exe" if os.name == "nt" else "program")
     manifest = work / "cinnabar.yaml"
     # Match the root manifest's semantic platform environment. Keep host
@@ -96,7 +105,7 @@ def run_case(compiler, case, work, timeout):
         "  linux:\n    triple: x86_64-unknown-linux-gnu\n"
         "    types:\n      - std::platform::Linux\n"
     )
-    manifest.write_text('version: "2026.12"\ndefault_target: program\n' + platforms + 'targets:\n  program:\n    type: executable\n    entry: ' + json.dumps(source.resolve().as_posix(), ensure_ascii=False) + '\n', encoding="utf-8")
+    manifest.write_text('version: "2026.12"\ncompiler: ' + json.dumps(compiler.resolve().as_posix(), ensure_ascii=False) + '\ndefault_target: program\n' + platforms + 'targets:\n  program:\n    type: executable\n    entry: ' + json.dumps(source.resolve().as_posix(), ensure_ascii=False) + '\n', encoding="utf-8")
     # Register the same project libraries as the root manifest. clib is an
     # interface contract backed by the platform CRT, not a provider package.
     source_text = source.read_text(encoding="utf-8")
@@ -189,25 +198,35 @@ def run_worker(compiler, case, work, timeout):
 
 def run_cases(compiler, cases, root, timeout, jobs):
     failures = 0
+    # Numbered top-level groups form execution stages. Finish a stage before
+    # scheduling the next one, while keeping independent cases parallel.
+    stages = {}
+    for index, case in enumerate(cases):
+        top = case[0].split("/", 1)[0]
+        stage = top if re.fullmatch(r"[0-9]{2}_.+", top) else ""
+        stages.setdefault(stage, []).append((index, case))
     with ThreadPoolExecutor(max_workers=min(jobs, len(cases))) as pool:
-        pending = {pool.submit(run_worker, compiler, case, root / str(index), timeout): case[0]
-                   for index, case in enumerate(cases)}
-        for future in as_completed(pending):
-            label = pending[future]
-            error = future.result()
-            if error is None:
-                print(f"PASS {label}", flush=True)
-            else:
-                failures += 1
-                print(f"FAIL {label}: {error}", file=sys.stderr, flush=True)
+        for stage in sorted(stages):
+            pending = {pool.submit(run_worker, compiler, case, root / str(index), timeout): case[0]
+                       for index, case in stages[stage]}
+            for future in as_completed(pending):
+                label = pending[future]
+                error = future.result()
+                if error is None:
+                    print(f"PASS {label}", flush=True)
+                else:
+                    failures += 1
+                    print(f"FAIL {label}: {error}", file=sys.stderr, flush=True)
     return failures
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--list", action="store_true", help="list selected test IDs without running")
+    parser.add_argument("--conformance-only", action="store_true", help="exclude implementation regressions and draft expectations")
+    parser.add_argument("--include-drafts", action="store_true", help="also run unresolved draft expectations")
     parser.add_argument("--compiler", type=Path, help="path to compiler executable")
-    parser.add_argument("--suite", help="suite path relative to tests (use . for the root suite)")
+    parser.add_argument("--suite", help="suite or stage path relative to tests (use . for all stages)")
     parser.add_argument("--test", help="full test ID, relative to tests")
     parser.add_argument("--timeout", type=float, default=30, help="seconds per compiler or program invocation")
     parser.add_argument("-j", "--jobs", type=int, default=min(4, os.cpu_count() or 1),
@@ -222,21 +241,44 @@ def main(argv=None):
     try:
         cases = load_suites(ROOT)
         if args.suite is not None:
-            cases = [c for c in cases if (c[0].rsplit('/', 1)[0] if '/' in c[0] else '.') == args.suite]
+            if args.suite != ".":
+                prefix = args.suite.rstrip("/") + "/"
+                cases = [c for c in cases if c[0].startswith(prefix)]
         if args.test is not None:
-            cases = [c for c in cases if c[0] == args.test]
+            exact = [c for c in cases if c[0] == args.test]
+            if exact:
+                cases = exact
+            else:
+                cases = [c for c in cases if c[0].endswith("/" + args.test)]
+                if len(cases) > 1:
+                    raise TestError("ambiguous test ID; use its full staged path")
         if not cases:
             raise TestError("no tests found or selected")
+        if args.conformance_only:
+            cases = [case for case in cases if case[5] == "conformance"]
         if args.list:
             for case in cases:
                 print(case[0])
+            return 0
+        selected = cases
+        cases = []
+        for case in selected:
+            if case[5] == "draft" and not args.include_drafts:
+                print(f"SKIP {case[0]}: unresolved draft expectation (use --include-drafts)")
+            elif case[4] and sys.platform not in case[4]:
+                print(f"SKIP {case[0]}: requires {', '.join(case[4])}")
+            else:
+                cases.append(case)
+        skipped = len(selected) - len(cases)
+        if not cases:
+            print(f"0 passed, 0 failed, {skipped} skipped")
             return 0
         compiler = Path(shutil.which(str(args.compiler)) or args.compiler).resolve()
         if not compiler.is_file():
             raise TestError(f"compiler does not exist: {compiler}")
         with tempfile.TemporaryDirectory(prefix="crucible-tests-") as temp:
             failures = run_cases(compiler, cases, Path(temp), args.timeout, args.jobs)
-        print(f"{len(cases) - failures} passed, {failures} failed")
+        print(f"{len(cases) - failures} passed, {failures} failed, {skipped} skipped")
         return 1 if failures else 0
     except TestError as exc:
         print(f"error: {exc}", file=sys.stderr)

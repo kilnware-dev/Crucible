@@ -1,0 +1,40 @@
+i32 trace;
+class Part {
+    i32 id;
+    fn Part(i32 id) { this.id = id; }
+    fn Part(Part$ source) { this.id = source.id; source.id = 0; }
+    fn ~Part() { if (this.id != 0) { trace = trace * 10 + this.id; } }
+}
+class Broken {
+    fn Broken() {}
+    fn Broken(bool fail) ! bool { if (fail) { raise true; } }
+    fn ~Broken() { trace = trace * 10 + 6; }
+}
+class Owner {
+    Part first;
+    Part second;
+    Broken broken;
+    fn Owner() : this.first = Part(1), this.second = Part(2) {}
+    fn Owner(Owner$ source) ! bool
+        : this.first = Part(3), this.second = Part(4), this.broken = Broken(true) {}
+    fn ~Owner() { trace = trace * 10 + 5; }
+}
+fn exercise() -> i32 {
+    Owner source;
+    trace = 0;
+    discard Owner($source) ?? {
+        case bool failure:
+            if (!failure) { return 1; }
+            // Source destruction: 5,6,2,1. Destination partial cleanup: 4,3.
+            // Do not impose an unspecified relative ordering between objects.
+            if (trace != 435621 && trace != 562143) { return 2; }
+            return 0;
+    };
+    return 3;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    i32 result = exercise();
+    if (result != 0) { return result; }
+    if (trace != 435621 && trace != 562143) { return 4; }
+    return 0;
+}

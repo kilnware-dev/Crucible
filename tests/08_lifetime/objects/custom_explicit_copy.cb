@@ -1,0 +1,12 @@
+class Value {
+    i32 n;
+    fn Value(i32 n) { this.n = n; }
+    fn Value(Value& source) { this.n = source.n + 1; }
+}
+fn main(i32 argc, char** argv) -> i32 {
+    var a = Value(7);
+    Value b(a);
+    var c = Value(b);
+    if (b.n != 8 || c.n != 9 || a.n != 7) { return 1; }
+    return 0;
+}

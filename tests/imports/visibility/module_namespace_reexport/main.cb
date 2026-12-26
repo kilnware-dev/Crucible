@@ -1,6 +1,0 @@
-module amalgam {
-    include "widget.cb";
-    import "widget.cb";
-}
-import <amalgam>;
-fn main() -> i32 { return amalgam::value(); }

@@ -1,2 +1,0 @@
-enum class Code : i32 { One = 1 }
-fn main() -> i32 { Code code = Code::One; i32 n = code; return 0; }

@@ -1,9 +1,0 @@
-template<typename type_t>
-fn descend(type_t value) -> type_t {
-    return descend(value);
-}
-
-fn main() -> i32 {
-    i32 value = 1;
-    return descend(value);
-}

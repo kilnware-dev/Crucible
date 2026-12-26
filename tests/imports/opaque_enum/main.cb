@@ -1,7 +1,0 @@
-include "provider.cb";
-import "provider.cb";
-fn main() -> i32 {
-    state value = get();
-    if ((i32)value != 17) { return 1; }
-    return 0;
-}

@@ -1,0 +1,14 @@
+class unavailable {}
+template<typename T>
+concept ready {
+    fn T::ready(this) -> bool;
+}
+template<typename T>
+class container {
+    requires ready<T>
+    fn get(this) -> i32 { return 42; }
+}
+fn main(i32 argc, char** argv) -> i32 {
+    container<unavailable> value;
+    return value.get();
+}

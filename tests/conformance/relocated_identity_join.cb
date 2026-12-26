@@ -1,6 +1,0 @@
-class Item { fn ~Item() {} }
-fn check(bool choice) {
-    Item item;
-    if (choice) { discard $item; }
-}
-fn main() -> i32 { check(true); return 0; }

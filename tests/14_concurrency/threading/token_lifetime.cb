@@ -1,0 +1,23 @@
+include <std>;
+import <std::thread>;
+fn unrequested() -> std::stop_token {
+    std::stop_source source;
+    return source.get_token();
+}
+fn requested() -> std::stop_token {
+    std::stop_source source;
+    std::stop_source copy(source);
+    discard copy.request_stop();
+    return source.get_token();
+}
+fn main(i32 argc, char** argv) -> i32 {
+    std::stop_token empty;
+    if (empty.stop_possible() || empty.stop_requested()) { return 1; }
+    std::stop_token inactive = unrequested();
+    if (inactive.stop_possible() || inactive.stop_requested()) { return 2; }
+    std::stop_token stopped = requested();
+    if (!stopped.stop_possible() || !stopped.stop_requested()) { return 3; }
+    std::stop_token copy(stopped);
+    if (!copy.stop_possible() || !copy.stop_requested()) { return 4; }
+    return 0;
+}

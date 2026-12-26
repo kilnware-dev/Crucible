@@ -1,3 +1,0 @@
-delete fn unavailable();
-fn unavailable() {}
-fn main() -> i32 { return 0; }

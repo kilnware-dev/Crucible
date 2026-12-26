@@ -1,0 +1,39 @@
+[special_receivers]
+source = "special_receivers.cb"
+run = { exit = 0 }
+
+[ordinary_receiver]
+source = "ordinary_receiver.cb"
+run = { exit = 0 }
+
+[receiver_missing_marker]
+source = "receiver_missing_marker.cb"
+reject = "CAT1006"
+
+[receiver_extra_marker]
+source = "receiver_extra_marker.cb"
+reject = "CAT1006"
+
+[receiver_const]
+source = "receiver_const.cb"
+reject = "CAT1006"
+
+[deduced_mutable_body]
+source = "deduced_mutable_body.cb"
+run = { exit = 0 }
+
+[dependent_extra_marker]
+source = "dependent_extra_marker.cb"
+reject = "CAT1006"
+
+[readonly_receiver_body]
+source = "readonly_receiver_body.cb"
+reject = "CAT1006"
+
+[postfix_mutable_receiver]
+source = "postfix_mutable_receiver.cb"
+run = { exit = 0 }
+
+[temporary_mutable_receiver]
+source = "temporary_mutable_receiver.cb"
+run = { exit = 0 }

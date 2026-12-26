@@ -1,0 +1,8 @@
+class Tag {}
+concept Eligible { typename Tag; }
+class Foo {
+    requires Eligible fn test(this) -> i32 { return 7; }
+}
+template<typename T> requires concept { fn T::test(this) -> i32; }
+fn use(T& value) -> i32 { return value.test(); }
+fn main(i32 argc, char** argv) -> i32 { Foo foo; if (use(foo) != 7) { return 1; } return 0; }

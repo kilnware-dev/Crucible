@@ -1,0 +1,21 @@
+include <std>;
+import <std>;
+fn main(i32 argc, char** argv) -> i32 {
+    mut i32[2] values;
+    std::span<i32> view(&values[0], 2);
+    @view.subspan(2) ?? {
+        case std::span<i32> empty: {
+            if (!empty.empty() || empty.begin() != view.end()) { return 1; }
+            yield;
+        }
+        case std::out_of_range: return 2;
+    };
+    @view.subspan(3, 0) ?? {
+        case std::span<i32>: return 3;
+        case std::out_of_range: yield;
+    };
+    @view.subspan(1, ~(usize)0) ?? {
+        case std::span<i32>: return 4;
+        case std::out_of_range: return 0;
+    };
+}

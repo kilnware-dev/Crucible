@@ -1,0 +1,14 @@
+include <std>;
+import <std::memory>;
+import <std::error>;
+fn exercise() -> i32 | std::allocation_failure {
+    mut char* storage = (mut char*)(std::malloc(16, #alignof(char)) ?? (mut void*));
+    if (storage == nullptr) { return 1; }
+    char& value = new char('a') @ (storage);
+    i32 status = 0;
+    if (value != 'a') { status = 2; }
+    discard $value;
+    std::free(storage);
+    return status;
+}
+fn main(i32 argc, char** argv) -> i32 { exercise() ?? { case i32 status: return status; case std::allocation_failure: return 3; }; }

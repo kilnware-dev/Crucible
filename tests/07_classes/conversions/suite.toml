@@ -1,0 +1,95 @@
+[void_pointer_roundtrip]
+source = "void_pointer_roundtrip.cb"
+run = { exit = 0 }
+
+[pointer_float_rejected]
+source = "pointer_float_rejected.cb"
+reject = "CAT1006"
+
+[implicit_integer_pointer_rejected]
+source = "implicit_integer_pointer_rejected.cb"
+reject = "CAT1006"
+
+[class_conversion]
+source = "class_conversion.cb"
+run = { exit = 0 }
+
+[deleted_conversion]
+source = "deleted_conversion.cb"
+reject = "CAT1006"
+
+[implicit_pointer_overloads]
+source = "implicit_pointer_overloads.cb"
+run = { exit = 0 }
+
+[implicit_pointer_reverse_rejected]
+source = "implicit_pointer_reverse_rejected.cb"
+reject = "CAT1006"
+
+[implicit_pointer_incomparable]
+source = "implicit_pointer_incomparable.cb"
+reject = "CAT1008"
+
+[constructor_overloads]
+source = "constructor_overloads.cb"
+run = { exit = 0 }
+
+[implicit_truth_promotion]
+source = "implicit_truth_promotion.cb"
+reject = "CAT1006"
+
+[wide_integer_literal]
+source = "wide_integer_literal.cb"
+run = { exit = 0 }
+
+[explicit_bool_conversion]
+source = "explicit_bool_conversion.cb"
+run = { exit = 0 }
+
+[explicit_bool_implicit_assignment]
+source = "explicit_bool_implicit_assignment.cb"
+reject = "CAT1006"
+
+[explicit_bool_implicit_condition]
+source = "explicit_bool_implicit_condition.cb"
+reject = "CAT1006"
+
+[implicit_bool_conversion_function]
+source = "implicit_bool_conversion_function.cb"
+reject = "CAT1006"
+
+[constructor_not_cast]
+source = "constructor_not_cast.cb"
+reject = "CAT1006"
+
+[implicit_constructor_not_cast]
+source = "implicit_constructor_not_cast.cb"
+reject = "CAT1006"
+
+[conversion_not_constructor]
+source = "conversion_not_constructor.cb"
+reject = "CAT1006"
+
+[readonly_pointer_cast]
+source = "readonly_pointer_cast.cb"
+reject = "CAT1006"
+
+[readonly_pointer_erasure_cast]
+source = "readonly_pointer_erasure_cast.cb"
+reject = "CAT1006"
+
+[readonly_pointer_roundtrip_cast]
+source = "readonly_pointer_roundtrip_cast.cb"
+reject = "CAT1006"
+
+[cast_precedence]
+source = "cast_precedence.cb"
+run = { exit = 0 }
+
+[explicit_bool_class_construction]
+source = "explicit_bool_class_construction.cb"
+run = { exit = 0 }
+
+[implicit_bool_class_conversion]
+source = "implicit_bool_class_conversion.cb"
+reject = "CAT1006"

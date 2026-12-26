@@ -1,0 +1,15 @@
+[generic]
+source = "generic.cb"
+run = { exit = 0 }
+
+[generic_callable]
+source = "generic_callable.cb"
+run = { exit = 0 }
+
+[closure_construction]
+source = "closure_construction.cb"
+run = { exit = 0 }
+
+[capturing_default_rejected]
+source = "capturing_default_rejected.cb"
+reject = "CAT1006"

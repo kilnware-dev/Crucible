@@ -1,0 +1,11 @@
+mut i32 trace = 0;
+fn next(i32 digit) -> i32 { trace = trace * 10 + digit; return digit; }
+fn combine(i32 a, i32 b, i32 c, i32 d) -> i32 { return a * 1000 + b * 100 + c * 10 + d; }
+class Calculator { fn combine(this, i32 a, i32 b, i32 c, i32 d) -> i32 { return a * 1000 + b * 100 + c * 10 + d; } }
+fn receiver() -> Calculator { trace = trace * 10 + 9; return Calculator(); }
+fn main(i32 argc, char** argv) -> i32 {
+    if (combine(next(1), next(2), next(3), next(4)) != 1234 || trace != 1234) { return 1; }
+    trace = 0;
+    if (receiver().combine(next(1), next(2), next(3), next(4)) != 1234 || trace != 91234) { return 2; }
+    return 0;
+}

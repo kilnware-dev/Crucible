@@ -1,0 +1,18 @@
+include <std>;
+import <std>;
+extern "C" fn puts(char* text) -> discard i32;
+
+fn main(i32 argc, char** argv) -> i32 {
+    mut u08[17] data;
+    std::bytes::fill(&data[0], 7, 17);
+    if (data[16] != 7) { return 1; }
+    std::bytes::zero(&data[0], 1);
+    std::bytes::move(&data[1], &data[0], 16);
+    if (data[1] != 0) { return 2; }
+    if (data[2] != 7) { return 3; }
+    std::bytes::copy(&data[0], &data[2], 1);
+    if (!std::bytes::equal(&data[0], &data[2], 1)) { return 4; }
+    if (std::bytes::compare(&data[0], &data[1], 1) <= 0) { return 5; }
+    puts("ok");
+    return 0;
+}

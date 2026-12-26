@@ -1,0 +1,4 @@
+class Problem {}
+fn source() -> i32 | bool ! Problem { return (i32)7; }
+fn forward() -> i32 { return source() ?? { case i32 n: yield n; case bool: yield (i32)0; }; }
+fn main(i32 argc, char** argv) -> i32 { return 0; }

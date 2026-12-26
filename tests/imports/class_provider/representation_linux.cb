@@ -1,3 +1,0 @@
-include "linux.cb";
-import "linux.cb";
-fn main() -> i32 { File value; if (#sizeof(File) != #sizeof(i32)) { return 1; } return value.value(); }

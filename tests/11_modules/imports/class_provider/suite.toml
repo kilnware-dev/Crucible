@@ -1,0 +1,33 @@
+[private_by_value]
+source = "private_by_value.cb"
+run = { exit = 0 }
+
+[representation_linux]
+basis = "implementation"
+source = "representation_linux.cb"
+run = { exit = 0 }
+
+[representation_windows]
+basis = "implementation"
+source = "representation_windows.cb"
+run = { exit = 0 }
+
+[hidden_layout_diagnostic]
+source = "hidden_layout_diagnostic.cb"
+reject = { code = "CAT1006", message = "class definition is not visible" }
+
+[class_provider_linux]
+source = "main.cb"
+run = { exit = 0 }
+
+[class_provider_windows]
+source = "alternate.cb"
+run = { exit = 0 }
+
+[class_provider_conflict]
+source = "conflict.cb"
+reject = "CAT1006"
+
+[class_provider_redeclaration]
+source = "redeclared.cb"
+run = { exit = 0 }

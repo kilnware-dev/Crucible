@@ -1,0 +1,11 @@
+[integer_limit_visibility]
+source = "integer_limit_visibility.cb"
+run = { exit = 0 }
+
+[integer_limit_no_import]
+source = "integer_limit_no_import.cb"
+reject = "CAT1006"
+
+[integer_limit_include_only]
+source = "integer_limit_include_only.cb"
+reject = "CAT1006"

@@ -1,0 +1,26 @@
+fn choose(i32 n) -> i32 {
+    i32 result = 0;
+    switch (n) {
+        case 0: result = 2; fallthrough;
+        case 1: result += 5; break;
+        case 3: fallthrough;
+        case 4: result = 10; break;
+        default: result = 11; break;
+    }
+    return result;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    if (choose(0) != 7 || choose(1) != 5 || choose(3) != 10 ||
+        choose(4) != 10 || choose(9) != 11) { return 1; }
+    i32 i = 0;
+    i32 sum = 0;
+    while (i < 3) {
+        i += 1;
+        switch (i) { case 2: continue; default: sum += i; break; }
+    }
+    if (sum != 4) { return 2; }
+    switch ((i32)0) { case 0: { i32 local = 5; if (local != 5) { return 3; } } break; default: return 4; }
+    switch ((i32)1) { case 1: switch ((i32)2) { case 2: break; default: return 5; } break; default: return 6; }
+    switch ((i32)9) { case 1: return 7; }
+    return 0;
+}

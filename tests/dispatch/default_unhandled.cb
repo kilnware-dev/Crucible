@@ -1,9 +1,0 @@
-class failure {}
-fn operation() -> i32 | failure { return failure(); }
-fn forward() -> i32 {
-    operation() ?? {
-        case i32 value: return value;
-        default err: return err;
-    };
-}
-fn main() -> i32 { return forward(); }

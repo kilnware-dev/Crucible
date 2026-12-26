@@ -1,2 +1,0 @@
-extern "C" export namespace api {}
-fn main() -> i32 { return 0; }

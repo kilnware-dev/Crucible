@@ -1,0 +1,3 @@
+enum class status : u32;
+enum class status : i32 {}
+fn main(i32 argc, char** argv) -> i32 { return 0; }

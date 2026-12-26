@@ -1,0 +1,43 @@
+[character_types]
+source = "character_types.cb"
+run = { exit = 0 }
+
+[character_to_integer]
+source = "character_to_integer.cb"
+reject = "CAT1006"
+
+[integer_to_character]
+source = "integer_to_character.cb"
+reject = "CAT1006"
+
+[wchar_to_integer]
+source = "wchar_to_integer.cb"
+reject = "CAT1006"
+
+[dchar_to_integer]
+source = "dchar_to_integer.cb"
+reject = "CAT1006"
+
+[integer_to_wchar]
+source = "integer_to_wchar.cb"
+reject = "CAT1006"
+
+[integer_to_dchar]
+source = "integer_to_dchar.cb"
+reject = "CAT1006"
+
+[character_arithmetic]
+source = "character_arithmetic.cb"
+run = { exit = 0 }
+
+[wide_character_wrap]
+source = "wide_character_wrap.cb"
+run = { exit = 0 }
+
+[character_explicit_integer_operands]
+source = "character_explicit_integer_operands.cb"
+run = { exit = 0 }
+
+[integer_character_shift_count]
+source = "integer_character_shift_count.cb"
+run = { exit = 0 }

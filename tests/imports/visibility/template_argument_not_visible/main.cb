@@ -1,4 +1,0 @@
-include "generic.cb";
-include "type.cb";
-import "generic.cb";
-fn main() -> i32 { Box<Text> box; return 42; }

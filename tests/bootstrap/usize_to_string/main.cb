@@ -1,7 +1,0 @@
-include <std>;
-import <std>;
-
-fn main() -> i32 {
-    discard usize::to_string(123);
-    return 0;
-}

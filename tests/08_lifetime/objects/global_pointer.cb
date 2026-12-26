@@ -1,0 +1,15 @@
+namespace handles {
+    using handle = class Handle*;
+    mut handle instance = nullptr;
+    fn initialized() -> bool { return instance != nullptr; }
+    fn reset() { instance = nullptr; }
+    class Window {
+        fn ready(this) -> bool { return instance != nullptr; }
+    }
+}
+fn main(i32 argc, char** argv) -> i32 {
+    handles::Window window;
+    if (handles::initialized() || window.ready()) { return 1; }
+    handles::reset();
+    return 0;
+}

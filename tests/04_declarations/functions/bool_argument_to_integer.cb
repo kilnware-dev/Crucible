@@ -1,0 +1,2 @@
+fn accept(i32 n) {}
+fn main(i32 argc, char** argv) -> i32 { accept(true); return 0; }

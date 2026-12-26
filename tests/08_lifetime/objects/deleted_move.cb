@@ -1,0 +1,5 @@
+class Value {
+    fn Value() = default;
+    delete fn Value(Value$ source);
+}
+fn main(i32 argc, char** argv) -> i32 { Value a; Value b($a); return 0; }

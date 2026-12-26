@@ -1,0 +1,2 @@
+class Box { delete fn operator i32(this); }
+fn main(i32 argc, char** argv) -> i32 { Box box; return (i32)box; }

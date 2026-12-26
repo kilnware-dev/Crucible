@@ -1,0 +1,10 @@
+include "generic.cb";
+include "type.cb";
+import "generic.cb";
+import "type.cb";
+fn audit_result(i32 argc, char** argv) -> i32 { Box<Text> box; return 42; }
+
+fn main(i32 argc, char** argv) -> i32 {
+    if (audit_result(argc, argv) != 42) { return 1; }
+    return 0;
+}

@@ -1,2 +1,0 @@
-class Item { fn ~Item() {} }
-fn main() -> i32 { Item a; Item b; a = b; return 0; }

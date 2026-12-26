@@ -1,5 +1,0 @@
-class Cell {
-    i32 n;
-    fn write(this) { this.n = 42; }
-}
-fn main() -> i32 { Cell cell; cell.write(); return 0; }

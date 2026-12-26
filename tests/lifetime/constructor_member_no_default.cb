@@ -1,6 +1,0 @@
-class Inner {
-    i32 n;
-    fn Inner(i32 n) { this.n = n; }
-}
-class Outer { Inner member; fn Outer() = default; }
-fn main() -> i32 { Outer value; return 0; }

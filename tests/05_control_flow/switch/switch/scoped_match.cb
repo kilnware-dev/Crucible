@@ -1,0 +1,12 @@
+enum class Choice : u08 { first = 1, second = 2 }
+fn select(Choice value) -> i32 {
+    switch (value) {
+        case Choice::first: return 10;
+        case Choice::second: return 20;
+        default: return 0;
+    }
+}
+fn main(i32 argc, char** argv) -> i32 {
+    if (select(Choice::first) != 10 || select(Choice::second) != 20) { return 1; }
+    return 0;
+}

@@ -1,3 +1,0 @@
-dynamic fn call(i32 value) -> i32;
-fn wrong(i64 value) -> i32 { return 0; }
-fn main() -> i32 { call = &wrong; return 0; }

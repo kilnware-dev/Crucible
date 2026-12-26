@@ -1,0 +1,19 @@
+extern "C" mut i32 scope_direct;
+extern "C" mut i32 scope_direct = 7;
+extern "C" {
+    fn scope_read() -> i32 { return scope_direct; }
+    extern "system" {
+        dynamic fn system_call(i32 x) -> i32;
+        fn system_identity(i32 x) -> i32 { return x; }
+    }
+}
+fn native_identity(i32 x) -> i32 { return x; }
+dynamic fn native_call(i32 x) -> i32;
+fn main(i32 argc, char** argv) -> i32 {
+    scope_direct = 42;
+    if (scope_read() != 42) { return 1; }
+    system_call = &system_identity;
+    if (system_call(42) != 42) { return 2; }
+    native_call = &native_identity;
+    return native_call(42) - 42;
+}

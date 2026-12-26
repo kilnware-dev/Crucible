@@ -1,0 +1,26 @@
+fn right(i32 depth) ! var;
+
+fn left(i32 depth) ! var {
+    if (depth == 0) { raise (i32)7; }
+    right(depth - 1);
+}
+
+fn right(i32 depth) ! var {
+    if (depth == 0) { raise true; }
+    left(depth - 1);
+}
+
+fn check(i32 depth) -> i32 {
+    left(depth) ?? {
+        case i32 code: return code;
+        case bool value:
+            if (value) { return 11; }
+            return 12;
+    };
+    return 0;
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    if (check(2) != 7 || check(3) != 11) { return 1; }
+    return 0;
+}

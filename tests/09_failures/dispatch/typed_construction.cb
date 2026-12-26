@@ -1,0 +1,43 @@
+extern "C" fn puts(char* text) -> discard i32;
+
+class invalid_dimensions {}
+class unavailable {}
+
+class First {
+    fn First() {}
+    fn ~First() { puts("first"); }
+}
+class Second {
+    fn Second() {}
+    fn ~Second() { puts("second"); }
+}
+class Broken {
+    fn Broken() ! unavailable { raise unavailable(); }
+    fn ~Broken() { puts("broken"); }
+}
+class Owner {
+    First first;
+    Second second;
+    Broken broken;
+    fn Owner() ! unavailable {}
+    fn ~Owner() { puts("owner"); }
+}
+class Window {
+  public:
+    i32 width;
+    fn Window(i32 width) ! invalid_dimensions | unavailable {
+        if (width <= 0) { raise invalid_dimensions(); }
+        if (width == 1) { raise unavailable(); }
+        this.width = width;
+    }
+}
+fn forward() ! invalid_dimensions | unavailable {
+    Window unused(0);
+}
+fn main(i32 argc, char** argv) -> i32 {
+    forward() ?? { case invalid_dimensions: yield; case unavailable: return 1; };
+    Window value = Window(2) ?? { case invalid_dimensions: return 2; case unavailable: return 3; };
+    if (value.width != 2) { return 4; }
+    discard Owner() ?? { case unavailable: puts("handler"); return 0; };
+    return 5;
+}

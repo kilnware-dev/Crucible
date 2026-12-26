@@ -1,0 +1,1 @@
+fn main(i32 argc, char** argv) -> i32 { i32 n = 0; i32 result = n ? (i32)1 : (i32)2; return result; }

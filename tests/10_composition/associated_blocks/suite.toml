@@ -1,0 +1,99 @@
+[constructor]
+source = "constructor.cb"
+run = { exit = 0 }
+
+[factory_return]
+source = "factory_return.cb"
+run = { exit = 0 }
+
+[standalone_order]
+source = "standalone_order.cb"
+run = { exit = 0 }
+
+[nested]
+source = "nested.cb"
+run = { exit = 0 }
+
+[parser]
+source = "parser.cb"
+run = { exit = 0 }
+
+[early_return]
+source = "early_return.cb"
+run = { exit = 0 }
+
+[loop_exit]
+source = "loop_exit.cb"
+run = { exit = 0 }
+
+[short_circuit]
+source = "short_circuit.cb"
+run = { exit = 0 }
+
+[void_operand]
+source = "void_operand.cb"
+reject = "CAT1006"
+
+[scalar_operand]
+source = "scalar_operand.cb"
+reject = "CAT1006"
+
+[borrowed_operand]
+source = "borrowed_operand.cb"
+reject = "CAT1006"
+
+[pointer_operand]
+source = "pointer_operand.cb"
+reject = "CAT1006"
+
+[private_member]
+source = "private_member.cb"
+reject = "CAT1006"
+
+[private_field]
+source = "private_field.cb"
+reject = "CAT1006"
+
+[outside_this]
+source = "outside_this.cb"
+reject = "CAT1006"
+
+[immutable_alias]
+source = "immutable_alias.cb"
+reject = "CAT1006"
+
+[value_exit]
+source = "value_exit.cb"
+run = { exit = 0 }
+
+[explicit_destruction]
+source = "explicit_destruction.cb"
+reject = "CAT1006"
+
+[relocation]
+source = "relocation.cb"
+reject = "CAT1006"
+
+[borrow_argument]
+source = "borrow_argument.cb"
+run = { exit = 0 }
+
+[chain]
+source = "chain.cb"
+run = { exit = 0 }
+
+[failure_exit]
+source = "failure_exit.cb"
+run = { exit = 0 }
+
+[reference_operand]
+source = "reference_operand.cb"
+reject = "CAT1006"
+
+[missing_declaration_semicolon]
+source = "missing_declaration_semicolon.cb"
+reject = "CAT1003"
+
+[retained_raise_cleanup]
+source = "retained_raise_cleanup.cb"
+run = { exit = 0 }

@@ -1,0 +1,20 @@
+old_test_id	new_test_id	action
+11_modules/imports/nested_class_stdlib	15_library/containers/nested_class_stdlib	move
+12_generics/concepts/concept_satisfied	15_library/formatting/concept_satisfied	move
+12_generics/concepts/concept_missing	15_library/formatting/concept_missing	move
+12_generics/concepts/concept_wrong_return	15_library/formatting/concept_wrong_return	move
+12_generics/concepts/concept_mutable	15_library/formatting/concept_mutable	move
+12_generics/concepts/concept_private	15_library/formatting/concept_private	move
+12_generics/concepts/concept_static	15_library/formatting/concept_static	move
+12_generics/concepts/concept_static_primitive	15_library/formatting/concept_static_primitive	move
+12_generics/concepts/concept_wrong_error	15_library/formatting/concept_wrong_error	move
+09_failures/inference/discarded_meta_returns_and_raises	13_compile_time/meta/discarded_meta_returns_and_raises	move
+10_composition/lambdas/generic	12_generics/lambdas/generic	move
+10_composition/lambdas/generic_callable	12_generics/lambdas/generic_callable	move
+10_composition/lambdas/closure_construction	12_generics/lambdas/closure_construction	move
+10_composition/lambdas/capturing_default_rejected	12_generics/lambdas/capturing_default_rejected	move
+09_failures/inference/concept_any_failure	12_generics/concepts/concept_any_failure	move
+02_values/enumerations/enum_shift_width	02_values/enumerations/enum_shift_result_out_of_range	rename
+11_modules/imports/class_provider/class_provider_hidden_definition		remove duplicate: Same provider, visibility and by-value failure as hidden_layout_diagnostic; remove duplicate registration and source.
+13_compile_time/intrinsics/overloads_and_address		remove duplicate: Duplicate population_count overload test, with no address formation despite name; first case and address case already cover it.
+02_values/literals/floating_literal_wrong_context	02_values/literals/fractional_literal_integer_rejected	rename

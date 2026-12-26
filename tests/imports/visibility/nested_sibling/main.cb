@@ -1,6 +1,0 @@
-module outer {
-    module left { include "left.cb"; import "left.cb"; }
-    module right { include "right.cb"; import "right.cb"; }
-}
-import <outer::right>;
-fn main() -> i32 { return value(); }

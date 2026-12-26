@@ -1,0 +1,20 @@
+include <std>;
+import <std::io>;
+
+concept Windows { typename std::platform::Windows; }
+concept Linux { typename std::platform::Linux; }
+meta if (Windows) {
+    fn expected_size() -> usize { return #sizeof(usize); }
+} else if (Linux) {
+    fn expected_size() -> usize { return #sizeof(i32); }
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    std::io::sink output;
+    std::io::source input;
+    std::io::file file;
+    if (#sizeof(std::io::file) != expected_size()) { return 1; }
+    if (#sizeof(std::io::source) != expected_size()) { return 2; }
+    if (#sizeof(std::io::sink) != expected_size()) { return 3; }
+    return 0;
+}

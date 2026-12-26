@@ -1,0 +1,5 @@
+fn main(i32 argc, char** argv) -> i32 {
+    i32 n = 0;
+    switch (n) { case n: break; }
+    return 0;
+}
