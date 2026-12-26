@@ -1,4 +1,4 @@
-import <platform::chrono>;
+import "platform/main.cb";
 
 namespace std {
     // All values use integer nanoseconds. Clock domains are distinct.
@@ -32,10 +32,10 @@ namespace std {
         timepoint last;
     }
     export fn monotonic_now() -> timepoint {
-        return timepoint(platform::monotonic_nanoseconds());
+        return timepoint(monotonic_nanoseconds());
     }
 
     export fn utc_now() -> timestamp {
-        return timestamp(platform::utc_nanoseconds());
+        return timestamp(utc_nanoseconds());
     }
 }

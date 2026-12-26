@@ -1,11 +1,15 @@
 
 include <clib>;
-
-meta if (concept { typename std::platform::Windows; }) {
-    include "platform/win32/main.cb";
+concept Windows { typename std::platform::Windows; }
+concept Linux { typename std::platform::Linux; }
+include "platform/main.cb";
+meta if (Windows) {
+    include "atomic.cb";
+    include "thread.cb";
+    include "lib.cb";
+    include "platform/desktop.cb";
 }
 
-include "atomic.cb";
 include "bytes.cb";
 include "chrono.cb";
 include "cli.cb";
@@ -14,14 +18,11 @@ include "error.cb";
 include "filesystem/main.cb";
 include "math/main.cb";
 include "memory.cb";
-include "thread.cb";
-include "lib.cb";
 include "limits.cb";
 include "numbers.cb";
 include "optional.cb";
 include "span.cb";
 include "string.cb";
-include "string_view.cb";
 include "vector.cb";
 
 
@@ -31,16 +32,31 @@ module std {
         import "limits.cb";
     }
     module cli {
-    	import "cli.cb";
+        import "cli.cb";
     }
-    module thread {
-        import "thread.cb";
+    meta if (Windows) {
+        module thread {
+            import "thread.cb";
+        }
+        module stop_token {
+            import "thread.cb";
+        }
+        module this_thread {
+            import "thread.cb";
+        }
+        module atomic {
+            import "atomic.cb";
+        }
+        module desktop {
+            import "platform/desktop.cb";
+        }
+        module lib {
+            import "lib.cb";
+        }
+        module io {}
     }
     module chrono {
         import "chrono.cb";
-    }
-    module atomic {
-        import "atomic.cb";
     }
     module concepts {
         import "concepts.cb";
@@ -54,19 +70,13 @@ module std {
     module memory {
         import "memory.cb";
     }
-    module desktop {
-        import <platform::desktop>;
-    }
-    module lib {
-        import "lib.cb";
-    }
-    module io {
-        import <platform::io>;
-    }
     module bytes {
         import "bytes.cb";
     }
     module string {
+        import "string.cb";
+    }
+    module string_view {
         import "string.cb";
     }
     module vector {

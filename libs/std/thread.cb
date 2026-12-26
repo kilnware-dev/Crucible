@@ -2,13 +2,14 @@ import <std::atomic>;
 import <std::chrono>;
 import <std::memory>;
 import <std::error>;
-import <platform::thread>;
 import <clib>;
+import "platform/main.cb";
 
 namespace std {
     // All list traversal and changes to executing_thread take place under the
     // state lock. A removed executing node has its own independent reference.
     using stop_action = (fn(mut void*) -> void)*;
+
     class stop_node {
         mut stop_node* next;
         mut void* context;
@@ -17,6 +18,24 @@ namespace std {
         u32 references;
         u32 running;
         u32 executing_thread;
+
+        fn retain(mut this) {
+            // The registration owns one reference; only its single execution
+            // can acquire the second.
+            mut u32& count = this.references;
+            discard atomic::fetch_add<u32>(@count, 1, atomic::order::relaxed);
+        }
+
+        fn release(mut this) {
+            mut u32& count = this.references;
+            if (atomic::fetch_sub<u32>(@count, 1, atomic::order::acq_rel) == 1) {
+                stop_action dispose = this.dispose;
+                dispose(this.context);
+                mut stop_node* storage = &this;
+                discard $*storage;
+                free(storage);
+            }
+        }
     }
 
     class stop_state {
@@ -26,206 +45,254 @@ namespace std {
         u32 locked;
         u32 requested;
         mut stop_node* first;
-    }
 
-    // @GPT : This should be a generic for any creation (including arrays), and NOT ABORT wth
-    fn create_stop_state() -> mut stop_state* {
-        mut stop_state* state = nullptr;
-        std::malloc(#sizeof(stop_state), #alignof(stop_state)) ?? {
-            case mut void* storage: { state = (mut stop_state*)storage; yield; }
-            case allocation_failure: { clib::abort(); yield; }
-        };
-        new stop_state() @ (state);
-        return state;
-    }
-
-    // @GPT : Dont randomly fucking abort
-    fn retain_stop_state(mut stop_state* state) {
-        if (state == nullptr) { return; }
-        mut u32& count = state->references;
-        if (atomic::fetch_add<u32>(@count, 1, atomic::order::relaxed) == 0xffffffff) { clib::abort(); }
-    }
-
-    fn release_stop_state(mut stop_state* state) {
-        if (state == nullptr) { return; }
-        mut u32& count = state->references;
-        if (atomic::fetch_sub<u32>(@count, 1, atomic::order::acq_rel) == 1) {
-            discard $*state;
-            std::free(state);
+        fn lock(mut this) {
+            mut u32& flag = this.locked;
+            while (atomic::exchange<u32>(@flag, 1, atomic::order::acquire) != 0) {
+                atomic::wait<u32>(flag, 1, atomic::order::relaxed);
+            }
         }
-    }
 
-    fn retain_stop_source(mut stop_state* state) {
-        if (state == nullptr) { return; }
-        retain_stop_state(state);
-        mut u32& count = state->sources;
-        if (atomic::fetch_add<u32>(@count, 1, atomic::order::relaxed) == 0xffffffff) { clib::abort(); }
-    }
-
-    fn release_stop_source(mut stop_state* state) {
-        if (state == nullptr) { return; }
-        mut u32& count = state->sources;
-        discard atomic::fetch_sub<u32>(@count, 1, atomic::order::release);
-        release_stop_state(state);
-    }
-
-    fn lock_stop_state(mut stop_state* state) {
-        mut u32& flag = state->locked;
-        while (atomic::exchange<u32>(@flag, 1, atomic::order::acquire) != 0) {
-            atomic::wait<u32>(flag, 1, atomic::order::relaxed);
+        fn unlock(mut this) {
+            mut u32& flag = this.locked;
+            atomic::store<u32>(@flag, 0, atomic::order::release);
+            atomic::notify_one(flag);
         }
-    }
-    // @GPT : these should all be members
-    fn unlock_stop_state(mut stop_state* state) {
-        mut u32& flag = state->locked;
-        atomic::store<u32>(@flag, 0, atomic::order::release);
-        atomic::notify_one(flag);
-    }
 
-    fn retain_stop_node(mut stop_node* node) {
-        mut u32& count = node->references;
-        if (atomic::fetch_add<u32>(@count, 1, atomic::order::relaxed) == 0xffffffff) { clib::abort(); }
-    }
-
-    fn release_stop_node(mut stop_node* node) {
-        mut u32& count = node->references;
-        if (atomic::fetch_sub<u32>(@count, 1, atomic::order::acq_rel) == 1) {
-            stop_action dispose = node->dispose;
-            dispose(node->context);
-            discard $*node;
-            std::free(node);
+        fn stop_requested(this) -> bool {
+            u32& requested = this.requested;
+            return atomic::load(requested, atomic::order::acquire) != 0;
         }
-    }
 
-    fn stop_requested_state(stop_state* state) -> bool {
-        if (state == nullptr) { return false; }
-        u32& requested = state->requested;
-        return atomic::load(requested, atomic::order::acquire) != 0;
-    }
-
-    fn request_stop_state(mut stop_state* state) -> bool {
-        if (state == nullptr) { return false; }
-        retain_stop_state(state);
-        lock_stop_state(state);
-        if (stop_requested_state(state)) {
-            unlock_stop_state(state);
-            release_stop_state(state);
-            return false;
+        fn request_stop(mut this) -> bool {
+            @this.retain();
+            @this.lock();
+            if (this.stop_requested()) {
+                @this.unlock();
+                @this.release();
+                return false;
+            }
+            mut u32& requested = this.requested;
+            atomic::store<u32>(@requested, 1, atomic::order::release);
+            while (this.first != nullptr) {
+                mut stop_node* node = this.first;
+                this.first = node->next;
+                node->next = nullptr;
+                @node->retain();
+                node->executing_thread = native_thread_id();
+                mut u32& running = node->running;
+                atomic::store<u32>(@running, 1, atomic::order::release);
+                @this.unlock();
+                stop_action callback = node->invoke;
+                callback(node->context);
+                @this.lock();
+                node->executing_thread = 0;
+                atomic::store<u32>(@running, 0, atomic::order::release);
+                atomic::notify_all(running);
+                @this.unlock();
+                @node->release();
+                @this.lock();
+            }
+            @this.unlock();
+            @this.release();
+            return true;
         }
-        mut u32& requested = state->requested;
-        atomic::store<u32>(@requested, 1, atomic::order::release);
-        while (state->first != nullptr) {
-            mut stop_node* node = state->first;
-            state->first = node->next;
-            node->next = nullptr;
-            retain_stop_node(node);
-            node->executing_thread = platform::native_thread_id();
-            mut u32& running = node->running;
-            atomic::store<u32>(@running, 1, atomic::order::release);
-            unlock_stop_state(state);
+
+        fn register_node(mut this, mut stop_node* node) {
+            @this.lock();
+            if (!this.stop_requested()) {
+                node->next = this.first;
+                this.first = node;
+                @this.unlock();
+                return;
+            }
+            @this.unlock();
+            // A late registration runs synchronously before construction returns.
             stop_action callback = node->invoke;
             callback(node->context);
-            lock_stop_state(state);
-            node->executing_thread = 0;
-            atomic::store<u32>(@running, 0, atomic::order::release);
-            atomic::notify_all(running);
-            unlock_stop_state(state);
-            release_stop_node(node);
-            lock_stop_state(state);
         }
-        unlock_stop_state(state);
-        release_stop_state(state);
-        return true;
-    }
 
-    fn register_stop_node(mut stop_state* state, mut stop_node* node) {
-        if (state == nullptr) { return; }
-        lock_stop_state(state);
-        if (!stop_requested_state(state)) {
-            node->next = state->first;
-            state->first = node;
-            unlock_stop_state(state);
-            return;
-        }
-        unlock_stop_state(state);
-        // A late registration runs synchronously before construction returns.
-        stop_action callback = node->invoke;
-        callback(node->context);
-    }
-
-    fn unregister_stop_node(mut stop_state* state, mut stop_node* node) {
-        if (state == nullptr) { return; }
-        lock_stop_state(state);
-        mut stop_node* previous = nullptr;
-        mut stop_node* current = state->first;
-        while (current != nullptr) {
-            if (current == node) {
-                if (previous == nullptr) { state->first = current->next; }
-                else { previous->next = current->next; }
-                node->next = nullptr;
-                break;
+        fn unregister_node(mut this, mut stop_node* node) {
+            @this.lock();
+            mut stop_node* previous = nullptr;
+            mut stop_node* current = this.first;
+            while (current != nullptr) {
+                if (current == node) {
+                    if (previous == nullptr) { this.first = current->next; }
+                    else { previous->next = current->next; }
+                    node->next = nullptr;
+                    break;
+                }
+                previous = current;
+                current = current->next;
             }
-            previous = current;
-            current = current->next;
+            bool executing_here = node->executing_thread == native_thread_id();
+            @this.unlock();
+            if (!executing_here) {
+                u32& running = node->running;
+                atomic::wait<u32>(running, 1, atomic::order::acquire);
+            }
         }
-        bool executing_here = node->executing_thread == platform::native_thread_id();
-        unlock_stop_state(state);
-        if (!executing_here) {
-            u32& running = node->running;
-            atomic::wait<u32>(running, 1, atomic::order::acquire);
+
+        fn retain(mut this) {
+            mut u32& count = this.references;
+            u32 expected = atomic::load(count, atomic::order::relaxed);
+            while (true) {
+                // A wrapped count could let another thread destroy a live state.
+                if (expected == 0xffffffff) {
+                    clib::abort();
+                    return;
+                }
+                if (atomic::compare_exchange<u32>(@count, @expected, expected + 1,
+                    atomic::order::relaxed, atomic::order::relaxed)) {
+                    return;
+                }
+            }
         }
+
+        fn release(mut this) {
+            mut u32& count = this.references;
+            if (atomic::fetch_sub<u32>(@count, 1, atomic::order::acq_rel) == 1) {
+                mut stop_state* storage = &this;
+                discard $*storage;
+                free(storage);
+            }
+        }
+
+        fn retain_source(mut this) {
+            @this.retain();
+            // Each source already owns a state reference, so this cannot overflow
+            // after a successful retain of the total reference count.
+            mut u32& count = this.sources;
+            discard atomic::fetch_add<u32>(@count, 1, atomic::order::relaxed);
+        }
+
+        fn release_source(mut this) {
+            mut u32& count = this.sources;
+            discard atomic::fetch_sub<u32>(@count, 1, atomic::order::release);
+            @this.release();
+        }
+    }
+
+    // @GPT: General typed construction/destruction (including arrays)
+    // remains pending. Thread construction raises allocation failures.
+    export class thread_creation_failure {
+        u32 code;
+        fn thread_creation_failure(u32 code) : this.code = code {}
+    }
+
+    template<typename value_t>
+    class raw_thread_deleter {
+        fn operator()(this, mut value_t* storage) {
+            free(storage);
+        }
+    }
+
+    class stop_source_deleter {
+        fn operator()(this, mut stop_state* state) {
+            @state->release_source();
+        }
+    }
+    template<typename value_t>
+    fn allocate_thread_storage() -> mut value_t* ! allocation_failure {
+        malloc(#sizeof(value_t), #alignof(value_t)) ?? {
+            case mut void* storage: return (mut value_t*)storage;
+            case allocation_failure failure: raise $failure;
+        };
+    }
+
+    fn create_stop_state() -> mut stop_state* ! allocation_failure {
+        mut stop_state* state = allocate_thread_storage<stop_state>();
+        new stop_state() @ (state);
+        return state;
     }
 
     export class stop_token {
       public:
         fn stop_token() {}
-        fn stop_token(mut stop_state* state) : this.state = state { retain_stop_state(state); }
-        fn stop_token(stop_token& source) : this.state = source.state { retain_stop_state(this.state); }
-        fn ~stop_token() { release_stop_state(this.state); }
-        // @GPT : Respect clang format ; use some spacing
-        fn stop_requested(this) -> bool { return stop_requested_state(this.state); }
+        fn stop_token(mut stop_state* state) : this.state = state {
+            if (state != nullptr) { @state->retain(); }
+        }
+
+        fn stop_token(stop_token& source) : this.state = source.state {
+            if (this.state != nullptr) { @this.state->retain(); }
+        }
+
+        fn ~stop_token() {
+            if (this.state != nullptr) { @this.state->release(); }
+        }
+
+        fn stop_requested(this) -> bool {
+            return this.state != nullptr && this.state->stop_requested();
+        }
+
         fn stop_possible(this) -> bool {
             if (this.state == nullptr) { return false; }
-            if (stop_requested_state(this.state)) { return true; }
             u32& sources = this.state->sources;
-            return atomic::load(sources, atomic::order::acquire) != 0;
+            if (atomic::load(sources, atomic::order::acquire) != 0) { return true; }
+            // Read the permanent flag last: the last source may have
+            // requested stop just before releasing its source reference.
+            return this.state->stop_requested();
         }
-        fn shared_state(this) -> mut stop_state* { return this.state; }
+
+        // The token grants registration, not access to the mutable state.
+        fn register_node(this, mut stop_node* node) {
+            if (this.state != nullptr) {
+                @this.state->register_node(node);
+            }
+        }
+
+        fn unregister_node(this, mut stop_node* node) {
+            if (this.state != nullptr) {
+                @this.state->unregister_node(node);
+            }
+        }
       private:
         mut stop_state* state;
     }
 
     export class stop_source {
       public:
-        fn stop_source() : this.state = create_stop_state() {}
-        fn stop_source(stop_source& source) : this.state = source.state { retain_stop_source(this.state); }
-        fn stop_source(mut stop_state* state) : this.state = state { retain_stop_source(state); }
-        fn ~stop_source() { release_stop_source(this.state); }
-        fn get_token(this) -> stop_token { return stop_token(this.state); }
-        fn stop_requested(this) -> bool { return stop_requested_state(this.state); }
-        fn request_stop(this) -> bool { return request_stop_state(this.state); }
+        fn stop_source() ! allocation_failure : this.state = create_stop_state() {}
+        fn stop_source(stop_source& source) : this.state = source.state {
+            if (this.state != nullptr) { @this.state->retain_source(); }
+        }
+
+        fn stop_source(mut stop_state* state) : this.state = state {
+            if (state != nullptr) { @state->retain_source(); }
+        }
+
+        fn ~stop_source() {
+            if (this.state != nullptr) { @this.state->release_source(); }
+        }
+
+        fn get_token(this) -> stop_token {
+            return stop_token(this.state);
+        }
+
+        fn stop_requested(this) -> bool {
+            return this.state != nullptr && this.state->stop_requested();
+        }
+
+        fn request_stop(this) -> bool {
+            return this.state != nullptr && @this.state->request_stop();
+        }
       private:
         mut stop_state* state;
-    } // @GPT : Geez use some newlines everywhere
+    }
 
     export template<typename callback_t>
     class stop_callback {
       public:
-        fn stop_callback(stop_token& token, callback_t callback) {
-            this.state = token.shared_state();
-            retain_stop_state(this.state);
-            mut callback_t* storage = nullptr;
-            // @GPT : newlines, dont abort, creation should be create and delete templated with amount argument
-            std::malloc(#sizeof(callback_t), #alignof(callback_t)) ?? {
-                case mut void* memory: { storage = (mut callback_t*)memory; yield; }
-                case allocation_failure: { clib::abort(); yield; }
-            };
+        fn stop_callback(stop_token& token, callback_t callback) ! allocation_failure | var
+            : this.token = stop_token(token) {
+            if (!token.stop_possible()) { return; }
+
+            mut callback_t* storage = allocate_thread_storage<callback_t>();
+            unique<callback_t, raw_thread_deleter<callback_t>> raw(storage);
             new callback_t($callback) @ (storage);
-            mut stop_node* node = nullptr;
-            std::malloc(#sizeof(stop_node), #alignof(stop_node)) ?? {
-                case mut void* memory: { node = (mut stop_node*)memory; yield; }
-                case allocation_failure: { clib::abort(); yield; }
-            };
+            unique<callback_t> action_owner(@raw.release());
+            mut stop_node* node = allocate_thread_storage<stop_node>();
             new stop_node() @ (node);
             node->references = 1;
             node->context = storage;
@@ -237,21 +304,25 @@ namespace std {
             stop_action dispose = [](mut void* context) {
                 mut callback_t* value = (mut callback_t*)context;
                 discard $*value;
-                std::free(value);
+                free(value);
             };
             node->invoke = invoke;
             node->dispose = dispose;
             this.node = node;
-            register_stop_node(this.state, node);
+            discard @action_owner.release();
+            this.token.register_node(node);
         }
+
         delete fn stop_callback(stop_callback& other);
+
         fn ~stop_callback() {
-            unregister_stop_node(this.state, this.node);
-            release_stop_node(this.node);
-            release_stop_state(this.state);
+            if (this.node == nullptr) { return; }
+            this.token.unregister_node(this.node);
+            @this.node->release();
         }
+
       private:
-        mut stop_state* state;
+        stop_token token;
         mut stop_node* node;
     }
 }
@@ -259,117 +330,143 @@ namespace std {
 namespace std {
     template<typename callable_t>
     class thread_payload {
-        fn thread_payload(mut stop_state* state, callable_t$ callable)
+        fn thread_payload(mut stop_state* state, callable_t$ callable) ! var
             : this.token = stop_token(state), this.callable = $callable {}
         stop_token token;
         callable_t callable;
     }
 
     template<typename callable_t>
-    fn start_thread(mut stop_state* state, mut u32& id, callable_t$ callable) -> platform::thread_handle {
-        mut thread_payload<callable_t>* data = nullptr;
-        std::malloc(
-            #sizeof(thread_payload<callable_t>), #alignof(thread_payload<callable_t>)) ?? {
-            case mut void* memory: { data = (mut thread_payload<callable_t>*)memory; yield; }
-            case allocation_failure: { clib::abort(); yield; }
-        };
+    fn start_thread(mut stop_state* state, mut u32& id, callable_t$ callable) -> thread_handle ! allocation_failure | thread_creation_failure | var {
+        mut thread_payload<callable_t>* data = allocate_thread_storage<thread_payload<callable_t>>();
+        unique<thread_payload<callable_t>, raw_thread_deleter<thread_payload<callable_t>>> raw(data);
         new thread_payload<callable_t>(state, $callable) @ (data);
-        mut platform::thread_packet* packet = nullptr;
-        std::malloc(#sizeof(platform::thread_packet), #alignof(platform::thread_packet)) ?? {
-            case mut void* memory: { packet = (mut platform::thread_packet*)memory; yield; }
-            case allocation_failure: { clib::abort(); yield; }
-        };
-        new platform::thread_packet() @ (packet);
+        unique<thread_payload<callable_t>> data_owner(@raw.release());
+        mut thread_packet* packet = allocate_thread_storage<thread_packet>();
+        new thread_packet() @ (packet);
         packet->data = data;
-        platform::thread_action invoke = [](mut void* context) {
+        thread_action invoke = [](mut void* context) {
             mut thread_payload<callable_t>* data = (mut thread_payload<callable_t>*)context;
             callable_t& action = data->callable;
             stop_token token(data->token);
             action($token);
             discard $*data;
-            std::free(data);
+            free(data);
         };
         packet->invoke = invoke;
-        platform::thread_handle handle = platform::start_native_thread(packet, @id);
+        // The native entry may run immediately and consume both allocations.
+        discard @data_owner.release();
+        mut u32 code = 0;
+        thread_handle handle = start_native_thread(packet, @id, @code);
         if (handle == nullptr) {
             discard $*packet;
-            std::free(packet);
+            free(packet);
             discard $*data;
-            std::free(data);
-            clib::abort();
+            free(data);
+            raise thread_creation_failure(code);
         }
         return handle;
     }
     export class thread {
       public:
-        fn thread() {}
+        fn thread() : this.handle = nullptr {}
 
         template<typename callable_t>
-        fn thread(callable_t callable) {
-            this.state = create_stop_state();
+        fn thread(callable_t callable) ! allocation_failure | thread_creation_failure | var {
+            unique<stop_state, stop_source_deleter> state(create_stop_state());
             mut u32& id = this.id;
-            this.handle = start_thread<callable_t>(this.state, @id, $callable);
+            this.handle = start_thread<callable_t>(@state.get(), @id, $callable);
+            this.state = @state.release();
         }
-        // @GPT : what is this first_t second_t witchery what the heck
+        // @GPT: Replace the fixed-arity forms when general argument-pack
+        // storage and invocation are specified (§13.7).
         template<typename callable_t, typename first_t>
-        fn thread(callable_t callable, first_t first) {
+        fn thread(callable_t callable, first_t first) ! allocation_failure | thread_creation_failure | var {
             var bound = [$callable, $first](stop_token token) { callable($token, first); };
-            this.state = create_stop_state();
+            unique<stop_state, stop_source_deleter> state(create_stop_state());
             mut u32& id = this.id;
-            this.handle = start_thread(this.state, @id, $bound);
+            this.handle = start_thread(@state.get(), @id, $bound);
+            this.state = @state.release();
         }
 
         template<typename callable_t, typename first_t, typename second_t>
-        fn thread(callable_t callable, first_t first, second_t second) {
+        fn thread(callable_t callable, first_t first, second_t second) ! allocation_failure | thread_creation_failure | var {
             var bound = [$callable, $first, $second](stop_token token) { callable($token, first, second); };
-            this.state = create_stop_state();
+            unique<stop_state, stop_source_deleter> state(create_stop_state());
             mut u32& id = this.id;
-            this.handle = start_thread(this.state, @id, $bound);
+            this.handle = start_thread(@state.get(), @id, $bound);
+            this.state = @state.release();
         }
 
         delete fn thread(thread& other);
         fn ~thread() {
             if (this.handle != nullptr) {
-                discard request_stop_state(this.state);
-                platform::join_native_thread(this.handle, this.id);
+                discard this.request_stop();
+                join_native_thread(this.handle, this.id);
             }
-            release_stop_source(this.state);
+            if (this.state != nullptr) { @this.state->release_source(); }
         }
 
-        fn joinable(this) -> bool { return this.handle != nullptr; }
-        fn get_id(this) -> u32 { return this.id; }
-        fn native_handle(this) -> platform::thread_handle { return this.handle; }
-        fn get_stop_token(this) -> stop_token { return stop_token(this.state); }
-        fn get_stop_source(this) -> stop_source { return stop_source(this.state); }
-        fn request_stop(this) -> bool { return request_stop_state(this.state); }
+        fn joinable(this) -> bool {
+            return this.handle != nullptr;
+        }
+
+        fn get_id(this) -> u32 {
+            return this.id;
+        }
+
+        fn native_handle(this) -> thread_handle {
+            return this.handle;
+        }
+
+        fn get_stop_token(this) -> stop_token {
+            return stop_token(this.state);
+        }
+
+        fn get_stop_source(this) -> stop_source {
+            return stop_source(this.state);
+        }
+
+        fn request_stop(this) -> bool {
+            return this.state != nullptr && @this.state->request_stop();
+        }
 
         fn join(mut this) {
             if (this.handle == nullptr) { clib::abort(); }
-            platform::join_native_thread(this.handle, this.id);
+            join_native_thread(this.handle, this.id);
             this.handle = nullptr;
             this.id = 0;
         }
 
         fn detach(mut this) {
             if (this.handle == nullptr) { clib::abort(); }
-            platform::detach_native_thread(this.handle);
+            detach_native_thread(this.handle);
             this.handle = nullptr;
             this.id = 0;
         }
 
-        fn hardware_concurrency() -> u32 { return platform::native_hardware_concurrency(); }
+        fn hardware_concurrency() -> u32 {
+            return native_hardware_concurrency();
+        }
 
       private:
-        // @GPT : there is litterally a standard handle
-        platform::thread_handle handle;
+        thread_handle handle;
         u32 id;
         mut stop_state* state;
     }
 
-    // @GPT : this should be a free function no ? std::this_thread::sleep and std::this_thread::id() or something
-    export fn current_thread_id() -> u32 { return platform::native_thread_id(); }
-    export fn yield_thread() { platform::yield_native_thread(); }
+}
+
+namespace std::this_thread {
+    export fn current_thread_id() -> u32 {
+        return native_thread_id();
+    }
+
+    export fn yield_thread() {
+        yield_native_thread();
+    }
+
     export fn sleep_for(duration interval) {
-        platform::sleep_native_thread(interval.nanoseconds());
+        sleep_native_thread(interval.nanoseconds());
     }
 }

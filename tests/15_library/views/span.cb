@@ -14,9 +14,9 @@ fn exercise() -> i32 | std::allocation_failure | std::overflow | std::out_of_ran
     std::span<i32> slice = @view.subspan(1, 2) ?? std::span<i32>;
     i32& first = slice.at(0) ?? (i32&);
     if (first != 9 || slice.size() != 2) { return 3; }
-    if (slice.end() != slice.begin() + 2) { return 4; }
+    if (slice.data() != &values[1]) { return 4; }
     std::span<i32> empty;
-    if (!empty.empty() || empty.begin() != empty.end()) { return 5; }
+    if (!empty.empty()) { return 5; }
     std::vector<i32> stored;
     @stored.push_back(8) ?? void;
     std::span<i32> borrowed(@stored);

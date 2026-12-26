@@ -6,7 +6,6 @@ import <std::string>;
 import <std::vector>;
 import <std::numbers>;
 import <std::io>;
-import <platform>;
 
 fn main(i32 argc, char** argv) -> i32 {
     std::io::file file;

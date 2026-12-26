@@ -1,9 +1,27 @@
 import <windows>;
 
+namespace std {
+    export class handle {
+      public:
+        fn handle() {}
 
-namespace std::platform {
-	
-	export class handle {
-		win32::HANDLE value;
-	}
+        fn handle(win32::HANDLE value) : this.value = value {}
+
+        fn get(this) -> win32::HANDLE {
+            return this.value;
+        }
+
+        fn empty(this) -> bool {
+            return this.value == nullptr;
+        }
+
+        // This is a borrowed designation, not an owning resource.
+        // Replacing it neither closes the previous value nor adopts ownership.
+        fn set(mut this, win32::HANDLE value) {
+            this.value = value;
+        }
+
+      private:
+        win32::HANDLE value;
+    }
 }

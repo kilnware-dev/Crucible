@@ -1,8 +1,8 @@
 import <windows>;
 import <clib>;
 import "memory.cb";
-
-namespace std::platform {
+// Private native bridge selected by platform/main.cb.
+namespace std {
     export using thread_handle = win32::HANDLE;
     export using thread_action = (fn(mut void*) -> void)*;
 
@@ -22,15 +22,18 @@ namespace std::platform {
         return 0;
     }
 
-    export fn start_native_thread(mut thread_packet* packet, mut u32& id) -> thread_handle {
-        return win32::CreateThread(nullptr, 0, &thread_entry, packet, 0, &id);
+    export fn start_native_thread(mut thread_packet* packet, mut u32& id, mut u32& code) -> thread_handle {
+        thread_handle handle = win32::CreateThread(nullptr, 0, &thread_entry, packet, 0, &id);
+        code = 0;
+        if (handle == nullptr) { code = (u32)win32::GetLastError(); }
+        return handle;
     }
 
     export fn join_native_thread(thread_handle handle, u32 id) {
         if (id == win32::GetCurrentThreadId()) {
             clib::abort();
         }
-        if (win32::WaitForSingleObject(handle, (u32)0xffffffff) != 0) {
+        if (win32::WaitForSingleObject(handle, win32::INFINITE) != win32::WAIT_OBJECT_0) {
             clib::abort();
         }
         if (win32::CloseHandle(handle) == win32::BOOL::FALSE) {
@@ -49,7 +52,7 @@ namespace std::platform {
     }
 
     export fn native_hardware_concurrency() -> u32 {
-        return win32::GetActiveProcessorCount((u16)0xffff);
+        return win32::GetActiveProcessorCount(win32::ALL_PROCESSOR_GROUPS);
     }
 
     export fn yield_native_thread() {
@@ -67,7 +70,7 @@ namespace std::platform {
         }
 
         // 0xffffffff is INFINITE, not a finite duration.
-        i128 max_sleep = (i128)0xfffffffe;
+        i128 max_sleep = (i128)(win32::INFINITE - 1);
         while (milliseconds > max_sleep) {
             win32::Sleep((u32)max_sleep);
             milliseconds = milliseconds - max_sleep;

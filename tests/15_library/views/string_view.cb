@@ -11,7 +11,7 @@ fn exercise() -> i32 | std::allocation_failure | std::overflow | std::out_of_ran
     std::string_view slice = text.substr(1, 99) ?? std::string_view;
     if (!slice.equals(suffix)) { return 4; }
     std::string_view empty;
-    if (!empty.empty() || empty.begin() != empty.end() || empty.find(empty) != 0) { return 5; }
+    if (!empty.empty() || empty.find(empty) != 0) { return 5; }
     std::string owned;
     @owned.assign("hello", 5) ?? void;
     std::string_view borrowed(owned);

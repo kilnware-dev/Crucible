@@ -1,0 +1,44 @@
+include <std>;
+import <std::thread>;
+import <std::atomic>;
+
+mut u32 joined;
+mut u32 detached;
+
+fn run() -> i32 ! var {
+    {
+        std::thread worker([](std::stop_token token) {
+            if (token.stop_requested()) {
+                std::atomic::store<u32>(@joined, 2);
+            } else {
+                std::atomic::store<u32>(@joined, 1);
+            }
+        });
+        std::stop_token token = worker.get_stop_token();
+        @worker.join();
+        if (worker.joinable() || worker.get_id() != 0
+            || worker.native_handle() != nullptr || token.stop_requested()) { return 1; }
+    }
+    if (std::atomic::load(joined) != 1) { return 2; }
+
+    {
+        std::thread worker([](std::stop_token token) {
+            if (token.stop_requested()) {
+                std::atomic::store<u32>(@detached, 2);
+            } else {
+                std::atomic::store<u32>(@detached, 1);
+            }
+            std::atomic::notify_all(detached);
+        });
+        @worker.detach();
+        if (worker.joinable() || worker.get_id() != 0
+            || worker.native_handle() != nullptr) { return 3; }
+    }
+    std::atomic::wait<u32>(detached, 0);
+    if (std::atomic::load(detached) != 1) { return 4; }
+    return 0;
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    return run() ?? { raise default: return 100; };
+}

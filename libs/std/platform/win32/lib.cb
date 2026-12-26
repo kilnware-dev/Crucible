@@ -1,6 +1,6 @@
 import <windows>;
 
-namespace std::platform {
+namespace std {
     export using library_handle = win32::HMODULE;
     export using library_proc = win32::FARPROC;
 
@@ -13,10 +13,6 @@ namespace std::platform {
         unknown
     };
 
-    export fn library_extension() -> char* {
-        return ".dll";
-    }
-
     export fn open_library(char* path) -> library_handle | library_open_error {
         library_handle handle = win32::LoadLibraryA(path);
         if (handle != nullptr) {
@@ -25,18 +21,18 @@ namespace std::platform {
 
         win32::DWORD code = win32::GetLastError();
         switch (code) {
-            case (win32::DWORD)win32::error_code::file_not_found:
-            case (win32::DWORD)win32::error_code::path_not_found:
-            case (win32::DWORD)win32::error_code::mod_not_found:
-            case (win32::DWORD)win32::error_code::dll_not_found:
+            case (win32::DWORD)(u32)win32::error_code::file_not_found: fallthrough;
+            case (win32::DWORD)(u32)win32::error_code::path_not_found: fallthrough;
+            case (win32::DWORD)(u32)win32::error_code::mod_not_found: fallthrough;
+            case (win32::DWORD)(u32)win32::error_code::dll_not_found:
                 return library_open_error::not_found;
-            case (win32::DWORD)win32::error_code::access_denied:
+            case (win32::DWORD)(u32)win32::error_code::access_denied:
                 return library_open_error::permission_denied;
-            case (win32::DWORD)win32::error_code::bad_exe_format:
+            case (win32::DWORD)(u32)win32::error_code::bad_exe_format:
                 return library_open_error::invalid_format;
-            case (win32::DWORD)win32::error_code::exe_machine_type_mismatch:
+            case (win32::DWORD)(u32)win32::error_code::exe_machine_type_mismatch:
                 return library_open_error::incompatible_architecture;
-            case (win32::DWORD)win32::error_code::dll_init_failed:
+            case (win32::DWORD)(u32)win32::error_code::dll_init_failed:
                 return library_open_error::initialization_failure;
         }
         return library_open_error::unknown;

@@ -218,7 +218,53 @@ core::Result<std::vector<core::SourceLabel>> ast_lowerer::unsatisfied_requiremen
         const auto evaluation_span = declaration.span;
         auto target = resolve_type(requirement.owner_type, substitution, evaluation_span);
         if (!requirement.name && requirement.owner_type) {
-            if (!target) failures.push_back({requirement.span, "required type is not visible"});
+            if (!target) {
+                failures.push_back({requirement.span, "required type is not visible"});
+                continue;
+            }
+            if (requirement.required_member_type) {
+                const auto* definition = program.find(target->class_type);
+                bool present = false;
+                if (definition && !target->pointer_depth && !target->reference_access &&
+                    definition->declaration.index && !definition->incomplete) {
+                    const frontend::ast::decl::Class::ID owner{
+                        static_cast<u32>(definition->declaration.index.index() + 1)};
+                    const auto member = sources.identifier_table().intern(std::string(interner.find(definition->name)) +
+                        "::" + std::string(interner.find(requirement.required_member_type)));
+                    // Only the selected specialization supplies member types.
+                    const auto arguments = definition->template_arguments;
+                    const auto cls_span = definition->span;
+                    for (const auto& alias : context.type_aliases) {
+                        if (alias.enclosing_class != owner || alias.name != member ||
+                            !alias_is_visible(alias, evaluation_span)) continue;
+                        const auto& params = context.template_parameter_lists.at(alias.template_parameters.index()).parameters;
+                        if (params.size() != alias.enclosing_parameter_count ||
+                            arguments.size() != params.size()) continue;
+                        LookupGuard alias_lookup(instantiation_lookup, usage_lookup(evaluation_span));
+                        DependentArgumentsGuard dependent_guard(active_dependent_arguments, arguments);
+                        auto resolved = resolve_type(alias.target, {arguments, params, owner}, alias.span);
+                        if (!resolved) continue;
+                        bool valid = true;
+                        for (auto part : alias.alternatives)
+                            if (!resolve_type(part, {arguments, params, owner}, alias.span)) { valid = false; break; }
+                        present = valid;
+                        if (present) break;
+                    }
+                    // Ordinary nested class and enum declarations are types too.
+                    if (!present) {
+                        for (const auto& nested : context.declarations.pool<frontend::ast::decl::Class>()) {
+                            if (nested.name != member || nested.specialization ||
+                                nested.span.file != cls_span.file || nested.span.offset <= cls_span.offset ||
+                                nested.span.offset - cls_span.offset >= cls_span.length) continue;
+                            if (!context.template_parameter_lists.at(nested.template_parameters.index()).parameters.empty()) continue;
+                            if (declaration_is_visible({context.declarations.kind<frontend::ast::decl::Class>(),
+                                frontend::ast::Declaration::Index{static_cast<u32>(nested.id.index() + 1)}, nested.span},
+                                evaluation_span.file, evaluation_span.offset)) { present = true; break; }
+                        }
+                    }
+                }
+                if (!present) failures.push_back({requirement.span, "required member type is not visible"});
+            }
             continue;
         }
         if (!target) return std::unexpected(target.error());

@@ -19,8 +19,10 @@ TemplateParameterList::ID ast_builder::build_state::materialize_template_paramet
 void ast_builder::build_state::materialize_requirements(const std::vector<planned_requirement>& requirements, const std::vector<planned_template_parameter>& parameters, std::vector<decl::Function::OperationRequirement>& out) {
     for (const auto& requirement : requirements) {
         decl::Function::OperationRequirement req;
-        if (requirement.owner_type.name) req.owner_type = materialize_type(requirement.owner_type, parameters);
+        if (requirement.owner_type.name || requirement.type_requirement)
+            req.owner_type = materialize_type(requirement.owner_type, parameters);
         req.name = requirement.name;
+        req.required_member_type = requirement.required_member_type;
         req.has_receiver = requirement.has_receiver;
         req.receiver_mutable = requirement.receiver_mutable;
         req.any_additional_failures = requirement.any_additional_failures;
@@ -46,6 +48,7 @@ for (const planned_alias& alias : aliases) {
     context.type_aliases.back().template_parameters = materialize_template_parameters(alias.template_parameters, alias.template_parameters);
     context.type_aliases.back().enclosing_parameter_count = alias.enclosing_parameter_count;
     context.type_aliases.back().private_owner = alias.private_owner;
+    context.type_aliases.back().enclosing_class = alias.enclosing_class;
     for (const auto& part : alias.alternatives)
         context.type_aliases.back().alternatives.push_back(materialize_type(part, alias.template_parameters));
 }

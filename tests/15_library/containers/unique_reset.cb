@@ -1,0 +1,36 @@
+include <std>;
+import <std>;
+
+mut i32 calls;
+mut i32 deletions;
+
+class policy {
+    fn operator()(this, mut i32* object) {
+        calls += 1;
+        if (object != nullptr) {
+            deletions += 1;
+            discard $*object;
+            std::free(object);
+        }
+    }
+}
+
+fn exercise() -> i32 | std::allocation_failure {
+    mut i32* storage = (mut i32*)(std::malloc(#sizeof(i32), #alignof(i32)) ?? (mut void*));
+    new i32(42) @ (storage);
+    {
+        std::unique<i32, policy> owner(storage);
+        @owner.reset(storage);
+        if (calls != 0 || owner.get() != storage) { return 1; }
+        @owner.reset();
+        if (calls != 1 || deletions != 1 || owner.get() != nullptr) { return 2; }
+        @owner.reset();
+        if (calls != 1) { return 3; }
+    }
+    if (calls != 1) { return 4; }
+    return 0;
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    exercise() ?? { case i32 status: return status; default: return 5; };
+}

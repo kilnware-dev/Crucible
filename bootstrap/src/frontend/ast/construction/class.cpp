@@ -87,6 +87,7 @@ core::Result<void> ast_builder::build_state::parse_class(syntax_node::ID declara
                 auto result = parse_alias(field.front().id, class_scope, exported_declaration,
                     plan.template_parameters, private_member ? plan.span : SourceSpan{});
                 if (!result) return result;
+                aliases.back().enclosing_class = owner_class;
                 continue;
             }
             const bool thread_local_member = field.size() == 3 && field.front().is_token() &&

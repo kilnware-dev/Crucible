@@ -1,3 +1,15 @@
-namespace clib {
-    export extern "C" fn aligned_alloc(usize alignment, usize size) -> mut void*;
+export namespace clib {
+    // x86_64 Linux GNU ABI: time_t and long are signed 64-bit values.
+    class timespec {
+        i64 tv_sec;
+        i64 tv_nsec;
+    }
+
+    const i32 CLOCK_REALTIME = 0;
+    const i32 CLOCK_MONOTONIC = 1;
+
+    extern "C" {
+        fn aligned_alloc(usize alignment, usize size) -> mut void*;
+        fn clock_gettime(i32 clock, mut timespec* result) -> i32;
+    }
 }

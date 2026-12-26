@@ -330,3 +330,7 @@ reject = "CAT1006"
 [imported_alias_payload_library]
 source = "alias_payload_library/main.cb"
 run = { exit = 0 }
+
+[visibility_meta_transitive_reexport]
+source = "visibility/meta_transitive_reexport/main.cb"
+run = { exit = 0 }

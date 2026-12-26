@@ -1,0 +1,10 @@
+template<typename L, typename R>
+class match {}
+template<typename T>
+class match<T, T> { using type = T; }
+template<typename L, typename R>
+concept same { typename match<L, R>::type; }
+template<typename L, typename R>
+requires same<L, R>
+fn equal() -> i32 { return 0; }
+fn main(i32 argc, char** argv) -> i32 { return equal<i32, u32>(); }

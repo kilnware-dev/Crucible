@@ -73,6 +73,7 @@ struct Function {
     struct OperationRequirement {
         Type::ID owner_type;
         IdentifierTable::Symbol name;
+        IdentifierTable::Symbol required_member_type;
         std::vector<Type::ID> parameters;
         std::vector<Type::ID> results;
         std::vector<Type::ID> failures;

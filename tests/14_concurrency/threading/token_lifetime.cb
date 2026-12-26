@@ -1,16 +1,16 @@
 include <std>;
 import <std::thread>;
-fn unrequested() -> std::stop_token {
+fn unrequested() -> std::stop_token ! std::allocation_failure {
     std::stop_source source;
     return source.get_token();
 }
-fn requested() -> std::stop_token {
+fn requested() -> std::stop_token ! std::allocation_failure {
     std::stop_source source;
     std::stop_source copy(source);
     discard copy.request_stop();
     return source.get_token();
 }
-fn main(i32 argc, char** argv) -> i32 {
+fn run() -> i32 ! var {
     std::stop_token empty;
     if (empty.stop_possible() || empty.stop_requested()) { return 1; }
     std::stop_token inactive = unrequested();
@@ -20,4 +20,8 @@ fn main(i32 argc, char** argv) -> i32 {
     std::stop_token copy(stopped);
     if (!copy.stop_possible() || !copy.stop_requested()) { return 4; }
     return 0;
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    return run() ?? { raise default: return 100; };
 }

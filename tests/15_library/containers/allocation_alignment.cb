@@ -1,0 +1,26 @@
+include <std>;
+import <std::memory>;
+import <std::error>;
+
+fn exercise() -> i32 | std::allocation_failure {
+    mut void* small = std::malloc(0, 1) ?? (mut void*);
+    if (small == nullptr) { return 1; }
+    std::free(small);
+
+    mut void* aligned = std::malloc(17, 64) ?? (mut void*);
+    if (aligned == nullptr || (usize)aligned % 64 != 0) { return 2; }
+    std::free(aligned);
+
+    std::malloc(10, 3) ?? {
+        case mut void* storage: { std::free(storage); return 3; }
+        case std::allocation_failure failure: {
+            if (failure.amount != 10 || failure.alignment != 3) { return 4; }
+            yield;
+        }
+    };
+    return 0;
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    exercise() ?? { case i32 status: return status; default: return 5; };
+}

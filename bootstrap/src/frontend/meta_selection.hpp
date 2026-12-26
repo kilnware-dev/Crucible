@@ -41,7 +41,10 @@ inline std::string select_meta_dependencies(std::string source, IdentifierTable&
         return satisfied;
     };
     for (usize i = 0; i < tokens.size(); ++i) {
-        if (kind(i) != K::kw_concept || kind(i + 1) != K::identifier ||
+        // Templated requirements are evaluated by semantic concept lookup,
+        // not against the manifest's target-wide entity names.
+        if ((i && kind(i - 1) == K::punc_rchevron) ||
+            kind(i) != K::kw_concept || kind(i + 1) != K::identifier ||
             kind(i + 2) != K::punc_lbrace ||
             (kind(i + 3) != K::kw_typename && kind(i + 3) != K::punc_rbrace)) continue;
         auto name = text(i + 1);

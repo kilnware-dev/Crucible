@@ -1,34 +1,36 @@
+import <std::concepts>;
+
 namespace std::math {
     // Primary templates
 
     export template<typename num_t, usize width>
-    requires is_number<num_t>
+    requires std::number<num_t>
     class vec;
 
     export template<typename num_t, usize width>
-    requires is_number<num_t>
+    requires std::number<num_t>
     class pos;
 
     export template<typename num_t, usize width>
-    requires is_number<num_t>
+    requires std::number<num_t>
     class dim;
 
     export template<typename num_t, usize width, usize height>
-    requires is_number<num_t>
+    requires std::number<num_t>
     class mat;
 
 
     // Vectors
 
     export template<typename num_t>
-    requires is_number<num_t>
+    requires std::number<num_t>
     class vec<num_t, 2> {
         num_t x;
         num_t y;
     }
 
     export template<typename num_t>
-    requires is_number<num_t>
+    requires std::number<num_t>
     class vec<num_t, 3> {
         num_t x;
         num_t y;
@@ -36,7 +38,7 @@ namespace std::math {
     }
 
     export template<typename num_t>
-    requires is_number<num_t>
+    requires std::number<num_t>
     class vec<num_t, 4> {
         num_t x;
         num_t y;
@@ -48,14 +50,14 @@ namespace std::math {
     // Positions
 
     export template<typename num_t>
-    requires is_number<num_t>
+    requires std::number<num_t>
     class pos<num_t, 2> {
         num_t x;
         num_t y;
     }
 
     export template<typename num_t>
-    requires is_number<num_t>
+    requires std::number<num_t>
     class pos<num_t, 3> {
         num_t x;
         num_t y;
@@ -66,14 +68,14 @@ namespace std::math {
     // Dimensions
 
     export template<typename num_t>
-    requires is_number<num_t>
+    requires std::number<num_t>
     class dim<num_t, 2> {
         num_t width;
         num_t height;
     }
 
     export template<typename num_t>
-    requires is_number<num_t>
+    requires std::number<num_t>
     class dim<num_t, 3> {
         num_t width;
         num_t height;
@@ -84,71 +86,71 @@ namespace std::math {
     // Matrices (column-major)
 
     export template<typename num_t, usize width, usize height>
-    requires is_number<num_t>
+    requires std::number<num_t>
     class mat {
-        vec<num_t, height> columns[width];
+        vec<num_t, height>[width] columns;
     }
 
 
     // Rectangle
 
     export template<typename num_t = f32>
-    requires is_number<num_t>
+    requires std::number<num_t>
     class rect {
         pos<num_t, 2> position;
         dim<num_t, 2> size;
 
         fn left(this) -> num_t {
-            return position.x;
+            return this.position.x;
         }
 
         fn top(this) -> num_t {
-            return position.y;
+            return this.position.y;
         }
 
         fn right(this) -> num_t {
-            return position.x + size.width;
+            return this.position.x + this.size.width;
         }
 
         fn bottom(this) -> num_t {
-            return position.y + size.height;
+            return this.position.y + this.size.height;
         }
 
         fn area(this) -> num_t {
-            return size.width * size.height;
+            return this.size.width * this.size.height;
         }
 
         fn empty(this) -> bool {
-            return size.width <= 0
-                || size.height <= 0;
+            return this.size.width <= (num_t)0
+                || this.size.height <= (num_t)0;
         }
 
         fn center(this) -> pos<num_t, 2> {
-            return pos<num_t, 2>(
-                position.x + size.width / 2,
-                position.y + size.height / 2
-            );
+            pos<num_t, 2> result;
+            result.x = this.position.x + this.size.width / (num_t)2;
+            result.y = this.position.y + this.size.height / (num_t)2;
+            return $result;
         }
 
         fn contains(this, pos<num_t, 2> point) -> bool {
-            return point.x >= left()
-                && point.x < right()
-                && point.y >= top()
-                && point.y < bottom();
+            return point.x >= this.left()
+                && point.x < this.right()
+                && point.y >= this.top()
+                && point.y < this.bottom();
         }
 
         fn intersects(this, rect<num_t>& other) -> bool {
-            return !empty()
+            return !this.empty()
                 && !other.empty()
-                && left() < other.right()
-                && right() > other.left()
-                && top() < other.bottom()
-                && bottom() > other.top();
+                && this.left() < other.right()
+                && this.right() > other.left()
+                && this.top() < other.bottom()
+                && this.bottom() > other.top();
         }
 
         fn translate(mut this, vec<num_t, 2> offset) -> void {
-            position.x += offset.x;
-            position.y += offset.y;
+            this.position.x += offset.x;
+            this.position.y += offset.y;
         }
     }
 
@@ -156,85 +158,85 @@ namespace std::math {
     // Axis-aligned box
 
     export template<typename num_t = f32>
-    requires is_number<num_t>
+    requires std::number<num_t>
     class box {
         pos<num_t, 3> position;
         dim<num_t, 3> size;
 
         fn min_x(this) -> num_t {
-            return position.x;
+            return this.position.x;
         }
 
         fn min_y(this) -> num_t {
-            return position.y;
+            return this.position.y;
         }
 
         fn min_z(this) -> num_t {
-            return position.z;
+            return this.position.z;
         }
 
         fn max_x(this) -> num_t {
-            return position.x + size.width;
+            return this.position.x + this.size.width;
         }
 
         fn max_y(this) -> num_t {
-            return position.y + size.height;
+            return this.position.y + this.size.height;
         }
 
         fn max_z(this) -> num_t {
-            return position.z + size.depth;
+            return this.position.z + this.size.depth;
         }
 
         fn volume(this) -> num_t {
-            return size.width * size.height * size.depth;
+            return this.size.width * this.size.height * this.size.depth;
         }
 
         fn surface_area(this) -> num_t {
-            return 2 * (
-                size.width * size.height
-                + size.width * size.depth
-                + size.height * size.depth
+            return (num_t)2 * (
+                this.size.width * this.size.height
+                + this.size.width * this.size.depth
+                + this.size.height * this.size.depth
             );
         }
 
         fn empty(this) -> bool {
-            return size.width <= 0
-                || size.height <= 0
-                || size.depth <= 0;
+            return this.size.width <= (num_t)0
+                || this.size.height <= (num_t)0
+                || this.size.depth <= (num_t)0;
         }
 
         fn center(this) -> pos<num_t, 3> {
-            return pos<num_t, 3>(
-                position.x + size.width / 2,
-                position.y + size.height / 2,
-                position.z + size.depth / 2
-            );
+            pos<num_t, 3> result;
+            result.x = this.position.x + this.size.width / (num_t)2;
+            result.y = this.position.y + this.size.height / (num_t)2;
+            result.z = this.position.z + this.size.depth / (num_t)2;
+            return $result;
         }
 
         fn contains(this, pos<num_t, 3> point) -> bool {
-            return point.x >= min_x()
-                && point.x < max_x()
-                && point.y >= min_y()
-                && point.y < max_y()
-                && point.z >= min_z()
-                && point.z < max_z();
+            return point.x >= this.min_x()
+                && point.x < this.max_x()
+                && point.y >= this.min_y()
+                && point.y < this.max_y()
+                && point.z >= this.min_z()
+                && point.z < this.max_z();
         }
 
         fn intersects(this, box<num_t>& other) -> bool {
-            return !empty()
+            return !this.empty()
                 && !other.empty()
-                && min_x() < other.max_x()
-                && max_x() > other.min_x()
-                && min_y() < other.max_y()
-                && max_y() > other.min_y()
-                && min_z() < other.max_z()
-                && max_z() > other.min_z();
+                && this.min_x() < other.max_x()
+                && this.max_x() > other.min_x()
+                && this.min_y() < other.max_y()
+                && this.max_y() > other.min_y()
+                && this.min_z() < other.max_z()
+                && this.max_z() > other.min_z();
         }
 
         fn translate(mut this, vec<num_t, 3> offset) -> void {
-            position.x += offset.x;
-            position.y += offset.y;
-            position.z += offset.z;
+            this.position.x += offset.x;
+            this.position.y += offset.y;
+            this.position.z += offset.z;
         }
     }
 

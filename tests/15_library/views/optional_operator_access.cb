@@ -1,0 +1,31 @@
+include <std>;
+import <std::optional>;
+
+class payload {
+    i32 value;
+
+    fn payload() {}
+    fn payload(payload& other) : this.value = other.value {}
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    payload fallback;
+    fallback.value = 5;
+    std::optional<payload> empty;
+    payload copied = empty.value_or(fallback);
+    if (copied.value != 5) { return 1; }
+
+    payload item;
+    item.value = 7;
+    std::optional<payload> present($item);
+    mut payload& mutable_item = @present.value() ?? {
+        case mut payload& value: yield @value;
+        case std::no_value: return 2;
+    };
+    mutable_item.value = 9;
+    const std::optional<payload>& readonly = present;
+    i32 result = readonly->value ?? { case std::no_value: return 3; };
+    if (result != 9) { return 4; }
+    discard empty->value ?? { case std::no_value: return 0; };
+    return 5;
+}

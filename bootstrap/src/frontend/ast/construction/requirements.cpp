@@ -8,6 +8,33 @@ core::Result<void> ast_builder::build_state::parse_requirements(syntax_node::ID 
         if (requirement.empty()) break;
         planned_requirement req;
         req.span = span_of(requirement_id);
+        if (requirement.front().is_token() &&
+            requirement.front().value.terminal == Token::Kind::kw_typename) {
+            auto owner = token_type(requirement.at(1).id);
+            if (!owner) return std::unexpected(owner.error());
+            req.type_requirement = true;
+            if (requirement.size() == 6) {
+                req.required_member_type = tokens[tree.position(requirement.at(3).begin()).token_index].text;
+            } else if (owner->kind == Token::Kind::identifier) {
+                // In T::member the ordinary parser consumes the complete qualified
+                // spelling. Split off a template-parameter owner.
+                const std::string spelling(sources.identifier_table().find(owner->name));
+                const auto separator = spelling.find("::");
+                if (separator != std::string::npos) {
+                    auto first = sources.identifier_table().intern(spelling.substr(0, separator));
+                    if (is_type_parameter(first, type_parameters)) {
+                        if (spelling.find("::", separator + 2) != std::string::npos)
+                            return unsupported(requirement_id, "nested dependent type requirement is not supported");
+                        owner->name = first;
+                        req.required_member_type = sources.identifier_table().intern(spelling.substr(separator + 2));
+                    }
+                }
+            }
+            req.owner_type = qualify_type(*owner, namespace_prefix, type_parameters);
+            requirements.push_back(std::move(req));
+            requirement_id = requirement.back().id;
+            continue;
+        }
         const std::string name{sources.identifier_table().find(qualified_symbol(requirement.at(1).id))};
         const auto separator = name.rfind("::");
         if (separator == std::string::npos || !is_type_parameter(sources.identifier_table().intern(name.substr(0, separator)), type_parameters)) {

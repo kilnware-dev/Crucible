@@ -4,26 +4,18 @@ import <clib>;
 
 
 namespace std {
-    export class error {
-        string message;
-      public:
-        fn error() {}
-        fn error(char* text) {
-            mut std::string& destination = this.message;
-            discard @destination.assign(text, clib::strlen(text));
-        }
-    }
-
     export class not_found {}
+    export class no_value {}
     export class overflow {
-        // @GPT : I added this amount. Use this. Amount 0 means the overflow was bigger than even 128 bits.
+        // Attempted total; zero means it cannot be represented in amount.
         i128 amount;
+
+        fn overflow() {}
+        fn overflow(i128 amount) : this.amount = amount {}
     }
     export class timeout {
     }
     export class interrupted {}
-    // @GPT : Question. Add a path to this? What permission can be denied? A path? An url? Maybe a string would fit. dont do anything yet
-    export class permission_denied {}
 
     export class allocation_failure {
         usize amount;
@@ -33,11 +25,37 @@ namespace std {
             : this.amount = amount, this.alignment = alignment {}
     }
 
+    export class permission_denied {
+        string resource;
+
+        fn permission_denied(char* text) ! allocation_failure | overflow {
+            mut std::string& destination = this.resource;
+            @destination.assign(text, clib::strlen(text)) ?? {
+                case void: yield;
+                default failure: raise $failure;
+            };
+        }
+    }
+
     export class out_of_range {
         usize index;
         usize size;
 
         fn out_of_range(usize index, usize size)
             : this.index = index, this.size = size {}
+    }
+    export class error {
+        string message;
+
+      public:
+        fn error() {}
+
+        fn error(char* text) ! allocation_failure | overflow {
+            mut std::string& destination = this.message;
+            @destination.assign(text, clib::strlen(text)) ?? {
+                case void: yield;
+                default failure: raise $failure;
+            };
+        }
     }
 }

@@ -5,7 +5,9 @@ import <std::string>;
 import <std::numbers>;
 
 namespace std {
-    // Owns raw storage; exactly length elements are live. T must be movable.
+    // Owns raw storage; exactly length elements are live.
+    // Growth relocates elements and therefore requires infallible element moves.
+    // Default construction used by resize/emplace_back must also be infallible.
     export template<typename element_t>
     class vector {
       public:
@@ -18,7 +20,7 @@ namespace std {
 
         fn reserve(mut this, usize capacity) -> void | allocation_failure | overflow {
             if (capacity <= this.capacity) { return; }
-            if (capacity > usize::max / #sizeof(element_t)) { return overflow(); }
+            if (capacity > this.max_size()) { return overflow((i128)capacity); }
 
             mut element_t* storage = (mut element_t*)(std::malloc(capacity * #sizeof(element_t), #alignof(element_t)) ?? mut void*);
 
@@ -64,28 +66,22 @@ namespace std {
         fn length(this) -> usize { return this.length; }
         fn size(this) -> usize { return this.length; }
         fn capacity(this) -> usize { return this.capacity; }
-        fn max_size(this) -> usize { return usize::max / #sizeof(element_t); }
+        fn max_size(this) -> usize {
+            // Zero-size object pointer arithmetic is not specified.
+            usize stride = #sizeof(element_t);
+            if (stride == 0) { return 0; }
+            return usize::max / stride;
+        }
         fn empty(this) -> bool { return this.length == 0; }
 
-        fn data(this) -> element_t* { return this.data; }
-        fn data(mut this) -> mut element_t* { return this.data; }
+        fn data(auto this) -> auto(this) element_t* { return this.data; }
 
-        fn at(this, usize index) -> element_t& | out_of_range {
-            if (index >= this.length) { return out_of_range(index, this.length); }
-            return this.data[index];
-        }
-
-        fn at(mut this, usize index) -> mut element_t& | out_of_range {
+        fn at(auto this, usize index) -> auto(this) element_t& | out_of_range {
             if (index >= this.length) { return out_of_range(index, this.length); }
             return @this.data[index];
         }
 
-        fn operator[](this, usize index) -> element_t& ! out_of_range {
-            if (index >= this.length) { raise out_of_range(index, this.length); }
-            return this.data[index];
-        }
-
-        fn operator[](mut this, usize index) -> mut element_t& ! out_of_range {
+        fn operator[](auto this, usize index) -> auto(this) element_t& ! out_of_range {
             if (index >= this.length) { raise out_of_range(index, this.length); }
             return @this.data[index];
         }
@@ -113,8 +109,8 @@ namespace std {
 
         fn ensure_capacity(mut this, usize required) -> void | allocation_failure | overflow {
             if (required <= this.capacity) { return; }
-            usize limit = usize::max / #sizeof(element_t);
-            if (required > limit) { return overflow(); }
+            usize limit = this.max_size();
+            if (required > limit) { return overflow((i128)required); }
 
             usize grown = this.capacity;
             if (grown == 0) { grown = 1; }
@@ -125,7 +121,7 @@ namespace std {
         }
 
         fn prepare_back(mut this) -> void | allocation_failure | overflow {
-            if (this.length == this.max_size()) { return overflow(); }
+            if (this.length == this.max_size()) { return overflow((i128)this.length + 1); }
             @this.ensure_capacity(this.length + 1) ?? void;
         }
 

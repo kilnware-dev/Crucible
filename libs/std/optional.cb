@@ -1,10 +1,7 @@
-import <std::concepts>;
-import <std::error>;
-import <clib>;
+export import <std::error>;
 
 
 namespace std {
-    export class no_value {}
     fn optional_empty_payload() {}
 
 
@@ -26,14 +23,7 @@ namespace std {
             };
         }
 
-        fn value(this) -> value_t& | no_value {
-            this.storage ?? {
-                case value_t payload: return payload;
-                case void: return no_value();
-            };
-        }
-
-        fn value(mut this) -> mut value_t& | no_value {
+        fn value(auto this) -> auto(this) value_t& | no_value {
             this.storage ?? {
                 case value_t payload: return @payload;
                 case void: return no_value();
@@ -42,8 +32,8 @@ namespace std {
 
         fn value_or(this, value_t& fallback) -> value_t {
             this.storage ?? {
-                case value_t payload: return payload;
-                case void: return fallback;
+                case value_t payload: return value_t(payload);
+                case void: return value_t(fallback);
             };
         }
 
@@ -83,17 +73,19 @@ namespace std {
             this.storage = $other;
         }
         fn operator->(auto this) -> auto(this) value_t* ! no_value {
-        	this.value() ?? {
-                case value_t& value: return &value;
-                case no_value error: raise error;
+            this.storage ?? {
+                case value_t payload: return &payload;
+                case void: raise no_value();
             };
         }
+
         fn operator*(auto this) -> auto(this) value_t& ! no_value {
-        	this.value() ?? {
-                case value_t& value: return @value;
-                case no_value error: raise error;
+            this.storage ?? {
+                case value_t payload: return @payload;
+                case void: raise no_value();
             };
         }
+
       private:
         optional_storage storage;
     }

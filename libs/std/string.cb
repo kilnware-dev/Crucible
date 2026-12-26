@@ -16,7 +16,7 @@ namespace std {
 
         fn reserve(mut this, usize capacity) -> void | allocation_failure | overflow {
             if (capacity <= this.capacity) { return; }
-            if (capacity >= usize::max / #sizeof(char_t)) { return overflow(); }
+            if (capacity > this.max_size()) { return overflow((i128)capacity); }
 
             mut char_t* storage = (mut char_t*)(std::malloc((capacity + 1) * #sizeof(char_t), #alignof(char_t)) ?? mut void*);
 
@@ -40,8 +40,8 @@ namespace std {
             }
 
             @this.ensure_capacity(length) ?? void;
-            discard $this.data[this.length];
-            for (usize i = this.length; i < length; ++i) {
+            // The old terminator is already a live zero-valued code unit.
+            for (usize i = this.length + 1; i < length; ++i) {
                 new char_t() @ (this.data + i);
             }
             this.length = length;
@@ -51,7 +51,7 @@ namespace std {
         // The source may designate this string, including its terminating zero.
         fn append(mut this, char_t* data, usize length) -> void | allocation_failure | overflow {
             if (length == 0) { return; }
-            if (length > this.max_size() - this.length) { return overflow(); }
+            if (length > this.max_size() - this.length) { return overflow((i128)this.length + (i128)length); }
 
             usize previous = this.length;
             usize required = previous + length;
@@ -67,13 +67,17 @@ namespace std {
                 }
             }
 
-            @this.resize(required) ?? void;
+            @this.ensure_capacity(required) ?? void;
             if (offset != usize::max) { data = this.data + offset; }
 
-            // Copy backwards: an aliased source may include the old terminator.
-            for (usize i = length; i > 0; --i) {
-                this.data[previous + (i - 1)] = data[i - 1];
+            // All source code units remain live, including an aliased old
+            // terminator. Construct the tail before overwriting that terminator.
+            for (usize i = 1; i < length; ++i) {
+                new char_t(data[i]) @ (this.data + previous + i);
             }
+            this.data[previous] = data[0];
+            new char_t() @ (this.data + required);
+            this.length = required;
         }
 
         fn append(mut this, basic_string& other) -> void | allocation_failure | overflow {
@@ -87,6 +91,30 @@ namespace std {
         }
 
         fn assign(mut this, char_t* data, usize length) -> void | allocation_failure | overflow {
+            if (length <= this.capacity) {
+                usize common = length;
+                if (common > this.length) { common = this.length; }
+
+                // Destination begins at zero, so forward copying also works
+                // for a source subrange of the current live characters.
+                for (usize i = 0; i < common; ++i) {
+                    this.data[i] = data[i];
+                }
+                if (length <= this.length) {
+                    @this.truncate(length);
+                    return;
+                }
+
+                // Reuse the live terminator and construct only the new tail.
+                this.data[this.length] = data[this.length];
+                for (usize i = this.length + 1; i < length; ++i) {
+                    new char_t(data[i]) @ (this.data + i);
+                }
+                new char_t() @ (this.data + length);
+                this.length = length;
+                return;
+            }
+
             // Build before releasing this storage, including when data aliases it.
             std::basic_string<char_t> replacement;
             @replacement.append(data, length) ?? void;
@@ -120,7 +148,7 @@ namespace std {
             std::basic_string<char_t> result;
             usize other_length = 0;
             while (other[other_length] != char_t()) { ++other_length; }
-            if (other_length > this.max_size() - this.length) { return overflow(); }
+            if (other_length > this.max_size() - this.length) { return overflow((i128)this.length + (i128)other_length); }
             @result.reserve(this.length + other_length) ?? void;
             @result.append(this.data, this.length) ?? void;
             @result.append(other, other_length) ?? void;
@@ -128,22 +156,12 @@ namespace std {
         }
 
         // Valid until mutation; the terminator is not an indexable character.
-        fn at(this, usize index) -> char_t& | out_of_range {
-            if (index >= this.length) { return out_of_range(index, this.length); }
-            return this.data[index];
-        }
-
-        fn at(mut this, usize index) -> mut char_t& | out_of_range {
+        fn at(auto this, usize index) -> auto(this) char_t& | out_of_range {
             if (index >= this.length) { return out_of_range(index, this.length); }
             return @this.data[index];
         }
 
-        fn operator[](this, usize index) -> char_t& ! out_of_range {
-            if (index >= this.length) { raise out_of_range(index, this.length); }
-            return this.data[index];
-        }
-
-        fn operator[](mut this, usize index) -> mut char_t& ! out_of_range {
+        fn operator[](auto this, usize index) -> auto(this) char_t& ! out_of_range {
             if (index >= this.length) { raise out_of_range(index, this.length); }
             return @this.data[index];
         }
@@ -175,7 +193,6 @@ namespace std {
 
       private:
         // Escape delimiter characters and common control code units.
-        // Numeric spellings avoid the bootstrap's missing character literals.
         fn append_escaped(mut this, char_t unit) -> void | allocation_failure | overflow {
             char_t escaped;
             if (unit == (char_t)0)  { escaped = (char_t)48; }   // NUL
@@ -196,7 +213,7 @@ namespace std {
         fn ensure_capacity(mut this, usize required) -> void | allocation_failure | overflow {
             if (required <= this.capacity) { return; }
             usize limit = (usize::max / #sizeof(char_t)) - 1;
-            if (required > limit) { return overflow(); }
+            if (required > limit) { return overflow((i128)required); }
             usize grown = this.capacity;
             if (grown == 0) { grown = 1; }
             if (grown <= limit / 2) { grown = grown * 2; }
@@ -254,6 +271,7 @@ namespace std {
         fn empty(this) -> bool { return this.count == 0; }
 
         fn data(this) -> char_t* { return this.pointer; }
+
         fn at(this, usize index) -> char_t& | out_of_range {
             if (index >= this.count) { return out_of_range(index, this.count); }
             return this.pointer[index];
@@ -339,7 +357,7 @@ namespace std {
             return usize::max;
         }
 
-        fn find(this, char_t needle) -> usize{ return this.find(needle, 0); }
+        fn find(this, char_t needle) -> usize { return this.find(needle, 0); }
 
       private:
         fn matches_at(this, basic_string_view& needle, usize position) -> bool {
@@ -362,13 +380,11 @@ namespace std {
     export using wstring_view = basic_string_view<wchar>;
     export using dstring = basic_string<dchar>;
     export using dstring_view = basic_string_view<dchar>;
-    // @GPT : dchar should be wwchar for double char
 
 
     export template<typename obj_t>
     requires concept { fn obj_t::to_string(this) -> string | allocation_failure | overflow; }
     fn to_string(obj_t& obj) -> string | allocation_failure | overflow {
-        // @GPT : This should be valid since you are returning a temporary it automatically moves
         return obj.to_string() ?? std::string;
     }
 }

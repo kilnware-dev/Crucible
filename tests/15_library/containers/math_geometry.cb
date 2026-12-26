@@ -1,0 +1,29 @@
+include <std>;
+import <std::math>;
+
+fn main(i32 argc, char** argv) -> i32 {
+    std::math::rect<i32> area;
+    area.position.x = 2;
+    area.position.y = 4;
+    area.size.width = 8;
+    area.size.height = 6;
+    std::math::pos<i32, 2> middle = area.center();
+    if (middle.x != 6 || middle.y != 7 || area.area() != 48) { return 1; }
+    if (!area.contains(middle)) { return 2; }
+
+    std::math::box<i32> volume;
+    volume.position.x = 1;
+    volume.position.y = 2;
+    volume.position.z = 3;
+    volume.size.width = 2;
+    volume.size.height = 4;
+    volume.size.depth = 6;
+    std::math::pos<i32, 3> center = volume.center();
+    if (center.x != 2 || center.y != 4 || center.z != 6) { return 3; }
+    if (volume.volume() != 48 || volume.surface_area() != 88) { return 4; }
+
+    std::math::mat<i32, 2, 3> matrix;
+    matrix.columns[1].z = 17;
+    if (matrix.columns[1].z != 17) { return 5; }
+    return 0;
+}

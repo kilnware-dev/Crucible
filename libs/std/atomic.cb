@@ -1,29 +1,46 @@
-import <platform::atomic>;
+import "platform/main.cb";
 
 namespace std::atomic {
-    // @GPT : Respect clang format
-    export enum class order : u08 { relaxed = 0, acquire = 1, release = 2, acq_rel = 3, seq_cst = 4 };
+    export enum class order : u08 {
+        relaxed = 0,
+        acquire = 1,
+        release = 2,
+        acq_rel = 3,
+        seq_cst = 4
+    };
 
     extern "intrinsic" {
-        // @GPT : These should not be specification defined, but implementation defined.
-        template<typename value_t> fn atomic_load(value_t& object, u08 ordering) -> value_t;
-        template<typename value_t> fn atomic_store(mut value_t& object, value_t value, u08 ordering);
-        template<typename value_t> fn atomic_compare_exchange(mut value_t& object, value_t expected, value_t desired, u08 success, u08 failure) -> value_t;
+        // Compiler-private linkage provides the implementation of the public operations.
+        template<typename value_t>
+        fn atomic_load(value_t& object, u08 ordering) -> value_t;
+        template<typename value_t>
+        fn atomic_store(mut value_t& object, value_t value, u08 ordering);
+        template<typename value_t>
+        fn atomic_compare_exchange(mut value_t& object, value_t expected, value_t desired, u08 success, u08 failure) -> value_t;
         fn atomic_fence(u08 ordering);
-        template<typename value_t> fn atomic_exchange(mut value_t& object, value_t value, u08 ordering) -> value_t;
-        template<typename value_t> fn atomic_fetch_add(mut value_t& object, value_t value, u08 ordering) -> value_t;
-        template<typename value_t> fn atomic_fetch_sub(mut value_t& object, value_t value, u08 ordering) -> value_t;
-        template<typename value_t> fn atomic_fetch_and(mut value_t& object, value_t value, u08 ordering) -> value_t;
-        template<typename value_t> fn atomic_fetch_or(mut value_t& object, value_t value, u08 ordering) -> value_t;
-        template<typename value_t> fn atomic_fetch_xor(mut value_t& object, value_t value, u08 ordering) -> value_t;
+        template<typename value_t>
+        fn atomic_exchange(mut value_t& object, value_t value, u08 ordering) -> value_t;
+        template<typename value_t>
+        fn atomic_fetch_add(mut value_t& object, value_t value, u08 ordering) -> value_t;
+        template<typename value_t>
+        fn atomic_fetch_sub(mut value_t& object, value_t value, u08 ordering) -> value_t;
+        template<typename value_t>
+        fn atomic_fetch_and(mut value_t& object, value_t value, u08 ordering) -> value_t;
+        template<typename value_t>
+        fn atomic_fetch_or(mut value_t& object, value_t value, u08 ordering) -> value_t;
+        template<typename value_t>
+        fn atomic_fetch_xor(mut value_t& object, value_t value, u08 ordering) -> value_t;
     }
 
-    // @GPT : Clang format bro you gotta put it on two lines as everything else too...
     export template<typename value_t>
-    fn load(value_t& object, order ordering = order::seq_cst) -> value_t { return atomic_load<value_t>(object, (u08)ordering); }
+    fn load(value_t& object, order ordering = order::seq_cst) -> value_t {
+        return atomic_load<value_t>(object, (u08)ordering);
+    }
 
     export template<typename value_t>
-    fn store(mut value_t& object, value_t value, order ordering = order::seq_cst) { atomic_store<value_t>(@object, value, (u08)ordering); }
+    fn store(mut value_t& object, value_t value, order ordering = order::seq_cst) {
+        atomic_store<value_t>(@object, value, (u08)ordering);
+    }
 
     export template<typename value_t>
     fn compare_exchange(mut value_t& object, mut value_t& expected, value_t desired, order success, order failure) -> bool {
@@ -37,7 +54,9 @@ namespace std::atomic {
         return compare_exchange<value_t>(@object, @expected, desired, order::seq_cst, order::seq_cst);
     }
 
-    export fn fence(order ordering = order::seq_cst) { atomic_fence((u08)ordering); }
+    export fn fence(order ordering = order::seq_cst) {
+        atomic_fence((u08)ordering);
+    }
 
     export template<typename value_t>
     fn exchange(mut value_t& object, value_t value, order ordering = order::seq_cst) -> value_t {
@@ -71,11 +90,15 @@ namespace std::atomic {
     export template<typename value_t>
     fn wait(value_t& object, value_t old, order ordering = order::seq_cst) {
         while (load<value_t>(object, ordering) == old) {
-            std::platform::wait_address(&object, &old, #sizeof(value_t));
+            std::wait_address(&object, &old, #sizeof(value_t));
         }
     }
     export template<typename value_t>
-    fn notify_one(value_t& object) { std::platform::notify_address_one(&object); }
+    fn notify_one(value_t& object) {
+        std::notify_address_one(&object);
+    }
     export template<typename value_t>
-    fn notify_all(value_t& object) { std::platform::notify_address_all(&object); }
+    fn notify_all(value_t& object) {
+        std::notify_address_all(&object);
+    }
 }

@@ -32,7 +32,7 @@ namespace win32 {
     export extern "system" fn SetDllDirectoryA(char* path) -> BOOL;
     export extern "system" fn SetDllDirectoryW(LPCWSTR path) -> BOOL;
     export extern "system" fn GetDllDirectoryA(DWORD size, mut char* buffer) -> DWORD;
-    export extern "system" fn GetDllDirectoryW(DWORD size, mut u16* buffer) -> DWORD;
+    export extern "system" fn GetDllDirectoryW(DWORD size, mut wchar* buffer) -> DWORD;
     export extern "system" fn SetDefaultDllDirectories(LoadLibraryFlags flags) -> BOOL;
     export extern "system" fn AddDllDirectory(LPCWSTR path) -> DLL_DIRECTORY_COOKIE;
     export extern "system" fn RemoveDllDirectory(DLL_DIRECTORY_COOKIE cookie) -> BOOL;

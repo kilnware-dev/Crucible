@@ -18,47 +18,25 @@ namespace std {
         fn size_bytes(this) -> usize { return this.count * #sizeof(value_t); }
         fn empty(this) -> bool { return this.count == 0; }
 
-        fn data(this) -> value_t* { return this.pointer; }
-        // @GPT : auto(this) ?
-        fn data(mut this) -> mut value_t* { return this.pointer; }
-
-        fn at(this, usize index) -> value_t& | out_of_range {
-            if (index >= this.count) { return out_of_range(index, this.count); }
-            return this.pointer[index];
+        fn data(auto this) -> auto(this) value_t* {
+            return this.pointer;
         }
 
-        fn at(mut this, usize index) -> mut value_t& | out_of_range {
+        fn at(auto this, usize index) -> auto(this) value_t& | out_of_range {
             if (index >= this.count) { return out_of_range(index, this.count); }
             return @this.pointer[index];
         }
 
-        fn operator[](this, usize index) -> value_t& ! out_of_range {
-            if (index >= this.count) { raise out_of_range(index, this.count); }
-            return this.pointer[index];
-        }
-
-        fn operator[](mut this, usize index) -> mut value_t& ! out_of_range {
+        fn operator[](auto this, usize index) -> auto(this) value_t& ! out_of_range {
             if (index >= this.count) { raise out_of_range(index, this.count); }
             return @this.pointer[index];
         }
 
-        // @GPT : Functions return failures, operators raise errors.
-        fn front(this) -> value_t& | out_of_range {
-            if (this.count == 0) { return out_of_range(0, 0); }
-            return this.pointer[0];
-        }
-
-        fn front(mut this) -> mut value_t& | out_of_range {
+        fn front(auto this) -> auto(this) value_t& | out_of_range {
             if (this.count == 0) { return out_of_range(0, 0); }
             return @this.pointer[0];
         }
-        // @GPT : Introduce not_found from std::optional into error file
-        fn back(this) -> value_t& | out_of_range {
-            if (this.count == 0) { return out_of_range(0, 0); }
-            return this.pointer[this.count - 1];
-        }
-
-        fn back(mut this) -> mut value_t& | out_of_range {
+        fn back(auto this) -> auto(this) value_t& | out_of_range {
             if (this.count == 0) { return out_of_range(0, 0); }
             return @this.pointer[this.count - 1];
         }

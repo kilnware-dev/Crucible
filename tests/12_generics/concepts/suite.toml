@@ -117,3 +117,15 @@ reject = "CAT1006"
 [concept_any_failure]
 source = "concept_any_failure.cb"
 run = { exit = 0 }
+
+[dependent_type_requirement]
+source = "dependent_type_requirement.cb"
+run = { exit = 0 }
+
+[dependent_type_requirement_missing]
+source = "dependent_type_requirement_missing.cb"
+reject = { code = "CAT1009", message = "required member type is not visible" }
+
+[dependent_type_requirement_malformed]
+source = "dependent_type_requirement_malformed.cb"
+reject = "CAT1003"

@@ -8,5 +8,10 @@ fn main(i32 argc, char** argv) -> i32 {
     i32& first = view.front() ?? { case i32& value: yield value; case std::out_of_range: return 1; };
     i32& last = view.back() ?? { case i32& value: yield value; case std::out_of_range: return 2; };
     if (first != 7 || last != 11) { return 3; }
+    mut i32& first_write = @view.front() ?? (mut i32&);
+    mut i32& last_write = @view.back() ?? (mut i32&);
+    first_write = 13;
+    last_write = 17;
+    if (values[0] != 13 || values[1] != 17) { return 4; }
     return 0;
 }

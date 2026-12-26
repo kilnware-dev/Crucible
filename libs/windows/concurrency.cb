@@ -1,11 +1,18 @@
 import "types.cb";
 namespace win32 {
+    export const u32 INFINITE = 0xffffffff;
+    export const u32 WAIT_OBJECT_0 = 0;
+    export const u32 WAIT_TIMEOUT = 258;
+    export const u32 WAIT_FAILED = 0xffffffff;
+    export const u16 ALL_PROCESSOR_GROUPS = 0xffff;
+
+
     export extern "system" fn WaitOnAddress(void* address, void* compare_address, usize size, u32 milliseconds) -> BOOL;
     export extern "system" fn WakeByAddressSingle(void* address);
     export extern "system" fn WakeByAddressAll(void* address);
     export extern "system" fn QueryPerformanceCounter(mut i64* result) -> BOOL;
     export extern "system" fn QueryPerformanceFrequency(mut i64* result) -> BOOL;
-    export extern "system" fn GetSystemTimePreciseAsFileTime(mut u64* result);
+    export extern "system" fn GetSystemTimePreciseAsFileTime(mut FILETIME* result);
     export extern "system" fn CloseHandle(HANDLE handle) -> BOOL;
     export extern "system" fn WaitForSingleObject(HANDLE handle, u32 milliseconds) -> u32;
     export extern "system" fn GetCurrentThreadId() -> u32;

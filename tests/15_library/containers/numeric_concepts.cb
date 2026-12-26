@@ -1,0 +1,28 @@
+include <std>;
+import <std::concepts>;
+
+using integer_alias = i32;
+
+template<typename first_t, typename second_t>
+requires std::same_as<first_t, second_t>
+fn same() -> bool { return true; }
+
+template<typename first_t, typename second_t>
+requires !std::same_as<first_t, second_t>
+fn same() -> bool { return false; }
+
+template<typename value_t>
+requires std::number<value_t>
+fn number() -> bool { return true; }
+
+template<typename value_t>
+requires !std::number<value_t>
+fn number() -> bool { return false; }
+
+fn main(i32 argc, char** argv) -> i32 {
+    if (!same<i32, integer_alias>() || same<i32, u32>()) { return 1; }
+    if (!same<mut i32*, mut integer_alias*>() || same<mut i32*, i32*>()) { return 2; }
+    if (!number<i128>() || !number<usize>() || !number<f64>()) { return 3; }
+    if (number<bool>() || number<char>() || number<i32*>()) { return 4; }
+    return 0;
+}

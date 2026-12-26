@@ -33,3 +33,24 @@ run = { exit = 0 }
 [optional_mutable_payload]
 source = "optional_mutable_payload.cb"
 run = { exit = 0 }
+
+[span]
+source = "span.cb"
+run = { exit = 0 }
+
+[span_subrange_boundaries]
+source = "span_subrange_boundaries.cb"
+run = { exit = 0 }
+
+[string_view]
+source = "string_view.cb"
+run = { exit = 0 }
+
+[view_module_import]
+source = "view_module_import.cb"
+run = { exit = 0 }
+
+[optional_operator_access]
+basis = "implementation"
+source = "optional_operator_access.cb"
+run = { exit = 0 }

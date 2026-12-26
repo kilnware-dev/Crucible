@@ -1,9 +1,9 @@
 import <windows>;
 import <clib>;
 
-namespace std::platform {
+namespace std {
     export fn wait_address(void* address, void* expected, usize size) {
-        if (win32::WaitOnAddress(address, expected, size, (u32)0xffffffff) == win32::BOOL::FALSE) {
+        if (win32::WaitOnAddress(address, expected, size, win32::INFINITE) == win32::BOOL::FALSE) {
             clib::abort();
         }
     }

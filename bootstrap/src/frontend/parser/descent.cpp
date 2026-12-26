@@ -791,6 +791,16 @@ class descent {
     ID concept_requirements() {
         std::vector<std::vector<ID>> items;
         while (!is(peek(), {K::punc_rbrace, K::end_of_file})) {
+            if (peek() == K::kw_typename) {
+                std::vector<ID> p{take(K::kw_typename), type()};
+                if (peek() == K::punc_coloncolon) {
+                    p.push_back(take(K::punc_coloncolon));
+                    p.push_back(take(K::identifier));
+                }
+                p.push_back(take(K::punc_semicolon));
+                items.push_back(std::move(p));
+                continue;
+            }
             std::vector<ID> p{take(K::kw_fn), qualified(L::qualified_name), take(K::punc_lparen), parameters(), take(K::punc_rparen), return_type()};
             if (peek() == K::punc_exclamation) {
                 auto parts = result.tree.child_ids(p.back());

@@ -1,0 +1,11 @@
+// Private backend selector. Public standard-library APIs import only what they need.
+concept NativeWindows { typename std::platform::Windows; }
+concept NativeLinux { typename std::platform::Linux; }
+
+meta if (NativeWindows) {
+    include "win32/main.cb";
+    export import "win32/main.cb";
+} else if (NativeLinux) {
+    include "linux/main.cb";
+    export import "linux/main.cb";
+}

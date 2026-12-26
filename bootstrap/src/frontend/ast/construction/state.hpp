@@ -104,6 +104,8 @@ struct planned_statement {
 struct planned_requirement {
     planned_type owner_type;
     IdentifierTable::Symbol name;
+    IdentifierTable::Symbol required_member_type;
+    bool type_requirement{};
     std::vector<planned_type> parameters;
     std::vector<planned_type> results;
     std::vector<planned_type> failures;
@@ -177,6 +179,7 @@ struct planned_alias {
     std::vector<planned_template_parameter> template_parameters;
     usize enclosing_parameter_count{};
     SourceSpan private_owner;
+    decl::Class::ID enclosing_class;
 };
 
 struct ast_builder::build_state {

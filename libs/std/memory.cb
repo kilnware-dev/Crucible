@@ -1,24 +1,22 @@
-import <platform::memory>;
+import "platform/main.cb";
 import <std::concepts>;
 import <std::error>;
 
 
 namespace std {
+    template<typename value_t, typename... argument_t>
+    concept infallibly_constructible {
+        fn value_t::value_t(argument_t...);
+    }
+
     export fn malloc(usize bytes, usize alignment) -> mut void* | allocation_failure {
-        if (alignment == 0) {
+        if (alignment == 0 || (alignment & (alignment - 1)) != 0) {
             return allocation_failure(bytes, alignment);
-        }
-        usize remaining = alignment;
-        while (remaining > 1) {
-            if (remaining % 2 != 0) {
-                return allocation_failure(bytes, alignment);
-            }
-            remaining = remaining / 2;
         }
 
         usize actual_bytes = bytes;
         if (actual_bytes == 0) { actual_bytes = 1; }
-        mut void* storage = platform::allocate_aligned(actual_bytes, alignment);
+        mut void* storage = allocate_aligned(actual_bytes, alignment);
         if (storage == nullptr) {
             return allocation_failure(bytes, alignment);
         }
@@ -27,7 +25,7 @@ namespace std {
     }
 
     export fn free(mut void* storage) {
-        platform::free_aligned(storage);
+        free_aligned(storage);
     }
 
 
@@ -53,18 +51,15 @@ namespace std {
 
         delete fn unique(unique& other);
 
-        template<typename... argument_t> requires constructible<value_t, argument_t...>
-        fn make(argument_t... arguments) -> unique<value_t> | allocation_failure ! var {
+        template<typename... argument_t>
+        requires constructible<value_t, argument_t...> && infallibly_constructible<value_t, argument_t...>
+        fn make(argument_t... arguments) -> unique<value_t> | allocation_failure {
             mut value_t* storage = (mut value_t*)(std::malloc(#sizeof(value_t), #alignof(value_t)) ?? mut void*);
             new value_t(arguments...) @ (storage);
-            unique<value_t> result(storage);
-            return $result;
+            return unique<value_t>(storage);
         }
         fn ~unique() {
-            // @GPT : Use this.reset
-
-            // No if check, the deleter is expected to make sure it safely delets (std::free(nullptr) is defined behavior btw)
-            if (this.ptr != nullptr) { this.deleter(this.ptr); }
+            @this.reset();
         }
 
         fn get(this) -> value_t* {
@@ -87,11 +82,9 @@ namespace std {
             return ptr;
         }
 
-        // @GPT : Use ptr = nullptr
         fn reset(mut this) {
             mut value_t* ptr = @this.release();
-
-            this.deleter(ptr);
+            if (ptr != nullptr) { this.deleter(ptr); }
         }
 
         fn reset(mut this, mut value_t* ptr) {

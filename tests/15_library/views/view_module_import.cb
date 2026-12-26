@@ -1,0 +1,20 @@
+include <std>;
+import <std::string_view>;
+import <std::span>;
+
+fn main(i32 argc, char** argv) -> i32 {
+    std::string_view text("abc");
+    if (text.size() != 3 || text.data()[0] != 'a') { return 1; }
+    std::string_view empty;
+    if (!empty.empty()) { return 2; }
+
+    mut i32[2] values;
+    std::span<i32> view(&values[0], 2);
+    mut i32* start = @view.data();
+    if (view.size() != 2 || start != &values[0]) { return 3; }
+    *start = 17;
+    if (values[0] != 17) { return 4; }
+    std::span<i32> blank;
+    if (!blank.empty()) { return 5; }
+    return 0;
+}

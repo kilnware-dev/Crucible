@@ -9,26 +9,8 @@ include "window.cb";
 include "lib.cb";
 include "io/main.cb";
 
-module platform {
-    module atomic {
-        import "atomic.cb";
-    }
-    module chrono {
-        import "chrono.cb";
-    }
-    module thread {
-        import "thread.cb";
-    }
-    module memory {
-        import "memory.cb";
-    }
-    module desktop {
-        import "window.cb";
-    }
-    module lib {
-        import "lib.cb";
-    }
-    module io {
-        import "io/main.cb";
-    }
-}
+export import "atomic.cb";
+export import "chrono.cb";
+export import "thread.cb";
+export import "memory.cb";
+export import "lib.cb";

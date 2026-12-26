@@ -140,15 +140,19 @@ if os.name == "nt":
             'include <std>; import <std>; '
             'using callback = (extern "C" fn() -> i32)*; '
             'fn main(i32 argc, char** argv) -> i32 { '
-            'std::error sample("hello"); '
+            'std::error sample("hello") ?? { default: return 5; }; '
             'std::lib dll("plugin.dll") ?? { default: return 1; }; '
+            'std::lib by_name("plugin") ?? { default: return 6; }; '
+            'callback from_name = nullptr; '
+            'by_name.get_address(@from_name, "answer") ?? { default: return 7; }; '
+            'if (from_name() != 42) { return 8; } '
             'callback function = nullptr; '
             'dll.get_address(@function, "answer") ?? { default: return 2; }; '
             'if (function() != 42) { return 3; } '
             'dll.get_address(@function, "missing_symbol") ?? { default: return function(); }; '
             'return 4; }')
         manifest = 'version: "2026.12"\ndefault_target: implicit\nplatforms:\n  host:\n    triple: host\n    types:\n      - std::platform::Windows\ntargets:\n'
-        for target, kind in (("clib", "interface"), ("windows", "static"), ("std_win32", "static"), ("std", "static")):
+        for target, kind in (("clib", "interface"), ("windows", "static"), ("std", "static")):
             manifest += f"  {target}:\n    type: {kind}\n    entry: {json.dumps((repo / 'libs' / target / 'main.cb').as_posix())}\n"
         for target, kind in (("plugin", "shared"), ("implicit", "executable"), ("explicit", "executable")):
             manifest += f"  {target}:\n    type: {kind}\n    entry: {target}.cb\n"

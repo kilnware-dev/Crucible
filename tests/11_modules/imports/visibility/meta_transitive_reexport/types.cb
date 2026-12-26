@@ -1,0 +1,1 @@
+namespace bridge { export using word = i32; }

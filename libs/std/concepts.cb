@@ -1,25 +1,46 @@
 namespace std {
-    // @GPT : We need intrisics for... hmm. we need them for trivially etc.
+    // @GPT: A query for specified triviality properties still needs a language interface.
     export template<typename value_t, typename... argument_t>
     concept constructible {
-        // @GPT : I added var to all of these so it matches because they can raise anything they want.
+        // A constructor requirement with ! var accepts any effective failure set.
         fn value_t::value_t(argument_t...) ! var;
     }
+
     export template<typename value_t>
     concept movable {
         fn value_t::value_t(value_t$) ! var;
     }
+
     export template<typename value_t>
     concept copyable {
         fn value_t::value_t(value_t&) ! var;
     }
-    // @GPT : These go in different files
+    // Type identity is selected by ordinary partial specialization.
+    export template<typename left_t, typename right_t>
+    class same_as_match {}
+
     export template<typename value_t>
-    concept source {
-    	fn value_t::read_bytes(span<const byte>) -> usize;
+    class same_as_match<value_t, value_t> {
+        using type = value_t;
     }
+
+    export template<typename left_t, typename right_t>
+    concept same_as {
+        typename same_as_match<left_t, right_t>::type;
+    }
+
     export template<typename value_t>
-    concept sink {
-    	fn value_t::write_bytes(span<byte>) -> void;
+    requires same_as<value_t, i08> || same_as<value_t, i16>
+        || same_as<value_t, i32> || same_as<value_t, i64>
+        || same_as<value_t, i128> || same_as<value_t, ptrdiff>
+        || same_as<value_t, u08> || same_as<value_t, u16>
+        || same_as<value_t, u32> || same_as<value_t, u64>
+        || same_as<value_t, u128> || same_as<value_t, usize>
+        || same_as<value_t, f32> || same_as<value_t, f64>
+    fn number_witness(value_t value) {}
+
+    export template<typename value_t>
+    concept number {
+        fn number_witness(value_t);
     }
 }

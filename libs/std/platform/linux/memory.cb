@@ -1,27 +1,24 @@
 import <std::limits>;
 import <clib>;
-import <std::error>;
 
 namespace std {
-    export fn malloc(usize bytes, usize alignment) -> mut void* | allocation_failure {
-        if (alignment == 0) { return allocation_failure(bytes, alignment); }
-        usize remaining = alignment;
-        while (remaining > 1) {
-            if (remaining % 2 != 0) { return allocation_failure(bytes, alignment); }
-            remaining = remaining / 2;
+    export fn allocate_aligned(usize bytes, usize alignment) -> mut void* {
+        // aligned_alloc requires a size that is an exact multiple of alignment.
+        // Ordinary malloc already satisfies alignments no larger than pointer alignment.
+        if (alignment <= #alignof(mut void*)) {
+            return clib::malloc(bytes);
         }
-        usize actual = bytes;
-        if (actual == 0) { actual = 1; }
-        usize remainder = actual % alignment;
+
+        usize remainder = bytes % alignment;
         if (remainder != 0) {
             usize padding = alignment - remainder;
-            if (actual > usize::max - padding) { return allocation_failure(bytes, alignment); }
-            actual += padding;
+            if (bytes > usize::max - padding) { return nullptr; }
+            bytes += padding;
         }
-        mut void* storage = clib::aligned_alloc(alignment, actual);
-        if (storage == nullptr) { return allocation_failure(bytes, alignment); }
-        return storage;
+        return clib::aligned_alloc(alignment, bytes);
     }
 
-    export fn free(mut void* storage) { clib::free(storage); }
+    export fn free_aligned(mut void* storage) {
+        clib::free(storage);
+    }
 }

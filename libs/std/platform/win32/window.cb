@@ -9,10 +9,10 @@ namespace std::desktop {
     export class creation_failed {}
     export class not_initialized {}
 
-    export fn init() ! module_handle_failed | class_registration_failed {
+    export fn init() -> void | module_handle_failed | class_registration_failed {
         if (instance != nullptr) { return; }
         mut win32::HINSTANCE hinstance = win32::GetModuleHandleW(nullptr);
-        if (hinstance == nullptr) { raise module_handle_failed(); }
+        if (hinstance == nullptr) { return module_handle_failed(); }
         mut win32::WNDCLASSA wc;
         wc.style = win32::ClassStyle::NONE;
         wc.lpfnWndProc = &win32::DefWindowProcA;
@@ -20,7 +20,7 @@ namespace std::desktop {
         wc.lpszClassName = "CrucibleWindow";
         wc.hbrBackground = (win32::HBRUSH)6;
 
-        if ((u16)win32::RegisterClassA(&wc) == 0) { raise class_registration_failed(); }
+        if ((u16)win32::RegisterClassA(&wc) == 0) { return class_registration_failed(); }
         instance = hinstance;
     }
 
@@ -49,7 +49,7 @@ namespace std::desktop {
             discard win32::DestroyWindow(this.handle);
         }
 
-        // some kind to bind variable assigment to os calls so you can write window.size.x = 100;
+        // idea: some kind to bind variable assigment to os calls so you can write window.size.x = 100;
         // and that actually sets the size
 
       private:

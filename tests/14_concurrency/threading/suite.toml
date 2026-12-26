@@ -9,3 +9,8 @@ run = { exit = 0 }
 [token_lifetime]
 source = "token_lifetime.cb"
 run = { exit = 0 }
+
+[explicit_join_detach]
+source = "explicit_join_detach.cb"
+platforms = ["win32"]
+run = { exit = 0 }

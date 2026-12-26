@@ -6,11 +6,24 @@ extern "C" fn puts(char* text) -> discard i32;
 fn exercise() -> void | std::allocation_failure {
     std::string text;
     std::overflow string_error = @text.reserve(usize::max) ?? std::overflow;
+    if (string_error.amount != (i128)usize::max) { return; }
     if (text.length() != 0) { return; }
     if (text.capacity() != 0) { return; }
+    @text.append("x") ?? {
+        case void: yield;
+        default: return;
+    };
+    std::overflow sum_error = @text.append(text.data(), usize::max) ?? {
+        case std::overflow error: yield error;
+        case std::allocation_failure: return;
+        case void: return;
+    };
+    if (sum_error.amount != (i128)usize::max + 1 || text.size() != 1
+        || text.data()[0] != 'x') { return; }
     puts("string overflow");
     std::vector<i32> items;
     std::overflow vector_error = @items.reserve(usize::max) ?? std::overflow;
+    if (vector_error.amount != (i128)usize::max) { return; }
     if (items.length() != 0) { return; }
     if (items.capacity() != 0) { return; }
     puts("vector overflow");

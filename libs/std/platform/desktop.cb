@@ -1,0 +1,2 @@
+// Private facade for the selected desktop API. Registered only on Windows for now.
+export import "win32/window.cb";

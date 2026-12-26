@@ -379,6 +379,27 @@ TEST_CASE("Meta dependency selection preserves offsets and comments") {
         if (source[i] == '\r' || source[i] == '\n') REQUIRE(result[i] == source[i]);
 }
 
+TEST_CASE("Templated type requirements do not select bootstrap dependencies") {
+    const std::string source = R"cb(
+template<typename T> concept HasType { typename Match<T>::type; }
+concept Windows { typename std::platform::Windows; }
+meta if (Windows) {
+    include <std_win32>;
+} else {
+    include <std_linux>;
+}
+)cb";
+    IdentifierTable identifiers;
+    auto windows = frontend::select_meta_dependencies(source, identifiers, {"std::platform::Windows"});
+    auto linux = frontend::select_meta_dependencies(source, identifiers, {});
+    CHECK(windows.find("Match<T>::type") == source.find("Match<T>::type"));
+    CHECK(linux.find("Match<T>::type") == source.find("Match<T>::type"));
+    CHECK(windows.find("std_win32") == source.find("std_win32"));
+    CHECK(windows.find("std_linux") == std::string::npos);
+    CHECK(linux.find("std_win32") == std::string::npos);
+    CHECK(linux.find("std_linux") == source.find("std_linux"));
+}
+
 TEST_CASE("Inline type concepts select bootstrap dependencies") {
     const std::string source = R"cb(
 meta if (concept { typename std::platform::Windows; typename ::std::platform::Host; }) {

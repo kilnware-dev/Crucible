@@ -9,7 +9,6 @@ include "window.cb";
 include "error.cb";
 include "shared_library.cb";
 
-// @GPT : Please expand on these. I want to just be able to use win32.
 
 module windows {
     import "shared_library.cb";

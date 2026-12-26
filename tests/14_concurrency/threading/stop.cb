@@ -1,20 +1,40 @@
 include <std>;
-import <std::thread>;
+import <std::stop_token>;
 import <std::atomic>;
 
 mut u32 callbacks = 0;
-fn notify() { discard std::atomic::fetch_add<u32>(@callbacks, 1); }
+mut std::stop_source* requesting;
+mut u32 reentered;
+
+fn notify() {
+    discard std::atomic::fetch_add<u32>(@callbacks, 1);
+    if (requesting != nullptr && !requesting->request_stop()) {
+        discard std::atomic::fetch_add<u32>(@reentered, 1);
+    }
+}
 using action = (fn() -> void)*;
 
-fn main(i32 argc, char** argv) -> i32 {
+fn run() -> i32 ! var {
+    std::stop_token empty;
+    action handler = &notify;
+    {
+        std::stop_callback<action> ignored(empty, handler);
+        if (std::atomic::load(callbacks) != 0) { return 5; }
+    }
+
     std::stop_source source;
+    requesting = &source;
     std::stop_token token = source.get_token();
     if (token.stop_requested() || !token.stop_possible()) { return 1; }
-    action handler = &notify;
     std::stop_callback<action> registration(token, handler);
     if (!source.request_stop() || source.request_stop()) { return 2; }
     if (!token.stop_requested() || std::atomic::load(callbacks) != 1) { return 3; }
     std::stop_callback<action> late(token, handler);
-    if (std::atomic::load(callbacks) != 2) { return 4; }
+    if (std::atomic::load(callbacks) != 2 || std::atomic::load(reentered) != 2) { return 4; }
+    requesting = nullptr;
     return 0;
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    return run() ?? { raise default: return 100; };
 }

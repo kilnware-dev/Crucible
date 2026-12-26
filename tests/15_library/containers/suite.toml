@@ -66,3 +66,33 @@ run = { exit = 0 }
 basis = "implementation"
 source = "discard_library_results.cb"
 run = { exit = 0 }
+
+[string_append_alias_terminator]
+basis = "implementation"
+source = "string_append_alias_terminator.cb"
+run = { exit = 0 }
+
+[unique_reset]
+source = "unique_reset.cb"
+run = { exit = 0 }
+
+[numeric_concepts]
+basis = "implementation"
+source = "numeric_concepts.cb"
+run = { exit = 0 }
+
+[math_geometry]
+basis = "implementation"
+source = "math_geometry.cb"
+run = { exit = 0 }
+
+[allocation_alignment]
+basis = "implementation"
+source = "allocation_alignment.cb"
+run = { exit = 0 }
+
+[native_handle_nonowner]
+basis = "implementation"
+source = "native_handle_nonowner.cb"
+platforms = ["win32"]
+run = { exit = 0 }

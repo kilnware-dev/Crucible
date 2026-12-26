@@ -17,6 +17,12 @@ namespace win32 {
     export using LRESULT = ptrdiff;
     export using LPCWSTR = wchar*;
 
+    export class FILETIME {
+        u32 dwLowDateTime;
+        u32 dwHighDateTime;
+    }
+
+
     export enum class ModuleHandleFlags : u32 {
         NONE = 0,
         PIN = 0x00000001,
@@ -29,6 +35,6 @@ namespace win32 {
     export extern "system" fn GetModuleHandleExA(ModuleHandleFlags flags, char* name, mut HMODULE* handle) -> BOOL;
     export extern "system" fn GetModuleHandleExW(ModuleHandleFlags flags, LPCWSTR name, mut HMODULE* handle) -> BOOL;
     export extern "system" fn GetModuleFileNameA(HMODULE handle, mut char* filename, DWORD size) -> DWORD;
-    export extern "system" fn GetModuleFileNameW(HMODULE handle, mut u16* filename, DWORD size) -> DWORD;
+    export extern "system" fn GetModuleFileNameW(HMODULE handle, mut wchar* filename, DWORD size) -> DWORD;
 
 }

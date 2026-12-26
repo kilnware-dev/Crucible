@@ -28,6 +28,7 @@ struct TypeAlias {
     TemplateParameterList::ID template_parameters;
     usize enclosing_parameter_count{};
     SourceSpan private_owner;
+    decl::Class::ID enclosing_class;
 };
 
 struct NamedConcept {

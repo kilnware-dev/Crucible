@@ -1,7 +1,10 @@
 import <clib>;
 
-namespace std::platform {
+namespace std {
     export fn allocate_aligned(usize bytes, usize alignment) -> mut void* {
+        if (alignment < #alignof(mut void*)) {
+            alignment = #alignof(mut void*);
+        }
         return clib::_aligned_malloc(bytes, alignment);
     }
 
