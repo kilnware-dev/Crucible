@@ -13,6 +13,7 @@ namespace frontend::ast::stmt {
 struct Return {
     frontend::ast::Expression::ID expression;
     bool raised{};
+    bool yielded {};
 
 };
 

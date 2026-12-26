@@ -29,8 +29,9 @@ core::Result<Value::ID> ast_lowerer::lower_unary_expression(FunctionBuild& build
         if (!location) return std::unexpected(location.error());
         // Taking the address of a designation yields a pointer, including when
         // the designation is represented internally by a reference value.
-        Type pointer = build.value_types.at(location->address);
-        pointer.reference_access = 0;
+        Type pointer = location->type;
+        ++pointer.pointer_depth;
+        pointer.set_mutable_pointee(!location->readonly);
         return qualify_reference(build, location->address, pointer, expression.span);
     }
     if (unary.operation == frontend::Token::Kind::punc_dollar) {
@@ -57,15 +58,7 @@ core::Result<Value::ID> ast_lowerer::lower_unary_expression(FunctionBuild& build
             build.failure_storage.insert(destination);
         }
         append_instruction(build, std::move(allocation));
-        auto moved = move_object(build, source->type, destination, source->address, expression.span);
-        if (!moved) return std::unexpected(moved.error());
-        auto value = make_value(build, source->type, expression.span);
-        Function::Instruction load{};
-        load.kind = Function::Instruction::Kind::Load; load.result = value;
-        load.type = source->type; load.span = expression.span; load.arguments = {destination};
-        append_instruction(build, std::move(load));
-        build.construction_storage.emplace(value, destination);
-        return value;
+        return finish_move(build, source->type, destination, source->address, expression.span);
     }
     if (unary.operation == frontend::Token::Kind::punc_star) {
         auto operand = lower_expression(build, unary.operand);
@@ -74,6 +67,71 @@ core::Result<Value::ID> ast_lowerer::lower_unary_expression(FunctionBuild& build
         if (!result) return result;
         return read_designation(build, *result, expression.span);
     }
+    if ((unary.operation == frontend::Token::Kind::punc_minus || unary.operation == frontend::Token::Kind::punc_plus) &&
+        unary.operand.kind == context.expressions.kind<frontend::ast::expr::Integer>() &&
+        !is_floating_literal(unary.operand) && is_integer_type(expected)) {
+        const auto result = make_value(build, expected, expression.span);
+        Function::Instruction literal {};
+        literal.kind = Function::Instruction::Kind::Integer;
+        literal.result = result;
+        literal.type = expected;
+        literal.span = expression.span;
+        literal.integer = (unary.operation == frontend::Token::Kind::punc_minus ? "-" : "") +
+            std::string(sources.identifier_table().find(context.expressions.get<frontend::ast::expr::Integer>(unary.operand).digits));
+        append_instruction(build, std::move(literal));
+        return result;
+    }
+    if (unary.operation == frontend::Token::Kind::punc_plusplus ||
+        unary.operation == frontend::Token::Kind::punc_minusminus) {
+        auto location = lower_lvalue(build, unary.operand);
+        if (!location) return std::unexpected(location.error());
+        if (location->readonly)
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "increment through immutable designation"});
+        const auto address = location->address;
+        const auto operand_type = location->type;
+        if (!is_integer_type(operand_type))
+            return std::unexpected(core::Error {core::ErrorCode::SemanticError, expression.span, "increment requires an integer designation"});
+        auto operand = make_value(build, operand_type, expression.span);
+        Function::Instruction load {};
+        load.kind = Function::Instruction::Kind::Load;
+        load.result = operand;
+        load.type = operand_type;
+        load.span = expression.span;
+        load.arguments = {address};
+        append_instruction(build, std::move(load));
+
+        const Value::ID one = make_value(build, operand_type, expression.span);
+        Function::Instruction literal{};
+        literal.kind = is_floating_type(operand_type) ? Function::Instruction::Kind::Floating : Function::Instruction::Kind::Integer;
+        literal.result = one;
+        literal.type = operand_type;
+        literal.span = expression.span;
+        literal.integer = "1";
+        append_instruction(build, std::move(literal));
+
+        const Value::ID result = make_value(build, operand_type, expression.span);
+        Function::Instruction update{};
+        update.kind = Function::Instruction::Kind::Binary;
+        update.result = result;
+        update.type = operand_type;
+        update.span = expression.span;
+        update.operation = unary.operation == frontend::Token::Kind::punc_plusplus
+            ? frontend::Token::Kind::punc_plus : frontend::Token::Kind::punc_minus;
+        update.operand_type = operand_type;
+        update.arguments = {operand, one};
+        append_instruction(build, std::move(update));
+
+        Function::Instruction store{};
+        store.kind = Function::Instruction::Kind::Store;
+        store.type = operand_type;
+        store.span = expression.span;
+        store.arguments = {address, result};
+        append_instruction(build, std::move(store));
+        if (unary.postfix) return operand;
+        build.designated_values.emplace(result, address);
+        return result;
+    }
+
     auto operand = lower_expression(build, unary.operand,
         unary.operation == frontend::Token::Kind::punc_exclamation
             ? builtin_type(frontend::Token::Kind::kw_bool)
@@ -95,43 +153,6 @@ core::Result<Value::ID> ast_lowerer::lower_unary_expression(FunctionBuild& build
     if (operand_type.pointer_depth && (unary.operation == frontend::Token::Kind::punc_plusplus ||
         unary.operation == frontend::Token::Kind::punc_minusminus || unary.operation == frontend::Token::Kind::punc_minus))
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "invalid unary pointer arithmetic"});
-    if (unary.operation == frontend::Token::Kind::punc_plusplus ||
-        unary.operation == frontend::Token::Kind::punc_minusminus) {
-        auto location = lower_lvalue(build, unary.operand);
-        if (!location) return std::unexpected(location.error());
-        if (location->readonly)
-            return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "increment through immutable designation"});
-        const auto address = location->address;
-
-        const Value::ID one = make_value(build, operand_type, expression.span);
-        Function::Instruction literal{};
-        literal.kind = is_floating_type(operand_type) ? Function::Instruction::Kind::Floating : Function::Instruction::Kind::Integer;
-        literal.result = one;
-        literal.type = operand_type;
-        literal.span = expression.span;
-        literal.integer = "1";
-        append_instruction(build, std::move(literal));
-
-        const Value::ID result = make_value(build, operand_type, expression.span);
-        Function::Instruction update{};
-        update.kind = Function::Instruction::Kind::Binary;
-        update.result = result;
-        update.type = operand_type;
-        update.span = expression.span;
-        update.operation = unary.operation == frontend::Token::Kind::punc_plusplus
-            ? frontend::Token::Kind::punc_plus : frontend::Token::Kind::punc_minus;
-        update.operand_type = operand_type;
-        update.arguments = {*operand, one};
-        append_instruction(build, std::move(update));
-
-        Function::Instruction store{};
-        store.kind = Function::Instruction::Kind::Store;
-        store.type = operand_type;
-        store.span = expression.span;
-        store.arguments = {address, result};
-        append_instruction(build, std::move(store));
-        return result;
-    }
 
     if (unary.operation == frontend::Token::Kind::punc_exclamation ||
         unary.operation == frontend::Token::Kind::punc_tilde) {

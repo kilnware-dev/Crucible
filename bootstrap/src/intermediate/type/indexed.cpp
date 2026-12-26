@@ -2,6 +2,7 @@
 #include "intermediate/ast_lowerer.hpp"
 #include "frontend/ast/expr/integer.hpp"
 #include "frontend/ast/expr/reference.hpp"
+#include "frontend/ast/expr/unary.hpp"
 #include <limits>
 
 #include <algorithm>
@@ -27,6 +28,11 @@ core::Result<Type> ast_lowerer::resolve_indexed_type(frontend::ast::Type::ID typ
                 }
                 return value;
             }
+        }
+        if (index.kind == context.expressions.kind<frontend::ast::expr::Unary>()) {
+            const auto& unary = context.expressions.get<frontend::ast::expr::Unary>(index);
+            if (unary.operation == K::punc_minus && unary.operand.kind == context.expressions.kind<frontend::ast::expr::Integer>())
+                return std::unexpected(core::Error {core::ErrorCode::SemanticError, index.span, "array bound must be nonnegative"});
         }
         if (index.kind != context.expressions.kind<frontend::ast::expr::Integer>()) {
             return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, index.span,
@@ -87,7 +93,7 @@ core::Result<Type> ast_lowerer::resolve_indexed_type(frontend::ast::Type::ID typ
         for (usize index = end; index > position; --index) {
             auto count = constant_index(syntax.suffixes[index - 1].index);
             if (!count) return std::unexpected(count.error());
-            if (!*count || is_void_type(base) || base.reference_access) {
+            if (is_void_type(base) || base.reference_access) {
                 return std::unexpected(core::Error{core::ErrorCode::SemanticError, use_span, "invalid array element type or bound"});
             }
             auto complete = complete_class(base, use_span);

@@ -23,6 +23,7 @@ void ast_builder::build_state::materialize_requirements(const std::vector<planne
         req.name = requirement.name;
         req.has_receiver = requirement.has_receiver;
         req.receiver_mutable = requirement.receiver_mutable;
+        req.any_additional_failures = requirement.any_additional_failures;
         req.span = requirement.span;
         for (const auto& type : requirement.parameters)
             req.parameters.push_back(materialize_type(type, parameters));
@@ -50,6 +51,13 @@ for (const planned_alias& alias : aliases) {
 }
 
 std::vector<Declaration::ID> declarations_out;
+for (const auto& constant : constants) {
+    active_namespace_prefix = constant.scope;
+    active_type_scope = constant.scope;
+    active_type_parameters.clear();
+    context.qualified_constants.push_back({constant.name, materialize_type(constant.type, {}),
+        build_expression(constant.initializer), constant.span, constant.exported});
+}
 for (auto& global : globals) {
     active_namespace_prefix = global.scope;
     active_type_scope = global.scope;
@@ -105,6 +113,8 @@ for (const planned_function& function : functions) {
     payload.name = function.name;
     payload.template_parameters = template_id;
     payload.parameters = parameter_id;
+    for (const auto& argument : function.function_specialization_arguments)
+        payload.specialization_arguments.push_back(materialize_type(argument, function.type_parameters));
     payload.return_type = result_types.empty() ? Type::ID{} : result_types.front();
     payload.return_alternatives = std::move(result_types);
     payload.failure_types.reserve(function.failure_types.size());
@@ -113,6 +123,8 @@ for (const planned_function& function : functions) {
     }
     payload.private_member = function.private_member;
     payload.implicit_constructor = function.implicit_constructor;
+    payload.virtual_member = function.virtual_member;
+    payload.override_member = function.override_member;
     payload.defaulted = function.defaulted;
     materialize_requirements(function.requirements, function.type_parameters, payload.requirements);
     for (const auto& reference : function.concept_references) {
@@ -122,6 +134,9 @@ for (const planned_function& function : functions) {
     }
     payload.constraint_terms = function.constraint_terms;
     payload.forward_declaration = function.forward_declaration;
+    payload.deleted = function.deleted && !function.forward_declaration;
+    payload.infer_failures = function.infer_failures;
+    payload.infer_results = function.infer_results;
     payload.body = body;
     payload.constructor_initializers.reserve(function.constructor_initializers.size());
     for (const planned_constructor_initializer& initializer : function.constructor_initializers) {
@@ -150,7 +165,7 @@ for (const planned_class& parsed_class : classes) {
     std::vector<decl::Class::Field> fields;
     fields.reserve(parsed_class.fields.size());
     for (const planned_field& field : parsed_class.fields)
-        fields.push_back({field.name, materialize_type(field.type, parsed_class.template_parameters), field.span, field.private_member});
+        fields.push_back({field.name, materialize_type(field.type, parsed_class.template_parameters), field.span, field.private_member, field.base});
     const decl::Class::ID class_id{static_cast<u32>(context.declarations.pool<decl::Class>().size() + 1)};
     std::vector<decl::Function::ID> methods;
     methods.reserve(parsed_class.method_indices.size());
@@ -181,7 +196,9 @@ for (const planned_class& parsed_class : classes) {
     payload.exported = parsed_class.exported;
     payload.incomplete = parsed_class.incomplete;
     payload.enum_base = parsed_class.enum_base;
+    payload.private_owner = parsed_class.private_owner;
     payload.unscoped_enum = parsed_class.unscoped_enum;
+    payload.untagged_union = parsed_class.untagged_union;
     payload.enumerators = parsed_class.enumerators;
     payload.span = parsed_class.span;
     declarations_out.push_back(context.declarations.emplace<decl::Class>(parsed_class.span, std::move(payload)));

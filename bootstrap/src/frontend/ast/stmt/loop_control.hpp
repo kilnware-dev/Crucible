@@ -15,6 +15,7 @@ struct SwitchLabel {
 };
 
 struct Break {
+    bool fallthrough {};
 };
 
 struct Continue {
@@ -23,6 +24,7 @@ struct Continue {
 struct While {
     frontend::ast::Expression::ID condition;
     Statement::ID body;
+    bool post_test {};
 
 };
 

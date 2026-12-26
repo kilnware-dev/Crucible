@@ -43,7 +43,10 @@ void ast_lowerer::suggest_import(core::Error& error, SourceSpan definition, Sour
     const auto suggestions = frontend::import_suggestions(sources, use, definition, exported);
     if (suggestions.empty()) return;
     error.add_label(definition, exported ? "exported declaration is not imported here" : "module declaration is not imported here");
-    for (const auto& directive : suggestions) error.add_help("Add `" + directive + "` before this use.");
+    for (const auto& directive : suggestions) {
+        error.append_message("; add " + directive);
+        error.add_help("Add `" + directive + "` before this use.");
+    }
 }
 
 bool ast_lowerer::declaration_is_visible(frontend::ast::Declaration::ID declaration, frontend::SourceFile::ID use_file,
@@ -58,7 +61,10 @@ bool ast_lowerer::declaration_is_visible(frontend::ast::Declaration::ID declarat
     } else if (declaration.kind == context.declarations.kind<frontend::ast::decl::Class>()) {
         const auto& classes = context.declarations.pool<frontend::ast::decl::Class>();
         if (declaration.index.index() >= classes.size()) return false;
-        exported = classes[declaration.index.index()].exported;
+        const auto& cls = classes[declaration.index.index()];
+        if (cls.private_owner.file && (use_file != cls.private_owner.file || use_offset < cls.private_owner.offset ||
+            use_offset - cls.private_owner.offset >= cls.private_owner.length)) return false;
+        exported = cls.exported;
         allow_forward = true;
     } else return false;
     return frontend::declaration_visible_at(sources, declaration.span, exported,
@@ -211,6 +217,10 @@ core::Result<std::vector<core::SourceLabel>> ast_lowerer::unsatisfied_requiremen
     for (const auto& requirement : declaration.requirements) {
         const auto evaluation_span = declaration.span;
         auto target = resolve_type(requirement.owner_type, substitution, evaluation_span);
+        if (!requirement.name && requirement.owner_type) {
+            if (!target) failures.push_back({requirement.span, "required type is not visible"});
+            continue;
+        }
         if (!target) return std::unexpected(target.error());
         auto parameters = type_list(requirement.parameters, substitution, evaluation_span);
         if (!parameters) return std::unexpected(parameters.error());
@@ -218,6 +228,12 @@ core::Result<std::vector<core::SourceLabel>> ast_lowerer::unsatisfied_requiremen
         if (!results) return std::unexpected(results.error());
         auto raised = type_list(requirement.failures, substitution, evaluation_span);
         if (!raised) return std::unexpected(raised.error());
+        const auto failure_matches = [&](const std::vector<Type>& actual) {
+            return (requirement.any_additional_failures || actual.size() == raised->size()) &&
+                std::all_of(raised->begin(), raised->end(), [&](Type required) {
+                    return std::find(actual.begin(), actual.end(), required) != actual.end();
+                });
+        };
         const auto flatten = [&](std::vector<Type>& types) {
             std::vector<Type> flat;
             for (auto type : types) {
@@ -241,18 +257,26 @@ core::Result<std::vector<core::SourceLabel>> ast_lowerer::unsatisfied_requiremen
         };
         usize witnesses = 0;
         bool deleted = false;
+        bool constructor_failure_match = true;
         const auto* constructor_owner = type_syntax(requirement.owner_type);
         const bool construction = constructor_owner &&
             constructor_owner->kind == frontend::ast::TypeSyntax::Kind::TemplateParameter &&
             constructor_owner->name == requirement.name && !requirement.has_receiver &&
-            requirement.results.empty() && requirement.failures.empty();
+            requirement.results.empty();
         if (construction) {
             if (!is_void_type(*target) && (target->pointer_depth || builtin_kind(*target) != frontend::Token::Kind::none)) {
                 if (parameters->empty() || (parameters->size() == 1 &&
-                    implicit_conversion_rank(parameters->front(), *target))) witnesses = 1;
+                    implicit_conversion_rank(parameters->front(), *target))) {
+                    if (failure_matches({})) witnesses = 1;
+                    else reject("constructor failure set does not match");
+                }
                 else reject("no permitted primitive construction");
             } else if (definition && !definition->result_type && !definition->incomplete) {
-                if (auto completed = complete_class(*target, evaluation_span); !completed) {
+                // The constructor target is a previously substituted type identity,
+                // not an unqualified name looked up at the caller. Its complete
+                // declaration supplies the object layout; operation lookup remains
+                // confined to that class and the predicate's lexical environment.
+                if (auto completed = complete_class(*target, definition->span); !completed) {
                     reject("class definition is unavailable");
                 } else {
                     const auto cls = *program.find(target->class_type);
@@ -289,12 +313,24 @@ core::Result<std::vector<core::SourceLabel>> ast_lowerer::unsatisfied_requiremen
                         if (dominated) continue;
                         ++witnesses;
                         const auto& method = function(match.id);
-                        deleted |= !method.body.kind || (method.private_member && declaration.owner_class != method.owner_class);
+                        if (!method.body.kind || (method.private_member && declaration.owner_class != method.owner_class)) {
+                            deleted = true;
+                            continue;
+                        }
+                        const auto& owner = context.declarations.pool<frontend::ast::decl::Class>().at(method.owner_class.index());
+                        const auto& generic = context.template_parameter_lists.at(owner.template_parameters.index()).parameters;
+                        const TypeSubstitution witness {cls.template_arguments, generic, owner.id};
+                        auto actual_raised = type_list(method.failure_types, witness, method.span);
+                        if (!actual_raised || !failure_matches(*actual_raised)) {
+                            reject("constructor failure set does not match");
+                            constructor_failure_match = false;
+                        }
                     }
                     if (!has_constructor && parameters->empty()) {
                         auto defaults = default_construction_failures(*target, evaluation_span);
-                        if (defaults) witnesses = 1;
-                        else reject("generated default construction is unavailable");
+                        if (!defaults) reject("generated default construction is unavailable");
+                        else if (failure_matches(*defaults)) witnesses = 1;
+                        else reject("constructor failure set does not match");
                     }
                     if (!witnesses) reject("no viable constructor");
                     if (deleted) reject("selected constructor is deleted or inaccessible");
@@ -330,7 +366,6 @@ core::Result<std::vector<core::SourceLabel>> ast_lowerer::unsatisfied_requiremen
                 if (!viable) continue;
                 const TypeSubstitution witness{deduced, generic};
                 auto actual = type_list(params.types, witness, operation.span);
-                if (!actual || *actual != *parameters) { reject("ordinary parameter types do not match"); continue; }
                 bool qualifiers_match = true;
                 for (usize i = 0; i < params.types.size(); ++i) {
                     const auto* lhs = type_syntax(params.types[i]);
@@ -338,11 +373,12 @@ core::Result<std::vector<core::SourceLabel>> ast_lowerer::unsatisfied_requiremen
                     qualifiers_match &= (lhs && lhs->qualifier == frontend::Token::Kind::kw_mut) == (rhs && rhs->qualifier == frontend::Token::Kind::kw_mut);
                 }
                 if (!qualifiers_match) { reject("parameter mutability does not match"); continue; }
+                if (!actual || *actual != *parameters) { reject("ordinary parameter types do not match"); continue; }
                 auto actual_results = type_list(operation.return_alternatives, witness, operation.span);
                 auto actual_raised = type_list(operation.failure_types, witness, operation.span);
                 if (actual_results) flatten(*actual_results);
                 if (actual_results && actual_results->empty()) actual_results->push_back(builtin_type(frontend::Token::Kind::kw_void));
-                if (!actual_results || !actual_raised || *actual_results != *results || *actual_raised != *raised) { reject("return form does not match"); continue; }
+                if (!actual_results || !actual_raised || *actual_results != *results || !failure_matches(*actual_raised)) { reject("return form does not match"); continue; }
                 auto rejected = unsatisfied_requirements(operation, witness);
                 if (!rejected) return rejected;
                 if (!rejected->empty()) continue;
@@ -429,20 +465,19 @@ core::Result<std::vector<core::SourceLabel>> ast_lowerer::unsatisfied_requiremen
                 }
                 flatten(*actual_results);
                 if (actual_results->empty()) actual_results->push_back(builtin_type(frontend::Token::Kind::kw_void));
-                if (*actual_results != *results || *actual_raised != *raised) {
+                if (*actual_results != *results || !failure_matches(*actual_raised)) {
                     reject("return form does not match");
                     continue;
                 }
-                // Do not request or lower the operation body during constraint checking.
-                if (!method.requirements.empty() || !method.concept_references.empty() || method.explicit_constraint) {
-                    reject("constrained member witnesses are not supported");
-                    continue;
-                }
+                // A witness is eligible only when its own constraint is satisfied.
+                auto rejected = unsatisfied_requirements(method, witness);
+                if (!rejected) return rejected;
+                if (!rejected->empty()) continue;
                 ++witnesses;
                 deleted |= !method.body.kind && !method.external;
             }
         }
-        if (witnesses == 1 && !deleted) continue;
+        if (witnesses == 1 && !deleted && constructor_failure_match) continue;
         std::string cause;
         if (witnesses > 1) cause = "matching operations are ambiguous";
         else if (deleted) cause = construction ? "selected constructor is deleted or inaccessible" : "matching operation is deleted";
@@ -481,9 +516,10 @@ core::Result<std::vector<core::SourceLabel>> ast_lowerer::unsatisfied_requiremen
         }
         signature += ") -> ";
         append_types(*results, requirement.results, " | ");
-        if (!raised->empty()) {
+        if (!raised->empty() || requirement.any_additional_failures) {
             signature += " ! ";
             append_types(*raised, requirement.failures, " | ");
+            if (requirement.any_additional_failures) signature += raised->empty() ? "var" : " | var";
         }
         const auto* owner_syntax = type_syntax(requirement.owner_type);
         failures.push_back({requirement.span, std::string{interner.find(declaration.name)} + " [" +

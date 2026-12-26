@@ -63,7 +63,7 @@ core::Result<Value::ID> ast_lowerer::lower_explicit_destruction(FunctionBuild& b
         load.span = span;
         append_instruction(build, std::move(load));
         address = pointer;
-        --type.pointer_depth;
+        type.remove_pointers();
     }
     const auto* definition = program.find(type.class_type);
     bool dependent_match = false;
@@ -75,7 +75,7 @@ core::Result<Value::ID> ast_lowerer::lower_explicit_destruction(FunctionBuild& b
             argument.type.class_type == type.class_type && argument.type.pointer_depth == type.pointer_depth &&
             !argument.type.reference_access) dependent_match = true;
     }
-    if (!definition || (!dependent_match && (type.pointer_depth || definition->array_count || definition->result_type ||
+    if (!definition || (!dependent_match && (type.pointer_depth || definition->array_element.class_type || definition->result_type ||
         definition->builtin_type != frontend::Token::Kind::none))) {
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "destructor requires a class object"});
     }
@@ -92,6 +92,7 @@ core::Result<Value::ID> ast_lowerer::lower_explicit_destruction(FunctionBuild& b
             for (auto& binding : *scope) {
                 if (binding.address == address) {
                     set_destruction_flag(build, binding.destruction_flag, false, span);
+                    if (!binding.borrowed) binding.relocated = true;
                     return Value::ID{};
                 }
             }
@@ -121,7 +122,9 @@ core::Result<LValue> ast_lowerer::relocate_location(FunctionBuild& build, fronte
     }
     auto location = lower_lvalue(build, operand);
     if (!location) return std::unexpected(location.error());
-    if (location->readonly) return std::unexpected(core::Error{core::ErrorCode::SemanticError, operand.span, "cannot relocate immutable designation"});
+    if (location->readonly && (operand.kind == context.expressions.kind<frontend::ast::expr::MemberAccess>() ||
+        operand.kind == context.expressions.kind<frontend::ast::expr::Subscript>()))
+        return std::unexpected(core::Error {core::ErrorCode::SemanticError, operand.span, "cannot relocate an immutable subobject"});
     if (operand.kind == context.expressions.kind<frontend::ast::expr::Reference>()) {
         auto name = context.expressions.get<frontend::ast::expr::Reference>(operand).name;
         for (auto scope = build.scopes.rbegin(); scope != build.scopes.rend(); ++scope) {
@@ -138,8 +141,9 @@ core::Result<LValue> ast_lowerer::relocate_location(FunctionBuild& build, fronte
                             return location;
                         }
                 }
-                if (binding.borrowed)
-                    return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, operand.span, "relocating a borrowed reference is not supported"});
+                // An ordinary reference does not carry responsibility. Indirect relocation is
+                // valid when the designated complete object has no existing bearer at runtime.
+                if (binding.borrowed) return location;
                 binding.relocated = true;
                 return location;
             }
@@ -303,12 +307,12 @@ core::Result<void> ast_lowerer::result_lifetime(FunctionBuild& build, Type type,
 
 core::Result<void> ast_lowerer::destroy_object(FunctionBuild& build, Type type, Value::ID address, SourceSpan span) {
     const auto* definition = program.find(type.class_type);
-    if (type.pointer_depth || !definition || definition->builtin_type != frontend::Token::Kind::none) return {};
+    if (type.pointer_depth || !definition || definition->builtin_type != frontend::Token::Kind::none || definition->untagged_union) return {};
     if (definition->result_type) {
         if (definition->failure_transport) return {};
         return result_lifetime(build, type, {}, address, span, ResultLifetimeOperation::Destroy);
     }
-    if (definition->array_count) {
+    if (definition->array_element.class_type) {
         const auto element = definition->array_element;
         const auto count = definition->array_count;
         auto pointer = element;
@@ -334,6 +338,8 @@ core::Result<void> ast_lowerer::destroy_object(FunctionBuild& build, Type type, 
     // not perform a new source-level lookup of those field types.
     auto completed = definition->layout_complete ? core::Result<void>{} : complete_class(type, span);
     if (!completed) return completed;
+    auto slots = initialize_virtual_slots(build, type, address, span);
+    if (!slots) return slots;
     definition = program.find(type.class_type);
     for (auto method_id : definition->methods) {
         const auto& method = function(method_id);
@@ -414,7 +420,7 @@ core::Result<bool> ast_lowerer::implicit_copyable(Type type, SourceSpan span) {
     auto selected = copy_constructor(type, span);
     if (!selected) return std::unexpected(selected.error());
     const auto* def = program.find(type.class_type);
-    if (!def || def->incomplete || def->function_signature) return false;
+    if (!def || def->incomplete || def->function_signature || def->untagged_union) return false;
     const auto definition = *def;
     if (*selected) {
         const auto& method = function(*selected);
@@ -485,7 +491,7 @@ core::Result<Value::ID> ast_lowerer::copy_object(FunctionBuild& build, Type type
         auto selected = copy_constructor(type, span);
         if (!selected) return std::unexpected(selected.error());
         const auto* def = program.find(type.class_type);
-        if (!def || def->function_signature || def->incomplete)
+        if (!def || def->function_signature || def->incomplete || def->untagged_union)
             return std::unexpected(core::Error {core::ErrorCode::UnsupportedFeature, span, "cannot copy this object type"});
         const auto definition = *def;
         if (definition.result_type) {
@@ -574,6 +580,8 @@ core::Result<Value::ID> ast_lowerer::copy_object(FunctionBuild& build, Type type
         store.arguments = {destination, value};
         append_instruction(build, std::move(store));
     }
+    auto slots = initialize_virtual_slots(build, type, destination, span);
+    if (!slots) return std::unexpected(slots.error());
     if (subobject) return Value::ID {};
     if (placement) return destination;
     const auto value = make_value(build, type, span);
@@ -628,33 +636,14 @@ core::Result<std::optional<LValue>> ast_lowerer::copy_source(FunctionBuild& buil
     return std::optional<LValue> {*source};
 }
 
-core::Result<void> ast_lowerer::move_object(FunctionBuild& build, Type type, Value::ID destination, Value::ID source, SourceSpan span) {
+core::Result<frontend::ast::decl::Function::ID> ast_lowerer::move_constructor(Type type, SourceSpan span) {
     const auto* definition = program.find(type.class_type);
-    if (!definition)
-        return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, span, "cannot move this object type"});
-    if (!type.pointer_depth && definition->result_type)
-        return result_lifetime(build, type, destination, source, span, ResultLifetimeOperation::Move);
-    if (type.pointer_depth || definition->builtin_type != frontend::Token::Kind::none) {
-        auto value = make_value(build, type, span);
-        Function::Instruction load{};
-        load.kind = Function::Instruction::Kind::Load; load.result = value;
-        load.type = type; load.span = span; load.arguments = {source};
-        append_instruction(build, std::move(load));
-        Function::Instruction store{};
-        store.kind = Function::Instruction::Kind::Store; store.type = type;
-        store.span = span; store.arguments = {destination, value};
-        append_instruction(build, std::move(store));
-        return {};
-    }
-    // A completed enclosing layout already validated its by-value fields in
-    // their declaration and instantiation contexts. Lifetime operations do
-    // not perform a new source-level lookup of those field types.
-    auto completed = definition->layout_complete ? core::Result<void>{} : complete_class(type, span);
-    if (!completed) return completed;
-    const auto completed_definition = *program.find(type.class_type);
-    definition = &completed_definition;
+    if (!definition || type.pointer_depth || definition->builtin_type != frontend::Token::Kind::none)
+        return frontend::ast::decl::Function::ID{};
+    const auto stable = *definition;
+    definition = &stable;
     frontend::ast::decl::Function::ID selected{};
-    if (!definition->array_count && definition->declaration.index) {
+    if (!definition->array_element.class_type && definition->declaration.index) {
         const auto& owner = context.declarations.pool<frontend::ast::decl::Class>().at(definition->declaration.index.index());
         const auto& parameters = context.template_parameter_lists.at(owner.template_parameters.index()).parameters;
         for (auto id : definition->methods) {
@@ -670,12 +659,133 @@ core::Result<void> ast_lowerer::move_object(FunctionBuild& build, Type type, Val
             selected = id;
         }
     }
+    return selected;
+}
+
+core::Result<std::vector<Type>> ast_lowerer::move_failures(Type type, SourceSpan span) {
+    std::vector<Type> failures;
+    if (type.pointer_depth || builtin_kind(type) != frontend::Token::Kind::none) return failures;
+    auto complete = complete_class(type, span);
+    if (!complete) return std::unexpected(complete.error());
+    const auto definition = *program.find(type.class_type);
+    if (definition.untagged_union)
+        return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "untagged union has no generated move"});
+    auto selected = move_constructor(type, span);
+    if (!selected) return std::unexpected(selected.error());
+    if (*selected) {
+        const auto& method = function(*selected);
+        if (!method.body.kind)
+            return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "selected move constructor is deleted"});
+        if (!method.defaulted) {
+            const auto& owner = context.declarations.pool<frontend::ast::decl::Class>().at(method.owner_class.index());
+            const auto& parameters = context.template_parameter_lists.at(owner.template_parameters.index()).parameters;
+            const auto ordinary = builtin_type(frontend::Token::Kind::kw_void);
+            auto transport = resolve_transport(method, ordinary, {definition.template_arguments, parameters, owner.id}, span);
+            if (!transport) return std::unexpected(transport.error());
+            if (*transport != ordinary) {
+                const auto& alternatives = program.find(transport->class_type)->result_alternatives;
+                failures.assign(alternatives.begin() + 1, alternatives.end());
+            }
+            return failures;
+        }
+    }
+    const auto append = [&](Type child, SourceSpan site) -> core::Result<void> {
+        if (is_void_type(child)) return {};
+        auto nested = move_failures(child, site);
+        if (!nested) return std::unexpected(nested.error());
+        for (auto failure : *nested)
+            if (std::find(failures.begin(), failures.end(), failure) == failures.end()) failures.push_back(failure);
+        return {};
+    };
+    if (definition.result_type) {
+        for (auto alternative : definition.result_alternatives)
+            if (auto added = append(alternative, span); !added) return std::unexpected(added.error());
+    } else if (definition.array_element.class_type) {
+        if (definition.array_count)
+            if (auto added = append(definition.array_element, span); !added) return std::unexpected(added.error());
+    } else for (const auto& member : definition.fields)
+        if (auto added = append(member.type, member.span); !added) return std::unexpected(added.error());
+    return failures;
+}
+
+core::Result<void> ast_lowerer::move_object(FunctionBuild& build, Type type, Value::ID destination, Value::ID source, SourceSpan span) {
+    auto outcome = move_object_outcome(build, type, destination, source, span);
+    if (!outcome) return std::unexpected(outcome.error());
+    if (*outcome) {
+        auto finished = finish_call(build, *outcome, build.value_types.at(*outcome), builtin_type(frontend::Token::Kind::kw_void), span);
+        if (!finished) return std::unexpected(finished.error());
+        if (build.raised_outcomes.contains(*outcome))
+            return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "move failure requires dispatch on the construction expression"});
+    }
+    return {};
+}
+
+core::Result<Value::ID> ast_lowerer::finish_move(FunctionBuild& build, Type type, Value::ID destination, Value::ID source, SourceSpan span, bool placement) {
+    auto outcome = move_object_outcome(build, type, destination, source, span);
+    if (!outcome) return outcome;
+    if (*outcome) {
+        auto finished = finish_call(build, *outcome, build.value_types.at(*outcome), builtin_type(frontend::Token::Kind::kw_void),
+            span, build.failure_storage.contains(destination) ? destination : Value::ID{});
+        if (!finished) return finished;
+        if (build.raised_outcomes.contains(*outcome)) {
+            auto result_type = type;
+            if (placement) ++result_type.pointer_depth;
+            build.constructor_outcomes.emplace(*outcome, FunctionBuild::ConstructorOutcome {result_type, destination, placement});
+            return *outcome;
+        }
+    }
+    if (placement) return destination;
+    auto value = make_value(build, type, span);
+    Function::Instruction load{};
+    load.kind = Function::Instruction::Kind::Load; load.result = value;
+    load.type = type; load.span = span; load.arguments = {destination};
+    append_instruction(build, std::move(load));
+    build.construction_storage.emplace(value, destination);
+    return value;
+}
+
+core::Result<Value::ID> ast_lowerer::move_object_outcome(FunctionBuild& build, Type type, Value::ID destination, Value::ID source, SourceSpan span) {
+    const auto* definition = program.find(type.class_type);
+    if (!definition)
+        return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, span, "cannot move this object type"});
+    if (!type.pointer_depth && definition->untagged_union)
+        return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "untagged union has no generated move"});
+    if (!type.pointer_depth && definition->result_type) {
+        auto failures = move_failures(type, span);
+        if (!failures) return std::unexpected(failures.error());
+        if (!failures->empty()) return std::unexpected(core::Error {core::ErrorCode::UnsupportedFeature, span, "fallible tagged-union moves require active-payload cleanup"});
+        auto moved = result_lifetime(build, type, destination, source, span, ResultLifetimeOperation::Move);
+        if (!moved) return std::unexpected(moved.error());
+        return Value::ID{};
+    }
+    if (type.pointer_depth || definition->builtin_type != frontend::Token::Kind::none) {
+        auto value = make_value(build, type, span);
+        Function::Instruction load{};
+        load.kind = Function::Instruction::Kind::Load; load.result = value;
+        load.type = type; load.span = span; load.arguments = {source};
+        append_instruction(build, std::move(load));
+        Function::Instruction store{};
+        store.kind = Function::Instruction::Kind::Store; store.type = type;
+        store.span = span; store.arguments = {destination, value};
+        append_instruction(build, std::move(store));
+        return Value::ID{};
+    }
+    // A completed enclosing layout already validated its by-value fields in
+    // their declaration and instantiation contexts. Lifetime operations do
+    // not perform a new source-level lookup of those field types.
+    auto completed = definition->layout_complete ? core::Result<void>{} : complete_class(type, span);
+    if (!completed) return std::unexpected(completed.error());
+    const auto completed_definition = *program.find(type.class_type);
+    definition = &completed_definition;
+    auto selection = move_constructor(type, span);
+    if (!selection) return std::unexpected(selection.error());
+    const auto selected = *selection;
     if (selected) {
         const auto& method = function(selected);
         if (method.private_member && build.owner_class != method.owner_class)
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "selected move constructor is private"});
-        if (!method.failure_types.empty() || method.return_alternatives.size() > 1 || !method.body.kind)
-            return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "move constructor must be defined and non-fallible"});
+        if (!method.body.kind)
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "selected move constructor is deleted"});
         if (!method.defaulted) {
             InstanceKey key{};
             key.declaration = {context.declarations.kind<frontend::ast::decl::Function>(),
@@ -683,11 +793,19 @@ core::Result<void> ast_lowerer::move_object(FunctionBuild& build, Type type, Val
             key.owner_arguments = definition->template_arguments;
             key.definition_lookup = {method.span.file, method.span.offset};
             const auto [request, inserted] = request_instance(std::move(key), span);
+            const auto& owner = context.declarations.pool<frontend::ast::decl::Class>().at(method.owner_class.index());
+            const auto& parameters = context.template_parameter_lists.at(owner.template_parameters.index()).parameters;
+            const auto ordinary = builtin_type(frontend::Token::Kind::kw_void);
+            auto transport = resolve_transport(method, ordinary, {definition->template_arguments, parameters, owner.id}, span);
+            if (!transport) return std::unexpected(transport.error());
             Function::Instruction call{};
-            call.kind = Function::Instruction::Kind::Call; call.type = builtin_type(frontend::Token::Kind::kw_void);
-            call.span = span; call.callee = ensure_function_slot(request); call.arguments = {destination, source};
+            call.kind = Function::Instruction::Kind::Call;
+            call.type = *transport; call.span = span; call.callee = ensure_function_slot(request);
+            call.arguments = {destination, source};
+            if (*transport != ordinary) call.result = make_value(build, *transport, span);
+            const auto result = call.result;
             append_instruction(build, std::move(call));
-            return {};
+            return result;
         }
     }
     // Generated move runs in the enclosing class's access context. The source
@@ -701,25 +819,107 @@ core::Result<void> ast_lowerer::move_object(FunctionBuild& build, Type type, Val
     if (definition->declaration.index)
         build.owner_class = frontend::ast::decl::Class::ID {static_cast<u32>(definition->declaration.index.index() + 1)};
     const auto fields = definition->fields;
-    for (usize index = 0; index < fields.size(); ++index) {
-        const auto field = fields[index];
-        Type pointer = field.type;
-        ++pointer.pointer_depth;
-        auto field_address = [&](Value::ID object) {
-            const auto address = make_value(build, pointer, span);
-            Function::Instruction access{};
-            access.kind = Function::Instruction::Kind::FieldAddress;
-            access.result = address; access.type = pointer; access.operand_type = type;
-            access.field_index = index; access.span = span; access.arguments = {object};
-            append_instruction(build, std::move(access));
-            return address;
-        };
-        auto target = field_address(destination);
-        auto origin = field_address(source);
-        auto moved = move_object(build, field.type, target, origin, field.span);
-        if (!moved) return moved;
+    auto failures = move_failures(type, span);
+    if (!failures) return std::unexpected(failures.error());
+    using I = Function::Instruction;
+    using Term = Function::BasicBlock::Terminator;
+    const auto ordinary = builtin_type(frontend::Token::Kind::kw_void);
+    Type transport = ordinary;
+    Value::ID outcome_address{};
+    Function::BasicBlock::ID continuation{};
+    if (!failures->empty()) {
+        auto alternatives = *failures;
+        alternatives.insert(alternatives.begin(), ordinary);
+        transport = Type{program.register_result_type(std::move(alternatives),
+            sources.identifier_table().intern("$failure." + std::to_string(program.classes.size())), true), 0};
+        auto pointer = transport; ++pointer.pointer_depth;
+        outcome_address = make_value(build, pointer, span);
+        I allocate{};
+        allocate.kind = I::Kind::Allocate; allocate.result = outcome_address;
+        allocate.type = pointer; allocate.operand_type = transport; allocate.span = span;
+        append_instruction(build, std::move(allocate));
+        const auto origin = build.current_block;
+        continuation = add_block(build);
+        build.current_block = origin;
     }
-    return {};
+    const auto complete_outcome = [&](usize index, Value::ID payload) {
+        auto outcome = make_value(build, transport, span);
+        I make{};
+        make.kind = I::Kind::MakeResult; make.result = outcome; make.type = transport;
+        make.result_alternative_index = index; make.span = span;
+        if (payload) make.arguments = {payload};
+        append_instruction(build, std::move(make));
+        I store{};
+        store.kind = I::Kind::Store; store.type = transport; store.arguments = {outcome_address, outcome}; store.span = span;
+        append_instruction(build, std::move(store));
+        build.function.blocks.at(build.current_block.index()).terminator = Term {
+            .kind = Term::Kind::Branch, .target = continuation, .span = span};
+    };
+    const auto field_address = [&](Value::ID object, usize index) {
+        auto pointer = fields[index].type; ++pointer.pointer_depth;
+        const auto address = make_value(build, pointer, span);
+        I access{};
+        access.kind = I::Kind::FieldAddress;
+        access.result = address; access.type = pointer; access.operand_type = type;
+        access.field_index = index; access.span = span; access.arguments = {object};
+        append_instruction(build, std::move(access));
+        return address;
+    };
+    for (usize index = 0; index < fields.size(); ++index) {
+        const auto& field = fields[index];
+        auto target = field_address(destination, index);
+        auto origin = field_address(source, index);
+        auto moved = move_object_outcome(build, field.type, target, origin, field.span);
+        if (!moved) return moved;
+        if (!*moved) continue;
+        const auto inner = build.value_types.at(*moved);
+        const auto alternatives = program.find(inner.class_type)->result_alternatives;
+        for (usize alternative = 1; alternative < alternatives.size(); ++alternative) {
+            const auto test = build.current_block;
+            const auto failure = add_block(build);
+            const auto next = add_block(build);
+            build.current_block = test;
+            const auto condition = make_value(build, builtin_type(frontend::Token::Kind::kw_bool), span);
+            I check{};
+            check.kind = I::Kind::ResultAlternativeCheck; check.result = condition;
+            check.type = builtin_type(frontend::Token::Kind::kw_bool); check.operand_type = inner;
+            check.result_alternative_index = alternative; check.arguments = {*moved}; check.span = span;
+            append_instruction(build, std::move(check));
+            build.function.blocks.at(test.index()).terminator = Term {
+                .kind = Term::Kind::ConditionalBranch, .condition = condition,
+                .target = failure, .alternate_target = next, .span = span};
+            build.current_block = failure;
+            // Earlier destination members are live; the failed member is
+            // responsible for its own partial destination and source cleanup.
+            for (usize prior = index; prior > 0; --prior) {
+                auto destroyed = destroy_object(build, fields[prior - 1].type, field_address(destination, prior - 1), span);
+                if (!destroyed) return std::unexpected(destroyed.error());
+            }
+            // Later source members have not transferred their obligations.
+            for (usize remaining = fields.size(); remaining > index + 1; --remaining) {
+                auto destroyed = destroy_object(build, fields[remaining - 1].type, field_address(source, remaining - 1), span);
+                if (!destroyed) return std::unexpected(destroyed.error());
+            }
+            auto payload = lower_result_payload(build, *moved, inner, alternative, span);
+            if (!payload) return payload;
+            const auto found = std::find(failures->begin(), failures->end(), alternatives[alternative]);
+            if (found == failures->end())
+                return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "inconsistent generated move failure set"});
+            complete_outcome(static_cast<usize>(found - failures->begin()) + 1, *payload);
+            build.current_block = next;
+        }
+    }
+    auto slots = initialize_virtual_slots(build, type, destination, span);
+    if (!slots) return std::unexpected(slots.error());
+    if (transport == ordinary) return Value::ID{};
+    complete_outcome(0, {});
+    build.current_block = continuation;
+    const auto result = make_value(build, transport, span);
+    I load{};
+    load.kind = I::Kind::Load; load.result = result; load.type = transport;
+    load.arguments = {outcome_address}; load.span = span;
+    append_instruction(build, std::move(load));
+    return result;
 }
 
 core::Result<void> lifetime_lowering::lower_scope_destruction(ast_lowerer& lowerer, FunctionBuild& build,
@@ -729,7 +929,11 @@ core::Result<void> lifetime_lowering::lower_scope_destruction(ast_lowerer& lower
     for (usize index = build.scopes.size(); index > first_scope; --index) {
         const auto& scope = build.scopes[index - 1];
         for (auto binding = scope.rbegin(); binding != scope.rend(); ++binding) {
-            if (!binding->address || binding->relocated || binding->borrowed) continue;
+            if (!binding->address || binding->borrowed) continue;
+            if (binding->relocated) {
+                if (binding->owns_failure_storage) lowerer.free_failure_storage(build, binding->address, span);
+                continue;
+            }
             Function::BasicBlock::ID continuation{};
             if (binding->destruction_flag) {
                 const auto type = lowerer.builtin_type(frontend::Token::Kind::kw_bool);

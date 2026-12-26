@@ -36,7 +36,7 @@ llvm::Type* llvm_lowerer::lower_type(const intermediate::Type& type) const {
         return nullptr; // function signatures are not object types
     }
     if (type.pointer_depth) return llvm::PointerType::get(context, 0);
-    if (const auto* definition = program.find(type.class_type); definition && definition->array_count) {
+    if (const auto* definition = program.find(type.class_type); definition && definition->array_element.class_type) {
         auto* element = lower_type(definition->array_element);
         return element ? llvm::ArrayType::get(element, definition->array_count) : nullptr;
     }
@@ -57,7 +57,7 @@ llvm::Type* llvm_lowerer::lower_type(const intermediate::Type& type) const {
     case frontend::Token::Kind::kw_wchar: lowered = llvm::Type::getInt16Ty(context); break;
     case frontend::Token::Kind::kw_i32:
     case frontend::Token::Kind::kw_u32:
-    case frontend::Token::Kind::kw_wwchar: lowered = llvm::Type::getInt32Ty(context); break;
+    case frontend::Token::Kind::kw_dchar: lowered = llvm::Type::getInt32Ty(context); break;
     case frontend::Token::Kind::kw_i64:
     case frontend::Token::Kind::kw_u64: lowered = llvm::Type::getInt64Ty(context); break;
     case frontend::Token::Kind::kw_i128:
@@ -139,7 +139,7 @@ std::string llvm_lowerer::decode_string_literal(std::string_view spelling) const
 
 core::Result<void> llvm_lowerer::declare_classes() {
     for (const intermediate::ClassDefinition& definition : program.classes) {
-        if (definition.builtin_type != frontend::Token::Kind::none || definition.function_signature || definition.array_count) {
+        if (definition.builtin_type != frontend::Token::Kind::none || definition.function_signature || definition.array_element.class_type) {
             continue;
         }
         const std::string name = "cinnabar." + std::string{identifiers.find(definition.name)} + "." +
@@ -152,11 +152,13 @@ core::Result<void> llvm_lowerer::declare_classes() {
 }
 
 core::Result<void> llvm_lowerer::lower_classes() {
-    for (const intermediate::ClassDefinition& definition : program.classes) {
-        if (definition.builtin_type != frontend::Token::Kind::none || definition.function_signature || definition.array_count) {
-            continue;
-        }
-        if (definition.incomplete) continue;
+    usize remaining = 0;
+    for (const auto& definition : program.classes)
+        if (classes.contains(definition.id) && !definition.incomplete) ++remaining;
+    while (remaining) {
+        const auto previous = remaining;
+        for (const intermediate::ClassDefinition& definition : program.classes) {
+        if (!classes.contains(definition.id) || definition.incomplete || !classes.at(definition.id)->isOpaque()) continue;
         if (definition.result_type) {
             std::vector<llvm::Type*> fields;
             fields.reserve(definition.result_alternatives.size() + 1);
@@ -169,7 +171,9 @@ core::Result<void> llvm_lowerer::lower_classes() {
                 }
                 fields.push_back(type->isVoidTy() ? llvm::Type::getInt8Ty(context) : type);
             }
+            if (std::any_of(fields.begin(), fields.end(), [](llvm::Type* field) { return !field->isSized(); })) continue;
             classes.at(definition.id)->setBody(fields, false);
+            --remaining;
             continue;
         }
 
@@ -185,9 +189,28 @@ core::Result<void> llvm_lowerer::lower_classes() {
             fields.push_back(type);
         }
 
+        if (std::any_of(fields.begin(), fields.end(), [](llvm::Type* field) { return !field->isSized(); })) continue;
+        // A union's carrier has the maximum member alignment and sufficient
+        // bytes for the largest member. Every member address uses offset zero.
+        if (definition.untagged_union && !fields.empty()) {
+            const auto& layout = module.getDataLayout();
+            llvm::Type* carrier = fields.front();
+            uint64_t bytes = 0;
+            for (auto* field : fields) {
+                bytes = std::max(bytes, layout.getTypeAllocSize(field).getFixedValue());
+                if (layout.getABITypeAlign(field) > layout.getABITypeAlign(carrier)) carrier = field;
+            }
+            const auto carrier_size = layout.getTypeAllocSize(carrier).getFixedValue();
+            fields = {carrier};
+            if (bytes > carrier_size) fields.push_back(llvm::ArrayType::get(llvm::Type::getInt8Ty(context), bytes - carrier_size));
+        }
         // Distinct empty objects must occupy distinct storage.
         if (fields.empty()) fields.push_back(llvm::Type::getInt8Ty(context));
         classes.at(definition.id)->setBody(fields, false);
+        --remaining;
+        }
+        if (remaining == previous)
+            return std::unexpected(core::Error {core::ErrorCode::SemanticError, {}, "class layouts have cyclic or incomplete by-value storage"});
     }
 
     return {};

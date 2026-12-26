@@ -54,7 +54,9 @@ struct TypeSyntax {
         Pointer,
         ValueLiteral,
         ValueParameter,
-        Union
+        ValuePattern,
+        Union,
+        Transport
     };
 
     Kind kind;
@@ -63,6 +65,7 @@ struct TypeSyntax {
     Token::Kind builtin{Token::Kind::none};
     u32 pointer_depth{};
     bool pack_expansion{};
+    Expression::ID value_pattern;
     std::vector<Type::ID> template_arguments;
     Token::Kind reference_kind{Token::Kind::none};
     Token::Kind qualifier{Token::Kind::none};

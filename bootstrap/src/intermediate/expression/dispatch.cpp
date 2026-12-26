@@ -1,3 +1,4 @@
+#include "frontend/ast/expr/numeric.hpp"
 #include "intermediate/expression_lowering.hpp"
 #include "intermediate/ast_lowerer.hpp"
 
@@ -14,6 +15,10 @@
 #include "frontend/ast/expr/result_dispatch.hpp"
 
 #include <algorithm>
+#include "core/integer_literal.hpp"
+#include <llvm/ADT/APInt.h>
+#include <llvm/ADT/StringRef.h>
+#include <llvm/ADT/SmallString.h>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -35,7 +40,7 @@ core::Result<Value::ID> ast_lowerer::lower_associated_block(FunctionBuild& build
     const auto* definition = program.find(type.class_type);
     if (type.pointer_depth || type.reference_access || !definition ||
         definition->builtin_type != frontend::Token::Kind::none ||
-        definition->result_type || definition->array_count || definition->function_signature)
+        definition->result_type || definition->array_element.class_type || definition->function_signature)
         return invalid();
 
     consume_associated_value(build, *operand, expression.span);
@@ -67,10 +72,7 @@ core::Result<Value::ID> ast_lowerer::lower_associated_block(FunctionBuild& build
     build.scopes.back().push_back(LocalBinding{{}, {}, address, type});
     build.scopes.back().push_back(LocalBinding{sources.identifier_table().intern("this"), {}, address,
         type, false, true});
-    const bool standalone = build.expression_depth == 1 &&
-        build.temporary_scope_root.kind == expression.kind &&
-        build.temporary_scope_root.index == expression.index;
-    const bool permits_exit = standalone && build.lambda_temporaries.empty();
+    const bool permits_exit = build.lambda_temporaries.empty();
     build.associated_scopes.push_back({scope, permits_exit});
     const bool saved_readonly = build.readonly_receiver;
     build.readonly_receiver = false;
@@ -142,9 +144,40 @@ core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, 
     const auto align_of_kind = context.expressions.kind<frontend::ast::expr::AlignOf>();
     const auto unary_kind = context.expressions.kind<frontend::ast::expr::Unary>();
     const auto result_dispatch_kind = context.expressions.kind<frontend::ast::expr::ResultDispatch>();
+    if (frontend::ast::is_meta_numeric(context, expression)) {
+        try {
+            const auto meta = frontend::ast::evaluate_meta_numeric(context, interner, expression);
+            Type type = expected;
+            if (meta.boolean) type = builtin_type(frontend::Token::Kind::kw_bool);
+            else if (type == Type{}) type = builtin_type(frontend::Token::Kind::kw_i32);
+            Function::Instruction instruction {};
+            instruction.type = type;
+            instruction.span = expression.span;
+            if (meta.boolean) {
+                instruction.kind = Function::Instruction::Kind::Boolean;
+                instruction.boolean = !meta.numerator.isZero();
+            } else if (is_floating_type(type)) {
+                instruction.kind = Function::Instruction::Kind::Floating;
+                instruction.integer = meta.decimal();
+            } else {
+                auto [bits, signed_type] = frontend::numeric_integer_kind(builtin_kind(type));
+                const auto* definition = program.find(type.class_type);
+                if (!bits || type.pointer_depth || (definition && (definition->scoped_enum || definition->unscoped_enum)))
+                    throw std::invalid_argument("numeric literal requires a concrete numeric context");
+                instruction.kind = Function::Instruction::Kind::Integer;
+                instruction.integer = meta.converted_integer(bits, signed_type);
+            }
+            instruction.result = make_value(build, type, expression.span);
+            auto result = instruction.result;
+            append_instruction(build, std::move(instruction));
+            return result;
+        } catch (const std::exception& e) {
+            return std::unexpected(core::Error {core::ErrorCode::SemanticError, expression.span, e.what()});
+        }
+    }
     if (expression.kind == result_dispatch_kind) {
         return lower_result_dispatch(build, context.expressions.get<frontend::ast::expr::ResultDispatch>(expression),
-                                     expression.span);
+                                     expression.span, expected);
     }
     if (expression.kind == context.expressions.kind<frontend::ast::expr::CountOf>()) {
         const auto name = context.expressions.get<frontend::ast::expr::CountOf>(expression).pack;
@@ -209,40 +242,6 @@ core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, 
                                             expression.span);
     }
 
-    if (expression.kind == integer_kind) {
-        const auto& integer = context.expressions.get<frontend::ast::expr::Integer>(expression);
-        if (is_floating_literal(expression)) {
-            if (!is_floating_type(expected))
-                return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
-                    "floating literal requires an f32 or f64 context (use an explicit cast if needed)"});
-            const auto result = make_value(build, expected, expression.span);
-            Function::Instruction instruction{};
-            instruction.kind = Function::Instruction::Kind::Floating;
-            instruction.result = result;
-            instruction.type = expected;
-            instruction.span = expression.span;
-            instruction.integer = std::string{interner.find(integer.digits)};
-            std::erase(instruction.integer, '\'');
-            append_instruction(build, std::move(instruction));
-            return result;
-        }
-        const Type type = expected == Type{} ? builtin_type(frontend::Token::Kind::kw_i32) : expected;
-        if (const auto* def = program.find(type.class_type); def && def->scoped_enum)
-            return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "integer cannot implicitly convert to scoped enum"});
-        if (!is_integer_type(type)) {
-            return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "integer literal requires an integer context"});
-        }
-
-        const Value::ID result = make_value(build, type, expression.span);
-        Function::Instruction instruction{};
-        instruction.kind = Function::Instruction::Kind::Integer;
-        instruction.result = result;
-        instruction.type = type;
-        instruction.span = expression.span;
-        instruction.integer = std::string{interner.find(integer.digits)};
-        append_instruction(build, std::move(instruction));
-        return result;
-    }
     if (expression.kind == boolean_kind) {
         const auto& literal = context.expressions.get<frontend::ast::expr::Boolean>(expression);
         const Type type = builtin_type(frontend::Token::Kind::kw_bool);
@@ -291,6 +290,44 @@ core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, 
         return result;
     }
     if (expression.kind == subscript_kind) {
+        const auto& subscript = context.expressions.get<frontend::ast::expr::Subscript>(expression);
+        if (subscript.object.kind == reference_kind) {
+            const auto name = context.expressions.get<frontend::ast::expr::Reference>(subscript.object).name;
+            for (usize i = 0; i < build.template_parameters.size() && i < build.template_arguments.size(); ++i) {
+                if (build.template_parameters[i].name != name ||
+                    build.template_parameters[i].kind != frontend::ast::TemplateParameterList::Parameter::Kind::Value ||
+                    build.template_arguments[i].kind != TemplateArgument::Kind::Pack) continue;
+                if (!frontend::ast::is_meta_numeric(context, subscript.index))
+                    return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "pack index must be a compile-time integer"});
+                usize index{};
+                try {
+                    const auto numeric = frontend::ast::evaluate_meta_numeric(context, interner, subscript.index);
+                    const auto digits = numeric.converted_integer(64, false);
+                    index = std::stoull(digits);
+                } catch (const std::exception&) {
+                    return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "invalid pack index"});
+                }
+                const auto& pack = build.template_arguments[i].elements;
+                if (index >= pack.size() || pack[index].kind != TemplateArgument::Kind::Value)
+                    return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "pack index is out of bounds"});
+                const auto& element = pack[index];
+                auto type = materialize_type(element.type, expression.span);
+                if (!type) return std::unexpected(type.error());
+                u64 number{};
+                if (element.value.size() > sizeof(number) && std::any_of(element.value.begin() + sizeof(number), element.value.end(), [](u08 byte) { return byte != 0; }))
+                    return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, expression.span, "value pack element exceeds 64-bit constant representation"});
+                for (usize b = std::min(element.value.size(), sizeof(number)); b > 0; --b) number = (number << 8) | element.value[b - 1];
+                auto result = make_value(build, *type, expression.span);
+                Function::Instruction constant{};
+                constant.kind = Function::Instruction::Kind::Integer;
+                constant.result = result;
+                constant.type = *type;
+                constant.span = expression.span;
+                constant.integer = std::to_string(number);
+                append_instruction(build, std::move(constant));
+                return result;
+            }
+        }
         auto overloaded = lower_class_subscript(build, expression);
         if (!overloaded) return std::unexpected(overloaded.error());
         if (overloaded->has_value()) {
@@ -299,7 +336,7 @@ core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, 
             Type type = build.value_types.at(value);
             if (!type.reference_access) return value;
             type.reference_access = 0;
-            --type.pointer_depth;
+            type.remove_pointers();
             const auto loaded = make_value(build, type, expression.span);
             Function::Instruction load{};
             load.kind = Function::Instruction::Kind::Load; load.result = loaded;
@@ -379,6 +416,27 @@ core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, 
             return result;
         }
 
+        auto constant = lookup_constant(reference.name, build.function.name, expression.span);
+        if (!constant) return std::unexpected(constant.error());
+        if (*constant) {
+            auto evaluated = evaluate_constant(**constant);
+            if (!evaluated) return std::unexpected(evaluated.error());
+            const auto& declared = context.qualified_constants.at(**constant);
+            sources.mark(expression.span, declared.name, core::SemanticKind::variable, false,
+                sources.declaration_name(declared.span, declared.name, core::SemanticKind::variable),
+                type_definition(evaluated->type));
+            const auto result = make_value(build, evaluated->type, expression.span);
+            Function::Instruction instruction {};
+            instruction.kind = evaluated->type == builtin_type(frontend::Token::Kind::kw_bool)
+                ? Function::Instruction::Kind::Boolean : Function::Instruction::Kind::Integer;
+            instruction.result = result;
+            instruction.type = evaluated->type;
+            instruction.span = expression.span;
+            instruction.boolean = evaluated->integer != "0";
+            instruction.integer = evaluated->integer;
+            append_instruction(build, std::move(instruction));
+            return result;
+        }
         auto global = lookup_global(build, reference.name, expression.span);
         if (!global) return std::unexpected(global.error());
         if (*global) {
@@ -404,7 +462,15 @@ core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, 
         std::string enum_value;
         usize best_rank = 0;
         bool ambiguous = false;
-        const std::string function_name{interner.find(build.function.name)};
+        std::string function_name{interner.find(build.function.name)};
+        if (build.lookup_scope_floor) {
+            for (const auto& declaration : context.declarations.pool<frontend::ast::decl::Function>())
+                if (declaration.span.file == expression.span.file && declaration.span.offset <= expression.span.offset &&
+                    expression.span.offset - declaration.span.offset < declaration.span.length) {
+                    function_name = interner.find(declaration.name);
+                    break;
+                }
+        }
         for (const auto& decl : enum_declarations) {
             if (!decl.unscoped_enum || decl.incomplete) continue;
             const auto full = interner.find(decl.name);

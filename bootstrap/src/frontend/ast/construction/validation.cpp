@@ -101,6 +101,7 @@ core::Result<void> ast_builder::build_state::validate_expression(syntax_node::ID
     if (expression_rule == syntax_kind::parenthesized_expression)
         return validate_expression(match.at(1).id);
     if (expression_rule == syntax_kind::argument_pack_expansion) return validate_expression(match.at(0).id);
+    if (expression_rule == syntax_kind::postfix_expression) return validate_expression(match.at(0).id);
     if (expression_rule == syntax_kind::prefix_expression || expression_rule == syntax_kind::marked_argument) {
         return validate_expression(match.at(1).id);
     }
@@ -117,7 +118,32 @@ core::Result<void> ast_builder::build_state::validate_expression(syntax_node::ID
             return {};
         }
 
-        return validate_dispatch_branches(match.at(3).id);
+        if (match.size() == 8) {
+            auto result = token_type(match.at(3).id);
+            if (!result) return std::unexpected(result.error());
+        }
+        return validate_dispatch_branches(match.at(match.size() == 8 ? 6 : 3).id);
+    }
+    if (expression_rule == syntax_kind::integer && match.front().value.terminal == Token::Kind::character_literal) {
+        const auto spelling = sources.identifier_table().find(tokens[tree.position(match.front().begin()).token_index].text);
+        if (!spelling.starts_with("'"))
+            return unsupported(node_id, "prefixed character literal encoding is not yet supported");
+        auto digits = spelling.substr(1, spelling.size() - 2);
+        if (digits.starts_with("\\") && digits.size() > 1) {
+            digits.remove_prefix(1);
+            if (digits.front() == 'x' || digits.front() == 'u' || digits.front() == 'U' ||
+                (digits.front() >= '0' && digits.front() <= '7')) {
+                const bool hex = digits.front() == 'x' || digits.front() == 'u' || digits.front() == 'U';
+                if (hex) digits.remove_prefix(1);
+                try {
+                    if (std::stoull(std::string(digits), nullptr, hex ? 16 : 8) > 127)
+                        return std::unexpected(core::Error {core::ErrorCode::SemanticError, span_of(node_id), "character escape requires more than one UTF-8 code unit"});
+                } catch (const std::exception&) {
+                    return std::unexpected(core::Error {core::ErrorCode::SemanticError, span_of(node_id), "invalid character escape"});
+                }
+            }
+        }
+        return {};
     }
     if (expression_rule == syntax_kind::integer || expression_rule == syntax_kind::reference ||
         expression_rule == syntax_kind::boolean_literal ||
@@ -184,7 +210,7 @@ core::Result<void> ast_builder::build_state::validate_dispatch_branches(syntax_n
     for (;;) {
         auto list = tree.children(list_id);
         auto branch = tree.children(list.at(0).id);
-        const bool is_default = tokens[tree.position(branch.front().begin()).token_index].kind == Token::Kind::kw_default;
+        const bool is_default = branch.front().value.terminal != Token::Kind::kw_case;
         if (!is_default) {
             auto type = token_type(branch.at(1).id);
             if (!type) return std::unexpected(type.error());

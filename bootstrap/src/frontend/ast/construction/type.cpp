@@ -3,7 +3,17 @@
 namespace frontend::ast {
 
 core::Result<planned_type> ast_builder::build_state::template_argument(const syntax_child& argument) {
-    if (argument.is_token() == false) return token_type(argument.id);
+    if (!argument.is_token()) {
+        if (tree.get(argument.id).kind == syntax_kind::argument_pack_expansion) {
+            planned_type result{};
+            result.span = span_of(argument.id);
+            result.pack_expansion = true;
+            result.value_pattern = tree.children(argument.id).front().id;
+            if (auto valid = validate_expression(result.value_pattern); !valid) return std::unexpected(valid.error());
+            return result;
+        }
+        return token_type(argument.id);
+    }
     const auto index = tree.position(argument.begin()).token_index;
     planned_type result{};
     result.kind = tokens[index].kind;
@@ -25,6 +35,32 @@ core::Result<std::vector<planned_type>> ast_builder::build_state::template_argum
 core::Result<planned_type> ast_builder::build_state::token_type(syntax_node::ID node_id) {
     auto type = tree.children(node_id);
     if (type.empty()) return unsupported(node_id, "expected a type");
+    if (type.size() == 2 && !type.at(1).is_token() &&
+        tree.get(type.at(1).id).kind == syntax_kind::function_failure) {
+        planned_type result {};
+        result.kind = Token::Kind::punc_exclamation;
+        result.union_type = true;
+        result.span = span_of(node_id);
+        auto ordinary = token_type(type.front().id);
+        if (!ordinary) return std::unexpected(ordinary.error());
+        result.template_arguments.push_back(std::move(*ordinary));
+        auto failure = tree.children(type.at(1).id);
+        auto append = [&](syntax_child item) -> core::Result<void> {
+            if (item.is_token()) return unsupported(item.id, "function type requires concrete failure types");
+            auto payload = token_type(item.id);
+            if (!payload) return std::unexpected(payload.error());
+            result.template_arguments.push_back(std::move(*payload));
+            return {};
+        };
+        if (auto added = append(failure.at(1)); !added) return std::unexpected(added.error());
+        auto tail = failure.at(2).id;
+        while (!tree.children(tail).empty()) {
+            auto parts = tree.children(tail);
+            if (auto added = append(parts.at(1)); !added) return std::unexpected(added.error());
+            tail = parts.at(2).id;
+        }
+        return result;
+    }
     if (type.size() >= 3 && !type.at(0).is_token() &&
         type.at(1).is_token() && type.at(1).value.terminal == Token::Kind::punc_pipe) {
         planned_type result{};
@@ -47,7 +83,11 @@ core::Result<planned_type> ast_builder::build_state::token_type(syntax_node::ID 
             inner->qualifier = qualifier;
             if (type.size() == 5) {
                 const auto& source = tokens[tree.position(type.at(2).begin()).token_index];
-                inner->qualifier_source = source.kind == Token::Kind::kw_this
+                if (!type.at(2).is_token()) {
+                    auto designator = tree.children(type.at(2).id);
+                    const auto name = tokens[tree.position(designator.at(1).begin()).token_index].text;
+                    inner->qualifier_source = sources.identifier_table().intern("*" + std::string(sources.identifier_table().find(name)));
+                } else inner->qualifier_source = source.kind == Token::Kind::kw_this
                     ? sources.identifier_table().intern("this") : source.text;
             }
             return inner;
@@ -159,7 +199,7 @@ bool ast_builder::build_state::is_type_parameter(IdentifierTable::Symbol name, c
 }
 
 Type::ID ast_builder::build_state::materialize_type(const planned_type& type, const std::vector<planned_template_parameter>& parameters) {
-    if (type.kind != Token::Kind::number_literal && type.kind != Token::Kind::identifier && type.kind != Token::Kind::none && type.pointer_depth == 0 && type.suffixes.empty() && !type.pack_expansion && type.qualifier == Token::Kind::none) {
+    if (!type.union_type && type.kind != Token::Kind::number_literal && type.kind != Token::Kind::identifier && type.kind != Token::Kind::none && type.pointer_depth == 0 && type.suffixes.empty() && !type.pack_expansion && type.qualifier == Token::Kind::none) {
         return context.types.builtin_id(type.kind);
     }
 
@@ -170,7 +210,8 @@ Type::ID ast_builder::build_state::materialize_type(const planned_type& type, co
         return parameter.kind == TemplateParameterList::Parameter::Kind::Value && parameter.name == type.name;
     })) syntax.kind = TypeSyntax::Kind::ValueParameter;
     if (type.function_type) syntax.kind = TypeSyntax::Kind::Function;
-    if (type.union_type) syntax.kind = TypeSyntax::Kind::Union;
+    if (type.union_type) syntax.kind = type.kind == Token::Kind::punc_exclamation
+        ? TypeSyntax::Kind::Transport : TypeSyntax::Kind::Union;
     if (syntax.kind == TypeSyntax::Kind::TemplateParameter) sources.mark(type.span, type.name, SK::type_parameter);
     syntax.function_abi = type.function_abi;
     syntax.lookup_scope = type.lookup_scope;
@@ -179,6 +220,10 @@ Type::ID ast_builder::build_state::materialize_type(const planned_type& type, co
     syntax.builtin = type.kind;
     syntax.pointer_depth = type.pointer_depth;
     syntax.pack_expansion = type.pack_expansion;
+    if (type.value_pattern) {
+        syntax.kind = TypeSyntax::Kind::ValuePattern;
+        syntax.value_pattern = build_expression(type.value_pattern);
+    }
     syntax.reference_kind = type.reference_kind;
     syntax.qualifier = type.qualifier;
     syntax.qualifier_source = type.qualifier_source;
@@ -193,6 +238,8 @@ Type::ID ast_builder::build_state::materialize_type(const planned_type& type, co
 }
 
 planned_type ast_builder::build_state::qualify_type(planned_type type, const std::string& prefix, const std::vector<planned_template_parameter>& parameters) {
+    if (type.kind == Token::Kind::identifier && !is_type_parameter(type.name, parameters))
+        type.name = local_type_name(type.name, type.span);
     if (type.kind == Token::Kind::identifier && !prefix.empty() &&
         !is_type_parameter(type.name, parameters)) {
         if (sources.identifier_table().find(type.name).find("::") != std::string_view::npos) {
@@ -241,7 +288,11 @@ core::Result<std::vector<planned_template_parameter>> ast_builder::build_state::
         result.span = span_of(parameter_id);
         if (parameter.at(0).is_token()) {
             result.kind = TemplateParameterList::Parameter::Kind::Type;
-            result.pack = parameter.size() == 3;
+            if (parameter.front().value.terminal != Token::Kind::kw_typename)
+                return std::unexpected(core::Error {core::ErrorCode::ExpectedToken, result.span, "type parameter requires typename"});
+            result.pack = parameter.size() >= 3 && parameter.at(1).value.terminal == Token::Kind::punc_ellipsis;
+            if (result.pack && parameter.size() > 3)
+                return std::unexpected(core::Error {core::ErrorCode::SemanticError, result.span, "parameter packs cannot have defaults"});
             const usize name_index = tree.position(parameter.at(result.pack ? 2 : parameter.size() == 1 ? 0 : 1).begin()).token_index;
             result.name = tokens[name_index].text;
             mark_token(name_index, result.kind == TemplateParameterList::Parameter::Kind::Type ? SK::type_parameter : SK::parameter, true);
@@ -260,6 +311,8 @@ core::Result<std::vector<planned_template_parameter>> ast_builder::build_state::
                 return std::unexpected(type.error());
             }
             result.value_type = *type;
+            result.pack = result.value_type.pack_expansion;
+            result.value_type.pack_expansion = false;
             const usize name_index = tree.position(parameter.at(1).begin()).token_index;
             result.name = tokens[name_index].text;
             mark_token(name_index, result.kind == TemplateParameterList::Parameter::Kind::Type ? SK::type_parameter : SK::parameter, true);
@@ -267,7 +320,6 @@ core::Result<std::vector<planned_template_parameter>> ast_builder::build_state::
                 return unsupported(parameter.at(0).id, "value parameter type must name an earlier type parameter or built-in type");
             }
         }
-        if (result.pack && list.size() == 3) return unsupported(parameter_id, "only trailing type parameter packs are supported");
         parameters.push_back(result);
         if (list.size() == 3) {
             return append_list(list.at(2).id);

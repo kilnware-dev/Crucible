@@ -34,7 +34,7 @@ namespace std {
             @this.prepare_back() ?? void;
             mut element_t& element = new element_t() @ (this.data + this.length);
             this.length = this.length + 1;
-            return element;
+            return @element;
         }
 
         // The owning value remains valid while the vector grows.
@@ -70,14 +70,24 @@ namespace std {
         fn data(this) -> element_t* { return this.data; }
         fn data(mut this) -> mut element_t* { return this.data; }
 
-        fn at(auto this, usize index) -> auto(this) element_t& | out_of_range {
+        fn at(this, usize index) -> element_t& | out_of_range {
             if (index >= this.length) { return out_of_range(index, this.length); }
             return this.data[index];
         }
 
-        fn operator[](auto this, usize index) -> auto(this) element_t& ! out_of_range {
+        fn at(mut this, usize index) -> mut element_t& | out_of_range {
+            if (index >= this.length) { return out_of_range(index, this.length); }
+            return @this.data[index];
+        }
+
+        fn operator[](this, usize index) -> element_t& ! out_of_range {
             if (index >= this.length) { raise out_of_range(index, this.length); }
             return this.data[index];
+        }
+
+        fn operator[](mut this, usize index) -> mut element_t& ! out_of_range {
+            if (index >= this.length) { raise out_of_range(index, this.length); }
+            return @this.data[index];
         }
 
         fn to_string(this) -> string | allocation_failure | overflow {

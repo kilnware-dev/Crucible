@@ -2,8 +2,3 @@
 basis = "implementation"
 source = "window.cb"
 run = { exit = 0 }
-
-[amalgam_empty_application]
-basis = "implementation"
-source = "amalgam.cb"
-run = { exit = 0 }

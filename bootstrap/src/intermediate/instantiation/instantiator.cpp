@@ -21,7 +21,7 @@ usize hash_argument(const TemplateArgument& argument) noexcept {
 }
 
 bool CanonicalType::operator==(const CanonicalType& other) const {
-    return class_type == other.class_type && pointer_depth == other.pointer_depth && reference_access == other.reference_access;
+    return class_type == other.class_type && pointer_depth == other.pointer_depth && reference_access == other.reference_access && mutable_pointers == other.mutable_pointers;
 }
 
 bool TemplateArgument::operator==(const TemplateArgument& other) const {
@@ -32,6 +32,8 @@ usize hash_type(const CanonicalType& type) noexcept {
     usize result = type.class_type ? type.class_type.index() + 1 : 0;
     combine_hash(result, type.pointer_depth);
     combine_hash(result, type.reference_access);
+    combine_hash(result, static_cast<usize>(type.mutable_pointers));
+    if constexpr (sizeof(usize) < sizeof(u64)) combine_hash(result, static_cast<usize>(type.mutable_pointers >> 32));
     return result;
 }
 

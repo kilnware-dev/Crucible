@@ -37,6 +37,7 @@ namespace frontend {
         {"f32", Token::Kind::kw_f32},
         {"f64", Token::Kind::kw_f64},
         {"false", Token::Kind::kw_false},
+        {"fallthrough", Token::Kind::kw_fallthrough},
         {"float", Token::Kind::kw_float},
         {"fn", Token::Kind::kw_fn},
         {"for", Token::Kind::kw_for},
@@ -52,6 +53,7 @@ namespace frontend {
         {"include", Token::Kind::kw_include},
         {"import", Token::Kind::kw_import},
         {"mut", Token::Kind::kw_mut},
+        {"meta", Token::Kind::kw_meta},
         {"module", Token::Kind::kw_module},
         {"namespace", Token::Kind::kw_namespace},
         {"new", Token::Kind::kw_new},
@@ -91,7 +93,7 @@ namespace frontend {
         {"volatile", Token::Kind::kw_volatile},
         {"var", Token::Kind::kw_var},
         {"wchar", Token::Kind::kw_wchar},
-        {"wwchar", Token::Kind::kw_wwchar},
+        {"dchar", Token::Kind::kw_dchar},
         {"while", Token::Kind::kw_while},
     };
 

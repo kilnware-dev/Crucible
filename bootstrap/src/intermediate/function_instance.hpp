@@ -12,10 +12,23 @@
 namespace intermediate {
 
 struct FunctionBuild {
+    struct DispatchTarget {
+        Function::BasicBlock::ID origin;
+        Function::BasicBlock::ID continuation;
+        usize scope_depth {};
+        Type type;
+        Value::ID storage;
+        bool has_expected {};
+        bool reached {};
+        bool construction {};
+    };
+    std::vector<DispatchTarget> dispatch_targets;
     struct LoopTargets {
         Function::BasicBlock::ID break_target;
         Function::BasicBlock::ID continue_target;
         usize scope_depth{};
+        bool switch_target {};
+        Function::BasicBlock::ID fallthrough_target;
     };
 
     Function function;
@@ -37,6 +50,10 @@ struct FunctionBuild {
     std::vector<LambdaTemporary> lambda_temporaries;
     std::unordered_map<Value::ID, Value::ID, Value::ID::Hash> associated_temporaries;
     std::vector<Type> failure_types;
+    std::vector<Type>* failure_probe {};
+    bool infer_failures {};
+    std::vector<Type>* result_probe {};
+    bool infer_results {};
     SourceSpan failure_capture{};
     bool arrow_dispatch_active{};
     struct CapturedArrowFailure {

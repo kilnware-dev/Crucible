@@ -81,7 +81,7 @@ std::string render_diagnostics(std::string_view source, std::string_view filenam
                 ++last_line;
             }
         }
-        const usize number_width = std::max<usize>(2, std::to_string(last_line).size());
+        const usize number_width = std::to_string(last_line).size() + 1;
         usize column_number = 1;
         for (usize index = line_start; index < start; ++index) {
             if ((static_cast<unsigned char>(text_source[index]) & 0xC0) != 0x80) {
@@ -103,7 +103,8 @@ std::string render_diagnostics(std::string_view source, std::string_view filenam
         if (!include_code) {
             return;
         }
-        output << horizontal << horizontal << horizontal << horizontal << top << '\n';
+        for (usize i = 0; i < number_width + 2; ++i) output << horizontal;
+        output << top << '\n';
         usize current = first_line_start;
         usize current_number = first_line;
         while (current <= last_line_end && current < text_source.size()) {
@@ -127,7 +128,8 @@ std::string render_diagnostics(std::string_view source, std::string_view filenam
             current = current_end + 1;
             ++current_number;
         }
-        output << horizontal << horizontal << horizontal << horizontal << bottom << '\n';
+        for (usize i = 0; i < number_width + 2; ++i) output << horizontal;
+        output << bottom << '\n';
     };
 
     for (const Error& error : diagnostics.errors) {

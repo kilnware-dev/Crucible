@@ -20,6 +20,7 @@ constexpr std::string_view token_name(Token::Kind kind) noexcept {
     case Token::Kind::kw_abandon: return "kw_abandon";
     case Token::Kind::kw_auto: return "kw_auto";
     case Token::Kind::kw_bool: return "kw_bool";
+    case Token::Kind::kw_fallthrough: return "kw_fallthrough";
     case Token::Kind::kw_break: return "kw_break";
     case Token::Kind::kw_case: return "kw_case";
     case Token::Kind::kw_catch: return "kw_catch";
@@ -55,6 +56,7 @@ constexpr std::string_view token_name(Token::Kind kind) noexcept {
     case Token::Kind::kw_include: return "kw_include";
     case Token::Kind::kw_import: return "kw_import";
     case Token::Kind::kw_mut: return "kw_mut";
+    case Token::Kind::kw_meta: return "kw_meta";
     case Token::Kind::kw_module: return "kw_module";
     case Token::Kind::kw_namespace: return "kw_namespace";
     case Token::Kind::kw_new: return "kw_new";
@@ -94,7 +96,7 @@ constexpr std::string_view token_name(Token::Kind kind) noexcept {
     case Token::Kind::kw_volatile: return "kw_volatile";
     case Token::Kind::kw_var: return "kw_var";
     case Token::Kind::kw_wchar: return "kw_wchar";
-    case Token::Kind::kw_wwchar: return "kw_wwchar";
+    case Token::Kind::kw_dchar: return "kw_dchar";
     case Token::Kind::kw_while: return "kw_while";
     case Token::Kind::kw_delete: return "kw_delete";
     case Token::Kind::punc_plus: return "punc_plus";

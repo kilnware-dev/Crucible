@@ -43,6 +43,7 @@ namespace frontend {
             kw_extern,       // "extern"
             kw_f32,          // "f32"
             kw_f64,          // "f64"
+            kw_fallthrough,
             kw_false,        // "false"
             kw_float,        // "float"
             kw_fn,           // "fn"
@@ -59,6 +60,7 @@ namespace frontend {
             kw_include,      // "include"
             kw_import,       // "import"
             kw_mut,          // "mut"
+            kw_meta,
             kw_module,       // "module"
             kw_namespace,    // "namespace"
             kw_new,          // "new"
@@ -98,7 +100,7 @@ namespace frontend {
             kw_volatile,     // "volatile"
             kw_var,          // "var"
             kw_wchar,        // "wchar"
-            kw_wwchar,       // "wwchar"
+            kw_dchar,       // "dchar"
             kw_while,        // "while"
             kw_delete,       // "delete"
 

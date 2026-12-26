@@ -31,6 +31,7 @@ struct CanonicalType {
     identifier<Class> class_type;
     u32 pointer_depth{};
     u08 reference_access{};
+    u64 mutable_pointers {};
 
     bool operator==(const CanonicalType& other) const;
 };

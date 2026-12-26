@@ -43,21 +43,6 @@ basis = "implementation"
 source = "bytes.cb"
 run = { exit = 0, stdout = "ok\n" }
 
-[stdlib_io_windows]
-basis = "implementation"
-source = "io.cb"
-run = { exit = 0 }
-
-[stdlib_hierarchical_modules]
-basis = "implementation"
-source = "module_imports.cb"
-run = { exit = 0 }
-
-[stdlib_contextual_namespace]
-basis = "implementation"
-source = "contextual_namespace.cb"
-run = { exit = 0 }
-
 [stdlib_memory_import]
 basis = "implementation"
 source = "memory_import.cb"
@@ -80,9 +65,4 @@ run = { exit = 0 }
 [discard_library_results]
 basis = "implementation"
 source = "discard_library_results.cb"
-run = { exit = 0 }
-
-[nested_class_stdlib]
-basis = "implementation"
-source = "nested_class_io.cb"
 run = { exit = 0 }

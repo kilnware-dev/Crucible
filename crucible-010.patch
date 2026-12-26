@@ -1,0 +1,284 @@
+diff --git a/bootstrap/src/backend/llvm/instructions.cpp b/bootstrap/src/backend/llvm/instructions.cpp
+index e80015b..2502a31 100644
+--- a/bootstrap/src/backend/llvm/instructions.cpp
++++ b/bootstrap/src/backend/llvm/instructions.cpp
+@@ -11,9 +11,11 @@
+ #include <llvm/ADT/StringRef.h>
+ #include <llvm/IR/BasicBlock.h>
+ #include <llvm/IR/Constants.h>
++#include <llvm/IR/DataLayout.h>
+ #include <llvm/IR/Function.h>
+ #include <llvm/IR/Verifier.h>
+ 
++#include <optional>
+ #include <string>
+ #include <string_view>
+ #include <utility>
+@@ -511,6 +513,81 @@ core::Result<llvm::Value*> llvm_lowerer::lower_instruction(const intermediate::F
+                                            "LLVM cannot lower this conversion category"});
+     }
+ 
++    if (instruction.kind == intermediate::Function::Instruction::Kind::VirtualFunctionAddress) {
++        const auto* complete = program.find(instruction.operand_type.class_type);
++        const auto callee = functions.find(instruction.callee);
++        if (!complete || instruction.field_index >= complete->virtual_slots.size() || callee == functions.end())
++            return std::unexpected(core::Error {core::ErrorCode::SemanticError, instruction.span, "invalid virtual function address"});
++        const auto& slot = complete->virtual_slots[instruction.field_index];
++        const auto* interface_definition = program.find(slot.signature.class_type);
++        if (!interface_definition || !interface_definition->function_signature || interface_definition->signature_types.size() < 2 || slot.path.empty())
++            return std::unexpected(core::Error {core::ErrorCode::SemanticError, instruction.span, "invalid virtual function interface"});
++        const auto& layout = module.getDataLayout();
++        const auto offset_of = [&](intermediate::Class::ID root, const std::vector<usize>& path, usize count) -> std::optional<u64> {
++            u64 offset = 0;
++            for (usize i = 0; i < count; ++i) {
++                const auto* definition = program.find(root);
++                const auto structure = classes.find(root);
++                const auto index = path[i];
++                if (!definition || structure == classes.end() || index >= definition->fields.size() ||
++                    !definition->fields[index].base || index >= structure->second->getNumElements())
++                    return std::nullopt;
++                offset += layout.getStructLayout(structure->second)->getElementOffset(static_cast<unsigned>(index));
++                root = definition->fields[index].type.class_type;
++            }
++            return offset;
++        };
++        // The last component of the slot path locates the function-pointer field,
++        // not the static receiver. The other paths describe actual subobjects.
++        const auto static_offset = offset_of(complete->id, slot.path, slot.path.size() - 1);
++        const auto implementation_offset = offset_of(complete->id, slot.implementation_path, slot.implementation_path.size());
++        const auto& implementation = program.functions.at(instruction.callee.index());
++        const auto result_offset = offset_of(implementation.return_type.class_type, slot.result_path, slot.result_path.size());
++        if (!static_offset || !implementation_offset || !result_offset)
++            return std::unexpected(core::Error {core::ErrorCode::SemanticError, instruction.span, "invalid virtual subobject adjustment"});
++        std::vector<llvm::Type*> parameters;
++        for (usize i = 1; i < interface_definition->signature_types.size(); ++i)
++            parameters.push_back(lower_type(interface_definition->signature_types[i]));
++        auto* signature = llvm::FunctionType::get(lower_type(interface_definition->signature_types.front()), parameters, false);
++        if (signature != callee->second->getFunctionType())
++            return std::unexpected(core::Error {core::ErrorCode::UnsupportedFeature, instruction.span,
++                "virtual override requires incompatible ABI transport adaptation"});
++        const auto convention = calling_convention(module, interface_definition->function_abi);
++        if (*static_offset == *implementation_offset && *result_offset == 0 &&
++            convention == callee->second->getCallingConv())
++            return callee->second;
++
++        // A slot contains a thunk for its static interface. Its adjustment is
++        // specific to the complete object and base path, not merely the method.
++        const auto name = "$virtual.thunk." + std::to_string(complete->id.index()) + "." + std::to_string(instruction.field_index);
++        if (auto* existing = module.getFunction(name)) return existing;
++        auto* thunk = llvm::Function::Create(signature, llvm::GlobalValue::InternalLinkage, name, module);
++        thunk->setCallingConv(convention);
++        auto* entry = llvm::BasicBlock::Create(context, "entry", thunk);
++        llvm::IRBuilder<> adjusted(entry);
++        std::vector<llvm::Value*> arguments;
++        for (auto& argument : thunk->args()) arguments.push_back(&argument);
++        if (*static_offset != *implementation_offset)
++            arguments.front() = adjusted.CreateGEP(adjusted.getInt8Ty(), arguments.front(),
++                adjusted.getInt64(*implementation_offset - *static_offset), "receiver.adjusted");
++        auto* call = adjusted.CreateCall(callee->second, arguments);
++        call->setCallingConv(callee->second->getCallingConv());
++        if (signature->getReturnType()->isVoidTy()) {
++            adjusted.CreateRetVoid();
++        } else {
++            llvm::Value* result = call;
++            if (*result_offset != 0) {
++                auto* address = adjusted.CreateGEP(adjusted.getInt8Ty(), result, adjusted.getInt64(*result_offset), "result.adjusted");
++                // Covariant pointer returns preserve nullptr; references cannot
++                // validly be null, and use the same representation adjustment.
++                result = adjusted.CreateSelect(adjusted.CreateIsNull(result), result, address);
++            }
++            adjusted.CreateRet(result);
++        }
++        if (llvm::verifyFunction(*thunk, &llvm::errs()))
++            return std::unexpected(core::Error {core::ErrorCode::SemanticError, instruction.span, "LLVM rejected a virtual adjustment thunk"});
++        return thunk;
++    }
+     if (instruction.kind == intermediate::Function::Instruction::Kind::FunctionAddress) {
+         const auto callee = functions.find(instruction.callee);
+         if (callee == functions.end())
+diff --git a/bootstrap/src/intermediate/class.hpp b/bootstrap/src/intermediate/class.hpp
+index 31f11e1..99d73d5 100644
+--- a/bootstrap/src/intermediate/class.hpp
++++ b/bootstrap/src/intermediate/class.hpp
+@@ -34,8 +34,10 @@ struct ClassDefinition {
+         frontend::ast::decl::Function::ID origin;
+         frontend::ast::decl::Function::ID implementation;
+         Class::ID implementation_owner;
+-        std::vector<usize> path;
++        std::vector<usize> path; // From the complete object to the declaring interface's slot.
+         Type signature;
++        std::vector<usize> implementation_path; // From the complete object to the final overrider.
++        std::vector<usize> result_path; // From the overrider's result to the declaring interface's result.
+     };
+     std::vector<VirtualSlot> virtual_slots;
+     std::vector<Constant> constants;
+diff --git a/bootstrap/src/intermediate/class_instance.cpp b/bootstrap/src/intermediate/class_instance.cpp
+index 42a051e..845b290 100644
+--- a/bootstrap/src/intermediate/class_instance.cpp
++++ b/bootstrap/src/intermediate/class_instance.cpp
+@@ -146,6 +146,7 @@ core::Result<void> ClassInstance::lower(ast_lowerer& lowerer, InstanceRequest::I
+         if (!field.base) continue;
+         for (auto inherited : lowerer.program.find(field.type.class_type)->virtual_slots) {
+             inherited.path.insert(inherited.path.begin(), index);
++            inherited.implementation_path.insert(inherited.implementation_path.begin(), index);
+             definition.virtual_slots.push_back(std::move(inherited));
+         }
+     }
+@@ -173,15 +174,26 @@ core::Result<void> ClassInstance::lower(ast_lowerer& lowerer, InstanceRequest::I
+         }
+         return types;
+     };
++    const auto covariance_path = [&](Type derived_result, Type base_result) -> std::optional<std::vector<usize>> {
++        if (derived_result == base_result) return std::vector<usize> {};
++        const bool covariance = derived_result.pointer_depth == 1 && base_result.pointer_depth == 1 &&
++            derived_result.reference_access != 3 && base_result.reference_access != 3 &&
++            ((derived_result.reference_access == 0) == (base_result.reference_access == 0)) &&
++            (base_result.reference_access != 2 || derived_result.reference_access == 2) &&
++            (!base_result.mutable_pointers || derived_result.mutable_pointers);
++        if (!covariance) return std::nullopt;
++        return lowerer.public_base_path(derived_result.class_type, base_result.class_type);
++    };
+     // Publish the field layout before resolving signatures which refer to this
+     // class through a pointer/reference, without publishing an incomplete slot table.
+     lowerer.program.classes.at(class_id.index()).fields = definition.fields;
++    const auto inherited_count = definition.virtual_slots.size();
+     for (auto id : declaration.methods) {
+         const auto& method = lowerer.function(id);
+         if (!method.has_receiver || method.kind != frontend::ast::decl::Function::Kind::Ordinary) continue;
+-        std::vector<usize> matches;
++        std::vector<std::pair<usize, std::vector<usize>>> matches;
+         std::optional<std::vector<Type>> current;
+-        for (usize i = 0; i < definition.virtual_slots.size(); ++i) {
++        for (usize i = 0; i < inherited_count; ++i) {
+             const auto& slot = definition.virtual_slots[i];
+             const auto& inherited = lowerer.function(slot.implementation);
+             if (leaf(method) != leaf(inherited) || method.receiver_mutable != inherited.receiver_mutable ||
+@@ -198,37 +210,38 @@ core::Result<void> ClassInstance::lower(ast_lowerer& lowerer, InstanceRequest::I
+             if (!std::equal(current->begin() + 2, current->end(), prior->begin() + 2, prior->end())) continue;
+             if (!method.override_member)
+                 return std::unexpected(core::Error {core::ErrorCode::SemanticError, method.span, "matching virtual member requires override"});
+-            if (std::any_of(slot.path.begin(), slot.path.end() - 1, [](usize field) { return field != 0; }))
+-                return std::unexpected(core::Error {core::ErrorCode::UnsupportedFeature, method.span, "virtual override requires a nonzero receiver adjustment"});
+-            const auto derived_result = current->front();
+-            const auto base_result = prior->front();
+-            if (derived_result != base_result) {
+-                const bool covariance = derived_result.pointer_depth == 1 && base_result.pointer_depth == 1 &&
+-                    derived_result.reference_access != 3 && base_result.reference_access != 3 &&
+-                    ((derived_result.reference_access == 0) == (base_result.reference_access == 0)) &&
+-                    (base_result.reference_access != 2 || derived_result.reference_access == 2) &&
+-                    (!base_result.mutable_pointers || derived_result.mutable_pointers);
+-                const auto path = covariance ? lowerer.public_base_path(derived_result.class_type, base_result.class_type) : std::nullopt;
+-                if (!path)
+-                    return std::unexpected(core::Error {core::ErrorCode::SemanticError, method.span, "incompatible virtual result type"});
+-                if (std::any_of(path->begin(), path->end(), [](usize field) { return field != 0; }))
+-                    return std::unexpected(core::Error {core::ErrorCode::UnsupportedFeature, method.span, "covariant result requires a nonzero pointer adjustment"});
+-            }
+-            matches.push_back(i);
++            // The final overrider must satisfy the immediately inherited interface
++            // as well as the original statically selected interface of this slot.
++            if (!covariance_path(current->front(), prior->front()))
++                return std::unexpected(core::Error {core::ErrorCode::SemanticError, method.span, "incompatible virtual result type"});
++            const auto origin_result = lowerer.program.find(slot.signature.class_type)->signature_types.front();
++            auto path = covariance_path(current->front(), origin_result);
++            if (!path)
++                return std::unexpected(core::Error {core::ErrorCode::SemanticError, method.span, "incompatible virtual result type"});
++            matches.emplace_back(i, std::move(*path));
+         }
+         if (method.override_member && matches.empty())
+             return std::unexpected(core::Error {core::ErrorCode::SemanticError, method.span, "override has no matching inherited virtual member"});
+-        for (auto i : matches) {
+-            definition.virtual_slots[i].implementation = id;
+-            definition.virtual_slots[i].implementation_owner = class_id;
++        for (auto& [i, result_path] : matches) {
++            auto& slot = definition.virtual_slots[i];
++            slot.implementation = id;
++            slot.implementation_owner = class_id;
++            slot.implementation_path.clear();
++            slot.result_path = std::move(result_path);
+         }
+-        if (method.virtual_member && matches.empty()) {
+-            auto types = signature(method, class_id);
+-            if (!types) return std::unexpected(types.error());
+-            auto pointer = lowerer.intern_function_signature(method.function_abi, std::move(*types), 1);
++        // Every declaration has a slot with its own static receiver/result
++        // interface. In particular, a call through an overriding declaration
++        // may observe a different covariant result from a call through its base.
++        if (method.virtual_member) {
++            if (!current) {
++                auto resolved = signature(method, class_id);
++                if (!resolved) return std::unexpected(resolved.error());
++                current = std::move(*resolved);
++            }
++            auto pointer = lowerer.intern_function_signature(method.function_abi, std::move(*current), 1);
+             const auto field = definition.fields.size();
+             definition.fields.push_back({lowerer.sources.identifier_table().intern("$virtual." + std::to_string(field)), pointer, method.span, false, true});
+-            definition.virtual_slots.push_back({id, id, class_id, {field}, pointer});
++            definition.virtual_slots.push_back({id, id, class_id, {field}, pointer, {}, {}});
+         }
+     }
+     definition.layout_complete = !definition.incomplete;
+@@ -261,7 +274,8 @@ core::Result<void> ast_lowerer::initialize_virtual_slots(FunctionBuild& build, T
+     const auto* cls = program.find(type.class_type);
+     if (!cls) return {};
+     const auto slots = cls->virtual_slots;
+-    for (const auto& slot : slots) {
++    for (usize index = 0; index < slots.size(); ++index) {
++        const auto& slot = slots[index];
+         const auto& method = function(slot.implementation);
+         const auto* owner = program.find(slot.implementation_owner);
+         InstanceKey key{};
+@@ -272,8 +286,9 @@ core::Result<void> ast_lowerer::initialize_virtual_slots(FunctionBuild& build, T
+         const auto [request, inserted] = request_instance(std::move(key), span);
+         const auto target = make_value(build, slot.signature, span);
+         Function::Instruction address{};
+-        address.kind = Function::Instruction::Kind::FunctionAddress;
++        address.kind = Function::Instruction::Kind::VirtualFunctionAddress;
+         address.result = target; address.type = slot.signature; address.span = span;
++        address.operand_type = type; address.field_index = index;
+         address.callee = ensure_function_slot(request);
+         append_instruction(build, std::move(address));
+         auto location = virtual_slot_address(build, type, object, slot.path, span);
+diff --git a/bootstrap/src/intermediate/construction/member_call.cpp b/bootstrap/src/intermediate/construction/member_call.cpp
+index edf006f..21a1b8f 100644
+--- a/bootstrap/src/intermediate/construction/member_call.cpp
++++ b/bootstrap/src/intermediate/construction/member_call.cpp
+@@ -482,7 +482,7 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
+         if (selected_method.virtual_member) {
+             const auto* cls = program.find(receiver_object.class_type);
+             const auto slot = std::find_if(cls->virtual_slots.begin(), cls->virtual_slots.end(),
+-                [&](const auto& entry) { return entry.origin == selected.declaration || entry.implementation == selected.declaration; });
++                [&](const auto& entry) { return entry.origin == selected.declaration; });
+             if (slot == cls->virtual_slots.end())
+                 return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "virtual member has no dispatch slot"});
+             const auto stable = *slot;
+@@ -493,16 +493,8 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
+             load.kind = Function::Instruction::Kind::Load; load.result = target;
+             load.type = stable.signature; load.arguments = {*address}; load.span = span;
+             append_instruction(build, std::move(load));
+-            std::vector<Type> signature {*transport, Type{receiver_object.class_type, 1}};
+-            signature.insert(signature.end(), selected.parameter_types.begin(), selected.parameter_types.end());
+-            // Include ordinary default arguments in the statically selected ABI.
+-            for (usize index = selected.parameter_types.size(); index < argument_values.size(); ++index) {
+-                auto type = resolve_parameter_at(selected_parameters, index, default_substitution, span);
+-                if (!type) return std::unexpected(type.error());
+-                signature.push_back(*type);
+-            }
+             instruction.kind = Function::Instruction::Kind::IndirectCall;
+-            instruction.operand_type = intern_function_signature(selected_method.function_abi, std::move(signature), 1);
++            instruction.operand_type = stable.signature;
+             instruction.arguments.push_back(target);
+         }
+         instruction.arguments.push_back(receiver_argument);
+diff --git a/bootstrap/src/intermediate/function.hpp b/bootstrap/src/intermediate/function.hpp
+index b9722b6..6850484 100644
+--- a/bootstrap/src/intermediate/function.hpp
++++ b/bootstrap/src/intermediate/function.hpp
+@@ -17,7 +17,7 @@ struct Function {
+     };
+ 
+     struct Instruction {
+-        enum class Kind : u08 { Integer, Boolean, NullPointer, String, ZeroInitialize, SizeOf, AlignOf, Parameter, FunctionAddress, IndirectCall, Call, Binary, Conversion,
++        enum class Kind : u08 { Integer, Boolean, NullPointer, String, ZeroInitialize, SizeOf, AlignOf, Parameter, FunctionAddress, VirtualFunctionAddress, IndirectCall, Call, Binary, Conversion,
+                                 Allocate, GlobalAddress, RegisterDestruction, Load, Store, FieldAddress, PointerOffset, MakeResult,
+                                 ResultAlternativeCheck, ResultPayload, FreePayload, Floating };
+         enum class ConversionKind : u08 { Identity, NumericPromotion, Explicit };

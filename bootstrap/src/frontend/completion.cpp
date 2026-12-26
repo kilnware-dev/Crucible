@@ -16,7 +16,7 @@ static std::string parent(std::string_view name) {
 }
 static bool word(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || static_cast<unsigned char>(c) >= 128; }
 static bool type_kind(int kind) { return kind == 7 || kind == 8 || kind == 13 || kind == 25; }
-static const std::string_view builtins[] = {"bool","char","wchar","wwchar","i08","i16","i32","i64","i128","u08","u16","u32","u64","u128","usize","ptrdiff","f32","f64","void","auto"};
+static const std::string_view builtins[] = {"bool","char","wchar","dchar","i08","i16","i32","i64","i128","u08","u16","u32","u64","u128","usize","ptrdiff","f32","f64","void","auto"};
 static bool builtin(std::string_view text) { return std::find(std::begin(builtins), std::end(builtins), text) != std::end(builtins); }
 
 CompletionIndex::CompletionIndex(std::shared_ptr<const IdentifierTable> ids,

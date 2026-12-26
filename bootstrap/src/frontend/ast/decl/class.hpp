@@ -18,6 +18,7 @@ struct Class {
         Type::ID type;
         SourceSpan span;
         bool private_member{};
+        bool base{};
     };
 
     ID id;
@@ -32,8 +33,10 @@ struct Class {
     bool incomplete{};
     Token::Kind enum_base{Token::Kind::none};
     bool unscoped_enum{};
+    bool untagged_union{};
     std::vector<std::pair<IdentifierTable::Symbol, std::string>> enumerators;
     SourceSpan span;
+    SourceSpan private_owner;
 
 };
 

@@ -19,6 +19,8 @@ struct ClassDefinition {
         IdentifierTable::Symbol name;
         Type type;
         SourceSpan span;
+        bool base{};
+        bool private_member{};
     };
 
     Class::ID id;
@@ -28,6 +30,16 @@ struct ClassDefinition {
     std::vector<intermediate::instantiation::TemplateArgument> primary_arguments;
     std::vector<Type> result_alternatives;
     std::vector<Field> fields;
+    struct VirtualSlot {
+        frontend::ast::decl::Function::ID origin;
+        frontend::ast::decl::Function::ID implementation;
+        Class::ID implementation_owner;
+        std::vector<usize> path; // From the complete object to the declaring interface's slot.
+        Type signature;
+        std::vector<usize> implementation_path; // From the complete object to the final overrider.
+        std::vector<usize> result_path; // From the overrider's result to the declaring interface's result.
+    };
+    std::vector<VirtualSlot> virtual_slots;
     std::vector<Constant> constants;
     std::vector<frontend::ast::decl::Function::ID> methods;
     SourceSpan span;
@@ -38,6 +50,7 @@ struct ClassDefinition {
     std::vector<Type> signature_types; // result followed by parameters
     bool scoped_enum{};
     bool unscoped_enum{};
+    bool untagged_union{};
     bool result_type{};
     bool failure_transport{};
     usize array_count{};

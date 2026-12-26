@@ -1,4 +1,4 @@
-#include "core/integer_literal.hpp"
+#include "frontend/numeric_literal.hpp"
 #include "frontend/ast/construction/state.hpp"
 #include "core/intrinsic.hpp"
 
@@ -7,6 +7,129 @@
 #include <llvm/ADT/StringRef.h>
 
 namespace frontend::ast {
+
+core::Result<void> ast_builder::build_state::parse_enum(syntax_node::ID declaration_node, const std::string& namespace_prefix, bool exported_declaration, SourceSpan private_owner) {
+        using K = Token::Kind;
+        auto parsed = tree.children(declaration_node);
+        const bool unscoped = parsed.at(1).value.terminal != K::kw_class;
+        const usize name_capture = unscoped ? 1 : 2;
+        auto base = token_type(parsed.at(name_capture + 2).id);
+        if (!base) return std::unexpected(base.error());
+        unsigned bits = 0;
+        bool signed_base = false;
+        switch (base->kind) {
+        case K::kw_i08: signed_base = true; [[fallthrough]];
+        case K::kw_u08: bits = 8; break;
+        case K::kw_i16: signed_base = true; [[fallthrough]];
+        case K::kw_u16: bits = 16; break;
+        case K::kw_i32: signed_base = true; [[fallthrough]];
+        case K::kw_u32: bits = 32; break;
+        case K::kw_i64: signed_base = true; [[fallthrough]];
+        case K::kw_u64: bits = 64; break;
+        case K::kw_i128: signed_base = true; [[fallthrough]];
+        case K::kw_u128: bits = 128; break;
+        case K::kw_ptrdiff: signed_base = true; [[fallthrough]];
+        case K::kw_usize: bits = sizeof(void*) * 8; break;
+        default: break;
+        }
+        if (!bits || !base->suffixes.empty() || base->qualifier != K::none)
+            return std::unexpected(core::Error {core::ErrorCode::SemanticError, span_of(declaration_node), "enum base must be an unqualified integer type"});
+        planned_class plan;
+        plan.span = span_of(declaration_node);
+        plan.exported = exported_declaration;
+        plan.private_owner = private_owner;
+        plan.enum_base = base->kind;
+        plan.unscoped_enum = unscoped;
+        mark_child(parsed.at(name_capture), SK::enum_name, true);
+        plan.name = qualify_symbol(tokens[tree.position(parsed.at(name_capture).begin()).token_index].text, namespace_prefix);
+        if (parsed.back().value.terminal == K::punc_semicolon) {
+            plan.incomplete = true;
+            classes.push_back(std::move(plan));
+            return {};
+        }
+
+        auto previous = NumericLiteral::parse("0");
+        for (auto enumerator : tree.children(parsed.at(name_capture + 4).id)) {
+            auto item = tree.children(enumerator.id);
+            mark_child(item.at(0), SK::enum_member, true);
+            const auto name = tokens[tree.position(item.at(0).begin()).token_index].text;
+            if (std::any_of(plan.enumerators.begin(), plan.enumerators.end(), [&](const auto& e) { return e.first == name; }))
+                return std::unexpected(core::Error {core::ErrorCode::SemanticError, span_of(enumerator.id), "duplicate enumerator"});
+            try {
+                auto value = NumericLiteral::parse("0");
+                if (item.size() == 1) {
+                    if (!plan.enumerators.empty()) value = previous.binary(K::punc_plus, NumericLiteral::parse("1"));
+                } else {
+                    const auto& expr = tree.get(item.at(2).id);
+                    auto cursor = tree.position(expr.begin).token_index;
+                    const auto end = tree.position(expr.end).token_index;
+                    auto kind = [&] { return cursor < end ? tokens[cursor].kind : K::end_of_file; };
+                    auto precedence = [](K op) {
+                        switch (op) {
+                        case K::punc_pipe: return 1;
+                        case K::punc_caret: return 2;
+                        case K::punc_ampersand: return 3;
+                        case K::punc_lchevron_lchevron: case K::punc_rchevron_rchevron: return 4;
+                        case K::punc_plus: case K::punc_minus: return 5;
+                        case K::punc_star: case K::punc_slash: case K::punc_percent: return 6;
+                        default: return 0;
+                        }
+                    };
+                    std::function<NumericLiteral(int)> evaluate;
+                    std::function<NumericLiteral()> primary = [&]() -> NumericLiteral {
+                        const auto op = kind();
+                        if (op == K::punc_plus || op == K::punc_minus || op == K::punc_tilde) {
+                            ++cursor;
+                            return primary().unary(op);
+                        }
+                        if (op == K::punc_lparen) {
+                            ++cursor;
+                            auto [cast_bits, cast_signed] = numeric_integer_kind(kind());
+                            if (cast_bits && cursor + 1 < end && tokens[cursor + 1].kind == K::punc_rparen) {
+                                cursor += 2;
+                                auto operand = primary();
+                                return NumericLiteral::parse(operand.converted_integer(cast_bits, cast_signed, true));
+                            }
+                            auto result = evaluate(1);
+                            if (kind() != K::punc_rparen) throw std::invalid_argument("parenthesis");
+                            ++cursor;
+                            return result;
+                        }
+                        if (op == K::identifier) {
+                            auto symbol = tokens[cursor++].text;
+                            auto found = std::find_if(plan.enumerators.begin(), plan.enumerators.end(),
+                                [&](const auto& e) { return e.first == symbol; });
+                            if (found == plan.enumerators.end()) throw std::invalid_argument("unknown enumerator");
+                            return NumericLiteral::parse(found->second);
+                        }
+                        if (op != K::number_literal) throw std::invalid_argument("constant");
+                        std::string digits{sources.identifier_table().find(tokens[cursor++].text)};
+                        return NumericLiteral::parse(digits);
+                    };
+                    evaluate = [&](int minimum) -> NumericLiteral {
+                        auto left = primary();
+                        while (precedence(kind()) >= minimum) {
+                            auto op = kind();
+                            auto rank = precedence(op);
+                            ++cursor;
+                            left = left.binary(op, evaluate(rank + 1));
+                        }
+                        return left;
+                    };
+                    value = evaluate(1);
+                    if (cursor != end) throw std::invalid_argument("trailing tokens");
+                }
+                auto digits = value.converted_integer(bits, signed_base);
+                plan.enumerators.emplace_back(name, digits);
+                previous = NumericLiteral::parse(digits);
+            } catch (const std::exception&) {
+                return std::unexpected(core::Error {core::ErrorCode::SemanticError, span_of(enumerator.id), "invalid or out-of-range enumerator constant"});
+            }
+        }
+        classes.push_back(std::move(plan));
+        return {};
+}
+
 
 core::Result<void> ast_builder::build_state::parse_alias(syntax_node::ID declaration_node,
     const std::string& namespace_prefix, bool exported_declaration,
@@ -115,16 +238,15 @@ for (;;) {
             return unsupported(declaration_node, "modules declared within namespaces are not yet supported");
         auto parsed_namespace = tree.children(declaration_node);
         const bool is_module = declaration_rule == syntax_kind::module_declaration;
-        if (!is_module && declaration_stack.back().inside_module)
-            return unsupported(declaration_node, "namespaces must be declared outside modules");
-        mark_child(parsed_namespace.at(1), SK::namespace_name, true);
+        const bool shorthand = is_module && parsed_namespace.size() == 6;
+        mark_child(parsed_namespace.at(shorthand ? 2 : 1), SK::namespace_name, true);
         std::string child_prefix = namespace_prefix;
-        if (!is_module) {
+        if (!is_module || shorthand) {
             child_prefix += std::string(sources.identifier_table().find(
-                qualified_symbol(parsed_namespace.at(1).id))) + "::";
+                shorthand ? tokens[tree.position(parsed_namespace.at(2).begin()).token_index].text : qualified_symbol(parsed_namespace.at(1).id))) + "::";
         }
-        declaration_stack.push_back({parsed_namespace.at(3).id, std::move(child_prefix),
-            declaration_stack.back().inside_namespace || !is_module,
+        declaration_stack.push_back({parsed_namespace.at(shorthand ? 4 : 3).id, std::move(child_prefix),
+            declaration_stack.back().inside_namespace || !is_module || shorthand,
             declaration_stack.back().inside_module || is_module, 0, exported_declaration, abi});
         continue;
     }
@@ -137,6 +259,22 @@ for (;;) {
         auto variable = plan_dynamic(declaration_node, abi);
         if (!variable) return std::unexpected(variable.error());
         globals.push_back({std::move(*variable), namespace_prefix, exported_declaration});
+        continue;
+    }
+    if (declaration_rule == syntax_kind::qualified_constant) {
+        auto parts = tree.children(declaration_node);
+        auto type = token_type(parts.at(2).id);
+        if (!type) return std::unexpected(type.error());
+        auto name = qualified_symbol(parts.at(3).id);
+        if (!established_scope(sources.identifier_table().find(name))) {
+            name = sources.identifier_table().intern(namespace_prefix + std::string(sources.identifier_table().find(name)));
+            if (!established_scope(sources.identifier_table().find(name)))
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError, span_of(declaration_node), "qualified constant type is not declared"});
+        }
+        if (auto valid = validate_expression(parts.at(5).id); !valid) return valid;
+        mark_child(parts.at(3), SK::variable, true);
+        constants.push_back({name, qualify_type(*type, namespace_prefix, {}), parts.at(5).id,
+            span_of(declaration_node), namespace_prefix, exported_declaration});
         continue;
     }
     if (declaration_rule == syntax_kind::variable) {
@@ -165,185 +303,31 @@ for (;;) {
             auto result = parse_requirements(parsed.at(4).id, namespace_prefix, concept_plan.type_parameters, concept_plan.requirements);
             if (!result) return std::unexpected(result.error());
             concepts.push_back(std::move(concept_plan));
+        } else {
+            planned_function concept_plan;
+            concept_plan.span = span_of(declaration_node);
+            concept_plan.exported = exported_declaration;
+            concept_plan.name = qualify_symbol(tokens[tree.position(parsed.at(1).begin()).token_index].text, namespace_prefix);
+            auto requirements = parsed.at(3).id;
+            while (!tree.children(requirements).empty()) {
+                auto req = tree.children(requirements);
+                planned_requirement type_requirement {};
+                type_requirement.span = span_of(requirements);
+                type_requirement.owner_type.kind = Token::Kind::identifier;
+                type_requirement.owner_type.name = qualified_symbol(req.at(0).id);
+                type_requirement.owner_type.span = type_requirement.span;
+                type_requirement.owner_type = qualify_type(type_requirement.owner_type, namespace_prefix, {});
+                // No operation name: the requirement asks only for the type.
+                concept_plan.requirements.push_back(std::move(type_requirement));
+                requirements = req.at(2).id;
+            }
+            concepts.push_back(std::move(concept_plan));
         }
         continue;
     }
     if (declaration_rule == syntax_kind::scoped_enum) {
-        using K = Token::Kind;
-        auto parsed = tree.children(declaration_node);
-        const bool unscoped = parsed.at(1).value.terminal != K::kw_class;
-        const usize name_capture = unscoped ? 1 : 2;
-        auto base = token_type(parsed.at(name_capture + 2).id);
-        if (!base) return std::unexpected(base.error());
-        unsigned bits = 0;
-        bool signed_base = false;
-        switch (base->kind) {
-        case K::kw_i08: signed_base = true; [[fallthrough]];
-        case K::kw_u08: bits = 8; break;
-        case K::kw_i16: signed_base = true; [[fallthrough]];
-        case K::kw_u16: bits = 16; break;
-        case K::kw_i32: signed_base = true; [[fallthrough]];
-        case K::kw_u32: bits = 32; break;
-        case K::kw_i64: signed_base = true; [[fallthrough]];
-        case K::kw_u64: bits = 64; break;
-        case K::kw_i128: signed_base = true; [[fallthrough]];
-        case K::kw_u128: bits = 128; break;
-        case K::kw_ptrdiff: signed_base = true; [[fallthrough]];
-        case K::kw_usize: bits = sizeof(void*) * 8; break;
-        default: break;
-        }
-        if (!bits || !base->suffixes.empty() || base->qualifier != K::none)
-            return std::unexpected(core::Error {core::ErrorCode::SemanticError, span_of(declaration_node), "enum base must be an unqualified integer type"});
-        planned_class plan;
-        plan.span = span_of(declaration_node);
-        plan.exported = exported_declaration;
-        plan.enum_base = base->kind;
-        plan.unscoped_enum = unscoped;
-        mark_child(parsed.at(name_capture), SK::enum_name, true);
-        plan.name = qualify_symbol(tokens[tree.position(parsed.at(name_capture).begin()).token_index].text, namespace_prefix);
-        if (parsed.back().value.terminal == K::punc_semicolon) {
-            plan.incomplete = true;
-            classes.push_back(std::move(plan));
-            continue;
-        }
-
-        // Narrow integer operands promote to i32; otherwise the initializer's
-        // contextual integer type is its declared base. The wider working
-        // representation permits checked signed arithmetic and final range checks.
-        const unsigned promoted_bits = std::max(bits, 32u);
-        const bool signed_promoted = bits < 32 || signed_base;
-        const unsigned width = 2 * promoted_bits + 2;
-        const auto min = signed_base ? llvm::APInt::getSignedMinValue(bits).sext(width) : llvm::APInt(width, 0);
-        const auto max = signed_base ? llvm::APInt::getSignedMaxValue(bits).sext(width) : llvm::APInt::getMaxValue(bits).zext(width);
-        const auto checked = [&](llvm::APInt value) {
-            if (value.slt(min) || value.sgt(max)) throw std::out_of_range("enumerator");
-            return value;
-        };
-        const auto promoted_min = signed_promoted ? llvm::APInt::getSignedMinValue(promoted_bits).sext(width) : llvm::APInt(width, 0);
-        const auto promoted_max = signed_promoted ? llvm::APInt::getSignedMaxValue(promoted_bits).sext(width) : llvm::APInt::getMaxValue(promoted_bits).zext(width);
-        const auto checked_operand = [&](llvm::APInt value) {
-            if (value.slt(promoted_min) || value.sgt(promoted_max)) throw std::out_of_range("integer operand");
-            return value;
-        };
-        const auto from_bits = [&](llvm::APInt value) {
-            auto narrowed = value.trunc(promoted_bits);
-            return signed_promoted ? narrowed.sext(width) : narrowed.zext(width);
-        };
-        const auto arithmetic_result = [&](llvm::APInt value) {
-            return signed_promoted ? checked_operand(value) : from_bits(value);
-        };
-        const auto one = llvm::APInt(width, 1);
-        llvm::APInt previous(width, 0);
-        for (auto enumerator : tree.children(parsed.at(name_capture + 4).id)) {
-            auto item = tree.children(enumerator.id);
-            mark_child(item.at(0), SK::enum_member, true);
-            const auto name = tokens[tree.position(item.at(0).begin()).token_index].text;
-            if (std::any_of(plan.enumerators.begin(), plan.enumerators.end(), [&](const auto& e) { return e.first == name; }))
-                return std::unexpected(core::Error {core::ErrorCode::SemanticError, span_of(enumerator.id), "duplicate enumerator"});
-            try {
-                llvm::APInt value(width, 0);
-                if (item.size() == 1) {
-                    if (!plan.enumerators.empty()) value = checked(previous + one);
-                } else {
-                    const auto& expr = tree.get(item.at(2).id);
-                    auto cursor = tree.position(expr.begin).token_index;
-                    const auto end = tree.position(expr.end).token_index;
-                    auto kind = [&] { return cursor < end ? tokens[cursor].kind : K::end_of_file; };
-                    auto precedence = [](K op) {
-                        switch (op) {
-                        case K::punc_pipe: return 1;
-                        case K::punc_caret: return 2;
-                        case K::punc_ampersand: return 3;
-                        case K::punc_lchevron_lchevron: case K::punc_rchevron_rchevron: return 4;
-                        case K::punc_plus: case K::punc_minus: return 5;
-                        case K::punc_star: case K::punc_slash: case K::punc_percent: return 6;
-                        default: return 0;
-                        }
-                    };
-                    std::function<llvm::APInt(int)> evaluate;
-                    std::function<llvm::APInt()> primary = [&]() -> llvm::APInt {
-                        const auto op = kind();
-                        if (op == K::punc_plus || op == K::punc_minus || op == K::punc_tilde) {
-                            ++cursor;
-                            auto operand = primary();
-                            if (op == K::punc_minus) {
-                                // Permit the magnitude of the signed minimum as
-                                // the immediate operand of unary negation.
-                                if (signed_promoted && operand == -promoted_min)
-                                    return promoted_min;
-                                return arithmetic_result(-checked_operand(operand));
-                            }
-                            operand = checked_operand(operand);
-                            if (op == K::punc_tilde) return from_bits(~operand);
-                            return operand;
-                        }
-                        if (op == K::punc_lparen) {
-                            ++cursor;
-                            auto result = evaluate(1);
-                            if (kind() != K::punc_rparen) throw std::invalid_argument("parenthesis");
-                            ++cursor;
-                            return result;
-                        }
-                        if (op == K::identifier) {
-                            auto symbol = tokens[cursor++].text;
-                            auto found = std::find_if(plan.enumerators.begin(), plan.enumerators.end(),
-                                [&](const auto& e) { return e.first == symbol; });
-                            if (found == plan.enumerators.end()) throw std::invalid_argument("unknown enumerator");
-                            return llvm::APInt(width, llvm::StringRef(found->second), 10);
-                        }
-                        if (op != K::number_literal) throw std::invalid_argument("constant");
-                        std::string digits{sources.identifier_table().find(tokens[cursor++].text)};
-                        const auto radix = core::normalize_integer_digits(digits);
-                        llvm::APInt literal;
-                        if (llvm::StringRef(digits).getAsInteger(radix, literal) || literal.getActiveBits() > promoted_bits)
-                            throw std::out_of_range("literal");
-                        return literal.zextOrTrunc(width);
-                    };
-                    evaluate = [&](int minimum) -> llvm::APInt {
-                        auto left = primary();
-                        while (precedence(kind()) >= minimum) {
-                            auto op = kind();
-                            auto rank = precedence(op);
-                            ++cursor;
-                            auto right = checked_operand(evaluate(rank + 1));
-                            left = checked_operand(left);
-                            switch (op) {
-                            case K::punc_plus: left += right; break;
-                            case K::punc_minus: left -= right; break;
-                            case K::punc_star: left *= right; break;
-                            case K::punc_slash: case K::punc_percent:
-                                if (right.isZero()) throw std::invalid_argument("zero divisor");
-                                if (signed_promoted && left == promoted_min && right == -one)
-                                    throw std::out_of_range("division quotient");
-                                left = op == K::punc_slash ? left.sdiv(right) : left.srem(right); break;
-                            case K::punc_pipe: left |= right; break;
-                            case K::punc_ampersand: left &= right; break;
-                            case K::punc_caret: left ^= right; break;
-                            case K::punc_lchevron_lchevron: case K::punc_rchevron_rchevron: {
-                                if (right.isNegative() || right.getLimitedValue(promoted_bits) >= promoted_bits)
-                                    throw std::invalid_argument("shift count");
-                                const auto shift = static_cast<unsigned>(right.getZExtValue());
-                                left = op == K::punc_lchevron_lchevron ? from_bits(left.shl(shift)) : left.ashr(shift);
-                                break;
-                            }
-                            default: throw std::invalid_argument("operator");
-                            }
-                            left = arithmetic_result(left);
-                        }
-                        return left;
-                    };
-                    value = checked(checked_operand(evaluate(1)));
-                    if (cursor != end) throw std::invalid_argument("trailing tokens");
-                }
-                llvm::SmallString<48> digits;
-                value.toString(digits, 10, true);
-                plan.enumerators.emplace_back(name, digits.str().str());
-                previous = value;
-            } catch (const std::exception&) {
-                return std::unexpected(core::Error {core::ErrorCode::SemanticError, span_of(enumerator.id), "invalid or out-of-range enumerator constant"});
-            }
-        }
-        classes.push_back(std::move(plan));
+        auto result = parse_enum(declaration_node, namespace_prefix, exported_declaration);
+        if (!result) return result;
         continue;
     }
     if (declaration_rule == syntax_kind::type_alias) {
@@ -356,6 +340,8 @@ for (;;) {
         if (!result) return std::unexpected(result.error());
         continue;
     }
+    if (declaration_rule == syntax_kind::virtual_function)
+        return std::unexpected(core::Error {core::ErrorCode::SemanticError, span_of(declaration_node), "virtual member must be declared in its class body"});
     auto function_node = declaration_node;
     auto function_rule = declaration_rule;
     if (declaration_rule == syntax_kind::guarded_function) {
@@ -402,7 +388,7 @@ for (;;) {
         function_rule = tree.get(function_node).kind;
     }
     const bool external = function_rule == syntax_kind::foreign_function;
-    if (function_rule != syntax_kind::function && function_rule != syntax_kind::fallible_function && !external) {
+    if (function_rule != syntax_kind::function && function_rule != syntax_kind::fallible_function && function_rule != syntax_kind::deleted_function && !external) {
         continue;
     }
     auto function = parse_function(function_node, namespace_prefix, exported_declaration, external, {}, {});

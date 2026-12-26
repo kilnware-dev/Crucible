@@ -1,3 +1,4 @@
+#include "frontend/ast/expr/numeric.hpp"
 #include "intermediate/expression_lowering.hpp"
 #include "intermediate/ast_lowerer.hpp"
 
@@ -25,9 +26,33 @@ core::Result<Value::ID> ast_lowerer::lower_conversion_expression(FunctionBuild& 
     if (!explicit_target) {
         return std::unexpected(explicit_target.error());
     }
+    if (conversion.kind == frontend::ast::expr::ConversionKind::Explicit &&
+        frontend::ast::is_meta_numeric(context, conversion.operand) && !explicit_target->pointer_depth) {
+        auto [bits, signed_type] = frontend::numeric_integer_kind(builtin_kind(*explicit_target));
+        if (bits || is_floating_type(*explicit_target)) {
+            try {
+                auto meta = frontend::ast::evaluate_meta_numeric(context, sources.identifier_table(), conversion.operand);
+                if (!meta.boolean) {
+                    Function::Instruction instruction {};
+                    instruction.kind = bits ? Function::Instruction::Kind::Integer : Function::Instruction::Kind::Floating;
+                    instruction.type = *explicit_target;
+                    instruction.span = expression.span;
+                    instruction.integer = bits ? meta.converted_integer(bits, signed_type, true) : meta.decimal();
+                    instruction.result = make_value(build, *explicit_target, expression.span);
+                    auto result = instruction.result;
+                    append_instruction(build, std::move(instruction));
+                    return result;
+                }
+            } catch (const std::exception& e) {
+                return std::unexpected(core::Error {core::ErrorCode::SemanticError, expression.span, e.what()});
+            }
+        }
+    }
     Type literal_context{};
-    if (is_floating_literal(conversion.operand) && is_floating_type(*explicit_target)) {
-        literal_context = *explicit_target;
+    if (conversion.operand.kind == context.expressions.kind<frontend::ast::expr::Nullptr>()) {
+        literal_context = explicit_target->pointer_depth ? *explicit_target : builtin_type(frontend::Token::Kind::kw_void, 1);
+    } else if (is_floating_literal(conversion.operand)) {
+        literal_context = is_floating_type(*explicit_target) ? *explicit_target : builtin_type(frontend::Token::Kind::kw_f64);
     } else if (conversion.kind == frontend::ast::expr::ConversionKind::Explicit &&
                conversion.operand.kind == context.expressions.kind<frontend::ast::expr::Integer>() &&
                !is_floating_literal(conversion.operand) && is_integer_type(*explicit_target)) {
@@ -48,6 +73,9 @@ core::Result<Value::ID> ast_lowerer::lower_conversion_expression(FunctionBuild& 
     const auto* target_def = program.find(target_type.class_type);
     const bool source_enum = source_def && source_def->scoped_enum && !source_type.pointer_depth;
     const bool target_enum = target_def && target_def->scoped_enum && !target_type.pointer_depth;
+    if (source_type != target_type && !source_type.pointer_depth && !target_type.pointer_depth && source_def && target_def &&
+        (source_def->scoped_enum || source_def->unscoped_enum) && (target_def->scoped_enum || target_def->unscoped_enum))
+        return std::unexpected(core::Error {core::ErrorCode::SemanticError, expression.span, "direct conversion between distinct enumerations"});
     if (source_type != target_type && (source_enum || target_enum) &&
         conversion.kind != frontend::ast::expr::ConversionKind::Explicit)
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "enum conversion requires an explicit cast"});
@@ -56,6 +84,13 @@ core::Result<Value::ID> ast_lowerer::lower_conversion_expression(FunctionBuild& 
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "scoped enum conversion requires an integer type"});
     const bool source_pointer = source_type.pointer_depth && !source_type.reference_access;
     const bool target_pointer = target_type.pointer_depth && !target_type.reference_access;
+    if (source_pointer && target_pointer) {
+        const bool grants_access = source_type.pointer_depth == target_type.pointer_depth
+            ? (target_type.mutable_pointers & ~source_type.mutable_pointers) != 0
+            : target_type.mutable_pointee() && !source_type.mutable_pointee();
+        if (grants_access)
+            return std::unexpected(core::Error {core::ErrorCode::SemanticError, expression.span, "pointer cast cannot remove readonly qualification"});
+    }
     const bool pointer_integer = (source_pointer && is_integer_type(target_type)) ||
                                  (target_pointer && is_integer_type(source_type));
     const bool pointer_truth = source_pointer && target_type == builtin_type(frontend::Token::Kind::kw_bool);
@@ -63,9 +98,11 @@ core::Result<Value::ID> ast_lowerer::lower_conversion_expression(FunctionBuild& 
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
                                            "pointer/integer conversion requires an explicit cast"});
     }
-    if (conversion.kind == frontend::ast::expr::ConversionKind::Explicit && !target_type.pointer_depth &&
-        target_def && target_def->builtin_type == frontend::Token::Kind::none && !target_def->result_type &&
-        !target_def->function_signature && source_type != target_type) {
+    if (conversion.kind == frontend::ast::expr::ConversionKind::Explicit && source_type != target_type &&
+        ((!source_type.pointer_depth && source_def && source_def->builtin_type == frontend::Token::Kind::none &&
+          source_def->declaration.index) ||
+         (!target_type.pointer_depth && target_def && target_def->builtin_type == frontend::Token::Kind::none &&
+          !target_def->result_type && !target_def->function_signature))) {
         return lower_class_conversion(build, *operand, target_type, expression.span);
     }
     if (source_pointer != target_pointer && !pointer_integer && !pointer_truth) {

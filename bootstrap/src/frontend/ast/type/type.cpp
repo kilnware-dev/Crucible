@@ -11,7 +11,7 @@ static constexpr std::array builtin_tokens{
     Token::Kind::kw_i08, Token::Kind::kw_i16, Token::Kind::kw_i32, Token::Kind::kw_i64, Token::Kind::kw_i128,
     Token::Kind::kw_u08, Token::Kind::kw_u16, Token::Kind::kw_u32, Token::Kind::kw_u64, Token::Kind::kw_u128,
     Token::Kind::kw_ptrdiff, Token::Kind::kw_usize, Token::Kind::kw_f32, Token::Kind::kw_f64,
-    Token::Kind::kw_char, Token::Kind::kw_wchar, Token::Kind::kw_wwchar
+    Token::Kind::kw_char, Token::Kind::kw_wchar, Token::Kind::kw_dchar
 };
 
 TypeStorage::TypeStorage() {

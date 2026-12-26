@@ -32,18 +32,22 @@ inline std::string select_meta_dependencies(std::string source, IdentifierTable&
         }
         if (kind(j) != K::punc_rbrace)fail();
         if (!concepts.emplace(name, satisfied).second)fail();
-        mask(i, j + 1); i = j;
+        i = j;
     }
     for (usize i = 0; i<tokens.size(); ++i) {
-        if (kind(i) != K::identifier || text(i) != "meta" || kind(i + 1) != K::kw_if)continue;
+        if (kind(i) != K::kw_meta || kind(i + 1) != K::kw_if)continue;
         usize j = i + 1, start = i; bool selected = false;
         for (;;) {
             bool condition = true;
             if (kind(j) == K::kw_if) {
                 ++j; if (kind(j++) != K::punc_lparen)fail();
                 bool negate = kind(j) == K::punc_exclamation; if (negate)++j;
-                if (kind(j) != K::identifier)fail(); auto found = concepts.find(text(j++));
-                if (found == concepts.end())fail(); condition = found->second != negate;
+                if (kind(j) == K::kw_true || kind(j) == K::kw_false) {
+                    condition = (kind(j++) == K::kw_true) != negate;
+                } else {
+                    if (kind(j) != K::identifier)fail(); auto found = concepts.find(text(j++));
+                    if (found == concepts.end())fail(); condition = found->second != negate;
+                }
                 if (kind(j++) != K::punc_rparen)fail();
             }
             if (kind(j) != K::punc_lbrace)fail();

@@ -20,9 +20,53 @@
 
 namespace intermediate {
 
+std::optional<std::vector<usize>> ast_lowerer::public_base_path(Class::ID source, Class::ID target) const {
+    std::vector<std::pair<std::vector<usize>, bool>> paths;
+    std::vector<usize> path;
+    const auto visit = [&](auto&& self, Class::ID current, bool accessible) -> void {
+        if (current == target) { paths.emplace_back(path, accessible); return; }
+        const auto* definition = program.find(current);
+        if (!definition || paths.size() > 1) return;
+        for (usize i = 0; i < definition->fields.size(); ++i) {
+            const auto& field = definition->fields[i];
+            if (!field.base) continue;
+            path.push_back(i);
+            self(self, field.type.class_type, accessible && !field.private_member);
+            path.pop_back();
+        }
+    };
+    visit(visit, source, true);
+    if (paths.size() != 1 || !paths.front().second) return std::nullopt;
+    return paths.front().first;
+}
+
 core::Result<Value::ID> ast_lowerer::qualify_reference(FunctionBuild& build, Value::ID value, Type target, SourceSpan span) {
     if (!value) return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "reference requires a designation"});
-    const Type source = build.value_types.at(value);
+    Type source = build.value_types.at(value);
+    if (source.class_type != target.class_type && source.pointer_depth == 1 && target.pointer_depth == 1 &&
+        target.reference_access != 3 && !(target.reference_access == 2 && source.reference_access == 1)) {
+        auto path = public_base_path(source.class_type, target.class_type);
+        if (path) {
+            for (auto index : *path) {
+                const auto& base = program.find(source.class_type)->fields[index];
+                Type pointer = base.type;
+                ++pointer.pointer_depth;
+                pointer.reference_access = source.reference_access;
+                const auto address = make_value(build, pointer, span);
+                Function::Instruction field{};
+                field.kind = Function::Instruction::Kind::FieldAddress;
+                field.type = pointer;
+                field.operand_type = Type{source.class_type, 0};
+                field.result = address;
+                field.field_index = index;
+                field.span = span;
+                field.arguments = {value};
+                append_instruction(build, std::move(field));
+                value = address;
+                source = pointer;
+            }
+        }
+    }
     if (source.class_type != target.class_type || source.pointer_depth != target.pointer_depth ||
         (target.reference_access == 2 && source.reference_access == 1))
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "reference qualification would grant mutable access or change its type"});
@@ -41,27 +85,33 @@ core::Result<Value::ID> ast_lowerer::qualify_reference(FunctionBuild& build, Val
 }
 
 core::Result<Value::ID> ast_lowerer::bind_reference(FunctionBuild& build, frontend::ast::Expression::ID expression, Type target) {
-    bool marked = false;
     if (expression.kind == context.expressions.kind<frontend::ast::expr::Unary>()) {
         const auto& unary = context.expressions.get<frontend::ast::expr::Unary>(expression);
         if (unary.operation == frontend::Token::Kind::punc_at) {
-            marked = true;
             expression = unary.operand;
         }
     }
-    if (expression.kind == context.expressions.kind<frontend::ast::expr::New>()) {
-        auto value = lower_expression(build, expression);
+    if (expression.kind == context.expressions.kind<frontend::ast::expr::New>() ||
+        expression.kind == context.expressions.kind<frontend::ast::expr::ResultDispatch>() ||
+        expression.kind == context.expressions.kind<frontend::ast::expr::Call>()) {
+        auto value = expression.kind == context.expressions.kind<frontend::ast::expr::ResultDispatch>()
+            ? lower_result_dispatch(build, context.expressions.get<frontend::ast::expr::ResultDispatch>(expression), expression.span, target)
+            : lower_expression(build, expression);
         if (!value) return value;
+        if (!*value || !build.value_types.at(*value).pointer_depth ||
+            (expression.kind != context.expressions.kind<frontend::ast::expr::New>() && !build.value_types.at(*value).reference_access))
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "reference requires a reference-valued initializer"});
         return qualify_reference(build, *value, target, expression.span);
     }
     auto location = lower_lvalue(build, expression);
     if (!location) return std::unexpected(location.error());
-    if ((target.reference_access == 2 || marked) && location->readonly)
+    if (target.reference_access == 2 && location->readonly)
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "cannot bind mutable reference to immutable designation"});
     Type wanted = target;
     wanted.reference_access = 0;
-    --wanted.pointer_depth;
-    if (location->type != wanted)
+    wanted.remove_pointers();
+    if (location->type != wanted && (location->type.pointer_depth || wanted.pointer_depth ||
+        !public_base_path(location->type.class_type, wanted.class_type)))
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "reference initializer has the wrong designated type"});
     return qualify_reference(build, location->address, target, expression.span);
 }
@@ -130,9 +180,13 @@ core::Result<std::vector<std::pair<IdentifierTable::Symbol, bool>>> ast_lowerer:
     for (usize i = 0; i < params.types.size(); ++i) {
         const auto* syntax = type_syntax(params.types[i]);
         if (syntax && syntax->qualifier == K::kw_auto) continue;
-        const bool mut = !syntax || (syntax->qualifier != K::kw_const &&
+        const bool pointer = syntax && syntax->pointer_depth && syntax->reference_kind == K::none;
+        const bool mut = pointer || !syntax || (syntax->qualifier != K::kw_const &&
             (syntax->reference_kind != K::punc_ampersand || syntax->qualifier == K::kw_mut));
         set(params.names[i], mut);
+        if (pointer)
+            set(sources.identifier_table().intern("*" + std::string(sources.identifier_table().find(params.names[i]))),
+                syntax->qualifier == K::kw_mut);
     }
     const auto add_globals = [&](auto&& self, frontend::ast::Type::ID id) -> core::Result<void> {
         const auto* syntax = type_syntax(id);
@@ -173,21 +227,31 @@ core::Result<std::vector<std::pair<IdentifierTable::Symbol, bool>>> ast_lowerer:
     std::vector<std::pair<IdentifierTable::Symbol, bool>> result;
     if (declaration.receiver_deduced) result.emplace_back(sources.identifier_table().intern("this"), mutable_receiver);
     const auto& params = context.parameter_lists.at(declaration.parameters.index());
-    const bool pack = !params.types.empty() && type_syntax(params.types.back()) && type_syntax(params.types.back())->pack_expansion;
+    usize position = 0;
+    for (; position < params.types.size(); ++position)
+        if (const auto* syntax = type_syntax(params.types[position]); syntax && syntax->pack_expansion) break;
+    const bool pack = position < params.types.size();
     const usize fixed = params.types.size() - (pack ? 1 : 0);
     if ((!pack && arguments.size() > fixed) ||
         (arguments.size() < fixed && (params.defaults.size() < fixed || !params.defaults[arguments.size()].kind)))
         return std::unexpected(core::Error {core::ErrorCode::SemanticError, declaration.span, "argument count does not match"});
-    for (usize i = 0; i < std::min(fixed, arguments.size()); ++i) {
-        const auto* syntax = type_syntax(params.types[i]);
-        if (syntax && syntax->qualifier == K::kw_auto && syntax->qualifier_source == params.names[i])
-            result.emplace_back(params.names[i], arguments[i].marked);
+    const usize count = pack && arguments.size() >= fixed ? arguments.size() - fixed : 0;
+    const auto declared_index = [&](usize i) {
+        if (!pack || i < position) return i;
+        if (i < position + count) return position;
+        return i - count + 1;
+    };
+    for (usize i = 0; i < arguments.size(); ++i) {
+        const auto j = declared_index(i);
+        const auto* syntax = type_syntax(params.types[j]);
+        if (syntax && syntax->qualifier == K::kw_auto && syntax->qualifier_source == params.names[j])
+            result.emplace_back(params.names[j], arguments[i].marked);
     }
     auto completed = signature_mutabilities(declaration, result);
     if (!completed) return completed;
     result = std::move(*completed);
     for (usize i = 0; i < arguments.size(); ++i) {
-        const auto* syntax = type_syntax(params.types[std::min(i, params.types.size() - 1)]);
+        const auto* syntax = type_syntax(params.types[declared_index(i)]);
         if (!syntax || syntax->reference_kind != K::punc_ampersand) {
             if (arguments[i].marked) return std::unexpected(core::Error{core::ErrorCode::SemanticError, declaration.span, "unexpected mutable argument marker"});
             continue;
@@ -199,7 +263,7 @@ core::Result<std::vector<std::pair<IdentifierTable::Symbol, bool>>> ast_lowerer:
             mut = it->second;
         }
         if (!arguments[i].location.address || (mut && (!arguments[i].marked || arguments[i].location.readonly)) ||
-            (arguments[i].marked && !mut && syntax->qualifier != K::kw_auto))
+            (arguments[i].marked && !mut))
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, declaration.span, "reference argument does not satisfy its mutability qualifier"});
     }
     return result;
@@ -219,12 +283,39 @@ core::Result<Value::ID> ast_lowerer::lower_expression(FunctionBuild& build, fron
     return value;
 }
 
+core::Result<Value::ID> ast_lowerer::lower_union_initializer(FunctionBuild& build, frontend::ast::Expression::ID expression, Type target) {
+    const auto* definition = program.find(target.class_type);
+    if (target.pointer_depth || !definition || !definition->result_type || definition->failure_transport)
+        return lower_expression(build, expression, target);
+    const auto alternatives = definition->result_alternatives;
+    auto value = lower_expression(build, expression);
+    if (!value) return value;
+    auto type = *value ? build.value_types.at(*value) : builtin_type(frontend::Token::Kind::kw_void);
+    if (type == target) return value;
+    const auto alternative = std::find(alternatives.begin(), alternatives.end(), type);
+    if (alternative == alternatives.end())
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "tagged-union initializer does not match an alternative"});
+    auto payload = copy_for_value(build, *value, expression.span);
+    if (!payload) return payload;
+    auto result = make_value(build, target, expression.span);
+    Function::Instruction construct{};
+    construct.kind = Function::Instruction::Kind::MakeResult;
+    construct.result = result;
+    construct.type = target;
+    construct.result_alternative_index = static_cast<usize>(alternative - alternatives.begin());
+    construct.span = expression.span;
+    if (*payload) construct.arguments.push_back(*payload);
+    append_instruction(build, std::move(construct));
+    return result;
+}
+
 core::Result<Value::ID> ast_lowerer::lower_expression_body(FunctionBuild& build, frontend::ast::Expression::ID expression, Type expected) {
     const Type boolean_type = builtin_type(frontend::Token::Kind::kw_bool);
     if (expected == boolean_type) {
         const auto null_kind = context.expressions.kind<frontend::ast::expr::Nullptr>();
         auto value = lower_expression_raw(build, expression, expression.kind == null_kind
-            ? builtin_type(frontend::Token::Kind::kw_void, 1) : Type{});
+            ? builtin_type(frontend::Token::Kind::kw_void, 1) :
+            expression.kind == context.expressions.kind<frontend::ast::expr::ResultDispatch>() ? boolean_type : Type{});
         if (!value || !*value) return value;
         const Type source = build.value_types.at(*value);
         if (source == boolean_type) return value;
@@ -255,7 +346,7 @@ core::Result<Value::ID> ast_lowerer::lower_expression_body(FunctionBuild& build,
         if (!implicit_conversion_rank(designated, expected)) return value;
         return convert_implicit(build, *value, expected, expression.span);
     }
-    --designated.pointer_depth;
+    designated.remove_pointers();
     designated.reference_access = 0;
     if (!implicit_conversion_rank(designated, expected)) return value;
     auto loaded = make_value(build, designated, expression.span);
@@ -278,7 +369,8 @@ core::Result<Value::ID> ast_lowerer::convert_implicit(FunctionBuild& build, Valu
     const auto rank = implicit_conversion_rank(source, target);
     if (!rank) return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
         "argument cannot be converted to the parameter type"});
-    if (*rank == 0) return value;
+    if (source == target) return value;
+    if (*rank == 3) return lower_class_conversion(build, value, target, span, true);
     Function::Instruction conversion{};
     conversion.kind = Function::Instruction::Kind::Conversion;
     conversion.conversion = Function::Instruction::ConversionKind::NumericPromotion;
@@ -315,12 +407,13 @@ core::Result<std::pair<frontend::ast::Declaration::ID, Type>> ast_lowerer::selec
         const auto& fn = declarations[index];
         const frontend::ast::Declaration::ID id{kind, frontend::ast::Declaration::Index{static_cast<u32>(index + 1)}, fn.span};
         if ((fn.name != name && fn.name != qualified) || fn.owner_class ||
-            !fn.failure_types.empty() || fn.return_alternatives.size() > 1 ||
             !context.template_parameter_lists.at(fn.template_parameters.index()).parameters.empty() ||
             !declaration_is_visible(id, span.file, span.offset)) continue;
         auto result = resolve_function_result(fn, {}, fn.span);
         if (!result) return std::unexpected(result.error());
-        std::vector<Type> signature{*result};
+        auto transport = resolve_transport(fn, *result, {}, fn.span);
+        if (!transport) return std::unexpected(transport.error());
+        std::vector<Type> signature{*transport};
         for (auto parameter : context.parameter_lists.at(fn.parameters.index()).types) {
             auto type = resolve_type(parameter, {}, fn.span);
             if (!type) return std::unexpected(type.error());
@@ -344,6 +437,8 @@ core::Result<std::pair<frontend::ast::Declaration::ID, Type>> ast_lowerer::selec
     }
     if (!selected.index)
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "no compatible visible function for address"});
+    if (context.declarations.get<frontend::ast::decl::Function>(selected).deleted)
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "selected function is deleted"});
     if (context.declarations.get<frontend::ast::decl::Function>(selected).forward_declaration)
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "selected declaration has no visible definition"});
     return std::pair{selected, selected_type};
@@ -403,6 +498,9 @@ core::Result<Value::ID> ast_lowerer::lower_indirect_call(FunctionBuild& build, V
         instruction.result = make_value(build, instruction.type, span);
     auto result = instruction.result;
     append_instruction(build, std::move(instruction));
+    const auto* transport = program.find(signature.front().class_type);
+    if (transport && transport->failure_transport && !signature.front().pointer_depth)
+        return finish_call(build, result, signature.front(), transport->result_alternatives.front(), span);
     return result;
 }
 

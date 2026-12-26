@@ -144,6 +144,11 @@ Expression::ID ast_builder::build_state::build_expression(syntax_node::ID node_i
         const auto operand = build_expression(match.at(0).id);
         return context.expressions.emplace<expr::Unary>(span_of(node_id), expr::Unary{Token::Kind::punc_ellipsis, operand});
     }
+    if (expression_rule == syntax_kind::postfix_expression) {
+        auto operand = build_expression(match.at(0).id);
+        return context.expressions.emplace<expr::Unary>(span_of(node_id),
+            expr::Unary {match.at(1).value.terminal, operand, true});
+    }
     if (expression_rule == syntax_kind::prefix_expression || expression_rule == syntax_kind::marked_argument) {
         const usize operation_index = tree.position(match.at(0).begin()).token_index;
         const Expression::ID operand = build_expression(match.at(1).id);
@@ -164,11 +169,45 @@ Expression::ID ast_builder::build_state::build_expression(syntax_node::ID node_i
                     materialize_type(*target, active_type_parameters), {}});
         }
 
-        return context.expressions.emplace<expr::ResultDispatch>(span_of(node_id),
-            build_dispatch_branches(match.at(3).id, operand));
+        auto dispatch = build_dispatch_branches(match.at(match.size() == 8 ? 6 : 3).id, operand);
+        if (match.size() == 8) {
+            auto target = token_type(match.at(3).id);
+            if (!target) throw std::logic_error("validated dispatch has an invalid result type");
+            dispatch.target = materialize_type(qualify_type(*target, active_type_scope, active_type_parameters), active_type_parameters);
+        }
+        return context.expressions.emplace<expr::ResultDispatch>(span_of(node_id), std::move(dispatch));
     }
     if (expression_rule == syntax_kind::integer) {
-        return context.expressions.emplace<expr::Integer>(span_of(node_id), expr::Integer{tokens[tree.position(match.at(0).begin()).token_index].text});
+        const auto token = tokens[tree.position(match.at(0).begin()).token_index];
+        if (token.kind == Token::Kind::character_literal) {
+            auto spelling = sources.identifier_table().find(token.text);
+            const auto delimiter = spelling.find('\'');
+            auto digits = spelling.substr(delimiter + 1, spelling.size() - delimiter - 2);
+            u64 value {};
+            if (digits.front() != '\\') value = static_cast<unsigned char>(digits.front());
+            else {
+                digits.remove_prefix(1);
+                switch (digits.front()) {
+                case 'a': value = 7; break;
+                case 'b': value = 8; break;
+                case 'f': value = 12; break;
+                case 'n': value = 10; break;
+                case 'r': value = 13; break;
+                case 't': value = 9; break;
+                case 'v': value = 11; break;
+                case '\'': case '"': case '\\': case '?': value = digits.front(); break;
+                default:
+                    const bool hex = digits.front() == 'x' || digits.front() == 'u' || digits.front() == 'U';
+                    if (hex) digits.remove_prefix(1);
+                    value = std::stoull(std::string(digits), nullptr, hex ? 16 : 8);
+                }
+            }
+            const auto integer = context.expressions.emplace<expr::Integer>(span_of(node_id),
+                expr::Integer {sources.identifier_table().intern(std::to_string(value))});
+            return context.expressions.emplace<expr::Conversion>(span_of(node_id),
+                expr::Conversion {context.types.builtin_id(Token::Kind::kw_char), integer, expr::ConversionKind::Explicit});
+        }
+        return context.expressions.emplace<expr::Integer>(span_of(node_id), expr::Integer {token.text});
     }
     if (expression_rule == syntax_kind::boolean_literal) {
         const usize token_index = tree.position(match.at(0).begin()).token_index;
@@ -183,7 +222,7 @@ Expression::ID ast_builder::build_state::build_expression(syntax_node::ID node_i
         return context.expressions.emplace<expr::String>(span_of(node_id), expr::String{tokens[token_index].text});
     }
     if (expression_rule == syntax_kind::reference) {
-        const auto name = qualified_symbol(node_id);
+        const auto name = local_type_name(qualified_symbol(node_id), span_of(node_id));
         mark_child(match.at(0), SK::variable);
         return context.expressions.emplace<expr::Reference>(span_of(node_id), expr::Reference{name});
     }
@@ -244,7 +283,7 @@ Expression::ID ast_builder::build_state::build_expression(syntax_node::ID node_i
             }
             return context.expressions.emplace<expr::Call>(span_of(node_id), std::move(call));
         }
-        IdentifierTable::Symbol call_name = qualified_symbol(match.at(0).id);
+        IdentifierTable::Symbol call_name = local_type_name(qualified_symbol(match.at(0).id), span_of(node_id));
         mark_child(match.at(0), SK::function);
         for (const planned_template_parameter& parameter : active_type_parameters) {
             if (parameter.kind == TemplateParameterList::Parameter::Kind::Type && parameter.name == call_name) {
@@ -298,13 +337,18 @@ expr::ResultDispatch ast_builder::build_state::build_dispatch_branches(syntax_no
 
         syntax_node::ID branch_node = list.at(0).id;
         auto branch = tree.children(branch_node);
-        const bool is_default = tokens[tree.position(branch.front().begin()).token_index].kind == Token::Kind::kw_default;
-        const bool binds_name = branch.size() == (is_default ? 4 : 5);
+        const auto first = branch.front().value.terminal;
+        const bool is_default = first != Token::Kind::kw_case;
+        const bool channel_default = first == Token::Kind::kw_return || first == Token::Kind::kw_raise;
+        const bool binds_name = branch.size() == (is_default && !channel_default ? 4 : 5);
         const auto sequence_id = branch.back().id;
         auto sequence = tree.children(sequence_id);
         auto tail = tree.children(sequence.at(1).id);
         auto statement = tree.children(sequence.front().id);
         expr::ResultDispatch::Branch result_branch{};
+        if (channel_default)
+            result_branch.channel = first == Token::Kind::kw_return ? expr::ResultDispatch::Branch::Channel::Ordinary :
+                expr::ResultDispatch::Branch::Channel::Raised;
         if (!is_default) {
             auto branch_type = token_type(branch.at(1).id);
             if (!branch_type) throw std::logic_error("validated result dispatch branch has an invalid type");
@@ -312,7 +356,7 @@ expr::ResultDispatch ast_builder::build_state::build_dispatch_branches(syntax_no
         }
         result_branch.span = span_of(branch_node);
         if (binds_name) {
-            const usize name_index = tree.position(branch.at(is_default ? 1 : 2).begin()).token_index;
+            const usize name_index = tree.position(branch.at(is_default && !channel_default ? 1 : 2).begin()).token_index;
             mark_token(name_index, SK::variable, true);
             result_branch.name = tokens[name_index].text;
         }

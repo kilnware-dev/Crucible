@@ -1,3 +1,4 @@
+#include "frontend/ast/expr/numeric.hpp"
 #include "intermediate/ast_lowerer.hpp"
 #include "frontend/ast/expr/unary.hpp"
 
@@ -29,7 +30,7 @@ core::Result<void> ast_lowerer::lower_object_construction(FunctionBuild& build,
 
     if (variable.constructor_dispatch.kind) {
         const auto* definition = program.find(type.class_type);
-        if (type.pointer_depth || !definition || definition->builtin_type != frontend::Token::Kind::none || definition->array_count)
+        if (type.pointer_depth || !definition || definition->builtin_type != frontend::Token::Kind::none || definition->array_element.class_type)
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "constructor dispatch requires class construction"});
     }
 
@@ -116,10 +117,14 @@ core::Result<void> ast_lowerer::lower_object_construction(FunctionBuild& build,
         return {};
     }
 
-    if (definition->array_count) {
-        if (!constructor_arguments.empty()) {
-            return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, span, "explicit array initialization is not lowered"});
-        }
+    if (definition->array_element.class_type) {
+        const auto count = definition->array_count;
+        const auto element_type = definition->array_element;
+        if (constructor_arguments.size() > count)
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "too many array initializers"});
+        if (!constructor_arguments.empty() && (!variable.has_constructor_initializer ||
+            (!element_type.pointer_depth && builtin_kind(element_type) == frontend::Token::Kind::none)))
+            return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, span, "explicit array initialization of non-scalar elements is not lowered"});
         auto initial = lower_value_initialization(build, type, span);
         if (!initial) return std::unexpected(initial.error());
         if (build.value_types.at(*initial) != type) {
@@ -127,6 +132,30 @@ core::Result<void> ast_lowerer::lower_object_construction(FunctionBuild& build,
         }
         auto local = allocate_local(build, variable.name, type, *initial, span);
         if (!local) return std::unexpected(local.error());
+        for (usize index = 0; index < constructor_arguments.size(); ++index) {
+            auto value = lower_expression(build, constructor_arguments[index], element_type);
+            if (!value) return std::unexpected(value.error());
+            if (!*value || build.value_types.at(*value) != element_type)
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError, constructor_arguments[index].span, "array initializer type mismatch"});
+            const auto idx_type = builtin_type(frontend::Token::Kind::kw_usize);
+            auto idx = make_value(build, idx_type, span);
+            Function::Instruction constant{};
+            constant.kind = Function::Instruction::Kind::Integer;
+            constant.result = idx; constant.type = idx_type; constant.integer = std::to_string(index); constant.span = span;
+            append_instruction(build, std::move(constant));
+            Type pointer = element_type;
+            ++pointer.pointer_depth;
+            auto address = make_value(build, pointer, span);
+            Function::Instruction offset{};
+            offset.kind = Function::Instruction::Kind::PointerOffset;
+            offset.type = pointer; offset.operand_type = element_type; offset.result = address; offset.span = span;
+            offset.arguments = {*local, idx};
+            append_instruction(build, std::move(offset));
+            Function::Instruction store{};
+            store.kind = Function::Instruction::Kind::Store;
+            store.type = element_type; store.span = span; store.arguments = {address, *value};
+            append_instruction(build, std::move(store));
+        }
         return {};
     }
     if (find_lambda(type)) {
@@ -191,7 +220,13 @@ core::Result<void> ast_lowerer::lower_object_construction(FunctionBuild& build,
         const auto& unary = context.expressions.get<frontend::ast::expr::Unary>(constructor_arguments.front());
         auto argument = inspect_argument(build, constructor_arguments.front());
         if (!argument) return std::unexpected(argument.error());
-        if (unary.operation == frontend::Token::Kind::punc_dollar && argument->location.type == type) {
+        bool same_source = argument->location.type == type;
+        if (unary.operation == frontend::Token::Kind::punc_dollar && !same_source && !argument->location.address) {
+            FunctionBuild probe = build;
+            auto location = lower_lvalue(probe, unary.operand);
+            same_source = location && location->type == type;
+        }
+        if (unary.operation == frontend::Token::Kind::punc_dollar && same_source) {
             auto value = lower_expression(build, constructor_arguments.front(), type);
             if (!value) return std::unexpected(value.error());
             if (build.value_types.at(*value) != type)
@@ -211,6 +246,9 @@ core::Result<void> ast_lowerer::lower_object_construction(FunctionBuild& build,
         if (!value) {
             return std::unexpected(value.error());
         }
+        if (!*value && build.function.blocks.at(build.current_block.index()).terminator.kind !=
+            Function::BasicBlock::Terminator::Kind::None) return {};
+        if (!*value) return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "initializer requires a value"});
         if (build.value_types.at(*value) == type) {
             auto local = allocate_local(build, variable.name, type, *value, span);
             if (!local) {
@@ -221,6 +259,15 @@ core::Result<void> ast_lowerer::lower_object_construction(FunctionBuild& build,
         elided_value = *value;
     }
 
+    if (!variable.has_constructor_initializer && constructor_arguments.size() == 1 &&
+        !variable.constructor_dispatch.kind) {
+        auto info = inspect_argument(build, constructor_arguments.front());
+        if (!info) return std::unexpected(info.error());
+        if ((info->location.address && info->location.type == builtin_type(frontend::Token::Kind::kw_bool)) ||
+            constructor_arguments.front().kind == context.expressions.kind<frontend::ast::expr::Boolean>() ||
+            (elided_value && build.value_types.at(elided_value) == builtin_type(frontend::Token::Kind::kw_bool)))
+            return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "no implicit conversion from bool to class type"});
+    }
     std::vector<frontend::ast::decl::Function::ID> constructors;
     const auto& functions = context.declarations.pool<frontend::ast::decl::Function>();
     for (auto method_id : definition->methods) {
@@ -296,9 +343,54 @@ core::Result<void> ast_lowerer::lower_object_construction(FunctionBuild& build,
             "no constructor of '" + std::string{sources.identifier_table().find(declaration.name)} +
             "' accepts " + std::to_string(constructor_arguments.size()) + " argument(s)"});
     }
-    if (constructors.size() != 1) {
-        return std::unexpected(core::Error{core::ErrorCode::AmbiguousSyntax, span,
-                                           "constructor selection is ambiguous"});
+    std::vector<Value::ID> evaluated(constructor_arguments.size());
+    if (constructors.size() > 1) {
+        std::vector<CallArgument> inspected;
+        std::vector<Type> types;
+        for (usize i = 0; i < constructor_arguments.size(); ++i) {
+            auto info = inspect_argument(build, constructor_arguments[i]);
+            if (!info) return std::unexpected(info.error());
+            inspected.push_back(*info);
+            if (i == 0 && elided_value) evaluated[i] = elided_value;
+            else if (!info->location.address && !frontend::ast::is_meta_numeric(context, info->expression) &&
+                    info->expression.kind != context.expressions.kind<frontend::ast::expr::Nullptr>()) {
+                auto value = lower_expression(build, info->expression);
+                if (!value) return std::unexpected(value.error());
+                evaluated[i] = *value;
+            }
+            types.push_back(evaluated[i] ? build.value_types.at(evaluated[i]) : info->location.type);
+        }
+        const auto& owner_parameters = context.template_parameter_lists.at(declaration.template_parameters.index()).parameters;
+        std::vector<std::pair<frontend::ast::decl::Function::ID, std::vector<usize>>> viable;
+        for (auto id : constructors) {
+            const auto& candidate = functions.at(id.index());
+            if (!context.template_parameter_lists.at(candidate.template_parameters.index()).parameters.empty()) continue;
+            const auto& parameters = context.parameter_lists.at(candidate.parameters.index()).types;
+            std::vector<usize> ranks;
+            for (usize i = 0; i < parameters.size(); ++i) {
+                auto parameter = resolve_type(parameters[i], {class_arguments, owner_parameters, declaration.id}, candidate.span);
+                if (!parameter) break;
+                auto rank = argument_conversion_rank(types[i], *parameter, inspected[i]);
+                if (!rank) break;
+                ranks.push_back(*rank);
+            }
+            if (ranks.size() == parameters.size()) viable.emplace_back(id, std::move(ranks));
+        }
+        constructors.clear();
+        for (const auto& candidate : viable) {
+            bool dominated = false;
+            for (const auto& other : viable) {
+                if (candidate.second == other.second) continue;
+                bool no_worse = true;
+                for (usize i = 0; i < candidate.second.size(); ++i)
+                    if (other.second[i] > candidate.second[i]) { no_worse = false; break; }
+                if (no_worse) { dominated = true; break; }
+            }
+            if (!dominated) constructors.push_back(candidate.first);
+        }
+        if (constructors.empty()) return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "no constructor matches these arguments"});
+        if (constructors.size() != 1)
+            return std::unexpected(core::Error{core::ErrorCode::AmbiguousSyntax, span, "constructor selection is ambiguous"});
     }
 
     const auto& constructor = functions.at(constructors.front().index());
@@ -346,8 +438,17 @@ core::Result<void> ast_lowerer::lower_object_construction(FunctionBuild& build,
             return std::unexpected(parameter_type.error());
         }
         Value::ID argument{};
-        if (index == 0 && elided_value) {
-            argument = elided_value;
+        if (evaluated[index] || (index == 0 && elided_value)) {
+            argument = evaluated[index] ? evaluated[index] : elided_value;
+            if (build.value_types.at(argument) != *parameter_type) {
+                auto converted = convert_implicit(build, argument, *parameter_type, constructor_arguments[index].span);
+                if (!converted) return std::unexpected(converted.error());
+                argument = *converted;
+            }
+        } else if (parameter_type->reference_access) {
+            auto bound = bind_reference(build, constructor_arguments[index], *parameter_type);
+            if (!bound) return std::unexpected(bound.error());
+            argument = *bound;
         } else {
             auto lowered_argument = lower_expression(build, constructor_arguments[index], *parameter_type);
             if (!lowered_argument) {

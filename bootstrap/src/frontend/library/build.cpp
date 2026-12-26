@@ -70,7 +70,8 @@ core::Result<Interface> build(std::string name, backend::ArtifactKind kind, cons
         for (const auto& cls:context.declarations.pool<ast::decl::Class>())if (exposed(cls.span, cls.exported))rich = true;
         for (const auto& alias:context.type_aliases)if (exposed(alias.span, alias.exported))rich = true;
         for (const auto& entry:context.concepts)if (exposed(entry.span, entry.exported))rich = true;
-        for (const auto& fn:declarations)if (exposed(fn.span, fn.exported) && ((fn.function_abi == core::intrinsic_binding) || (!value.foreign && fn.external) || (!value.foreign && !fn.function_abi.empty()) || fn.owner_class || fn.explicit_constraint || !context.template_parameter_lists.at(fn.template_parameters.index()).parameters.empty() || fn.return_alternatives.size()>1 || !fn.failure_types.empty() || deduced_mutability(fn)))rich = true;
+        for (const auto& constant : context.qualified_constants) if (exposed(constant.span, constant.exported)) rich = true;
+        for (const auto& fn:declarations)if (exposed(fn.span, fn.exported) && ((fn.function_abi == core::intrinsic_binding) || (!value.foreign && fn.external) || (!value.foreign && !fn.function_abi.empty()) || fn.owner_class || fn.explicit_constraint || !context.template_parameter_lists.at(fn.template_parameters.index()).parameters.empty() || fn.return_alternatives.size()>1 || !fn.failure_types.empty() || fn.infer_failures || fn.deleted || deduced_mutability(fn)))rich = true;
         for (const auto& fn:program.functions)if (exposed(fn.span, fn.exported)) {
             if (!native_type(program, fn.return_type))rich = true;
             for (const auto& parameter:fn.parameters)if (!native_type(program, parameter.type))rich = true;

@@ -83,7 +83,12 @@ def execute(command, cwd, timeout, commands=None):
 
 
 def details(result):
-    return (f"exit: {exit_description(result.returncode)}\nstdout:\n{result.stdout.decode('utf-8', errors='replace')}"
+    stdout = result.stdout
+    if hasattr(result, "command_results"):
+        stdout = stdout.replace(b"crucible> ", b"")
+        stdout = re.sub(rb"(?m)^(?:pending|\[crucible\] synchronized|\[startup\] Opening .*|Manifest: .*|LSP endpoint: .*|Profile: .*|list \| run list .*|open <target> .*|Crucible .*|\[[^\]\r\n]+\] Build succeeded)\r?\n", b"", stdout)
+        stdout = re.sub(rb"(?m)^\r?\n(?=\r?\n)", b"", stdout)
+    return (f"exit: {exit_description(result.returncode)}\nstdout:\n{stdout.decode('utf-8', errors='replace')}"
             f"\nstderr:\n{result.stderr.decode('utf-8', errors='replace')}")
 
 

@@ -309,6 +309,23 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         if (std::find(program->native_links.begin(), program->native_links.end(), link) == program->native_links.end())
             program->native_links.push_back(link);
     }
+    if (request.artifact && *request.artifact == backend::ArtifactKind::executable) {
+        using K = frontend::Token::Kind;
+        const auto primitive = [&](intermediate::Type type, K kind, u32 depth) {
+            const auto* definition = program->find(type.class_type);
+            return definition && !definition->declaration.index && definition->builtin_type == kind &&
+                type.pointer_depth == depth && !type.reference_access && !type.mutable_pointers;
+        };
+        for (const auto& fn : program->functions) {
+            if (!fn.id || fn.external || interner.find(fn.name) != "main") continue;
+            if (!primitive(fn.return_type, K::kw_i32, 0) || fn.parameters.size() != 2 ||
+                !primitive(fn.parameters[0].type, K::kw_i32, 0) || !primitive(fn.parameters[1].type, K::kw_char, 2)) {
+                diagnostics.errors.emplace_back(core::ErrorCode::SemanticError, fn.span,
+                    "executable entry point must be fn main(i32, char**) -> i32");
+                return finish(CompilationStatus::diagnostics_error);
+            }
+        }
+    }
     result.validated = !request.artifact || project->foreign_link.empty();
     if (!request.artifact) return finish(CompilationStatus::success);
     if (diagnostics.has_warnings() || diagnostics.has_information()) {

@@ -35,8 +35,38 @@ core::Result<void> llvm_lowerer::lower_function(const intermediate::Function& fu
         blocks.emplace(block.id, generated_block);
     }
 
-    for (const intermediate::Function::BasicBlock& block : function.blocks) {
-        llvm::IRBuilder<> builder{blocks.at(block.id)};
+    // Block IDs are allocated while constructing control flow, not in
+    // dominance order (a continuation can be allocated before its inputs).
+    // Visit each CFG component in reverse postorder before lowering SSA uses.
+    using Block = intermediate::Function::BasicBlock;
+    std::vector<const Block*> order;
+    std::set<usize> visited;
+    for (const auto& root : function.blocks) {
+        if (visited.contains(root.id.index())) continue;
+        std::vector<std::pair<Block::ID, bool>> pending {{root.id, false}};
+        std::vector<const Block*> postorder;
+        while (!pending.empty()) {
+            const auto [id, expanded] = pending.back();
+            pending.pop_back();
+            if (!id || id.index() >= function.blocks.size()) continue;
+            const auto& block = function.blocks.at(id.index());
+            if (expanded) {
+                postorder.push_back(&block);
+                continue;
+            }
+            if (!visited.insert(id.index()).second) continue;
+            pending.emplace_back(id, true);
+            const auto& term = block.terminator;
+            if (term.kind == Block::Terminator::Kind::ConditionalBranch)
+                pending.emplace_back(term.alternate_target, false);
+            if (term.kind == Block::Terminator::Kind::Branch || term.kind == Block::Terminator::Kind::ConditionalBranch)
+                pending.emplace_back(term.target, false);
+        }
+        order.insert(order.end(), postorder.rbegin(), postorder.rend());
+    }
+    for (const auto* block_pointer : order) {
+        const auto& block = *block_pointer;
+        llvm::IRBuilder<> builder {blocks.at(block.id)};
         for (const intermediate::Function::Instruction& instruction : block.instructions) {
             auto result = lower_instruction(instruction, builder);
             if (!result) {

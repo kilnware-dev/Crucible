@@ -8,6 +8,7 @@ namespace std {
     export template<typename value_t>
     class default_deleter {
         fn operator()(this, mut value_t* ptr) {
+            if (ptr == nullptr) { return; }
             discard $*ptr;
             std::free(ptr);
         }
@@ -37,11 +38,15 @@ namespace std {
             // @GPT : Use this.reset
 
             // No if check, the deleter is expected to make sure it safely delets (std::free(nullptr) is defined behavior btw)
-            this.deleter(this.ptr);
+            if (this.ptr != nullptr) { this.deleter(this.ptr); }
         }
 
-        fn get(auto this) -> auto(this) value_t* {
-            return @this.ptr;
+        fn get(this) -> value_t* {
+            return this.ptr;
+        }
+
+        fn get(mut this) -> mut value_t* {
+            return this.ptr;
         }
 
         fn get_deleter(auto this) -> auto(this) deleter_t& {

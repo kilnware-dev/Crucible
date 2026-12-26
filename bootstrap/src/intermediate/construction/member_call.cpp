@@ -1,3 +1,4 @@
+#include "frontend/ast/expr/numeric.hpp"
 #include "intermediate/ast_lowerer.hpp"
 #include "frontend/ast/expr/unary.hpp"
 
@@ -80,29 +81,36 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
         }
 
         receiver_object = receiver_type;
-        receiver_object.pointer_depth = 0;
+        receiver_object.remove_pointers(receiver_object.pointer_depth);
     }
     if (auto completed = complete_class(receiver_object, span); !completed)
         return std::unexpected(completed.error());
     const ClassDefinition* receiver_class = program.find(receiver_type.class_type);
-    if (receiver_class == nullptr || receiver_class->builtin_type != frontend::Token::Kind::none ||
-        receiver_class->result_type) {
-        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
-                                           "member call receiver is not a class object"});
-    }
+    if (receiver_class == nullptr || receiver_class->result_type || receiver_class->function_signature ||
+        receiver_class->array_element.class_type || receiver_class->builtin_type == frontend::Token::Kind::kw_void)
+        return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "member call requires an object"});
 
-    const usize class_index = receiver_class->declaration.index.index();
     const auto& class_declarations = context.declarations.pool<frontend::ast::decl::Class>();
-    if (class_index >= class_declarations.size()) {
-        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
-                                           "member call receiver has an invalid class declaration"});
-    }
-
-    const frontend::ast::decl::Class& owner = class_declarations[class_index];
-    const auto& owner_parameters = context.template_parameter_lists.at(owner.template_parameters.index()).parameters;
-    const auto owner_arguments = receiver_class->template_arguments;
-    const auto methods = receiver_class->methods;
     const auto& functions = context.declarations.pool<frontend::ast::decl::Function>();
+    frontend::ast::decl::Class primitive_owner{};
+    primitive_owner.name = receiver_class->name;
+    const auto& owner = receiver_class->declaration.index
+        ? class_declarations.at(receiver_class->declaration.index.index()) : primitive_owner;
+    const auto owner_parameters = owner.id
+        ? context.template_parameter_lists.at(owner.template_parameters.index()).parameters
+        : std::vector<frontend::ast::TemplateParameterList::Parameter>{};
+    const auto owner_arguments = receiver_class->template_arguments;
+    auto methods = receiver_class->methods;
+    if (!receiver_class->declaration.index && receiver_class->builtin_type != frontend::Token::Kind::none) {
+        const auto prefix = std::string(sources.identifier_table().find(receiver_class->name)) + "::";
+        const auto kind = context.declarations.kind<frontend::ast::decl::Function>();
+        for (usize i = 0; i < functions.size(); ++i) {
+            const auto& fn = functions[i];
+            if (!fn.owner_class && sources.identifier_table().find(fn.name).starts_with(prefix) &&
+                declaration_is_visible({kind, frontend::ast::Declaration::Index{static_cast<u32>(i + 1)}, fn.span}, span.file, span.offset))
+                methods.push_back(frontend::ast::decl::Function::ID{static_cast<u32>(i + 1)});
+        }
+    }
     const auto& call_arguments = call_expression.arguments;
     const auto integer_kind = context.expressions.kind<frontend::ast::expr::Integer>();
     const auto nullptr_kind = context.expressions.kind<frontend::ast::expr::Nullptr>();
@@ -126,7 +134,7 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
         if (!info) return std::unexpected(info.error());
         designations.push_back(*info);
         const auto argument = info->expression;
-        if (argument.kind == integer_kind || argument.kind == nullptr_kind) {
+        if (frontend::ast::is_meta_numeric(context, argument) || argument.kind == nullptr_kind) {
             deferred_arguments[index] = true;
             continue;
         }
@@ -167,6 +175,7 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
     usize receiver_method_count = 0;
     usize matching_arity_count = 0;
     usize rejected_type_count = 0;
+    std::vector<core::SourceLabel> constraint_rejections;
     for (frontend::ast::decl::Function::ID method_id : methods) {
         const frontend::ast::decl::Function& method = functions.at(method_id.index());
         const std::string_view declared_name{sources.identifier_table().find(method.name)};
@@ -227,7 +236,7 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
                         actual = builtin_type(frontend::Token::Kind::kw_i32);
                     const auto pointers = pack_syntax->pointer_depth - (ref ? 1 : 0);
                     if (actual == Type{} || actual.pointer_depth < pointers) { deduced = false; break; }
-                    actual.pointer_depth -= pointers;
+                    actual.remove_pointers(pointers);
                     slot.elements.push_back(TemplateArgument{.type = canonical_type(actual)});
                 }
                 continue;
@@ -243,7 +252,7 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
                     actual = builtin_type(frontend::Token::Kind::kw_i32);
                 const auto pointers = syntax->pointer_depth - (ref && syntax->pointer_depth ? 1 : 0);
                 if (actual == Type{} || actual.pointer_depth < pointers) { deduced = false; break; }
-                actual.pointer_depth -= pointers;
+                actual.remove_pointers(pointers);
                 auto canonical = canonical_type(actual);
                 auto& slot = candidate.template_arguments[t];
                 if (slot.type.class_type && slot.type != canonical) { deduced = false; break; }
@@ -258,9 +267,14 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
         all_parameters.insert(all_parameters.end(), method_template_parameters.begin(), method_template_parameters.end());
         TypeSubstitution substitution{arguments, all_parameters, owner.id, candidate.mutabilities};
         if (!method.requirements.empty() || !method.concept_references.empty()) {
+            LookupGuard lookup_guard(instantiation_lookup, all_parameters.empty() ? SourceSpan{} : usage_lookup(span));
+            DependentArgumentsGuard dependent_guard(active_dependent_arguments, arguments);
             auto failures = unsatisfied_requirements(method, substitution);
             if (!failures) return std::unexpected(failures.error());
-            if (!failures->empty()) continue;
+            if (!failures->empty()) {
+                constraint_rejections.insert(constraint_rejections.end(), failures->begin(), failures->end());
+                continue;
+            }
         }
         bool matches = true;
         candidate.ranks.resize(call_arguments.size());
@@ -282,7 +296,7 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
             } else if (parameter_type->reference_access == 3) {
                 Type designated = *parameter_type;
                 designated.reference_access = 0;
-                --designated.pointer_depth;
+                designated.remove_pointers();
                 if (!designations[index].consuming || !designations[index].location.address ||
                     designated != argument_types[index]) {
                     matches = false;
@@ -318,6 +332,7 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
             }
             error.add_help("Check the argument types, argument count and receiver mutability.");
         }
+        for (const auto& rejection : constraint_rejections) error.add_label(rejection.span, rejection.message);
         return std::unexpected(std::move(error));
     }
     std::vector<usize> best;
@@ -347,6 +362,8 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
     }
 
     MethodCandidate selected = std::move(candidates[best.front()]);
+    if (function(selected.declaration).deleted)
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "selected member function is deleted"});
     if (function(selected.declaration).private_member && build.owner_class != function(selected.declaration).owner_class)
         return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "selected member function is private"});
     for (usize index = 0; index < call_arguments.size(); ++index) {
@@ -461,7 +478,27 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
     instruction.callee = ensure_function_slot(function_request);
     if (result && selected_method.discardable) build.discardable_calls.insert(result);
     instruction.arguments.reserve(argument_values.size() + 1);
-    if (!call_expression.type_owner) instruction.arguments.push_back(receiver_argument);
+    if (!call_expression.type_owner) {
+        if (selected_method.virtual_member) {
+            const auto* cls = program.find(receiver_object.class_type);
+            const auto slot = std::find_if(cls->virtual_slots.begin(), cls->virtual_slots.end(),
+                [&](const auto& entry) { return entry.origin == selected.declaration; });
+            if (slot == cls->virtual_slots.end())
+                return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "virtual member has no dispatch slot"});
+            const auto stable = *slot;
+            auto address = virtual_slot_address(build, receiver_object, receiver_argument, stable.path, span);
+            if (!address) return std::unexpected(address.error());
+            const auto target = make_value(build, stable.signature, span);
+            Function::Instruction load{};
+            load.kind = Function::Instruction::Kind::Load; load.result = target;
+            load.type = stable.signature; load.arguments = {*address}; load.span = span;
+            append_instruction(build, std::move(load));
+            instruction.kind = Function::Instruction::Kind::IndirectCall;
+            instruction.operand_type = stable.signature;
+            instruction.arguments.push_back(target);
+        }
+        instruction.arguments.push_back(receiver_argument);
+    }
     instruction.arguments.insert(instruction.arguments.end(), argument_values.begin(), argument_values.end());
     append_instruction(build, std::move(instruction));
     return finish_call(build, result, *transport, *result_type, span);

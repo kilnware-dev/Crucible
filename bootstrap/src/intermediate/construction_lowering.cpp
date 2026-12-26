@@ -1,3 +1,4 @@
+#include "frontend/ast/expr/numeric.hpp"
 #include "intermediate/ast_lowerer.hpp"
 #include "frontend/ast/expr/unary.hpp"
 
@@ -119,8 +120,47 @@ core::Result<Value::ID> ast_lowerer::lower_class_constructor_call(FunctionBuild&
     if (call_expression.arguments.size() == 1) {
         auto argument = inspect_argument(build, call_expression.arguments.front());
         if (!argument) return std::unexpected(argument.error());
-        if (argument->consuming && argument->location.type == object_type)
-            return lower_expression(build, call_expression.arguments.front(), object_type);
+        if (argument->consuming && argument->location.type == object_type) {
+            for (auto id : declaration.methods) {
+                const auto& method = function(id);
+                const auto& types = context.parameter_lists.at(method.parameters.index()).types;
+                if (method.kind != frontend::ast::decl::Function::Kind::Constructor || types.size() != 1 ||
+                    reference_kind(types.front()) != frontend::Token::Kind::punc_dollar) continue;
+                auto source = resolve_type(types.front(), {{}, {}, declaration.id}, span);
+                if (!source || source->class_type != object_type.class_type || source->pointer_depth != 1) continue;
+                auto pointer = object_type;
+                ++pointer.pointer_depth;
+                auto address = make_value(build, pointer, span);
+                Function::Instruction allocation {};
+                allocation.kind = Function::Instruction::Kind::Allocate;
+                allocation.result = address;
+                allocation.type = pointer;
+                allocation.operand_type = object_type;
+                allocation.span = span;
+                append_instruction(build, std::move(allocation));
+                auto call = call_expression;
+                auto name = sources.identifier_table().find(declaration.name);
+                const auto separator = name.rfind("::");
+                if (separator != std::string_view::npos) name.remove_prefix(separator + 2);
+                call.source_name = sources.identifier_table().intern(name);
+                call.mutable_receiver = true;
+                return lower_member_call(build, call, span, object_type, address, object_type, false);
+            }
+            auto source = relocate_location(build, argument->expression);
+            if (!source) return std::unexpected(source.error());
+            auto pointer = object_type; ++pointer.pointer_depth;
+            auto address = make_value(build, pointer, span);
+            Function::Instruction storage{};
+            storage.kind = Function::Instruction::Kind::Allocate; storage.result = address;
+            storage.type = pointer; storage.operand_type = object_type; storage.span = span;
+            if (span.file == build.raise_operand.file && span.offset == build.raise_operand.offset &&
+                span.length == build.raise_operand.length) {
+                storage.boolean = true;
+                build.failure_storage.insert(address);
+            }
+            append_instruction(build, std::move(storage));
+            return finish_move(build, object_type, address, source->address, span);
+        }
         auto source = copy_source(build, call_expression.arguments.front(), object_type);
         if (!source) return std::unexpected(source.error());
         if (*source) return copy_value(build, object_type, (**source).address, span);
@@ -177,7 +217,7 @@ core::Result<Value::ID> ast_lowerer::lower_class_constructor_call(FunctionBuild&
             if (!argument) return std::unexpected(argument.error());
             inspected.push_back(*argument);
             const auto expr = argument->expression;
-            if (expr.kind == context.expressions.kind<frontend::ast::expr::Integer>() ||
+            if (frontend::ast::is_meta_numeric(context, expr) ||
                 expr.kind == context.expressions.kind<frontend::ast::expr::Nullptr>()) {
                 types.push_back({});
             } else if (argument->location.address && (argument->consuming || argument->marked)) {
@@ -206,7 +246,7 @@ core::Result<Value::ID> ast_lowerer::lower_class_constructor_call(FunctionBuild&
                 if (!type) break;
                 if (type->reference_access) {
                     auto designated = *type;
-                    --designated.pointer_depth;
+                    designated.remove_pointers();
                     designated.reference_access = 0;
                     if (!inspected[i].location.address || inspected[i].location.type != designated ||
                         ((type->reference_access == 3) != inspected[i].consuming)) break;
@@ -350,7 +390,7 @@ core::Result<Value::ID> ast_lowerer::lower_value_initialization(FunctionBuild& b
         }
         definition = program.find(type.class_type);
     }
-    if (definition->array_count) {
+    if (definition->array_element.class_type) {
         return lower_generated_default(build, type, span);
     }
     const usize class_index = definition->declaration.index.index();
@@ -474,7 +514,7 @@ core::Result<Value::ID> ast_lowerer::lower_placement_construction(FunctionBuild&
     if (definition->result_type) {
         if (construction.arguments.size() != 1)
             return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "tagged-union construction needs an initializer"});
-        auto initial = lower_expression(build, construction.arguments.front(), *type);
+        auto initial = lower_union_initializer(build, construction.arguments.front(), *type);
         if (!initial) return initial;
         if (!*initial || build.value_types.at(*initial) != *type)
             return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "tagged-union initializer has the wrong type"});
@@ -497,9 +537,7 @@ core::Result<Value::ID> ast_lowerer::lower_placement_construction(FunctionBuild&
             if (!source) return std::unexpected(source.error());
             if (source->type != *type)
                 return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "relocation requires matching object types"});
-            auto moved = move_object(build, *type, *storage, source->address, span);
-            if (!moved) return std::unexpected(moved.error());
-            return *storage;
+            return finish_move(build, *type, *storage, source->address, span, true);
         }
     }
     if (!type->pointer_depth && definition->builtin_type == frontend::Token::Kind::none && construction.arguments.size() == 1) {

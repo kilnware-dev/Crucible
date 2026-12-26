@@ -13,9 +13,10 @@ core::Result<void> ast_builder::build_state::parse_class_constraint(syntax_node:
                 std::function<core::Result<usize>(syntax_node::ID)> parse_constraint;
                 parse_constraint = [&](syntax_node::ID node) -> core::Result<usize> {
                     auto predicate = tree.children(node);
-                    if (tree.get(node).kind == syntax_kind::template_type) {
+                    if (tree.get(node).kind == syntax_kind::template_type || tree.get(node).kind == syntax_kind::qualified_type_name) {
+                        const bool templated_predicate = tree.get(node).kind == syntax_kind::template_type;
                         planned_type reference;
-                        const auto written = qualified_symbol(predicate.at(0).id);
+                        const auto written = qualified_symbol(templated_predicate ? predicate.at(0).id : node);
                         reference.name = qualify_symbol(written, plan.namespace_prefix);
                         reference.span = span_of(node);
                         // An unqualified predicate is resolved at its declaration
@@ -38,7 +39,7 @@ core::Result<void> ast_builder::build_state::parse_class_constraint(syntax_node:
                                 scope.resize(parent == std::string::npos ? 0 : parent + 2);
                             }
                         }
-                        if (predicate.size() != 3) {
+                        if (templated_predicate && predicate.size() != 3) {
                             auto args = template_arguments(predicate.at(2).id);
                             if (!args) return std::unexpected(args.error());
                             for (auto& arg : *args)
@@ -76,13 +77,17 @@ core::Result<void> ast_builder::build_state::parse_class_constraint(syntax_node:
 }
 
 core::Result<planned_function> ast_builder::build_state::parse_function(syntax_node::ID function_node, const std::string& namespace_prefix, bool exported, bool external, decl::Class::ID owner_class, const std::vector<planned_template_parameter>& enclosing_parameters) {
+    const auto declaration_span = span_of(function_node);
+    const bool leading_delete = tree.get(function_node).kind == syntax_kind::deleted_function &&
+        tree.children(function_node).front().value.terminal == Token::Kind::kw_delete;
+    if (leading_delete) function_node = tree.children(function_node).at(1).id;
     auto children = tree.child_ids(function_node);
     const bool standalone_constraint = !children.empty() && tree.get(children.front()).kind == syntax_kind::requires_clause;
     const auto constraint_node = standalone_constraint ? children.front() : syntax_node::ID{};
     syntax_children function{standalone_constraint ? children.subspan(1) : children, tree.nodes};
 
     planned_function plan;
-    plan.span = span_of(function_node);
+    plan.span = declaration_span;
     plan.owner_class = owner_class;
     plan.exported = exported;
     plan.external = external;
@@ -91,13 +96,12 @@ core::Result<planned_function> ast_builder::build_state::parse_function(syntax_n
 
     const auto function_rule = tree.get(function_node).kind;
     const bool constructor = function_rule == syntax_kind::constructor_function;
-    const bool fallible = function_rule == syntax_kind::fallible_function;
     const bool destructor = function_rule == syntax_kind::destructor_function;
     const bool deleted = function_rule == syntax_kind::deleted_function;
     const bool defaulted = deleted && tokens[tree.position(function.at(function.size() - 2).begin()).token_index].kind == Token::Kind::kw_default;
-    plan.deleted = deleted && !defaulted;
+    plan.deleted = leading_delete || (deleted && !defaulted);
     plan.defaulted = defaulted;
-    plan.forward_declaration = (function_rule == syntax_kind::function || function_rule == syntax_kind::fallible_function) &&
+    plan.forward_declaration = !leading_delete && (function_rule == syntax_kind::function || function_rule == syntax_kind::fallible_function) &&
         function.back().is_token();
     if (plan.forward_declaration) plan.deleted = true;
     if (constructor) {
@@ -120,33 +124,44 @@ core::Result<planned_function> ast_builder::build_state::parse_function(syntax_n
     plan.native_extern = native_extern;
     if (native_extern) plan.external = function.back().is_token();
     const usize abi_shift = native_extern ? 1 : 0;
-    const bool templated = !external && !constructor && !fallible && !destructor &&
-                           function_rule != syntax_kind::operator_function &&
-                           !function.empty() &&
-                           function.front().is_token() == false &&
+    const bool templated = !external && !function.empty() && !function.front().is_token() &&
                            tree.get(function.front().id).kind == syntax_kind::template_head;
-    const bool subscript = function_rule == syntax_kind::operator_function &&
-        tokens[tree.position(function.at(2).begin()).token_index].kind == Token::Kind::punc_lbracket;
-    const bool callable = function_rule == syntax_kind::operator_function &&
-        tokens[tree.position(function.at(2).begin()).token_index].kind == Token::Kind::punc_lparen;
-    const bool dereference = function_rule == syntax_kind::operator_function &&
-        function.at(2).value.terminal == Token::Kind::punc_star;
-    const bool arrow = function_rule == syntax_kind::operator_function &&
-        function.at(2).value.terminal == Token::Kind::punc_arrow;
+    const usize shift = templated ? 1 : 0;
+    const bool operation = function_rule == syntax_kind::operator_function;
+    const auto operator_token = operation ? function.at(2 + shift).value.terminal : Token::Kind::none;
+    const bool subscript = operator_token == Token::Kind::punc_lbracket;
+    const bool callable = operator_token == Token::Kind::punc_lparen;
+    const bool dereference = operator_token == Token::Kind::punc_star;
+    const bool arrow = operator_token == Token::Kind::punc_arrow;
+    const bool conversion_operator = operation && !function.at(2 + shift).is_token();
     const bool pointer_operator = dereference || arrow;
-    if (function_rule == syntax_kind::operator_function && !subscript && !callable && !pointer_operator)
-        return unsupported(function_node, "unsupported operator definition");
-    const bool declares_failures = (subscript && function.size() == 10) || (pointer_operator && function.size() == 9) || function_rule == syntax_kind::function && !external && !fallible &&
-        ((!templated && function.size() == 8) || (templated && function.size() == 9));
-    const usize name_capture = external ? 3 - abi_shift : (constructor ? 1 : (fallible ? 1 : (destructor ? 2 : (templated ? 2 : 1))));
-    const usize parameters_capture = (subscript || callable) ? 5 : pointer_operator ? 4 : external ? 5 - abi_shift : (constructor ? 3 : (fallible ? 3 : (destructor ? 4 : (templated ? 4 : 3))));
-    const usize result_capture = subscript ? 7 : pointer_operator ? 6 : external ? 7 - abi_shift : (fallible ? 5 : (templated ? 6 : 5));
-    const usize body_capture = callable ? 7 : subscript ? (declares_failures ? 9 : 8) : pointer_operator ? (declares_failures ? 8 : 7) : constructor ? 7 : (fallible ? 6 : (destructor ? 6 :
-        (templated ? (declares_failures ? 8 : 7) : (declares_failures ? 7 : 6))));
-    if (!subscript && !callable && !pointer_operator) mark_child(function.at(name_capture), constructor ? SK::class_name : owner_class ? SK::method : SK::function, true);
-    if (subscript || callable || pointer_operator) {
-        plan.name = qualify_symbol(sources.identifier_table().intern(callable ? "operator()" :
-            subscript ? "operator[]" : dereference ? "operator*" : "operator->"), namespace_prefix);
+
+
+    const usize name_capture = external ? 3 - abi_shift : (destructor ? 2 : 1) + shift;
+    syntax_node::ID parameters_node, result_node, failure_node, initializer_node;
+    for (auto child : function) {
+        if (child.value.kind == syntax_kind::parameters) parameters_node = child.id;
+        if (child.value.kind == syntax_kind::return_type || child.value.kind == syntax_kind::function_result_type ||
+            child.value.kind == syntax_kind::foreign_return_type) result_node = child.id;
+        if (child.value.kind == syntax_kind::function_failure) failure_node = child.id;
+        if (child.value.kind == syntax_kind::constructor_initializers) initializer_node = child.id;
+    }
+    if (!parameters_node) return unsupported(function_node, "function requires a parameter list");
+    if (!operation) mark_child(function.at(name_capture), constructor ? SK::class_name : owner_class ? SK::method : SK::function, true);
+    if (operation) {
+        std::string spelling;
+        const auto token = function.at(2 + shift);
+        if (conversion_operator) {
+            const auto target = span_of(token.id);
+            spelling = " " + source.contents.substr(target.offset, target.length);
+        }
+        else {
+            const auto begin = tree.position(token.begin()).token_index;
+            spelling = source.contents.substr(tokens[begin].offset, tokens[begin].length);
+            if (callable) spelling = "()";
+            if (subscript) spelling = "[]";
+        }
+        plan.name = qualify_symbol(sources.identifier_table().intern("operator" + spelling), namespace_prefix);
     } else if (external) {
         const usize name_index = tree.position(function.at(name_capture).begin()).token_index;
         plan.name = qualify_symbol(tokens[name_index].text, namespace_prefix);
@@ -155,7 +170,18 @@ core::Result<planned_function> ast_builder::build_state::parse_function(syntax_n
         plan.name = qualify_symbol(sources.identifier_table().intern(
             "~" + std::string(sources.identifier_table().find(tokens[name_index].text))), namespace_prefix);
     } else {
-        plan.name = qualify_symbol(qualified_symbol(function.at(name_capture).id), namespace_prefix);
+        auto name_node = function.at(name_capture).id;
+        if (tree.get(name_node).kind == syntax_kind::template_type) {
+            auto specialized = tree.children(name_node);
+            if (!templated || tree.children(function.at(0).id).size() != 3 || specialized.size() != 4 || owner_class)
+                return unsupported(name_node, "explicit function specialization requires template<> and concrete arguments");
+            auto arguments = template_arguments(specialized.at(2).id);
+            if (!arguments) return std::unexpected(arguments.error());
+            for (auto& argument : *arguments)
+                plan.function_specialization_arguments.push_back(qualify_type(argument, namespace_prefix, {}));
+            name_node = specialized.front().id;
+        }
+        plan.name = qualify_symbol(qualified_symbol(name_node), namespace_prefix);
         if (!owner_class && !established_scope(sources.identifier_table().find(plan.name)))
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, plan.span, "qualified function scope is not declared"});
     }
@@ -167,6 +193,8 @@ core::Result<planned_function> ast_builder::build_state::parse_function(syntax_n
         }
 
         plan.template_parameters = std::move(*template_parameters);
+        for (auto& parameter : plan.template_parameters)
+            if (parameter.has_default) parameter.default_type = qualify_type(parameter.default_type, namespace_prefix, plan.template_parameters);
         plan.type_parameters.insert(plan.type_parameters.end(), plan.template_parameters.begin(),
                                     plan.template_parameters.end());
     }
@@ -181,6 +209,11 @@ core::Result<planned_function> ast_builder::build_state::parse_function(syntax_n
     const auto owner_name = scope.ends_with("::") ? scope.substr(0, scope.size() - 2) : scope;
     const auto separator = owner_name.rfind("::");
     const auto simple_owner = separator == std::string_view::npos ? owner_name : owner_name.substr(separator + 2);
+    const auto member_separator = full_name.rfind("::");
+    const auto receiver_scope = member_separator == std::string_view::npos ? std::string_view{} : full_name.substr(0, member_separator);
+    bool primitive_receiver = false;
+    for (const auto name : {"i08", "i16", "i32", "i64", "i128", "u08", "u16", "u32", "u64", "u128", "usize", "ptrdiff", "char", "wchar", "dchar", "bool", "f32", "f64"})
+        if (receiver_scope == name) primitive_receiver = true;
     const bool named_constructor = owner_class && full_name == std::string(scope) + std::string(simple_owner);
     const bool special_receiver = constructor || named_constructor || destructor;
     if (special_receiver) {
@@ -188,13 +221,13 @@ core::Result<planned_function> ast_builder::build_state::parse_function(syntax_n
         plan.receiver_mutable = true;
         if (!destructor) plan.kind = decl::Function::Kind::Constructor;
     }
-    auto parameters = tree.children(function.at(parameters_capture).id);
+    auto parameters = tree.children(parameters_node);
 
     if (!parameters.empty()) {
         const auto append_parameter = [&](syntax_node::ID item) -> core::Result<void> {
             auto parsed_item = tree.children(item);
 
-            if (owner_class && parsed_item.front().is_token()) {
+            if ((owner_class || primitive_receiver) && parsed_item.front().is_token()) {
                 const usize first_token = tree.position(parsed_item.front().begin()).token_index;
                 if (tokens[first_token].kind == Token::Kind::kw_this) {
                     if (special_receiver) return unsupported(item, "constructors and destructors have an implicit receiver");
@@ -231,8 +264,9 @@ core::Result<planned_function> ast_builder::build_state::parse_function(syntax_n
                 if (found == plan.type_parameters.end() || parameter_type->qualifier == Token::Kind::kw_auto)
                     return unsupported(item, "function parameter pack requires a type pack and explicit qualification");
             }
-            if (!plan.parameters.empty() && plan.parameters.back().type.pack_expansion)
-                return unsupported(item, "a function parameter pack must be trailing");
+            if (parameter_type->pack_expansion && std::any_of(plan.parameters.begin(), plan.parameters.end(),
+                [](const auto& parameter) { return parameter.type.pack_expansion; }))
+                return unsupported(item, "multiple function parameter expansions are not yet lowered");
             plan.parameters.push_back({tokens[name_token_index].text,
                                        qualify_type(*parameter_type, namespace_prefix, plan.type_parameters),
                                        parsed_item.size() == 4 ? parsed_item.at(3).id : syntax_node::ID{}});
@@ -246,83 +280,76 @@ core::Result<planned_function> ast_builder::build_state::parse_function(syntax_n
     }
 
     if (destructor && !plan.parameters.empty()) return unsupported(function_node, "destructor cannot declare parameters");
+    if (conversion_operator && (!plan.has_receiver || !plan.parameters.empty()))
+        return std::unexpected(core::Error {core::ErrorCode::SemanticError, plan.span, "conversion function requires only an explicit receiver"});
     if (pointer_operator && (!plan.has_receiver || plan.parameters.size() > (dereference ? 1 : 0)))
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, plan.span,
             dereference ? "operator * requires a receiver and zero or one ordinary parameter" :
                           "operator -> requires a receiver and no ordinary parameters"});
 
-    if (declares_failures) {
-        const usize failure_capture = result_capture + 1;
-        auto failures = tree.children(function.at(failure_capture).id);
-        auto first = token_type(failures.at(1).id);
-        if (!first) {
-            return std::unexpected(first.error());
-        }
-        plan.failure_types.push_back(qualify_type(*first, namespace_prefix, plan.type_parameters));
-        syntax_node::ID tail_id = failures.at(2).id;
-        for (;;) {
+    if (failure_node) {
+        auto failures = tree.children(failure_node);
+        auto append_failure = [&](syntax_child alternative) -> core::Result<void> {
+            if (alternative.value.terminal == Token::Kind::kw_var) {
+                if (plan.infer_failures) return unsupported(alternative.id, "duplicate var in failure declaration");
+                plan.infer_failures = true;
+                return {};
+            }
+            auto type = token_type(alternative.id);
+            if (!type) return std::unexpected(type.error());
+            plan.failure_types.push_back(qualify_type(*type, namespace_prefix, plan.type_parameters));
+            return {};
+        };
+        if (auto added = append_failure(failures.at(1)); !added) return std::unexpected(added.error());
+        auto tail_id = failures.at(2).id;
+        while (!tree.children(tail_id).empty()) {
             auto tail = tree.children(tail_id);
-            if (tail.empty()) {
-                break;
-            }
-            auto alternative = token_type(tail.at(1).id);
-            if (!alternative) {
-                return std::unexpected(alternative.error());
-            }
-            plan.failure_types.push_back(qualify_type(*alternative, namespace_prefix, plan.type_parameters));
+            if (auto added = append_failure(tail.at(1)); !added) return std::unexpected(added.error());
             tail_id = tail.at(2).id;
         }
     }
 
-    if (constructor) {
-        auto initializers = tree.children(function.at(6).id);
+    if (initializer_node) {
+        auto initializers = tree.children(initializer_node);
 
-        const usize member_index = tree.position(initializers.at(2).begin()).token_index;
-        const syntax_node::ID expression = initializers.at(4).id;
-        plan.constructor_initializers.push_back({tokens[member_index].text, expression,
-                                                  span_of(function.at(6).id)});
-
-        syntax_node::ID initializer_list = initializers.at(5).id;
+        const auto append_initializer = [&](const syntax_children& entries, usize shift, SourceSpan span) -> core::Result<void> {
+            if (entries.at(shift).value.kind == syntax_kind::class_base) {
+                auto base = tree.children(entries.at(shift).id);
+                auto type = token_type(base.front().id);
+                if (!type) return std::unexpected(type.error());
+                if (type->kind != Token::Kind::identifier || type->pointer_depth || !type->template_arguments.empty())
+                    return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, span, "unsupported explicit base initializer"});
+                auto name = std::string(base.size() == 4 ? "$basepack:" : "$baseinit:") + std::string(sources.identifier_table().find(type->name));
+                plan.constructor_initializers.push_back({sources.identifier_table().intern(name), {}, span});
+                return {};
+            }
+            const usize member_index = tree.position(entries.at(shift + 2).begin()).token_index;
+            plan.constructor_initializers.push_back({tokens[member_index].text, entries.at(shift + 4).id, span});
+            return {};
+        };
+        auto first = append_initializer(initializers, 0, span_of(initializer_node));
+        if (!first) return std::unexpected(first.error());
+        syntax_node::ID initializer_list = initializers.back().id;
         for (;;) {
             auto tail = tree.children(initializer_list);
             if (tail.empty()) {
                 break;
             }
 
-            const usize tail_member_index = tree.position(tail.at(3).begin()).token_index;
-            const syntax_node::ID tail_expression = tail.at(5).id;
-            plan.constructor_initializers.push_back({tokens[tail_member_index].text, tail_expression,
-                                                      span_of(initializer_list)});
-            initializer_list = tail.at(6).id;
+            auto entry = append_initializer(tail, 1, span_of(initializer_list));
+            if (!entry) return std::unexpected(entry.error());
+            initializer_list = tail.back().id;
         }
     }
 
-    if (constructor || destructor || deleted || callable) {
+    if (conversion_operator) {
+        auto target = token_type(function.at(2 + shift).id);
+        if (!target) return std::unexpected(target.error());
+        plan.result_types.push_back(qualify_type(*target, namespace_prefix, plan.type_parameters));
+    } else if (constructor || destructor || deleted || callable || !result_node) {
         plan.result_types.push_back(planned_type{.kind = Token::Kind::kw_void});
-    } else if (fallible) {
-        plan.result_types.push_back(planned_type{.kind = Token::Kind::kw_void});
-        auto failures = tree.children(function.at(result_capture).id);
-        auto first = token_type(failures.at(1).id);
-        if (!first) {
-            return std::unexpected(first.error());
-        }
-        plan.failure_types.push_back(qualify_type(*first, namespace_prefix, plan.type_parameters));
-
-        syntax_node::ID tail_id = failures.at(2).id;
-        for (;;) {
-            auto tail = tree.children(tail_id);
-            if (tail.empty()) {
-                break;
-            }
-            auto alternative = token_type(tail.at(1).id);
-            if (!alternative) {
-                return std::unexpected(alternative.error());
-            }
-            plan.failure_types.push_back(qualify_type(*alternative, namespace_prefix, plan.type_parameters));
-            tail_id = tail.at(2).id;
-        }
     } else {
-        auto result = tree.children(function.at(result_capture).id);
+        auto result = tree.children(result_node);
         if (!result.empty()) {
             usize type_capture = 1;
             if (result.size() > 2 &&
@@ -333,11 +360,18 @@ core::Result<planned_function> ast_builder::build_state::parse_function(syntax_n
                 plan.discardable = true;
             }
 
-            auto type = token_type(result.at(type_capture).id);
-            if (!type) {
-                return std::unexpected(type.error());
-            }
-            plan.result_types.push_back(qualify_type(*type, namespace_prefix, plan.type_parameters));
+            auto append_result = [&](syntax_child item) -> core::Result<void> {
+                if (item.value.terminal == Token::Kind::kw_var) {
+                    if (plan.infer_results) return unsupported(item.id, "duplicate var in ordinary result");
+                    plan.infer_results = true;
+                    return {};
+                }
+                auto type = token_type(item.id);
+                if (!type) return std::unexpected(type.error());
+                plan.result_types.push_back(qualify_type(*type, namespace_prefix, plan.type_parameters));
+                return {};
+            };
+            if (auto added = append_result(result.at(type_capture)); !added) return std::unexpected(added.error());
 
             usize tail_capture = type_capture + 1;
             if (tail_capture < result.size()) {
@@ -348,11 +382,7 @@ core::Result<planned_function> ast_builder::build_state::parse_function(syntax_n
                         break;
                     }
 
-                    auto alternative = token_type(tail.at(1).id);
-                    if (!alternative) {
-                        return std::unexpected(alternative.error());
-                    }
-                    plan.result_types.push_back(qualify_type(*alternative, namespace_prefix, plan.type_parameters));
+                    if (auto added = append_result(tail.at(1)); !added) return std::unexpected(added.error());
                     tail_id = tail.at(2).id;
                 }
             }
@@ -365,9 +395,11 @@ core::Result<planned_function> ast_builder::build_state::parse_function(syntax_n
         if (!plan.parameters.empty() && plan.parameters.front().type.reference_kind != Token::Kind::punc_dollar &&
             plan.parameters.front().type.reference_kind != Token::Kind::punc_ampersand)
             return unsupported(function_node, "defaulted copy or move constructor requires a reference source");
+        if (plan.parameters.empty() || plan.parameters.front().type.reference_kind == Token::Kind::punc_dollar)
+            plan.infer_failures = true;
         plan.body_span = plan.span;
     } else if (!plan.external && !plan.deleted) {
-        const syntax_node::ID block_node = function.at(external ? 8 - abi_shift : body_capture).id;
+        const syntax_node::ID block_node = function.back().id;
         plan.body_span = span_of(block_node);
         auto block = plan_block(block_node);
         if (!block) {

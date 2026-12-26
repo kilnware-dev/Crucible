@@ -23,7 +23,7 @@ Program::Program(IdentifierTable& identifiers) : identifiers(identifiers) {
         frontend::Token::Kind::kw_u64, frontend::Token::Kind::kw_u128,
         frontend::Token::Kind::kw_ptrdiff, frontend::Token::Kind::kw_usize,
         frontend::Token::Kind::kw_f32, frontend::Token::Kind::kw_f64,
-        frontend::Token::Kind::kw_char, frontend::Token::Kind::kw_wchar, frontend::Token::Kind::kw_wwchar
+        frontend::Token::Kind::kw_char, frontend::Token::Kind::kw_wchar, frontend::Token::Kind::kw_dchar
     };
 
     for (frontend::Token::Kind type : builtin_types) {
@@ -72,34 +72,7 @@ Class::ID Program::register_builtin(frontend::Token::Kind type, IdentifierTable:
     definition.id = id;
     definition.name = name;
     definition.builtin_type = type;
-    register_builtin_constants(definition, type);
     return id;
-}
-
-void Program::register_builtin_constants(ClassDefinition& definition, frontend::Token::Kind type) {
-    std::string maximum;
-    switch (type) {
-    case frontend::Token::Kind::kw_i08: maximum = "127"; break;
-    case frontend::Token::Kind::kw_i16: maximum = "32767"; break;
-    case frontend::Token::Kind::kw_i32: maximum = "2147483647"; break;
-    case frontend::Token::Kind::kw_i64: maximum = "9223372036854775807"; break;
-    case frontend::Token::Kind::kw_i128: maximum = "170141183460469231731687303715884105727"; break;
-    case frontend::Token::Kind::kw_u08: maximum = "255"; break;
-    case frontend::Token::Kind::kw_u16: maximum = "65535"; break;
-    case frontend::Token::Kind::kw_u32: maximum = "4294967295"; break;
-    case frontend::Token::Kind::kw_u64: maximum = "18446744073709551615"; break;
-    case frontend::Token::Kind::kw_u128: maximum = "340282366920938463463374607431768211455"; break;
-    case frontend::Token::Kind::kw_ptrdiff:
-        maximum = std::to_string(std::numeric_limits<std::ptrdiff_t>::max());
-        break;
-    case frontend::Token::Kind::kw_usize:
-        maximum = std::to_string(std::numeric_limits<usize>::max());
-        break;
-    default:
-        return;
-    }
-
-    definition.constants.push_back({identifiers.intern("max"), Type{definition.id, 0}, std::move(maximum)});
 }
 
 Type Program::result_storage_type(Type result, usize index) const {
@@ -207,6 +180,46 @@ core::Result<void> ast_lowerer::index_class_identities() {
         }
         if (std::find(deduced.begin(), deduced.end(), false) != deduced.end())
             return error("class specialization has a nondeducible parameter");
+        if (params.empty() && !spec.incomplete) {
+            std::vector<TemplateArgument> arguments;
+            for (usize n = 0; n < base_params.size(); ++n) {
+                if (base_params[n].kind == frontend::ast::TemplateParameterList::Parameter::Kind::Value) {
+                    auto expected = resolve_type(base_params[n].value_type, {}, spec.span);
+                    if (!expected) return std::unexpected(expected.error());
+                    auto argument = resolve_value_argument(spec.specialization_arguments[n], *expected, {}, spec.span);
+                    if (!argument) return std::unexpected(argument.error());
+                    arguments.push_back(*argument);
+                } else {
+                    auto type = resolve_type(spec.specialization_arguments[n], {}, spec.span);
+                    if (!type) return std::unexpected(type.error());
+                    TemplateArgument argument {};
+                    argument.kind = TemplateArgument::Kind::Type;
+                    argument.type = {type->class_type, type->pointer_depth, type->reference_access, type->mutable_pointers};
+                    arguments.push_back(argument);
+                }
+            }
+            for (const auto& prior : classes) {
+                if (prior.id == spec.id) break;
+                if (!prior.specialization || prior.incomplete || prior.name != spec.name ||
+                    !context.template_parameter_lists.at(prior.template_parameters.index()).parameters.empty() ||
+                    prior.specialization_arguments.size() != arguments.size()) continue;
+                bool same = true;
+                for (usize n = 0; n < arguments.size(); ++n) {
+                    if (arguments[n].kind == TemplateArgument::Kind::Type) {
+                        auto type = resolve_type(prior.specialization_arguments[n], {}, prior.span);
+                        if (!type) return std::unexpected(type.error());
+                        if (arguments[n].type != CanonicalType {type->class_type, type->pointer_depth, type->reference_access, type->mutable_pointers}) same = false;
+                    } else {
+                        auto expected = resolve_type(base_params[n].value_type, {}, prior.span);
+                        if (!expected) return std::unexpected(expected.error());
+                        auto argument = resolve_value_argument(prior.specialization_arguments[n], *expected, {}, prior.span);
+                        if (!argument) return std::unexpected(argument.error());
+                        if (*argument != arguments[n]) same = false;
+                    }
+                }
+                if (same) return error("duplicate explicit class specialization definition");
+            }
+        }
     }
     return {};
 }
@@ -255,7 +268,15 @@ core::Result<Program> ast_lowerer::lower(std::stop_token stop) {
             auto entry = lookup_concept(ref.name, ref.span);
             if (!entry) return std::unexpected(entry.error());
             const auto& params = context.template_parameter_lists.at((*entry)->parameters.index()).parameters;
-            if (params.size() != ref.arguments.size()) return std::unexpected(core::Error{core::ErrorCode::SemanticError, ref.span, "incorrect concept template argument count"});
+            const bool packed = !params.empty() && params.back().pack;
+            bool expanded = false;
+            for (auto arg : ref.arguments) {
+                const auto* syntax = type_syntax(arg);
+                expanded |= syntax && syntax->pack_expansion;
+            }
+            if (!expanded && (ref.arguments.size() < params.size() - (packed ? 1 : 0) ||
+                (!packed && ref.arguments.size() != params.size())))
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError, ref.span, "incorrect concept template argument count"});
             for (auto arg : ref.arguments) {
                 auto checked = validate_type(validate_type, arg, ref.span);
                 if (!checked) return std::unexpected(checked.error());
@@ -266,6 +287,57 @@ core::Result<Program> ast_lowerer::lower(std::stop_token stop) {
     const auto function_kind = context.declarations.kind<frontend::ast::decl::Function>();
     const auto class_kind = context.declarations.kind<frontend::ast::decl::Class>();
     const auto& declarations = context.declarations.pool<frontend::ast::decl::Function>();
+    for (const auto& specialization : declarations) {
+        if (specialization.specialization_arguments.empty()) continue;
+        std::optional<ExplicitFunctionSpecialization> selected;
+        const auto& specialized_parameters = context.parameter_lists.at(specialization.parameters.index());
+        for (const auto& primary : declarations) {
+            if (primary.name != specialization.name || primary.owner_class || !primary.specialization_arguments.empty()) continue;
+            const auto& parameters = context.template_parameter_lists.at(primary.template_parameters.index()).parameters;
+            if (parameters.empty() || parameters.size() != specialization.specialization_arguments.size()) continue;
+            if (!declaration_is_visible({function_kind, frontend::ast::Declaration::Index{static_cast<u32>(primary.id.index() + 1)}, primary.span},
+                    specialization.span.file, specialization.span.offset)) continue;
+            std::vector<TemplateArgument> arguments;
+            bool valid = true;
+            for (usize i = 0; i < parameters.size(); ++i) {
+                if (parameters[i].pack) { valid = false; break; }
+                if (parameters[i].kind == frontend::ast::TemplateParameterList::Parameter::Kind::Value) {
+                    auto type = resolve_type(parameters[i].value_type, {arguments, parameters}, specialization.span);
+                    if (!type) { valid = false; break; }
+                    auto value = resolve_value_argument(specialization.specialization_arguments[i], *type, {}, specialization.span);
+                    if (!value) { valid = false; break; }
+                    arguments.push_back(std::move(*value));
+                } else {
+                    auto type = resolve_type(specialization.specialization_arguments[i], {}, specialization.span);
+                    if (!type) { valid = false; break; }
+                    arguments.push_back(TemplateArgument{.type = canonical_type(*type)});
+                }
+            }
+            if (!valid) continue;
+            const auto& primary_parameters = context.parameter_lists.at(primary.parameters.index());
+            if (primary_parameters.types.size() != specialized_parameters.types.size()) continue;
+            TypeSubstitution substitution{arguments, parameters};
+            for (usize i = 0; i < primary_parameters.types.size(); ++i) {
+                auto a = resolve_type(primary_parameters.types[i], substitution, primary.span);
+                auto b = resolve_type(specialized_parameters.types[i], {}, specialization.span);
+                if (!a || !b || *a != *b) { valid = false; break; }
+            }
+            if (!valid) continue;
+            auto a = resolve_function_result(primary, substitution, primary.span);
+            auto b = resolve_function_result(specialization, {}, specialization.span);
+            if (!a || !b || *a != *b) continue;
+            auto at = resolve_transport(primary, *a, substitution, primary.span);
+            auto bt = resolve_transport(specialization, *b, {}, specialization.span);
+            if (!at || !bt || *at != *bt) continue;
+            if (selected) return std::unexpected(core::Error{core::ErrorCode::SemanticError, specialization.span, "function specialization matches multiple primary templates"});
+            selected = ExplicitFunctionSpecialization{primary.id, specialization.id, std::move(arguments)};
+        }
+        if (!selected) return std::unexpected(core::Error{core::ErrorCode::SemanticError, specialization.span, "explicit function specialization does not match a primary template signature"});
+        if (std::any_of(function_specializations.begin(), function_specializations.end(), [&](const auto& other) {
+                return other.primary == selected->primary && other.arguments == selected->arguments;
+            })) return std::unexpected(core::Error{core::ErrorCode::SemanticError, specialization.span, "duplicate explicit function specialization"});
+        function_specializations.push_back(std::move(*selected));
+    }
     roots.reserve(declarations.size());
     for (usize index = 0; index < declarations.size(); ++index) {
         if (stop.stop_requested()) return cancelled();
@@ -313,7 +385,7 @@ core::Result<Program> ast_lowerer::lower(std::stop_token stop) {
     for (const auto& key : roots) {
         if (stop.stop_requested()) return cancelled();
         const auto& declaration = declarations[key.declaration.index.index()];
-        if (declaration.external || !declaration.body.kind) continue;
+        if (declaration.external || (!declaration.body.kind && !declaration.deleted)) continue;
         DefinitionSignature signature{&declaration, {}, {}, {}};
         for (auto syntax : context.parameter_lists.at(declaration.parameters.index()).types) {
             auto type = resolve_type(syntax, {{}, {}, {}, key.mutabilities}, declaration.span);
@@ -330,12 +402,14 @@ core::Result<Program> ast_lowerer::lower(std::stop_token stop) {
         }
         auto& overloads = definitions[declaration.name.index()];
         for (const auto& prior : overloads) {
-            if (prior.parameters != signature.parameters || prior.result != signature.result || prior.failures != signature.failures ||
+            if (prior.parameters != signature.parameters || prior.result != signature.result ||
                 prior.declaration->function_abi != declaration.function_abi ||
                 prior.declaration->native_extern != declaration.native_extern ||
                 !constraint_implies(*prior.declaration, declaration) ||
                 !constraint_implies(declaration, *prior.declaration)) continue;
+            if (prior.declaration->deleted && declaration.deleted) continue;
             core::Error error{core::ErrorCode::SemanticError, declaration.span,
+                prior.declaration->deleted || declaration.deleted ? "redeclaration disagrees on deleted status" :
                 "multiple definitions of function (ODR violation)"};
             error.add_label(prior.declaration->span, "previous definition");
             return std::unexpected(std::move(error));
@@ -343,6 +417,7 @@ core::Result<Program> ast_lowerer::lower(std::stop_token stop) {
         overloads.push_back(std::move(signature));
     }
 
+    std::erase_if(roots, [&](const auto& key) { return declarations[key.declaration.index.index()].deleted; });
     const auto& classes = context.declarations.pool<frontend::ast::decl::Class>();
     roots.reserve(roots.size() + classes.size());
     for (usize index = 0; index < classes.size(); ++index) {
@@ -360,6 +435,18 @@ core::Result<Program> ast_lowerer::lower(std::stop_token stop) {
         roots.push_back(std::move(key));
     }
 
+    for (const auto& declaration : declarations) {
+        if (declaration.kind != frontend::ast::decl::Function::Kind::Destructor || !declaration.owner_class ||
+            declaration.deleted || !declaration.body.kind) continue;
+        const auto& owner = classes.at(declaration.owner_class.index());
+        if (owner.specialization || !context.template_parameter_lists.at(owner.template_parameters.index()).parameters.empty()) continue;
+        InstanceKey key {};
+        key.declaration = {function_kind, frontend::ast::Declaration::Index {static_cast<u32>(declaration.id.index() + 1)}};
+        key.definition_lookup = {declaration.span.file, declaration.span.offset};
+        roots.push_back(std::move(key));
+    }
+
+    if (auto constants = validate_constants(); !constants) return std::unexpected(constants.error());
     if (auto globals = lower_global_variables(); !globals) return std::unexpected(globals.error());
     const auto process = [this, stop, &cancelled](Instantiator&, InstanceRequest::ID request) -> core::Result<void> {
         if (stop.stop_requested()) return cancelled();
@@ -407,6 +494,7 @@ core::Result<Program> ast_lowerer::lower(std::stop_token stop) {
                 }
             }
             message += ">";
+            error.append_message("; " + message);
             error.add_label(instance.use_span.file ? instance.use_span : definition, std::move(message));
         }
         return core::Result<void>{std::unexpected(std::move(error))};
@@ -427,13 +515,13 @@ std::string ast_lowerer::diagnostic_type(Type type) const {
         for (usize i = 0; i < cls->template_arguments.size(); ++i) {
             if (i) name += ", ";
             const auto& arg = cls->template_arguments[i].type;
-            name += diagnostic_type(Type{arg.class_type, arg.pointer_depth, arg.reference_access});
+            name += diagnostic_type(Type{arg.class_type, arg.pointer_depth, arg.reference_access, arg.mutable_pointers});
         }
         name += ">";
     }
     for (u32 i = type.reference_access ? 1 : 0; i < type.pointer_depth; ++i) name += "*";
     if (type.reference_access) name += "&";
-    if (type.reference_access == 2) name = "mut " + name;
+    if (type.reference_access == 2 || type.mutable_pointers) name = "mut " + name;
     return name;
 }
 

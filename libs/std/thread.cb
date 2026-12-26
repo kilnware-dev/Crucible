@@ -32,8 +32,8 @@ namespace std {
     fn create_stop_state() -> mut stop_state* {
         mut stop_state* state = nullptr;
         std::malloc(#sizeof(stop_state), #alignof(stop_state)) ?? {
-            case mut void* storage: { state = (mut stop_state*)storage; }
-            case allocation_failure: { clib::abort(); }
+            case mut void* storage: { state = (mut stop_state*)storage; yield; }
+            case allocation_failure: { clib::abort(); yield; }
         };
         new stop_state() @ (state);
         return state;
@@ -217,14 +217,14 @@ namespace std {
             mut callback_t* storage = nullptr;
             // @GPT : newlines, dont abort, creation should be create and delete templated with amount argument
             std::malloc(#sizeof(callback_t), #alignof(callback_t)) ?? {
-                case mut void* memory: { storage = (mut callback_t*)memory; }
-                case allocation_failure: { clib::abort(); }
+                case mut void* memory: { storage = (mut callback_t*)memory; yield; }
+                case allocation_failure: { clib::abort(); yield; }
             };
             new callback_t($callback) @ (storage);
             mut stop_node* node = nullptr;
             std::malloc(#sizeof(stop_node), #alignof(stop_node)) ?? {
-                case mut void* memory: { node = (mut stop_node*)memory; }
-                case allocation_failure: { clib::abort(); }
+                case mut void* memory: { node = (mut stop_node*)memory; yield; }
+                case allocation_failure: { clib::abort(); yield; }
             };
             new stop_node() @ (node);
             node->references = 1;
@@ -288,14 +288,14 @@ namespace std {
         mut thread_payload<callable_t>* data = nullptr;
         std::malloc(
             #sizeof(thread_payload<callable_t>), #alignof(thread_payload<callable_t>)) ?? {
-            case mut void* memory: { data = (mut thread_payload<callable_t>*)memory; }
-            case allocation_failure: { clib::abort(); }
+            case mut void* memory: { data = (mut thread_payload<callable_t>*)memory; yield; }
+            case allocation_failure: { clib::abort(); yield; }
         };
         new thread_payload<callable_t>(state, $callable) @ (data);
         mut thread_packet* packet = nullptr;
         std::malloc(#sizeof(thread_packet), #alignof(thread_packet)) ?? {
-            case mut void* memory: { packet = (mut thread_packet*)memory; }
-            case allocation_failure: { clib::abort(); }
+            case mut void* memory: { packet = (mut thread_packet*)memory; yield; }
+            case allocation_failure: { clib::abort(); yield; }
         };
         new thread_packet() @ (packet);
         packet->data = data;

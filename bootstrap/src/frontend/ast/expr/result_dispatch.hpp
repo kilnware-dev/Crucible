@@ -20,6 +20,8 @@ struct ResultDispatch {
         SourceSpan span;
         Action action{Yield};
         Statement::ID statement;
+        enum class Channel : u08 { Both, Ordinary, Raised };
+        Channel channel {Channel::Both};
     };
 
     Kind kind{Alternative};

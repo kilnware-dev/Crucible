@@ -76,6 +76,7 @@ struct Function {
         std::vector<Type::ID> parameters;
         std::vector<Type::ID> results;
         std::vector<Type::ID> failures;
+        bool any_additional_failures {};
         bool has_receiver{};
         bool receiver_mutable{};
         SourceSpan span;
@@ -89,9 +90,13 @@ struct Function {
     IdentifierTable::Symbol name;
     TemplateParameterList::ID template_parameters;
     ParameterList::ID parameters;
+    std::vector<Type::ID> specialization_arguments;
     Type::ID return_type;
     std::vector<Type::ID> return_alternatives;
     std::vector<Type::ID> failure_types;
+    bool infer_failures {};
+    bool infer_results {};
+    bool deleted {};
     Constraint::ID explicit_constraint;
     std::vector<OperationRequirement> requirements;
     struct ConceptReference {
@@ -110,6 +115,8 @@ struct Function {
     bool forward_declaration{};
     bool private_member{};
     bool implicit_constructor{};
+    bool virtual_member{};
+    bool override_member{};
     bool defaulted{};
     Statement::ID body;
     std::vector<ConstructorInitializer> constructor_initializers;

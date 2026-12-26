@@ -49,6 +49,13 @@ core::Result<Value::ID> ast_lowerer::lower_result_payload(FunctionBuild& build, 
 core::Result<void> ast_lowerer::propagate_result_alternative(FunctionBuild& build, Value::ID result,
     Type result_type, usize alternative_index, SourceSpan span) {
     const ClassDefinition* source_definition = program.find(result_type.class_type);
+    if (build.result_probe && source_definition && source_definition->result_type &&
+        alternative_index < source_definition->result_alternatives.size()) {
+        include_inferred_result(build, source_definition->result_alternatives[alternative_index]);
+        auto payload = lower_result_payload(build, result, result_type, alternative_index, span);
+        if (!payload) return std::unexpected(payload.error());
+        return emit_return(build, *payload, span);
+    }
     const ClassDefinition* function_result = program.find(build.ordinary_return_type.class_type);
     if (source_definition == nullptr || function_result == nullptr || !source_definition->result_type ||
         !function_result->result_type || alternative_index >= source_definition->result_alternatives.size()) {
@@ -105,6 +112,10 @@ core::Result<Value::ID> ast_lowerer::finish_call(FunctionBuild& build, Value::ID
     }
     const auto alternatives = program.find(transport.class_type)->result_alternatives;
     for (usize index = 1; index < alternatives.size(); ++index) {
+        if (build.failure_probe) {
+            auto included = include_inferred_failure(build, alternatives[index], span);
+            if (!included) return std::unexpected(included.error());
+        }
         if (std::find(build.failure_types.begin(), build.failure_types.end(), alternatives[index]) == build.failure_types.end())
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "unhandled raised failure requires compound dispatch or a declared failure type"});
     }
@@ -160,6 +171,7 @@ core::Result<Value::ID> ast_lowerer::split_captured_arrow_outcome(FunctionBuild&
         const auto test = build.current_block;
         const auto failed = add_block(build);
         const auto next = add_block(build);
+        build.current_block = test;
         const auto condition = make_value(build, builtin_type(frontend::Token::Kind::kw_bool), span);
         I check{};
         check.kind = I::Kind::ResultAlternativeCheck;
@@ -202,7 +214,9 @@ core::Result<Value::ID> ast_lowerer::merge_captured_arrow_outcomes(FunctionBuild
     // The earliest capture dominates all success/failure paths. The allocation
     // must be there, not in the final success block whose type is now known.
     build.function.blocks.at(build.arrow_capture_origin.index()).instructions.push_back(std::move(allocate));
+    const auto success = build.current_block;
     const auto continuation = add_block(build);
+    build.current_block = success;
     const auto emit = [&](usize index, Value::ID payload) {
         const auto wrapped = make_value(build, transport, span);
         I construct{};
@@ -239,8 +253,75 @@ core::Result<Value::ID> ast_lowerer::merge_captured_arrow_outcomes(FunctionBuild
     return result;
 }
 
+core::Result<void> ast_lowerer::lower_yield(FunctionBuild& build,
+    frontend::ast::Expression::ID expression, SourceSpan span) {
+    if (build.dispatch_targets.empty())
+        return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "yield requires an enclosing dispatch"});
+    const auto target = build.dispatch_targets.back();
+    if (target.construction)
+        return std::unexpected(core::Error {core::ErrorCode::UnsupportedFeature, span, "construction failure recovery is not supported"});
+    Value::ID value {};
+    if (expression.kind) {
+        auto result = lower_expression(build, expression, target.has_expected ? target.type : Type {});
+        if (!result) return std::unexpected(result.error());
+        value = *result;
+    }
+    return emit_dispatch_yield(build, value, span);
+}
+
+core::Result<void> ast_lowerer::emit_dispatch_yield(FunctionBuild& build, Value::ID value, SourceSpan span) {
+    auto& target = build.dispatch_targets.back();
+    auto type = value ? build.value_types.at(value) : builtin_type(frontend::Token::Kind::kw_void);
+    if (value && type.reference_access && target.has_expected && !target.type.reference_access) {
+        auto loaded = read_designation(build, value, span);
+        if (!loaded) return std::unexpected(loaded.error());
+        value = *loaded;
+        type = build.value_types.at(value);
+    }
+    if (target.type == Type{}) target.type = type;
+    if (target.type != type) {
+        if (!target.has_expected || !value || is_void_type(target.type))
+            return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "dispatch yields disagree on result type"});
+        auto converted = target.type.reference_access && type.reference_access
+            ? qualify_reference(build, value, target.type, span)
+            : convert_implicit(build, value, target.type, span);
+        if (!converted) return std::unexpected(converted.error());
+        value = *converted;
+    }
+    if (value) {
+        if (!target.storage) {
+            auto pointer = target.type;
+            ++pointer.pointer_depth;
+            pointer.reference_access = 0;
+            target.storage = make_value(build, pointer, span);
+            Function::Instruction allocation {};
+            allocation.kind = Function::Instruction::Kind::Allocate;
+            allocation.result = target.storage;
+            allocation.type = pointer;
+            allocation.operand_type = target.type;
+            allocation.span = span;
+            build.function.blocks.at(target.origin.index()).instructions.push_back(std::move(allocation));
+        }
+        auto copied = copy_for_value(build, value, span);
+        if (!copied) return std::unexpected(copied.error());
+        Function::Instruction store {};
+        store.kind = Function::Instruction::Kind::Store;
+        store.type = target.type;
+        store.arguments = {target.storage, *copied};
+        store.span = span;
+        append_instruction(build, std::move(store));
+    }
+    auto cleanup = lower_scope_destruction(build, target.scope_depth, span);
+    if (!cleanup) return cleanup;
+    target.reached = true;
+    build.function.blocks.at(build.current_block.index()).terminator = Function::BasicBlock::Terminator {
+        .kind = Function::BasicBlock::Terminator::Kind::Branch, .target = target.continuation, .span = span};
+    build.function.has_return = true;
+    return {};
+}
+
 core::Result<Value::ID> ast_lowerer::lower_result_dispatch(FunctionBuild& build,
-    const frontend::ast::expr::ResultDispatch& dispatch, SourceSpan span) {
+    const frontend::ast::expr::ResultDispatch& dispatch, SourceSpan span, Type expected) {
     const auto saved_capture = build.failure_capture;
     const bool saved_arrow_dispatch = build.arrow_dispatch_active;
     build.arrow_dispatch_active = true;
@@ -260,17 +341,17 @@ core::Result<Value::ID> ast_lowerer::lower_result_dispatch(FunctionBuild& build,
         return std::unexpected(result.error());
     }
 
-    return dispatch_result(build, dispatch, *result, span);
+    return dispatch_result(build, dispatch, *result, span, expected);
 }
 
 core::Result<Value::ID> ast_lowerer::dispatch_result(FunctionBuild& build,
-    const frontend::ast::expr::ResultDispatch& dispatch, Value::ID outcome, SourceSpan span) {
+    const frontend::ast::expr::ResultDispatch& dispatch, Value::ID outcome, SourceSpan span, Type expected) {
     // Keep the existing dispatch implementation shared by construction
     // expressions and declaration-site dispatch.
     const auto result = &outcome;
     if (!*result) return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "dispatch operand has no result"});
     const bool failure = build.raised_outcomes.erase(*result) != 0;
-    const bool mixed_arrow = build.mixed_arrow_outcomes.erase(*result) != 0;
+    bool mixed_arrow = build.mixed_arrow_outcomes.erase(*result) != 0;
     std::optional<FunctionBuild::ConstructorOutcome> construction;
     if (auto found = build.constructor_outcomes.find(*result); found != build.constructor_outcomes.end()) {
         construction = found->second;
@@ -397,8 +478,29 @@ core::Result<Value::ID> ast_lowerer::dispatch_result(FunctionBuild& build,
         build.designated_values.emplace(*result, temporary_union);
         consume_associated_value(build, *result, span);
     }
+    if (failure && !construction) {
+        const auto* ordinary = program.find(alternatives.front().class_type);
+        if (ordinary && ordinary->result_type && !ordinary->failure_transport && !alternatives.front().pointer_depth)
+            mixed_arrow = true;
+    }
+    if (dispatch.target) {
+        auto explicit_type = resolve_body_type(build, dispatch.target, span);
+        if (!explicit_type) return std::unexpected(explicit_type.error());
+        expected = *explicit_type;
+    }
+    // A single success result is a normal yield of the same dispatch.
+    if (failure && !mixed_arrow && !construction && expected == Type{}) expected = alternatives.front();
+    const auto depth = build.dispatch_targets.size();
+    build.dispatch_targets.push_back({origin, continuation, build.scopes.size(), expected, {}, expected != Type{}, false, construction.has_value()});
+    struct TargetGuard {
+        FunctionBuild& build;
+        usize depth;
+        ~TargetGuard() { build.dispatch_targets.resize(depth); }
+    } target_guard {build, depth};
     const usize missing = dispatch.branches.size();
+    using Channel = frontend::ast::expr::ResultDispatch::Branch::Channel;
     usize default_index = missing;
+    usize ordinary_default = missing, raised_default = missing;
     bool reaches_continuation = failure && !mixed_arrow;
     // A final tagged-union result remains an ordinary union even if evaluating
     // its receiver raised failures. Apply the same case/default clauses to
@@ -410,11 +512,18 @@ core::Result<Value::ID> ast_lowerer::dispatch_result(FunctionBuild& build,
     std::vector<usize> branch_for_alternative(alternatives.size(), missing);
     for (usize branch_index = 0; branch_index < dispatch.branches.size(); ++branch_index) {
         if (!dispatch.branches[branch_index].type) {
-            if (default_index != missing)
-                return std::unexpected(core::Error{core::ErrorCode::SemanticError, dispatch.branches[branch_index].span,
-                    "duplicate default result dispatch branch"});
-            default_index = branch_index;
-            if (mixed_arrow) ordinary_dispatch.branches.push_back(dispatch.branches[branch_index]);
+            const auto& branch = dispatch.branches[branch_index];
+            if (branch.channel != Channel::Raised) {
+                if (ordinary_default != missing)
+                    return std::unexpected(core::Error {core::ErrorCode::SemanticError, branch.span, "duplicate ordinary default result dispatch branch"});
+                ordinary_default = branch_index;
+                if (mixed_arrow) ordinary_dispatch.branches.push_back(branch);
+            }
+            if (branch.channel != Channel::Ordinary) {
+                if (raised_default != missing)
+                    return std::unexpected(core::Error {core::ErrorCode::SemanticError, branch.span, "duplicate raised default result dispatch branch"});
+                raised_default = branch_index;
+            }
             continue;
         }
         auto branch_type = resolve_body_type(build, dispatch.branches[branch_index].type, dispatch.branches[branch_index].span);
@@ -440,9 +549,10 @@ core::Result<Value::ID> ast_lowerer::dispatch_result(FunctionBuild& build,
         branch_for_alternative[alternative_index] = branch_index;
     }
 
+    default_index = failure ? raised_default : ordinary_default;
     for (usize alternative_index = 0; alternative_index < alternatives.size(); ++alternative_index) {
         const usize branch_index = branch_for_alternative[alternative_index] == missing ? default_index : branch_for_alternative[alternative_index];
-        if (!(failure && alternative_index == 0) && branch_index == dispatch.branches.size()) {
+        if (!failure && branch_index == dispatch.branches.size()) {
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
                                                "result dispatch is missing an alternative"});
         }
@@ -476,18 +586,38 @@ core::Result<Value::ID> ast_lowerer::dispatch_result(FunctionBuild& build,
             if (mixed_arrow) {
                 auto payload = lower_result_payload(build, *result, source_type, 0, span);
                 if (!payload) return payload;
-                auto lowered = dispatch_result(build, ordinary_dispatch, *payload, span);
+                auto lowered = ordinary_dispatch.branches.empty() ? payload : dispatch_result(build, ordinary_dispatch, *payload, span, expected);
                 if (!lowered) return lowered;
                 if (build.function.blocks.at(build.current_block.index()).terminator.kind == Function::BasicBlock::Terminator::Kind::None) {
-                    reaches_continuation = true;
-                    build.function.blocks.at(build.current_block.index()).terminator = Function::BasicBlock::Terminator{
-                        .kind = Function::BasicBlock::Terminator::Kind::Branch, .target = continuation, .span = span};
+                    auto yielded = emit_dispatch_yield(build, *lowered, span);
+                    if (!yielded) return std::unexpected(yielded.error());
                 }
-            } else {
-                build.function.blocks.at(matched.index()).terminator = Function::BasicBlock::Terminator{
+            } else if (construction) {
+                build.function.blocks.at(matched.index()).terminator = Function::BasicBlock::Terminator {
                     .kind = Function::BasicBlock::Terminator::Kind::Branch, .target = continuation, .span = span};
+            } else {
+                auto payload = lower_result_payload(build, *result, source_type, 0, span);
+                if (!payload) return payload;
+                auto yielded = emit_dispatch_yield(build, *payload, span);
+                if (!yielded) return std::unexpected(yielded.error());
             }
             build.current_block = next;
+            continue;
+        }
+        if (failure && branch_index == missing) {
+            const auto payload_type = alternatives[alternative_index];
+            if (build.failure_probe) {
+                auto included = include_inferred_failure(build, payload_type, span);
+                if (!included) return std::unexpected(included.error());
+            }
+            const auto destination = std::find(build.failure_types.begin(), build.failure_types.end(), payload_type);
+            if (destination == build.failure_types.end())
+                return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "unhandled raised failure requires a declared failure type"});
+            auto payload = lower_result_payload(build, *result, source_type, alternative_index, span);
+            if (!payload) return payload;
+            auto propagated = emit_return(build, *payload, span, static_cast<usize>(destination - build.failure_types.begin()) + 1);
+            if (!propagated) return std::unexpected(propagated.error());
+            if (has_following_alternative) build.current_block = next;
             continue;
         }
         const auto& branch_syntax = dispatch.branches[branch_index];
@@ -512,11 +642,12 @@ core::Result<Value::ID> ast_lowerer::dispatch_result(FunctionBuild& build,
         if (branch_syntax.name && *payload) {
             Type payload_type = alternatives[alternative_index];
             if (owning_payload) {
-                build.scopes.back().push_back(LocalBinding{branch_syntax.name, {}, *payload, payload_type, false, true});
+                auto& binding = build.scopes.back().emplace_back(LocalBinding{branch_syntax.name, {}, *payload, payload_type, false, true});
+                binding.temporary_union_owner = *payload;
             } else if (payload_type.reference_access) {
                 bool readonly = payload_type.reference_access == 1;
                 payload_type.reference_access = 0;
-                --payload_type.pointer_depth;
+                payload_type.remove_pointers();
                 build.scopes.back().push_back(LocalBinding{branch_syntax.name, {}, *payload, payload_type, false, true, readonly});
             } else if (auto found = build.designated_values.find(*payload);
                        found != build.designated_values.end() && found->second) {
@@ -533,16 +664,8 @@ core::Result<Value::ID> ast_lowerer::dispatch_result(FunctionBuild& build,
             auto lowered = lower_statement(build, branch_syntax.statement);
             if (!lowered) return std::unexpected(lowered.error());
             if (build.function.blocks.at(build.current_block.index()).terminator.kind == Function::BasicBlock::Terminator::Kind::None) {
-                auto cleanup = lower_scope_destruction(build, build.scopes.size() - 1, branch_syntax.span);
-                if (!cleanup) return std::unexpected(cleanup.error());
-                auto& terminator = build.function.blocks.at(build.current_block.index()).terminator;
-                if (construction)
-                    return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, branch_syntax.span,
-                        "construction failure recovery requires a value-yield merge; use return or raise"});
-                reaches_continuation = true;
-                terminator.kind = Function::BasicBlock::Terminator::Kind::Branch;
-                terminator.target = continuation;
-                terminator.span = branch_syntax.span;
+                return std::unexpected(core::Error {core::ErrorCode::SemanticError, branch_syntax.span,
+                    "dispatch branch must explicitly transfer control"});
             }
         } else if (branch_syntax.action == frontend::ast::expr::ResultDispatch::Return) {
             auto returned = lower_return(build, branch_syntax.expression, branch_syntax.span);
@@ -551,17 +674,11 @@ core::Result<Value::ID> ast_lowerer::dispatch_result(FunctionBuild& build,
             auto raised = lower_raise(build, branch_syntax.expression, branch_syntax.span);
             if (!raised) return std::unexpected(raised.error());
         } else {
-            if (construction || branch_syntax.expression.kind || (failure && !mixed_arrow && !is_void_type(alternatives.front()))) {
-                return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, branch_syntax.span,
-                    "dispatch yield values require a merge value; only yield of void is supported"});
-            }
-            auto cleanup = lower_scope_destruction(build, build.scopes.size() - 1, branch_syntax.span);
-            if (!cleanup) return std::unexpected(cleanup.error());
-            reaches_continuation = true;
-            Function::BasicBlock::Terminator& terminator = build.function.blocks.at(build.current_block.index()).terminator;
-            terminator.kind = Function::BasicBlock::Terminator::Kind::Branch;
-            terminator.target = continuation;
-            terminator.span = branch_syntax.span;
+            if (construction)
+                return std::unexpected(core::Error {core::ErrorCode::UnsupportedFeature, branch_syntax.span,
+                    "construction failure recovery is not supported"});
+            auto yielded = lower_yield(build, branch_syntax.expression, branch_syntax.span);
+            if (!yielded) return std::unexpected(yielded.error());
         }
         build.scopes = outer_scopes;
         if (has_following_alternative) {
@@ -569,6 +686,8 @@ core::Result<Value::ID> ast_lowerer::dispatch_result(FunctionBuild& build,
         }
     }
 
+    const auto target = build.dispatch_targets.back();
+    reaches_continuation = reaches_continuation || target.reached;
     build.current_block = continuation;
     build.function.has_return = !reaches_continuation;
     if (!reaches_continuation) {
@@ -591,7 +710,19 @@ core::Result<Value::ID> ast_lowerer::dispatch_result(FunctionBuild& build,
         build.construction_storage.emplace(value, construction->address);
         return value;
     }
-    if (failure && !mixed_arrow) return lower_result_payload(build, *result, source_type, 0, span);
+    if (target.storage) {
+        auto value = make_value(build, target.type, span);
+        Function::Instruction load {};
+        load.kind = Function::Instruction::Kind::Load;
+        load.result = value;
+        load.type = target.type;
+        load.arguments = {target.storage};
+        load.span = span;
+        append_instruction(build, std::move(load));
+        if (!target.type.pointer_depth && builtin_kind(target.type) == frontend::Token::Kind::none)
+            build.construction_storage.emplace(value, target.storage);
+        return value;
+    }
     return Value::ID{};
 }
 

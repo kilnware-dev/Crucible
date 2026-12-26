@@ -69,7 +69,16 @@ core::Result<planned_statement> ast_builder::build_state::plan_variable(syntax_n
         planned.declared_type = *parsed_type;
         planned.name = tokens[tree.position(variable.at(1).begin()).token_index].text;
         mark_child(variable.at(1), SK::variable, true);
-        if (variable.size() == 6 || variable.size() == 10) {
+        if (variable.size() == 7 && variable.at(3).value.terminal == Token::Kind::punc_lbrace) {
+            if (std::none_of(planned.declared_type.suffixes.begin(), planned.declared_type.suffixes.end(),
+                    [](const auto& suffix) { return suffix.first == Token::Kind::punc_lbracket; }))
+                return unsupported(item, "braced initialization is currently supported for arrays");
+            planned.has_constructor_initializer = true;
+            for (auto child : tree.children(variable.at(4).id)) {
+                if (auto valid = validate_expression(child.id); !valid) return std::unexpected(valid.error());
+                planned.arguments.push_back(child.id);
+            }
+        } else if (variable.size() == 6 || variable.size() == 10) {
             planned.has_constructor_initializer = true;
             if (variable.size() == 10) {
                 planned.constructor_dispatch = variable.at(7).id;
@@ -109,8 +118,8 @@ core::Result<std::vector<planned_statement>> ast_builder::build_state::plan_bloc
 }
 
 core::Result<std::vector<planned_statement>> ast_builder::build_state::plan_sequence(syntax_node::ID sequence_id) {
-    const bool dispatch_branch = tree.get(sequence_id).kind == syntax_kind::dispatch_statements;
     std::vector<planned_statement> result;
+    const auto scope = span_of(sequence_id);
     for (;;) {
         auto sequence = tree.children(sequence_id);
         if (sequence.empty()) {
@@ -166,24 +175,42 @@ core::Result<std::vector<planned_statement>> ast_builder::build_state::plan_sequ
         const bool shared = storage_modifier && (!thread_local_storage ||
             (statement.size() > 2 && statement.at(1).is_token() &&
              statement.at(1).value.terminal == Token::Kind::kw_shared));
+        if (thread_local_storage && !shared)
+            return std::unexpected(core::Error {core::ErrorCode::SemanticError, span_of(element), "block thread_local requires shared"});
         const syntax_node::ID item = statement.at(thread_local_storage && shared ? 2 : storage_modifier ? 1 : 0).id;
         const auto item_rule = tree.get(item).kind;
         planned_statement planned{};
         planned.span = span_of(item);
         planned.syntax = item;
-        if (dispatch_branch && item_rule == syntax_kind::yield_statement) {
-            auto action = tree.children(item);
-            auto tail = tree.children(sequence.at(1).id);
-
-            if (!tail.empty()) return unsupported(item, "yield must end the dispatch branch");
-            if (action.size() != 2) return unsupported(item, "dispatch yield values require a merge value; only yield of void is supported");
-            // A final void yield is equivalent to normal completion of this
-            // scoped branch, including destruction of its owned payload.
-            break;
-        }
-        if (item_rule == syntax_kind::return_statement || item_rule == syntax_kind::raise_statement) {
+        if (item_rule == syntax_kind::class_declaration || item_rule == syntax_kind::scoped_enum ||
+            item_rule == syntax_kind::type_alias) {
+            const auto parts = tree.children(item);
+            const auto site = span_of(item);
+            const auto name_index = item_rule == syntax_kind::scoped_enum && parts.at(1).value.terminal == Token::Kind::kw_class ? 2 : 1;
+            const auto name = parts.at(name_index).is_token() ?
+                tokens[tree.position(parts.at(name_index).begin()).token_index].text : qualified_symbol(parts.at(name_index).id);
+            if (std::none_of(local_types.begin(), local_types.end(), [&](const auto& local) {
+                return local.declaration.file == site.file && local.declaration.offset == site.offset;
+            })) {
+                const auto prefix = "$local." + std::to_string(scope.file.index()) + "." + std::to_string(scope.offset) + "::";
+                const auto qualified = qualify_symbol(name, prefix);
+                if (std::any_of(local_types.begin(), local_types.end(), [&](const auto& local) {
+                    return local.qualified == qualified && local.scope.file == scope.file;
+                })) return std::unexpected(core::Error {core::ErrorCode::SemanticError, site, "duplicate local type declaration"});
+                local_types.push_back({name, qualified, site, scope});
+                core::Result<void> parsed;
+                if (item_rule == syntax_kind::class_declaration) parsed = parse_class(item, prefix, false, scope);
+                else if (item_rule == syntax_kind::scoped_enum) parsed = parse_enum(item, prefix, false, scope);
+                else parsed = parse_alias(item, prefix, false, {}, scope);
+                if (!parsed) return std::unexpected(parsed.error());
+            }
+            sequence_id = sequence.at(1).id;
+            continue;
+        } else if (item_rule == syntax_kind::return_statement || item_rule == syntax_kind::raise_statement ||
+            item_rule == syntax_kind::yield_statement) {
             auto returned = tree.children(item);
-            planned.kind = item_rule == syntax_kind::raise_statement ? planned_statement::Kind::Raise : planned_statement::Kind::Return;
+            planned.kind = item_rule == syntax_kind::yield_statement ? planned_statement::Kind::Yield :
+                item_rule == syntax_kind::raise_statement ? planned_statement::Kind::Raise : planned_statement::Kind::Return;
             if (returned.size() == 3) {
                 if (auto valid = validate_expression(returned.at(1).id); !valid) {
                     return std::unexpected(valid.error());
@@ -195,11 +222,12 @@ core::Result<std::vector<planned_statement>> ast_builder::build_state::plan_sequ
             planned.kind = planned_statement::Kind::Discard;
             planned.abandon = tokens[tree.position(discarded.front().begin()).token_index].kind == Token::Kind::kw_abandon;
             planned.expression = discarded.at(1).id;
-            if (auto valid = validate_expression(planned.expression); !valid) {
+            if (planned.expression) if (auto valid = validate_expression(planned.expression); !valid) {
                 return std::unexpected(valid.error());
             }
         } else if (item_rule == syntax_kind::break_statement) {
             planned.kind = planned_statement::Kind::Break;
+            planned.abandon = tree.children(item).front().value.terminal == Token::Kind::kw_fallthrough;
         } else if (item_rule == syntax_kind::continue_statement) {
             planned.kind = planned_statement::Kind::Continue;
         } else if (item_rule == syntax_kind::switch_statement) {
@@ -213,11 +241,12 @@ core::Result<std::vector<planned_statement>> ast_builder::build_state::plan_sequ
         } else if (item_rule == syntax_kind::while_statement) {
             auto loop = tree.children(item);
             planned.kind = planned_statement::Kind::While;
-            planned.condition = loop.at(2).id;
-            if (auto valid = validate_expression(planned.condition); !valid) {
+            planned.abandon = loop.front().value.terminal == Token::Kind::kw_do;
+            planned.condition = loop.at(planned.abandon ? 4 : 2).id;
+            if (planned.condition) if (auto valid = validate_expression(planned.condition); !valid) {
                 return std::unexpected(valid.error());
             }
-            auto body = plan_block(loop.at(4).id);
+            auto body = plan_block(loop.at(planned.abandon ? 1 : 4).id);
             if (!body) {
                 return std::unexpected(body.error());
             }
@@ -233,7 +262,7 @@ core::Result<std::vector<planned_statement>> ast_builder::build_state::plan_sequ
             auto conditional = tree.children(item);
             planned.kind = planned_statement::Kind::Conditional;
             planned.condition = conditional.at(2).id;
-            if (auto valid = validate_expression(planned.condition); !valid) {
+            if (planned.condition) if (auto valid = validate_expression(planned.condition); !valid) {
                 return std::unexpected(valid.error());
             }
 
@@ -268,7 +297,7 @@ core::Result<std::vector<planned_statement>> ast_builder::build_state::plan_sequ
             planned.kind = planned_statement::Kind::For;
             if (initializer.size() == 1) {
                 planned.expression = initializer.at(0).id;
-            } else {
+            } else if (!initializer.empty()) {
                 auto loop_type = token_type(initializer.at(0).id);
                 if (!loop_type) return std::unexpected(loop_type.error());
                 planned.declared_type = *loop_type;
@@ -276,15 +305,15 @@ core::Result<std::vector<planned_statement>> ast_builder::build_state::plan_sequ
                 mark_child(initializer.at(1), SK::variable, true);
                 planned.expression = initializer.at(3).id;
             }
-            planned.condition = loop.at(4).id;
-            planned.increment = loop.at(6).id;
-            if (auto valid = validate_expression(planned.expression); !valid) {
+            planned.condition = tree.get(loop.at(4).id).kind == syntax_kind::for_initializer ? syntax_node::ID{} : loop.at(4).id;
+            planned.increment = tree.get(loop.at(6).id).kind == syntax_kind::for_initializer ? syntax_node::ID{} : loop.at(6).id;
+            if (planned.expression) if (auto valid = validate_expression(planned.expression); !valid) {
                 return std::unexpected(valid.error());
             }
-            if (auto valid = validate_expression(planned.condition); !valid) {
+            if (planned.condition) if (auto valid = validate_expression(planned.condition); !valid) {
                 return std::unexpected(valid.error());
             }
-            if (auto valid = validate_expression(planned.increment); !valid) {
+            if (planned.increment) if (auto valid = validate_expression(planned.increment); !valid) {
                 return std::unexpected(valid.error());
             }
             auto body = plan_block(loop.at(8).id);
@@ -321,9 +350,10 @@ core::Result<std::vector<planned_statement>> ast_builder::build_state::plan_sequ
 Statement::ID ast_builder::build_state::build_block(SourceSpan block_span, const std::vector<planned_statement>& children) {
     std::vector<Statement::ID> statements;
     for (const planned_statement& statement : children) {
-        if (statement.kind == planned_statement::Kind::Return || statement.kind == planned_statement::Kind::Raise) {
+        if (statement.kind == planned_statement::Kind::Return || statement.kind == planned_statement::Kind::Raise ||
+            statement.kind == planned_statement::Kind::Yield) {
             const Expression::ID expression = statement.expression ? build_expression(statement.expression) : Expression::ID{};
-            statements.push_back(context.statements.emplace<stmt::Return>(statement.span, stmt::Return{expression, statement.kind == planned_statement::Kind::Raise}));
+            statements.push_back(context.statements.emplace<stmt::Return>(statement.span, stmt::Return {expression, statement.kind == planned_statement::Kind::Raise, statement.kind == planned_statement::Kind::Yield}));
         } else if (statement.kind == planned_statement::Kind::Block) {
             statements.push_back(build_block(statement.span, statement.children));
         } else if (statement.kind == planned_statement::Kind::Expression) {
@@ -340,9 +370,9 @@ Statement::ID ast_builder::build_state::build_block(SourceSpan block_span, const
         } else if (statement.kind == planned_statement::Kind::For) {
             const Type::ID variable_type = statement.name
                 ? materialize_type(qualify_type(statement.declared_type, active_type_scope, active_type_parameters), active_type_parameters) : Type::ID{};
-            const Expression::ID initializer = build_expression(statement.expression);
-            const Expression::ID condition = build_expression(statement.condition);
-            const Expression::ID increment = build_expression(statement.increment);
+            const Expression::ID initializer = statement.expression ? build_expression(statement.expression) : Expression::ID{};
+            const Expression::ID condition = statement.condition ? build_expression(statement.condition) : Expression::ID{};
+            const Expression::ID increment = statement.increment ? build_expression(statement.increment) : Expression::ID{};
             const Statement::ID body = build_block(statement.span, statement.children);
             statements.push_back(context.statements.emplace<stmt::For>(statement.span,
                 stmt::For{variable_type, statement.name, initializer, condition, increment, body}));
@@ -351,7 +381,7 @@ Statement::ID ast_builder::build_state::build_block(SourceSpan block_span, const
             statements.push_back(context.statements.emplace<stmt::Discard>(statement.span,
                 stmt::Discard{expression, statement.abandon}));
         } else if (statement.kind == planned_statement::Kind::Break) {
-            statements.push_back(context.statements.emplace<stmt::Break>(statement.span, stmt::Break{}));
+            statements.push_back(context.statements.emplace<stmt::Break>(statement.span, stmt::Break {statement.abandon}));
         } else if (statement.kind == planned_statement::Kind::Continue) {
             statements.push_back(context.statements.emplace<stmt::Continue>(statement.span, stmt::Continue{}));
         } else if (statement.kind == planned_statement::Kind::Switch) {
@@ -366,7 +396,7 @@ Statement::ID ast_builder::build_state::build_block(SourceSpan block_span, const
             const Expression::ID condition = build_expression(statement.condition);
             const Statement::ID body = build_block(statement.span, statement.children);
             statements.push_back(context.statements.emplace<stmt::While>(statement.span,
-                stmt::While{condition, body}));
+                stmt::While{condition, body, statement.abandon}));
         } else {
             const Expression::ID initializer = statement.expression ? build_expression(statement.expression) : Expression::ID{};
             std::vector<Expression::ID> constructor_arguments;

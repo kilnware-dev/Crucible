@@ -323,10 +323,10 @@ core::Result<std::pair<std::vector<Type>, std::vector<TemplateArgument>>> ast_lo
         if (p == parameters.size() || p < enclosing + explicit_types.size()) continue;
         Type type = actual[i];
         const bool reference = syntax->reference_kind != frontend::Token::Kind::none;
-        if (reference && type.reference_access) { --type.pointer_depth; type.reference_access = 0; }
+        if (reference && type.reference_access) { type.remove_pointers(); type.reference_access = 0; }
         const u32 pointers = syntax->pointer_depth - (reference && syntax->pointer_depth ? 1 : 0);
         if (type.pointer_depth < pointers) return error(span, "lambda template argument does not match pointer pattern");
-        type.pointer_depth -= pointers;
+        type.remove_pointers(pointers);
         const auto deduced = canonical_type(type);
         if (arguments[p].type.class_type && arguments[p].type != deduced)
             return error(span, "conflicting lambda template argument deduction");
@@ -423,7 +423,7 @@ core::Result<Function::ID> ast_lowerer::compile_lambda(LambdaClosure& closure, s
                 load.arguments = {address}; load.span = capture.syntax.span;
                 append_instruction(build, std::move(load));
                 address = value;
-                --type.pointer_depth;
+                type.remove_pointers();
             }
             build.scopes.back().push_back(LocalBinding {capture.syntax.name, {}, address, type,
                 false, true, capture.readonly || (!reference && !mutable_receiver)});
@@ -437,7 +437,7 @@ core::Result<Function::ID> ast_lowerer::compile_lambda(LambdaClosure& closure, s
         const auto value = parameter(type, syntax.name, syntax.span);
         if (type.reference_access) {
             auto designated = type;
-            --designated.pointer_depth; designated.reference_access = 0;
+            designated.remove_pointers(); designated.reference_access = 0;
             build.scopes.back().push_back(LocalBinding {syntax.name, {}, value, designated,
                 false, type.reference_access != 3, type.reference_access == 1});
             initialize_destruction_flag(build, build.scopes.back().back(), syntax.span);
@@ -453,6 +453,40 @@ core::Result<Function::ID> ast_lowerer::compile_lambda(LambdaClosure& closure, s
         build.scopes.clear();
         auto returned = lower_return(build, {}, span);
         if (!returned) return std::unexpected(returned.error());
+    }
+    if (lambda.deduce_result) {
+        using Term = Function::BasicBlock::Terminator;
+        std::vector<Type> alternatives;
+        auto returned_type = [&](const Term& term) {
+            return term.value ? build.value_types.at(term.value) : builtin_type(frontend::Token::Kind::kw_void);
+        };
+        for (const auto& block : build.function.blocks) {
+            if (block.terminator.kind != Term::Kind::Return) continue;
+            const auto type = returned_type(block.terminator);
+            if (std::find(alternatives.begin(), alternatives.end(), type) == alternatives.end())
+                alternatives.push_back(type);
+        }
+        if (alternatives.size() > 1) {
+            const auto name = sources.identifier_table().intern("$result." + std::to_string(program.classes.size()));
+            const Type result {program.register_result_type(alternatives, name), 0};
+            for (auto& block : build.function.blocks) {
+                auto& term = block.terminator;
+                if (term.kind != Term::Kind::Return) continue;
+                const auto type = returned_type(term);
+                const auto value = make_value(build, result, term.span);
+                I construct {};
+                construct.kind = I::Kind::MakeResult;
+                construct.result = value;
+                construct.type = result;
+                construct.span = term.span;
+                construct.result_alternative_index = std::find(alternatives.begin(), alternatives.end(), type) - alternatives.begin();
+                if (term.value) construct.arguments.push_back(term.value);
+                block.instructions.push_back(std::move(construct));
+                term.value = value;
+            }
+            build.function.return_type = result;
+        } else if (!alternatives.empty()) build.function.return_type = alternatives.front();
+        else build.function.return_type = builtin_type(frontend::Token::Kind::kw_void);
     }
     program.functions.at(id.index()) = std::move(build.function);
     closure.instances.push_back({std::move(parameter_types), std::move(arguments), mutable_receiver, id});
@@ -675,7 +709,7 @@ core::Result<Value::ID> ast_lowerer::lower_lambda_call(FunctionBuild& build, Val
                 return error(arguments[i].span, "lambda reference argument has the wrong access marker");
             auto location = target.reference_access == 3 ? relocate_location(build, info.expression) : lower_lvalue(build, info.expression);
             if (!location) return std::unexpected(location.error());
-            Type wanted = target; --wanted.pointer_depth; wanted.reference_access = 0;
+            Type wanted = target; wanted.remove_pointers(); wanted.reference_access = 0;
             if (location->type != wanted || (target.reference_access == 2 && location->readonly))
                 return error(arguments[i].span, "lambda reference argument has the wrong type or mutability");
             auto qualified = qualify_reference(build, location->address, target, arguments[i].span);

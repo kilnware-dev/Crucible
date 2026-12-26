@@ -8,7 +8,7 @@
 
 namespace intermediate {
 
-core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request) {
+core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std::vector<Type>* failure_probe, std::vector<Type>* result_probe) {
     const InstanceRequest queued = instantiator.get(request);
     const auto expected_kind = context.declarations.kind<frontend::ast::decl::Function>();
     const auto class_kind = context.declarations.kind<frontend::ast::decl::Class>();
@@ -22,6 +22,7 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request) {
 
     const frontend::ast::decl::Function::ID declaration_id{static_cast<u32>(queued.key.declaration.index.index() + 1)};
     const frontend::ast::decl::Function& declaration = function(declaration_id);
+    if (declaration.deleted) return std::unexpected(core::Error{core::ErrorCode::SemanticError, declaration.span, "selected function is deleted"});
     const auto& template_parameters = context.template_parameter_lists.at(declaration.template_parameters.index()).parameters;
     const auto& parameter_list = context.parameter_lists.at(declaration.parameters.index());
     LookupGuard lookup_guard(instantiation_lookup, SourceSpan{queued.key.usage_lookup.offset, 0, queued.key.usage_lookup.file});
@@ -46,6 +47,10 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request) {
     const Function::ID function_id = ensure_function_slot(request);
 
     FunctionBuild build{};
+    build.failure_probe = failure_probe;
+    build.result_probe = result_probe;
+    build.infer_results = declaration.infer_results;
+    build.infer_failures = declaration.infer_failures;
     build.function.id = function_id;
     build.function.declaration = {expected_kind, queued.key.declaration.index, declaration.span};
     build.function.name = declaration.name;
@@ -88,7 +93,7 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request) {
     }
 
     auto result_type = resolve_function_result(declaration,
-        TypeSubstitution{build.template_arguments, build.template_parameters, declaration.owner_class, build.mutabilities}, declaration.span);
+        TypeSubstitution{build.template_arguments, build.template_parameters, declaration.owner_class, build.mutabilities}, declaration.span, result_probe);
     if (!result_type) {
         return std::unexpected(result_type.error());
     }
@@ -97,10 +102,10 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request) {
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, declaration.span, "function result requires an object type"});
     build.ordinary_return_type = *result_type;
     auto transport = resolve_transport(declaration, *result_type,
-        TypeSubstitution{build.template_arguments, build.template_parameters, declaration.owner_class, build.mutabilities}, declaration.span);
+        TypeSubstitution{build.template_arguments, build.template_parameters, declaration.owner_class, build.mutabilities}, declaration.span, failure_probe);
     if (!transport) return std::unexpected(transport.error());
     build.function.return_type = *transport;
-    if (!declaration.failure_types.empty()) {
+    if (*transport != *result_type) {
         const auto& alternatives = program.find(transport->class_type)->result_alternatives;
         build.failure_types.assign(alternatives.begin() + 1, alternatives.end());
     }
@@ -108,21 +113,31 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request) {
 
     usize parameter_offset = 0;
     if (declaration.has_receiver) {
+        Class::ID owner_type{};
         if (!declaration.owner_class) {
-            return std::unexpected(core::Error{core::ErrorCode::SemanticError, declaration.span,
-                                               "an explicit object parameter requires a member function"});
+            const auto full_name = sources.identifier_table().find(declaration.name);
+            const auto separator = full_name.rfind("::");
+            if (separator != std::string_view::npos) {
+                const auto scope = full_name.substr(0, separator);
+                for (const auto& cls : program.classes)
+                    if (!cls.declaration.index && cls.builtin_type != frontend::Token::Kind::none &&
+                        cls.builtin_type != frontend::Token::Kind::kw_void && sources.identifier_table().find(cls.name) == scope)
+                        owner_type = cls.id;
+            }
+            if (!owner_type) return std::unexpected(core::Error {core::ErrorCode::SemanticError, declaration.span,
+                "an explicit object parameter requires a member or primitive-associated function"});
+        } else {
+            const auto& class_declarations = context.declarations.pool<frontend::ast::decl::Class>();
+            const frontend::ast::decl::Class& owner = class_declarations.at(declaration.owner_class.index());
+            InstanceKey owner_key{};
+            owner_key.declaration = {context.declarations.kind<frontend::ast::decl::Class>(),
+                frontend::ast::Declaration::Index{static_cast<u32>(declaration.owner_class.index() + 1)}};
+            owner_key.template_arguments = owner_arguments;
+            owner_key.definition_lookup = {owner.span.file, owner.span.offset};
+            const auto [owner_request, inserted] = request_instance(std::move(owner_key));
+            static_cast<void>(inserted);
+            owner_type = ensure_class_slot(owner_request);
         }
-
-        const auto& class_declarations = context.declarations.pool<frontend::ast::decl::Class>();
-        const frontend::ast::decl::Class& owner = class_declarations.at(declaration.owner_class.index());
-        InstanceKey owner_key{};
-        owner_key.declaration = {context.declarations.kind<frontend::ast::decl::Class>(),
-            frontend::ast::Declaration::Index{static_cast<u32>(declaration.owner_class.index() + 1)}};
-        owner_key.template_arguments = owner_arguments;
-        owner_key.definition_lookup = {owner.span.file, owner.span.offset};
-        const auto [owner_request, inserted] = request_instance(std::move(owner_key));
-        static_cast<void>(inserted);
-        const Class::ID owner_type = ensure_class_slot(owner_request);
         const Type receiver_type{owner_type, 1};
         const IdentifierTable::Symbol receiver_name = sources.identifier_table().intern("this");
         build.function.parameters.push_back({receiver_type, receiver_name, declaration.span});
@@ -148,10 +163,13 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request) {
 
     const TypeSubstitution parameter_substitution{build.template_arguments, build.template_parameters, declaration.owner_class, build.mutabilities};
     const auto parameter_count = expanded_parameter_count(parameter_list, parameter_substitution);
-    const auto* trailing = parameter_list.types.empty() ? nullptr : type_syntax(parameter_list.types.back());
-    const bool pack = trailing && trailing->pack_expansion;
+    usize pack_position = 0;
+    for (; pack_position < parameter_list.types.size(); ++pack_position)
+        if (const auto* syntax = type_syntax(parameter_list.types[pack_position]); syntax && syntax->pack_expansion) break;
+    const bool pack = pack_position < parameter_list.types.size();
     const usize fixed_count = parameter_list.types.size() - (pack ? 1 : 0);
-    if (pack) build.parameter_packs.try_emplace(parameter_list.names.back());
+    const usize pack_count = pack ? parameter_count - fixed_count : 0;
+    if (pack) build.parameter_packs.try_emplace(parameter_list.names[pack_position]);
     for (usize index = 0; index < parameter_count; ++index) {
         auto parameter_type = resolve_parameter_at(parameter_list, index, parameter_substitution, declaration.span);
         if (!parameter_type) {
@@ -160,14 +178,17 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request) {
 
         if (const auto* def = program.find(parameter_type->class_type); def && def->incomplete && !parameter_type->pointer_depth)
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, declaration.span, "parameter requires an object type"});
-        if (const auto* def = program.find(parameter_type->class_type); def && def->array_count && !parameter_type->pointer_depth) {
+        if (const auto* def = program.find(parameter_type->class_type); def && def->array_element.class_type && !parameter_type->pointer_depth) {
             return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, declaration.span,
                 "array parameter adjustment is not yet lowered"});
         }
         if (is_void_type(*parameter_type))
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, declaration.span, "parameter cannot have void type"});
-        auto parameter_name = parameter_list.names[std::min(index, parameter_list.names.size() - 1)];
-        if (pack && index >= fixed_count) {
+        const bool pack_element = pack && index >= pack_position && index < pack_position + pack_count;
+        const auto source_index = pack_element ? pack_position :
+            pack && index >= pack_position + pack_count ? index - pack_count + 1 : index;
+        auto parameter_name = parameter_list.names[source_index];
+        if (pack_element) {
             const auto source_name = parameter_name;
             parameter_name = sources.identifier_table().intern("$pack." + std::to_string(index));
             build.parameter_packs.at(source_name).push_back(parameter_name);
@@ -184,7 +205,7 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request) {
             append_instruction(build, std::move(instruction));
             if (parameter_type->reference_access) {
                 Type designated = *parameter_type;
-                --designated.pointer_depth;
+                designated.remove_pointers();
                 designated.reference_access = 0;
                 build.scopes.back().push_back(LocalBinding{parameter_name, {}, value, designated, false, parameter_type->reference_access != 3, parameter_type->reference_access == 1});
                 initialize_destruction_flag(build, build.scopes.back().back(), declaration.span);
@@ -193,8 +214,8 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request) {
                 if (!local) return std::unexpected(local.error());
             }
             if (!parameter_type->reference_access) {
-                if (const auto* syntax = type_syntax(parameter_list.types[std::min(index, parameter_list.types.size() - 1)]);
-                    syntax && (syntax->qualifier == frontend::Token::Kind::kw_const || syntax->qualifier == frontend::Token::Kind::kw_auto)) {
+                if (const auto* syntax = type_syntax(parameter_list.types[source_index]);
+                    syntax && !syntax->pointer_depth && (syntax->qualifier == frontend::Token::Kind::kw_const || syntax->qualifier == frontend::Token::Kind::kw_auto)) {
                     auto mut = qualifier_is_mutable(*syntax, parameter_substitution, declaration.span);
                     if (!mut) return std::unexpected(mut.error());
                     build.scopes.back().back().readonly = !*mut;
@@ -228,7 +249,7 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request) {
                 const bool store = operation == I::AtomicStore;
                 const bool cas = operation == I::AtomicCompareExchange;
                 const bool reference = element.pointer_depth == 1 && element.reference_access == (load ? 1 : 2);
-                element.pointer_depth = 0;
+                element.remove_pointers(element.pointer_depth);
                 element.reference_access = 0;
                 const auto k = builtin_kind(element);
                 const bool integer = k == K::kw_i08 || k == K::kw_u08 || k == K::kw_i16 || k == K::kw_u16 ||
@@ -253,13 +274,33 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request) {
 
     if (declaration.kind == frontend::ast::decl::Function::Kind::Constructor && declaration.has_receiver) {
         auto receiver = build.function.parameters.front().type;
-        --receiver.pointer_depth;
+        receiver.remove_pointers();
         auto completed = complete_class(receiver, declaration.span);
         if (!completed) return completed;
+        if (declaration.defaulted && build.function.parameters.size() == 2) {
+            const auto destination = build.scopes.front().front().address;
+            auto& source = build.scopes.front().back();
+            const auto access = build.function.parameters[1].type.reference_access;
+            if (access == 3) {
+                // Generated move itself discharges source responsibility on
+                // both success and failure; never destroy the root again.
+                source.relocated = true;
+                auto moved = move_object(build, receiver, destination, source.address, declaration.span);
+                if (!moved) return moved;
+            } else {
+                auto copied = copy_object(build, receiver, destination, source.address, declaration.span, false, true);
+                if (!copied) return std::unexpected(copied.error());
+            }
+            auto returned = emit_return(build, {}, declaration.span);
+            if (!returned) return returned;
+            if (!failure_probe && !result_probe) program.functions.at(function_id.index()) = std::move(build.function);
+            return {};
+        }
         const auto fields = program.find(receiver.class_type)->fields;
         auto self = context.expressions.emplace<frontend::ast::expr::Reference>(declaration.span,
             frontend::ast::expr::Reference{sources.identifier_table().intern("this")});
         for (const auto& field : fields) {
+            if (sources.identifier_table().find(field.name).starts_with("$virtual.")) continue;
             auto member = context.expressions.emplace<frontend::ast::expr::MemberAccess>(field.span,
                 frontend::ast::expr::MemberAccess{self, field.name});
             auto location = lower_lvalue(build, member);
@@ -268,7 +309,7 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request) {
                 [&](const auto& entry) { return entry.member == field.name; });
             auto value = initializer == declaration.constructor_initializers.end()
                 ? lower_value_initialization(build, field.type, field.span)
-                : lower_expression(build, initializer->expression, field.type);
+                : lower_union_initializer(build, initializer->expression, field.type);
             if (!value) return std::unexpected(value.error());
             if (!*value || build.value_types.at(*value) != field.type)
                 return std::unexpected(core::Error{core::ErrorCode::SemanticError, field.span, "invalid field initializer"});
@@ -283,6 +324,8 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request) {
             append_instruction(build, std::move(store));
             build.constructed_members.push_back({field.type, location->address});
         }
+        auto slots = initialize_virtual_slots(build, receiver, build.scopes.front().front().address, declaration.span);
+        if (!slots) return slots;
     }
 
     auto body = lower_statement(build, declaration.body);
@@ -292,15 +335,28 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request) {
 
     auto& exit_block = build.function.blocks.at(build.current_block.index());
     if (exit_block.terminator.kind == Function::BasicBlock::Terminator::Kind::None) {
-        // A fall-through is an ordinary void return, including void union alternatives.
-        build.scopes.clear();
-        auto returned = lower_return(build, {}, declaration.span);
-        if (!returned) return returned;
-
+        std::vector<Function::BasicBlock::ID> pending {Function::BasicBlock::ID {1}};
+        std::unordered_set<u32> reached;
+        while (!pending.empty()) {
+            auto id = pending.back(); pending.pop_back();
+            if (!id || !reached.insert(id.index()).second) continue;
+            const auto& term = build.function.blocks.at(id.index()).terminator;
+            if (term.kind == Function::BasicBlock::Terminator::Kind::Branch ||
+                term.kind == Function::BasicBlock::Terminator::Kind::ConditionalBranch) {
+                pending.push_back(term.target);
+                if (term.kind == Function::BasicBlock::Terminator::Kind::ConditionalBranch) pending.push_back(term.alternate_target);
+            }
+        }
+        if (reached.contains(build.current_block.index())) {
+            // Only reachable normal completion contributes void.
+            build.scopes.clear();
+            auto returned = lower_return(build, {}, declaration.span);
+            if (!returned) return returned;
+        } else exit_block.terminator.kind = Function::BasicBlock::Terminator::Kind::Unreachable;
     }
 
 
-    program.functions.at(function_id.index()) = std::move(build.function);
+    if (!failure_probe && !result_probe) program.functions.at(function_id.index()) = std::move(build.function);
     return {};
 }
 

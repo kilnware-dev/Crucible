@@ -92,7 +92,7 @@ static std::set<usize> inherited_export_imports(const SourceFile& file) {
             if (rule == R::declaration_block)
                 pending.push_back({declaration.at(1).id, exported});
             else if (rule == R::namespace_declaration || rule == R::module_declaration)
-                pending.push_back({declaration.at(3).id, exported});
+                pending.push_back({declaration.at(rule == R::module_declaration && declaration.size() == 6 ? 4 : 3).id, exported});
             else if (rule == R::file_import && exported)
                 imports.insert(parsed.tree.position(parsed.tree.get(id).begin).token_index);
         }
@@ -172,6 +172,7 @@ void restore_module_contexts(SourceFile& file) {
         const auto kind = tokens[i].kind;
         if (kind == K::kw_module) {
             usize name = i + 1;
+            if (name < tokens.size() && tokens[name].kind == K::kw_namespace) ++name;
             if (name + 1 < tokens.size() && tokens[name].kind == K::identifier && tokens[name + 1].kind == K::punc_lbrace) {
                 auto full = spelling(name);
                 if (!modules.empty()) {
@@ -377,6 +378,7 @@ SourceFile::EditorLocation module_declaration_location(const SourceFile& file,
         [](const Token& token, usize offset) { return token.offset < offset; });
     if (token == file.tokens.end() || token->kind != Token::Kind::kw_module ||
         ++token == file.tokens.end()) return {};
+    if (token != file.tokens.end() && token->kind == Token::Kind::kw_namespace) ++token;
     if (token == file.tokens.end() || token->kind != Token::Kind::identifier) return {};
     return {file.navigation_path(), token->offset, token->length};
 }

@@ -30,7 +30,7 @@ core::Result<void> ast_lowerer::lower_for_statement(FunctionBuild& build, fronte
             return std::unexpected(local.error());
         }
 
-    } else {
+    } else if (loop.initializer.kind) {
         auto initial = lower_unused_expression(build, loop.initializer);
         if (!initial) {
             build.scopes.pop_back();
@@ -47,12 +47,13 @@ core::Result<void> ast_lowerer::lower_for_statement(FunctionBuild& build, fronte
         .kind = Function::BasicBlock::Terminator::Kind::Branch, .target = condition_block, .span = statement_id.span};
 
     build.current_block = condition_block;
-    auto condition = lower_expression(build, loop.condition, builtin_type(frontend::Token::Kind::kw_bool));
+    core::Result<Value::ID> condition = Value::ID{};
+    if (loop.condition.kind) condition = lower_expression(build, loop.condition, builtin_type(frontend::Token::Kind::kw_bool));
     if (!condition) {
         build.scopes.pop_back();
         return std::unexpected(condition.error());
     }
-    if (build.value_types.at(*condition) != builtin_type(frontend::Token::Kind::kw_bool)) {
+    if (*condition && build.value_types.at(*condition) != builtin_type(frontend::Token::Kind::kw_bool)) {
         build.scopes.pop_back();
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, loop.condition.span,
                                            "for condition must have type bool"});
@@ -60,7 +61,7 @@ core::Result<void> ast_lowerer::lower_for_statement(FunctionBuild& build, fronte
 
     // The condition can itself introduce control flow (e.g. short-circuit operators).
     build.function.blocks.at(build.current_block.index()).terminator = Function::BasicBlock::Terminator{
-        .kind = Function::BasicBlock::Terminator::Kind::ConditionalBranch,
+        .kind = *condition ? Function::BasicBlock::Terminator::Kind::ConditionalBranch : Function::BasicBlock::Terminator::Kind::Branch,
         .condition = *condition, .target = body_block, .alternate_target = exit_block, .span = statement_id.span};
 
     build.loop_targets.push_back({exit_block, increment_block, build.scopes.size()});
@@ -79,7 +80,8 @@ core::Result<void> ast_lowerer::lower_for_statement(FunctionBuild& build, fronte
     }
 
     build.current_block = increment_block;
-    auto increment = lower_unused_expression(build, loop.increment);
+    core::Result<void> increment {};
+    if (loop.increment.kind) increment = lower_unused_expression(build, loop.increment);
     if (!increment) {
         build.loop_targets.pop_back();
         build.scopes.pop_back();
@@ -109,7 +111,7 @@ core::Result<void> ast_lowerer::lower_while_statement(FunctionBuild& build, fron
     const Function::BasicBlock::ID body_block = add_block(build);
     const Function::BasicBlock::ID exit_block = add_block(build);
     build.function.blocks.at(origin.index()).terminator = Function::BasicBlock::Terminator{
-        .kind = Function::BasicBlock::Terminator::Kind::Branch, .target = condition_block, .span = statement_id.span};
+        .kind = Function::BasicBlock::Terminator::Kind::Branch, .target = loop.post_test ? body_block : condition_block, .span = statement_id.span};
 
     build.current_block = condition_block;
     auto condition = lower_expression(build, loop.condition, builtin_type(frontend::Token::Kind::kw_bool));

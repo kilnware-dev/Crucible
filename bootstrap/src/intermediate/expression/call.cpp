@@ -1,3 +1,4 @@
+#include "frontend/ast/expr/numeric.hpp"
 #include "intermediate/expression_lowering.hpp"
 #include "intermediate/ast_lowerer.hpp"
 
@@ -27,25 +28,54 @@ core::Result<std::vector<frontend::ast::Expression::ID>> ast_lowerer::expand_arg
         if (argument.kind == unary_kind) {
             const auto unary = context.expressions.get<frontend::ast::expr::Unary>(argument);
             if (unary.operation == frontend::Token::Kind::punc_ellipsis) {
-                auto operand = unary.operand;
-                auto marker = frontend::Token::Kind::none;
-                if (operand.kind == unary_kind) {
-                    const auto marked = context.expressions.get<frontend::ast::expr::Unary>(operand);
-                    marker = marked.operation;
-                    operand = marked.operand;
-                }
-                const auto name = context.expressions.get<frontend::ast::expr::Reference>(operand).name;
-                const auto found = build.parameter_packs.find(name);
-                if (found == build.parameter_packs.end())
+                using namespace frontend::ast;
+                std::vector<IdentifierTable::Symbol> packs;
+                const auto collect = [&](auto&& self, Expression::ID id) -> void {
+                    if (id.kind == context.expressions.kind<expr::Reference>()) {
+                        const auto name = context.expressions.get<expr::Reference>(id).name;
+                        if (build.parameter_packs.contains(name) && std::find(packs.begin(), packs.end(), name) == packs.end())
+                            packs.push_back(name);
+                    } else if (id.kind == unary_kind) self(self, context.expressions.get<expr::Unary>(id).operand);
+                    else if (id.kind == context.expressions.kind<expr::Binary>()) {
+                        const auto b = context.expressions.get<expr::Binary>(id);
+                        self(self, b.left); self(self, b.right);
+                    } else if (id.kind == context.expressions.kind<expr::Call>()) {
+                        const auto call = context.expressions.get<expr::Call>(id);
+                        for (auto operand : call.arguments) self(self, operand);
+                    }
+                };
+                collect(collect, unary.operand);
+                if (packs.empty())
                     return std::unexpected(core::Error {core::ErrorCode::SemanticError, argument.span, "argument expansion requires a function parameter pack"});
-                for (auto element : found->second) {
-                    auto reference = context.expressions.emplace<frontend::ast::expr::Reference>(
-                        argument.span, frontend::ast::expr::Reference{element});
-                    if (marker != frontend::Token::Kind::none)
-                        reference = context.expressions.emplace<frontend::ast::expr::Unary>(
-                            argument.span, frontend::ast::expr::Unary{marker, reference});
-                    expanded.push_back(reference);
-                }
+                const auto count = build.parameter_packs.at(packs.front()).size();
+                for (auto name : packs)
+                    if (build.parameter_packs.at(name).size() != count)
+                        return std::unexpected(core::Error {core::ErrorCode::SemanticError, argument.span, "pack expansion lengths disagree"});
+                const auto substitute = [&](auto&& self, Expression::ID id, usize index) -> Expression::ID {
+                    if (id.kind == context.expressions.kind<expr::Reference>()) {
+                        auto ref = context.expressions.get<expr::Reference>(id);
+                        if (const auto pack = build.parameter_packs.find(ref.name); pack != build.parameter_packs.end()) {
+                            ref.name = pack->second[index];
+                            return context.expressions.emplace<expr::Reference>(id.span, ref);
+                        }
+                    } else if (id.kind == unary_kind) {
+                        auto value = context.expressions.get<expr::Unary>(id);
+                        value.operand = self(self, value.operand, index);
+                        return context.expressions.emplace<expr::Unary>(id.span, value);
+                    } else if (id.kind == context.expressions.kind<expr::Binary>()) {
+                        auto value = context.expressions.get<expr::Binary>(id);
+                        value.left = self(self, value.left, index);
+                        value.right = self(self, value.right, index);
+                        return context.expressions.emplace<expr::Binary>(id.span, value);
+                    } else if (id.kind == context.expressions.kind<expr::Call>()) {
+                        auto value = context.expressions.get<expr::Call>(id);
+                        for (auto& operand : value.arguments) operand = self(self, operand, index);
+                        return context.expressions.emplace<expr::Call>(id.span, value);
+                    }
+                    return id;
+                };
+                for (usize index = 0; index < count; ++index)
+                    expanded.push_back(substitute(substitute, unary.operand, index));
                 continue;
             }
         }
@@ -165,6 +195,7 @@ core::Result<Value::ID> ast_lowerer::lower_call_expression(FunctionBuild& build,
             return lower_explicit_destruction(build, call, expression.span);
         }
         std::optional<LValue> resolved_receiver;
+        bool owned_receiver = false;
         if (call.indirect_receiver) {
             auto receiver = lower_arrow_receiver(build, call.receiver, expression.span);
             if (!receiver) return std::unexpected(receiver.error());
@@ -183,12 +214,22 @@ core::Result<Value::ID> ast_lowerer::lower_call_expression(FunctionBuild& build,
                 resolved_receiver = *receiver;
             } else if (type.pointer_depth == 1) {
                 const bool readonly = type.reference_access == 1;
-                --type.pointer_depth;
+                type.remove_pointers();
                 type.reference_access = 0;
                 resolved_receiver = LValue{*value, type, readonly};
             } else {
                 return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "member call requires an object receiver"});
             }
+        }
+        if (!resolved_receiver) {
+            auto value = lower_expression(build, call.receiver);
+            if (!value) return value;
+            if (!*value) return std::unexpected(core::Error {core::ErrorCode::SemanticError, expression.span, "receiver requires an object"});
+            const auto type = build.value_types.at(*value);
+            owned_receiver = !type.reference_access && !type.pointer_depth && !build.designated_values.contains(*value);
+            auto receiver = operator_receiver(build, *value, expression.span);
+            if (!receiver) return std::unexpected(receiver.error());
+            resolved_receiver = *receiver;
         }
         // A field holding a callable pointer uses the same indirect-call
         // operation as a local pointer, rather than member overload lookup.
@@ -222,7 +263,7 @@ core::Result<Value::ID> ast_lowerer::lower_call_expression(FunctionBuild& build,
                 return lower_member_call(build, invocation, expression.span, {}, {}, {}, false, *field);
             }
         }
-        return lower_member_call(build, call, expression.span, {}, {}, {}, false, resolved_receiver);
+        return lower_member_call(build, call, expression.span, {}, {}, {}, false, resolved_receiver, owned_receiver);
     }
 
     if (!call.explicit_template_list) {
@@ -316,7 +357,7 @@ core::Result<Value::ID> ast_lowerer::lower_call_expression(FunctionBuild& build,
             argument_types.push_back(info->location.type);
             continue;
         }
-        if (argument.kind == integer_kind || argument.kind == nullptr_kind || info->function_name) {
+        if (frontend::ast::is_meta_numeric(context, argument) || argument.kind == nullptr_kind || info->function_name) {
             argument_types.push_back(Type{});
             continue;
         }
@@ -379,6 +420,10 @@ core::Result<Value::ID> ast_lowerer::lower_call_expression(FunctionBuild& build,
     }
     std::vector<Type> explicit_types;
     for (auto syntax : call.explicit_arguments) {
+        if (const auto* argument = type_syntax(syntax); argument && argument->kind == frontend::ast::TypeSyntax::Kind::ValueLiteral) {
+            explicit_types.push_back({});
+            continue;
+        }
         auto type = resolve_body_type(build, syntax, expression.span);
         if (!type) return std::unexpected(type.error());
         explicit_types.push_back(*type);
@@ -390,6 +435,7 @@ core::Result<Value::ID> ast_lowerer::lower_call_expression(FunctionBuild& build,
 
     const CandidateMatch& selected = candidates->front();
     const auto& selected_function = function(selected.declaration);
+    if (selected_function.deleted) return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "selected function is deleted"});
     sources.mark(expression.span, call.source_name, core::SemanticKind::function, false,
         sources.declaration_name(selected_function.span, selected_function.name, core::SemanticKind::function));
     const auto& selected_parameters = context.parameter_lists.at(selected_function.parameters.index());

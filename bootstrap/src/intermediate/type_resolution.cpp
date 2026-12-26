@@ -7,6 +7,8 @@
 #include "frontend/source.hpp"
 #include "frontend/ast/expr/nullptr.hpp"
 #include "frontend/ast/expr/integer.hpp"
+#include "frontend/ast/expr/numeric.hpp"
+#include "frontend/ast/expr/reference.hpp"
 #include "frontend/ast/decl/variable.hpp"
 
 #include <algorithm>
@@ -77,7 +79,7 @@ bool ast_lowerer::is_integer_type(Type type) const {
     case frontend::Token::Kind::kw_usize:
     case frontend::Token::Kind::kw_char:
     case frontend::Token::Kind::kw_wchar:
-    case frontend::Token::Kind::kw_wwchar:
+    case frontend::Token::Kind::kw_dchar:
         return true;
     default:
         return false;
@@ -88,7 +90,7 @@ bool ast_lowerer::is_void_type(Type type) const {
     return type.pointer_depth == 0 && builtin_kind(type) == frontend::Token::Kind::kw_void;
 }
 
-std::optional<usize> ast_lowerer::implicit_conversion_rank(Type source, Type target) const {
+std::optional<usize> ast_lowerer::implicit_conversion_rank(Type source, Type target) {
     // Exact match (0), promotion (1), conversion (2), user-defined conversion (3).
     if (source == target) return 0;
     if (source.reference_access || target.reference_access) return std::nullopt;
@@ -105,17 +107,27 @@ std::optional<usize> ast_lowerer::implicit_conversion_rank(Type source, Type tar
         }
     }
     const auto boolean = builtin_type(frontend::Token::Kind::kw_bool);
+    if (source == boolean || target == boolean) return std::nullopt;
     const auto* source_definition = program.find(source.class_type);
     if (!source.pointer_depth && source_definition && source_definition->unscoped_enum) {
+        const auto* target_definition = program.find(target.class_type);
+        if (target_definition && (target_definition->scoped_enum || target_definition->unscoped_enum)) return std::nullopt;
         if (target == builtin_type(source_definition->builtin_type)) return 1;
-        if (target == boolean) return 2;
         if (is_integer_type(target)) return 2;
     }
-    if (target == boolean && (source.pointer_depth || is_integer_type(source))) return 2;
     const auto* definition = program.find(source.class_type);
     const bool function_pointer = definition && definition->function_signature && source.pointer_depth == 1;
-    if (!function_pointer && source.pointer_depth > 0 && target.pointer_depth == 1 &&
-        builtin_kind(target) == frontend::Token::Kind::kw_void) return 2;
+    if (source.pointer_depth && target.pointer_depth) {
+        if (source.class_type == target.class_type && source.pointer_depth == target.pointer_depth &&
+            (target.mutable_pointers & ~source.mutable_pointers) == 0) return 0;
+        if (!function_pointer && target.pointer_depth == 1 && builtin_kind(target) == frontend::Token::Kind::kw_void &&
+            (!target.mutable_pointee() || source.mutable_pointee())) return 2;
+    }
+    if (!source.pointer_depth && source_definition && source_definition->declaration.index &&
+        source_definition->builtin_type == frontend::Token::Kind::none) {
+        auto conversion = select_conversion_function(source, target, source_definition->span, true);
+        if (conversion && *conversion) return 3;
+    }
     return std::nullopt;
 }
 
@@ -212,12 +224,13 @@ core::Result<std::optional<bool>> ast_lowerer::global_mutability(IdentifierTable
                     return std::unexpected(core::Error{core::ErrorCode::SemanticError, use, "circular mutability source"});
                 const auto& variable = context.declarations.get<frontend::ast::decl::Variable>(global.declaration);
                 const auto* syntax = type_syntax(variable.type);
-                if (syntax && syntax->qualifier == K::kw_auto) {
+                if (syntax && syntax->qualifier == K::kw_auto &&
+                    !(syntax->pointer_depth && syntax->reference_kind == K::none)) {
                     visited.push_back(global.name);
                     return self(self, syntax->qualifier_source, global.name, global.declaration.span);
                 }
-                return std::optional<bool>{!syntax || (syntax->qualifier != K::kw_const &&
-                    (syntax->reference_kind != K::punc_ampersand || syntax->qualifier == K::kw_mut))};
+                return std::optional<bool>{!syntax || (syntax->pointer_depth && syntax->reference_kind == K::none) ||
+                    (syntax->qualifier != K::kw_const && (syntax->reference_kind != K::punc_ampersand || syntax->qualifier == K::kw_mut))};
             }
             if (scope.empty()) break;
             scope.resize(scope.size() - 2);
@@ -239,8 +252,12 @@ std::vector<std::pair<IdentifierTable::Symbol, bool>> ast_lowerer::lexical_mutab
     };
     const auto this_name = sources.identifier_table().intern("this");
     for (const auto& scope : build.scopes)
-        for (const auto& binding : scope)
+        for (const auto& binding : scope) {
             set(binding.name, binding.name == this_name ? !build.readonly_receiver : !binding.readonly);
+            if (binding.name && binding.type.pointer_depth)
+                set(sources.identifier_table().intern("*" + std::string(sources.identifier_table().find(binding.name))),
+                    binding.type.mutable_pointee());
+        }
     return result;
 }
 
@@ -281,14 +298,19 @@ core::Result<Type> ast_lowerer::resolve_type(frontend::ast::Type::ID type, TypeS
         resolved->reference_access = 3;
     } else if (syntax->reference_kind == K::punc_ampersand) {
         resolved->reference_access = *mut ? 2 : 1;
+    } else if (syntax->pointer_depth && syntax->qualifier != K::none && resolved->pointer_depth) {
+        if (resolved->pointer_depth > 64)
+            return std::unexpected(core::Error {core::ErrorCode::UnsupportedFeature, span, "qualified pointer depth exceeds representation"});
+        resolved->set_mutable_pointee(*mut);
     }
     return resolved;
 }
 
 usize ast_lowerer::expanded_parameter_count(const frontend::ast::ParameterList& list, TypeSubstitution substitution) const {
-    if (list.types.empty()) return 0;
-    const auto* syntax = type_syntax(list.types.back());
-    if (!syntax || !syntax->pack_expansion) return list.types.size();
+    const frontend::ast::TypeSyntax* syntax = nullptr;
+    for (auto type : list.types)
+        if (const auto* part = type_syntax(type); part && part->pack_expansion) { syntax = part; break; }
+    if (!syntax) return list.types.size();
     for (usize i = 0; i < substitution.parameters.size() && i < substitution.arguments.size(); ++i)
         if (substitution.parameters[i].name == syntax->name && substitution.arguments[i].kind == TemplateArgument::Kind::Pack)
             return list.types.size() - 1 + substitution.arguments[i].elements.size();
@@ -299,12 +321,17 @@ core::Result<Type> ast_lowerer::resolve_parameter_at(const frontend::ast::Parame
     usize index, TypeSubstitution substitution, SourceSpan span) {
     if (list.types.empty())
         return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "parameter index is out of range"});
-    const usize last = list.types.size() - 1;
-    const auto* syntax = type_syntax(list.types.back());
-    if (index < last || !syntax || !syntax->pack_expansion) {
-        if (index >= list.types.size())
-            return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "parameter index is out of range"});
-        return resolve_type(list.types[index], substitution, span);
+    usize last = 0;
+    const frontend::ast::TypeSyntax* syntax = nullptr;
+    for (; last < list.types.size(); ++last)
+        if (const auto* part = type_syntax(list.types[last]); part && part->pack_expansion) { syntax = part; break; }
+    const auto count = expanded_parameter_count(list, substitution);
+    if (index >= count)
+        return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "parameter index is out of range"});
+    const usize elements = syntax ? count - (list.types.size() - 1) : 0;
+    if (!syntax || index < last || index >= last + elements) {
+        const auto ordinary = syntax && index >= last ? index - elements + 1 : index;
+        return resolve_type(list.types[ordinary], substitution, span);
     }
     using K = frontend::Token::Kind;
     if (syntax->kind == frontend::ast::TypeSyntax::Kind::TemplateParameter && syntax->qualifier != K::kw_auto) {
@@ -318,6 +345,8 @@ core::Result<Type> ast_lowerer::resolve_parameter_at(const frontend::ast::Parame
             if (syntax->reference_kind == K::punc_dollar) resolved->reference_access = 3;
             else if (syntax->reference_kind == K::punc_ampersand)
                 resolved->reference_access = syntax->qualifier == K::kw_mut ? 2 : 1;
+            else if (syntax->pointer_depth && syntax->qualifier != K::none)
+                resolved->set_mutable_pointee(syntax->qualifier == K::kw_mut);
             return resolved;
         }
     }
@@ -370,6 +399,25 @@ core::Result<Type> ast_lowerer::resolve_storage_type(frontend::ast::Type::ID typ
             [](const auto& suffix) { return suffix.kind == K::punc_lbracket; });
         if (has_index) {
             return resolve_indexed_type(type, syntax, substitution, use_span);
+        }
+        if (syntax.kind == frontend::ast::TypeSyntax::Kind::Transport) {
+            std::vector<Type> parts;
+            for (auto part : syntax.template_arguments) {
+                auto resolved = resolve_type(part, substitution, use_span);
+                if (!resolved) return resolved;
+                if (!parts.empty()) {
+                    if (is_void_type(*resolved) || resolved->reference_access ||
+                        std::find(parts.begin(), parts.end(), *resolved) != parts.end())
+                        return std::unexpected(core::Error {core::ErrorCode::SemanticError, use_span, "invalid or overlapping function failure type"});
+                    const auto* ordinary = program.find(parts.front().class_type);
+                    if (ordinary && ordinary->result_type &&
+                        std::find(ordinary->result_alternatives.begin(), ordinary->result_alternatives.end(), *resolved) != ordinary->result_alternatives.end())
+                        return std::unexpected(core::Error {core::ErrorCode::SemanticError, use_span, "overlapping function result and failure interfaces"});
+                }
+                parts.push_back(*resolved);
+            }
+            auto name = sources.identifier_table().intern("$failure." + std::to_string(program.classes.size()));
+            return Type {program.register_result_type(std::move(parts), name, true), syntax.pointer_depth};
         }
         if (syntax.kind == frontend::ast::TypeSyntax::Kind::Union) {
             std::vector<Type> parts;
@@ -487,9 +535,17 @@ core::Result<Type> ast_lowerer::resolve_storage_type(frontend::ast::Type::ID typ
                     if (parameter.pack) {
                         TemplateArgument pack{.kind = TemplateArgument::Kind::Pack};
                         for (usize j = argument_index; j < syntax.template_arguments.size(); ++j) {
-                            auto arg = resolve_type(syntax.template_arguments[j], substitution, use_span);
-                            if (!arg) return arg;
-                            pack.elements.push_back({.kind = TemplateArgument::Kind::Type, .type = canonical_type(*arg)});
+                            if (parameter.kind == frontend::ast::TemplateParameterList::Parameter::Kind::Value) {
+                                auto expected = resolve_type(parameter.value_type, {bindings, alias_parameters}, alias_match->span);
+                                if (!expected) return expected;
+                                auto arg = resolve_value_argument(syntax.template_arguments[j], *expected, substitution, use_span);
+                                if (!arg) return std::unexpected(arg.error());
+                                pack.elements.push_back(std::move(*arg));
+                            } else {
+                                auto arg = resolve_type(syntax.template_arguments[j], substitution, use_span);
+                                if (!arg) return arg;
+                                pack.elements.push_back({.kind = TemplateArgument::Kind::Type, .type = canonical_type(*arg)});
+                            }
                         }
                         bindings.push_back(std::move(pack));
                     } else if (parameter.kind == frontend::ast::TemplateParameterList::Parameter::Kind::Value) {
@@ -611,9 +667,69 @@ core::Result<Type> ast_lowerer::resolve_storage_type(frontend::ast::Type::ID typ
                 if (class_parameters[index].pack && !current_specialization) {
                     TemplateArgument pack{.kind = TemplateArgument::Kind::Pack};
                     for (usize element = index; element < syntax.template_arguments.size(); ++element) {
-                        auto argument = resolve_type(syntax.template_arguments[element], substitution, use_span);
-                        if (!argument) return std::unexpected(argument.error());
-                        pack.elements.push_back(TemplateArgument{.kind = TemplateArgument::Kind::Type, .type = canonical_type(*argument)});
+                        const auto* expanded = type_syntax(syntax.template_arguments[element]);
+                        if (expanded && expanded->pack_expansion) {
+                            std::vector<usize> packs;
+                            const auto add_pack = [&](IdentifierTable::Symbol name) {
+                                for (usize p = 0; p < substitution.parameters.size() && p < substitution.arguments.size(); ++p)
+                                    if (substitution.parameters[p].name == name && substitution.arguments[p].kind == TemplateArgument::Kind::Pack &&
+                                        std::find(packs.begin(), packs.end(), p) == packs.end()) packs.push_back(p);
+                            };
+                            const auto collect_value = [&](auto&& self, frontend::ast::Expression::ID id) -> void {
+                                using namespace frontend::ast;
+                                if (id.kind == context.expressions.kind<expr::Reference>())
+                                    add_pack(context.expressions.get<expr::Reference>(id).name);
+                                else if (id.kind == context.expressions.kind<expr::Unary>())
+                                    self(self, context.expressions.get<expr::Unary>(id).operand);
+                                else if (id.kind == context.expressions.kind<expr::Binary>()) {
+                                    const auto b = context.expressions.get<expr::Binary>(id);
+                                    self(self, b.left); self(self, b.right);
+                                }
+                            };
+                            const auto collect = [&](auto&& self, frontend::ast::Type::ID id) -> void {
+                                const auto* part = type_syntax(id);
+                                if (!part) return;
+                                add_pack(part->name);
+                                if (part->value_pattern.kind) collect_value(collect_value, part->value_pattern);
+                                for (auto nested : part->template_arguments) self(self, nested);
+                            };
+                            collect(collect, syntax.template_arguments[element]);
+                            if (packs.empty()) return std::unexpected(core::Error{core::ErrorCode::SemanticError, use_span, "expansion requires a matching parameter pack"});
+                            const auto count = substitution.arguments[packs.front()].elements.size();
+                            for (auto p : packs)
+                                if (substitution.arguments[p].elements.size() != count)
+                                    return std::unexpected(core::Error{core::ErrorCode::SemanticError, use_span, "pack expansion lengths disagree"});
+                            auto pattern = *expanded;
+                            pattern.pack_expansion = false;
+                            const auto pattern_id = context.type_syntax.add(std::move(pattern));
+                            const auto element_type = context.types.add_dependent({pattern_id});
+                            auto bindings = std::vector<TemplateArgument>(substitution.arguments.begin(), substitution.arguments.end());
+                            for (usize n = 0; n < count; ++n) {
+                                for (auto p : packs) bindings[p] = substitution.arguments[p].elements[n];
+                                TypeSubstitution individual{bindings, substitution.parameters, substitution.owner_class, substitution.mutabilities};
+                                if (class_parameters[index].kind == frontend::ast::TemplateParameterList::Parameter::Kind::Value) {
+                                    auto expected = resolve_type(class_parameters[index].value_type, {key.template_arguments, class_parameters}, use_span);
+                                    if (!expected) return std::unexpected(expected.error());
+                                    auto value = resolve_value_argument(element_type, *expected, individual, use_span);
+                                    if (!value) return std::unexpected(value.error());
+                                    pack.elements.push_back(std::move(*value));
+                                } else {
+                                    auto type = resolve_type(element_type, individual, use_span);
+                                    if (!type) return std::unexpected(type.error());
+                                    pack.elements.push_back(TemplateArgument{.type = canonical_type(*type)});
+                                }
+                            }
+                        } else if (class_parameters[index].kind == frontend::ast::TemplateParameterList::Parameter::Kind::Value) {
+                            auto expected = resolve_type(class_parameters[index].value_type, {key.template_arguments, class_parameters}, use_span);
+                            if (!expected) return std::unexpected(expected.error());
+                            auto argument = resolve_value_argument(syntax.template_arguments[element], *expected, substitution, use_span);
+                            if (!argument) return std::unexpected(argument.error());
+                            pack.elements.push_back(std::move(*argument));
+                        } else {
+                            auto argument = resolve_type(syntax.template_arguments[element], substitution, use_span);
+                            if (!argument) return std::unexpected(argument.error());
+                            pack.elements.push_back(TemplateArgument{.kind = TemplateArgument::Kind::Type, .type = canonical_type(*argument)});
+                        }
                     }
                     key.template_arguments.push_back(std::move(pack));
                 } else if (index < syntax.template_arguments.size() &&
@@ -695,6 +811,50 @@ core::Result<TemplateArgument> ast_lowerer::resolve_value_argument(frontend::ast
                 return error("value template argument has the wrong type");
             }
         return error("unbound value template parameter");
+    }
+    if (syntax->kind == S::Kind::ValuePattern) {
+        using namespace frontend::ast;
+        const auto evaluate = [&](auto&& self, Expression::ID id) -> frontend::NumericLiteral {
+            if (id.kind == context.expressions.kind<expr::Integer>())
+                return frontend::NumericLiteral::parse(std::string(sources.identifier_table().find(context.expressions.get<expr::Integer>(id).digits)));
+            if (id.kind == context.expressions.kind<expr::Reference>()) {
+                const auto name = context.expressions.get<expr::Reference>(id).name;
+                for (usize i = 0; i < substitution.parameters.size() && i < substitution.arguments.size(); ++i) {
+                    const auto& value = substitution.arguments[i];
+                    if (substitution.parameters[i].name != name || value.kind != TemplateArgument::Kind::Value) continue;
+                    auto type = materialize_type(value.type, span);
+                    if (!type) throw std::invalid_argument("invalid value parameter type");
+                    const auto [bits, signed_type] = frontend::numeric_integer_kind(builtin_kind(*type));
+                    if (!bits) throw std::invalid_argument("value pattern requires an integral parameter");
+                    llvm::APInt number(bits, 0);
+                    for (usize n = 0; n < value.value.size(); ++n)
+                        number = number | llvm::APInt(bits, value.value[n]).shl(static_cast<unsigned>(n * 8));
+                    return frontend::NumericLiteral::integer(bits + 1, signed_type ? number.sext(bits + 1) : number.zext(bits + 1));
+                }
+                throw std::invalid_argument("unbound value parameter");
+            }
+            if (id.kind == context.expressions.kind<expr::Unary>()) {
+                const auto u = context.expressions.get<expr::Unary>(id);
+                return self(self, u.operand).unary(u.operation);
+            }
+            if (id.kind == context.expressions.kind<expr::Binary>()) {
+                const auto b = context.expressions.get<expr::Binary>(id);
+                return self(self, b.left).binary(b.operation, self(self, b.right));
+            }
+            throw std::invalid_argument("value pattern is not an integral constant expression");
+        };
+        try {
+            const auto [bits, signed_type] = frontend::numeric_integer_kind(builtin_kind(expected));
+            auto number = evaluate(evaluate, syntax->value_pattern);
+            number.converted_integer(bits, signed_type);
+            auto value = number.integral();
+            if (number.width < bits) value = value.sext(bits);
+            else if (number.width > bits) value = value.trunc(bits);
+            TemplateArgument result{.kind = TemplateArgument::Kind::Value, .type = canonical_type(expected)};
+            for (unsigned n = 0; n < bits; n += 8)
+                result.value.push_back(static_cast<u08>((bits == 8 ? value : value.ashr(n).trunc(8)).getZExtValue()));
+            return result;
+        } catch (const std::exception& exception) { return error(exception.what()); }
     }
     if (syntax->kind != S::Kind::ValueLiteral) return error("expected a compile-time value");
     std::string digits(sources.identifier_table().find(syntax->name));
@@ -951,14 +1111,10 @@ core::Result<ast_lowerer::ClassSelection> ast_lowerer::select_class_specializati
 }
 
 core::Result<Type> ast_lowerer::resolve_function_result(const frontend::ast::decl::Function& declaration,
-    TypeSubstitution substitution, SourceSpan use_span) {
+    TypeSubstitution substitution, SourceSpan use_span, const std::vector<Type>* provisional) {
     auto mutabilities = signature_mutabilities(declaration, substitution.mutabilities);
     if (!mutabilities) return std::unexpected(mutabilities.error());
     substitution.mutabilities = *mutabilities;
-    if (declaration.return_alternatives.empty()) {
-        return builtin_type(frontend::Token::Kind::kw_void);
-    }
-
     std::vector<Type> alternatives;
     alternatives.reserve(declaration.return_alternatives.size());
     for (frontend::ast::Type::ID result_type : declaration.return_alternatives) {
@@ -967,7 +1123,7 @@ core::Result<Type> ast_lowerer::resolve_function_result(const frontend::ast::dec
             return std::unexpected(resolved.error());
         }
         const auto* definition = program.find(resolved->class_type);
-        if (!resolved->pointer_depth && definition && definition->array_count) {
+        if (!resolved->pointer_depth && definition && definition->array_element.class_type) {
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, use_span, "function cannot return an array type"});
         }
         if (!resolved->pointer_depth && definition && definition->result_type)
@@ -975,12 +1131,23 @@ core::Result<Type> ast_lowerer::resolve_function_result(const frontend::ast::dec
         else alternatives.push_back(*resolved);
     }
 
-    if (alternatives.size() == 1) {
-        return alternatives.front();
-    }
     for (usize i = 0; i < alternatives.size(); ++i)
         if (std::find(alternatives.begin(), alternatives.begin() + i, alternatives[i]) != alternatives.begin() + i)
             return std::unexpected(core::Error {core::ErrorCode::SemanticError, use_span, "duplicate tagged-union alternative"});
+    if (declaration.infer_results) {
+        if (!provisional) {
+            auto state = infer_interfaces(declaration, substitution, use_span);
+            if (!state) return std::unexpected(state.error());
+            if ((*state)->active && (*state)->ordinary.empty() && alternatives.empty())
+                return std::unexpected(core::Error {core::ErrorCode::SemanticError, use_span, "recursive result inference requires a concrete seed"});
+            provisional = &(*state)->ordinary;
+        }
+        for (auto type : *provisional)
+            if (std::find(alternatives.begin(), alternatives.end(), type) == alternatives.end())
+                alternatives.push_back(type);
+    }
+    if (alternatives.empty()) return builtin_type(frontend::Token::Kind::kw_void);
+    if (alternatives.size() == 1) return alternatives.front();
 
     const IdentifierTable::Symbol result_name = sources.identifier_table().intern(
         "$result." + std::to_string(program.classes.size()));
@@ -988,9 +1155,138 @@ core::Result<Type> ast_lowerer::resolve_function_result(const frontend::ast::dec
     return Type{result_id, 0};
 }
 
+void ast_lowerer::include_inferred_result(FunctionBuild& build, Type type) {
+    if (!build.result_probe) return;
+    if (const auto* definition = program.find(type.class_type); definition && definition->result_type &&
+        !definition->failure_transport && !type.pointer_depth) {
+        const auto alternatives = definition->result_alternatives;
+        for (auto part : alternatives) include_inferred_result(build, part);
+        return;
+    }
+    if (std::find(build.result_probe->begin(), build.result_probe->end(), type) == build.result_probe->end()) {
+        build.result_probe->push_back(type);
+        ++inference_generation;
+    }
+}
+
+core::Result<void> ast_lowerer::include_inferred_failure(FunctionBuild& build, Type type, SourceSpan span) {
+    if (std::find(build.failure_types.begin(), build.failure_types.end(), type) != build.failure_types.end()) return {};
+    if (!build.failure_probe || is_void_type(type) || type.reference_access)
+        return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "invalid inferred failure payload"});
+    build.failure_types.push_back(type);
+    if (std::find(build.failure_probe->begin(), build.failure_probe->end(), type) == build.failure_probe->end()) {
+        build.failure_probe->push_back(type);
+        ++inference_generation;
+    }
+    auto alternatives = build.failure_types;
+    alternatives.insert(alternatives.begin(), build.ordinary_return_type);
+    const auto name = sources.identifier_table().intern("$failure." + std::to_string(program.classes.size()));
+    build.function.return_type = Type {program.register_result_type(std::move(alternatives), name, true), 0};
+    return {};
+}
+
+core::Result<void> ast_lowerer::probe_failure_set(const InstanceKey& key, FailureInference& state, SourceSpan span) {
+    if (state.active || state.stable || state.round == inference_round) return {};
+    if (cancellation.stop_requested())
+        return std::unexpected(core::Error {core::ErrorCode::UnsupportedFeature, span, "compilation cancelled"});
+    state.active = true;
+    state.round = inference_round;
+    struct Active {
+        bool& active;
+        ~Active() { active = false; }
+    } active {state.active};
+
+    // Probe with normal overload, construction and expression lowering. Keep
+    // canonical types, but discard all executable IR and storage allocated by
+    // the probe. No provisional transport may escape into executable code.
+    const auto saved_functions = program.functions.size();
+    const auto saved_globals = program.globals.size();
+    const auto saved_named = program.named_storage.size();
+    const auto saved_startup = program.startup_functions.size();
+    auto saved_slots = instance_to_function;
+    auto saved_tls = program.thread_local_slots;
+    auto saved_accessors = program.thread_local_accessors;
+    auto saved_lambdas = lambda_closures;
+    const auto saved_warnings = diagnostics.warnings.size();
+    const auto saved_information = diagnostics.information.size();
+    auto [request, inserted] = instantiator.request(key, span);
+    static_cast<void>(inserted);
+    const auto& declaration = function(frontend::ast::decl::Function::ID {static_cast<u32>(key.declaration.index.index() + 1)});
+    auto result = lower_instance(request, declaration.infer_failures ? &state.inferred : nullptr,
+        declaration.infer_results ? &state.ordinary : nullptr);
+    program.functions.resize(saved_functions);
+    program.globals.resize(saved_globals);
+    program.named_storage.resize(saved_named);
+    program.startup_functions.resize(saved_startup);
+    program.thread_local_slots = std::move(saved_tls);
+    program.thread_local_accessors = std::move(saved_accessors);
+    instance_to_function = std::move(saved_slots);
+    lambda_closures = std::move(saved_lambdas);
+    diagnostics.warnings.resize(saved_warnings);
+    diagnostics.information.resize(saved_information);
+    return result;
+}
+
+core::Result<std::vector<Type>> ast_lowerer::infer_failure_set(const frontend::ast::decl::Function& declaration,
+    TypeSubstitution substitution, SourceSpan span) {
+    auto state = infer_interfaces(declaration, substitution, span);
+    if (!state) return std::unexpected(state.error());
+    return (*state)->inferred;
+}
+
+core::Result<ast_lowerer::FailureInference*> ast_lowerer::infer_interfaces(const frontend::ast::decl::Function& declaration,
+    TypeSubstitution substitution, SourceSpan span) {
+    if (!declaration.body.kind)
+        return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "inferred failure interface requires a definition"});
+    InstanceKey key {};
+    key.declaration = {context.declarations.kind<frontend::ast::decl::Function>(),
+        frontend::ast::Declaration::Index {static_cast<u32>(declaration.id.index() + 1)}};
+    key.definition_lookup = {declaration.span.file, declaration.span.offset};
+    usize owner_count = 0;
+    if (declaration.owner_class) {
+        const auto& owner = context.declarations.pool<frontend::ast::decl::Class>().at(declaration.owner_class.index());
+        owner_count = context.template_parameter_lists.at(owner.template_parameters.index()).parameters.size();
+    }
+    if (owner_count > substitution.arguments.size())
+        return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "missing owner arguments for inferred failure interface"});
+    key.owner_arguments.assign(substitution.arguments.begin(), substitution.arguments.begin() + owner_count);
+    key.template_arguments.assign(substitution.arguments.begin() + owner_count, substitution.arguments.end());
+    key.mutabilities.assign(substitution.mutabilities.begin(), substitution.mutabilities.end());
+    if (!key.owner_arguments.empty() || !key.template_arguments.empty()) {
+        const auto lookup = usage_lookup(span);
+        key.usage_lookup = {lookup.file, lookup.offset};
+    }
+
+    auto& state = inferred_failures[key];
+    if (state.active || state.stable) return &state;
+    if (inference_running) {
+        auto result = probe_failure_set(key, state, span);
+        if (!result) return std::unexpected(result.error());
+        return &state;
+    }
+
+    inference_running = true;
+    struct Running {
+        bool& value;
+        ~Running() { value = false; }
+    } running {inference_running};
+    // Recursive dependencies first observe their accumulated lower bound.
+    // Revisit the graph whenever any probe discovers another payload type.
+    for (;;) {
+        ++inference_round;
+        const auto previous = inference_generation;
+        auto result = probe_failure_set(key, state, span);
+        if (previous != inference_generation) continue;
+        if (!result) return std::unexpected(result.error());
+        for (auto& [instance, entry] : inferred_failures)
+            if (entry.round == inference_round && !entry.active) entry.stable = true;
+        return &state;
+    }
+}
+
 core::Result<Type> ast_lowerer::resolve_transport(const frontend::ast::decl::Function& declaration,
-    Type ordinary, TypeSubstitution substitution, SourceSpan span) {
-    if (declaration.failure_types.empty()) return ordinary;
+    Type ordinary, TypeSubstitution substitution, SourceSpan span, const std::vector<Type>* provisional) {
+    if (declaration.failure_types.empty() && !declaration.infer_failures) return ordinary;
     auto mutabilities = signature_mutabilities(declaration, substitution.mutabilities);
     if (!mutabilities) return std::unexpected(mutabilities.error());
     substitution.mutabilities = *mutabilities;
@@ -1015,6 +1311,25 @@ core::Result<Type> ast_lowerer::resolve_transport(const frontend::ast::decl::Fun
                 return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "failure payload must be a complete object type"});
         }
         alternatives.push_back(*type);
+    }
+    if (declaration.infer_failures) {
+        auto inferred = provisional ? core::Result<std::vector<Type>> {*provisional} :
+            infer_failure_set(declaration, substitution, span);
+        if (!inferred) return std::unexpected(inferred.error());
+        for (auto type : *inferred) {
+            if (is_void_type(type) || type.reference_access)
+                return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "inferred failure payload must be an object type"});
+            if (std::find(alternatives.begin() + 1, alternatives.end(), type) == alternatives.end())
+                alternatives.push_back(type);
+        }
+    }
+    if (alternatives.size() == 1) return ordinary;
+    const auto* ordinary_definition = program.find(ordinary.class_type);
+    for (auto payload = alternatives.begin() + 1; payload != alternatives.end(); ++payload) {
+        if (*payload == ordinary || (ordinary_definition && ordinary_definition->result_type &&
+            std::find(ordinary_definition->result_alternatives.begin(), ordinary_definition->result_alternatives.end(), *payload) !=
+                ordinary_definition->result_alternatives.end()))
+            return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "ordinary result and raised failure interfaces must be disjoint"});
     }
     // The transport wraps the entire ordinary result in slot zero. Call-site
     // metadata distinguishes a raised outcome from an ordinary tagged union.

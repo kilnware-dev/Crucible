@@ -28,7 +28,7 @@ bool supported(Token::Kind kind) {
     switch (kind) {
     case K::kw_void:case K::kw_bool:case K::kw_i08:case K::kw_i16:case K::kw_i32:case K::kw_i64:case K::kw_i128:
     case K::kw_u08:case K::kw_u16:case K::kw_u32:case K::kw_u64:case K::kw_u128:
-    case K::kw_ptrdiff:case K::kw_usize:case K::kw_f32:case K::kw_f64:case K::kw_char:case K::kw_wchar:case K::kw_wwchar:
+    case K::kw_ptrdiff:case K::kw_usize:case K::kw_f32:case K::kw_f64:case K::kw_char:case K::kw_wchar:case K::kw_dchar:
         return true;
     default:return false;
     }

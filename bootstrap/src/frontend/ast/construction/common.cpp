@@ -65,13 +65,30 @@ IdentifierTable::Symbol ast_builder::build_state::qualify_symbol(IdentifierTable
     return sources.identifier_table().intern(prefix + std::string(spelling));
 }
 
+IdentifierTable::Symbol ast_builder::build_state::local_type_name(IdentifierTable::Symbol name, SourceSpan use) {
+    const std::string spelling(sources.identifier_table().find(name));
+    const auto separator = spelling.find("::");
+    const auto head = std::string_view(spelling).substr(0, separator);
+    const LocalTypeName* selected = nullptr;
+    for (const auto& local : local_types) {
+        if (sources.identifier_table().find(local.name) != head || local.declaration.file != use.file ||
+            use.offset < local.declaration.offset || use.offset < local.scope.offset ||
+            use.offset - local.scope.offset >= local.scope.length) continue;
+        if (!selected || local.scope.length < selected->scope.length) selected = &local;
+    }
+    if (!selected) return name;
+    if (separator == std::string::npos) return selected->qualified;
+    return sources.identifier_table().intern(std::string(sources.identifier_table().find(selected->qualified)) + spelling.substr(separator));
+}
+
 bool ast_builder::build_state::established_scope(std::string_view name) {
+    if (name.starts_with("$local.")) return true;
     if (name.find("::") == std::string_view::npos) return true;
     const auto scope = name.substr(0, name.rfind("::"));
     // Primitive type-associated functions are supported by the bootstrap.
     for (const auto& entry : environment)
         if (entry.name == scope && (entry.namespace_declaration || entry.type_declaration)) return true;
-    for (const auto builtin : {"i08", "i16", "i32", "i64", "i128", "u08", "u16", "u32", "u64", "u128", "usize", "ptrdiff", "char", "bool", "f32", "f64"})
+    for (const auto builtin : {"i08", "i16", "i32", "i64", "i128", "u08", "u16", "u32", "u64", "u128", "usize", "ptrdiff", "char", "wchar", "dchar", "bool", "f32", "f64"})
         if (scope == builtin) return true;
     return false;
 }

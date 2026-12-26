@@ -12,7 +12,8 @@ core::Result<std::vector<Type>> ast_lowerer::default_construction_failures(Type 
         return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "capturing closure has no default constructor"});
     }
     const auto* definition = program.find(type.class_type);
-    if (definition && definition->array_count) {
+    if (definition && definition->array_element.class_type) {
+        if (!definition->array_count) return failures;
         return default_construction_failures(definition->array_element, span);
     }
     if (!definition || !definition->declaration.index || definition->result_type || definition->function_signature) {
@@ -25,13 +26,26 @@ core::Result<std::vector<Type>> ast_lowerer::default_construction_failures(Type 
         }
         definition = program.find(type.class_type);
     }
+    if (definition->untagged_union)
+        return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "untagged union default construction is unavailable"});
+    const auto stable_definition = *definition;
+    definition = &stable_definition;
     const auto& owner = context.declarations.pool<frontend::ast::decl::Class>().at(definition->declaration.index.index());
     const auto& parameters = context.template_parameter_lists.at(owner.template_parameters.index()).parameters;
     bool has_constructor = false;
     for (auto id : definition->methods) {
         const auto& method = function(id);
-        if (method.kind == frontend::ast::decl::Function::Kind::Constructor) has_constructor = true;
         const auto& ordinary_parameters = context.parameter_lists.at(method.parameters.index());
+        if (method.kind == frontend::ast::decl::Function::Kind::Constructor) {
+            bool special = false;
+            if (ordinary_parameters.types.size() == 1) {
+                auto source = resolve_type(ordinary_parameters.types.front(),
+                    {definition->template_arguments, parameters, owner.id}, method.span);
+                if (source) special = source->class_type == type.class_type && source->pointer_depth == 1 &&
+                    (source->reference_access == 1 || source->reference_access == 3);
+            }
+            if (!special) has_constructor = true;
+        }
         if (method.kind != frontend::ast::decl::Function::Kind::Constructor ||
             (!ordinary_parameters.types.empty() && (ordinary_parameters.defaults.size() != ordinary_parameters.types.size() || !ordinary_parameters.defaults.front().kind)) ||
             !context.template_parameter_lists.at(method.template_parameters.index()).parameters.empty()) {
@@ -214,6 +228,8 @@ core::Result<Value::ID> ast_lowerer::lower_generated_default(FunctionBuild& buil
         constructed.push_back({field.type, member_address});
     }
 
+    auto slots = initialize_virtual_slots(build, type, address, span);
+    if (!slots) return std::unexpected(slots.error());
     if (transport != ordinary) {
         complete_outcome(0, {});
         build.current_block = continuation;

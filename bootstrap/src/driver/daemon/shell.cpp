@@ -170,7 +170,6 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
     };
     std::cout<<"Crucible — "<<manifest.name<<" "<<manifest.version<<"\n";
     if (!manifest.description.empty())std::cout<<manifest.description<<"\n";
-    std::cout<<"Manifest: "<<path_text(manifest.file) << "\n";
     const auto library_target = [&](const std::string& name) { auto kind = manifest.targets.at(name).kind; return frontend::library::is_library(kind) || kind == backend::ArtifactKind::library_interface; };
     const auto source_contract = [&](const std::string& name) {
         const auto& definition = manifest.targets.at(name);
@@ -299,10 +298,8 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         return order;
     };
     const auto start_profile = [&]{
-        std::cout<<"Profile: "<<profile<<" | Platform: "<<platform<<" | Output: "<<path_text(build_root()) << std::endl;
         // Local library targets establish their interfaces before consumers.
         for (const auto& [name, target]:manifest.targets)if (library_target(name)) {
-            std::cout<<"[startup] Opening "<<name<<std::endl;
             open(name);
         }
         // The background worker resolves prerequisites and builds in order.
@@ -330,7 +327,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
             }
         }
     });
-    try { help(); start_profile(); }
+    try { start_profile(); }
     catch (...) {
         startup_lock.unlock();
         throw;

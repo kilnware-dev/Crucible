@@ -39,20 +39,28 @@ core::Result<void> ast_builder::build_state::parse_requirements(syntax_node::ID 
                 first = false;
             }
         }
-        auto parse_types = [&](syntax_node::ID id, std::vector<planned_type>& out) -> core::Result<void> {
+        auto parse_types = [&](syntax_node::ID id, std::vector<planned_type>& out, bool failure = false) -> core::Result<void> {
             auto types = tree.children(id);
             if (types.empty()) return {};
             const usize first = types.size() == 4 ? 2 : 1;
-            auto type = token_type(types.at(first).id);
-            if (!type) return std::unexpected(type.error());
-            out.push_back(qualify_type(*type, namespace_prefix, type_parameters));
+            auto append = [&](syntax_child alternative) -> core::Result<void> {
+                if (failure && alternative.value.terminal == Token::Kind::kw_var) {
+                    if (req.any_additional_failures)
+                        return unsupported(alternative.id, "duplicate var in failure requirement");
+                    req.any_additional_failures = true;
+                    return {};
+                }
+                auto type = token_type(alternative.id);
+                if (!type) return std::unexpected(type.error());
+                out.push_back(qualify_type(*type, namespace_prefix, type_parameters));
+                return {};
+            };
+            if (auto result = append(types.at(first)); !result) return result;
             auto tail_id = types.at(first + 1).id;
             for (;;) {
                 auto tail = tree.children(tail_id);
                 if (tail.empty()) break;
-                auto next = token_type(tail.at(1).id);
-                if (!next) return std::unexpected(next.error());
-                out.push_back(qualify_type(*next, namespace_prefix, type_parameters));
+                if (auto result = append(tail.at(1)); !result) return result;
                 tail_id = tail.at(2).id;
             }
             return {};
@@ -60,7 +68,7 @@ core::Result<void> ast_builder::build_state::parse_requirements(syntax_node::ID 
         if (auto result = parse_types(requirement.at(5).id, req.results); !result)
             return std::unexpected(result.error());
         if (requirement.size() == 9) {
-            if (auto result = parse_types(requirement.at(6).id, req.failures); !result)
+            if (auto result = parse_types(requirement.at(6).id, req.failures, true); !result)
                 return std::unexpected(result.error());
         }
         requirements.push_back(std::move(req));

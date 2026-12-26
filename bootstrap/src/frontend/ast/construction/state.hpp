@@ -41,6 +41,7 @@ struct planned_type {
     IdentifierTable::Symbol qualifier_source;
     std::vector<planned_type> template_arguments;
     bool pack_expansion{};
+    syntax_node::ID value_pattern;
     bool inline_class{};
     bool function_type{};
     bool union_type{};
@@ -76,10 +77,11 @@ struct planned_field {
     planned_type type;
     SourceSpan span;
     bool private_member{};
+    bool base{};
 };
 
 struct planned_statement {
-    enum class Kind : u08 { Return, Raise, Block, Variable, Expression, Conditional, For, Discard, Break, Continue, While, Switch, SwitchLabel };
+    enum class Kind : u08 { Return, Raise, Yield, Block, Variable, Expression, Conditional, For, Discard, Break, Continue, While, Switch, SwitchLabel };
     Kind kind;
     SourceSpan span;
     syntax_node::ID expression;
@@ -105,6 +107,7 @@ struct planned_requirement {
     std::vector<planned_type> parameters;
     std::vector<planned_type> results;
     std::vector<planned_type> failures;
+    bool any_additional_failures {};
     bool has_receiver{};
     bool receiver_mutable{};
     SourceSpan span;
@@ -117,9 +120,12 @@ struct planned_function {
     decl::Function::Kind kind{decl::Function::Kind::Ordinary};
     IdentifierTable::Symbol name;
     std::string namespace_prefix;
+    std::vector<planned_type> function_specialization_arguments;
     bool exported{};
     bool external{};
     bool implicit_constructor{};
+    bool virtual_member{};
+    bool override_member{};
     bool native_extern{};
     std::string function_abi;
     bool discardable{};
@@ -132,6 +138,8 @@ struct planned_function {
     bool forward_declaration{};
     std::vector<planned_type> result_types;
     std::vector<planned_type> failure_types;
+    bool infer_failures {};
+    bool infer_results {};
     std::vector<planned_template_parameter> template_parameters;
     std::vector<planned_template_parameter> type_parameters;
     std::vector<planned_parameter> parameters;
@@ -155,6 +163,8 @@ struct planned_class {
     bool incomplete{};
     Token::Kind enum_base{Token::Kind::none};
     bool unscoped_enum{};
+    bool untagged_union{};
+    SourceSpan private_owner;
     std::vector<std::pair<IdentifierTable::Symbol, std::string>> enumerators;
 };
 
@@ -193,10 +203,28 @@ struct ast_builder::build_state {
         bool external{};
     };
     std::vector<planned_global> globals;
+    struct planned_constant {
+        IdentifierTable::Symbol name;
+        planned_type type;
+        syntax_node::ID initializer;
+        SourceSpan span;
+        std::string scope;
+        bool exported {};
+    };
+    std::vector<planned_constant> constants;
     std::vector<planned_function> functions;
     std::vector<planned_class> classes;
     std::vector<planned_alias> aliases;
     std::vector<planned_function> concepts;
+    struct LocalTypeName {
+        IdentifierTable::Symbol name;
+        IdentifierTable::Symbol qualified;
+        SourceSpan declaration;
+        SourceSpan scope;
+    };
+    std::vector<LocalTypeName> local_types;
+    IdentifierTable::Symbol local_type_name(IdentifierTable::Symbol name, SourceSpan use);
+
 
     SourceSpan span_of(syntax_node::ID node_id);
     void mark_token(usize index, SK kind, bool declaration = false);
@@ -226,7 +254,8 @@ struct ast_builder::build_state {
     core::Result<std::vector<planned_statement>> plan_block(syntax_node::ID block_id);
     core::Result<void> parse_requirements(syntax_node::ID requirement_id, const std::string& namespace_prefix, const std::vector<planned_template_parameter>& type_parameters, std::vector<planned_requirement>& requirements);
     core::Result<planned_function> parse_function(syntax_node::ID function_node, const std::string& namespace_prefix, bool exported, bool external, decl::Class::ID owner_class, const std::vector<planned_template_parameter>& enclosing_parameters);
-    core::Result<void> parse_class(syntax_node::ID declaration_node, std::string namespace_prefix, bool exported_declaration);
+    core::Result<void> parse_class(syntax_node::ID declaration_node, std::string namespace_prefix, bool exported_declaration, SourceSpan private_owner = {});
+    core::Result<void> parse_enum(syntax_node::ID declaration_node, const std::string& namespace_prefix, bool exported_declaration, SourceSpan private_owner = {});
     TemplateParameterList::ID materialize_template_parameters(const std::vector<planned_template_parameter>& parameters, const std::vector<planned_template_parameter>& type_parameters);
     void materialize_requirements(const std::vector<planned_requirement>& requirements, const std::vector<planned_template_parameter>& parameters, std::vector<decl::Function::OperationRequirement>& out);
     Statement::ID build_block(SourceSpan block_span, const std::vector<planned_statement>& children);

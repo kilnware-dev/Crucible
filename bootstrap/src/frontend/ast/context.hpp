@@ -61,6 +61,14 @@ struct ast_context {
         bool external{};
     };
     std::vector<Global> globals;
+    struct QualifiedConstant {
+        IdentifierTable::Symbol name;
+        Type::ID type;
+        Expression::ID initializer;
+        SourceSpan span;
+        bool exported {};
+    };
+    std::vector<QualifiedConstant> qualified_constants;
 };
 
 } // namespace frontend::ast

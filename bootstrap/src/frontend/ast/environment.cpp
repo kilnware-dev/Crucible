@@ -77,9 +77,10 @@ namespace frontend::ast {
                     auto result = index_class(field.front().id, name + "::", exported);
                     if (!result) return result;
                 } else if (field.size() == 1 && !field.front().is_token() &&
-                    tree.get(field.front().id).kind == R::type_alias) {
+                    (tree.get(field.front().id).kind == R::type_alias || tree.get(field.front().id).kind == R::scoped_enum)) {
+                    const bool enumeration = tree.get(field.front().id).kind == R::scoped_enum;
                     auto alias = tree.children(field.front().id);
-                    auto capture = alias.at(alias.size() == 7 ? 2 : 1);
+                    auto capture = alias.at(enumeration ? (alias.at(1).value.terminal == Token::Kind::kw_class ? 2 : 1) : (alias.size() == 7 ? 2 : 1));
                     EnvironmentEntry member;
                     member.name = name + "::" + std::string(sources.identifier_table().find(
                         tokens[tree.position(capture.begin()).token_index].text));
@@ -101,6 +102,7 @@ namespace frontend::ast {
             const bool exported = explicit_export || inherited_export;
             auto node = declaration.at(explicit_export ? 1 : 0).id;
             if (tree.get(node).kind == R::extern_context) node = tree.children(node).at(2).id;
+            if (tree.get(node).kind == R::deleted_function) node = tree.children(node).at(1).id;
             auto rule = tree.get(node).kind;
             if (rule == R::declaration_block) {
                 stack.push_back({tree.children(node).at(1).id, prefix, inside_module, 0, exported});
@@ -113,12 +115,9 @@ namespace frontend::ast {
 
             auto token_name_at = [&](usize capture) { return std::string(sources.identifier_table().find(tokens[tree.position(parsed.at(capture).begin()).token_index].text)); };
             if (rule == R::namespace_declaration || rule == R::module_declaration) {
-                if (rule == R::namespace_declaration && inside_module)
-                    return std::unexpected(core::Error {core::ErrorCode::UnsupportedFeature,
-                        SourceSpan {tokens[tree.position(tree.get(node).begin).token_index].offset, 0, file},
-                        "namespaces must be declared outside modules"});
-                if (rule == R::namespace_declaration) {
-                    prefix += spelling(parsed.at(1).id) + "::";
+                const bool shorthand = rule == R::module_declaration && parsed.size() == 6;
+                if (rule == R::namespace_declaration || shorthand) {
+                    prefix += (shorthand ? token_name_at(2) : spelling(parsed.at(1).id)) + "::";
                     for (usize end = prefix.find("::"); end != std::string::npos; end = prefix.find("::", end + 2)) {
                         EnvironmentEntry ns;
                         ns.name = prefix.substr(0, end);
@@ -127,7 +126,7 @@ namespace frontend::ast {
                         environment.push_back(std::move(ns));
                     }
                 }
-                stack.push_back({parsed.at(3).id, prefix, inside_module || rule == R::module_declaration, 0, exported});
+                stack.push_back({parsed.at(shorthand ? 4 : 3).id, prefix, inside_module || rule == R::module_declaration, 0, exported});
                 continue;
             }
             if (rule == R::class_declaration) {
@@ -141,7 +140,9 @@ namespace frontend::ast {
             entry.concept_declaration = rule == R::named_concept;
             entry.type_declaration = rule == R::class_declaration || rule == R::type_alias || rule == R::scoped_enum;
             if (rule == R::function || rule == R::fallible_function) {
-                auto name = spelling(parsed.at(parsed.front().is_token() == false ? 2 : 1).id);
+                auto name_node = parsed.at(parsed.front().is_token() == false ? 2 : 1).id;
+                if (tree.get(name_node).kind == R::template_type) name_node = tree.children(name_node).front().id;
+                auto name = spelling(name_node);
                 entry.name = name.find("::") == std::string::npos ? prefix + name : name;
             } else {
                 usize capture = rule == R::scoped_enum ? (parsed.at(1).value.terminal == Token::Kind::kw_class ? 2 : 1) : rule == R::foreign_function ? parsed.size() == 8 ? 2 : 3 :

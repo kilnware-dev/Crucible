@@ -138,7 +138,7 @@ class descent {
         case K::kw_i32: case K::kw_i64: case K::kw_i128: case K::kw_u08:
         case K::kw_u16: case K::kw_u32: case K::kw_u64: case K::kw_u128:
         case K::kw_ptrdiff: case K::kw_usize: case K::kw_f32: case K::kw_f64:
-        case K::kw_char: case K::kw_wchar: case K::kw_wwchar: return true;
+        case K::kw_char: case K::kw_wchar: case K::kw_dchar: return true;
         default: return false;
         }
     }
@@ -147,7 +147,13 @@ class descent {
         std::vector<ID> args;
         do {
             if (!args.empty()) skip_comma();
-            args.push_back(peek() == K::number_literal ? take(K::number_literal) : type());
+            if (peek() == K::punc_lparen && !is(ahead(), {K::kw_fn, K::kw_extern})) {
+                auto open = take(K::punc_lparen);
+                auto value = expression();
+                auto close = take(K::punc_rparen);
+                auto pattern = make(L::parenthesized_expression, {open, value, close});
+                args.push_back(make(L::argument_pack_expansion, {pattern, take(K::punc_ellipsis)}));
+            } else args.push_back(peek() == K::number_literal ? take(K::number_literal) : type());
         } while (peek() == K::punc_comma);
         return make(L::type_arguments, args);
     }
@@ -178,7 +184,10 @@ class descent {
             if (peek() != K::punc_dot && peek() != K::punc_arrow && peek() != K::punc_lparen && peek() != K::punc_lchevron) return make(L::marked_argument, {mark, ref});
             restore(saved);
         }
-        return expression();
+        auto operand = expression();
+        if (peek() == K::punc_ellipsis)
+            return make(L::argument_pack_expansion, {operand, take(K::punc_ellipsis)});
+        return operand;
     }
     ID arguments() {
         context_scope where(*this, "argument list");
@@ -238,12 +247,15 @@ class descent {
         ID value;
         ID marked;
         auto k = peek();
-        if (k == K::punc_at && ahead() != K::identifier && ahead() != K::kw_this)
+        if (k == K::punc_at && ahead() == K::punc_lparen) {
+            marked = take(k);
+            k = peek();
+        } else if (k == K::punc_at && ahead() != K::identifier && ahead() != K::kw_this)
             return make(L::prefix_expression, {take(k), primary()});
         if (is(k, {K::punc_dollar, K::punc_star, K::punc_ampersand, K::punc_minus, K::punc_plus, K::punc_plusplus, K::punc_minusminus, K::punc_exclamation, K::punc_tilde}))
             return make(L::prefix_expression, {take(k), primary()});
         if (k == K::punc_lbracket) value = lambda_expression();
-        else if (k == K::number_literal) value = make(L::integer, {take(k)});
+        else if (k == K::number_literal || k == K::character_literal) value = make(L::integer, {take(k)});
         else if (k == K::kw_true || k == K::kw_false) value = make(L::boolean_literal, {take(k)});
         else if (k == K::kw_nullptr) value = make(L::null_literal, {take(k)});
         else if (k == K::string_literal) value = make(L::string_literal, {take(k)});
@@ -253,7 +265,14 @@ class descent {
             return make(L::new_expression, {take(k), type(), take(K::punc_lparen), arguments(), take(K::punc_rparen), take(K::punc_at), take(K::punc_lparen), expression(), take(K::punc_rparen)});
         else if (k == K::punc_lparen) {
             auto open = take(k); auto saved = save(); ID t;
-            const bool definite_type = builtin(peek()) || is(peek(), {K::kw_const, K::kw_mut, K::kw_class, K::kw_fn, K::kw_extern});
+            bool definite_type = builtin(peek()) || is(peek(), {K::kw_const, K::kw_mut, K::kw_class, K::kw_fn, K::kw_extern});
+            if (!definite_type && peek() == K::identifier && ahead() == K::punc_rparen) {
+                const auto name = tokens[cursor].text;
+                for (usize i = 1; i < cursor; ++i) {
+                    if (tokens[i].kind != K::identifier || tokens[i].text != name) continue;
+                    if (is(tokens[i-1].kind, {K::kw_using, K::kw_class, K::kw_enum, K::kw_typename})) definite_type = true;
+                }
+            }
             try { t = type(); take(K::punc_rparen); if (!starts_expression(peek()) || (!definite_type && cursor == saved.cursor+2 && is(peek(), {K::punc_plus, K::punc_minus, K::punc_star, K::punc_ampersand}))) t = {}; } catch (const parse_abort&) { t = {}; }
             restore(saved);
             if (t) return make(L::cast_expression, {open, type(), take(K::punc_rparen), primary()});
@@ -317,6 +336,10 @@ class descent {
                     fail({}, "subscript requires a reference, call, member or subscript receiver");
                 value = make(L::subscript_expression, {value, take(K::punc_lbracket), expression(), take(K::punc_rbracket)});
             }
+            else if (is(peek(), {K::punc_plusplus, K::punc_minusminus})) {
+                auto operation = take(peek());
+                value = make(L::postfix_expression, {value, operation});
+            }
             else if (allow_associated_block && peek() == K::punc_lbrace)
                 value = make(L::associated_block, {result.tree.get(value).kind == L::token
                     ? make(L::this_expression, {value}) : value, block()});
@@ -333,12 +356,20 @@ class descent {
             kind == L::parenthesized_expression || kind == L::member_access || kind == L::subscript_expression;
     }
     bool starts_expression(K k) const {
-        return builtin(k) || is(k, {K::identifier, K::number_literal, K::string_literal, K::kw_true, K::kw_false, K::kw_nullptr, K::kw_this, K::kw_new, K::kw_sizeof, K::kw_alignof, K::kw_countof, K::punc_lparen, K::punc_lbracket, K::punc_at, K::punc_star, K::punc_ampersand, K::punc_dollar, K::punc_minus, K::punc_plus, K::punc_exclamation, K::punc_tilde, K::punc_plusplus, K::punc_minusminus});
+        return builtin(k) || is(k, {K::identifier, K::number_literal, K::character_literal, K::string_literal, K::kw_true, K::kw_false, K::kw_nullptr, K::kw_this, K::kw_new, K::kw_sizeof, K::kw_alignof, K::kw_countof, K::punc_lparen, K::punc_lbracket, K::punc_at, K::punc_star, K::punc_ampersand, K::punc_dollar, K::punc_minus, K::punc_plus, K::punc_exclamation, K::punc_tilde, K::punc_plusplus, K::punc_minusminus});
     }
     ID dispatch(ID lhs) {
         auto op = take(K::punc_questionquestion);
         if (peek() == K::punc_lbrace) return make(L::result_dispatch, {lhs, op, take(K::punc_lbrace), dispatch_branches(), take(K::punc_rbrace)});
-        if (peek() == K::punc_lparen) return make(L::result_dispatch, {lhs, op, take(K::punc_lparen), type(), take(K::punc_rparen)});
+        if (peek() == K::punc_lparen) {
+            std::vector<ID> parts {lhs, op, take(K::punc_lparen), type(), take(K::punc_rparen)};
+            if (peek() == K::punc_lbrace) {
+                parts.push_back(take(K::punc_lbrace));
+                parts.push_back(dispatch_branches());
+                parts.push_back(take(K::punc_rbrace));
+            }
+            return make(L::result_dispatch, parts);
+        }
         return make(L::result_dispatch, {lhs, op, type()});
     }
     ID binary(int level, ID initial = {}) {
@@ -359,7 +390,15 @@ class descent {
         auto first = primary();
         if (is(peek(), {K::punc_equal, K::punc_plusequal, K::punc_minusequal, K::punc_starequal, K::punc_slashequal, K::punc_percentequal, K::punc_ampersandequal, K::punc_pipeequal, K::punc_caretequal, K::punc_lchevron_lchevron_equal, K::punc_rchevron_rchevron_equal}))
             return make(L::binary_expression, {first, take(peek()), assignment()});
-        return binary(9, first);
+        auto condition = binary(9, first);
+        if (peek() == K::punc_question) {
+            auto question = take(K::punc_question);
+            auto yes = assignment();
+            auto colon = take(K::punc_colon);
+            auto no = assignment();
+            return make(L::binary_expression, {condition, question, make(L::binary_expression, {yes, colon, no})});
+        }
+        return condition;
     }
     ID expression(bool allow_block = true) {
         struct restore_context {
@@ -388,7 +427,14 @@ class descent {
     ID type() {
         nesting guard(*this);
         context_scope where(*this, "type");
-        if (peek() == K::kw_auto && ahead() == K::punc_lparen) return make(L::type, {take(K::kw_auto), take(K::punc_lparen), take(peek() == K::kw_this?K::kw_this:K::identifier), take(K::punc_rparen), type()});
+        if (peek() == K::kw_auto && ahead() == K::punc_lparen) {
+            auto qualifier = take(K::kw_auto), open = take(K::punc_lparen);
+            if (peek() == K::punc_star) {
+                auto source = make(L::prefix_expression, {take(K::punc_star), take(K::identifier)});
+                return make(L::type, {qualifier, open, source, take(K::punc_rparen), type()});
+            }
+            return make(L::type, {qualifier, open, take(peek() == K::kw_this?K::kw_this:K::identifier), take(K::punc_rparen), type()});
+        }
         if (peek() == K::kw_mut || peek() == K::kw_const || peek() == K::kw_auto)
             return make(L::type, {take(peek()), type()});
         if (peek() == K::kw_fn || peek() == K::kw_extern)
@@ -429,12 +475,15 @@ class descent {
         }
         children.push_back(take(K::punc_rparen));
         children.push_back(take(K::punc_arrow));
-        children.push_back(type());
+        auto ordinary = declaration_type();
+        if (peek() == K::punc_exclamation)
+            ordinary = make(L::type, {ordinary, failure_type()});
+        children.push_back(ordinary);
         return make(L::function_type, children);
     }
     ID result_tail(Rule rule = L::return_type_tail) {
         std::vector<std::vector<ID>> parts;
-        while (peek() == K::punc_pipe) parts.push_back({take(K::punc_pipe), type()});
+        while (peek() == K::punc_pipe) parts.push_back({take(K::punc_pipe), peek() == K::kw_var ? take(K::kw_var) : type()});
         return list(rule, parts);
     }
     ID parameter() {
@@ -481,13 +530,38 @@ class descent {
         parts.push_back(peek() == K::punc_lbrace?block():take(K::punc_semicolon));
         return make(L::foreign_function, parts);
     }
+    ID qualified_constant() {
+        auto meta = take(K::kw_meta);
+        auto constant = take(K::kw_const);
+        auto value_type = type();
+        auto name = qualified(L::qualified_name);
+        if (result.tree.child_ids(result.tree.child_ids(name)[1]).empty())
+            fail({K::punc_coloncolon}, "qualified constant requires a type qualifier");
+        return make(L::qualified_constant, {meta, constant, value_type, name,
+            take(K::punc_equal), expression(), take(K::punc_semicolon)});
+    }
     ID variable() {
         context_scope where(*this, "variable declaration");
         std::vector<ID> parts;
         if (peek() == K::kw_var) parts = {take(K::kw_var), take(K::identifier), take(K::punc_equal), expression()};
         else {
             parts = {declaration_type(), take(K::identifier)};
-            if (peek() == K::punc_equal) { parts.push_back(take(K::punc_equal)); parts.push_back(expression()); }
+            if (peek() == K::punc_equal) {
+                parts.push_back(take(K::punc_equal));
+                if (peek() == K::punc_lbrace) {
+                    parts.push_back(take(K::punc_lbrace));
+                    std::vector<ID> elements;
+                    if (peek() != K::punc_rbrace) {
+                        do {
+                            if (!elements.empty()) take(K::punc_comma);
+                            if (peek() == K::punc_rbrace) break;
+                            elements.push_back(argument());
+                        } while (peek() == K::punc_comma);
+                    }
+                    parts.push_back(make(L::arguments, elements));
+                    parts.push_back(take(K::punc_rbrace));
+                } else parts.push_back(expression());
+            }
             else if (peek() == K::punc_lparen) {
                 parts.push_back(take(K::punc_lparen)); parts.push_back(arguments()); parts.push_back(take(K::punc_rparen));
                 if (peek() == K::punc_questionquestion) { parts.push_back(take(K::punc_questionquestion)); parts.push_back(take(K::punc_lbrace)); parts.push_back(dispatch_branches()); parts.push_back(take(K::punc_rbrace)); }
@@ -527,9 +601,14 @@ class descent {
             result.tree.warning_suppressions.push_back({identifier, begin, cursor});
         return statement;
     }
-    ID statements() {
+    bool dispatch_label_ahead() {
+        return peek() == K::kw_case || peek() == K::kw_default ||
+            (is(peek(), {K::kw_return, K::kw_raise}) && ahead() == K::kw_default);
+    }
+    ID statements(bool dispatch_body = false) {
         std::vector<std::vector<ID>> items;
-        while (!is(peek(), {K::punc_rbrace, K::kw_case, K::kw_default, K::end_of_file})) items.push_back({statement()});
+        while (!is(peek(), {K::punc_rbrace, K::kw_case, K::kw_default, K::end_of_file}) &&
+            !(dispatch_body && dispatch_label_ahead())) items.push_back({statement()});
         return list(L::statements, items);
     }
     ID block() {
@@ -541,10 +620,14 @@ class descent {
         do {
             std::vector<ID> p;
             if (peek() == K::kw_case) { p = {take(K::kw_case), type()}; if (peek() == K::identifier) p.push_back(take(K::identifier)); }
-            else { p = {take(K::kw_default)}; if (peek() == K::identifier) p.push_back(take(K::identifier)); }
-            p.push_back(take(K::punc_colon)); p.push_back(make(L::dispatch_statements, {statement(), statements()}));
+            else {
+                if (is(peek(), {K::kw_return, K::kw_raise})) p.push_back(take(peek()));
+                p.push_back(take(K::kw_default));
+                if (peek() == K::identifier) p.push_back(take(K::identifier));
+            }
+            p.push_back(take(K::punc_colon)); p.push_back(make(L::dispatch_statements, {statement(), statements(true)}));
             branches.push_back(make(L::dispatch_branch, p));
-        } while (peek() == K::kw_case || peek() == K::kw_default);
+        } while (dispatch_label_ahead());
         auto tail = make(L::dispatch_branches, {branches.back()});
         for (usize i = branches.size()-1; i>0; --i) tail = make(L::dispatch_branches, {branches[i-1], tail});
         return tail;
@@ -554,6 +637,12 @@ class descent {
         ID value; auto k = peek();
         switch (k) {
         case K::punc_lbrace: value = block(); break;
+        case K::kw_class:
+            value = ahead() == K::identifier && is(ahead(2), {K::punc_lbrace, K::punc_colon, K::punc_semicolon})
+                ? class_declaration() : variable(); break;
+        case K::kw_union: value = class_declaration(); break;
+        case K::kw_enum: value = enumeration(); break;
+        case K::kw_using: value = alias_declaration({}); break;
         case K::kw_return: case K::kw_yield: case K::kw_raise: case K::kw_discard: case K::kw_abandon: {
             context_scope transfer(*this, k == K::kw_return ? "return statement" : k == K::kw_yield ? "yield statement" : k == K::kw_raise ? "raise statement" : "discard statement");
             auto rule = k == K::kw_return?L::return_statement:k == K::kw_yield?L::yield_statement:k == K::kw_raise?L::raise_statement:L::discard_statement;
@@ -562,17 +651,27 @@ class descent {
             else value = make(rule, {kw, expression(), take(K::punc_semicolon)});
             break;
         }
-        case K::kw_break: case K::kw_continue: value = make(k == K::kw_break?L::break_statement:L::continue_statement, {take(k), take(K::punc_semicolon)}); break;
+        case K::kw_break: case K::kw_continue: case K::kw_fallthrough: value = make(k == K::kw_continue?L::continue_statement:L::break_statement, {take(k), take(K::punc_semicolon)}); break;
         case K::kw_if: {
             auto kw = take(k), open = take(K::punc_lparen), cond = expression(), close = take(K::punc_rparen), body = statement();
             auto otherwise = peek() == K::kw_else?make(L::else_clause, {take(K::kw_else), statement()}):make(L::else_clause, {});
             value = make(L::conditional_statement, {kw, open, cond, close, body, otherwise}); break;
         }
         case K::kw_while: value = make(L::while_statement, {take(k), take(K::punc_lparen), expression(), take(K::punc_rparen), peek() == K::punc_lbrace?block():expression_statement()}); break;
+        case K::kw_do: {
+            auto kw = take(k), body = peek() == K::punc_lbrace ? block() : expression_statement();
+            value = make(L::while_statement, {kw, body, take(K::kw_while), take(K::punc_lparen), expression(), take(K::punc_rparen), take(K::punc_semicolon)});
+            break;
+        }
         case K::kw_for: {
             auto kw = take(k), open = take(K::punc_lparen);
-            auto init = declaration_ahead()?make(L::for_initializer, {declaration_type(), take(K::identifier), take(K::punc_equal), expression()}):make(L::for_initializer, {expression()});
-            value = make(L::for_statement, {kw, open, init, take(K::punc_semicolon), expression(), take(K::punc_semicolon), expression(), take(K::punc_rparen), peek() == K::punc_lbrace?block():expression_statement()}); break;
+            auto init = peek() == K::punc_semicolon ? make(L::for_initializer, {}) :
+                declaration_ahead() ? make(L::for_initializer, {declaration_type(), take(K::identifier), take(K::punc_equal), expression()}) : make(L::for_initializer, {expression()});
+            auto first = take(K::punc_semicolon);
+            auto condition = peek() == K::punc_semicolon ? make(L::for_initializer, {}) : expression();
+            auto second = take(K::punc_semicolon);
+            auto increment = peek() == K::punc_rparen ? make(L::for_initializer, {}) : expression();
+            value = make(L::for_statement, {kw, open, init, first, condition, second, increment, take(K::punc_rparen), peek() == K::punc_lbrace?block():expression_statement()}); break;
         }
         case K::kw_switch: {
             auto kw = take(k), open = take(K::punc_lparen), cond = expression(), close = take(K::punc_rparen), brace = take(K::punc_lbrace);
@@ -598,36 +697,63 @@ class descent {
     }
     ID return_type(Rule rule = L::return_type) {
         std::vector<ID> p;
-        if (peek() == K::punc_arrow) { p.push_back(take(K::punc_arrow)); if (peek() == K::kw_discard) p.push_back(take(K::kw_discard)); p.push_back(type()); p.push_back(result_tail()); }
+        if (peek() == K::punc_arrow) { p.push_back(take(K::punc_arrow)); if (peek() == K::kw_discard) p.push_back(take(K::kw_discard)); p.push_back(peek() == K::kw_var ? take(K::kw_var) : type()); p.push_back(result_tail()); }
         return make(rule, p);
     }
-    ID failure_type() { return make(L::function_failure, {take(K::punc_exclamation), type(), result_tail(L::failure_type_tail)}); }
-    ID function(ID templ = {}, bool member = false) {
+    ID failure_type() {
+        auto marker = take(K::punc_exclamation);
+        auto alternative = [&]() { return peek() == K::kw_var ? take(K::kw_var) : type(); };
+        auto first = alternative();
+        std::vector<std::vector<ID>> parts;
+        while (peek() == K::punc_pipe) parts.push_back({take(K::punc_pipe), alternative()});
+        return make(L::function_failure, {marker, first, list(L::failure_type_tail, parts)});
+    }
+    ID function(ID templ = {}, bool member = false, bool declaration_only = false) {
         context_scope where(*this, "function declaration");
         std::vector<ID> p; if (templ) p.push_back(templ);
         p.push_back(take(K::kw_fn)); Rule rule = L::function; bool call_operator = false;
         if (member && peek() == K::punc_tilde) { rule = L::destructor_function; p.push_back(take(K::punc_tilde)); p.push_back(take(K::identifier)); }
         else if (member && peek() == K::kw_operator) {
             rule = L::operator_function; p.push_back(take(K::kw_operator)); auto op = peek();
-            if (!is(op, {K::punc_lparen, K::punc_lbracket, K::punc_plus, K::punc_minus, K::punc_star, K::punc_arrow, K::punc_slash, K::punc_percent,
-                         K::punc_equalequal, K::punc_exclamationequal, K::punc_lchevron, K::punc_rchevron,
-                         K::punc_lchevron_equal, K::punc_rchevron_equal, K::punc_equal}))
-                fail({}, "unsupported operator overload");
-            p.push_back(take(op));
-            if (op == K::punc_lparen || op == K::punc_lbracket) { call_operator = op == K::punc_lparen; p.push_back(take(call_operator?K::punc_rparen:K::punc_rbracket)); }
-        } else p.push_back(qualified(L::qualified_name));
+            if (builtin(op) || op == K::identifier || op == K::kw_mut || op == K::kw_const) {
+                p.push_back(type());
+            } else {
+                if (!is(op, {K::punc_lparen, K::punc_lbracket, K::punc_plus, K::punc_minus, K::punc_star, K::punc_arrow, K::punc_slash, K::punc_percent,
+                             K::punc_equalequal, K::punc_exclamationequal, K::punc_lchevron, K::punc_rchevron,
+                             K::punc_lchevron_equal, K::punc_rchevron_equal, K::punc_equal}))
+                    fail({}, "unsupported operator overload");
+                p.push_back(take(op));
+                if (op == K::punc_lparen || op == K::punc_lbracket) { call_operator = op == K::punc_lparen; p.push_back(take(call_operator?K::punc_rparen:K::punc_rbracket)); }
+            }
+        } else {
+            auto name = qualified(L::qualified_name);
+            p.push_back(templ && peek() == K::punc_lchevron ? template_name(name) : name);
+        }
         p.push_back(take(K::punc_lparen)); p.push_back(parameters()); p.push_back(take(K::punc_rparen));
-        if (member && peek() == K::punc_equal) {
+        if (member && !declaration_only && peek() == K::punc_equal) {
             p.push_back(take(K::punc_equal)); p.push_back(take(peek() == K::kw_default?K::kw_default:K::kw_delete)); p.push_back(take(K::punc_semicolon)); return make(L::deleted_function, p);
+        }
+        if (declaration_only && peek() == K::punc_colon) fail({K::punc_semicolon});
+        if (member && peek() == K::punc_exclamation) {
+            auto saved = save();
+            auto failures = failure_type();
+            if (peek() == K::punc_colon) p.push_back(failures);
+            else restore(saved);
         }
         if (member && peek() == K::punc_colon) {
             p.push_back(take(K::punc_colon));
-            auto init = [&](){ return std::vector<ID>{take(K::kw_this), take(K::punc_dot), take(K::identifier), take(K::punc_equal), expression(false)}; };
+            auto init = [&](){
+                if (peek() == K::kw_this)
+                    return std::vector<ID>{take(K::kw_this), take(K::punc_dot), take(K::identifier), take(K::punc_equal), expression(false)};
+                std::vector<ID> base{type(), take(K::punc_lparen), take(K::punc_rparen)};
+                if (peek() == K::punc_ellipsis) base.push_back(take(K::punc_ellipsis));
+                return std::vector<ID>{make(L::class_base, base)};
+            };
             auto first = init(); std::vector<std::vector<ID>> rest;
             while (peek() == K::punc_comma) { auto comma = take(K::punc_comma); auto item = init(); item.insert(item.begin(), comma); rest.push_back(std::move(item)); }
             first.push_back(list(L::constructor_initializer_tail, rest)); p.push_back(make(L::constructor_initializers, first)); rule = L::constructor_function;
         } else if (rule != L::destructor_function && !call_operator) {
-            if (peek() == K::punc_exclamation) { p.push_back(failure_type()); rule = L::fallible_function; }
+            if (peek() == K::punc_exclamation) { p.push_back(failure_type()); if (rule == L::function) rule = L::fallible_function; }
             else {
                 auto returned = return_type();
                 if (peek() == K::punc_exclamation) {
@@ -637,7 +763,16 @@ class descent {
                 } else p.push_back(returned);
             }
         }
-        p.push_back((templ || (!member && (rule == L::function || rule == L::fallible_function))) && peek() == K::punc_semicolon?take(K::punc_semicolon):block()); return make(rule, p);
+        p.push_back(declaration_only || ((templ || (!member && (rule == L::function || rule == L::fallible_function))) && peek() == K::punc_semicolon)
+            ? take(K::punc_semicolon) : block());
+        return make(rule, p);
+    }
+    ID deleted_declaration(bool member) {
+        auto deletion = take(K::kw_delete);
+        ID head;
+        if (peek() == K::kw_template) head = template_head();
+        else if (peek() == K::kw_requires) head = requires_clause();
+        return make(L::deleted_function, {deletion, function(head, member, true)});
     }
     ID condition(bool constraint, int level = 2) {
         nesting guard(*this);
@@ -645,7 +780,8 @@ class descent {
         if (level == 0) {
             if (peek() == K::punc_exclamation) return make(primary_rule, {take(K::punc_exclamation), condition(constraint, 0)});
             if (peek() == K::punc_lparen) return make(primary_rule, {take(K::punc_lparen), condition(constraint), take(K::punc_rparen)});
-            return make(primary_rule, {constraint?template_name(qualified(L::qualified_type_name)):qualified(L::qualified_name)});
+            auto name = qualified(constraint ? L::qualified_type_name : L::qualified_name);
+            return make(primary_rule, {constraint && peek() == K::punc_lchevron ? template_name(name) : name});
         }
         auto rule = constraint?(level == 1?L::constraint_conjunction:L::constraint_disjunction):(level == 1?L::guard_conjunction:L::guard_disjunction);
         auto op = level == 1?K::punc_ampersandampersand:K::punc_pipepipe;
@@ -722,7 +858,11 @@ class descent {
             return make(L::class_field, {association, shared, variable()});
         }
         if (peek() == K::kw_shared) return make(L::class_field, {take(K::kw_shared), variable()});
+        if (peek() == K::kw_delete) return make(L::class_field, {deleted_declaration(true)});
         if (peek() == K::kw_implicit) return make(L::class_field, {take(K::kw_implicit), function({}, true)});
+        if (peek() == K::kw_virtual || (peek() == K::identifier && ahead() == K::kw_fn &&
+            tokens.identifier_table().find(tokens[cursor].text) == "override"))
+            return make(L::class_field, {take(peek()), function({}, true)});
         ID templ;
         if (peek() == K::kw_template) {
             templ = template_head();
@@ -732,7 +872,9 @@ class descent {
             if (peek() != K::kw_fn) fail({K::kw_fn});
         }
         if (peek() == K::kw_using) return make(L::class_field, {alias_declaration(templ)});
+        if (peek() == K::kw_enum && !templ) return make(L::class_field, {enumeration()});
         if (peek() == K::kw_fn && (templ || ahead() != K::punc_lparen)) return make(L::class_field, {function(templ, true)});
+        if (peek() == K::kw_union) return make(L::class_field, {class_declaration(templ)});
         if (peek() == K::kw_class && (templ || ahead(2) != K::punc_star)) return make(L::class_field, {class_declaration(templ)});
         auto t = declaration_type();
         auto name = take(K::identifier);
@@ -745,11 +887,22 @@ class descent {
         nesting guard(*this);
         context_scope where(*this, "class declaration");
         std::vector<ID> parts; if (templ) parts.push_back(templ);
-        parts.push_back(take(K::kw_class));
+        parts.push_back(take(peek() == K::kw_union ? K::kw_union : K::kw_class));
         auto name = qualified(L::qualified_type_name); parts.push_back(templ && peek() == K::punc_lchevron?template_name(name):name);
         if (peek() == K::punc_semicolon) { parts.push_back(take(K::punc_semicolon)); return make(L::class_declaration, parts); }
-        parts.push_back(take(K::punc_lbrace));
         std::vector<ID> fields;
+        if (peek() == K::punc_colon) {
+            take(K::punc_colon);
+            do {
+                if (!fields.empty()) take(K::punc_comma);
+                std::vector<ID> base;
+                if (is(peek(), {K::kw_public, K::kw_protected, K::kw_private})) base.push_back(take(peek()));
+                if (peek() == K::kw_virtual) fail({}, "virtual base layout is not implemented");
+                base.push_back(type());
+                fields.push_back(make(L::class_base, base));
+            } while (peek() == K::punc_comma);
+        }
+        parts.push_back(take(K::punc_lbrace));
         while (peek() != K::punc_rbrace) { if (peek() == K::end_of_file) fail({K::punc_rbrace}); fields.push_back(class_field()); }
         parts.push_back(make(L::class_fields, fields)); parts.push_back(take(K::punc_rbrace));
         return make(L::class_declaration, parts);
@@ -840,6 +993,9 @@ class descent {
                 case K::punc_semicolon:
                     if (exported || templ) fail({K::kw_fn, K::kw_class, K::kw_using});
                     item.push_back(expression_statement()); break;
+                case K::kw_delete: item.push_back(deleted_declaration(false)); break;
+                case K::kw_meta: item.push_back(qualified_constant()); break;
+                case K::kw_virtual: item.push_back(make(L::virtual_function, {take(K::kw_virtual), function(templ)})); break;
                 case K::kw_fn: item.push_back(function(templ)); break;
                 case K::kw_dynamic: item.push_back(dynamic_function()); break;
                 case K::kw_requires: {
@@ -847,7 +1003,15 @@ class descent {
                     // predicates and inline concepts are ordinary constraints.
                     auto saved = save();
                     ID clause;
-                    try { clause = requires_clause(); } catch (const parse_abort&) { restore(saved); }
+                    // A bare entity predicate is a declaration-selection guard.
+                    try { auto kw = take(K::kw_requires); (void)kw; auto guard = condition(false); (void)guard;
+                        if (peek() != K::kw_fn && peek() != K::kw_extern) fail({K::kw_fn});
+                        restore(saved);
+                    } catch (const parse_abort&) {
+                        restore(saved);
+                        try { clause = requires_clause(); } catch (const parse_abort&) { restore(saved); }
+                    }
+                    if (clause && peek() != K::kw_fn) { clause = {}; restore(saved); }
                     if (clause) item.push_back(function(clause));
                     else {
                         auto kw = take(K::kw_requires), guard = condition(false);
@@ -869,8 +1033,18 @@ class descent {
                     }
                     p.push_back(take(K::punc_rbrace)); item.push_back(make(L::named_concept, p)); break;
                 }
-                case K::kw_module: if (exported) fail({K::kw_fn, K::kw_class, K::kw_using}); item.push_back(make(L::module_declaration, {take(K::kw_module), take(K::identifier), take(K::punc_lbrace), declarations(), take(K::punc_rbrace)})); break;
-                case K::kw_class: item.push_back(class_declaration(templ)); break;
+                case K::kw_module: {
+                    if (exported) fail({K::kw_fn, K::kw_class, K::kw_using});
+                    std::vector<ID> module {take(K::kw_module)};
+                    if (peek() == K::kw_namespace) module.push_back(take(K::kw_namespace));
+                    module.push_back(take(K::identifier));
+                    module.push_back(take(K::punc_lbrace));
+                    module.push_back(declarations());
+                    module.push_back(take(K::punc_rbrace));
+                    item.push_back(make(L::module_declaration, module));
+                    break;
+                }
+                case K::kw_union: case K::kw_class: item.push_back(class_declaration(templ)); break;
                 case K::kw_enum: item.push_back(enumeration()); break;
                 case K::kw_using: {
                     item.push_back(alias_declaration(templ));

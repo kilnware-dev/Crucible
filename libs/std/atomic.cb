@@ -59,7 +59,7 @@ namespace std::atomic {
     fn fetch_and(mut value_t& object, value_t value, order ordering = order::seq_cst) -> value_t {
         return atomic_fetch_and<value_t>(@object, value, (u08)ordering);
     }
-    template<typename value_t>
+    export template<typename value_t>
     fn fetch_or(mut value_t& object, value_t value, order ordering = order::seq_cst) -> value_t {
         return atomic_fetch_or<value_t>(@object, value, (u08)ordering);
     }

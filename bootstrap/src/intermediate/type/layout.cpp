@@ -18,7 +18,7 @@ core::Result<Type> ast_lowerer::materialize_type(const CanonicalType& type, Sour
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, use_span,
                                            "template type argument has no registered class identity"});
     }
-    return Type{type.class_type, type.pointer_depth, type.reference_access};
+    return Type{type.class_type, type.pointer_depth, type.reference_access, type.mutable_pointers};
 }
 
 core::Result<usize> ast_lowerer::size_of_type(Type type, SourceSpan use_span) const {
@@ -39,7 +39,7 @@ core::Result<usize> ast_lowerer::size_of_type(Type type, SourceSpan use_span) co
     case frontend::Token::Kind::kw_i32:
     case frontend::Token::Kind::kw_u32:
     case frontend::Token::Kind::kw_f32:
-    case frontend::Token::Kind::kw_wwchar:
+    case frontend::Token::Kind::kw_dchar:
         return 4;
     case frontend::Token::Kind::kw_i64:
     case frontend::Token::Kind::kw_u64:
@@ -75,7 +75,7 @@ core::Result<usize> ast_lowerer::alignment_of_type(Type type, SourceSpan use_spa
     case frontend::Token::Kind::kw_i32:
     case frontend::Token::Kind::kw_u32:
     case frontend::Token::Kind::kw_f32:
-    case frontend::Token::Kind::kw_wwchar:
+    case frontend::Token::Kind::kw_dchar:
         return alignof(u32);
     case frontend::Token::Kind::kw_i64:
     case frontend::Token::Kind::kw_u64:
@@ -93,7 +93,7 @@ core::Result<usize> ast_lowerer::alignment_of_type(Type type, SourceSpan use_spa
 }
 
 CanonicalType ast_lowerer::canonical_type(Type type) const {
-    return CanonicalType{type.class_type, type.pointer_depth, type.reference_access};
+    return CanonicalType{type.class_type, type.pointer_depth, type.reference_access, type.mutable_pointers};
 }
 
 Value::ID ast_lowerer::make_value(FunctionBuild& build, Type type, SourceSpan) {

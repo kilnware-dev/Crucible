@@ -60,7 +60,6 @@ struct Program {
 private:
     IdentifierTable& identifiers;
 
-    void register_builtin_constants(ClassDefinition& definition, frontend::Token::Kind type);
 };
 
 } // namespace intermediate

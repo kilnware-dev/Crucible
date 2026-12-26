@@ -11,9 +11,11 @@
 #include <llvm/ADT/StringRef.h>
 #include <llvm/IR/BasicBlock.h>
 #include <llvm/IR/Constants.h>
+#include <llvm/IR/DataLayout.h>
 #include <llvm/IR/Function.h>
 #include <llvm/IR/Verifier.h>
 
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -199,6 +201,8 @@ core::Result<llvm::Value*> llvm_lowerer::lower_instruction(const intermediate::F
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span,
                                                "IR field address has an invalid object or class type"});
         }
+        if (const auto* definition = program.find(instruction.operand_type.class_type); definition && definition->untagged_union)
+            return object->second;
         return builder.CreateStructGEP(object_type, object->second,
             static_cast<unsigned>(instruction.field_index), "field.address");
     }
@@ -325,6 +329,16 @@ core::Result<llvm::Value*> llvm_lowerer::lower_instruction(const intermediate::F
             return floating ? builder.CreateFAdd(left->second, right->second, "add") : builder.CreateAdd(left->second, right->second, "add", false, signed_integer);
         }
 
+        if (operation == frontend::Token::Kind::punc_minus && instruction.operand_type.pointer_depth) {
+            auto element = instruction.operand_type;
+            --element.pointer_depth;
+            auto* element_type = lower_type(element);
+            auto* result_type = lower_type(instruction.type);
+            if (!element_type || !result_type || !element_type->isSized())
+                return std::unexpected(core::Error {core::ErrorCode::SemanticError, instruction.span, "invalid pointer difference element type"});
+            auto* difference = builder.CreatePtrDiff(element_type, left->second, right->second, "pointer.difference");
+            return builder.CreateIntCast(difference, result_type, true);
+        }
         if (operation == frontend::Token::Kind::punc_minus) {
             return floating ? builder.CreateFSub(left->second, right->second, "sub") : builder.CreateSub(left->second, right->second, "sub", false, signed_integer);
         }
@@ -360,12 +374,14 @@ core::Result<llvm::Value*> llvm_lowerer::lower_instruction(const intermediate::F
         }
 
         if (operation == frontend::Token::Kind::punc_lchevron_lchevron) {
-            return builder.CreateShl(left->second, right->second, "shl");
+            auto* count = builder.CreateZExtOrTrunc(right->second, left->second->getType());
+            return builder.CreateShl(left->second, count, "shl");
         }
 
         if (operation == frontend::Token::Kind::punc_rchevron_rchevron) {
-            return signed_integer ? builder.CreateAShr(left->second, right->second, "shr")
-                                  : builder.CreateLShr(left->second, right->second, "shr");
+            auto* count = builder.CreateZExtOrTrunc(right->second, left->second->getType());
+            return signed_integer ? builder.CreateAShr(left->second, count, "shr")
+                                  : builder.CreateLShr(left->second, count, "shr");
         }
 
         if (operation == frontend::Token::Kind::punc_ampersandampersand) {
@@ -497,6 +513,81 @@ core::Result<llvm::Value*> llvm_lowerer::lower_instruction(const intermediate::F
                                            "LLVM cannot lower this conversion category"});
     }
 
+    if (instruction.kind == intermediate::Function::Instruction::Kind::VirtualFunctionAddress) {
+        const auto* complete = program.find(instruction.operand_type.class_type);
+        const auto callee = functions.find(instruction.callee);
+        if (!complete || instruction.field_index >= complete->virtual_slots.size() || callee == functions.end())
+            return std::unexpected(core::Error {core::ErrorCode::SemanticError, instruction.span, "invalid virtual function address"});
+        const auto& slot = complete->virtual_slots[instruction.field_index];
+        const auto* interface_definition = program.find(slot.signature.class_type);
+        if (!interface_definition || !interface_definition->function_signature || interface_definition->signature_types.size() < 2 || slot.path.empty())
+            return std::unexpected(core::Error {core::ErrorCode::SemanticError, instruction.span, "invalid virtual function interface"});
+        const auto& layout = module.getDataLayout();
+        const auto offset_of = [&](intermediate::Class::ID root, const std::vector<usize>& path, usize count) -> std::optional<u64> {
+            u64 offset = 0;
+            for (usize i = 0; i < count; ++i) {
+                const auto* definition = program.find(root);
+                const auto structure = classes.find(root);
+                const auto index = path[i];
+                if (!definition || structure == classes.end() || index >= definition->fields.size() ||
+                    !definition->fields[index].base || index >= structure->second->getNumElements())
+                    return std::nullopt;
+                offset += layout.getStructLayout(structure->second)->getElementOffset(static_cast<unsigned>(index));
+                root = definition->fields[index].type.class_type;
+            }
+            return offset;
+        };
+        // The last component of the slot path locates the function-pointer field,
+        // not the static receiver. The other paths describe actual subobjects.
+        const auto static_offset = offset_of(complete->id, slot.path, slot.path.size() - 1);
+        const auto implementation_offset = offset_of(complete->id, slot.implementation_path, slot.implementation_path.size());
+        const auto& implementation = program.functions.at(instruction.callee.index());
+        const auto result_offset = offset_of(implementation.return_type.class_type, slot.result_path, slot.result_path.size());
+        if (!static_offset || !implementation_offset || !result_offset)
+            return std::unexpected(core::Error {core::ErrorCode::SemanticError, instruction.span, "invalid virtual subobject adjustment"});
+        std::vector<llvm::Type*> parameters;
+        for (usize i = 1; i < interface_definition->signature_types.size(); ++i)
+            parameters.push_back(lower_type(interface_definition->signature_types[i]));
+        auto* signature = llvm::FunctionType::get(lower_type(interface_definition->signature_types.front()), parameters, false);
+        if (signature != callee->second->getFunctionType())
+            return std::unexpected(core::Error {core::ErrorCode::UnsupportedFeature, instruction.span,
+                "virtual override requires incompatible ABI transport adaptation"});
+        const auto convention = calling_convention(module, interface_definition->function_abi);
+        if (*static_offset == *implementation_offset && *result_offset == 0 &&
+            convention == callee->second->getCallingConv())
+            return callee->second;
+
+        // A slot contains a thunk for its static interface. Its adjustment is
+        // specific to the complete object and base path, not merely the method.
+        const auto name = "$virtual.thunk." + std::to_string(complete->id.index()) + "." + std::to_string(instruction.field_index);
+        if (auto* existing = module.getFunction(name)) return existing;
+        auto* thunk = llvm::Function::Create(signature, llvm::GlobalValue::InternalLinkage, name, module);
+        thunk->setCallingConv(convention);
+        auto* entry = llvm::BasicBlock::Create(context, "entry", thunk);
+        llvm::IRBuilder<> adjusted(entry);
+        std::vector<llvm::Value*> arguments;
+        for (auto& argument : thunk->args()) arguments.push_back(&argument);
+        if (*static_offset != *implementation_offset)
+            arguments.front() = adjusted.CreateGEP(adjusted.getInt8Ty(), arguments.front(),
+                adjusted.getInt64(*implementation_offset - *static_offset), "receiver.adjusted");
+        auto* call = adjusted.CreateCall(callee->second, arguments);
+        call->setCallingConv(callee->second->getCallingConv());
+        if (signature->getReturnType()->isVoidTy()) {
+            adjusted.CreateRetVoid();
+        } else {
+            llvm::Value* result = call;
+            if (*result_offset != 0) {
+                auto* address = adjusted.CreateGEP(adjusted.getInt8Ty(), result, adjusted.getInt64(*result_offset), "result.adjusted");
+                // Covariant pointer returns preserve nullptr; references cannot
+                // validly be null, and use the same representation adjustment.
+                result = adjusted.CreateSelect(adjusted.CreateIsNull(result), result, address);
+            }
+            adjusted.CreateRet(result);
+        }
+        if (llvm::verifyFunction(*thunk, &llvm::errs()))
+            return std::unexpected(core::Error {core::ErrorCode::SemanticError, instruction.span, "LLVM rejected a virtual adjustment thunk"});
+        return thunk;
+    }
     if (instruction.kind == intermediate::Function::Instruction::Kind::FunctionAddress) {
         const auto callee = functions.find(instruction.callee);
         if (callee == functions.end())

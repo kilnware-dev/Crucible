@@ -1,3 +1,4 @@
+#include "frontend/ast/expr/numeric.hpp"
 #include "core/integer_literal.hpp"
 #include <functional>
 #include <limits>
@@ -7,6 +8,7 @@
 
 #include "frontend/ast/decl/variable.hpp"
 #include "frontend/ast/expr/binary.hpp"
+#include "frontend/ast/expr/boolean.hpp"
 #include "frontend/ast/expr/unary.hpp"
 #include "frontend/ast/expr/member_access.hpp"
 #include "frontend/ast/expr/reference.hpp"
@@ -35,8 +37,8 @@ core::Result<void> ast_lowerer::lower_variable(FunctionBuild& build,
     }
     bool readonly_binding = false;
     if (const auto* syntax = type_syntax(variable.type)) {
-        readonly_binding = syntax->qualifier == frontend::Token::Kind::kw_const;
-        if (syntax->qualifier == frontend::Token::Kind::kw_auto) {
+        readonly_binding = !syntax->pointer_depth && syntax->qualifier == frontend::Token::Kind::kw_const;
+        if (!syntax->pointer_depth && syntax->qualifier == frontend::Token::Kind::kw_auto) {
             auto mutabilities = lexical_mutabilities(build);
             if (std::none_of(mutabilities.begin(), mutabilities.end(), [&](const auto& entry) { return entry.first == syntax->qualifier_source; })) {
                 auto global = global_mutability(syntax->qualifier_source, build.function.name, build.owner_class, span);
@@ -55,7 +57,7 @@ core::Result<void> ast_lowerer::lower_variable(FunctionBuild& build,
         if (!address) return std::unexpected(address.error());
         Type designated = expected_type;
         designated.reference_access = 0;
-        --designated.pointer_depth;
+        designated.remove_pointers();
         build.scopes.back().push_back(LocalBinding{variable.name, {}, *address, designated, false, true, expected_type.reference_access == 1});
         describe_local(build.scopes.back().back(), span, core::SemanticKind::variable);
         return {};
@@ -85,11 +87,22 @@ core::Result<void> ast_lowerer::lower_variable(FunctionBuild& build,
         }
     }
 
+    if (expected_type == Type{} && frontend::ast::is_meta_numeric(context, variable.initializer)) {
+        try {
+            if (!frontend::ast::evaluate_meta_numeric(context, sources.identifier_table(), variable.initializer).boolean)
+                return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "inferred variable requires a concrete numeric type"});
+        } catch (const std::exception& e) {
+            return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, e.what()});
+        }
+    }
     auto value = lower_expression(build, variable.initializer, expected_type);
     if (!value) {
         return std::unexpected(value.error());
     }
 
+    if (!*value && build.function.blocks.at(build.current_block.index()).terminator.kind !=
+        Function::BasicBlock::Terminator::Kind::None) return {};
+    if (!*value) return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "initializer requires a value"});
     const Type value_type = build.value_types.at(*value);
 
     if (expected_type != Type{} && value_type != expected_type) {
@@ -303,17 +316,21 @@ core::Result<void> ast_lowerer::lower_switch_statement(FunctionBuild& build, fro
         }
         build.function.blocks.at(build.current_block.index()).terminator = Term{.kind = Term::Kind::Branch, .target = fallback, .span = statement_id.span};
     }
-    build.loop_targets.push_back({exit, {}, build.scopes.size()});
+    build.loop_targets.push_back({exit, {}, build.scopes.size(), true, {}});
     build.scopes.emplace_back();
     // No dispatch enters the instructions preceding the first label.
     build.current_block = add_block(build);
     usize next_label = 0;
+    std::vector<Function::BasicBlock::ID> implicit_end;
     for (usize index = 0; index < statements.size(); ++index) {
         const auto child = statements[index];
         if (next_label < labels.size() && labels[next_label].index == index) {
             const auto target = labels[next_label++].target;
-            if (build.function.blocks.at(build.current_block.index()).terminator.kind == Term::Kind::None)
-                build.function.blocks.at(build.current_block.index()).terminator = Term{.kind = Term::Kind::Branch, .target = target, .span = child.span};
+            if (build.function.blocks.at(build.current_block.index()).terminator.kind == Term::Kind::None) {
+                if (next_label > 1) implicit_end.push_back(build.current_block);
+                build.function.blocks.at(build.current_block.index()).terminator = Term {.kind = Term::Kind::Unreachable, .span = child.span};
+            }
+            build.loop_targets.back().fallthrough_target = next_label < labels.size() ? labels[next_label].target : Function::BasicBlock::ID {};
             build.current_block = target;
             build.function.has_return = false;
         } else {
@@ -324,9 +341,8 @@ core::Result<void> ast_lowerer::lower_switch_statement(FunctionBuild& build, fro
         }
     }
     if (build.function.blocks.at(build.current_block.index()).terminator.kind == Term::Kind::None) {
-        auto cleanup = lower_scope_destruction(build, build.scopes.size() - 1, statement_id.span);
-        if (!cleanup) return cleanup;
-        build.function.blocks.at(build.current_block.index()).terminator = Term{.kind = Term::Kind::Branch, .target = exit, .span = statement_id.span};
+        if (next_label) implicit_end.push_back(build.current_block);
+        build.function.blocks.at(build.current_block.index()).terminator = Term {.kind = Term::Kind::Unreachable, .span = statement_id.span};
     }
     build.scopes.pop_back();
     build.loop_targets.pop_back();
@@ -340,6 +356,8 @@ core::Result<void> ast_lowerer::lower_switch_statement(FunctionBuild& build, fro
         if (term.kind == Term::Kind::Branch || term.kind == Term::Kind::ConditionalBranch) work.push_back(term.target);
         if (term.kind == Term::Kind::ConditionalBranch) work.push_back(term.alternate_target);
     }
+    for (auto block : implicit_end) if (visited.contains(block))
+        return error(statement_id.span, "reachable switch case must explicitly transfer control");
     build.current_block = exit;
     build.function.has_return = !visited.contains(exit);
     if (build.function.has_return) build.function.blocks.at(exit.index()).terminator.kind = Term::Kind::Unreachable;
@@ -370,6 +388,13 @@ core::Result<void> ast_lowerer::lower_statement(FunctionBuild& build, frontend::
     }
     if (statement_id.kind == break_kind || statement_id.kind == continue_kind) {
         auto target = build.loop_targets.rbegin();
+        const bool fallthrough = statement_id.kind == break_kind &&
+            context.statements.get<frontend::ast::stmt::Break>(statement_id).fallthrough;
+        if (fallthrough) {
+            while (target != build.loop_targets.rend() && !target->switch_target) ++target;
+            if (target == build.loop_targets.rend() || !target->fallthrough_target)
+                return std::unexpected(core::Error {core::ErrorCode::SemanticError, statement_id.span, "fallthrough requires a following switch label"});
+        }
         if (statement_id.kind == continue_kind) {
             while (target != build.loop_targets.rend() && !target->continue_target) ++target;
         }
@@ -388,7 +413,7 @@ core::Result<void> ast_lowerer::lower_statement(FunctionBuild& build, frontend::
         }
         auto& terminator = build.function.blocks.at(build.current_block.index()).terminator;
         terminator.kind = Function::BasicBlock::Terminator::Kind::Branch;
-        terminator.target = statement_id.kind == break_kind
+        terminator.target = fallthrough ? target->fallthrough_target : statement_id.kind == break_kind
             ? target->break_target : target->continue_target;
         terminator.span = statement_id.span;
         return {};
@@ -404,7 +429,9 @@ core::Result<void> ast_lowerer::lower_statement(FunctionBuild& build, frontend::
         for (frontend::ast::Statement::ID child : block.statements) {
             if (build.function.blocks.at(build.current_block.index()).terminator.kind !=
                 Function::BasicBlock::Terminator::Kind::None) {
-                return std::unexpected(core::Error{core::ErrorCode::SemanticError, child.span, "unreachable statement after return"});
+                // Ordinary unreachable code is still checked and participates in interface inference.
+                // Keep it disconnected from the executable path.
+                build.current_block = add_block(build);
             }
 
             auto lowered = lower_statement(build, child);
@@ -430,6 +457,7 @@ core::Result<void> ast_lowerer::lower_statement(FunctionBuild& build, frontend::
     }
     if (statement_id.kind == return_kind) {
         const auto& returned = context.statements.get<frontend::ast::stmt::Return>(statement_id);
+        if (returned.yielded) return lower_yield(build, returned.expression, statement_id.span);
         return returned.raised ? lower_raise(build, returned.expression, statement_id.span) : lower_return(build, returned.expression, statement_id.span);
     }
     if (statement_id.kind == declaration_kind) {
@@ -519,11 +547,16 @@ core::Result<void> ast_lowerer::lower_statement(FunctionBuild& build, frontend::
         const Function::BasicBlock::ID else_block = conditional.else_branch.kind ? add_block(build) : Function::BasicBlock::ID{};
         const Function::BasicBlock::ID merge_block = add_block(build);
         auto& branch = build.function.blocks.at(origin.index()).terminator;
-        branch.kind = Function::BasicBlock::Terminator::Kind::ConditionalBranch;
-        branch.condition = *condition;
-        branch.target = then_block;
-        branch.alternate_target = conditional.else_branch.kind ? else_block : merge_block;
+        const bool known = conditional.condition.kind == context.expressions.kind<frontend::ast::expr::Boolean>();
+        const bool known_true = known && context.expressions.get<frontend::ast::expr::Boolean>(conditional.condition).value;
+        branch.kind = known ? Function::BasicBlock::Terminator::Kind::Branch :
+            Function::BasicBlock::Terminator::Kind::ConditionalBranch;
+        branch.condition = known ? Value::ID{} : *condition;
+        const auto false_target = conditional.else_branch.kind ? else_block : merge_block;
+        branch.target = known && !known_true ? false_target : then_block;
+        branch.alternate_target = known ? Function::BasicBlock::ID{} : false_target;
         branch.span = statement_id.span;
+        const auto incoming_scopes = build.scopes;
 
         build.function.has_return = false;
         build.current_block = then_block;
@@ -531,7 +564,9 @@ core::Result<void> ast_lowerer::lower_statement(FunctionBuild& build, frontend::
         if (!then_result) {
             return then_result;
         }
-        const bool then_returns = build.function.has_return;
+        const bool then_continues = (!known || known_true) &&
+            build.function.blocks.at(build.current_block.index()).terminator.kind == Function::BasicBlock::Terminator::Kind::None;
+        const auto then_scopes = build.scopes;
         if (build.function.blocks.at(build.current_block.index()).terminator.kind ==
             Function::BasicBlock::Terminator::Kind::None) {
             build.function.blocks.at(build.current_block.index()).terminator = Function::BasicBlock::Terminator{
@@ -540,7 +575,8 @@ core::Result<void> ast_lowerer::lower_statement(FunctionBuild& build, frontend::
                 .span = statement_id.span};
         }
 
-        bool else_returns = false;
+        build.scopes = incoming_scopes;
+        bool else_continues = !known || !known_true;
         if (conditional.else_branch.kind) {
             build.function.has_return = false;
             build.current_block = else_block;
@@ -548,7 +584,8 @@ core::Result<void> ast_lowerer::lower_statement(FunctionBuild& build, frontend::
             if (!else_result) {
                 return else_result;
             }
-            else_returns = build.function.has_return;
+            else_continues = else_continues &&
+                build.function.blocks.at(build.current_block.index()).terminator.kind == Function::BasicBlock::Terminator::Kind::None;
             if (build.function.blocks.at(build.current_block.index()).terminator.kind ==
                 Function::BasicBlock::Terminator::Kind::None) {
                 build.function.blocks.at(build.current_block.index()).terminator = Function::BasicBlock::Terminator{
@@ -558,8 +595,16 @@ core::Result<void> ast_lowerer::lower_statement(FunctionBuild& build, frontend::
             }
         }
 
+        if (then_continues && else_continues) {
+            for (usize i = 0; i < incoming_scopes.size(); ++i)
+                for (usize j = 0; j < incoming_scopes[i].size(); ++j)
+                    if (then_scopes[i][j].relocated != build.scopes[i][j].relocated)
+                        return std::unexpected(core::Error {core::ErrorCode::SemanticError, statement_id.span,
+                            "inconsistent relocation or destruction responsibility at control-flow join"});
+        }
+        if (then_continues && !else_continues) build.scopes = then_scopes;
         build.current_block = merge_block;
-        build.function.has_return = conditional.else_branch.kind && then_returns && else_returns;
+        build.function.has_return = !then_continues && !else_continues;
         if (build.function.has_return) {
             build.function.blocks.at(merge_block.index()).terminator.kind = Function::BasicBlock::Terminator::Kind::Unreachable;
         }

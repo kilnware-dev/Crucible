@@ -19,10 +19,10 @@ core::Result<std::optional<Value::ID>> ast_lowerer::lower_class_subscript(Functi
     if (!info) return std::unexpected(info.error());
     if (!info->location.address || info->location.type.pointer_depth) return std::optional<Value::ID>{};
     const auto* cls = program.find(info->location.type.class_type);
-    if (!cls || cls->builtin_type != frontend::Token::Kind::none || cls->result_type || cls->array_count) return std::optional<Value::ID>{};
+    if (!cls || cls->builtin_type != frontend::Token::Kind::none || cls->result_type || cls->array_element.class_type) return std::optional<Value::ID>{};
     const auto name = sources.identifier_table().intern("operator[]");
     auto value = lower_member_call(build, frontend::ast::expr::Call{name, {}, {subscript.index},
-        subscript.object, !info->location.readonly}, expression.span);
+        subscript.object, !info->location.readonly}, expression.span, {}, {}, {}, false, info->location, true);
     if (!value) return std::unexpected(value.error());
     return std::optional<Value::ID>{*value};
 }
@@ -34,11 +34,11 @@ core::Result<LValue> ast_lowerer::operator_receiver(FunctionBuild& build, Value:
     bool readonly = type.reference_access == 1 || build.readonly_designations.contains(value);
     if (reference) {
         type.reference_access = 0;
-        --type.pointer_depth;
+        type.remove_pointers();
     }
     const auto* cls = program.find(type.class_type);
-    if (type.pointer_depth || !cls || cls->builtin_type != frontend::Token::Kind::none ||
-        cls->result_type || cls->array_count || cls->function_signature)
+    if (type.pointer_depth || !cls || cls->builtin_type == frontend::Token::Kind::kw_void ||
+        cls->result_type || cls->array_element.class_type || cls->function_signature)
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "operator requires a class receiver"});
     if (reference) return LValue{value, type, readonly};
     if (const auto found = build.designated_values.find(value); found != build.designated_values.end()) {
@@ -88,7 +88,7 @@ core::Result<Value::ID> ast_lowerer::read_designation(FunctionBuild& build, Valu
     if (!type.reference_access) return value;
     const bool readonly = type.reference_access == 1;
     type.reference_access = 0;
-    --type.pointer_depth;
+    type.remove_pointers();
     if (auto completed = complete_class(type, span); !completed) return std::unexpected(completed.error());
     const auto loaded = make_value(build, type, span);
     Function::Instruction load{};
@@ -112,7 +112,9 @@ core::Result<Value::ID> ast_lowerer::lower_dereference(FunctionBuild& build, Val
     }
     if (!type.reference_access && type.pointer_depth) {
         // Preserve the address for assignment, address-of, and reference binding.
-        type.reference_access = 2;
+        const bool mut = type.mutable_pointee();
+        type.set_mutable_pointee(false);
+        type.reference_access = mut ? 2 : 1;
         return qualify_reference(build, value, type, span);
     }
     return lower_pointer_operator(build, value, "operator*", span);
@@ -164,10 +166,8 @@ core::Result<LValue> ast_lowerer::lower_arrow_receiver(FunctionBuild& build,
     }
     if (type.pointer_depth != 1 || type.reference_access)
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "operator -> requires a single-level object pointer"});
-    --type.pointer_depth;
-    const bool readonly = build.readonly_receiver &&
-        expression.kind == context.expressions.kind<frontend::ast::expr::Reference>() &&
-        sources.identifier_table().find(context.expressions.get<frontend::ast::expr::Reference>(expression).name) == "this";
+    const bool readonly = !type.mutable_pointee();
+    type.remove_pointers();
     return LValue{*value, type, readonly};
 }
 
@@ -254,7 +254,7 @@ core::Result<LValue> ast_lowerer::lower_lvalue(FunctionBuild& build,
             } else if (object_type.pointer_depth == 1) {
                 readonly = readonly || object_type.reference_access == 1;
                 object_type.reference_access = 0;
-                --object_type.pointer_depth;
+                object_type.remove_pointers();
             } else {
                 return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
                     "member access requires an object or a single-level object pointer"});
@@ -274,6 +274,26 @@ core::Result<LValue> ast_lowerer::lower_lvalue(FunctionBuild& build,
             ++field_index;
         }
         if (field_index == definition->fields.size()) {
+            std::vector<Class::ID> matches;
+            const auto find_member = [&](auto&& self, Class::ID id) -> void {
+                const auto* cls = program.find(id);
+                if (!cls) return;
+                for (const auto& field : cls->fields)
+                    if (!field.base && field.name == member.member) { matches.push_back(id); return; }
+                for (const auto& field : cls->fields)
+                    if (field.base) self(self, field.type.class_type);
+            };
+            for (const auto& field : definition->fields)
+                if (field.base) find_member(find_member, field.type.class_type);
+            if (matches.size() > 1)
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "ambiguous inherited data member"});
+            if (matches.size() == 1) {
+                Type base{matches.front(), 1};
+                base.reference_access = readonly ? 1 : 2;
+                auto adjusted = qualify_reference(build, object_address, base, expression.span);
+                if (!adjusted) return std::unexpected(adjusted.error());
+                return lower_lvalue(build, expression, LValue{*adjusted, Type{matches.front(), 0}, readonly});
+            }
             auto qualified = sources.identifier_table().intern(std::string(sources.identifier_table().find(definition->name))
                 + "::" + std::string(sources.identifier_table().find(member.member)));
             auto shared = lookup_global(build, qualified, expression.span);
@@ -285,7 +305,7 @@ core::Result<LValue> ast_lowerer::lower_lvalue(FunctionBuild& build,
 
         if (!build.associated_scopes.empty() && definition->declaration.index) {
             const auto& declared = context.declarations.pool<frontend::ast::decl::Class>().at(definition->declaration.index.index());
-            if (field_index < declared.fields.size() && declared.fields[field_index].private_member &&
+            if (definition->fields[field_index].private_member &&
                 build.owner_class != declared.id)
                 return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
                     "associated receiver does not grant private member access"});
@@ -323,7 +343,7 @@ core::Result<LValue> ast_lowerer::lower_lvalue(FunctionBuild& build,
             auto type = build.value_types.at(value);
             if (!type.reference_access) return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "subscript does not return a reference"});
             bool readonly = type.reference_access == 1;
-            type.reference_access = 0; --type.pointer_depth;
+            type.reference_access = 0; type.remove_pointers();
             return LValue{value, type, readonly};
         }
         const auto& subscript = context.expressions.get<frontend::ast::expr::Subscript>(expression);
@@ -336,7 +356,7 @@ core::Result<LValue> ast_lowerer::lower_lvalue(FunctionBuild& build,
             if (!location) return std::unexpected(location.error());
             readonly = location->readonly;
             const auto* definition = program.find(location->type.class_type);
-            if (!location->type.pointer_depth && definition && definition->array_count) {
+            if (!location->type.pointer_depth && definition && definition->array_element.class_type) {
                 element_type = definition->array_element;
                 object_type = element_type;
                 ++object_type.pointer_depth;
@@ -374,8 +394,9 @@ core::Result<LValue> ast_lowerer::lower_lvalue(FunctionBuild& build,
         }
 
         if (!element_type.class_type) {
+            readonly = !object_type.mutable_pointee();
             element_type = object_type;
-            --element_type.pointer_depth;
+            element_type.remove_pointers();
         }
         if (auto completed = complete_class(element_type, expression.span); !completed) return std::unexpected(completed.error());
         const Value::ID address = make_value(build, object_type, expression.span);
@@ -392,6 +413,11 @@ core::Result<LValue> ast_lowerer::lower_lvalue(FunctionBuild& build,
 
     if (expression.kind == unary_kind) {
         const auto& unary = context.expressions.get<frontend::ast::expr::Unary>(expression);
+        if (!unary.postfix && (unary.operation == frontend::Token::Kind::punc_plusplus || unary.operation == frontend::Token::Kind::punc_minusminus)) {
+            auto value = lower_unary_expression(build, expression, {});
+            if (!value) return std::unexpected(value.error());
+            return LValue {build.designated_values.at(*value), build.value_types.at(*value), false};
+        }
         if (unary.operation == frontend::Token::Kind::punc_star) {
             auto operand = lower_expression(build, unary.operand);
             if (!operand) return std::unexpected(operand.error());
@@ -403,7 +429,7 @@ core::Result<LValue> ast_lowerer::lower_lvalue(FunctionBuild& build,
                 return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "operator * does not return a reference"});
             const bool readonly = type.reference_access == 1;
             type.reference_access = 0;
-            --type.pointer_depth;
+            type.remove_pointers();
             return LValue{*result, type, readonly};
         }
     }
@@ -429,7 +455,7 @@ core::Result<LValue> ast_lowerer::lower_lvalue(FunctionBuild& build,
             if (type.reference_access) {
                 const bool readonly = type.reference_access == 1;
                 type.reference_access = 0;
-                --type.pointer_depth;
+                type.remove_pointers();
                 return LValue{*result, type, readonly};
             }
         }

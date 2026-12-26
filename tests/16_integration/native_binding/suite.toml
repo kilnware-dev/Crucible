@@ -16,7 +16,7 @@ run = { exit = 0 }
 
 [dynamic_function_body_rejected]
 source = "dynamic/body.cb"
-reject = "CAT1001"
+reject = "CAT1003"
 
 [dynamic_function_unknown_abi]
 source = "dynamic/wrong_abi_spelling.cb"

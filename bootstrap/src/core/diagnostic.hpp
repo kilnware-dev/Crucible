@@ -146,6 +146,8 @@ namespace core {
             return *this;
         }
 
+        Error& append_message(std::string message) { _user_message += std::move(message); return *this; }
+
         Error& add_help(std::string message) {
             _help_messages.push_back(std::move(message));
             return *this;

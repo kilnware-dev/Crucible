@@ -15,7 +15,7 @@ class NativeMangler {
             if (arg.kind == instantiation::TemplateArgument::Kind::Pack) {
                 out += arg.elements.empty() ? "pack<>" : "pack" + arguments(arg.elements);
             } else {
-                out += type({arg.type.class_type, arg.type.pointer_depth, arg.type.reference_access});
+                out += type({arg.type.class_type, arg.type.pointer_depth, arg.type.reference_access, arg.type.mutable_pointers});
                 if (arg.kind == instantiation::TemplateArgument::Kind::Value) {
                     out += ":0x";
                     constexpr char hex[] = "0123456789abcdef";
@@ -31,7 +31,7 @@ public:
         const auto* def = program.find(t.class_type);
         if (!def) return "<unresolved>";
         std::string out;
-        if (def->array_count) {
+        if (def->array_element.class_type) {
             out = "array<" + std::to_string(def->array_count) + ";" + type(def->array_element) + ">";
         } else if (def->result_type) {
             out = def->failure_transport ? "failure<" : "result<";
@@ -52,6 +52,7 @@ public:
             out = std::string(identifiers.find(def->name)) + arguments(def->primary_arguments.empty() ? def->template_arguments : def->primary_arguments);
         }
         out.append(t.pointer_depth, '*');
+        if (t.mutable_pointers) out += ":pointee-mut:" + std::to_string(t.mutable_pointers);
         if (t.reference_access) out += t.reference_access == 1 ? "&const" : "&mut";
         return out;
     }

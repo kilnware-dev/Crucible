@@ -143,7 +143,7 @@ CompilationStatus parse_target_sources(frontend::SourceFileTable& sources,
                     case frontend::Token::Kind::kw_f64:
                     case frontend::Token::Kind::kw_char:
                     case frontend::Token::Kind::kw_wchar:
-                    case frontend::Token::Kind::kw_wwchar:
+                    case frontend::Token::Kind::kw_dchar:
                         return true;
                     default:
                         return false;
@@ -244,9 +244,12 @@ CompilationStatus parse_target_sources(frontend::SourceFileTable& sources,
             const bool missing_closer = parsed.failure &&
                 std::find(parsed.failure->expected.begin(), parsed.failure->expected.end(), frontend::Token::Kind::punc_rparen) !=
                     parsed.failure->expected.end() && token.kind == frontend::Token::Kind::punc_semicolon;
+            const bool missing_token = parsed.failure && parsed.failure->expected.size() == 1 &&
+                (parsed.failure->expected.front() == frontend::Token::Kind::punc_semicolon ||
+                 parsed.failure->expected.front() == frontend::Token::Kind::kw_shared);
             diagnostics.errors.emplace_back(token.kind == frontend::Token::Kind::end_of_file || missing_closer
                                                 ? core::ErrorCode::UnexpectedEOF
-                                                : core::ErrorCode::UnexpectedToken,
+                                                : missing_token ? core::ErrorCode::ExpectedToken : core::ErrorCode::UnexpectedToken,
                                             SourceSpan{position, length, source_file.id}, std::move(message));
             };
             report(parsed, source_file.tokens);

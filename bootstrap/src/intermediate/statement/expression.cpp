@@ -38,6 +38,14 @@ core::Result<void> ast_lowerer::lower_unused_expression(FunctionBuild& build, fr
 }
 
 core::Result<void> ast_lowerer::lower_unused_expression_body(FunctionBuild& build, frontend::ast::Expression::ID expression) {
+    if (expression.kind == context.expressions.kind<frontend::ast::expr::Unary>()) {
+        const auto& unary = context.expressions.get<frontend::ast::expr::Unary>(expression);
+        if (unary.operation == frontend::Token::Kind::punc_dollar) {
+            auto source = relocate_location(build, unary.operand);
+            if (!source) return std::unexpected(source.error());
+            return destroy_object(build, source->type, source->address, expression.span);
+        }
+    }
     auto value = lower_expression(build, expression);
     if (!value) return std::unexpected(value.error());
     if (!*value || is_void_type(build.value_types.at(*value))) return {};
@@ -123,6 +131,10 @@ core::Result<void> ast_lowerer::lower_raise(FunctionBuild& build, frontend::ast:
     if (!value) return std::unexpected(value.error());
     if (!named && !*value) return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "raise requires a payload"});
     const auto type = named ? named->type : build.value_types.at(*value);
+    if (build.failure_probe) {
+        auto included = include_inferred_failure(build, type, span);
+        if (!included) return included;
+    }
     const auto it = std::find(build.failure_types.begin(), build.failure_types.end(), type);
     if (it == build.failure_types.end())
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "raised payload is not in the enclosing function failure set"});
@@ -185,6 +197,20 @@ core::Result<void> ast_lowerer::lower_raise(FunctionBuild& build, frontend::ast:
 }
 
 core::Result<void> ast_lowerer::lower_return(FunctionBuild& build, frontend::ast::Expression::ID expression, SourceSpan span) {
+    if (build.result_probe) {
+        Value::ID value {};
+        if (expression.kind && expression.index) {
+            if (expression.kind == context.expressions.kind<frontend::ast::expr::Integer>())
+                return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "inferred return literal requires a semantic type"});
+            auto lowered = lower_expression(build, expression);
+            if (!lowered) return std::unexpected(lowered.error());
+            value = *lowered;
+        }
+        Type type = value ? build.value_types.at(value) : builtin_type(frontend::Token::Kind::kw_void);
+        if (type.reference_access == 3) { type.remove_pointers(); type.reference_access = 0; }
+        include_inferred_result(build, type);
+        return emit_return(build, value, span);
+    }
     if (build.deduce_lambda_result) {
         Value::ID value {};
         if (expression.kind && expression.index) {
@@ -193,8 +219,6 @@ core::Result<void> ast_lowerer::lower_return(FunctionBuild& build, frontend::ast
             value = *lowered;
         }
         const Type result = value ? build.value_types.at(value) : builtin_type(frontend::Token::Kind::kw_void);
-        if (build.deduced_lambda_result && build.ordinary_return_type != result)
-            return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "lambda return types do not agree"});
         build.deduced_lambda_result = true;
         build.ordinary_return_type = result;
         build.function.return_type = result;
@@ -212,7 +236,18 @@ core::Result<void> ast_lowerer::lower_return(FunctionBuild& build, frontend::ast
             Type reference_target{};
             LValue designation{};
             const bool has_reference_alternative = std::any_of(result_alternatives.begin(), result_alternatives.end(), [](Type type) { return type.reference_access != 0; });
-            if (has_reference_alternative && expression.kind == context.expressions.kind<frontend::ast::expr::Reference>()) {
+            bool marked_reference = false;
+            if (has_reference_alternative && expression.kind == context.expressions.kind<frontend::ast::expr::Unary>()) {
+                const auto& unary = context.expressions.get<frontend::ast::expr::Unary>(expression);
+                if (unary.operation == frontend::Token::Kind::punc_at) {
+                    auto location = lower_lvalue(build, unary.operand);
+                    if (!location) return std::unexpected(location.error());
+                    if (location->readonly) return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "mutable reference return requires mutable designation"});
+                    designation = *location;
+                    marked_reference = true;
+                }
+            }
+            if (!marked_reference && has_reference_alternative && expression.kind == context.expressions.kind<frontend::ast::expr::Reference>()) {
                 auto info = inspect_argument(build, expression);
                 if (!info) return std::unexpected(info.error());
                 designation = info->location;
@@ -226,9 +261,10 @@ core::Result<void> ast_lowerer::lower_return(FunctionBuild& build, frontend::ast
                 for (Type candidate : result_alternatives) {
                     if (!candidate.reference_access) continue;
                     Type designated = candidate;
-                    --designated.pointer_depth;
+                    designated.remove_pointers();
                     designated.reference_access = 0;
-                    if (designated != designation.type || (designation.readonly && candidate.reference_access == 2)) continue;
+                    if (designated != designation.type || (candidate.reference_access == 2 && (!marked_reference || designation.readonly)) ||
+                        (marked_reference && candidate.reference_access != 2)) continue;
                     if (reference_target.reference_access)
                         return std::unexpected(core::Error{core::ErrorCode::AmbiguousSyntax, expression.span, "designation matches multiple reference result alternatives"});
                     reference_target = candidate;
@@ -238,6 +274,8 @@ core::Result<void> ast_lowerer::lower_return(FunctionBuild& build, frontend::ast
             if (reference_target.reference_access) {
                 value = qualify_reference(build, designation.address, reference_target, expression.span);
             } else if (designation.address) {
+                if (marked_reference)
+                    return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "no matching mutable reference result alternative"});
                 // A designation already evaluated above must not be evaluated again.
                 const auto loaded = make_value(build, designation.type, expression.span);
                 Function::Instruction load{};
@@ -311,6 +349,11 @@ core::Result<void> ast_lowerer::lower_return(FunctionBuild& build, frontend::ast
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "void function cannot return a value"});
     }
 
+    if (build.ordinary_return_type.reference_access == 2 &&
+        (expression.kind != context.expressions.kind<frontend::ast::expr::Unary>() ||
+         context.expressions.get<frontend::ast::expr::Unary>(expression).operation != frontend::Token::Kind::punc_at))
+        return std::unexpected(core::Error {core::ErrorCode::SemanticError, expression.span,
+            "mutable reference return requires an explicit @ marker"});
     auto value = lower_expression(build, expression, build.ordinary_return_type);
     if (!value) {
         return std::unexpected(value.error());
