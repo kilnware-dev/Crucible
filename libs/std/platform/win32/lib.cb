@@ -1,0 +1,52 @@
+import <windows>;
+
+namespace std::platform {
+    export using library_handle = win32::HMODULE;
+    export using library_proc = win32::FARPROC;
+
+    export enum class library_open_error : u08 {
+        not_found,
+        permission_denied,
+        invalid_format,
+        incompatible_architecture,
+        initialization_failure,
+        unknown
+    };
+
+    export fn library_extension() -> char* {
+        return ".dll";
+    }
+
+    export fn open_library(char* path) -> library_handle | library_open_error {
+        library_handle handle = win32::LoadLibraryA(path);
+        if (handle != nullptr) {
+            return handle;
+        }
+
+        win32::DWORD code = win32::GetLastError();
+        switch (code) {
+            case (win32::DWORD)win32::error_code::file_not_found:
+            case (win32::DWORD)win32::error_code::path_not_found:
+            case (win32::DWORD)win32::error_code::mod_not_found:
+            case (win32::DWORD)win32::error_code::dll_not_found:
+                return library_open_error::not_found;
+            case (win32::DWORD)win32::error_code::access_denied:
+                return library_open_error::permission_denied;
+            case (win32::DWORD)win32::error_code::bad_exe_format:
+                return library_open_error::invalid_format;
+            case (win32::DWORD)win32::error_code::exe_machine_type_mismatch:
+                return library_open_error::incompatible_architecture;
+            case (win32::DWORD)win32::error_code::dll_init_failed:
+                return library_open_error::initialization_failure;
+        }
+        return library_open_error::unknown;
+    }
+
+    export fn close_library(library_handle handle) {
+        discard win32::FreeLibrary(handle);
+    }
+
+    export fn library_address(library_handle handle, char* name) -> library_proc {
+        return win32::GetProcAddress(handle, name);
+    }
+}

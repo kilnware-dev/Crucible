@@ -1,5 +1,4 @@
-import <windows>;
-import <clib>;
+import <platform::atomic>;
 
 namespace std::atomic {
     // @GPT : Respect clang format
@@ -72,14 +71,11 @@ namespace std::atomic {
     export template<typename value_t>
     fn wait(value_t& object, value_t old, order ordering = order::seq_cst) {
         while (load<value_t>(object, ordering) == old) {
-            if (win32::WaitOnAddress(&object, &old, #sizeof(value_t), (u32)0xffffffff) == win32::BOOL::FALSE) {
-                clib::abort();
-            }
+            std::platform::wait_address(&object, &old, #sizeof(value_t));
         }
     }
-    // @GPT : Don't use win32 in the public facing CB file it shold be within the platform file.
     export template<typename value_t>
-    fn notify_one(value_t& object) { win32::WakeByAddressSingle(&object); }
+    fn notify_one(value_t& object) { std::platform::notify_address_one(&object); }
     export template<typename value_t>
-    fn notify_all(value_t& object) { win32::WakeByAddressAll(&object); }
+    fn notify_all(value_t& object) { std::platform::notify_address_all(&object); }
 }

@@ -1,0 +1,21 @@
+import <windows>;
+import <clib>;
+
+namespace std::platform {
+    export fn monotonic_nanoseconds() -> i128 {
+        i64 ticks;
+        i64 frequency;
+        if (win32::QueryPerformanceFrequency(&frequency) == win32::BOOL::FALSE || frequency <= 0) { clib::abort(); }
+        if (win32::QueryPerformanceCounter(&ticks) == win32::BOOL::FALSE) { clib::abort(); }
+        return ((i128)ticks * (i128)1000000000) / (i128)frequency;
+    }
+
+    export fn utc_nanoseconds() -> i128 {
+        u64 ticks;
+        win32::GetSystemTimePreciseAsFileTime(&ticks);
+        // @GPT : Explain your magic numbers. put them on the stack first
+        i128 magic_1 = 116444736000000000;
+        i128 hecto = 100;
+        return ((i128)ticks - magic_1) * hecto;
+    }
+}

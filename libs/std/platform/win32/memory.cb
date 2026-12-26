@@ -1,0 +1,11 @@
+import <clib>;
+
+namespace std::platform {
+    export fn allocate_aligned(usize bytes, usize alignment) -> mut void* {
+        return clib::_aligned_malloc(bytes, alignment);
+    }
+
+    export fn free_aligned(mut void* storage) {
+        clib::_aligned_free(storage);
+    }
+}

@@ -115,8 +115,9 @@ class RunnerTests(unittest.TestCase):
 
     def test_project_library_contracts(self):
         for source, expected in (("include <clib>;", {"clib"}),
-                                 ("include <std>;", {"std", "clib"} | ({"windows"} if run.os.name == "nt" else set())),
-                                 ("include <amalgam>;", {"amalgam", "std", "clib"} | ({"windows"} if run.os.name == "nt" else set()))):
+                                 ("include <std_win32>;", {"clib", "windows", "std_win32"}),
+                                 ("include <std>;", {"std", "clib"} | ({"windows", "std_win32"} if run.os.name == "nt" else set())),
+                                 ("include <amalgam>;", {"amalgam", "std", "clib"} | ({"windows", "std_win32"} if run.os.name == "nt" else set()))):
             with self.subTest(source=source):
                 self.source.write_text(source, encoding="utf-8")
                 result = subprocess.CompletedProcess([], 0, b"Build failed\nerror CAT1009: constraints", b"")
@@ -124,7 +125,7 @@ class RunnerTests(unittest.TestCase):
                     run.run_case(Path("compiler"), ("test", self.source, "reject", "CAT1009"), self.root, 1)
                 manifest = (self.root / "cinnabar.yaml").read_text(encoding="utf-8")
                 targets = manifest.split("\ntargets:\n", 1)[1]
-                for name in ("clib", "std", "windows", "amalgam"):
+                for name in ("clib", "std", "windows", "std_win32", "amalgam"):
                     self.assertEqual(f"  {name}:\n" in targets, name in expected)
                 self.assertIn("  clib:\n    type: interface\n", manifest)
 

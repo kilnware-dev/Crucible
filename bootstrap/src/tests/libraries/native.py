@@ -148,7 +148,7 @@ if os.name == "nt":
             'dll.get_address(@function, "missing_symbol") ?? { default: return function(); }; '
             'return 4; }')
         manifest = 'version: "2026.12"\ndefault_target: implicit\nplatforms:\n  host:\n    triple: host\n    types:\n      - std::platform::Windows\ntargets:\n'
-        for target, kind in (("clib", "interface"), ("windows", "static"), ("std", "static")):
+        for target, kind in (("clib", "interface"), ("windows", "static"), ("std_win32", "static"), ("std", "static")):
             manifest += f"  {target}:\n    type: {kind}\n    entry: {json.dumps((repo / 'libs' / target / 'main.cb').as_posix())}\n"
         for target, kind in (("plugin", "shared"), ("implicit", "executable"), ("explicit", "executable")):
             manifest += f"  {target}:\n    type: {kind}\n    entry: {target}.cb\n"

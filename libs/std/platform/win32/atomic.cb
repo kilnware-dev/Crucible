@@ -1,0 +1,18 @@
+import <windows>;
+import <clib>;
+
+namespace std::platform {
+    export fn wait_address(void* address, void* expected, usize size) {
+        if (win32::WaitOnAddress(address, expected, size, (u32)0xffffffff) == win32::BOOL::FALSE) {
+            clib::abort();
+        }
+    }
+
+    export fn notify_address_one(void* address) {
+        win32::WakeByAddressSingle(address);
+    }
+
+    export fn notify_address_all(void* address) {
+        win32::WakeByAddressAll(address);
+    }
+}

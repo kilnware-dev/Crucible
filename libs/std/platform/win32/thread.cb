@@ -1,0 +1,77 @@
+import <windows>;
+import <clib>;
+import "memory.cb";
+
+namespace std::platform {
+    export using thread_handle = win32::HANDLE;
+    export using thread_action = (fn(mut void*) -> void)*;
+
+    export class thread_packet {
+        thread_action invoke;
+        mut void* data;
+    }
+
+    // Only the native entry uses the system calling convention.
+    extern "system" fn thread_entry(mut void* context) -> u32 {
+        mut thread_packet* packet = (mut thread_packet*)context;
+        thread_action invoke = packet->invoke;
+        mut void* data = packet->data;
+        discard $*packet;
+        free_aligned(packet);
+        invoke(data);
+        return 0;
+    }
+
+    export fn start_native_thread(mut thread_packet* packet, mut u32& id) -> thread_handle {
+        return win32::CreateThread(nullptr, 0, &thread_entry, packet, 0, &id);
+    }
+
+    export fn join_native_thread(thread_handle handle, u32 id) {
+        if (id == win32::GetCurrentThreadId()) {
+            clib::abort();
+        }
+        if (win32::WaitForSingleObject(handle, (u32)0xffffffff) != 0) {
+            clib::abort();
+        }
+        if (win32::CloseHandle(handle) == win32::BOOL::FALSE) {
+            clib::abort();
+        }
+    }
+
+    export fn detach_native_thread(thread_handle handle) {
+        if (win32::CloseHandle(handle) == win32::BOOL::FALSE) {
+            clib::abort();
+        }
+    }
+
+    export fn native_thread_id() -> u32 {
+        return win32::GetCurrentThreadId();
+    }
+
+    export fn native_hardware_concurrency() -> u32 {
+        return win32::GetActiveProcessorCount((u16)0xffff);
+    }
+
+    export fn yield_native_thread() {
+        discard win32::SwitchToThread();
+    }
+
+    export fn sleep_native_thread(i128 nanoseconds) {
+        if (nanoseconds <= 0) {
+            return;
+        }
+        i128 nanoseconds_per_millisecond = 1000000;
+        i128 milliseconds = nanoseconds / nanoseconds_per_millisecond;
+        if (nanoseconds % nanoseconds_per_millisecond != 0) {
+            milliseconds = milliseconds + (i128)1;
+        }
+
+        // 0xffffffff is INFINITE, not a finite duration.
+        i128 max_sleep = (i128)0xfffffffe;
+        while (milliseconds > max_sleep) {
+            win32::Sleep((u32)max_sleep);
+            milliseconds = milliseconds - max_sleep;
+        }
+        win32::Sleep((u32)milliseconds);
+    }
+}

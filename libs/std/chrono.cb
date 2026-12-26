@@ -1,5 +1,4 @@
-import <windows>;
-import <clib>;
+import <platform::chrono>;
 
 namespace std {
     // All values use integer nanoseconds. Clock domains are distinct.
@@ -32,20 +31,11 @@ namespace std {
         timepoint first;
         timepoint last;
     }
-    // @GPT : Should be ::now and ::utc
     export fn monotonic_now() -> timepoint {
-        i64 ticks;
-        i64 frequency;
-        if (win32::QueryPerformanceFrequency(&frequency) == win32::BOOL::FALSE || frequency <= 0) { clib::abort(); }
-        if (win32::QueryPerformanceCounter(&ticks) == win32::BOOL::FALSE) { clib::abort(); }
-        return timepoint(((i128)ticks * (i128)1000000000) / (i128)frequency);
+        return timepoint(platform::monotonic_nanoseconds());
     }
 
-    // @GPT : why do you keep using win32 in the fucking public source...
     export fn utc_now() -> timestamp {
-        u64 ticks;
-        win32::GetSystemTimePreciseAsFileTime(&ticks);
-        // @GPT : Explain your magic numbers. put them on the stack first
-        return timestamp(((i128)ticks - (i128)116444736000000000) * (i128)100);
+        return timestamp(platform::utc_nanoseconds());
     }
 }

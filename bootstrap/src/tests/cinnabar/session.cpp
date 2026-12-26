@@ -379,6 +379,62 @@ TEST_CASE("Meta dependency selection preserves offsets and comments") {
         if (source[i] == '\r' || source[i] == '\n') REQUIRE(result[i] == source[i]);
 }
 
+TEST_CASE("Inline type concepts select bootstrap dependencies") {
+    const std::string source = R"cb(
+meta if (concept { typename std::platform::Windows; typename ::std::platform::Host; }) {
+    include <std_win32>;
+} else {
+    include <std_linux>;
+}
+meta if (!concept { typename std::platform::Windows; }) {
+    include <fallback>;
+}
+)cb";
+    IdentifierTable identifiers;
+    frontend::LexicalCache cache;
+    auto windows = frontend::select_meta_dependencies(source, identifiers,
+        {"std::platform::Windows", "std::platform::Host"}, &cache);
+    REQUIRE(windows.size() == source.size());
+    CHECK(windows.find("std_win32") == source.find("std_win32"));
+    CHECK(windows.find("std_linux") == std::string::npos);
+    CHECK(windows.find("fallback") == std::string::npos);
+    auto linux = frontend::select_meta_dependencies(source, identifiers, {}, &cache);
+    CHECK(linux.find("std_win32") == std::string::npos);
+    CHECK(linux.find("std_linux") == source.find("std_linux"));
+    CHECK(linux.find("fallback") == source.find("fallback"));
+    auto partial = frontend::select_meta_dependencies(source, identifiers,
+        {"std::platform::Windows"});
+    CHECK(partial.find("std_win32") == std::string::npos);
+    CHECK(partial.find("std_linux") == source.find("std_linux"));
+    CHECK(partial.find("fallback") == std::string::npos);
+    CHECK_THROWS(frontend::select_meta_dependencies(
+        "meta if (concept { typename std::platform::Windows }) { include <bad>; }",
+        identifiers, {}));
+}
+
+TEST_CASE("Inline bootstrap concepts compose as constraint operands") {
+    const std::string source = R"cb(
+concept Windows { typename std::platform::Windows; }
+meta if ((Windows && !concept { typename std::platform::Linux; }) ||
+         concept { typename std::platform::Override; }) {
+    include <std_win32>;
+} else {
+    include <fallback>;
+}
+)cb";
+    IdentifierTable identifiers;
+    for (const auto& types : {frontend::GlobalDefines{"std::platform::Windows"},
+                             frontend::GlobalDefines{"std::platform::Override"}}) {
+        auto result = frontend::select_meta_dependencies(source, identifiers, types);
+        CHECK(result.find("std_win32") == source.find("std_win32"));
+        CHECK(result.find("fallback") == std::string::npos);
+    }
+    auto result = frontend::select_meta_dependencies(source, identifiers,
+        {"std::platform::Windows", "std::platform::Linux"});
+    CHECK(result.find("std_win32") == std::string::npos);
+    CHECK(result.find("fallback") == source.find("fallback"));
+}
+
 TEST_CASE("Preprocessor directives are not Cinnabar source selection") {
     TempProject fixture;
     fixture.write("main.cb", "");

@@ -1,9 +1,35 @@
-export import <platform::memory>;
+import <platform::memory>;
 import <std::concepts>;
 import <std::error>;
 
 
 namespace std {
+    export fn malloc(usize bytes, usize alignment) -> mut void* | allocation_failure {
+        if (alignment == 0) {
+            return allocation_failure(bytes, alignment);
+        }
+        usize remaining = alignment;
+        while (remaining > 1) {
+            if (remaining % 2 != 0) {
+                return allocation_failure(bytes, alignment);
+            }
+            remaining = remaining / 2;
+        }
+
+        usize actual_bytes = bytes;
+        if (actual_bytes == 0) { actual_bytes = 1; }
+        mut void* storage = platform::allocate_aligned(actual_bytes, alignment);
+        if (storage == nullptr) {
+            return allocation_failure(bytes, alignment);
+        }
+
+        return storage;
+    }
+
+    export fn free(mut void* storage) {
+        platform::free_aligned(storage);
+    }
+
 
     export template<typename value_t>
     class default_deleter {

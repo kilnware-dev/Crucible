@@ -1,0 +1,65 @@
+import <std::error>;
+import <std::string>;
+import <platform::lib>;
+import <clib>;
+
+namespace std {
+    export class invalid_format {}
+    export class incompatible_architecture {}
+    export class initialization_failure {}
+
+    export class lib {
+      public:
+        fn lib(char* path) ! overflow | allocation_failure | not_found | permission_denied | invalid_format | incompatible_architecture | initialization_failure | error {
+            std::string combined;
+            @combined.assign(path, clib::strlen(path)) ?? {
+                case void: yield;
+                default fail: raise fail;
+            };
+
+            char* extension = platform::library_extension();
+            @combined.append(extension, clib::strlen(extension)) ?? {
+                case void: yield;
+                default fail: raise fail;
+            };
+
+            this.handle = nullptr;
+            platform::library_open_error status = platform::library_open_error::unknown;
+            platform::open_library(combined.cstr()) ?? {
+                case platform::library_handle handle: {
+                    this.handle = handle;
+                    yield;
+                }
+                case platform::library_open_error failure: {
+                    status = failure;
+                    yield;
+                }
+            };
+            if (this.handle == nullptr) {
+                switch (status) {
+                    case platform::library_open_error::not_found: raise not_found();
+                    case platform::library_open_error::permission_denied: raise permission_denied();
+                    case platform::library_open_error::invalid_format: raise invalid_format();
+                    case platform::library_open_error::incompatible_architecture: raise incompatible_architecture();
+                    case platform::library_open_error::initialization_failure: raise initialization_failure();
+                }
+                raise error("Opening library failed");
+            }
+        }
+
+        fn ~lib() {
+            platform::close_library(this.handle);
+        }
+
+        template<typename proc_t>
+        fn get_address(this, mut proc_t*& output, char* name) -> void | not_found {
+            var address = platform::library_address(this.handle, name);
+            if (address == nullptr) {
+                return not_found();
+            }
+            output = (proc_t*)address;
+        }
+
+        platform::library_handle handle;
+    }
+}

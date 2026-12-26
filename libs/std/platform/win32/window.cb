@@ -1,0 +1,59 @@
+import <windows>;
+
+namespace std::desktop {
+    mut win32::HINSTANCE instance = nullptr;
+
+    export class invalid_dimensions {}
+    export class module_handle_failed {}
+    export class class_registration_failed {}
+    export class creation_failed {}
+    export class not_initialized {}
+
+    export fn init() ! module_handle_failed | class_registration_failed {
+        if (instance != nullptr) { return; }
+        mut win32::HINSTANCE hinstance = win32::GetModuleHandleW(nullptr);
+        if (hinstance == nullptr) { raise module_handle_failed(); }
+        mut win32::WNDCLASSA wc;
+        wc.style = win32::ClassStyle::NONE;
+        wc.lpfnWndProc = &win32::DefWindowProcA;
+        wc.hInstance = hinstance;
+        wc.lpszClassName = "CrucibleWindow";
+        wc.hbrBackground = (win32::HBRUSH)6;
+
+        if ((u16)win32::RegisterClassA(&wc) == 0) { raise class_registration_failed(); }
+        instance = hinstance;
+    }
+
+    export fn poll_events() {
+        mut win32::MSG message;
+        while (win32::PeekMessageA(&message, nullptr, (win32::UINT)0, (win32::UINT)0, 1) != win32::BOOL::FALSE) {
+            win32::TranslateMessage(&message);
+            win32::DispatchMessageA(&message);
+        }
+    }
+
+    export class window {
+      public:
+        fn window(char* title, i32 width, i32 height) ! invalid_dimensions | not_initialized | creation_failed {
+            if (width <= 0 || height <= 0) { raise invalid_dimensions(); }
+            if (instance == nullptr) { raise not_initialized(); }
+            this.handle = win32::CreateWindowExA(win32::ExtendedWindowStyle::NONE, "CrucibleWindow", title, win32::WindowStyle::OVERLAPPEDWINDOW, 100, 100, width, height, nullptr, nullptr, instance, nullptr);
+            if (this.handle == nullptr) {
+                raise creation_failed();
+            }
+            win32::ShowWindow(this.handle, win32::ShowCommand::SHOW);
+        }
+        delete fn window(window& other);
+        delete fn operator=(mut this, window& other);
+        fn ~window() {
+            discard win32::DestroyWindow(this.handle);
+        }
+
+        // some kind to bind variable assigment to os calls so you can write window.size.x = 100;
+        // and that actually sets the size
+
+      private:
+        win32::HWND handle;
+
+    }
+}

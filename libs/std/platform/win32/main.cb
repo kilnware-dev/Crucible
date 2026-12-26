@@ -1,0 +1,34 @@
+include <clib>;
+include <windows>;
+
+include "atomic.cb";
+include "chrono.cb";
+include "thread.cb";
+include "memory.cb";
+include "window.cb";
+include "lib.cb";
+include "io/main.cb";
+
+module platform {
+    module atomic {
+        import "atomic.cb";
+    }
+    module chrono {
+        import "chrono.cb";
+    }
+    module thread {
+        import "thread.cb";
+    }
+    module memory {
+        import "memory.cb";
+    }
+    module desktop {
+        import "window.cb";
+    }
+    module lib {
+        import "lib.cb";
+    }
+    module io {
+        import "io/main.cb";
+    }
+}

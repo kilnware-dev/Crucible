@@ -1,6 +1,10 @@
 
 include <clib>;
 
+meta if (concept { typename std::platform::Windows; }) {
+    include "platform/win32/main.cb";
+}
+
 include "atomic.cb";
 include "bytes.cb";
 include "chrono.cb";
@@ -10,18 +14,19 @@ include "error.cb";
 include "filesystem/main.cb";
 include "math/main.cb";
 include "memory.cb";
+include "thread.cb";
+include "lib.cb";
 include "limits.cb";
 include "numbers.cb";
 include "optional.cb";
-include "platform/main.cb";
 include "span.cb";
 include "string.cb";
 include "string_view.cb";
-include "thread.cb";
 include "vector.cb";
 
 
 module std {
+
     module limits {
         import "limits.cb";
     }
@@ -50,11 +55,10 @@ module std {
         import "memory.cb";
     }
     module desktop {
-        // @GPT : There should be a public facing source for these three that export imports them.
         import <platform::desktop>;
     }
     module lib {
-        import <platform::lib>;
+        import "lib.cb";
     }
     module io {
         import <platform::io>;

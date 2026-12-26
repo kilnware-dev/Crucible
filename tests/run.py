@@ -114,16 +114,18 @@ def run_case(compiler, case, work, timeout):
     # Register the same project libraries as the root manifest. clib is an
     # interface contract backed by the platform CRT, not a provider package.
     source_text = source.read_text(encoding="utf-8")
-    libraries = set(re.findall(r"\binclude\s*<\s*(std|clib|windows|amalgam)\s*>\s*;", source_text))
+    libraries = set(re.findall(r"\binclude\s*<\s*(std|std_win32|clib|windows|amalgam)\s*>\s*;", source_text))
     if "amalgam" in libraries:
         libraries.add("std")
     if "std" in libraries:
         libraries.add("clib")
         if os.name == "nt":
-            libraries.add("windows")
+            libraries.add("std_win32")
+    if "std_win32" in libraries:
+        libraries.update(("clib", "windows"))
     repo = ROOT.parent
     with manifest.open("a", encoding="utf-8") as out:
-        for name, library_kind in (("clib", "interface"), ("windows", "static"), ("std", "static"), ("amalgam", "static")):
+        for name, library_kind in (("clib", "interface"), ("windows", "static"), ("std_win32", "static"), ("std", "static"), ("amalgam", "static")):
             if name in libraries:
                 entry = json.dumps((repo / "libs" / name / "main.cb").as_posix())
                 out.write(f"  {name}:\n    type: {library_kind}\n    entry: {entry}\n")
