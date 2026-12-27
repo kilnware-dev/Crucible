@@ -203,10 +203,16 @@ int dispatch(int argc, char** argv, ArtifactEmitter emitter) {
         _getch(); return code;
     }
 #endif
-    if (argc > 2 || (argc == 2 && argv[1][0] == '-')) {
-        std::cerr<<"Usage: crucible [cinnabar.yaml | --version]\n";
-        return 2;
+    const bool batch = argc == 5 && std::string_view(argv[1]) == "--batch";
+    const auto usage = [] {
+        std::cerr << "Usage: crucible [cinnabar.yaml | --version]\n"
+                     "       crucible --batch build|check <manifest> <target>\n";
+    };
+    if (!batch && (argc > 2 || (argc == 2 && argv[1][0] == '-'))) {
+        usage(); return 2;
     }
+    const std::string_view operation = batch ? std::string_view(argv[2]) : std::string_view{};
+    if (batch && operation != "build" && operation != "check") { usage(); return 2; }
     auto installed = std::filesystem::absolute(from_utf8(argv[0])).parent_path() / "libraries";
 #ifdef _WIN32
     std::wstring executable(32768, L'\0');
@@ -219,21 +225,26 @@ int dispatch(int argc, char** argv, ArtifactEmitter emitter) {
 #endif
     try {
         auto manifest_path = std::filesystem::current_path() / "cinnabar.yaml";
-        if (argc == 2) {
+        std::string target;
+        if (argc == 2 || batch) {
+            const int manifest_index = batch ? 3 : 1;
 #ifdef _WIN32
             int count{};
             auto args = CommandLineToArgvW(GetCommandLineW(), &count);
-            if (!args || count != 2) { if (args) LocalFree(args); return 2; }
-            manifest_path = args[1]; LocalFree(args);
+            if (!args || count != argc) { if (args) LocalFree(args); return 2; }
+            manifest_path = args[manifest_index];
+            if (batch) target = path_text(std::filesystem::path(args[4]));
+            LocalFree(args);
 #else
-            manifest_path = from_utf8(argv[1]);
+            manifest_path = from_utf8(argv[manifest_index]);
+            if (batch) target = argv[4];
 #endif
             if (manifest_path.extension() != ".yaml" && manifest_path.extension() != ".yml") {
-                std::cerr << "Usage: crucible [cinnabar.yaml | --version]\n";
-                return 2;
+                usage(); return 2;
             }
         }
-        return shell(manifest_path, emitter, installed);
+        if (batch && target.empty()) { usage(); return 2; }
+        return shell(manifest_path, emitter, installed, operation, target);
     } catch (const std::exception& e) { std::cerr << "Crucible manifest: " << e.what() << '\n'; return 2; }
 
 }

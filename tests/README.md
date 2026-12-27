@@ -80,6 +80,21 @@ reject = "CAT1000"
 
 The runner creates a separate `cinnabar.yaml` in each temporary working directory and starts `COMPILER MANIFEST`. It submits `build program` for positive cases or `check program` for rejection cases, then exits the live shell. Native outputs must appear in `.build/debug/program/`. Rejections require a ready diagnostic-error status and the expected structured diagnostic code. Diagnostic code stability remains a compatibility concern.
 
+For a faster opt-in compile path, pass `--batch` to the same runner. Ordinary
+cases then invoke `COMPILER --batch build MANIFEST program` or
+`COMPILER --batch check MANIFEST program` without starting an editor listener
+or waiting for shell prompts. A rejected program must return diagnostic exit
+code 1, match the expected diagnostic and produce no executable. Dependency or
+infrastructure failures (exit code 2), cancellation and crashes never count
+as successful rejection tests. Custom project-library fixtures retain the
+manifest shell; runtime programs still launch in their own isolated process.
+There is no retry through the shell if one-shot compilation fails.
+
+`--library-cache` remains a separate opt-in to a private per-invocation
+library artifact cache. The batch option does not change library registration,
+source paths, case selection, worker count, runtime expectations or proof
+drill-down. Shell integration tests continue to exercise the interactive CLI.
+
 The cases under `simple/`, the template and import cases, and the existing hello-world case are provisional Crucible regression tests, not yet a normative Cinnabar conformance suite. The current specification leaves integer-literal type selection, executable entry-point behavior, and function-parameter scope open. Rejection codes are compatibility expectations taken from the archived compiler; the fresh compiler must adopt a stable diagnostic contract before these are portable across implementations. The hello-world case also uses C interoperability, which remains open in the specification.
 
 ### Container and discard regressions

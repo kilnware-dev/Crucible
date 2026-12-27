@@ -27,6 +27,27 @@ core::Result<void> discover_sources(const Search& search, const Read& read, Sour
         return {};
     } catch (const std::exception& e) { return fail(e.what()); }
 }
+core::Result<std::vector<std::string>> discover_project_dependencies(
+    const Search& search, const Read& read, std::span<const std::string> roots) {
+    try {
+        std::set<std::string> visited, local;
+        auto visit = [&](auto&& recurse, const std::string& name) -> void {
+            if (!visited.insert(name).second) return;
+            require(visited.size() <= 256, "library dependency limit exceeded");
+            if (search.project_libraries.contains(name)) {
+                local.insert(name);
+                return;
+            }
+            auto candidate = locate(search, read, name);
+            if (!candidate || candidate->source) return;
+            auto value = decode(*candidate->data);
+            require(value.name == name, "library interface identifier mismatch");
+            for (const auto& dependency : value.dependencies) recurse(recurse, dependency);
+        };
+        for (const auto& name : roots) visit(visit, name);
+        return std::vector<std::string>(local.begin(), local.end());
+    } catch (const std::exception& e) { return fail(e.what()); }
+}
 core::Result<void> load(const Search& search, const Read& read, SourceFileTable& sources,
                         ast::ast_context& context, intermediate::Program& program) {
     try {

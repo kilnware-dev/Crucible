@@ -281,7 +281,7 @@ class SharedLibraries:
         return private
 
 
-def run_case(compiler, case, work, timeout, shared_libraries=None):
+def run_case(compiler, case, work, timeout, shared_libraries=None, batch=False):
     label, source, kind, expected = case[:4]
     output = work / ".build" / "debug" / ("program.exe" if os.name == "nt" else "program")
     manifest = work / "cinnabar.yaml"
@@ -315,33 +315,54 @@ def run_case(compiler, case, work, timeout, shared_libraries=None):
                 out.write(f"  {name}:\n    type: {definition['type']}\n    entry: {entry}\n")
     append_providers(manifest, repo)
 
-    command = [str(compiler), str(manifest)]
-    result = execute(command, work, timeout, b"check program\nexit\n" if kind == "reject" else b"build program\nexit\n")
+    # Custom fixture libraries retain the interactive manifest coverage. Their
+    # registration/build behavior is part of the test; never fall back to the
+    # shell after a batch failure.
+    batch = batch and not fixture.is_file()
+    if batch:
+        command = [str(compiler), "--batch", "check" if kind == "reject" else "build",
+                   str(manifest), "program"]
+        result = execute(command, work, timeout)
+    else:
+        command = [str(compiler), str(manifest)]
+        result = execute(command, work, timeout, b"check program\nexit\n" if kind == "reject" else b"build program\nexit\n")
     # Reject results if the shared source/compiler changed while this case
     # was compiling. The private copy may otherwise represent a stale build.
     if private_libraries is not None:
         shared_libraries.prepare(libraries)
     context = f"command: {command!r}\n{details(result)}"
-    # Do not let a dependency diagnostic satisfy a negative program test.
-    startup, marker, _ = result.stdout.partition(b"[startup] Opening selected target")
-    if not marker:
-        startup, marker, _ = result.stdout.partition(b"[startup] Opening default target")
-    if marker and (b"Build failed" in startup or b"dependency cycle" in result.stderr):
-        raise TestError(f"library startup failed\n{context}")
-    # Libraries are now built asynchronously after the startup announcement.
-    dependency_failures = re.findall(rb"\[([^\]\r\n]+)\] Build failed", result.stdout)
-    if any(name != b"program" for name in dependency_failures):
-        raise TestError(f"library startup failed\n{context}")
-    completed = getattr(result, "command_results", None)
-    if completed:
-        statuses = STATUS.findall(completed[-1])
-        if not statuses:
-            raise TestError(f"missing terminal compilation status\n{context}")
-        terminal = statuses[-1]
-        if terminal != (b"Build failed" if kind == "reject" else b"Build succeeded"):
-            raise TestError(f"unexpected terminal compilation status {terminal!r}\n{context}")
+    if batch:
+        # The one-shot command returns the selected target's actual result.
+        # Exit 2 (including dependency failure), cancellation and crashes must
+        # never be mistaken for an expected source diagnostic.
+        expected_code = 1 if kind == "reject" else 0
+        terminal = b"Build failed" if kind == "reject" else b"Build succeeded"
+        statuses = STATUS.findall(result.stdout)
+        if result.returncode != expected_code or not statuses or statuses[-1] != terminal:
+            raise TestError(f"unexpected batch compilation result (expected exit {expected_code})\n{context}")
+        if kind == "reject" and output.exists():
+            raise TestError(f"batch check unexpectedly produced an executable\n{context}")
+    else:
+        # Do not let a dependency diagnostic satisfy a negative program test.
+        startup, marker, _ = result.stdout.partition(b"[startup] Opening selected target")
+        if not marker:
+            startup, marker, _ = result.stdout.partition(b"[startup] Opening default target")
+        if marker and (b"Build failed" in startup or b"dependency cycle" in result.stderr):
+            raise TestError(f"library startup failed\n{context}")
+        # Libraries are now built asynchronously after the startup announcement.
+        dependency_failures = re.findall(rb"\[([^\]\r\n]+)\] Build failed", result.stdout)
+        if any(name != b"program" for name in dependency_failures):
+            raise TestError(f"library startup failed\n{context}")
+        completed = getattr(result, "command_results", None)
+        if completed:
+            statuses = STATUS.findall(completed[-1])
+            if not statuses:
+                raise TestError(f"missing terminal compilation status\n{context}")
+            terminal = statuses[-1]
+            if terminal != (b"Build failed" if kind == "reject" else b"Build succeeded"):
+                raise TestError(f"unexpected terminal compilation status {terminal!r}\n{context}")
     if kind == "reject":
-        if result.returncode != 0 or b"Build failed" not in result.stdout:
+        if not batch and (result.returncode != 0 or b"Build failed" not in result.stdout):
             raise TestError(f"expected diagnostic failure from check\n{context}")
         diagnostics = getattr(result, "command_results", [result.stdout])[-1]
         errors = re.findall(rb"error (CAT[0-9]+):([^\r\n]*)", diagnostics)
@@ -366,10 +387,12 @@ def run_case(compiler, case, work, timeout, shared_libraries=None):
                 raise TestError(f"unexpected {stream}; expected {expected[stream]!r}\n{context}")
 
 
-def run_worker(compiler, case, work, timeout, shared_libraries=None):
+def run_worker(compiler, case, work, timeout, shared_libraries=None, batch=False):
     try:
         work.mkdir()
-        if shared_libraries is None:
+        if batch:
+            run_case(compiler, case, work, timeout, shared_libraries, batch=True)
+        elif shared_libraries is None:
             run_case(compiler, case, work, timeout)
         else:
             run_case(compiler, case, work, timeout, shared_libraries)
@@ -378,7 +401,7 @@ def run_worker(compiler, case, work, timeout, shared_libraries=None):
         return str(exc)
 
 
-def run_cases(compiler, cases, root, timeout, jobs, failed_ids=None, shared_libraries=None):
+def run_cases(compiler, cases, root, timeout, jobs, failed_ids=None, shared_libraries=None, batch=False):
     failures = 0
     # Numbered top-level groups form execution stages. Finish a stage before
     # scheduling the next one, while keeping independent cases parallel.
@@ -389,7 +412,7 @@ def run_cases(compiler, cases, root, timeout, jobs, failed_ids=None, shared_libr
         stages.setdefault(stage, []).append((index, case))
     with ThreadPoolExecutor(max_workers=min(jobs, len(cases))) as pool:
         for stage in sorted(stages):
-            pending = {pool.submit(run_worker, compiler, case, root / str(index), timeout, shared_libraries): case[0]
+            pending = {pool.submit(run_worker, compiler, case, root / str(index), timeout, shared_libraries, batch): case[0]
                        for index, case in stages[stage]}
             for future in as_completed(pending):
                 label = pending[future]
@@ -422,6 +445,8 @@ def main(argv=None):
                         help="concurrent tests (default: 8; 1 for serial execution)")
     parser.add_argument("--library-cache", action="store_true",
                         help="opt in to a private per-invocation cache of common native project libraries")
+    parser.add_argument("--batch", action="store_true",
+                        help="opt in to one-shot compilation; custom library fixtures retain the manifest shell")
     args = parser.parse_args(argv)
     if args.jobs < 1:
         parser.error("--jobs must be positive")
@@ -518,7 +543,7 @@ def main(argv=None):
                 failed_ids = set()
                 smoke_root = Path(temp) / "smoke"
                 smoke_root.mkdir()
-                failures = run_cases(compiler, cases, smoke_root, args.timeout, args.jobs, failed_ids, cache)
+                failures = run_cases(compiler, cases, smoke_root, args.timeout, args.jobs, failed_ids, cache, batch=args.batch)
                 if failed_ids:
                     failed_claims, finer = proofs.drill_down(eligible, cases, failed_ids)
                     for key in sorted(failed_claims):
@@ -527,13 +552,13 @@ def main(argv=None):
                     if finer:
                         detail_root = Path(temp) / "detail"
                         detail_root.mkdir()
-                        failures += run_cases(compiler, finer, detail_root, args.timeout, args.jobs, shared_libraries=cache)
+                        failures += run_cases(compiler, finer, detail_root, args.timeout, args.jobs, shared_libraries=cache, batch=args.batch)
                         cases = cases + finer
                 skipped += len(eligible) - len(cases)
                 if missing:
                     print("Quick evidence incomplete; run a full suite or --proof selection.")
             else:
-                failures = run_cases(compiler, cases, Path(temp), args.timeout, args.jobs, shared_libraries=cache)
+                failures = run_cases(compiler, cases, Path(temp), args.timeout, args.jobs, shared_libraries=cache, batch=args.batch)
         print(f"{len(cases) - failures} passed, {failures} failed, {skipped} skipped")
         return 1 if failures or (args.quick and missing) else 0
     except (TestError, proofs.ProofError) as exc:

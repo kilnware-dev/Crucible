@@ -43,7 +43,8 @@ void publish_artifact(const std::filesystem::path& source, const std::filesystem
 }
 } // namespace
 
-int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std::filesystem::path& installed_provider) {
+int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std::filesystem::path& installed_provider,
+          std::string_view batch_operation, std::string_view batch_target) {
     auto manifest = read_manifest(file);
     auto manifest_snapshot = capture_manifest(manifest);
     std::string selected = manifest.default_target, profile = manifest.default_profile, platform = manifest.default_platform;
@@ -129,7 +130,9 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         for (const auto& link:target.link_targets) { fields.push_back("--native-link"); fields.push_back(path_text(build_root() / (target_name(link) + artifact_extension(manifest.targets.at(link).kind)))); }
         if (!target.foreign_link.empty()) { fields.push_back("--foreign-link"); fields.push_back(path_text(target.foreign_link)); }
         if (!target.foreign_runtime.empty()) { fields.push_back("--foreign-runtime"); fields.push_back(path_text(target.foreign_runtime)); }
-        request(std::move(fields)); active.emplace(name, "");
+        auto opened = request(std::move(fields));
+        if (opened.fields[0] != "0") throw std::runtime_error("could not open target: " + name);
+        active.emplace(name, "");
         versions.erase(name); // A newly opened coordinator target starts at version zero.
         if (target_opened) target_opened(name);
     };
@@ -190,6 +193,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
     std::map<std::string, std::vector<std::string>> edges;
     std::map<std::string, std::string> graph_revisions;
     std::map<std::string, std::string> graph_errors;
+    std::map<std::string, std::string> batch_discovery_errors;
     const auto refresh_order = [&]{
         bool order_dirty = false;
         for (auto it = edges.begin(); it != edges.end();) {
@@ -212,6 +216,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
             auto& dependencies = edges[name];
             auto previous = dependencies;
             dependencies.clear();
+            batch_discovery_errors.erase(name);
             for (const auto& link : target.link_targets) if (library_target(link)) dependencies.push_back(link);
             try {
                 IdentifierTable identifiers;
@@ -236,8 +241,16 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                 frontend::register_source_closure(files, entry, target.source_paths, diagnostics);
                 search.library_paths = target.library_paths;
                 frontend::library::discover_sources(search, read, files, entry, target.source_paths, diagnostics);
-                for (const auto& library:files.library_dependencies())
-                    for (const auto& [id, definition] : manifest.targets)if (id != name && library_target(id) && target_name(id) == library) dependencies.push_back(id);
+                const auto append_dependency = [&](const std::string& library) {
+                    for (const auto& [id, definition] : manifest.targets)
+                        if (id != name && library_target(id) && target_name(id) == library) dependencies.push_back(id);
+                };
+                for (const auto& library : files.library_dependencies()) append_dependency(library);
+                if (!batch_operation.empty()) {
+                    auto local = frontend::library::discover_project_dependencies(search, read, files.library_dependencies());
+                    if (local) for (const auto& library : *local) append_dependency(library);
+                    else batch_discovery_errors[name] = local.error().message();
+                }
                 std::sort(dependencies.begin(), dependencies.end());
                 dependencies.erase(std::unique(dependencies.begin(), dependencies.end()), dependencies.end());
             } catch (const std::exception&) {
@@ -259,6 +272,8 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
             std::vector<std::string> closure;
             auto visit = [&](auto&& self, const std::string& name) -> void {
                 if (!active.contains(name) || visited.contains(name)) return;
+                if (auto error = batch_discovery_errors.find(name); error != batch_discovery_errors.end())
+                    throw std::runtime_error(error->second);
                 if (!visiting.insert(name).second)
                     throw std::runtime_error("local native library dependency cycle involving " + name);
                 std::set<std::string> contracts;
@@ -266,6 +281,8 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                     // A source-only contract does not need its own CBI, but
                     // native dependencies reached through it still do.
                     if (dependency == name) return;
+                    if (auto error = batch_discovery_errors.find(dependency); error != batch_discovery_errors.end())
+                        throw std::runtime_error(error->second);
                     if (source_contract(dependency)) {
                         if (!contracts.insert(dependency).second) return;
                         for (const auto& nested : edges.at(dependency)) recurse(recurse, nested);
@@ -311,6 +328,100 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         std::cout<<"[startup] Opening selected target "<<selected<<std::endl;
         open(selected);
     };
+    if (!batch_operation.empty()) {
+        // The noninteractive path owns the same manifest, target settings,
+        // dependency graph and publication rules, but no editor endpoint,
+        // background compiler, prompt, or implicit external frontend trust.
+        if (batch_operation != "build" && batch_operation != "check")
+            throw std::runtime_error("invalid batch operation");
+        selected = std::string(batch_target);
+        const auto ensure_manifest = [&] {
+            if (!manifest_snapshot || capture_manifest(manifest) != manifest_snapshot)
+                throw std::runtime_error("manifest changed during batch compilation");
+        };
+        ensure_manifest();
+        start_profile();
+        std::map<std::string, std::string> built;
+        for (;;) {
+            refresh_order();
+            const auto prerequisites = dependency_order(selected);
+            bool published = false;
+            for (const auto& name : prerequisites) {
+                if (name == selected || source_contract(name)) continue;
+                if (auto existing = built.find(name); existing != built.end()) {
+                    auto state = request({"artifact", name});
+                    if (state.fields[2] != "ready" || state.fields[0] != "0" || state.fields[1] != existing->second)
+                        throw std::runtime_error("dependency inputs changed during batch compilation: " + name);
+                    continue;
+                }
+                auto result = request({"build", name});
+                if (result.fields[2] == "ready" && result.fields[0] == "0")
+                    result = request({"artifact", name});
+                if (result.fields[2] != "ready" || result.fields[0] != "0") {
+                    invalidate_foreign(name);
+                    std::cerr << "dependency build failed: " << name << '\n';
+                    print(result);
+                    return 2;
+                }
+                ensure_manifest();
+                if (publish(name, result).empty())
+                    throw std::runtime_error("dependency produced no artifact: " + name);
+                built.emplace(name, result.fields[1]);
+                // A new CBI may reveal further prerequisites. Never depend on
+                // stale discovery results from before it was published.
+                graph_revisions.clear();
+                published = true;
+                break;
+            }
+            if (!published) break;
+            if (built.size() > max_projects)
+                throw std::runtime_error("batch dependency limit exceeded");
+        }
+        // Source-only contracts need no published CBI. Validate them after
+        // their native prerequisites so failure cannot satisfy a rejected
+        // consumer. A contract depending on the selected native target is
+        // part of that target's source cycle and is validated in its build.
+        std::map<std::string, std::string> checked_contracts;
+        for (const auto& name : dependency_order(selected)) {
+            if (name == selected || !source_contract(name)) continue;
+            const auto contract_dependencies = dependency_order(name);
+            if (std::find(contract_dependencies.begin(), contract_dependencies.end(), selected) != contract_dependencies.end())
+                continue;
+            auto result = request({"check", name});
+            if (result.fields[2] == "ready") result = request({"check-result", name});
+            if (result.fields[2] != "ready" || result.fields[0] != "0") {
+                std::cerr << "dependency check failed: " << name << '\n';
+                print(result);
+                return 2;
+            }
+            checked_contracts.emplace(name, result.fields[1]);
+        }
+        ensure_manifest();
+        const bool building = batch_operation == "build";
+        auto result = request({std::string(batch_operation), selected});
+        if (result.fields[2] == "ready")
+            result = request({building ? "artifact" : "check-result", selected});
+        ensure_manifest();
+        // Compilation snapshots include imported artifacts, but not the
+        // source files that produced those artifacts. Recheck prerequisite
+        // revisions before accepting even a diagnostic result; an edit to
+        // a dependency cannot masquerade as a selected-target rejection.
+        for (const auto& [name, revision] : built) {
+            auto state = request({"artifact", name});
+            if (state.fields[2] != "ready" || state.fields[0] != "0" || state.fields[1] != revision)
+                throw std::runtime_error("dependency inputs changed during batch compilation: " + name);
+        }
+        for (const auto& [name, revision] : checked_contracts) {
+            auto state = request({"check-result", name});
+            if (state.fields[2] != "ready" || state.fields[0] != "0" || state.fields[1] != revision)
+                throw std::runtime_error("dependency inputs changed during batch compilation: " + name);
+        }
+        if (result.fields[2] != "ready") { print(result); return 3; }
+        if (building && result.fields[0] != "0") invalidate_foreign(selected);
+        if (building && result.fields[0] == "0" && publish(selected, result).empty())
+            throw std::runtime_error("batch build produced no artifact");
+        return print(result);
+    }
     // Each ordinary invocation owns a private endpoint. The listener accepts
     // successive editor/control clients without replacing the workspace.
     Listener endpoint(true);

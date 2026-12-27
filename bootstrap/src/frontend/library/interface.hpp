@@ -87,6 +87,11 @@ std::optional<NativePackage> find_native_package(const std::string& name);
 core::Result<void> discover_sources(const Search& search, const Read& read, SourceFileTable& sources,
                                     SourceFile::ID entry, std::span<const std::filesystem::path> source_paths,
                                     core::Diagnostics& diagnostics);
+// Discover local project targets reached through existing external CBI
+// descriptors. Local libraries are scanned from their own target sources;
+// never use a stale local interface as the authority for their prerequisites.
+core::Result<std::vector<std::string>> discover_project_dependencies(
+    const Search& search, const Read& read, std::span<const std::string> roots);
 core::Result<void> load(const Search& search, const Read& read, SourceFileTable& sources,
                         ast::ast_context& context, intermediate::Program& program);
 core::Result<Interface> build(std::string name, backend::ArtifactKind kind, const std::filesystem::path& output,

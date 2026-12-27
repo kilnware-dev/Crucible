@@ -278,6 +278,89 @@ class RunnerTests(unittest.TestCase):
         with patch.object(run, "execute", return_value=result), self.assertRaisesRegex(run.TestError, "library startup failed"):
             run.run_case(Path("compiler"), ("test", self.source, "reject", "CAT1009"), self.root, 1)
 
+    def test_batch_negative_uses_selected_status_and_no_artifact(self):
+        compiler = Path("compiler")
+        case = ("test", self.source, "reject", {"code": "CAT1006", "message": "expected text"})
+        diagnostic = b"Build failed\nerror CAT1006: expected text\n"
+        for code in (0, 2, 3, -11):
+            with self.subTest(code=code), patch.object(run, "execute",
+                    return_value=subprocess.CompletedProcess([], code, diagnostic, b"")) as execute:
+                with self.assertRaisesRegex(run.TestError, "unexpected batch compilation result"):
+                    run.run_case(compiler, case, self.root, 1, batch=True)
+                self.assertEqual(execute.call_count, 1)  # No retry via shell.
+        for stdout in (b"error CAT1006: expected text\n",
+                       b"Build failed\nerror CAT1001: expected text\n",
+                       b"Build failed\nerror CAT1006: unrelated\n"):
+            with self.subTest(stdout=stdout), patch.object(run, "execute",
+                    return_value=subprocess.CompletedProcess([], 1, stdout, b"")):
+                with self.assertRaises(run.TestError):
+                    run.run_case(compiler, case, self.root, 1, batch=True)
+        with patch.object(run, "execute",
+                return_value=subprocess.CompletedProcess([], 1, diagnostic, b"")) as execute:
+            run.run_case(compiler, case, self.root, 1, batch=True)
+            self.assertEqual(execute.call_args.args,
+                (["compiler", "--batch", "check", str(self.root / "cinnabar.yaml"), "program"], self.root, 1))
+            output = self.root / ".build/debug"
+            output.mkdir(parents=True)
+            (output / ("program.exe" if run.os.name == "nt" else "program")).touch()
+            with self.assertRaisesRegex(run.TestError, "unexpectedly produced an executable"):
+                run.run_case(compiler, case, self.root, 1, batch=True)
+
+    def test_batch_compile_and_run_preserve_artifact_and_runtime_checks(self):
+        compiler = Path("compiler")
+        case = ("test", self.source, "run", {"exit": 42, "stdout": "hello\n", "stderr": "warning\n"})
+        calls = []
+        def execute(command, cwd, timeout, commands=None):
+            calls.append(command)
+            self.assertIsNone(commands)
+            if "--batch" in command:
+                self.assertEqual(command[1:3], ["--batch", "build"])
+                generation = cwd / ".build/debug"
+                generation.mkdir(parents=True, exist_ok=True)
+                (generation / ("program.exe" if run.os.name == "nt" else "program")).touch()
+                return subprocess.CompletedProcess(command, 0, b"Build succeeded\n", b"")
+            return subprocess.CompletedProcess(command, 42, b"hello\n", b"warning\n")
+        with patch.object(run, "execute", side_effect=execute):
+            run.run_case(compiler, case, self.root, 1, batch=True)
+            self.assertEqual(len(calls), 2)
+            wrong = ("test", self.source, "run", {"exit": 42, "stderr": "wrong"})
+            with self.assertRaisesRegex(run.TestError, "unexpected stderr"):
+                run.run_case(compiler, wrong, self.root, 1, batch=True)
+        (self.root / ".build/debug" / ("program.exe" if run.os.name == "nt" else "program")).unlink()
+        with patch.object(run, "execute", return_value=subprocess.CompletedProcess([], 0, b"Build succeeded\n", b"")):
+            with self.assertRaisesRegex(run.TestError, "produced no executable"):
+                run.run_case(compiler, ("test", self.source, "compile", True), self.root, 1, batch=True)
+
+    def test_batch_keeps_custom_library_fixture_in_shell_and_cache_isolation(self):
+        from unittest.mock import Mock
+        compiler = Path("compiler")
+        cache = Mock()
+        self.source.write_text("include <std>;", encoding="utf-8")
+        (self.root / "libraries.json").write_text('{"custom":{"entry":"main.cb","type":"static"}}', encoding="utf-8")
+        result = subprocess.CompletedProcess([], 0, b"Build failed\nerror CAT1006: expected\n", b"")
+        with patch.object(run, "execute", return_value=result) as execute:
+            run.run_case(compiler, ("test", self.source, "reject", "CAT1006"), self.root, 1, cache, batch=True)
+            self.assertEqual(execute.call_args.args[3], b"check program\nexit\n")
+        cache.materialize.assert_not_called()
+        cache.prepare.assert_not_called()
+        manifest = (self.root / "cinnabar.yaml").read_text(encoding="utf-8")
+        self.assertIn("  custom:\n    type: static", manifest)
+        self.assertNotIn("    library-paths:", manifest)
+
+    def test_batch_opt_in_does_not_change_cache_policy(self):
+        compiler = self.root / "compiler"
+        compiler.write_bytes(b"compiler fixture")
+        (self.root / "suite.toml").write_text('[example]\nsource = "main.cb"\ncompile = true\n', encoding="utf-8")
+        with patch.object(run, "ROOT", self.root), patch.object(run, "run_cases", return_value=0) as cases, redirect_stdout(StringIO()):
+            self.assertEqual(run.main(["--compiler", str(compiler)]), 0)
+            self.assertFalse(cases.call_args.kwargs["batch"])
+            self.assertEqual(run.main(["--compiler", str(compiler), "--batch"]), 0)
+            self.assertTrue(cases.call_args.kwargs["batch"])
+            self.assertIsNone(cases.call_args.kwargs["shared_libraries"])
+            self.assertEqual(run.main(["--compiler", str(compiler), "--batch", "--library-cache"]), 0)
+            self.assertTrue(cases.call_args.kwargs["batch"])
+            self.assertIsInstance(cases.call_args.kwargs["shared_libraries"], run.SharedLibraries)
+
     def test_run_checks_exit_and_output(self):
         case = ("test", self.source, "run", {"exit": 42, "stdout": "hello\n"})
         def execute(command, cwd, timeout, commands=None):
