@@ -1,4 +1,5 @@
 #include "driver/daemon/detail.hpp"
+#include "core/native_target.hpp"
 #include "driver/daemon/runtime.hpp"
 #include "driver/daemon/lsp/session.hpp"
 
@@ -122,12 +123,19 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         if (trusted_frontends)fields.push_back("--trusted-frontends");
         for (const auto& type:manifest.platforms.at(platform).types) { fields.push_back("--target-type"); fields.push_back(type); }
         for (const auto& define:manifest.platforms.at(platform).defines) { fields.push_back("--define"); fields.push_back(define); }
+        fields.push_back("--target-triple"); fields.push_back(manifest.platforms.at(platform).triple);
+        const auto& linux_link = manifest.platforms.at(platform).linux_link;
+        if (linux_link != intermediate::LinuxLinkSettings{}) {
+            fields.push_back("--linux-link"); fields.push_back(path_text(linux_link.linker));
+            fields.push_back(path_text(linux_link.sysroot)); fields.push_back(linux_link.crt_directory);
+            fields.push_back(linux_link.dynamic_linker);
+        }
         fields.push_back("--profile"); fields.push_back(profile + "/"+platform); fields.push_back(manifest.profiles.at(profile));
         if (target.kind == backend::ArtifactKind::executable && manifest.profile_tests.contains(profile)) {
             fields.push_back("--tests");
             fields.push_back(manifest.profile_tests.at(profile) ? "true" : "false");
         }
-        for (const auto& link:target.link_targets) { fields.push_back("--native-link"); fields.push_back(path_text(build_root() / (target_name(link) + artifact_extension(manifest.targets.at(link).kind)))); }
+        for (const auto& link:target.link_targets) { fields.push_back("--native-link"); fields.push_back(path_text(build_root() / (target_name(link) + artifact_extension(manifest.targets.at(link).kind, manifest.platforms.at(platform).triple)))); }
         if (!target.foreign_link.empty()) { fields.push_back("--foreign-link"); fields.push_back(path_text(target.foreign_link)); }
         if (!target.foreign_runtime.empty()) { fields.push_back("--foreign-runtime"); fields.push_back(path_text(target.foreign_runtime)); }
         auto opened = request(std::move(fields));
@@ -151,14 +159,14 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         // Qualified executable targets may share a basename. Keep only those
         // exceptional products in their scoped directory rather than overwrite.
         if (!frontend::library::is_library(kind) && kind != backend::ArtifactKind::library_interface) {
-            const auto basename = target_name(target) + artifact_extension(kind);
+            const auto basename = target_name(target) + artifact_extension(kind, manifest.platforms.at(platform).triple);
             for (const auto& [other, definition] : manifest.targets)
-                if (other != target && target_name(other) + artifact_extension(definition.kind) == basename) {
+                if (other != target && target_name(other) + artifact_extension(definition.kind, manifest.platforms.at(platform).triple) == basename) {
                     root /= target_directory(target);
                     break;
                 }
         }
-        auto destination = root / (target_name(target) + artifact_extension(kind));
+        auto destination = root / (target_name(target) + artifact_extension(kind, manifest.platforms.at(platform).triple));
         if (std::filesystem::weakly_canonical(destination) == manifest.targets.at(target).entry)
             throw std::runtime_error("build output would overwrite the target entry");
         publish_artifact(source, safe_output(destination));
@@ -218,6 +226,16 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
             dependencies.clear();
             batch_discovery_errors.erase(name);
             for (const auto& link : target.link_targets) if (library_target(link)) dependencies.push_back(link);
+            if (!core::native_target_matches(core::resolve_target_triple(manifest.platforms.at(platform).triple)) ||
+                manifest.platforms.at(platform).linux_link != intermediate::LinuxLinkSettings{}) {
+                // Cross object emission does not consume any CBI or native
+                // link output. Its own session diagnoses unsupported imports.
+                // Do not probe a host provider or queue host-library builds.
+                dependencies.clear();
+                graph_revisions[name] = revision;
+                order_dirty |= dependencies != previous;
+                continue;
+            }
             try {
                 IdentifierTable identifiers;
                 auto defines = frontend::native_defines();
@@ -320,9 +338,11 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
     };
     const auto start_profile = [&]{
         // Local library targets establish their interfaces before consumers.
-        for (const auto& [name, target]:manifest.targets)if (library_target(name)) {
-            open(name);
-        }
+        if (core::native_target_matches(core::resolve_target_triple(manifest.platforms.at(platform).triple)) &&
+            manifest.platforms.at(platform).linux_link == intermediate::LinuxLinkSettings{})
+            for (const auto& [name, target]:manifest.targets)if (library_target(name)) {
+                open(name);
+            }
         // The background worker resolves prerequisites and builds in order.
         // Opening a workspace must not block editor requests on native linking.
         std::cout<<"[startup] Opening selected target "<<selected<<std::endl;
@@ -584,6 +604,8 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                 }
                 open(target);
                 if (command == "run") {
+                    if (!core::native_target_matches(core::resolve_target_triple(manifest.platforms.at(platform).triple)))
+                        throw std::runtime_error("cross-target execution is not supported");
                     if (test_run && (manifest.targets.at(target).kind != backend::ArtifactKind::executable ||
                         !manifest.profile_tests.contains(profile) || !manifest.profile_tests.at(profile)))
                         throw std::runtime_error("test execution requires an executable target and tests: true in the profile");

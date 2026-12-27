@@ -2,8 +2,9 @@
 #include "backend/llvm/lowering.hpp"
 #include "backend/llvm/integer_runtime.hpp"
 #include "frontend/library/interface.hpp"
+#include "core/native_target.hpp"
 
-#if defined(_MSC_VER)
+#if defined(CRUCIBLE_HAS_COFF_LINKER)
 #include <lld/Common/Driver.h>
 #include <llvm/AsmParser/Parser.h>
 #include <llvm/Support/SourceMgr.h>
@@ -39,6 +40,119 @@ LLD_HAS_DRIVER(coff);
 
 namespace backend {
 
+static core::Result<std::unique_ptr<llvm::TargetMachine>> target_machine_for(const llvm::Triple& triple,
+    std::string_view optimization) {
+    const auto fail = [](std::string message) -> core::Result<std::unique_ptr<llvm::TargetMachine>> {
+        return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, {}, std::move(message)});
+    };
+    if (!core::supported_target_triple(triple)) return fail("unsupported target triple: " + triple.str());
+    llvm::InitializeNativeTarget();
+    llvm::InitializeNativeTargetAsmPrinter();
+    llvm::InitializeNativeTargetAsmParser();
+    std::string target_error;
+    const llvm::Target* target = llvm::TargetRegistry::lookupTarget(triple, target_error);
+    if (!target) return fail("could not find LLVM target: " + target_error);
+    llvm::TargetOptions options{};
+    const auto cpu = core::native_target_matches(triple) ? llvm::sys::getHostCPUName() : llvm::StringRef{"generic"};
+    std::unique_ptr<llvm::TargetMachine> machine{
+        target->createTargetMachine(triple, cpu, "", options, llvm::Reloc::PIC_, std::nullopt,
+            optimization == "O0" ? llvm::CodeGenOptLevel::None : llvm::CodeGenOptLevel::Default)};
+    if (!machine) return fail("could not create an LLVM target machine");
+    return std::move(machine);
+}
+
+core::Result<intermediate::TargetLayout> describe_target_layout(std::string_view spelling) {
+    auto machine = target_machine_for(core::resolve_target_triple(spelling), "O0");
+    if (!machine) return std::unexpected(machine.error());
+    const auto layout = (*machine)->createDataLayout();
+    llvm::LLVMContext context;
+    return intermediate::TargetLayout{
+        layout.getPointerSize(), layout.getPointerABIAlignment(0).value(),
+        layout.getABITypeAlign(llvm::Type::getInt128Ty(context)).value()};
+}
+
+// This deliberately supports only an explicitly provisioned glibc startup
+// and libc, and never invokes the host compiler driver or searches its libs.
+core::Result<std::vector<std::filesystem::path>> linux_link_inputs(const intermediate::LinuxLinkSettings& settings) {
+    const auto fail = [](std::string message) {
+        return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, {}, std::move(message)});
+    };
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(settings.linker, ec))
+        return fail("configured Linux linker does not exist: " + settings.linker.string());
+    const auto root = std::filesystem::canonical(settings.sysroot, ec);
+    if (ec || !std::filesystem::is_directory(root, ec))
+        return fail("configured Linux sysroot is not a directory: " + settings.sysroot.string());
+
+    // Interpret target paths using Linux spelling even on a Windows bootstrap.
+    const auto target_file = [&](std::string_view spelling) -> core::Result<std::filesystem::path> {
+        if (spelling.empty() || spelling.front() != '/' || spelling.find_first_of("\\:") != std::string_view::npos ||
+            spelling.find('\0') != std::string_view::npos)
+            return fail("Linux CRT and loader paths must be absolute target paths");
+        const auto relative = std::filesystem::u8path(spelling.substr(1));
+        if (relative.empty() || relative.has_root_path())
+            return fail("invalid Linux target path");
+        for (const auto& part : relative) if (part == "..")
+            return fail("Linux target path cannot escape its sysroot");
+        std::error_code error;
+        const auto path = std::filesystem::canonical(root / relative, error);
+        const auto confined = path.lexically_relative(root);
+        if (error || confined.empty() || confined.has_root_path() || *confined.begin() == ".." ||
+            !std::filesystem::is_regular_file(path, error))
+            return fail("missing or non-confined Linux sysroot file: " + std::string(spelling));
+        return path;
+    };
+    std::vector<std::filesystem::path> files{settings.linker};
+    for (const auto* name : {"crt1.o", "crti.o", "libc.so.6", "libc_nonshared.a", "crtn.o"}) {
+        auto file = target_file(settings.crt_directory + "/" + name);
+        if (!file) return std::unexpected(file.error());
+        files.push_back(std::move(*file));
+    }
+    auto loader = target_file(settings.dynamic_linker);
+    if (!loader) return std::unexpected(loader.error());
+    files.push_back(std::move(*loader));
+    return files;
+}
+
+static core::Result<void> link_linux_executable(const intermediate::LinuxLinkSettings& settings,
+    const std::filesystem::path& object, const std::filesystem::path& output,
+    CompilationTimings& timings, std::stop_token stop) {
+    const auto fail = [](std::string message) {
+        return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, {}, std::move(message)});
+    };
+    auto resolved = linux_link_inputs(settings);
+    if (!resolved) return std::unexpected(resolved.error());
+    const auto& files = *resolved;
+    if (stop.stop_requested()) return fail("compilation cancelled");
+
+    std::error_code ec;
+    auto temporary = output; temporary += ".new";
+    std::filesystem::remove(temporary, ec);
+    std::vector<std::string> storage{
+        files[0].string(), "--sysroot=" + settings.sysroot.string(), "--nostdlib", "-m", "elf_x86_64",
+        "--dynamic-linker=" + settings.dynamic_linker, "-o", temporary.string(),
+        files[1].string(), files[2].string(), object.string(), files[3].string(), files[4].string(),
+        "--as-needed", files[6].string(), "--no-as-needed", files[5].string()};
+    std::vector<llvm::StringRef> arguments;
+    for (const auto& item : storage) arguments.emplace_back(item);
+    const auto begin = std::chrono::steady_clock::now();
+    std::string error; bool execution_failed = false;
+    const int result = llvm::sys::ExecuteAndWait(storage.front(), arguments, std::nullopt, {}, 0, 0,
+        &error, &execution_failed);
+    timings.linking = std::chrono::steady_clock::now() - begin;
+    if (execution_failed || result != 0 || stop.stop_requested()) {
+        std::filesystem::remove(temporary, ec);
+        return fail(stop.stop_requested() ? "compilation cancelled" :
+            "configured Linux linker failed" + (error.empty() ? std::string{} : ": " + error));
+    }
+    std::filesystem::rename(temporary, output, ec);
+    if (ec) {
+        std::filesystem::remove(temporary, ec);
+        return fail("cannot publish linked Linux executable");
+    }
+    return {};
+}
+
 core::Result<void> compile(const intermediate::Program& program, const std::filesystem::path& output,
                            ArtifactKind artifact, const IdentifierTable& identifiers, CompilationTimings& timings,
                            std::stop_token stop) {
@@ -47,29 +161,30 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
     };
     if (stop.stop_requested()) return fail("compilation cancelled");
     const auto begin = std::chrono::steady_clock::now();
-    llvm::InitializeNativeTarget();
-    llvm::InitializeNativeTargetAsmPrinter();
-    llvm::InitializeNativeTargetAsmParser();
-
+    const auto triple = core::resolve_target_triple(program.target_triple);
+    const bool foreign_target = !core::native_target_matches(triple);
+    const bool explicit_linux_link = program.linux_link && artifact == ArtifactKind::executable;
+    if (explicit_linux_link && (!triple.isOSLinux() || !core::x64_windows_linux_target(triple)))
+        return fail("explicit Linux linker configuration requires an x86-64 Linux/GNU target");
+    if (foreign_target || program.linux_link) {
+        if (artifact != ArtifactKind::object && artifact != ArtifactKind::assembly &&
+            artifact != ArtifactKind::llvm_ir && artifact != ArtifactKind::bitcode && !explicit_linux_link)
+            return fail("cross-target linking and library interfaces are not supported");
+        if (!program.foreign_sources.empty() || !program.native_links.empty() ||
+            !program.runtime_libraries.empty() || !program.library_name.empty())
+            return fail("cross-target native dependencies are not supported");
+    }
+    auto created = target_machine_for(triple, program.optimization);
+    if (!created) return std::unexpected(created.error());
+    auto target_machine = std::move(*created);
     auto context = std::make_unique<llvm::LLVMContext>();
     auto module = std::make_unique<llvm::Module>("Cinnabar", *context);
-    const llvm::Triple triple{llvm::sys::getDefaultTargetTriple()};
     module->setTargetTriple(triple);
-    std::string target_error;
-    const llvm::Target* target = llvm::TargetRegistry::lookupTarget(triple, target_error);
-    if (target == nullptr) {
-        return fail("could not find LLVM target: " + target_error);
-    }
-
-    llvm::TargetOptions options{};
-    std::unique_ptr<llvm::TargetMachine> target_machine{
-        target->createTargetMachine(triple, llvm::sys::getHostCPUName(), "", options, llvm::Reloc::PIC_, std::nullopt,
-            program.optimization == "O0" ? llvm::CodeGenOptLevel::None:llvm::CodeGenOptLevel::Default)};
-    if (!target_machine) {
-        return fail("could not create an LLVM target machine");
-    }
-
     module->setDataLayout(target_machine->createDataLayout());
+    if (foreign_target && (module->getDataLayout().getPointerSize() != program.target_layout.pointer_size ||
+        module->getDataLayout().getPointerABIAlignment(0).value() != program.target_layout.pointer_alignment ||
+        module->getDataLayout().getABITypeAlign(llvm::Type::getInt128Ty(*context)).value() != program.target_layout.integer128_alignment))
+        return fail("target layout disagrees with semantic compilation");
     timings.llvm_setup = std::chrono::steady_clock::now() - begin;
 
     const auto lowering_begin = std::chrono::steady_clock::now();
@@ -137,11 +252,8 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
             if (compiler_name.starts_with("clang"))storage.push_back("--target="+triple.str());
             storage.insert(storage.end(), {"-c", program.optimization == "O2" ? "-O2":"-O0", "-iquote",
                 source.path.parent_path().string(), staged.string(), "-o", object.string()});
-#ifdef _MSC_VER
-            storage.push_back("-fms-runtime-lib=static");
-#else
-            storage.push_back("-fPIC");
-#endif
+            if (triple.isWindowsMSVCEnvironment()) storage.push_back("-fms-runtime-lib=static");
+            else storage.push_back("-fPIC");
             for (const auto& path:program.native_include_paths) { storage.push_back("-I"); storage.push_back(path.string()); }
         }
         std::vector<llvm::StringRef> arguments; for (const auto& arg:storage)arguments.emplace_back(arg);
@@ -274,8 +386,10 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
         return {};
     }
     if (artifact != ArtifactKind::executable && artifact != ArtifactKind::shared_library) return {};
+    if (explicit_linux_link)
+        return link_linux_executable(*program.linux_link, object_path, output, timings, stop);
 
-#if defined(_MSC_VER)
+#if defined(CRUCIBLE_HAS_COFF_LINKER)
     const char* machine = nullptr;
     switch (triple.getArch()) {
     case llvm::Triple::x86: machine = "/machine:x86"; break;

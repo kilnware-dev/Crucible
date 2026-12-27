@@ -198,7 +198,13 @@ core::Result<llvm::Value*> llvm_lowerer::lower_instruction(const intermediate::F
             builder.SetInsertPoint(ready);
             return address;
         }
-        return builder.CreateAlloca(type, nullptr, "local");
+        // Every ordinary allocation has a compile-time size. Reserve its
+        // backing storage once per invocation, even inside a loop. The
+        // construction, use and destruction instructions stay in their
+        // original blocks; distinct allocation sites retain distinct storage.
+        auto& entry = builder.GetInsertBlock()->getParent()->getEntryBlock();
+        llvm::IRBuilder<> allocation_builder(&entry, entry.getFirstInsertionPt());
+        return allocation_builder.CreateAlloca(type, nullptr, "local");
     }
 
     if (instruction.kind == intermediate::Function::Instruction::Kind::FreePayload) {

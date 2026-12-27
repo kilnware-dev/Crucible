@@ -1,4 +1,5 @@
 #include "driver/daemon/detail.hpp"
+#include "core/native_target.hpp"
 #include <atomic>
 
 namespace driver::daemon {
@@ -122,16 +123,17 @@ class Coordinator::Impl {
     }
     bool build(Project& p, std::stop_token stop = {}) {
         // A no-change build can use the exact last successful revision.
-        if (!p.pending && p.checked && p.checked->status == CompilationStatus::success &&
+        const bool explicit_link = p.kind == backend::ArtifactKind::executable && p.settings.linux_link.has_value();
+        if (!explicit_link && !p.pending && p.checked && p.checked->status == CompilationStatus::success &&
            p.last_good_revision == p.revision && std::filesystem::is_regular_file(p.last_good)) return true;
         if (!emitter && p.kind != backend::ArtifactKind::library_interface)throw std::runtime_error("native artifact emitter is unavailable");
-        if (!p.pending && p.checked && p.checked->status != CompilationStatus::success && !p.cancelled) return true;
+        if (!explicit_link && !p.pending && p.checked && p.checked->status != CompilationStatus::success && !p.cancelled) return true;
         p.pending = true; p.cancelled = false; p.checked.reset(); p.last_build.reset();
         auto candidate_dir = root / ("artifact-"+std::to_string(random_id()) + "-"+std::to_string(p.revision));
         if (!std::filesystem::create_directory(candidate_dir))throw std::runtime_error("cannot allocate build directory");
         // Preserve the actual filename: Windows import libraries encode DLL names.
-        auto candidate = candidate_dir / ("artifact"+artifact_extension(p.kind));
-        if (frontend::library::is_library(p.kind) || p.kind == backend::ArtifactKind::library_interface)candidate = candidate_dir / (p.settings.library_name + artifact_extension(p.kind));
+        auto candidate = candidate_dir / ("artifact"+artifact_extension(p.kind, p.settings.target.triple));
+        if (frontend::library::is_library(p.kind) || p.kind == backend::ArtifactKind::library_interface)candidate = candidate_dir / (p.settings.library_name + artifact_extension(p.kind, p.settings.target.triple));
         struct CandidateCleanup {
             std::filesystem::path path;
             ~CandidateCleanup() { if (!path.empty()) { std::error_code ec; std::filesystem::remove_all(path, ec); } }
@@ -443,6 +445,19 @@ public:
                         throw std::runtime_error("expected one Boolean tests setting");
                     settings.tests = f[i] == "true"; continue;
                 }
+                if (f[i] == "--target-triple") {
+                    if (++i >= f.size())throw std::runtime_error("missing target triple");
+                    settings.target.triple = f[i]; continue;
+                }
+                if (f[i] == "--linux-link") {
+                    if (i + 4 >= f.size() || settings.linux_link)throw std::runtime_error("expected one Linux linker configuration");
+                    intermediate::LinuxLinkSettings link;
+                    link.linker = from_utf8(f[++i]);
+                    if (!link.linker.is_absolute())throw std::runtime_error("daemon linker path must be absolute");
+                    link.sysroot = path_field(f[++i]);
+                    link.crt_directory = f[++i]; link.dynamic_linker = f[++i];
+                    settings.linux_link = std::move(link); continue;
+                }
                 if (f[i] == "--profile") {
                     if (i + 2 >= f.size())throw std::runtime_error("missing profile settings");
                     settings.build_variant = f[++i]; settings.target.optimization = f[++i]; continue;
@@ -482,7 +497,8 @@ public:
             const bool wants_build = command == "queue-build";
             if (wants_build && !emitter && p.kind != backend::ArtifactKind::library_interface)
                 return {m.id, {"2", std::to_string(p.revision), "ready", "", "native artifact emitter is unavailable", "", "0", ""}};
-            if (!p.pending && (p.cancelled || !p.checked ||
+            const bool explicit_link = wants_build && p.kind == backend::ArtifactKind::executable && p.settings.linux_link.has_value();
+            if (!p.pending && (explicit_link || p.cancelled || !p.checked ||
                 (wants_build && p.checked->status == CompilationStatus::success &&
                  (p.last_good_revision != p.revision || !std::filesystem::is_regular_file(p.last_good))))) {
                 dirty(p);
@@ -502,8 +518,11 @@ public:
             if (f.size() == 3)expect_revision(p, f[2]);
             if (command == "run"&&p.kind != backend::ArtifactKind::executable)
                 throw std::runtime_error("run requires an executable target");
+            if (command == "run" && !core::native_target_matches(core::resolve_target_triple(p.settings.target.triple)))
+                throw std::runtime_error("cross-target execution is not supported");
             const bool needs_check = p.pending || !p.checked || p.cancelled;
-            const bool needs_build = needs_check || (p.checked->status == CompilationStatus::success &&
+            const bool explicit_link = p.kind == backend::ArtifactKind::executable && p.settings.linux_link.has_value();
+            const bool needs_build = explicit_link || needs_check || (p.checked->status == CompilationStatus::success &&
                 (p.last_good_revision != p.revision || !std::filesystem::is_regular_file(p.last_good)));
             if ((command == "check" && needs_check) || (command == "build" && needs_build)) {
                 if (job && job->target != id) job->worker.request_stop();

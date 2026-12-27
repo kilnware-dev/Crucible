@@ -1,6 +1,7 @@
 #include "driver/session/parsing.hpp"
 #include "intermediate/native_symbol.hpp"
 #include "driver/compilation_session.hpp"
+#include "core/native_target.hpp"
 #include "driver/test_runner.hpp"
 #include "frontend/library/interface.hpp"
 #include "frontend/ast/builder.hpp"
@@ -8,6 +9,7 @@
 #include "frontend/token_name.hpp"
 #include "intermediate/instantiation/instantiator.hpp"
 #include "intermediate/ast_lowerer.hpp"
+#include "driver/session/semantic_diagnostics.hpp"
 
 #include <algorithm>
 #include <set>
@@ -31,6 +33,29 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     if (request.cancellation.stop_requested()) {
         result.status = CompilationStatus::cancelled;
         return result;
+    }
+    const auto triple = core::resolve_target_triple(project->target.triple);
+    const bool foreign_target = !core::native_target_matches(triple);
+    const auto requested_target = request.artifact ? request.artifact : request.validation_target;
+    const bool explicit_linux_link = project->linux_link && requested_target == backend::ArtifactKind::executable;
+    if (foreign_target || project->linux_link) {
+        if (requested_target && *requested_target != backend::ArtifactKind::object &&
+            *requested_target != backend::ArtifactKind::assembly && *requested_target != backend::ArtifactKind::llvm_ir &&
+            *requested_target != backend::ArtifactKind::bitcode && !explicit_linux_link) {
+            result.message = "cross-target linking and library interfaces are not supported";
+            if (*requested_target == backend::ArtifactKind::executable && triple.isOSLinux())
+                result.message = "cross-target Linux linking requires linker, sysroot, crt-directory and dynamic-linker";
+            return result;
+        }
+        if (!project->native_links.empty() || !project->foreign_link.empty() || !project->foreign_runtime.empty() ||
+            !project->library_name.empty()) {
+            result.message = "cross-target native dependencies are not supported";
+            return result;
+        }
+        if (project->tests == true) {
+            result.message = "cross-target test execution is not supported";
+            return result;
+        }
     }
     if (request.artifact && *request.artifact != backend::ArtifactKind::library_interface && !emitter) {
         result.message = "no native artifact emitter configured";
@@ -128,11 +153,44 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         return std::move(result);
     };
 
+    // Capture the exact toolchain inputs for the normal coordinator's
+    // publication/revision check. Backend path checks are repeated before link.
+    if (explicit_linux_link && request.artifact) {
+        auto files = backend::linux_link_inputs(*project->linux_link);
+        if (!files) {
+            diagnostics.errors.push_back(files.error());
+            return finish(CompilationStatus::diagnostics_error);
+        }
+        for (const auto& file : *files) if (!reader(file)) {
+            diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature, SourceSpan{},
+                "cannot capture Linux link input: " + file.string());
+            return finish(CompilationStatus::diagnostics_error);
+        }
+    }
+
     // Preserve the original registration/AST/lowering ordering and fresh
     // Program per invocation. Intermediate and AST storage are not cached.
     const auto builtin_registration_started = std::chrono::steady_clock::now();
     intermediate::Program intermediate_program{interner};
     intermediate_program.optimization = project->target.optimization;
+    intermediate_program.target_triple = triple.str();
+    intermediate_program.linux_link = project->linux_link;
+    if (foreign_target) {
+        auto layout = backend::describe_target_layout(triple.str());
+        if (!layout) {
+            diagnostics.errors.push_back(layout.error());
+            return finish(CompilationStatus::diagnostics_error);
+        }
+        // Both admitted cross targets have the same x86-64 pointer model.
+        // Enum parsing and other source-level width utilities still use
+        // native-width integers; reject any unsupported layout explicitly.
+        if (layout->pointer_size != sizeof(void*) || layout->pointer_alignment != alignof(void*)) {
+            diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature, SourceSpan{},
+                "cross-target pointer layout differs from the supported host model");
+            return finish(CompilationStatus::diagnostics_error);
+        }
+        intermediate_program.target_layout = *layout;
+    }
     phase_timings.builtin_registration = std::chrono::steady_clock::now() - builtin_registration_started;
     frontend::SourceFile::ID source_id;
     try {
@@ -189,6 +247,11 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     }
     try {
     frontend::register_source_closure(sources, source_id, project->source_paths, diagnostics);
+    if ((foreign_target || project->linux_link) && !sources.library_dependencies().empty()) {
+        diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature, SourceSpan{},
+            "cross-target Cinnabar library dependencies are not supported");
+        return finish(CompilationStatus::diagnostics_error);
+    }
     if (!diagnostics.has_errors()) { auto discovered = frontend::library::discover_sources(search, reader, sources, source_id, project->source_paths, diagnostics); if (!discovered)diagnostics.errors.push_back(discovered.error()); }
     } catch (const std::exception& e) { result.message = e.what(); return finish(CompilationStatus::input_error); }
     phase_timings.source_registration = std::chrono::steady_clock::now() - registration_started
@@ -248,6 +311,8 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     if (request.cancellation.stop_requested()) return finish(CompilationStatus::cancelled);
     if (!program) {
         diagnostics.errors.push_back(program.error());
+        recover_independent_semantic_errors(context, sources, diagnostics, instantiator, intermediate_program,
+            retain_root, request.cancellation);
         return finish(CompilationStatus::diagnostics_error);
     }
 
@@ -307,6 +372,11 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     }
     for (const auto& path:project->include_paths)if (std::find(program->native_include_paths.begin(), program->native_include_paths.end(), path) == program->native_include_paths.end())program->native_include_paths.push_back(path);
     for (const auto& file:sources.all())if (file->foreign_source) {
+        if (foreign_target || project->linux_link) {
+            diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature, SourceSpan{0, 0, file->id},
+                "cross-target external frontend inputs are not supported");
+            return finish(CompilationStatus::diagnostics_error);
+        }
         if (request.artifact && !project->external_frontends_authorized) { diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature, SourceSpan{0, 0, file->id}, "external frontend not authorized; use trust frontends in the live shell"); return finish(CompilationStatus::diagnostics_error); }
         program->foreign_sources.push_back({file->canonical_path, file->contents, project->frontends.at(file->canonical_path.extension().string())});
     }
@@ -375,10 +445,10 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         output = project->entry;
         switch (*request.artifact) {
         case backend::ArtifactKind::executable:
-            output.replace_extension(".exe");
+            output.replace_extension(explicit_linux_link ? "" : ".exe");
             break;
         case backend::ArtifactKind::object:
-            output.replace_extension(".obj");
+            output.replace_extension(foreign_target && triple.isOSLinux() ? ".o" : ".obj");
             break;
         case backend::ArtifactKind::assembly:
             output.replace_extension(".s");

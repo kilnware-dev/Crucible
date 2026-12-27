@@ -6,6 +6,7 @@
 #include <chrono>
 #include <filesystem>
 #include <stop_token>
+#include <string_view>
 
 namespace backend {
 
@@ -18,6 +19,11 @@ struct CompilationTimings {
     std::chrono::nanoseconds artifact_emission{};
     std::chrono::nanoseconds linking{};
 };
+
+core::Result<intermediate::TargetLayout> describe_target_layout(std::string_view spelling);
+// First path is the explicit host linker, followed by ordered target CRT,
+// libc inputs and loader. Resolution never searches host library paths.
+core::Result<std::vector<std::filesystem::path>> linux_link_inputs(const intermediate::LinuxLinkSettings& settings);
 
 core::Result<void> compile(const intermediate::Program& program, const std::filesystem::path& output,
                            ArtifactKind artifact, const IdentifierTable& identifiers, CompilationTimings& timings,

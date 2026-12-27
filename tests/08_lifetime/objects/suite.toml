@@ -338,3 +338,8 @@ run = { exit = 0, stdout = "" }
 proofs = ["program-storage-persistent-identity", "program-storage-initialization-order", "program-storage-termination-order", "shared-block-lazy-once", "shared-block-retry-after-failure", "program-initializer-fallible-success"]
 source = "proof_storage.cb"
 run = { exit = 0, stdout = "global constructed\nclass constructed\nmain\nlocal constructed\nmain done\nattempt\nattempt\nconstructed\nmain done\ndestroyed\nlocal destroyed\nclass destroyed\nglobal destroyed\n" }
+
+[loop_stack_storage]
+basis = "implementation"
+source = "loop_stack_storage.cb"
+run = { exit = 0 }

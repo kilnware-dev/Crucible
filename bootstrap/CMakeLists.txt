@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(Crucible VERSION 0.2.0 LANGUAGES CXX)
+project(Crucible VERSION 0.2.0 LANGUAGES C CXX)
 include(CTest)
 
 # The compiler release is independent of the Cinnabar language edition,
@@ -158,7 +158,7 @@ function(crucible_configure_compiler target)
     )
     crucible_link_llvm(${target})
 
-    if(CRUCIBLE_ARCHIVE_TOOL)
+    if(CRUCIBLE_ARCHIVE_TOOL AND NOT CMAKE_CROSSCOMPILING)
         file(TO_CMAKE_PATH
             "${CRUCIBLE_ARCHIVE_TOOL}"
             CRUCIBLE_ARCHIVE_PATH
@@ -171,30 +171,34 @@ function(crucible_configure_compiler target)
 
     if(WIN32)
         target_link_libraries(${target} PRIVATE
-            Advapi32
-            Shell32
+            advapi32
+            shell32
         )
     endif()
 
-    if(MSVC)
+    if(WIN32)
         find_package(LLD CONFIG REQUIRED)
 
         target_link_libraries(${target} PRIVATE
             lldCOFF
             lldCommon
         )
+        target_compile_definitions(${target} PRIVATE CRUCIBLE_HAS_COFF_LINKER)
 
-        string(REPLACE "\\" "/"
-            MSVC_LIBRARY_PATHS "$ENV{LIB}"
-        )
+        if(MSVC AND NOT CMAKE_CROSSCOMPILING)
 
-        string(REPLACE ";" "|"
-            MSVC_LIBRARY_PATHS "${MSVC_LIBRARY_PATHS}"
-        )
+            string(REPLACE "\\" "/"
+                MSVC_LIBRARY_PATHS "$ENV{LIB}"
+            )
 
-        target_compile_definitions(${target} PRIVATE
-            CRUCIBLE_MSVC_LIBRARY_PATHS="${MSVC_LIBRARY_PATHS}"
-        )
+            string(REPLACE ";" "|"
+                MSVC_LIBRARY_PATHS "${MSVC_LIBRARY_PATHS}"
+            )
+
+            target_compile_definitions(${target} PRIVATE
+                CRUCIBLE_MSVC_LIBRARY_PATHS="${MSVC_LIBRARY_PATHS}"
+            )
+        endif()
     else()
         target_compile_definitions(${target} PRIVATE
             CRUCIBLE_LINKER_DRIVER="${CMAKE_CXX_COMPILER}"

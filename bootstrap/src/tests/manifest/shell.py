@@ -231,3 +231,29 @@ with tempfile.TemporaryDirectory(prefix="crucible-nested-manifest-") as director
                            capture_output=True, text=True, timeout=30)
     assert rejected.returncode == 2 and "Crucible manifest:" in rejected.stderr, rejected
     print("PASS nested manifests: scoped target identities, inherited settings, direct opening, inconsistent parent rejection")
+
+# Object publication uses the selected target's format and extension; the
+# native linker is deliberately unavailable for cross targets.
+if "--native" in sys.argv[2:]:
+    import platform
+    if platform.machine().lower() in ("x86_64", "amd64") and (os.name == "nt" or sys.platform.startswith("linux")):
+        with tempfile.TemporaryDirectory(prefix="crucible-cross-object-") as directory:
+            root = pathlib.Path(directory)
+            (root / "cinnabar.yaml").write_text(
+                'version: "2026.12"\ndefault_target: unit\n'
+                'platforms:\n  host:\n    triple: host\n    inherit-target-types: true\n'
+                '  windows:\n    triple: x86_64-pc-windows-msvc\n    types:\n      - std::platform::Windows\n'
+                '  linux:\n    triple: x86_64-unknown-linux-gnu\n    types:\n      - std::platform::Linux\n'
+                'targets:\n  unit:\n    type: object\n    entry: unit.cb\n'
+            )
+            (root / "unit.cb").write_text(
+                'meta if (concept { typename std::platform::Windows; }) { extern "C" fn target_probe() -> i32 { return 11; } } '
+                'else if (concept { typename std::platform::Linux; }) { extern "C" fn target_probe() -> i32 { return 22; } }'
+            )
+            result = run_shell([str(exe)], cwd=root, input="platform windows\nbuild unit\nplatform linux\nbuild unit\nexit\n",
+                               capture_output=True, text=True, timeout=30)
+            coff = (root / ".build/debug/windows/unit.obj").read_bytes()
+            elf = (root / ".build/debug/linux/unit.o").read_bytes()
+            assert coff[:2] == b"\x64\x86", coff[:16]
+            assert elf[:6] == b"\x7fELF\x02\x01" and elf[18:20] == b"\x3e\x00", elf[:20]
+            print("PASS cross object publication: x86-64 COFF and ELF")

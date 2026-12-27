@@ -359,9 +359,8 @@ core::Result<void> llvm_lowerer::declare_functions() {
         }
 
         generated->setCallingConv(calling_convention(module, function.function_abi));
-#if defined(_WIN32)
-        if (function.external && function.dynamic_import)generated->setDLLStorageClass(llvm::GlobalValue::DLLImportStorageClass);
-#endif
+        if (llvm::Triple(module.getTargetTriple()).isOSWindows() && function.external && function.dynamic_import)
+            generated->setDLLStorageClass(llvm::GlobalValue::DLLImportStorageClass);
         functions.emplace(function.id, generated);
     }
     return {};

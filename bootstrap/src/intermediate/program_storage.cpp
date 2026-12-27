@@ -328,7 +328,7 @@ core::Result<ast_lowerer::EvaluatedConstant> ast_lowerer::evaluate_constant_expr
         case K::kw_i32: case K::kw_u32: case K::kw_dchar: return 32;
         case K::kw_i64: case K::kw_u64: return 64;
         case K::kw_i128: case K::kw_u128: return 128;
-        case K::kw_usize: case K::kw_ptrdiff: return sizeof(void*) * 8;
+        case K::kw_usize: case K::kw_ptrdiff: return program.target_layout.pointer_size * 8;
         default: return 0;
         }
     };

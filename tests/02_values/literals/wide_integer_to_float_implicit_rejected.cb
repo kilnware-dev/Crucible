@@ -1,0 +1,5 @@
+fn main(i32 argc, char** argv) -> i32 {
+    i128 integer = 7;
+    f32 value = integer;
+    return 0;
+}

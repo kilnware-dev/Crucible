@@ -229,12 +229,12 @@ smoke = ["02_values/literals/proof_smoke"]
 [claims.typed-numeric-implicit-rejected]
 anchor = "prov:concrete-numeric-conversion"
 guarantee = "Already typed concrete numeric types require explicit crossings, including integer widening, floating widening and integer/float crossings."
-smoke = ["02_values/literals/floating_typed_implicit_integer_rejected", "02_values/literals/typed_integer_to_float_rejected", "02_values/literals/typed_float_widen_rejected", "02_values/literals/typed_integer_widen_rejected"]
+smoke = ["02_values/literals/floating_typed_implicit_integer_rejected", "02_values/literals/typed_integer_to_float_rejected", "02_values/literals/typed_float_widen_rejected", "02_values/literals/typed_integer_widen_rejected", "02_values/literals/wide_integer_to_float_implicit_rejected"]
 
 [claims.typed-numeric-explicit-crossing]
 anchor = "prov:concrete-numeric-conversion"
 guarantee = "Explicit casts permit representable crossings between concrete numeric types, including both integer and floating widening."
-smoke = ["02_values/literals/proof_smoke"]
+smoke = ["02_values/literals/proof_smoke", "02_values/literals/wide_integer_to_float"]
 
 [claims.unbounded-literal-shift]
 anchor = "prov:meta-integer-shift"

@@ -29,13 +29,20 @@ using Path = std::filesystem::path;
 
 // Read both registry views: a 32-bit compiler can run on a 64-bit host.
 Path registry_path(const wchar_t* key, const wchar_t* name) {
-    for (DWORD view : {DWORD(RRF_SUBKEY_WOW6464KEY), DWORD(RRF_SUBKEY_WOW6432KEY)}) {
+    for (DWORD view : {DWORD(KEY_WOW64_64KEY), DWORD(KEY_WOW64_32KEY)}) {
+        struct RegistryKey {
+            HKEY value{};
+            ~RegistryKey() { if (value) RegCloseKey(value); }
+        } opened;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, key, 0, KEY_QUERY_VALUE | view, &opened.value) != ERROR_SUCCESS)
+            continue;
         DWORD size = 0;
-        const DWORD flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | view;
-        if (RegGetValueW(HKEY_LOCAL_MACHINE, key, name, flags, nullptr, nullptr, &size) != ERROR_SUCCESS)
+        const DWORD flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ;
+        if (RegGetValueW(opened.value, nullptr, name, flags, nullptr, nullptr, &size) != ERROR_SUCCESS ||
+            size < sizeof(wchar_t))
             continue;
         std::wstring value(size / sizeof(wchar_t), L'\0');
-        if (RegGetValueW(HKEY_LOCAL_MACHINE, key, name, flags, nullptr, value.data(), &size) == ERROR_SUCCESS) {
+        if (RegGetValueW(opened.value, nullptr, name, flags, nullptr, value.data(), &size) == ERROR_SUCCESS) {
             value.resize(std::char_traits<wchar_t>::length(value.c_str()));
             if (!value.empty()) return Path(value);
         }
@@ -164,7 +171,7 @@ Path visual_studio_installation(const Path& installer) {
     auto end = output.find_first_of("\r\n");
     output = output.substr(0, end);
     if (output.empty()) return {};
-    return std::filesystem::u8path(output);
+    return Path(std::u8string(output.begin(), output.end()));
 }
 
 std::vector<Path> installed_msvc_paths() {

@@ -1,5 +1,6 @@
 #include "intermediate/native_symbol.hpp"
 #include "driver/compilation_session.hpp"
+#include "core/native_target.hpp"
 #include "frontend/library/interface.hpp"
 #include "frontend/ast/builder.hpp"
 #include "frontend/source_registration.hpp"
@@ -22,9 +23,33 @@ CompilationSession::CompilationSession(ArtifactEmitter emitter)
 RevisionID CompilationSession::open_project(ProjectSettings settings) {
     std::lock_guard lock(mutex);
     if (settings.entry.empty()) throw std::invalid_argument("project entry is empty");
-    auto target = settings.target; target.optimization = "backend-default";
+    auto target = settings.target;
+    target.optimization = "backend-default";
+    target.triple = "host";
     if (target != TargetSettings{} || (settings.target.optimization != "backend-default"&&settings.target.optimization != "O0"&&settings.target.optimization != "O2"))
         throw std::invalid_argument("unsupported host target configuration");
+    const auto triple = core::resolve_target_triple(settings.target.triple);
+    if (!core::supported_target_triple(triple))
+        throw std::invalid_argument("unsupported target triple: " + settings.target.triple);
+    if (settings.linux_link) {
+        if (!triple.isOSLinux() || !core::x64_windows_linux_target(triple))
+            throw std::invalid_argument("explicit Linux linker configuration requires an x86-64 Linux/GNU target");
+        if (settings.linux_link->linker.empty() || settings.linux_link->sysroot.empty() ||
+            settings.linux_link->crt_directory.empty() || settings.linux_link->dynamic_linker.empty())
+            throw std::invalid_argument("Linux linking requires linker, sysroot, crt-directory and dynamic-linker");
+        settings.linux_link->linker = std::filesystem::absolute(settings.linux_link->linker).lexically_normal();
+        settings.linux_link->sysroot = frontend::SourceFileTable::canonicalize(settings.linux_link->sysroot);
+    }
+    if (!core::native_target_matches(triple)) {
+        // Reserved implicit OS defines describe the selected target, not the
+        // host bootstrap. All explicit Cinnabar marker types remain untouched.
+        settings.defines.erase("WINDOWS");
+        settings.defines.erase("LINUX");
+        settings.defines.erase("MACOS");
+        const auto os = core::target_os_define(triple);
+        if (!os.empty()) settings.defines.emplace(os);
+    }
+    if (settings.target.triple != "host") settings.target.triple = triple.str();
     settings.entry = frontend::SourceFileTable::canonicalize(settings.entry);
     for (auto& directory : settings.source_paths)
         directory = frontend::SourceFileTable::canonicalize(directory);

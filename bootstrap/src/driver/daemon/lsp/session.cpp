@@ -3,11 +3,24 @@
 #include "driver/daemon/lsp/server.hpp"
 #include "driver/daemon/lsp/semantic.hpp"
 #include "driver/daemon/lsp/refactoring.hpp"
-#include <syncstream>
+#include <sstream>
+#include <mutex>
+#include <utility>
 #include <deque>
 #include <exception>
 
 namespace driver::daemon {
+
+namespace {
+std::mutex lsp_log_mutex;
+template<typename... Parts>
+void log_lsp(std::ostream& output, Parts&&... parts) {
+    std::ostringstream message;
+    (message << ... << std::forward<Parts>(parts));
+    std::lock_guard lock(lsp_log_mutex);
+    output << message.str() << '\n' << std::flush;
+}
+} // namespace
 
 int run_language_server(const std::filesystem::path& file, Manifest& manifest,
     std::string& selected, std::string& profile, std::string& platform, const core::DiagnosticOptions& options,
@@ -457,7 +470,7 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                     CompilationResult other;
                     try { other = session->compile(compile_request); }
                     catch (const std::exception& e) {
-                        std::osyncstream(std::cerr) << "[LSP] Supplemental target analysis failed: " << e.what() << std::endl;
+                        log_lsp(std::cerr, "[LSP] Supplemental target analysis failed: ", e.what());
                         if (job.full_workspace) job.other_results.push_back(CompilationResult{});
                         continue;
                     }
@@ -480,11 +493,11 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
             cached = std::move(result);
             next_disk_poll = Clock::now() + disk_poll_interval;
             if (!current->documents.empty()) {
-                std::osyncstream(std::cout) << "[LSP] " << current->target << " editor analysis "
-                    << (cached->status == CompilationStatus::success ? "succeeded" : "failed")
-                    << " (revision " << current->revision << ", " << current->documents.size()
-                    << " open files, " << std::chrono::duration_cast<std::chrono::milliseconds>(cached->timings.total).count()
-                    << " ms)" << std::endl;
+                log_lsp(std::cout, "[LSP] ", current->target, " editor analysis ",
+                    cached->status == CompilationStatus::success ? "succeeded" : "failed",
+                    " (revision ", current->revision, ", ", current->documents.size(),
+                    " open files, ", std::chrono::duration_cast<std::chrono::milliseconds>(cached->timings.total).count(),
+                    " ms)");
             }
             try {
                 const auto log = cached->message + (cached->diagnostics.empty() ? "" : "\n" + cached->diagnostics);
@@ -690,7 +703,7 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
             try { cleanup(); } catch (const std::exception& e) { std::cerr << "LSP cleanup: " << e.what() << '\n'; }
         }
     } connection_guard {workspace_mutex, target_opened, configuration_changed, build_progress, [&] {
-        std::osyncstream(std::cout) << "[LSP] " << (workspace_only ? "Toolbar" : "Editor") << " disconnected" << std::endl;
+        log_lsp(std::cout, "[LSP] ", workspace_only ? "Toolbar" : "Editor", " disconnected");
         pending_editor_inputs.store(0, std::memory_order_release);
         for (const auto& [uri, doc] : documents) update(uri, doc, true);
     }};
@@ -785,7 +798,7 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                     std::string text;
                     if (method == "textDocument/didOpen") {
                         text = doc.at("text").get<std::string>();
-                        std::osyncstream(std::cout) << "[LSP] Opened " << lsp::uri_path(uri) << std::endl;
+                        log_lsp(std::cout, "[LSP] Opened ", lsp::uri_path(uri));
                     } else {
                         if (!documents.contains(uri)) throw std::runtime_error("change for an unopened document");
                         if (version <= documents.at(uri).version) continue;
@@ -876,8 +889,8 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
             else if (shutdown) { if (message->contains("id")) error_reply(message->at("id"), -32600, "Server has shut down"); continue; }
             else if (method == "initialized") {
                 initialized = true;
-                std::osyncstream(std::cout) << "[LSP] " << (workspace_only ? "Toolbar" : "Editor")
-                    << " connected: " << selected << " (" << profile << ", " << platform << ")" << std::endl;
+                log_lsp(std::cout, "[LSP] ", workspace_only ? "Toolbar" : "Editor",
+                    " connected: ", selected, " (", profile, ", ", platform, ")");
                 publish_builds();
                 if (!reload_if_changed()) schedule();
             }

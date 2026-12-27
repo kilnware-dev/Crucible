@@ -1,0 +1,33 @@
+fn signed32(i128 value) -> f32 { return (f32)value; }
+fn signed64(i128 value) -> f64 { return (f64)value; }
+fn unsigned32(u128 value) -> f32 { return (f32)value; }
+fn unsigned64(u128 value) -> f64 { return (f64)value; }
+
+fn main(i32 argc, char** argv) -> i32 {
+    if (signed32(0) != 0 || signed64(0) != 0 || unsigned32(0) != 0 || unsigned64(0) != 0) { return 1; }
+    if (signed32(-129) != -129 || signed64(-129) != -129 || unsigned32(129) != 129 || unsigned64(129) != 129) { return 2; }
+    i128 negative = -170141183460469231731687303715884105728;
+    if (signed32(negative) != -170141183460469231731687303715884105728 || signed64(negative) != -170141183460469231731687303715884105728) { return 3; }
+    u128 large = (u128)1 << (u128)100;
+    f32 exact32 = 1267650600228229401496703205376;
+    f64 exact64 = 1267650600228229401496703205376;
+    if (unsigned32(large) != exact32 || unsigned64(large) != exact64 || signed32((i128)large) != exact32 || signed64((i128)large) != exact64) { return 4; }
+    // Ties round to even; a one-bit increment above the midpoint must not
+    // be lost by rounding to f64 first and only then narrowing to f32.
+    u128 half32 = (u128)1 << (u128)76;
+    f32 next32 = 1267650751343956853325350043648;
+    if (unsigned32(large + half32) != exact32 || unsigned32(large + half32 + (u128)1) != next32) { return 5; }
+    if (signed32((i128)0 - (i128)(large + half32 + (u128)1)) != -next32) { return 6; }
+    u128 half64 = (u128)1 << (u128)47;
+    f64 next64 = 1267650600228229682971679916032;
+    if (unsigned64(large + half64) != exact64 || unsigned64(large + half64 + (u128)1) != next64) { return 7; }
+    if (signed64((i128)0 - (i128)(large + half64 + (u128)1)) != -next64) { return 8; }
+    u128 high = (u128)1 << (u128)127;
+    if (unsigned32(high) != 170141183460469231731687303715884105728 || unsigned64(high) != 170141183460469231731687303715884105728) { return 9; }
+    f32 even32 = 1267650902459684305153996881920;
+    f64 even64 = 1267650600228229964446656626688;
+    if (unsigned32(large + half32 * (u128)3) != even32 || unsigned64(large + half64 * (u128)3) != even64) { return 10; }
+    u128 maximum = 340282366920938463463374607431768211455;
+    if (unsigned64(maximum) != 340282366920938463463374607431768211456) { return 11; }
+    return 0;
+}

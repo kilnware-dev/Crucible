@@ -41,8 +41,9 @@ struct CompilationPhaseTimings {
 
 namespace driver {
 
-// The backend currently supports the host target and its existing default
-// ABI/CPU/optimization policy only. Do not silently accept unsupported targets.
+// Native builds preserve the existing defaults. Same-architecture x86-64
+// Windows/MSVC and Linux/GNU cross-target objects are supported; selecting
+// another CPU, features or custom ABI/layout is not yet supported.
 struct TargetSettings {
     std::string triple{"host"};
     std::string cpu{"host"};
@@ -59,6 +60,7 @@ struct ProjectSettings {
     std::vector<std::filesystem::path> source_paths, sources, include_paths;
     std::string build_variant{"host-default"};
     TargetSettings target;
+    std::optional<intermediate::LinuxLinkSettings> linux_link;
     frontend::GlobalDefines defines = frontend::native_defines();
     std::size_t interner_byte_limit{32 * 1024 * 1024};
     std::size_t interner_symbol_limit{262144};

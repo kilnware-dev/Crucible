@@ -254,7 +254,8 @@ targets:
         # Supplemental owners must publish their diagnostics too. The active
         # run target does not import this backend; repairing it must clear the
         # diagnostic without a Build, Run, or navigation request.
-        broken_backend = backend_text.replace("backend_helper(7)", "unknown_backend_call(7)")
+        broken_backend = (backend_text.replace("backend_helper(7)", "unknown_backend_call(7)")
+                          + "fn independently_broken() -> i32 { return unknown_backend_value; }\n")
         send("textDocument/didChange", {"textDocument": {"uri": backend.as_uri(), "version": 2},
                                        "contentChanges": [{"text": broken_backend}]})
         def backend_diagnostics(version, errors):
@@ -267,6 +268,10 @@ targets:
                     packet = message["params"]
                     if packet["uri"] == backend.as_uri() and packet.get("version") == version:
                         if bool(packet["diagnostics"]) == errors:
+                            if errors:
+                                messages = [item["message"] for item in packet["diagnostics"]]
+                                assert any("unknown_backend_call" in item for item in messages), messages
+                                assert any("unknown_backend_value" in item for item in messages), messages
                             return
         backend_diagnostics(2, True)
         send("textDocument/didChange", {"textDocument": {"uri": backend.as_uri(), "version": 3},

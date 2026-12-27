@@ -23,7 +23,7 @@ public:
         static_assert((std::is_same_v<T, Payloads> || ...), "Payload type is not registered in this pool");
 
         usize index = 0;
-        ((std::is_same_v<T, Payloads> || (++index, false)) || ...);
+        static_cast<void>(((std::is_same_v<T, Payloads> || (++index, false)) || ...));
         return index;
     }
 

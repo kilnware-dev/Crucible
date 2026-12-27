@@ -23,10 +23,10 @@ core::Result<Type> ast_lowerer::materialize_type(const CanonicalType& type, Sour
 
 core::Result<usize> ast_lowerer::size_of_type(Type type, SourceSpan use_span) const {
     if (type.pointer_depth > 0) {
-        return sizeof(void*);
+        return program.target_layout.pointer_size;
     }
 
-    if (initializer_list_element(type).class_type) return 2 * sizeof(void*);
+    if (initializer_list_element(type).class_type) return 2 * program.target_layout.pointer_size;
     switch (builtin_kind(type)) {
     case frontend::Token::Kind::kw_bool:
     case frontend::Token::Kind::kw_i08:
@@ -51,7 +51,7 @@ core::Result<usize> ast_lowerer::size_of_type(Type type, SourceSpan use_span) co
         return 16;
     case frontend::Token::Kind::kw_ptrdiff:
     case frontend::Token::Kind::kw_usize:
-        return sizeof(void*);
+        return program.target_layout.pointer_size;
     default:
         return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, use_span,
                                            "sizeof is not implemented for this type"});
@@ -60,9 +60,9 @@ core::Result<usize> ast_lowerer::size_of_type(Type type, SourceSpan use_span) co
 
 core::Result<usize> ast_lowerer::alignment_of_type(Type type, SourceSpan use_span) const {
     if (type.pointer_depth > 0) {
-        return alignof(void*);
+        return program.target_layout.pointer_alignment;
     }
-    if (initializer_list_element(type).class_type) return alignof(void*);
+    if (initializer_list_element(type).class_type) return program.target_layout.pointer_alignment;
 
     switch (builtin_kind(type)) {
     case frontend::Token::Kind::kw_bool:
@@ -82,12 +82,13 @@ core::Result<usize> ast_lowerer::alignment_of_type(Type type, SourceSpan use_spa
     case frontend::Token::Kind::kw_i64:
     case frontend::Token::Kind::kw_u64:
     case frontend::Token::Kind::kw_f64:
+        return alignof(u64);
     case frontend::Token::Kind::kw_ptrdiff:
     case frontend::Token::Kind::kw_usize:
-        return alignof(u64);
+        return program.target_layout.pointer_alignment;
     case frontend::Token::Kind::kw_i128:
     case frontend::Token::Kind::kw_u128:
-        return alignof(u64);
+        return program.target_layout.integer128_alignment;
     default:
         return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, use_span,
                                            "alignof is not implemented for this type"});

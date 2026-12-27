@@ -9,6 +9,7 @@
 
 #include <deque>
 #include <filesystem>
+#include <optional>
 #include <vector>
 #include <unordered_set>
 #include <unordered_map>
@@ -52,6 +53,19 @@ struct EntityAttribute {
     SourceSpan span;
 };
 
+struct LinuxLinkSettings {
+    std::filesystem::path linker, sysroot;
+    // Paths in the target filesystem, not the bootstrap host.
+    std::string crt_directory, dynamic_linker;
+    bool operator==(const LinuxLinkSettings&) const = default;
+};
+
+struct TargetLayout {
+    usize pointer_size{sizeof(void*)};
+    usize pointer_alignment{alignof(void*)};
+    usize integer128_alignment{alignof(u64)};
+};
+
 struct Program {
     explicit Program(IdentifierTable& identifiers);
 
@@ -74,6 +88,9 @@ struct Program {
     std::vector<Function::ID> startup_functions;
     std::string library_name;
     std::string optimization{"backend-default"};
+    std::string target_triple{"host"};
+    TargetLayout target_layout;
+    std::optional<LinuxLinkSettings> linux_link;
     struct ForeignSource {std::filesystem::path path; std::string contents, compiler;};
     std::vector<ForeignSource> foreign_sources;
     std::vector<std::filesystem::path> native_include_paths;

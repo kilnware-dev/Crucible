@@ -1,4 +1,5 @@
 #include "driver/compilation_session.hpp"
+#include "core/native_target.hpp"
 #include "tests/project.hpp"
 #include "frontend/meta_selection.hpp"
 
@@ -841,4 +842,107 @@ TEST_CASE("Key-only attributes preserve parser and editor semantic snapshots") {
     session.update_document(fixture.dir / "main.cb", "#[\"marker\":] fn main(i32 argc, char** argv) -> i32 { return 0; }");
     REQUIRE(session.compile(CompileRequest{.validate_intermediate = true, .semantic_highlighting = true}).status ==
         CompilationStatus::diagnostics_error);
+}
+
+TEST_CASE("Explicit x64 Windows and Linux targets emit their own object format") {
+    using namespace driver;
+    if (!core::x64_windows_linux_target(core::native_target_triple())) return;
+    TempProject fixture;
+    fixture.write("main.cb", R"(
+meta if (concept { typename WINDOWS; typename std::platform::Windows; }) {
+    extern "C" fn platform_marker() -> i32 { return 11; }
+} else if (concept { typename LINUX; typename std::platform::Linux; }) {
+    extern "C" fn platform_marker() -> i32 { return 22; }
+}
+extern "system" fn external_value(i32 n) -> i32;
+extern "C" fn entry(i32 n) -> i32 { return external_value(n) + platform_marker(); }
+)");
+    const auto read = [](const std::filesystem::path& path) {
+        std::ifstream input(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+    };
+    for (bool windows : {true, false}) {
+        ProjectSettings settings {.entry = fixture.dir / "main.cb"};
+        settings.target.triple = windows ? "x86_64-pc-windows-msvc" : "x86_64-unknown-linux-gnu";
+        settings.defines.insert(windows ? "std::platform::Windows" : "std::platform::Linux");
+        CompilationSession session(&backend::compile);
+        session.open_project(settings);
+        const auto object = fixture.dir / (windows ? "target.obj" : "target.o");
+        const auto emitted = session.request_artifact(backend::ArtifactKind::object, object);
+        INFO(emitted.message << emitted.diagnostics);
+        REQUIRE(emitted.status == CompilationStatus::success);
+        const auto bytes = read(object);
+        REQUIRE(bytes.size() > 64);
+        if (windows) {
+            REQUIRE(static_cast<unsigned char>(bytes[0]) == 0x64);
+            REQUIRE(static_cast<unsigned char>(bytes[1]) == 0x86);
+        } else {
+            REQUIRE(bytes.substr(0, 4) == std::string("\x7f" "ELF", 4));
+            REQUIRE(bytes[4] == 2);
+            REQUIRE(bytes[5] == 1);
+            REQUIRE(static_cast<unsigned char>(bytes[18]) == 62);
+            REQUIRE(bytes[19] == 0);
+        }
+        const auto ir = fixture.dir / "target.ll";
+        const auto lowered = session.request_artifact(backend::ArtifactKind::llvm_ir, ir);
+        INFO(lowered.message << lowered.diagnostics);
+        REQUIRE(lowered.status == CompilationStatus::success);
+        const auto text = read(ir);
+        REQUIRE(text.find(windows ? "x86_64-pc-windows-msvc" : "x86_64-unknown-linux-gnu") != std::string::npos);
+        REQUIRE(text.find(windows ? "ret i32 11" : "ret i32 22") != std::string::npos);
+        if (windows) REQUIRE(text.find("win64cc") != std::string::npos);
+        if (!core::native_target_matches(core::resolve_target_triple(settings.target.triple))) {
+            REQUIRE(lowered.settings);
+            REQUIRE(lowered.settings->defines.contains(windows ? "WINDOWS" : "LINUX"));
+            REQUIRE_FALSE(lowered.settings->defines.contains(windows ? "LINUX" : "WINDOWS"));
+            const auto executable = fixture.dir / "unsupported.exe";
+            REQUIRE(session.request_artifact(backend::ArtifactKind::executable, executable).message ==
+                    (windows ? "cross-target linking and library interfaces are not supported" :
+                        "cross-target Linux linking requires linker, sysroot, crt-directory and dynamic-linker"));
+            REQUIRE_FALSE(std::filesystem::exists(executable));
+            const auto library = fixture.dir / "unsupported.cbi";
+            REQUIRE(session.request_artifact(backend::ArtifactKind::library_interface, library).message ==
+                    "cross-target linking and library interfaces are not supported");
+            REQUIRE_FALSE(std::filesystem::exists(library));
+            session.update_document(settings.entry, "include <std>; fn unused() {}");
+            const auto dependency = session.request_artifact(backend::ArtifactKind::object, object);
+            REQUIRE(dependency.status == CompilationStatus::diagnostics_error);
+            REQUIRE(dependency.diagnostics.find("cross-target Cinnabar library dependencies are not supported") != std::string::npos);
+        }
+    }
+}
+
+TEST_CASE("Explicit Linux linking fails closed without a provisioned target CRT") {
+    using namespace driver;
+    if (!core::x64_windows_linux_target(core::native_target_triple())) return;
+    TempProject fixture;
+    fixture.write("main.cb", "fn main(i32 argc, char** argv) -> i32 { return 7; }");
+    ProjectSettings settings {.entry = fixture.dir / "main.cb"};
+    settings.target.triple = "x86_64-unknown-linux-gnu";
+    settings.linux_link = intermediate::LinuxLinkSettings{
+        fixture.dir / "missing-linker", fixture.dir / "sysroot", "/usr/lib64", "/lib64/ld-linux-x86-64.so.2"};
+    std::filesystem::create_directories(settings.linux_link->sysroot);
+    CompilationSession session(&backend::compile);
+    session.open_project(settings);
+    const auto output = fixture.dir / "app";
+    const auto missing_linker = session.request_artifact(backend::ArtifactKind::executable, output);
+    REQUIRE(missing_linker.status == CompilationStatus::diagnostics_error);
+    REQUIRE(missing_linker.diagnostics.find("configured Linux linker does not exist") != std::string::npos);
+    REQUIRE_FALSE(std::filesystem::exists(output));
+    // A regular file is enough to get to the sysroot check. It must not be
+    // invoked as a program when the target startup files are missing.
+    fixture.write("missing-linker", "not a linker");
+    const auto missing_crt = session.request_artifact(backend::ArtifactKind::executable, output);
+    REQUIRE(missing_crt.status == CompilationStatus::diagnostics_error);
+    REQUIRE(missing_crt.diagnostics.find("missing or non-confined Linux sysroot file") != std::string::npos);
+    REQUIRE_FALSE(std::filesystem::exists(output));
+    settings.linux_link->crt_directory = "/../outside";
+    session.open_project(settings);
+    const auto escaped = session.request_artifact(backend::ArtifactKind::executable, output);
+    REQUIRE(escaped.status == CompilationStatus::diagnostics_error);
+    REQUIRE(escaped.diagnostics.find("Linux target path cannot escape its sysroot") != std::string::npos);
+    REQUIRE_FALSE(std::filesystem::exists(output));
+
+    settings.linux_link->crt_directory.clear();
+    REQUIRE_THROWS_AS(session.open_project(settings), std::invalid_argument);
 }

@@ -265,3 +265,38 @@ TEST_CASE("Semantic navigation and definition locations") {
         "discard Item() ?? { case Invalid: return 0; case Unavailable: return 1; }; return 2; }");
     result = run();
 }
+
+TEST_CASE("Independent function body errors are reported in one target") {
+    TempProject fixture;
+    const auto main = std::filesystem::weakly_canonical(fixture.dir) / "main.cb";
+    driver::CompilationSession session;
+    session.open_project(driver::ProjectSettings{.entry = main});
+    session.update_document(main,
+        "fn first() -> i32 { return unknown_first; }\n"
+        "fn second() -> i32 { return unknown_second; }\n"
+        "fn main(i32 argc, char** argv) -> i32 { return 0; }\n");
+
+    for (bool editor : {false, true}) {
+        auto result = session.compile(driver::CompileRequest{
+            .diagnostics = {.format = core::DiagnosticFormat::json},
+            .validate_intermediate = true, .semantic_highlighting = editor});
+        REQUIRE(result.status == driver::CompilationStatus::diagnostics_error);
+        REQUIRE(result.diagnostics.find("unknown_first") != std::string::npos);
+        REQUIRE(result.diagnostics.find("unknown_second") != std::string::npos);
+    }
+
+    const auto artifact = main.parent_path() / "should-not-exist.exe";
+    auto build = session.compile(driver::CompileRequest{
+        .artifact = backend::ArtifactKind::executable, .output = artifact,
+        .validate_intermediate = true});
+    REQUIRE(build.status == driver::CompilationStatus::diagnostics_error);
+    REQUIRE(build.diagnostics.find("unknown_first") != std::string::npos);
+    REQUIRE(build.diagnostics.find("unknown_second") != std::string::npos);
+    REQUIRE_FALSE(std::filesystem::exists(artifact));
+
+    session.update_document(main,
+        "fn first() -> i32 { return 1; }\n"
+        "fn second() -> i32 { return 2; }\n"
+        "fn main(i32 argc, char** argv) -> i32 { return first() + second() - 3; }\n");
+    REQUIRE(session.validate().status == driver::CompilationStatus::success);
+}

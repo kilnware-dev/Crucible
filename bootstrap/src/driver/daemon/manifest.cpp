@@ -1,4 +1,5 @@
 #include "driver/daemon/manifest.hpp"
+#include "core/native_target.hpp"
 #include "frontend/edition.hpp"
 #include <llvm/TargetParser/Host.h>
 #include <llvm/TargetParser/Triple.h>
@@ -86,11 +87,7 @@ std::filesystem::path resolved(const std::filesystem::path& parent, std::string_
     return std::filesystem::weakly_canonical(parent / path);
 }
 bool supported_triple(const std::string& triple) {
-    if (triple == "host")
-        return true;
-
-    return llvm::Triple::normalize(triple) ==
-           llvm::Triple::normalize(llvm::sys::getDefaultTargetTriple());
+    return core::supported_target_triple(core::resolve_target_triple(triple));
 }
 bool inside(const std::filesystem::path& child, const std::filesystem::path& directory) {
     auto relative = child.lexically_relative(directory);
@@ -133,36 +130,17 @@ backend::ArtifactKind parse_artifact_kind(std::string_view kind) {
         if (artifact_kind_name(k) == kind)return k;
     throw std::runtime_error("unknown target artifact kind");
 }
-std::string artifact_extension(backend::ArtifactKind kind) {
+std::string artifact_extension(backend::ArtifactKind kind, std::string_view spelling) {
+    const bool windows = core::resolve_target_triple(spelling).isOSWindows();
     switch (kind) {
-    case backend::ArtifactKind::executable:
-#ifdef _WIN32
-        return ".exe";
-#else
-        return "";
-#endif
-    case backend::ArtifactKind::object:
-#ifdef _WIN32
-        return ".obj";
-#else
-        return ".o";
-#endif
-    case backend::ArtifactKind::assembly:return ".s";
-    case backend::ArtifactKind::llvm_ir:return ".ll";
-    case backend::ArtifactKind::bitcode:return ".bc";
-    case backend::ArtifactKind::static_library:
-#ifdef _WIN32
-        return ".lib";
-#else
-        return ".a";
-#endif
-    case backend::ArtifactKind::shared_library:
-#ifdef _WIN32
-        return ".dll";
-#else
-        return ".so";
-#endif
-    case backend::ArtifactKind::library_interface:return ".cbi";
+    case backend::ArtifactKind::executable: return windows ? ".exe" : "";
+    case backend::ArtifactKind::object: return windows ? ".obj" : ".o";
+    case backend::ArtifactKind::assembly: return ".s";
+    case backend::ArtifactKind::llvm_ir: return ".ll";
+    case backend::ArtifactKind::bitcode: return ".bc";
+    case backend::ArtifactKind::static_library: return windows ? ".lib" : ".a";
+    case backend::ArtifactKind::shared_library: return windows ? ".dll" : ".so";
+    case backend::ArtifactKind::library_interface: return ".cbi";
     }
     throw std::runtime_error("invalid artifact extension");
 }
@@ -238,6 +216,14 @@ static Manifest read_manifest_fragment(const std::filesystem::path& file) {
                 auto [key, rest] = mapping(value); if (!platform_fields[platform].insert(key).second)throw std::runtime_error("duplicate platform field");
                 auto& definition = manifest.platforms.at(platform); sequence.clear();
                 if (key == "triple")definition.triple = scalar(rest);
+                else if (key == "linker") {
+                    const auto spelling = scalar(rest);
+                    if (spelling.empty())throw std::runtime_error("invalid linker path");
+                    definition.linux_link.linker = std::filesystem::absolute(parent / std::filesystem::u8path(spelling)).lexically_normal();
+                }
+                else if (key == "sysroot")definition.linux_link.sysroot = resolved(parent, scalar(rest));
+                else if (key == "crt-directory")definition.linux_link.crt_directory = scalar(rest);
+                else if (key == "dynamic-linker")definition.linux_link.dynamic_linker = scalar(rest);
                 else if (key == "inherit-target-types") {
                     auto flag = scalar(rest);
                     if (flag != "true"&&flag != "false")throw std::runtime_error("expected boolean inherit-target-types");
@@ -343,12 +329,21 @@ static void validate_manifest(Manifest& manifest) {
     }
     for (const auto& provider:manifest.providers)if (provider.path.empty())throw std::runtime_error("provider requires path");
     for (const auto& [name, platform]:manifest.platforms) { if (platform.triple.empty())throw std::runtime_error("platform "+name + " needs triple"); for (const auto& provider:platform.providers)if (provider.path.empty())throw std::runtime_error("platform provider requires path"); }
+    for (const auto& [name, platform]:manifest.platforms) {
+        const auto& link = platform.linux_link;
+        if (link == intermediate::LinuxLinkSettings{})continue;
+        if (link.linker.empty() || link.sysroot.empty() || link.crt_directory.empty() || link.dynamic_linker.empty())
+            throw std::runtime_error("Linux linking requires linker, sysroot, crt-directory and dynamic-linker: " + name);
+        const auto triple = core::resolve_target_triple(platform.triple);
+        if (!triple.isOSLinux() || !core::x64_windows_linux_target(triple))
+            throw std::runtime_error("explicit Linux linker configuration requires an x86-64 Linux/GNU target: " + name);
+    }
     for (auto& [name, platform]:manifest.platforms) {
         if (!platform.inherit_target_types)continue;
         if (platform.triple != "host")throw std::runtime_error("inherit-target-types requires host triple: "+name);
         const ManifestPlatform* match = nullptr;
         for (const auto& [candidate, definition]:manifest.platforms) {
-            if (definition.triple == "host" || !supported_triple(definition.triple))continue;
+            if (definition.triple == "host" || !core::native_target_matches(core::resolve_target_triple(definition.triple)))continue;
             if (match)throw std::runtime_error("ambiguous host target types: "+name);
             match = &definition;
         }
@@ -468,6 +463,6 @@ std::optional<std::string> capture_manifest(const Manifest& manifest) {
 void select_platform(Manifest& manifest, const std::string& platform) {
     auto found = manifest.platforms.find(platform);
     if (found == manifest.platforms.end())throw std::runtime_error("unknown platform: "+platform);
-    if (!supported_triple(found->second.triple))throw std::runtime_error("unsupported platform triple: "+found->second.triple + " (bootstrap supports native builds only)");
+    if (!supported_triple(found->second.triple))throw std::runtime_error("unsupported platform triple: "+found->second.triple + " (supported: native builds and x86-64 Windows/MSVC or Linux/GNU cross objects)");
 }
 }

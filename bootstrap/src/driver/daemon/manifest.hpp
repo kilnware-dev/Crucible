@@ -24,6 +24,7 @@ struct ManifestPlatform {
     frontend::GlobalDefines defines;
     std::set<std::string> types;
     bool inherit_target_types{false};
+    intermediate::LinuxLinkSettings linux_link;
 };
 struct Manifest {
     std::filesystem::path file, output_directory, extends;
@@ -47,5 +48,5 @@ std::optional<std::string> capture_manifest(const Manifest& manifest);
 void select_platform(Manifest& manifest, const std::string& platform);
 std::string artifact_kind_name(backend::ArtifactKind kind);
 backend::ArtifactKind parse_artifact_kind(std::string_view kind);
-std::string artifact_extension(backend::ArtifactKind kind);
+std::string artifact_extension(backend::ArtifactKind kind, std::string_view triple = "host");
 }

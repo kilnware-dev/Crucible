@@ -1,0 +1,32 @@
+i32 destructed = 0;
+
+class counted {
+    i32 value;
+
+    fn counted(i32 value) : this.value = value {}
+    fn ~counted() { destructed += this.value; }
+}
+
+fn write_slots(mut i32* first, mut i32* second, i32 value) -> bool {
+    if (first == second) return false;
+    first[0] = value;
+    second[0] = value + 1;
+    return first[0] == value && second[0] == value + 1;
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    i32[128] outer;
+    outer[0] = -1;
+    for (i32 i = 0; i < 100000; ++i) {
+        i32[128] first;
+        i32[128] second;
+        counted local(1);
+        if (&first[0] == &outer[0]) return 1;
+        if (!write_slots(&first[0], &second[0], i)) return 2;
+        if (outer[0] != -1) return 3;
+        if (i == 50000) continue;
+        if (i == 99999) break;
+    }
+    if (destructed != 100000) return 4;
+    return 0;
+}

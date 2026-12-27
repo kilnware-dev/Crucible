@@ -113,3 +113,13 @@ run = { exit = 0 }
 proofs = ["mathematical-literal-evaluation", "explicit-unsigned-residue", "floating-literal-context", "floating-integer-truncation", "typed-numeric-explicit-crossing", "unbounded-literal-shift"]
 source = "proof_smoke.cb"
 run = { exit = 0 }
+
+[wide_integer_to_float]
+proofs = ["typed-numeric-explicit-crossing"]
+source = "wide_integer_to_float.cb"
+run = { exit = 0 }
+
+[wide_integer_to_float_implicit_rejected]
+proofs = ["typed-numeric-implicit-rejected"]
+source = "wide_integer_to_float_implicit_rejected.cb"
+reject = { code = "CAT1006", message = "initializer has the wrong type: expected f32, got i128" }
