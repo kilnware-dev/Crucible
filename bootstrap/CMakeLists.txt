@@ -1,7 +1,11 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(Crucible VERSION 0.2 LANGUAGES CXX)
+project(Crucible VERSION 0.2.0 LANGUAGES CXX)
 include(CTest)
+
+# The compiler release is independent of the Cinnabar language edition,
+# the manifest schema and the library interface formats.
+configure_file(src/core/version.hpp.in generated/core/version.hpp @ONLY)
 
 option(CRUCIBLE_ENABLE_ASAN "Build Crucible with AddressSanitizer" OFF)
 
@@ -124,6 +128,7 @@ function(crucible_configure_target target)
     target_compile_features(${target} PRIVATE cxx_std_23)
     target_include_directories(${target} PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        "${CMAKE_CURRENT_BINARY_DIR}/generated"
     )
     target_include_directories(${target} SYSTEM PRIVATE
         ${LLVM_INCLUDE_DIRS}
@@ -271,6 +276,9 @@ if(BUILD_TESTING)
     if(MSVC)
         set(CRUCIBLE_CRASH_PROBE_ARGS --crash-probe $<TARGET_FILE:CrucibleTest> --crash-probe-config $<CONFIG>)
     endif()
+    add_test(NAME compiler_version COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/manifest/version.py" $<TARGET_FILE:Crucible> "${PROJECT_VERSION}")
+    set_tests_properties(compiler_version PROPERTIES LABELS integration TIMEOUT 10)
     add_test(NAME runner_self_test COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CRUCIBLE_TEST_ROOT}/test_runner.py" ${CRUCIBLE_CRASH_PROBE_ARGS})
     add_test(NAME daemon_integration COMMAND "${Python3_EXECUTABLE}" -E -u

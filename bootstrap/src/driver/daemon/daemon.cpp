@@ -154,7 +154,7 @@ int dispatch(int argc, char** argv, ArtifactEmitter emitter) {
     }
 #endif
     if (argc > 2 || (argc == 2 && argv[1][0] == '-')) {
-        std::cerr<<"Usage: crucible [cinnabar.yaml]\n";
+        std::cerr<<"Usage: crucible [cinnabar.yaml | --version]\n";
         return 2;
     }
     auto installed = std::filesystem::absolute(from_utf8(argv[0])).parent_path() / "libraries";
@@ -179,7 +179,7 @@ int dispatch(int argc, char** argv, ArtifactEmitter emitter) {
             manifest_path = from_utf8(argv[1]);
 #endif
             if (manifest_path.extension() != ".yaml" && manifest_path.extension() != ".yml") {
-                std::cerr << "Usage: crucible [cinnabar.yaml]\n";
+                std::cerr << "Usage: crucible [cinnabar.yaml | --version]\n";
                 return 2;
             }
         }

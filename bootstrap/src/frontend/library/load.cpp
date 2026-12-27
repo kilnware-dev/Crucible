@@ -166,7 +166,11 @@ core::Result<void> load(const Search& search, const Read& read, SourceFileTable&
             }
             if (candidate->source)throw std::runtime_error("source library used as a precompiled dependency: "+name);
             auto descriptor = candidate->path; auto data = candidate->data;
-            auto value = decode(*data);
+            Interface value;
+            try { value = decode(*data); }
+            catch (const std::exception& error) {
+                throw std::runtime_error("invalid library interface " + descriptor.string() + ": " + error.what());
+            }
             require(value.name == name, "library interface identifier mismatch");
             std::filesystem::path link;
             if (!search.editor_only && !value.link_file.empty()) {
@@ -236,7 +240,7 @@ core::Result<void> load(const Search& search, const Read& read, SourceFileTable&
                         file.directives = contract_directives.at(name).at(i);
                     }
                 }
-                for (usize i = 0; i<ids.size(); ++i) { auto& file = sources.get(ids[i]); for (const auto& edge:dep.value.sources[i].imports)file.imports.push_back({ids.at(edge.file), edge.offset, edge.exported}); for (const auto& edge:dep.value.sources[i].module_imports)file.module_imports.push_back({edge.name, edge.offset, edge.exported}); if (dep.value.module_contexts) restore_module_contexts(file); }
+                for (usize i = 0; i<ids.size(); ++i) { auto& file = sources.get(ids[i]); for (const auto& edge:dep.value.sources[i].imports)file.imports.push_back({ids.at(edge.file), edge.offset, edge.exported}); for (const auto& edge:dep.value.sources[i].module_imports)file.module_imports.push_back({edge.name, edge.offset, edge.exported}); restore_module_contexts(file); }
                 for (const auto& [module, indices]:dep.value.source_modules) { SourceFileTable::ModuleMembers members; for (auto id:indices)members.push_back(ids.at(id)); exports[name][module].push_back(std::move(members));
                     module_location(name, module, dep.descriptor);
                 }

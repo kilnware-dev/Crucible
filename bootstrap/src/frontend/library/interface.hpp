@@ -30,7 +30,6 @@ struct Interface {
     std::string link_file, runtime_file;
     std::string link_fingerprint, runtime_fingerprint;
     bool foreign{};
-    bool module_contexts{true};
     std::vector<std::string> dependencies, native_packages;
     std::vector<Function> functions;
     std::map<std::string, std::vector<usize>> modules;

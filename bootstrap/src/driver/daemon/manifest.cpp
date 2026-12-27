@@ -1,4 +1,5 @@
 #include "driver/daemon/manifest.hpp"
+#include "frontend/edition.hpp"
 #include <llvm/TargetParser/Host.h>
 #include <llvm/TargetParser/Triple.h>
 #include <algorithm>
@@ -192,7 +193,11 @@ static Manifest read_manifest_fragment(const std::filesystem::path& file) {
                 if (!top.insert(key).second)throw std::runtime_error("duplicate top-level key");
                 section = key; target.clear(); sequence.clear();
                 if (key == "schema") { if (scalar(rest) != "1")throw std::runtime_error("unsupported manifest schema"); }
-                else if (key == "version") { if (scalar(rest) != "2026.12"&&scalar(rest) != "12-2026")throw std::runtime_error("unsupported project format"); }
+                else if (key == "version") {
+                    const auto edition = scalar(rest);
+                    if (edition != frontend::language_edition && edition != frontend::legacy_language_edition)
+                        throw std::runtime_error("unsupported project format");
+                }
                 else if (key == "compiler") { (void)scalar(rest); /* temporary Crucible host does not launch another compiler */}
                 else if (key == "extends")manifest.extends = resolved(parent, scalar(rest));
                 else if (key == "subfolders") { if (!rest.empty() && rest != "[]")throw std::runtime_error("expected subfolder sequence"); if (rest == "[]")section.clear(); }

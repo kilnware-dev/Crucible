@@ -1,5 +1,6 @@
 #include "driver/compilation_session.hpp"
 #include "frontend/library/interface.hpp"
+#include "frontend/library/format.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <fstream>
 #include <random>
@@ -29,6 +30,57 @@ core::Result<void> observer(const intermediate::Program& program, const std::fil
     }
     return {};
 }
+}
+
+TEST_CASE("One current CBI schema round-trips compact and source interfaces") {
+    using namespace frontend::library;
+    Interface compact;
+    compact.name = "sample";
+    compact.abi = host_abi();
+    compact.link_file = "sample.lib";
+    compact.runtime_file = "sample.dll";
+    compact.link_fingerprint = "6:1234";
+    compact.runtime_fingerprint = "6:5678";
+    compact.dependencies = {"dependency"};
+    compact.native_packages = {"kernel32"};
+    compact.functions = {Function{
+        .name = "answer",
+        .symbol = "sample::answer(i32)->i32",
+        .result = {frontend::Token::Kind::kw_i32, 0},
+        .parameters = {{frontend::Token::Kind::kw_i32, 0}},
+        .discardable = true,
+        .function_abi = "\"C\""
+    }};
+    compact.modules = {{"sample", {0}}};
+
+    Interface rich = compact;
+    rich.functions.clear();
+    rich.modules.clear();
+    rich.sources = {
+        SourceRecord{
+            .contents = "module sample { include \"body.cb\"; }",
+            .imports = {{1, 16, true}},
+            .module_imports = {{"dependency", 0, false}},
+        },
+        SourceRecord{
+            .contents = "#[\"producer-key\": 7] export fn answer() -> i32;",
+            .symbols = {{0, "sample::answer()->i32"}}
+        }
+    };
+    rich.source_modules = {{"sample", {1}}};
+
+    for (const auto& interface : {compact, rich}) {
+        auto bytes = encode(interface);
+        REQUIRE(bytes.starts_with(std::string(cbi_schema) + "\n"));
+        REQUIRE(encode(decode(bytes)) == bytes);
+        for (auto obsolete : {"CINNABAR-CBI-1", "CINNABAR-CBI-2", "CINNABAR-CBI-3",
+                              "CINNABAR-CBI-4", "CINNABAR-CBI-5", "CINNABAR-CBI-6",
+                              "CINNABAR-CBI-8", "invalid"}) {
+            auto rejected = bytes;
+            rejected.replace(0, cbi_schema.size(), obsolete);
+            REQUIRE_THROWS_AS(decode(rejected), std::runtime_error);
+        }
+    }
 }
 
 TEST_CASE("Compiled library interface and provider resolve actual module calls") {
@@ -64,6 +116,19 @@ TEST_CASE("Compiled library interface and provider resolve actual module calls")
     app.update_document(f.root / "app.cb", "include <math>; import <math>; fn main(i32 argc, char** argv) -> i32 { return private_fn(); }");
     REQUIRE(app.validate().status == CompilationStatus::diagnostics_error);
     app.close_document(f.root / "app.cb");
+    std::ifstream descriptor(f.root / "math/math.cbi", std::ios::binary);
+    std::string current{std::istreambuf_iterator<char>(descriptor), {}};
+    descriptor.close();
+    REQUIRE(current.starts_with(std::string(frontend::library::cbi_schema) + "\n"));
+    auto obsolete = current;
+    obsolete.replace(0, frontend::library::cbi_schema.size(), "CINNABAR-CBI-5");
+    f.write("math/math.cbi", obsolete);
+    auto rejected = app.validate();
+    REQUIRE(rejected.status == CompilationStatus::diagnostics_error);
+    REQUIRE(rejected.diagnostics.find("rebuild the library") != std::string::npos);
+    REQUIRE(rejected.diagnostics.find("math.cbi") != std::string::npos);
+    f.write("math/math.cbi", current);
+    REQUIRE(app.validate().status == CompilationStatus::success);
     f.write("math/math.lib", "bad pairing");
     REQUIRE(app.validate().status == CompilationStatus::diagnostics_error);
 }
@@ -289,7 +354,7 @@ TEST_CASE("Source-backed CBI preserves opaque handles, enum identity and system 
         export class Window { public: Callback callback; Handle handle; };
         export extern "system" fn invoke(Callback callback, Alias handle, Flags flags) -> i32;
         export fn get_handle() -> Alias { return nullptr; }
-        export extern "system" fn default_callback(Handle handle, Message message) -> i32 { return i32(message); }
+        export extern "system" fn default_callback(Handle handle, Message message) -> i32 { return (i32)message; }
     )cb");
     CompilationSession library(&observer);
     ProjectSettings settings{.entry = f.root / "entry.cb"};
@@ -299,7 +364,7 @@ TEST_CASE("Source-backed CBI preserves opaque handles, enum identity and system 
             CompilationStatus::success);
     f.write("consumer.cb", R"cb(
         include <native_api>; import <native_api>;
-        extern "system" fn callback(Handle handle, Message message) -> i32 { return i32(message); }
+        extern "system" fn callback(Handle handle, Message message) -> i32 { return (i32)message; }
         fn main(i32 argc, char** argv) -> i32 {
             Window w;
             w.callback = &default_callback;

@@ -1,4 +1,5 @@
 #include "frontend/library/detail.hpp"
+#include "frontend/library/format.hpp"
 
 namespace frontend::library {
 
@@ -54,10 +55,7 @@ std::filesystem::path link_path(const std::filesystem::path& output, backend::Ar
 }
 std::string encode(const Interface& value) {
     std::ostringstream out;
-    const bool abi = true; // Schema selection is independent of native symbol spelling.
-    const bool marked = std::any_of(value.functions.begin(), value.functions.end(),
-        [](const Function& fn) { return fn.discardable; });
-    out<<(abi ? (!value.sources.empty() && value.module_contexts ? "CINNABAR-CBI-7\n" : "CINNABAR-CBI-5\n"):marked ? "CINNABAR-CBI-4\n":!value.native_packages.empty() ? "CINNABAR-CBI-3\n":value.sources.empty() ? "CINNABAR-CBI-1\n":"CINNABAR-CBI-2\n") << std::quoted(value.name) << ' '<<std::quoted(value.abi) << ' '
+    out << cbi_schema << '\n' << std::quoted(value.name) << ' '<<std::quoted(value.abi) << ' '
        <<std::quoted(value.link_file) << ' '<<std::quoted(value.runtime_file) << ' '
        <<value.foreign<<' '<<std::quoted(value.link_fingerprint) << ' '<<std::quoted(value.runtime_fingerprint) << '\n';
     out<<value.dependencies.size() << '\n';
@@ -65,11 +63,11 @@ std::string encode(const Interface& value) {
     out<<value.functions.size() << '\n';
     for (const auto& fn:value.functions) {
         out<<std::quoted(fn.name) << ' '<<std::quoted(fn.symbol) << ' '; put_type(out, fn.result);
-        out<<fn.parameters.size() << ' '; for (auto type:fn.parameters)put_type(out, type); if (marked || abi)out<<fn.discardable; if (abi)out<<' '<<std::quoted(fn.function_abi); out<<'\n';
+        out<<fn.parameters.size() << ' '; for (auto type:fn.parameters)put_type(out, type); out<<fn.discardable<<' '<<std::quoted(fn.function_abi); out<<'\n';
     }
     out<<value.modules.size() << '\n';
     for (const auto& [name, ids]:value.modules) { out<<std::quoted(name) << ' '<<ids.size(); for (auto id:ids)out<<' '<<id; out<<'\n'; }
-    if (abi || marked || !value.native_packages.empty())out<<!value.sources.empty() << '\n';
+    out<<!value.sources.empty() << '\n';
     if (!value.sources.empty()) {
         out<<value.sources.size() << '\n';
         for (const auto& src:value.sources) {
@@ -82,20 +80,14 @@ std::string encode(const Interface& value) {
         out<<value.source_modules.size() << '\n';
         for (const auto& [name, ids]:value.source_modules) { out<<std::quoted(name) << ' '<<ids.size(); for (auto id:ids)out<<' '<<id; out<<'\n'; }
     }
-    if (abi || marked || !value.native_packages.empty()) { out<<value.native_packages.size() << '\n'; for (const auto& package:value.native_packages)out<<std::quoted(package) << '\n'; }
+    out<<value.native_packages.size() << '\n'; for (const auto& package:value.native_packages)out<<std::quoted(package) << '\n';
     auto bytes = out.str(); require(bytes.size() <= max_interface, "interface exceeds size limit"); return bytes;
 }
 Interface decode(std::string_view bytes) {
     require(bytes.size() <= max_interface, "interface exceeds size limit");
     std::istringstream in{std::string(bytes)}; std::string magic; std::getline(in, magic);
-    require(magic != "CINNABAR-CBI-6", "interface uses removed contextual namespaces; rebuild the library");
-    const bool module_contexts = magic == "CINNABAR-CBI-7";
-    const bool abi = module_contexts || magic == "CINNABAR-CBI-5";
-    const bool marked = abi || magic == "CINNABAR-CBI-4";
-    const bool packages = marked || magic == "CINNABAR-CBI-3";
-    require(packages || magic == "CINNABAR-CBI-1" || magic == "CINNABAR-CBI-2", "unknown Cinnabar interface schema");
+    require(magic == cbi_schema, "incompatible Cinnabar interface schema; rebuild the library");
     Interface value;
-    value.module_contexts = module_contexts;
     require(static_cast<bool>(in>>std::quoted(value.name) >> std::quoted(value.abi) >> std::quoted(value.link_file) >> std::quoted(value.runtime_file) >> value.foreign>>std::quoted(value.link_fingerprint) >> std::quoted(value.runtime_fingerprint)), "malformed interface header");
     auto valid_path = [&](std::string_view path) { return !path.empty() && path.find_first_of("\r\n\0", 0, 3) == std::string_view::npos &&
         (value.foreign || file_name(path)); };
@@ -112,8 +104,8 @@ Interface decode(std::string_view bytes) {
         Function fn; require(static_cast<bool>(in>>std::quoted(fn.name) >> std::quoted(fn.symbol)) && !fn.name.empty() && fn.name.size()<1024, "invalid function name");
         fn.result = get_type(in);
         for (usize j = 0, p = count(); j<p; ++j) { auto type = get_type(in); require(type.builtin != Token::Kind::kw_void || type.pointers, "invalid void parameter"); fn.parameters.push_back(type); }
-        if (marked)require(static_cast<bool>(in>>fn.discardable), "invalid discard marker");
-        if (abi)require(static_cast<bool>(in>>std::quoted(fn.function_abi)) && (fn.function_abi.empty() || fn.function_abi == "\"C\"" || fn.function_abi == "\"system\""), "invalid function ABI");
+        require(static_cast<bool>(in>>fn.discardable), "invalid discard marker");
+        require(static_cast<bool>(in>>std::quoted(fn.function_abi)) && (fn.function_abi.empty() || fn.function_abi == "\"C\"" || fn.function_abi == "\"system\""), "invalid function ABI");
         if (value.foreign && fn.function_abi.empty())fn.function_abi = "\"C\"";
         auto separator = fn.name.rfind("::");
         const auto foreign_symbol = separator == std::string::npos ? fn.name:fn.name.substr(separator + 2);
@@ -126,8 +118,8 @@ Interface decode(std::string_view bytes) {
         std::set<usize> seen;
         for (usize j = 0, m = count(); j<m; ++j) { usize index{}; require(static_cast<bool>(in>>index) && index<value.functions.size() && seen.insert(index).second, "invalid module member"); it->second.push_back(index); }
     }
-    bool rich = magic == "CINNABAR-CBI-2";
-    if (packages)require(static_cast<bool>(in>>rich), "missing source records flag");
+    bool rich{};
+    require(static_cast<bool>(in>>rich), "missing source records flag");
     if (rich) {
         require(value.functions.empty() && value.modules.empty(), "invalid source-backed interface");
         const auto n = count(); require(n>0, "empty source interface"); value.sources.resize(n);
@@ -135,12 +127,12 @@ Interface decode(std::string_view bytes) {
             require(static_cast<bool>(in>>std::quoted(src.contents)), "invalid source record");
             for (usize j = 0, m = count(); j<m; ++j) { SourceRecord::Import e{}; require(static_cast<bool>(in>>e.file>>e.offset>>e.exported) && e.file<n && e.offset <= src.contents.size(), "invalid source import"); src.imports.push_back(e); }
             for (usize j = 0, m = count(); j<m; ++j) { SourceRecord::ModuleImport e{}; require(static_cast<bool>(in>>std::quoted(e.name) >> e.offset>>e.exported) && valid_module_name(e.name) && e.offset <= src.contents.size(), "invalid module import"); src.module_imports.push_back(std::move(e)); }
-            for (usize j = 0, m = count(); j<m; ++j) { usize ordinal{}; std::string symbol; require(static_cast<bool>(in>>ordinal>>std::quoted(symbol)) && ordinal<max_records && (abi && valid_native_symbol(symbol)) && src.symbols.emplace(ordinal, symbol).second, "invalid source symbol"); }
+            for (usize j = 0, m = count(); j<m; ++j) { usize ordinal{}; std::string symbol; require(static_cast<bool>(in>>ordinal>>std::quoted(symbol)) && ordinal<max_records && valid_native_symbol(symbol) && src.symbols.emplace(ordinal, symbol).second, "invalid source symbol"); }
         }
         for (usize j = 0, m = count(); j<m; ++j) { std::string name; require(static_cast<bool>(in>>std::quoted(name)) && valid_module_name(name), "invalid source module"); auto [it, ok] = value.source_modules.emplace(name, std::vector<usize>{}); require(ok, "duplicate source module"); std::set<usize> seen; for (usize k = 0, p = count(); k<p; ++k) { usize id{}; require(static_cast<bool>(in>>id) && id<n && seen.insert(id).second, "invalid source module member"); it->second.push_back(id); } }
         require(!value.source_modules.empty(), "missing source modules");
     }
-    if (packages) {
+    {
         std::set<std::string> seen;
         for (usize i = 0, n = count(); i<n; ++i) { std::string package; require(static_cast<bool>(in>>std::quoted(package)) && valid_native_package_name(package) && seen.insert(package).second, "invalid native package requirement"); value.native_packages.push_back(std::move(package)); }
     }
