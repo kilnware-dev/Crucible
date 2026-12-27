@@ -623,7 +623,7 @@ core::Result<void> ast_lowerer::register_entity_attribute(const frontend::ast::E
     return {};
 }
 
-core::Result<Program> ast_lowerer::lower(std::stop_token stop) {
+core::Result<Program> ast_lowerer::lower(std::stop_token stop, const RootFilter& retain_root) {
     cancellation = stop;
     const auto cancelled = [] {
         return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, {}, "compilation cancelled"});
@@ -799,6 +799,20 @@ core::Result<Program> ast_lowerer::lower(std::stop_token stop) {
         roots.push_back(std::move(key));
     }
 
+    // A tool may opt out of eagerly instantiating selected roots. Resolve the
+    // canonical attribute registry before probing their inferred interfaces,
+    // but preserve the normal validation order for ordinary compilations.
+    std::unordered_set<frontend::ast::Declaration::Index, frontend::ast::Declaration::Index::Hash> excluded_roots;
+    std::unordered_map<u32, usize> root_name_counts;
+    if (retain_root) {
+        if (auto constants = validate_constants(); !constants) return std::unexpected(constants.error());
+        if (auto attributes = validate_attributes(); !attributes) return std::unexpected(attributes.error());
+        for (const auto& root : roots) {
+            ++root_name_counts[declarations[root.declaration.index.index()].name.index()];
+            if (!retain_root(program, root)) excluded_roots.insert(root.declaration.index);
+        }
+    }
+
     // Validate ordinary definitions before lowering any function body. Otherwise
     // a call to a duplicate definition can mask the ODR error as ambiguity.
     struct DefinitionSignature {
@@ -812,6 +826,12 @@ core::Result<Program> ast_lowerer::lower(std::stop_token stop) {
         if (stop.stop_requested()) return cancelled();
         const auto& declaration = declarations[key.declaration.index.index()];
         if (declaration.external || (!declaration.body.kind && !declaration.deleted)) continue;
+        // A unique spelling has no possible conflicting definition. Do not
+        // eagerly infer an excluded declaration's return from its body solely
+        // to populate an ODR bucket that cannot contain another definition.
+        // Overloaded names still undergo the ordinary full signature check.
+        if (declaration.infer_results && excluded_roots.contains(key.declaration.index) &&
+            root_name_counts.at(declaration.name.index()) == 1) continue;
         DefinitionSignature signature{&declaration, {}, {}, {}};
         for (auto syntax : context.parameter_lists.at(declaration.parameters.index()).types) {
             auto type = resolve_type(syntax, {{}, {}, {}, key.mutabilities}, declaration.span);
@@ -843,7 +863,8 @@ core::Result<Program> ast_lowerer::lower(std::stop_token stop) {
         overloads.push_back(std::move(signature));
     }
 
-    std::erase_if(roots, [&](const auto& key) { return declarations[key.declaration.index.index()].deleted; });
+    std::erase_if(roots, [&](const auto& key) { return declarations[key.declaration.index.index()].deleted ||
+        excluded_roots.contains(key.declaration.index); });
     const auto& classes = context.declarations.pool<frontend::ast::decl::Class>();
     roots.reserve(roots.size() + classes.size());
     for (usize index = 0; index < classes.size(); ++index) {
@@ -872,8 +893,10 @@ core::Result<Program> ast_lowerer::lower(std::stop_token stop) {
         roots.push_back(std::move(key));
     }
 
-    if (auto constants = validate_constants(); !constants) return std::unexpected(constants.error());
-    if (auto attributes = validate_attributes(); !attributes) return std::unexpected(attributes.error());
+    if (!retain_root) {
+        if (auto constants = validate_constants(); !constants) return std::unexpected(constants.error());
+        if (auto attributes = validate_attributes(); !attributes) return std::unexpected(attributes.error());
+    }
     if (auto globals = lower_global_variables(); !globals) return std::unexpected(globals.error());
     const auto process = [this, stop, &cancelled](Instantiator&, InstanceRequest::ID request) -> core::Result<void> {
         if (stop.stop_requested()) return cancelled();

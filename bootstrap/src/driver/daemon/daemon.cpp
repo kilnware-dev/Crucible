@@ -1,5 +1,7 @@
 #include "driver/daemon/detail.hpp"
 #include "driver/daemon/runtime.hpp"
+#include "driver/test_runner.hpp"
+#include <cwchar>
 
 namespace driver::daemon {
 
@@ -84,7 +86,7 @@ int print(const Message& reply, bool detailed) {
     std::cout<<std::flush;
     return static_cast<int>(number(f[0]));
 }
-int execute(const std::filesystem::path& path
+static int execute_with_mode(const std::filesystem::path& path, bool tests
 #ifdef _WIN32
             , std::wstring_view arguments
 #endif
@@ -94,7 +96,27 @@ int execute(const std::filesystem::path& path
     PROCESS_INFORMATION process{};
     auto cmd = L"\""+path.wstring() + L"\"";
     if (!arguments.empty()) { cmd += L" "; cmd += arguments; }
-    if (!CreateProcessW(path.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &process))
+    // Set the reserved selector in the child environment only. Do not mutate
+    // process-wide environment while the coordinator and editor threads run.
+    const std::string_view selector = test_launch_environment;
+    const std::wstring prefix(selector.begin(), selector.end());
+    const auto assignment = prefix + L"=";
+    struct Environment {
+        wchar_t* data = GetEnvironmentStringsW();
+        ~Environment() { if (data) FreeEnvironmentStringsW(data); }
+    } environment;
+    if (!environment.data) throw std::runtime_error("could not read child environment");
+    std::vector<std::wstring> entries;
+    for (const wchar_t* item = environment.data; *item; item += std::wcslen(item) + 1)
+        if (_wcsnicmp(item, assignment.c_str(), assignment.size()) != 0) entries.emplace_back(item);
+    if (tests) entries.push_back(assignment + L"1");
+    std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) { return _wcsicmp(a.c_str(), b.c_str()) < 0; });
+    std::wstring child_environment;
+    for (const auto& item : entries) { child_environment += item; child_environment += L'\0'; }
+    if (child_environment.empty()) child_environment += L'\0';
+    child_environment += L'\0';
+    if (!CreateProcessW(path.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_UNICODE_ENVIRONMENT,
+                        child_environment.data(), nullptr, &startup, &process))
         throw std::runtime_error("could not launch requested executable");
     CloseHandle(process.hThread); WaitForSingleObject(process.hProcess, INFINITE);
     DWORD code{}; GetExitCodeProcess(process.hProcess, &code); CloseHandle(process.hProcess);
@@ -102,11 +124,39 @@ int execute(const std::filesystem::path& path
 #else
     pid_t pid{};
     auto str = path.string(); char* args[] = {str.data(), nullptr};
-    if (const int error = posix_spawn(&pid, str.c_str(), nullptr, nullptr, args, environ); error != 0)
+    const std::string assignment = std::string(test_launch_environment) + "=";
+    std::vector<std::string> entries;
+    for (char** item = environ; *item; ++item)
+        if (!std::string_view(*item).starts_with(assignment)) entries.emplace_back(*item);
+    if (tests) entries.push_back(assignment + "1");
+    std::vector<char*> child_environment;
+    for (auto& item : entries) child_environment.push_back(item.data());
+    child_environment.push_back(nullptr);
+    if (const int error = posix_spawn(&pid, str.c_str(), nullptr, nullptr, args, child_environment.data()); error != 0)
         throw std::system_error(error, std::generic_category(), "could not launch requested executable");
     int status{}; while (waitpid(pid, &status, 0)<0) { if (errno != EINTR)throw std::runtime_error("waitpid failed"); }
     return WIFEXITED(status) ? WEXITSTATUS(status):128 + WTERMSIG(status);
 #endif
+}
+
+int execute(const std::filesystem::path& path
+#ifdef _WIN32
+            , std::wstring_view arguments
+#endif
+) {
+    return execute_with_mode(path, false
+#ifdef _WIN32
+        , arguments
+#endif
+    );
+}
+
+int execute_tests(const std::filesystem::path& path) {
+    return execute_with_mode(path, true
+#ifdef _WIN32
+        , {}
+#endif
+    );
 }
 
 #ifdef _WIN32

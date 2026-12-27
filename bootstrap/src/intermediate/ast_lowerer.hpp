@@ -33,7 +33,8 @@ public:
                 core::Diagnostics& diagnostics, intermediate::instantiation::Instantiator& instantiator,
                 Program& program);
 
-    core::Result<Program> lower(std::stop_token stop = {});
+    using RootFilter = std::function<bool(const Program&, const instantiation::InstanceKey&)>;
+    core::Result<Program> lower(std::stop_token stop = {}, const RootFilter& retain_root = {});
 
 private:
     friend struct ClassInstance;

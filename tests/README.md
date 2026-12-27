@@ -1,5 +1,55 @@
 # Cinnabar executable tests
 
+## Native project tests
+
+A Cinnabar executable target can include ordinary test functions next to
+application code. The current Crucible tool convention is a string attribute
+key with a Boolean value:
+
+```cb
+#["test": true]
+fn arithmetic() -> bool {
+    return 2 + 2 == 4;
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    return 0;
+}
+```
+
+Enable test inclusion in a build profile independently of optimization:
+
+```yaml
+profiles:
+  debug:
+    optimization: O0
+    tests: true
+  release:
+    optimization: O2
+    tests: false
+  release-tests:
+    optimization: O2
+    tests: true
+```
+
+After building the executable target in a test-enabled profile, issue
+`run --inline app` or `run --tests app` in the Crucible shell
+(replace `app` with the target name). Both launches use the same published
+executable; selecting tests does not rebuild or relink. The existing
+`check` action still performs semantic validation. Each test reports PASS
+or FAIL; an unsuccessful test run returns a nonzero process exit code.
+
+The initial convention accepts directly compiled, non-template free
+functions with an explicit `fn() -> bool` result and no raised failures.
+Tests share a process and global state, so a crash stops the remaining tests.
+With `tests: false`, unused test-only functions are not emitted; ordinary
+references and native/exported ABI obligations are preserved. An omitted
+`tests` option preserves previous build behavior. Library-only targets
+and compile-rejection/process-isolation testing are not replaced by this mode.
+
+## Isolated compiler regression tests
+
+
 Install Python 3.11 or newer, build the compiler, and run from the repository root:
 
 ```powershell
@@ -10,7 +60,7 @@ python tests/run.py --compiler path/to/Crucible.exe --suite . --timeout 60
 python -m unittest discover -s tests -p test_runner.py
 ```
 
-The runner discovers `suite.toml` files recursively. Test IDs consist of the suite directory relative to `tests/`, followed by the table name. `--suite` selects an exact suite directory (`.` selects the root suite); `--test` selects an exact ID. An empty selection is an error. Each test gets a fresh temporary working directory, including when runners execute concurrently. Files are removed after the run. By default up to four tests run concurrently (bounded by CPU count). Use `--jobs N` or `-j N` to override, or `-j 1` for serial debugging. Results are printed in completion order by the coordinator, with each failure diagnostic kept together. Each worker builds its own library artifacts; high worker counts increase memory and disk usage. The timeout applies separately to compilation and execution.
+The runner discovers `suite.toml` files recursively. Test IDs consist of the suite directory relative to `tests/`, followed by the table name. `--suite` selects an exact suite directory (`.` selects the root suite); `--test` selects an exact ID. An empty selection is an error. Each test gets a fresh temporary working directory, including when runners execute concurrently. Files are removed after the run. By default up to eight tests run concurrently. Use `--jobs N` or `-j N` to override, or `-j 1` for serial debugging. Results are printed in completion order by the coordinator, with each failure diagnostic kept together. Each worker builds its own library artifacts; high worker counts increase memory and disk usage. The timeout applies separately to compilation and execution.
 
 ```toml
 [return_value]

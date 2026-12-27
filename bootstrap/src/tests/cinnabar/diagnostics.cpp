@@ -4,6 +4,7 @@
 #include "frontend/ast/builder.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <algorithm>
 
 TEST_CASE("diagnostics keep gutters aligned across blank context lines") {
     const std::string source = "include \"std.cb\";\n\nfn main() -> i32 {\n    return (89;\n}\n";
@@ -58,4 +59,38 @@ TEST_CASE("localized warning suppression is lexical and never suppresses errors"
     REQUIRE(warning != std::string::npos);
     REQUIRE(json.find("CAT2001", warning + 1) == std::string::npos);
     REQUIRE(json.find("CAT1006") != std::string::npos);
+}
+
+TEST_CASE("diagnostics render leading blank lines before the marked source line") {
+    for (const std::string prefix : {"", "\n", "\n\n", "\r\n"}) {
+        const std::string source = prefix + "wrong\n";
+        core::Diagnostics diagnostics;
+        diagnostics.errors.emplace_back(core::ErrorCode::SemanticError,
+            SourceSpan{prefix.size(), 5, frontend::SourceFile::ID{1}}, "invalid declaration");
+        core::DiagnosticOptions options;
+        options.color_depth = core::DiagnosticColorDepth::ansi16;
+        const auto rendered = core::render_diagnostics(source, "sample.cb", diagnostics, options);
+        const auto line = std::to_string(std::count(prefix.begin(), prefix.end(), '\n') + 1);
+        REQUIRE(rendered.find("sample.cb(" + line + ",1): error CAT1006") != std::string::npos);
+        if (!prefix.empty()) REQUIRE(rendered.find(" 1  │ \n") != std::string::npos);
+        REQUIRE(rendered.find(" " + line + "  │ wrong\n") != std::string::npos);
+        REQUIRE(rendered.find("\x1b[31m‾‾‾‾‾\x1b[0m") != std::string::npos);
+        REQUIRE(rendered.size() < 1024);
+    }
+}
+
+TEST_CASE("diagnostics remain bounded for empty input and a marked blank line") {
+    core::Diagnostics diagnostics;
+    diagnostics.errors.emplace_back(core::ErrorCode::SemanticError,
+        SourceSpan{0, 0, frontend::SourceFile::ID{1}}, "empty declaration");
+    core::DiagnosticOptions options;
+    options.color_depth = core::DiagnosticColorDepth::ansi16;
+    const auto empty = core::render_diagnostics("", "sample.cb", diagnostics, options);
+    REQUIRE(empty.find("sample.cb(1,1): error CAT1006") != std::string::npos);
+    REQUIRE(empty.size() < 1024);
+    const auto blank = core::render_diagnostics("\nnext\n", "sample.cb", diagnostics, options);
+    REQUIRE(blank.find(" 1  │ \n") != std::string::npos);
+    REQUIRE(blank.find("\x1b[31m‾\x1b[0m") != std::string::npos);
+    REQUIRE(blank.find(" 2  │ next") != std::string::npos);
+    REQUIRE(blank.size() < 1024);
 }

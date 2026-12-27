@@ -60,11 +60,6 @@ std::string render_diagnostics(std::string_view source, std::string_view filenam
         usize first_line = line_number;
         for (int count = 0; count < 2 && first_line_start > 0; ++count) {
             --first_line_start;
-            if (text_source[first_line_start] == '\n') {
-                if (first_line_start == 0) {
-                    break;
-                }
-            }
             while (first_line_start > 0 && text_source[first_line_start - 1] != '\n') --first_line_start;
             if (first_line > 1) {
                 --first_line;
@@ -113,7 +108,7 @@ std::string render_diagnostics(std::string_view source, std::string_view filenam
             const usize display_end = current_end > current && text_source[current_end - 1] == '\r' ? current_end - 1 : current_end;
             line_prefix(current_number);
             output << text_source.substr(current, display_end - current) << '\n';
-            if (current_number == line_number) {
+            if (current == line_start) {
                 const usize column = start - line_start;
                 const usize span_end_on_line = std::clamp(end, line_start, current_end);
                 const usize marked_end = std::max(column + 1, span_end_on_line - line_start);

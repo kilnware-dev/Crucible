@@ -1,6 +1,7 @@
 #include "driver/session/parsing.hpp"
 #include "intermediate/native_symbol.hpp"
 #include "driver/compilation_session.hpp"
+#include "driver/test_runner.hpp"
 #include "frontend/library/interface.hpp"
 #include "frontend/ast/builder.hpp"
 #include "frontend/source_registration.hpp"
@@ -237,7 +238,12 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     intermediate::ast_lowerer lowerer{context, sources, diagnostics, instantiator, intermediate_program};
     const auto intermediate_started = std::chrono::steady_clock::now();
     ++phase_timings.intermediate_passes;
-    auto program = lowerer.lower(request.cancellation);
+    intermediate::ast_lowerer::RootFilter retain_root;
+    if (project->tests == false)
+        retain_root = [&context](const intermediate::Program& candidate, const auto& root) {
+            return !is_test_root(candidate, context, root);
+        };
+    auto program = lowerer.lower(request.cancellation, retain_root);
     phase_timings.intermediate_lowering = std::chrono::steady_clock::now() - intermediate_started;
     if (request.cancellation.stop_requested()) return finish(CompilationStatus::cancelled);
     if (!program) {
@@ -310,6 +316,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             program->native_links.push_back(link);
     }
     const auto validation_target = request.artifact ? request.artifact : request.validation_target;
+    intermediate::Function::ID application_entry;
     if (validation_target && *validation_target == backend::ArtifactKind::executable) {
         using K = frontend::Token::Kind;
         const auto primitive = [&](intermediate::Type type, K kind, u32 depth) {
@@ -317,11 +324,15 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             return definition && !definition->declaration.index && definition->builtin_type == kind &&
                 type.pointer_depth == depth && !type.reference_access && !type.mutable_pointers;
         };
-        bool defined_main = false;
         const auto& declarations = context.declarations.pool<frontend::ast::decl::Function>();
         for (const auto& fn : program->functions) {
             if (!fn.id || fn.external || interner.find(fn.name) != "main") continue;
-            defined_main = true;
+            if (application_entry && project->tests == true) {
+                diagnostics.errors.emplace_back(core::ErrorCode::SemanticError, fn.span,
+                    "test runner requires a single application entry");
+                return finish(CompilationStatus::diagnostics_error);
+            }
+            application_entry = fn.id;
             bool declares_failures = false;
             if (fn.declaration.kind == context.declarations.kind<frontend::ast::decl::Function>() && fn.declaration.index) {
                 const auto& declaration = declarations.at(fn.declaration.index.index());
@@ -336,9 +347,16 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         }
         // A foreign source may provide the native entry point instead; its
         // own frontend and the linker validate that definition.
-        if (!defined_main && program->foreign_sources.empty()) {
+        if (!application_entry && program->foreign_sources.empty()) {
             diagnostics.errors.emplace_back(core::ErrorCode::SemanticError, SourceSpan{},
                 "executable target must define main");
+            return finish(CompilationStatus::diagnostics_error);
+        }
+    }
+    if (validation_target == backend::ArtifactKind::executable && project->tests == true) {
+        auto installed = install_test_entry(*program, application_entry, context, sources, interner);
+        if (!installed) {
+            diagnostics.errors.push_back(installed.error());
             return finish(CompilationStatus::diagnostics_error);
         }
     }

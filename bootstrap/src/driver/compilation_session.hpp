@@ -74,6 +74,8 @@ struct ProjectSettings {
     std::filesystem::path foreign_runtime;
     std::map<std::string, frontend::library::ProjectSource> editor_projects;
     bool editor_only{};
+    // Unspecified preserves ordinary compilation; profiles can explicitly include/exclude test roots.
+    std::optional<bool> tests;
 };
 
 enum class CompilationStatus { success, diagnostics_error, input_error, cancelled };

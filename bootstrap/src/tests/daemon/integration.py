@@ -105,3 +105,63 @@ with tempfile.TemporaryDirectory(prefix="crucible-it-") as directory:
         success(restarted, "build" if native else "check")
         assert restarted.finish().returncode == 0
     print("PASS independent workspaces, disk revisions, source registration, restart and current artifacts")
+
+# The native test mode is a launch choice of the same configured executable.
+# This is an integration test of the launcher, not a second language-test harness.
+if native:
+    with tempfile.TemporaryDirectory(prefix="crucible-native-tests-") as directory:
+        root = pathlib.Path(directory)
+        (root / "cinnabar.yaml").write_text(
+            'version: "2026.12"\nprofiles:\n  debug:\n    optimization: O0\n    tests: true\n'
+            '  release:\n    optimization: O2\n    tests: false\n'
+            'targets:\n  app:\n    entry: main.cb\n'
+        )
+        (root / "main.cb").write_text('''
+extern "C" fn getenv(char* name) -> char*;
+#["test": true]
+fn passes() -> bool;
+fn passes() -> bool { return getenv("CRUCIBLE_CHECK") == nullptr; }
+namespace sample {
+    #["test": true]
+    fn fails() -> bool { return false; }
+}
+#["test": true]
+fn runs_after_failure() -> bool { return true; }
+#["test": false]
+fn excluded() -> bool { return false; }
+namespace helper { fn main() -> i32 { return 7; } }
+fn main(i32 argc, char** argv) -> i32;
+fn main(i32 argc, char** argv) -> i32 { return helper::main(); }
+''')
+        with Shell([str(exe)], root, 30) as shell:
+            success(shell, "build")
+            before = shell.command("stats app")
+            ordinary = shell.command("run --inline app")
+            assert b"Process exited with code 7" in ordinary and b"PASS passes" not in ordinary, ordinary
+            checked = shell.command("run --tests app")
+            assert b"PASS passes" in checked, checked
+            assert b"FAIL sample::fails" in checked, checked
+            assert b"PASS runs_after_failure" in checked, checked
+            assert b"FAIL excluded" not in checked, checked
+            assert checked.count(b"PASS passes") == 1, checked
+            assert b"Process exited with code 1" in checked, checked
+            import os
+            import subprocess
+            binary = root / ".build" / "debug" / ("app.exe" if os.name == "nt" else "app")
+            for marker in ("0", "", "unexpected"):
+                environment = dict(os.environ, CRUCIBLE_CHECK=marker)
+                executed = subprocess.run([str(binary)], env=environment, capture_output=True, timeout=30)
+                assert executed.returncode == 7 and b"PASS passes" not in executed.stdout, executed
+            after = shell.command("stats app")
+            assert re.search(rb"artifact_requests=(\d+)", before).group(1) == re.search(
+                rb"artifact_requests=(\d+)", after).group(1), (before, after)
+            shell.command("profile release")
+            success(shell, "build")
+            error_offset = len(shell.error())
+            disabled = shell.command("run --tests app")
+            errors = shell.error()[error_offset:]
+            assert b"test execution requires an executable target and tests: true" in errors, (disabled, errors)
+            assert b"Process exited with code" not in disabled, disabled
+            ordinary = shell.command("run --inline app")
+            assert b"Process exited with code 7" in ordinary, ordinary
+            assert shell.finish().returncode == 0

@@ -10,6 +10,7 @@ int execute(const std::filesystem::path& path
     , std::wstring_view arguments = {}
 #endif
 );
+int execute_tests(const std::filesystem::path& path);
 #ifdef _WIN32
 void launch_console(const std::filesystem::path& path);
 #endif

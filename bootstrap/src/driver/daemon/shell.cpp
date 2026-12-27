@@ -122,6 +122,10 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         for (const auto& type:manifest.platforms.at(platform).types) { fields.push_back("--target-type"); fields.push_back(type); }
         for (const auto& define:manifest.platforms.at(platform).defines) { fields.push_back("--define"); fields.push_back(define); }
         fields.push_back("--profile"); fields.push_back(profile + "/"+platform); fields.push_back(manifest.profiles.at(profile));
+        if (target.kind == backend::ArtifactKind::executable && manifest.profile_tests.contains(profile)) {
+            fields.push_back("--tests");
+            fields.push_back(manifest.profile_tests.at(profile) ? "true" : "false");
+        }
         for (const auto& link:target.link_targets) { fields.push_back("--native-link"); fields.push_back(path_text(build_root() / (target_name(link) + artifact_extension(manifest.targets.at(link).kind)))); }
         if (!target.foreign_link.empty()) { fields.push_back("--foreign-link"); fields.push_back(path_text(target.foreign_link)); }
         if (!target.foreign_runtime.empty()) { fields.push_back("--foreign-runtime"); fields.push_back(path_text(target.foreign_runtime)); }
@@ -165,7 +169,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         return destination;
     };
     const auto help = []{
-        std::cout<<"list | run list | info | status [target] | stats [target] | check [target] | build [target] | run [--inline] [target]\n"
+        std::cout<<"list | run list | info | status [target] | stats [target] | check [target] | build [target] | run [--inline | --tests] [target]\n"
                    "open <target> | close <target> | cancel [target] | target [name] | profile [name] | platform [name] | trust frontends | help | exit\n";
     };
     std::cout<<"Crucible — "<<manifest.name<<" "<<manifest.version<<"\n";
@@ -401,7 +405,8 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         if (command.empty())continue;
         if (command == "exit" || command == "quit")break;
         std::filesystem::path run_path;
-        bool inline_run = false;
+        bool inline_run = false, test_run = false;
+        if (command == "run" && target == "--tests") { inline_run = true; test_run = true; target = extra; extra.clear(); }
         if (command == "run"&&target == "--inline") { inline_run = true; target = extra; extra.clear(); }
 #ifndef _WIN32
         inline_run = true;
@@ -468,6 +473,9 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                 }
                 open(target);
                 if (command == "run") {
+                    if (test_run && (manifest.targets.at(target).kind != backend::ArtifactKind::executable ||
+                        !manifest.profile_tests.contains(profile) || !manifest.profile_tests.at(profile)))
+                        throw std::runtime_error("test execution requires an executable target and tests: true in the profile");
                     refresh_order();
                     for (const auto& dependency : dependency_order(target)) {
                         if (dependency == target || source_contract(dependency)) continue;
@@ -507,7 +515,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
             }
 #endif
             {std::lock_guard lock(mutex); inline_running = true; std::cout<<"\n--- Running "<<target<<" ---\n"<<std::flush;}
-            try { auto code = execute(run_path); std::lock_guard lock(mutex); std::cout<<"\n\n----------------------------------------\n[crucible] Process exited with code "<<code<<"\n\n"; }
+            try { auto code = test_run ? execute_tests(run_path) : execute(run_path); std::lock_guard lock(mutex); std::cout<<"\n\n----------------------------------------\n[crucible] Process exited with code "<<code<<"\n\n"; }
             catch (const std::exception& e) { std::lock_guard lock(mutex); std::cerr<<"\n[crucible] "<<e.what() << '\n'; }
             {std::lock_guard lock(mutex); inline_running = false; std::cout<<deferred.str(); deferred.str(""); deferred.clear();}
         }

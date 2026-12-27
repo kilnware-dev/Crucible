@@ -438,6 +438,11 @@ public:
                     if (++i >= f.size() || !frontend::valid_define(f[i]))throw std::runtime_error("invalid global define");
                     settings.defines.insert(f[i]); continue;
                 }
+                if (f[i] == "--tests") {
+                    if (++i >= f.size() || (f[i] != "true" && f[i] != "false") || settings.tests.has_value())
+                        throw std::runtime_error("expected one Boolean tests setting");
+                    settings.tests = f[i] == "true"; continue;
+                }
                 if (f[i] == "--profile") {
                     if (i + 2 >= f.size())throw std::runtime_error("missing profile settings");
                     settings.build_variant = f[++i]; settings.target.optimization = f[++i]; continue;

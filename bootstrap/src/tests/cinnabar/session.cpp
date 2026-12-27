@@ -654,3 +654,115 @@ fn main(i32 argc, char** argv) -> i32 { return 0; }
     REQUIRE(result.status == CompilationStatus::diagnostics_error);
     REQUIRE(result.diagnostics.find("attribute observation complete") != std::string::npos);
 }
+
+TEST_CASE("Native test metadata creates an alternate entry only in an enabled profile") {
+    using namespace driver;
+    TempProject fixture;
+    const auto entry = fixture.dir / "main.cb";
+    fixture.write("main.cb", R"(
+#["test": true]
+fn positive() -> bool;
+fn positive() -> bool { return true; }
+#["test": true]
+fn negative() -> bool { return false; }
+#["test": false]
+fn disabled() -> bool { return false; }
+namespace helper { fn main() -> i32 { return 7; } }
+fn main(i32 argc, char** argv) -> i32;
+fn main(i32 argc, char** argv) -> i32 { return helper::main(); }
+)");
+    // The product backend receives one complete Program per build.
+    const auto emitter = +[](const intermediate::Program& program, const std::filesystem::path& output,
+        backend::ArtifactKind, const IdentifierTable& identifiers, backend::CompilationTimings&, std::stop_token)
+        -> core::Result<void> {
+        std::ofstream out(output, std::ios::binary);
+        for (const auto& function : program.functions) {
+            out << identifiers.find(function.name) << ' ' << function.native_symbol << '\n';
+            for (const auto& block : function.blocks)
+                for (const auto& instruction : block.instructions)
+                    if (instruction.pointer_constant)
+                        out << instruction.pointer_constant->code_units << '\n';
+        }
+        return {};
+    };
+    CompilationSession session(emitter);
+    ProjectSettings settings {.entry = entry};
+    settings.tests = true;
+    auto non_native = settings;
+    non_native.target.triple = "wasm32-unknown-unknown";
+    REQUIRE_THROWS(session.open_project(non_native));
+    session.open_project(settings);
+    const auto debug = fixture.dir / "debug.exe";
+    REQUIRE(session.request_artifact(backend::ArtifactKind::executable, debug).status == CompilationStatus::success);
+    const auto read = [](const std::filesystem::path& path) {
+        std::ifstream input(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+    };
+    const auto debug_ir = read(debug);
+    REQUIRE(debug_ir.find("main $crucible.application.entry") != std::string::npos);
+    REQUIRE(debug_ir.find("helper::main \n") != std::string::npos);
+    REQUIRE(debug_ir.find("helper::main $crucible.application.entry") == std::string::npos);
+    REQUIRE(debug_ir.find("PASS positive") != std::string::npos);
+    REQUIRE(debug_ir.find("FAIL negative") != std::string::npos);
+    REQUIRE(debug_ir.find("FAIL disabled") == std::string::npos);
+    settings.tests = false;
+    session.open_project(settings);
+    const auto release = fixture.dir / "release.exe";
+    REQUIRE(session.request_artifact(backend::ArtifactKind::executable, release).status == CompilationStatus::success);
+    const auto release_ir = read(release);
+    REQUIRE(release_ir.find("main ") != std::string::npos);
+    REQUIRE(release_ir.find("$crucible.application.entry") == std::string::npos);
+    REQUIRE(release_ir.find("positive ") == std::string::npos);
+    REQUIRE(release_ir.find("negative ") == std::string::npos);
+    REQUIRE(release_ir.find("disabled ") != std::string::npos);
+    session.update_document(entry, R"(
+#["test": true]
+fn inferred_only() -> var { return true; }
+#["test": true]
+fn ordinarily_referenced() -> var { return true; }
+#["test": true]
+export fn exported_test() -> bool { return true; }
+#["test": true]
+extern "C" fn native_test() -> bool { return true; }
+fn main(i32 argc, char** argv) -> i32 {
+    if (ordinarily_referenced()) return 0;
+    return 1;
+}
+)");
+    REQUIRE(session.request_artifact(backend::ArtifactKind::executable, release).status == CompilationStatus::success);
+    const auto inferred_release = read(release);
+    REQUIRE(inferred_release.find("inferred_only ") == std::string::npos);
+    REQUIRE(inferred_release.find("ordinarily_referenced ") != std::string::npos);
+    REQUIRE(inferred_release.find("exported_test ") != std::string::npos);
+    REQUIRE(inferred_release.find("native_test ") != std::string::npos);
+}
+
+TEST_CASE("A malformed native test is diagnosed without writing an executable") {
+    using namespace driver;
+    TempProject fixture;
+    fixture.write("main.cb", R"(
+#["test": true]
+fn wrong(i32 value) -> bool { return true; }
+fn main(i32 argc, char** argv) -> i32 { return 0; }
+)");
+    const auto emitter = +[](const intermediate::Program&, const std::filesystem::path&,
+        backend::ArtifactKind, const IdentifierTable&, backend::CompilationTimings&, std::stop_token)
+        -> core::Result<void> {
+        FAIL("malformed test should not reach artifact emission");
+        return {};
+    };
+    CompilationSession session(emitter);
+    ProjectSettings settings {.entry = fixture.dir / "main.cb"};
+    settings.tests = true;
+    session.open_project(settings);
+    const auto checked = session.compile(CompileRequest{.validate_intermediate = true,
+        .validation_target = backend::ArtifactKind::executable});
+    REQUIRE(checked.status == CompilationStatus::diagnostics_error);
+    REQUIRE(checked.diagnostics.find("test runner requires a defined fn() -> bool") != std::string::npos);
+    REQUIRE_FALSE(checked.artifact.has_value());
+    const auto output = fixture.dir / "wrong.exe";
+    const auto result = session.request_artifact(backend::ArtifactKind::executable, output);
+    REQUIRE(result.status == CompilationStatus::diagnostics_error);
+    REQUIRE(result.diagnostics.find("test runner requires a defined fn() -> bool") != std::string::npos);
+    REQUIRE_FALSE(std::filesystem::exists(output));
+}

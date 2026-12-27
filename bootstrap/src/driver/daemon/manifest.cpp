@@ -204,7 +204,7 @@ static Manifest read_manifest_fragment(const std::filesystem::path& file) {
                 else if (key == "default_target")manifest.default_target = scalar(rest);
                 else if (key == "output-directory")manifest.output_directory = resolved(parent, scalar(rest));
                 else if (key == "providers") { if (!rest.empty() && rest != "[]")throw std::runtime_error("expected directory sequence"); if (rest == "[]")section.clear(); }
-                else if (key == "defaults" || key == "profiles" || key == "platforms" || key == "frontends") { if (!rest.empty())throw std::runtime_error("expected nested mapping"); if (key == "profiles")manifest.profiles.clear(); if (key == "platforms")manifest.platforms.clear(); }
+                else if (key == "defaults" || key == "profiles" || key == "platforms" || key == "frontends") { if (!rest.empty())throw std::runtime_error("expected nested mapping"); if (key == "profiles") { manifest.profiles.clear(); manifest.profile_tests.clear(); } if (key == "platforms")manifest.platforms.clear(); }
                 else if (key == "project" || key == "targets") { if (!rest.empty())throw std::runtime_error("expected nested mapping"); }
                 else throw std::runtime_error("unknown top-level key");
             } else if (indent == 2 && section == "subfolders" && value.starts_with("- ")) {
@@ -265,8 +265,14 @@ static Manifest read_manifest_fragment(const std::filesystem::path& file) {
                 profile = key; manifest.profiles.emplace(key, "");
             } else if (indent == 4 && section == "profiles"&&!profile.empty()) {
                 auto [key, rest] = mapping(value); auto& optimization = manifest.profiles.at(profile);
-                if (key != "optimization" || !optimization.empty())throw std::runtime_error("expected one optimization setting");
-                optimization = scalar(rest); if (optimization != "O0"&&optimization != "O2")throw std::runtime_error("supported optimization levels: O0, O2");
+                if (key == "tests") {
+                    const auto flag = scalar(rest);
+                    if ((flag != "true" && flag != "false") || !manifest.profile_tests.emplace(profile, flag == "true").second)
+                        throw std::runtime_error("expected one Boolean tests setting");
+                } else {
+                    if (key != "optimization" || !optimization.empty())throw std::runtime_error("expected one optimization setting");
+                    optimization = scalar(rest); if (optimization != "O0"&&optimization != "O2")throw std::runtime_error("supported optimization levels: O0, O2");
+                }
             } else if (indent == 2 && section == "project") {
                 auto [key, rest] = mapping(value);
                 if (!metadata.insert(key).second)throw std::runtime_error("duplicate project field");
