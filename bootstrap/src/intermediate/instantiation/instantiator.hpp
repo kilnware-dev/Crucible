@@ -96,6 +96,10 @@ public:
     std::pair<InstanceRequest::ID, bool> request(InstanceKey key, SourceSpan use_span = {}, std::vector<SourceSpan> formation_context = {});
     core::Result<void> run(std::span<const InstanceKey> roots, const Processor& process);
     const InstanceRequest& get(InstanceRequest::ID id) const;
+    const InstanceRequest* find(const InstanceKey& key) const noexcept {
+        const auto found = by_key.find(key);
+        return found == by_key.end() ? nullptr : &instances[found->second.index()];
+    }
     const std::vector<InstanceRequest>& requests() const noexcept;
 
 private:

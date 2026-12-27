@@ -1,0 +1,10 @@
+include "arena.cb";
+import "arena.cb";
+
+export template<typename T>
+class pool {
+    arena<T> storage;
+    fn initialize(mut this, mut T* pointer) {
+        @this.storage.initialize(pointer);
+    }
+}

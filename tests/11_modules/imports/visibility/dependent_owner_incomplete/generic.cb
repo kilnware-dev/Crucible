@@ -1,0 +1,16 @@
+export template<typename T>
+class arena {
+    mut T* pointer;
+    fn ~arena() {
+        @this.reset();
+    }
+    fn reset(mut this) {
+        if (this.pointer != nullptr) {
+            discard $this.pointer[0];
+        }
+    }
+}
+export template<typename T>
+class pool {
+    arena<T> storage;
+}

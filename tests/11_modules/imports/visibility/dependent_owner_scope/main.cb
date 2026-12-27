@@ -1,0 +1,14 @@
+include "generic.cb";
+import "generic.cb";
+
+class argument {}
+class caller_only {}
+
+class owner {
+    pool<argument> values;
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    owner instance;
+    return 0;
+}

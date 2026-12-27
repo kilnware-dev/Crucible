@@ -1,0 +1,13 @@
+include "forward.cb";
+include "definition.cb";
+include "generic.cb";
+import "forward.cb";
+import "generic.cb";
+
+class owner {
+    pool<argument> values;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    owner instance;
+    return 0;
+}

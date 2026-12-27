@@ -1,0 +1,26 @@
+include <std>;
+import <std::memory>;
+import <std::error>;
+include "pool.cb";
+import "pool.cb";
+
+mut i32 destroyed = 0;
+class element {
+    fn ~element() {
+        destroyed += 1;
+    }
+}
+
+export class owner {
+    pool<element> values;
+
+    fn initialize(mut this, mut void* storage) {
+        @this.values.initialize((mut element*)storage);
+    }
+}
+
+export fn allocate() -> mut void* | std::allocation_failure {
+    return std::malloc(#sizeof(element), #alignof(element));
+}
+
+export fn count() -> i32 { return destroyed; }

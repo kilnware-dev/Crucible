@@ -1,0 +1,17 @@
+include <std>;
+import <std::memory>;
+include "owner.cb";
+import "owner.cb";
+
+fn main(i32 argc, char** argv) -> i32 {
+    mut void* memory = allocate() ?? {
+        case mut void* pointer: yield pointer;
+        default: return 1;
+    };
+    {
+        owner instance;
+        @instance.initialize(memory);
+    }
+    std::free(memory);
+    return count() - 1;
+}

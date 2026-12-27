@@ -449,3 +449,18 @@ proofs = ["cyclic-reexport-identity", "module-direct-declarations", "module-name
 source = "proof_namespaces/main.cb"
 run = { exit = 0 }
 proofs = ["distinct-function-overloads", "namespace-lexical-lookup", "namespace-qualified-scope", "qualified-function-introduces-definition"]
+
+[visibility_dependent_owner_cleanup]
+basis = "implementation"
+source = "visibility/dependent_owner_cleanup/main.cb"
+run = { exit = 0 }
+
+[visibility_dependent_owner_scope]
+basis = "implementation"
+source = "visibility/dependent_owner_scope/main.cb"
+reject = { code = "CAT1006", message = "undefined type 'caller_only'" }
+
+[visibility_dependent_owner_incomplete]
+source = "visibility/dependent_owner_incomplete/main.cb"
+reject = { code = "CAT1006", message = "class definition is not visible" }
+proofs = ["class-definition-visible"]

@@ -1,0 +1,15 @@
+export template<typename T>
+class arena {
+    fn ~arena() {
+        @this.reset();
+    }
+
+    fn reset(mut this) {
+        caller_only hidden;
+    }
+}
+
+export template<typename T>
+class pool {
+    arena<T> storage;
+}

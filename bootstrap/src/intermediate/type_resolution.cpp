@@ -40,11 +40,37 @@ std::vector<SourceSpan> ast_lowerer::formation_context(SourceSpan span) const {
 
 std::pair<InstanceRequest::ID, bool> ast_lowerer::request_instance(InstanceKey key, SourceSpan span) {
     const auto lookup = usage_lookup(span);
+    auto formation = formation_context(span);
     if (key.declaration.kind == context.declarations.kind<frontend::ast::decl::Function>() &&
         (!key.owner_arguments.empty() || !key.template_arguments.empty())) {
         key.usage_lookup = {lookup.file, lookup.offset};
+        const auto& member = function(frontend::ast::decl::Function::ID{
+            static_cast<u32>(key.declaration.index.index() + 1)});
+        if (member.owner_class && !key.owner_arguments.empty()) {
+            // A member's owner arguments were formed with the exact class
+            // specialization, not necessarily at the current member use. An
+            // implicit lifetime operation can be requested at a nested field
+            // declaration even though its concrete arguments were only visible
+            // where the enclosing class specialization was formed.
+            const auto& owner = context.declarations.pool<frontend::ast::decl::Class>().at(member.owner_class.index());
+            InstanceKey owner_key{};
+            owner_key.declaration = {context.declarations.kind<frontend::ast::decl::Class>(),
+                frontend::ast::Declaration::Index{static_cast<u32>(member.owner_class.index() + 1)}};
+            owner_key.template_arguments = key.owner_arguments;
+            owner_key.definition_lookup = {owner.span.file, owner.span.offset};
+            if (const auto* instance = instantiator.find(owner_key)) {
+                for (auto point : instance->formation_context) {
+                    if (point.file && std::none_of(formation.begin(), formation.end(), [&](SourceSpan prior) {
+                            return prior.file == point.file && prior.offset == point.offset;
+                        })) formation.push_back(point);
+                }
+            }
+        }
     }
-    return instantiator.request(std::move(key), lookup, formation_context(span));
+    // Formation points augment dependent semantic type resolution only. The
+    // member's lexical definition environment and ordinary name lookup remain
+    // unchanged.
+    return instantiator.request(std::move(key), lookup, std::move(formation));
 }
 
 bool ast_lowerer::type_syntax_depends_on_parameters(frontend::ast::Type::ID type, TypeSubstitution substitution) const {
@@ -1788,7 +1814,7 @@ core::Result<void> ast_lowerer::probe_failure_set(const InstanceKey& key, Failur
         saved_lambda_instances.push_back(closure.instances);
     const auto saved_warnings = diagnostics.warnings.size();
     const auto saved_information = diagnostics.information.size();
-    auto [request, inserted] = instantiator.request(key, span, formation_context(span));
+    auto [request, inserted] = request_instance(key, span);
     static_cast<void>(inserted);
     const auto& declaration = function(frontend::ast::decl::Function::ID {static_cast<u32>(key.declaration.index.index() + 1)});
     auto result = lower_instance(request, declaration.infer_failures ? &state.inferred : nullptr,
