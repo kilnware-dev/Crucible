@@ -70,9 +70,6 @@ namespace std {
             return this.ptr;
         }
 
-        fn get_deleter(auto this) -> auto(this) deleter_t& {
-            return @this.deleter;
-        }
 
 
         fn release(mut this) -> mut value_t* {
