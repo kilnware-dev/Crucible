@@ -1,0 +1,36 @@
+include "namespace_constants_provider.cb";
+import "namespace_constants_provider.cb";
+meta const u32 value = 3;
+namespace left {
+    meta const u32 value = 7;
+    namespace inner {
+        meta const u32 next = value + (u32)1;
+        fn read() -> u32 { return next; }
+    }
+}
+namespace right { meta const u32 value = 11; }
+namespace variable_shadow {
+    u32 value = 23;
+    fn read() -> u32 { return value; }
+}
+u32 storage = 29;
+namespace constant_shadow {
+    meta const u32 storage = 31;
+    fn read() -> u32 { return storage; }
+}
+fn constant_switch() -> i32 {
+    switch (value) {
+        case 3: return 0;
+    }
+}
+meta const u32 u32::answer = 19;
+fn forward() -> u32 { return later; }
+meta const u32 later = 37;
+fn main(i32 argc, char** argv) -> i32 {
+    if (value != 3 || left::value != 7 || right::value != 11) { return 1; }
+    if (left::inner::read() != 8 || left::inner::next != 8) { return 2; }
+    if (win32::INFINITE != 0xffffffff || win32::WAIT_TIMEOUT != 258 || u32::answer != 19) { return 3; }
+    if (variable_shadow::read() != 23 || constant_shadow::read() != 31) { return 4; }
+    if (constant_switch() != 0 || forward() != 37) { return 5; }
+    return 0;
+}

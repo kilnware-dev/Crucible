@@ -1,0 +1,6 @@
+mut u32 value = 3;
+namespace inner {
+    meta const u32 value = 7;
+    fn write() { value = 9; }
+}
+fn main(i32 argc, char** argv) -> i32 { inner::write(); return 0; }

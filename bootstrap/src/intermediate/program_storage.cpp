@@ -30,10 +30,19 @@ core::Result<std::optional<usize>> ast_lowerer::lookup_constant(IdentifierTable:
         for (usize index = 0; index < context.qualified_constants.size(); ++index) {
             const auto& constant = context.qualified_constants[index];
             if (names.find(constant.name) != candidate ||
-                !frontend::declaration_visible_at(sources, constant.span, constant.exported, span)) continue;
+                !frontend::declaration_visible_at(sources, constant.span, constant.exported, span, true)) continue;
             if (result)
                 return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "ambiguous qualified constant"});
             result = index;
+        }
+        // A nearer ordinary variable stops lookup of an outer meta constant.
+        for (const auto& global : context.globals) {
+            if (names.find(global.name) == candidate &&
+                frontend::declaration_visible_at(sources, global.declaration.span, global.exported, span, true)) {
+                if (result)
+                    return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "ambiguous constant and variable name"});
+                return std::optional<usize>{};
+            }
         }
         if (result || scope.empty()) return result;
         scope.resize(scope.size() - 2);
@@ -53,6 +62,12 @@ core::Result<void> ast_lowerer::validate_constants() {
                 (frontend::declaration_visible_at(sources, previous.span, previous.exported, constant.span, true) ||
                  frontend::declaration_visible_at(sources, constant.span, constant.exported, previous.span, true)))
                 return std::unexpected(core::Error {core::ErrorCode::SemanticError, constant.span, "duplicate qualified constant declaration"});
+        }
+        for (const auto& global : context.globals) {
+            if (global.name == constant.name &&
+                (frontend::declaration_visible_at(sources, global.declaration.span, global.exported, constant.span, true) ||
+                 frontend::declaration_visible_at(sources, constant.span, constant.exported, global.declaration.span, true)))
+                return std::unexpected(core::Error {core::ErrorCode::SemanticError, constant.span, "constant and variable have the same name"});
         }
         auto evaluated = evaluate_constant(index);
         if (!evaluated) return std::unexpected(evaluated.error());
@@ -288,6 +303,11 @@ core::Result<std::optional<LValue>> ast_lowerer::lookup_global(FunctionBuild& bu
     scope = separator == std::string::npos ? "" : scope.substr(0, separator + 2);
     for (;;) {
         const auto candidate = scope + spelling;
+        // A nearer meta constant is not storage and hides an outer variable.
+        for (const auto& constant : context.qualified_constants)
+            if (names.find(constant.name) == candidate &&
+                frontend::declaration_visible_at(sources, constant.span, constant.exported, span, true))
+                return std::optional<LValue>{};
         for (usize index = 0; index < context.globals.size(); ++index) {
             const auto& global = context.globals[index];
             if (names.find(global.name) != candidate) continue;

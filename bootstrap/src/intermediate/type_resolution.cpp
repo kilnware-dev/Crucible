@@ -214,6 +214,10 @@ core::Result<std::optional<bool>> ast_lowerer::global_mutability(IdentifierTable
         scope = separator == std::string::npos ? "" : scope.substr(0, separator + 2);
         for (;;) {
             const auto candidate = scope + std::string(names.find(source));
+            for (const auto& constant : context.qualified_constants)
+                if (names.find(constant.name) == candidate &&
+                    frontend::declaration_visible_at(sources, constant.span, constant.exported, use, true))
+                    return std::optional<bool>{};
             for (const auto& global : context.globals) {
                 if (names.find(global.name) != candidate ||
                     !frontend::declaration_visible_at(sources, global.declaration.span, global.exported, use, true)) continue;

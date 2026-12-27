@@ -1,0 +1,5 @@
+namespace win32 {
+    export meta const u32 INFINITE = 0xffffffff;
+    meta const u32 private_value = 17;
+}
+export namespace win32 { meta const u32 WAIT_TIMEOUT = 258; }

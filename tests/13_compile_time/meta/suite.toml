@@ -57,3 +57,19 @@ run = { exit = 0 }
 [discarded_meta_returns_and_raises]
 source = "discarded_meta_returns_and_raises.cb"
 run = { exit = 0 }
+
+[namespace_constants]
+source = "namespace_constants.cb"
+run = { exit = 0 }
+
+[namespace_constant_private]
+source = "namespace_constant_private.cb"
+reject = "CAT1006"
+
+[namespace_constant_no_storage]
+source = "namespace_constant_no_storage.cb"
+reject = "CAT1006"
+
+[namespace_constant_duplicate]
+source = "namespace_constant_duplicate.cb"
+reject = "CAT1006"

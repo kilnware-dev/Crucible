@@ -18,6 +18,9 @@ TEST_CASE("Recursive descent regression") {
     };
     for (const auto* source : {
         "fn main() -> i32 { return 1 + 2 * 3; }",
+        "meta const u32 value = 7;",
+        "namespace win32 { export meta const u32 INFINITE = 0xffffffff; }",
+        "export meta const u32 u32::max = 4294967295;",
         "export fn rtvk_mutex_lock(mut Mutex* mutex) -> void;",
         "fn value(i32 argument) -> i32; fn value(i32 argument) -> i32 { return argument; }",
         "fn value(i32 argument = 42) -> i32 { return argument; }",
@@ -107,6 +110,7 @@ TEST_CASE("Recursive descent regression") {
         check(result.roots.empty() && result.failure && !result.failure->detail.empty(), source);
     }
     for (const auto* source : {
+        "meta const u32 u32 = 7;",
         "enum Colour { Red }",
         "enum class Status { Ready }",
         "enum Colour : u08",

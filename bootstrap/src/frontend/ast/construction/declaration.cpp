@@ -265,7 +265,7 @@ for (;;) {
         auto parts = tree.children(declaration_node);
         auto type = token_type(parts.at(2).id);
         if (!type) return std::unexpected(type.error());
-        auto name = qualified_symbol(parts.at(3).id);
+        auto name = qualify_symbol(qualified_symbol(parts.at(3).id), namespace_prefix);
         if (!established_scope(sources.identifier_table().find(name))) {
             name = sources.identifier_table().intern(namespace_prefix + std::string(sources.identifier_table().find(name)));
             if (!established_scope(sources.identifier_table().find(name)))

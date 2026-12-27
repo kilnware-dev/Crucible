@@ -534,9 +534,10 @@ class descent {
         auto meta = take(K::kw_meta);
         auto constant = take(K::kw_const);
         auto value_type = type();
+        const bool primitive_qualifier = builtin(peek());
         auto name = qualified(L::qualified_name);
-        if (result.tree.child_ids(result.tree.child_ids(name)[1]).empty())
-            fail({K::punc_coloncolon}, "qualified constant requires a type qualifier");
+        if (primitive_qualifier && result.tree.child_ids(result.tree.child_ids(name)[1]).empty())
+            fail({K::punc_coloncolon}, "primitive type qualifier requires a constant name");
         return make(L::qualified_constant, {meta, constant, value_type, name,
             take(K::punc_equal), expression(), take(K::punc_semicolon)});
     }

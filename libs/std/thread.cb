@@ -176,11 +176,6 @@ namespace std {
 
     // @GPT: General typed construction/destruction (including arrays)
     // remains pending. Thread construction raises allocation failures.
-    export class thread_creation_failure {
-        u32 code;
-        fn thread_creation_failure(u32 code) : this.code = code {}
-    }
-
     template<typename value_t>
     class raw_thread_deleter {
         fn operator()(this, mut value_t* storage) {
@@ -337,7 +332,7 @@ namespace std {
     }
 
     template<typename callable_t>
-    fn start_thread(mut stop_state* state, mut u32& id, callable_t$ callable) -> thread_handle ! allocation_failure | thread_creation_failure | var {
+    fn start_thread(mut stop_state* state, mut u32& id, callable_t$ callable) -> thread_handle ! allocation_failure | overflow | resource_exhausted | permission_denied | error | var {
         mut thread_payload<callable_t>* data = allocate_thread_storage<thread_payload<callable_t>>();
         unique<thread_payload<callable_t>, raw_thread_deleter<thread_payload<callable_t>>> raw(data);
         new thread_payload<callable_t>(state, $callable) @ (data);
@@ -356,23 +351,22 @@ namespace std {
         packet->invoke = invoke;
         // The native entry may run immediately and consume both allocations.
         discard @data_owner.release();
-        mut u32 code = 0;
-        thread_handle handle = start_native_thread(packet, @id, @code);
-        if (handle == nullptr) {
-            discard $*packet;
-            free(packet);
-            discard $*data;
-            free(data);
-            raise thread_creation_failure(code);
-        }
-        return handle;
+        return start_native_thread(packet, @id) ?? {
+            raise default failure: {
+                discard $*packet;
+                free(packet);
+                discard $*data;
+                free(data);
+                raise $failure;
+            }
+        };
     }
     export class thread {
       public:
         fn thread() : this.handle = nullptr {}
 
         template<typename callable_t>
-        fn thread(callable_t callable) ! allocation_failure | thread_creation_failure | var {
+        fn thread(callable_t callable) ! allocation_failure | overflow | resource_exhausted | permission_denied | error | var {
             unique<stop_state, stop_source_deleter> state(create_stop_state());
             mut u32& id = this.id;
             this.handle = start_thread<callable_t>(@state.get(), @id, $callable);
@@ -381,7 +375,7 @@ namespace std {
         // @GPT: Replace the fixed-arity forms when general argument-pack
         // storage and invocation are specified (§13.7).
         template<typename callable_t, typename first_t>
-        fn thread(callable_t callable, first_t first) ! allocation_failure | thread_creation_failure | var {
+        fn thread(callable_t callable, first_t first) ! allocation_failure | overflow | resource_exhausted | permission_denied | error | var {
             var bound = [$callable, $first](stop_token token) { callable($token, first); };
             unique<stop_state, stop_source_deleter> state(create_stop_state());
             mut u32& id = this.id;
@@ -390,7 +384,7 @@ namespace std {
         }
 
         template<typename callable_t, typename first_t, typename second_t>
-        fn thread(callable_t callable, first_t first, second_t second) ! allocation_failure | thread_creation_failure | var {
+        fn thread(callable_t callable, first_t first, second_t second) ! allocation_failure | overflow | resource_exhausted | permission_denied | error | var {
             var bound = [$callable, $first, $second](stop_token token) { callable($token, first, second); };
             unique<stop_state, stop_source_deleter> state(create_stop_state());
             mut u32& id = this.id;

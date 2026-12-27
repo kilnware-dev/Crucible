@@ -1,0 +1,19 @@
+include <std>;
+import <std::thread>;
+import <std::error>;
+
+fn run() ! std::allocation_failure | std::overflow | std::resource_exhausted | std::permission_denied | std::error {
+    std::thread worker([](std::stop_token token) {});
+    @worker.join();
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    run() ?? {
+        case std::allocation_failure: return 1;
+        case std::overflow: return 2;
+        case std::resource_exhausted: return 3;
+        case std::permission_denied: return 4;
+        case std::error: return 5;
+    };
+    return 0;
+}

@@ -14,3 +14,8 @@ run = { exit = 0 }
 source = "explicit_join_detach.cb"
 platforms = ["win32"]
 run = { exit = 0 }
+
+[creation_failure]
+source = "creation_failure.cb"
+platforms = ["win32"]
+run = { exit = 0 }

@@ -17,6 +17,8 @@ namespace std {
     }
     export class interrupted {}
 
+    export class resource_exhausted {}
+
     export class allocation_failure {
         usize amount;
         usize alignment;
