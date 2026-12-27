@@ -1,4 +1,5 @@
 [clock]
+proofs = ["stdlib-clock-elapsed"]
 source = "clock.cb"
 run = { exit = 0 }
 

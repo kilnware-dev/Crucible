@@ -1,16 +1,20 @@
 [logical_ordering]
+proofs = ["concept-logical-order"]
 source = "logical_ordering.cb"
 run = { exit = 0 }
 
 [constraint_equivalence]
+proofs = ["concept-equivalent-redeclaration"]
 source = "constraint_equivalence.cb"
 run = { exit = 0 }
 
 [coinductive_evaluation]
+proofs = ["concept-coinduction"]
 source = "coinductive_evaluation.cb"
 run = { exit = 0 }
 
 [evaluation_scope]
+proofs = ["concept-environment-visible"]
 source = "evaluation_scope/main.cb"
 run = { exit = 0 }
 
@@ -19,66 +23,82 @@ source = "forward_concept.cb"
 run = { exit = 0 }
 
 [recursive_missing]
+proofs = ["concept-coinduction-missing"]
 source = "recursive_missing.cb"
-reject = "CAT1009"
+reject = { code = "CAT1009", message = "concept constraints not satisfied for 'first': first [free operation]: required missing(value) -> i32: no accessible operation with that name" }
 
 [repeated_evaluation]
+proofs = ["concept-result-reuse"]
 source = "repeated_evaluation.cb"
 run = { exit = 0 }
 
 [constructible]
+proofs = ["concept-constructor-match"]
 source = "constructible.cb"
 run = { exit = 0 }
 
 [concept_single_constrained_witness]
+proofs = ["concept-constrained-witness"]
 source = "concept_single_constrained_witness.cb"
 run = { exit = 0 }
 
 [concept_matching]
+proofs = ["concept-exact-witness"]
 source = "matching.cb"
 run = { exit = 0 }
 
 [concept_fallback]
+proofs = ["concept-fallback"]
 source = "fallback.cb"
 run = { exit = 0 }
 
 [concept_deleted]
+proofs = ["concept-deleted-witness"]
 source = "deleted.cb"
 reject = { code = "CAT1009", message = "matching operation is deleted" }
 
 [concept_ambiguous]
+proofs = ["concept-ambiguous-witness"]
 source = "ambiguous.cb"
 reject = { code = "CAT1009", message = "matching operations are ambiguous" }
 
 [concept_definition_scope]
+proofs = ["concept-caller-only-rejected"]
 source = "definition_scope/main.cb"
 reject = { code = "CAT1009", message = "no accessible operation" }
 
 [concept_wrong_parameter]
+proofs = ["concept-parameter-mismatch"]
 source = "wrong_parameter.cb"
 reject = { code = "CAT1009", message = "ordinary parameter types do not match" }
 
 [concept_environment]
+proofs = ["concept-fallback"]
 source = "environment.cb"
 run = { exit = 0 }
 
 [concept_named_valid]
+proofs = ["concept-exact-witness"]
 source = "named_valid.cb"
 run = { exit = 0 }
 
 [concept_named_missing]
+proofs = ["concept-missing-witness"]
 source = "named_missing.cb"
 reject = { code = "CAT1009", message = "no accessible operation" }
 
 [concept_named_wrong_parameter]
+proofs = ["concept-parameter-mismatch"]
 source = "named_wrong_parameter.cb"
 reject = { code = "CAT1009", message = "ordinary parameter types do not match" }
 
 [concept_named_wrong_return]
+proofs = ["concept-result-mismatch"]
 source = "named_wrong_return.cb"
 reject = { code = "CAT1009", message = "return form does not match" }
 
 [concept_named_wrong_mutability]
+proofs = ["concept-receiver-mismatch"]
 source = "named_wrong_mutability.cb"
 reject = { code = "CAT1009", message = "receiver mutability does not match" }
 
@@ -87,48 +107,59 @@ source = "named_unknown_type.cb"
 reject = { code = "CAT1006", message = "failure" }
 
 [concept_named_unknown_concept]
+proofs = ["concept-name-and-arity"]
 source = "named_unknown_concept.cb"
 reject = { code = "CAT1006", message = "unknown concept" }
 
 [concept_named_wrong_arity]
+proofs = ["concept-name-and-arity"]
 source = "named_wrong_arity.cb"
 reject = { code = "CAT1006", message = "incorrect concept template argument count" }
 
 [concept_named_io]
+proofs = ["concept-exact-witness"]
 source = "named_io.cb"
 run = { exit = 0 }
 
 [concept_named_free]
+proofs = ["concept-exact-witness"]
 source = "named_free.cb"
 run = { exit = 0 }
 
 [concept_named_free_mutability]
+proofs = ["concept-parameter-mutability"]
 source = "named_free_mutability.cb"
 reject = { code = "CAT1009", message = "parameter mutability does not match" }
 
 [concept_non_template_constraint]
+proofs = ["concept-fallback"]
 source = "non_template_constraint.cb"
 run = { exit = 0 }
 
 [concept_non_template_constraint_reject]
+proofs = ["concept-member-unsatisfied"]
 source = "non_template_constraint_reject.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "no visible member function 'container::get' accepts 0 argument(s)" }
 
 [concept_any_failure]
+proofs = ["concept-any-failure"]
 source = "concept_any_failure.cb"
 run = { exit = 0 }
 
 [dependent_type_requirement]
+proofs = ["dependent-type-present"]
 source = "dependent_type_requirement.cb"
 run = { exit = 0 }
 
 [dependent_type_requirement_missing]
+proofs = ["dependent-type-missing"]
 source = "dependent_type_requirement_missing.cb"
 reject = { code = "CAT1009", message = "required member type is not visible" }
 
 [dependent_type_requirement_malformed]
+proofs = ["dependent-type-malformed"]
 source = "dependent_type_requirement_malformed.cb"
-reject = "CAT1001"
+reject = { code = "CAT1001", message = "unexpected token ';'; expected 'identifier' while parsing declaration" }
 
 [value_expression]
 source = "value_expression.cb"
@@ -137,3 +168,8 @@ run = { exit = 0 }
 [value_expression_reject]
 source = "value_expression_reject.cb"
 reject = "CAT1009"
+
+[proof_smoke]
+proofs = ["concept-exact-witness", "concept-constrained-witness", "concept-constructor-match", "concept-fallback", "concept-logical-order", "dependent-type-present"]
+source = "proof_smoke.cb"
+run = { exit = 0 }

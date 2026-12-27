@@ -1,0 +1,43 @@
+include <std>;
+import <std::deque>;
+import <std::error>;
+
+fn check() -> i32 | std::allocation_failure | std::overflow | std::out_of_range {
+    std::deque<i32> values;
+    if (!values.empty() || values.size() != 0)
+        return 1;
+    @values.pop_back();
+    @values.pop_front();
+    @values.reserve(4) ?? void;
+    if (values.capacity() < 4)
+        return 2;
+    @values.push_back(2) ?? void;
+    @values.push_front(1) ?? void;
+    @values.push_back(3) ?? void;
+    if (values.size() != 3)
+        return 3;
+    i32& first = values.front() ?? (i32&);
+    i32& last = values.back() ?? (i32&);
+    if (first != 1 || last != 3)
+        return 4;
+    @values.pop_front();
+    @values.pop_back();
+    i32& middle = values.at(0) ?? (i32&);
+    if (middle != 2)
+        return 5;
+    usize capacity = values.capacity();
+    @values.clear();
+    if (!values.empty() || values.capacity() != capacity)
+        return 6;
+    values.at(0) ?? {
+        case std::out_of_range: return 0;
+        default: return 7;
+    };
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    check() ?? {
+        case i32 code: return code;
+        default: return 100;
+    };
+}

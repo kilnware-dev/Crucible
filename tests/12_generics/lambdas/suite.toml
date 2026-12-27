@@ -1,12 +1,15 @@
 [generic]
+proofs = ["lambda-generic-call"]
 source = "generic.cb"
 run = { exit = 0 }
 
 [generic_callable]
+proofs = ["lambda-generic-call"]
 source = "generic_callable.cb"
 run = { exit = 0 }
 
 [closure_construction]
+proofs = ["lambda-copy-move"]
 source = "closure_construction.cb"
 run = { exit = 0 }
 
@@ -15,21 +18,26 @@ source = "capturing_default_rejected.cb"
 reject = "CAT1006"
 
 [inferred_callable]
+proofs = ["lambda-inferred-result"]
 source = "inferred_callable.cb"
 run = { exit = 0 }
 
 [inferred_closure_identity]
+proofs = ["lambda-inferred-result"]
 source = "inferred_closure_identity.cb"
 run = { exit = 0 }
 
 [contextual_deduction]
+proofs = ["template-contextual-argument"]
 source = "contextual_deduction.cb"
 run = { exit = 0 }
 
 [untyped_numeric_deduction_reject]
+proofs = ["template-untyped-argument-rejected"]
 source = "untyped_numeric_deduction_reject.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "cannot deduce lambda template parameter" }
 
 [untyped_expression_deduction_reject]
+proofs = ["template-untyped-argument-rejected"]
 source = "untyped_expression_deduction_reject.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "cannot deduce lambda template parameter" }

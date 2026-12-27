@@ -1,11 +1,14 @@
 [integer_limit_visibility]
+proofs = ["stdlib-limit-values", "stdlib-limit-visibility"]
 source = "integer_limit_visibility.cb"
 run = { exit = 0 }
 
 [integer_limit_no_import]
+proofs = ["stdlib-limit-visibility"]
 source = "integer_limit_no_import.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "unknown local name 'i32::max'" }
 
 [integer_limit_include_only]
+proofs = ["stdlib-limit-visibility"]
 source = "integer_limit_include_only.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "unknown local name 'i32::max'" }

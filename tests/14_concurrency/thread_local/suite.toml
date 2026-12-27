@@ -1,12 +1,15 @@
 [local]
+proofs = ["thread-local-shared-required"]
 source = "local.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "block thread_local requires shared" }
 
 [member_without_shared]
+proofs = ["thread-local-shared-required"]
 source = "member_without_shared.cb"
-reject = "CAT1003"
+reject = { code = "CAT1003", message = "expected 'shared' while parsing class field declaration" }
 
 [nontrivial]
+proofs = ["thread-local-block-destruction"]
 source = "nontrivial.cb"
 run = { exit = 0, stdout = "first visit returned\nsecond visit returned\ndestroyed\n" }
 
@@ -17,13 +20,16 @@ platforms = ["win32"]
 run = { exit = 0, stdout = "worker returned\nworker second\nworker first\njoined\n" }
 
 [shared]
+proofs = ["thread-local-block-retention"]
 source = "shared.cb"
 run = { exit = 0 }
 
 [shared_destruction]
+proofs = ["thread-local-block-destruction"]
 source = "shared_destruction.cb"
 run = { exit = 0, stdout = "global\nmain done\nsecond\nfirst\nglobal\n" }
 
 [fallible_shared]
+proofs = ["thread-local-block-retry"]
 source = "fallible_shared.cb"
 run = { exit = 0, stdout = "attempt\nattempt\nconstructed\nmain done\ndestroyed\n" }

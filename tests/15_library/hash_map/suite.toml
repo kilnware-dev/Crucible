@@ -8,13 +8,16 @@ source = "default_policy.cb"
 run = { exit = 0 }
 
 [initializer_list]
+proofs = ["stdlib-map-list-copy"]
 source = "initializer_list.cb"
 run = { exit = 0 }
 
 [initializer_list_noncopyable]
+proofs = ["stdlib-map-list-copy-errors"]
 source = "initializer_list_noncopyable.cb"
 reject = { code = "CAT1006", message = "implicit copy is unavailable" }
 
 [initializer_list_copy_failure]
+proofs = ["stdlib-map-list-copy-errors"]
 source = "initializer_list_copy_failure.cb"
 run = { exit = 0 }

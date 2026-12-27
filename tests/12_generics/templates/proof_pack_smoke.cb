@@ -1,0 +1,39 @@
+template<typename... T> class Pack {
+    fn count(this) -> usize { return #countof(T); }
+}
+template<typename... T> class PairTypes { T[0] first; T[1] second; }
+template<usize... N> fn first() -> usize { return N[0]; }
+fn combine(i32 value, bool flag) -> i32 { if (flag) return value; return 0; }
+template<typename... T> fn forward(T... values) -> i32 { return combine(values...); }
+template<typename L, typename R> class Pair {}
+template<typename... T> class List {}
+template<typename... L> class Left {
+    template<typename... R> fn zip(this, R... values) -> List<Pair<L,R>...> {
+        return List<Pair<L,R>...>();
+    }
+}
+fn zipped(List<Pair<i32,bool>, Pair<i64,char>>* actual) -> bool { return true; }
+template<typename... T> fn order() -> usize {
+    usize result = 0;
+    meta for (typename item : T) {
+        item local;
+        result = result * 10 + #sizeof(item);
+    }
+    return result;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    Pack<i32,bool,i32> pack;
+    Pack<> empty;
+    if (pack.count() != 3 || empty.count() != 0) return 1;
+    PairTypes<i32,bool> pair;
+    if (pair.first != 0 || pair.second != false || first<17,23>() != 17) return 2;
+    i32 n = 9;
+    bool flag = true;
+    if (forward(n, flag) != 9) return 3;
+    Left<i32,i64> left;
+    char c = 'a';
+    var result = left.zip(flag,c);
+    if (!zipped(&result)) return 4;
+    if (order<>() != 0 || order<u08,u16,u08,u32>() != 1214) return 5;
+    return 0;
+}

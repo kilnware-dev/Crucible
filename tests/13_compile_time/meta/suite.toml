@@ -1,75 +1,99 @@
 [single_hash_layout]
+proofs = ["meta-layout-size-alignment"]
 source = "single_hash_layout.cb"
 run = { exit = 0 }
 
 [primitive_layout]
+proofs = ["meta-layout-size-alignment"]
 source = "primitive_layout.cb"
 run = { exit = 0 }
 
 [generic_layout]
+proofs = ["meta-layout-size-alignment"]
 source = "generic_layout.cb"
 run = { exit = 0 }
 
 [class_layout]
+proofs = ["meta-layout-size-alignment"]
 source = "class_layout.cb"
 run = { exit = 0 }
 
 [pack_count]
+proofs = ["pack-cardinality"]
 source = "pack_count.cb"
 run = { exit = 0 }
 
 [pack_layout]
+proofs = ["pack-indexing", "meta-layout-size-alignment"]
 source = "pack_layout.cb"
 run = { exit = 0 }
 
 [sizeof_void]
+proofs = ["meta-void-layout-rejected"]
 source = "sizeof_void.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "cannot measure void" }
 
 [alignof_void]
+proofs = ["meta-void-layout-rejected"]
 source = "alignof_void.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "cannot measure void" }
 
 [count_nonpack]
+proofs = ["meta-count-pack-required"]
 source = "count_nonpack.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "#countof requires a bound template parameter pack; while instantiating count<i32>" }
 
 [meta_else]
+proofs = ["meta-selected-body"]
 source = "meta_else.cb"
 run = { exit = 0 }
 
 [meta_negation]
+proofs = ["meta-selected-body"]
 source = "meta_negation.cb"
 run = { exit = 0 }
 
 [meta_first_match]
+proofs = ["meta-selected-body"]
 source = "meta_first_match.cb"
 run = { exit = 0 }
 
 [meta_selected_import]
+proofs = ["meta-selected-import"]
 source = "meta_selected_import.cb"
 run = { exit = 0 }
 
 [meta_discarded_semantics]
+proofs = ["meta-selected-body"]
 source = "meta_discarded_semantics.cb"
 run = { exit = 0 }
 
 [discarded_meta_returns_and_raises]
+proofs = ["meta-discarded-return-raise"]
 source = "discarded_meta_returns_and_raises.cb"
 run = { exit = 0 }
 
 [namespace_constants]
+proofs = ["namespace-meta-constants"]
 source = "namespace_constants.cb"
 run = { exit = 0 }
 
 [namespace_constant_private]
+proofs = ["namespace-meta-constant-private"]
 source = "namespace_constant_private.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "unknown local name 'win32::private_value'" }
 
 [namespace_constant_no_storage]
+proofs = ["namespace-meta-no-storage"]
 source = "namespace_constant_no_storage.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "name 'value' is not an addressable local" }
 
 [namespace_constant_duplicate]
+proofs = ["namespace-meta-name-collision"]
 source = "namespace_constant_duplicate.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "constant and variable have the same name" }
+
+[proof_smoke]
+proofs = ["meta-layout-size-alignment", "meta-selected-body", "meta-discarded-return-raise", "namespace-meta-constants"]
+source = "proof_smoke.cb"
+run = { exit = 0 }

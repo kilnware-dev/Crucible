@@ -1,0 +1,45 @@
+class Value {
+    fn read(this, i32 index) -> i32 { return index; }
+    fn write(mut this, i32 value) -> i32 { return value; }
+    fn number() -> i32 { return 7; }
+}
+class Absent {}
+template<typename T> concept readable { fn T::read(this, i32) -> i32; }
+template<typename T> concept writable { fn T::write(mut this, i32) -> i32; }
+template<typename T> requires readable<T> || writable<T>
+fn choose(T& object) -> i32 { return 1; }
+template<typename T> requires readable<T> && writable<T>
+fn choose(T& object) -> i32 { return 2; }
+template<typename T> requires readable<T>
+fn fallback(T& object) -> i32 { return 3; }
+fn fallback(Absent& object) -> i32 { return 4; }
+concept Enabled { typename Value; }
+class Witness { requires Enabled fn get(this) -> i32 { return 7; } }
+template<typename T> requires concept { fn T::get(this) -> i32; }
+fn use(T& object) -> i32 { return object.get(); }
+class Construct { fn Construct(i32 a, bool b) {} }
+template<typename T, typename... A> concept constructible { fn T::T(A...); }
+template<typename T> requires constructible<T,i32,bool>
+fn can_make(T* object) -> bool { return true; }
+template<typename L, typename R> class match {}
+template<typename T> class match<T,T> { using type = T; }
+template<typename L, typename R> concept same { typename match<L,R>::type; }
+template<typename L, typename R> requires same<L,R>
+fn agree(L a, R b) -> bool { return true; }
+template<typename T> requires concept {
+    fn T::read(this, i32) -> i32;
+    fn T::write(mut this, i32) -> i32;
+    fn T::number() -> i32;
+}
+fn exact(T& object) -> i32 { return object.read(7); }
+fn main(i32 argc, char** argv) -> i32 {
+    Value value;
+    Absent absent;
+    Witness witness;
+    Construct made(1,true);
+    i32 a = 1; i32 b = 2;
+    if (choose(value) != 2 || fallback(value) != 3 || fallback(absent) != 4) return 1;
+    if (use(witness) != 7 || !can_make(&made) || !agree(a,b)) return 2;
+    if (exact(value) != 7) return 3;
+    return 0;
+}

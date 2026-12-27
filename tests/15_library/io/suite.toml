@@ -1,4 +1,5 @@
 [arguments]
+proofs = ["stdlib-cli-members", "stdlib-cli-argument-rules", "stdlib-cli-typed-errors", "stdlib-cli-parser-conversion"]
 source = "arguments.cb"
 run = { exit = 0 }
 
@@ -42,14 +43,17 @@ platforms = ["win32"]
 reject = "CAT1006"
 
 [arguments_missing_descriptor]
+proofs = ["stdlib-cli-members"]
 source = "arguments_missing_descriptor.cb"
 reject = { code = "CAT1006", message = "class has no member named 'absent'" }
 
 [arguments_invalid_parser]
+proofs = ["stdlib-cli-parser-conversion"]
 source = "arguments_invalid_parser.cb"
 reject = { code = "CAT1006", message = "no matching conversion function" }
 
 [print]
+proofs = ["stdlib-output-exact"]
 source = "print.cb"
 platforms = ["win32"]
 run = { exit = 0, stdout = "start:a\u0000b:end", stderr = "diagnostic" }

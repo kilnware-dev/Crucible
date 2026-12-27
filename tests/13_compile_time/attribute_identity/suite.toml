@@ -1,27 +1,34 @@
 [attribute_identity_compose]
+proofs = ["attribute-different-keys-compose"]
 source = "compose.cb"
 run = { exit = 0 }
 
 [attribute_class_redeclaration]
+proofs = ["attribute-redeclaration-duplicate"]
 source = "class_redeclaration.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "duplicate attribute key on the same semantic entity" }
 
 [attribute_function_redeclaration]
+proofs = ["attribute-redeclaration-duplicate"]
 source = "function_redeclaration.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "duplicate attribute key on the same semantic entity" }
 
 [attribute_template_redeclaration]
+proofs = ["attribute-redeclaration-duplicate"]
 source = "template_redeclaration.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "duplicate attribute key on the same semantic entity" }
 
 [attribute_namespace_reopening]
+proofs = ["attribute-redeclaration-duplicate"]
 source = "namespace_reopening.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "duplicate attribute key on the same semantic entity" }
 
 [attribute_parameter_redeclaration]
+proofs = ["attribute-redeclaration-duplicate"]
 source = "parameter_redeclaration.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "duplicate attribute key on the same semantic entity" }
 
 [attribute_associated_redeclaration]
+proofs = ["attribute-redeclaration-duplicate"]
 source = "associated_redeclaration.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "duplicate attribute key on the same semantic entity" }

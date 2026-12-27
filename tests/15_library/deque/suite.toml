@@ -22,3 +22,8 @@ reject = { code = "CAT1006", message = "unhandled raised failure" }
 basis = "implementation"
 source = "reference_stability.cb"
 run = { exit = 0 }
+
+[proof_smoke]
+proofs = ["stdlib-deque-empty", "stdlib-deque-end-insertion", "stdlib-deque-end-removal"]
+source = "proof_smoke.cb"
+run = { exit = 0 }

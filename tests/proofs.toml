@@ -880,3 +880,738 @@ smoke = ["03_expressions/discard/unmarked_operator"]
 anchor = "prov:expression-statement-results"
 guarantee = "Explicit discard and statement assignment destroy owned expression results; discarding a placement-new result preserves the constructed object until explicit relocation discard."
 smoke = ["03_expressions/discard/owned_results"]
+
+[claims.template-typename-required]
+anchor = "prov:template-type-parameter"
+guarantee = "A bare identifier is not a type template parameter declaration; typename is required."
+smoke = ["12_generics/templates/bare_parameter_rejected"]
+
+[claims.ordinary-template-deduction]
+anchor = "prov:template-structural-deduction"
+guarantee = "Independently typed arguments deduce complete type parameters and retain their distinct semantic types across specializations."
+smoke = ["12_generics/templates/proof_smoke"]
+
+[claims.conflicting-template-deduction]
+anchor = "prov:template-consistent-deduction"
+guarantee = "Inconsistent deductions of the same parameter make the candidate nonviable."
+smoke = ["12_generics/templates/template_conflicting_deduction"]
+
+[claims.template-contextual-argument]
+anchor = "prov:template-contextual-literals"
+guarantee = "A context-dependent literal can be converted after an independent typed argument or an explicit template argument establishes its required type."
+smoke = ["12_generics/templates/proof_smoke"]
+
+[claims.template-untyped-argument-rejected]
+anchor = "prov:template-contextual-literals"
+guarantee = "A numeric literal or untyped numeric expression alone cannot deduce a missing concrete type."
+smoke = ["12_generics/templates/untyped_identity_rejected", "12_generics/templates/untyped_scalar_deduction_reject", "12_generics/lambdas/untyped_numeric_deduction_reject", "12_generics/lambdas/untyped_expression_deduction_reject"]
+
+[claims.pointer-pattern-preferred]
+anchor = "prov:pointer-template-ordering"
+guarantee = "With equivalent argument conversions and constraints, a pointer parameter pattern is preferred to an unrestricted type parameter."
+smoke = ["12_generics/templates/proof_smoke"]
+
+[claims.template-identity-alias]
+anchor = "prov:template-semantic-identity"
+guarantee = "An alias denotes the same semantic specialization as the resolved original type."
+smoke = ["12_generics/templates/proof_specialization_smoke"]
+
+[claims.template-default-type]
+anchor = "prov:template-defaults"
+guarantee = "A default template argument supplies an unbound parameter without overriding an independently deduced argument."
+smoke = ["12_generics/templates/proof_smoke"]
+
+[claims.value-argument-array-bound]
+anchor = "prov:template-value-parameter"
+guarantee = "A compile-time value argument can substitute into a dependent array bound and a forwarded specialization."
+smoke = ["12_generics/templates/proof_specialization_smoke"]
+
+[claims.template-alias-shape]
+anchor = "prov:template-alias-substitution"
+guarantee = "An alias template denotes the substituted array-containing type without introducing a distinct type."
+smoke = ["12_generics/templates/proof_specialization_smoke"]
+
+[claims.class-specialization-best]
+anchor = "prov:class-specialization-selection"
+guarantee = "An explicit matching class specialization is preferred to a partial; repeated, pointer and nested patterns order against the primary."
+smoke = ["12_generics/templates/proof_specialization_smoke"]
+
+[claims.class-specialization-constrained]
+anchor = "prov:class-specialization-selection"
+guarantee = "A satisfied stronger constraint selects an otherwise matching class partial specialization."
+smoke = ["12_generics/templates/class_specialization_constraints", "12_generics/templates/class_specialization_namespace_constraint"]
+
+[claims.class-specialization-ambiguous]
+anchor = "prov:class-specialization-selection"
+guarantee = "No unique best matching class partial specialization makes the use ambiguous."
+smoke = ["12_generics/templates/class_specialization_ambiguity", "12_generics/templates/class_pack_specialization_ambiguity"]
+
+[claims.class-specialization-incomplete]
+anchor = "prov:class-specialization-selection"
+guarantee = "An incomplete selected primary cannot be constructed."
+smoke = ["12_generics/templates/class_specialization_incomplete"]
+
+[claims.class-primary-constraint]
+anchor = "prov:class-specialization-selection"
+guarantee = "A partial specialization does not bypass the primary class template constraint."
+smoke = ["12_generics/templates/class_specialization_primary_constraint"]
+
+[claims.class-specialization-redeclare]
+anchor = "prov:class-specialization-redeclaration"
+guarantee = "Equivalent specialization patterns after parameter renaming define one class identity."
+smoke = ["12_generics/templates/proof_specialization_smoke"]
+
+[claims.class-specialization-duplicate]
+anchor = "prov:class-specialization-redeclaration"
+guarantee = "A second definition of an exact class specialization is rejected, including an empty pack specialization."
+smoke = ["12_generics/templates/explicit_class_specialization_duplicate", "12_generics/templates/class_pack_specialization_duplicate_empty"]
+
+[claims.class-specialization-pack-deducibility]
+anchor = "prov:class-specialization-pattern"
+guarantee = "Every parameter of a class partial specialization must be deducible from its argument patterns."
+smoke = ["12_generics/templates/class_pack_specialization_missing_deduction"]
+
+[claims.function-specialization-match]
+anchor = "prov:explicit-template-specialization"
+guarantee = "An explicit matching function specialization is selected for its argument list; other arguments select the primary."
+smoke = ["12_generics/templates/proof_smoke"]
+
+[claims.function-specialization-signature]
+anchor = "prov:explicit-template-specialization"
+guarantee = "An explicit function specialization must match the substituted primary signature."
+smoke = ["12_generics/templates/explicit_function_specialization_mismatch"]
+
+[claims.generic-constructor-operator]
+anchor = "prov:template-parameterized-declarations"
+guarantee = "Constructor and operator templates specialize using ordinary template deduction and invocation."
+smoke = ["12_generics/templates/proof_smoke"]
+
+[claims.generic-arity-rejected]
+anchor = "prov:call-candidate-viability"
+guarantee = "A constructor template with incorrect ordinary argument count has no viable candidate."
+smoke = ["12_generics/templates/generic_constructor_rejected"]
+
+[claims.generic-selected-body-error]
+anchor = "prov:implicit-body-obligation"
+guarantee = "A selected function template body is checked after substitution and an invalid concrete operation is rejected."
+smoke = ["12_generics/templates/generic_operator_rejected", "12_generics/templates/nested_template_diagnostic"]
+
+[claims.pack-cardinality]
+anchor = "prov:template-pack-cardinality"
+guarantee = "Template pack cardinality counts ordered elements, including repetitions and the empty pack."
+smoke = ["12_generics/templates/proof_pack_smoke"]
+
+[claims.pack-indexing]
+anchor = "prov:template-pack-index"
+guarantee = "Type and value pack indexing select the corresponding semantic type or compile-time value."
+smoke = ["12_generics/templates/proof_pack_smoke"]
+
+[claims.pack-index-invalid]
+anchor = "prov:template-pack-index-bounds"
+guarantee = "Pack indexing at or beyond its cardinality is ill-formed."
+smoke = ["12_generics/templates/pack_index_out_of_bounds"]
+
+[claims.pack-expansion-pattern]
+anchor = "prov:template-pack-contexts"
+guarantee = "Pack expansion substitutes each type/value in a pattern, including an empty expansion and array/base/initializer expansions."
+smoke = ["12_generics/templates/pack_patterns", "12_generics/templates/pack_base_and_initializer"]
+
+[claims.pack-zip]
+anchor = "prov:template-pack-zip"
+guarantee = "Equal-cardinality packs expand corresponding elements rather than a Cartesian product."
+smoke = ["12_generics/templates/proof_pack_smoke"]
+
+[claims.pack-zip-mismatch]
+anchor = "prov:template-pack-zip"
+guarantee = "Expansion of multiple packs with unequal cardinalities is rejected."
+smoke = ["12_generics/templates/pack_zip_mismatch"]
+
+[claims.pack-class-final]
+anchor = "prov:template-pack-declaration"
+guarantee = "A primary class template pack must be the final parameter."
+smoke = ["12_generics/templates/pack_nonfinal_class"]
+
+[claims.pack-no-default]
+anchor = "prov:template-pack-declaration"
+guarantee = "Neither type nor value template packs permit default arguments."
+smoke = ["12_generics/templates/pack_default_rejected", "12_generics/templates/value_default_pack_reject"]
+
+[claims.pack-unexpanded-rejected]
+anchor = "prov:template-pack-expansion"
+guarantee = "An unexpanded pack does not denote a single type outside the specified pack contexts."
+smoke = ["12_generics/templates/pack_unexpanded"]
+
+[claims.function-pack-nontrailing]
+anchor = "prov:function-pack-deduction"
+guarantee = "A non-trailing function parameter pack is not independently deduced from argument list length."
+smoke = ["12_generics/templates/pack_nontrailing_deduction"]
+
+[claims.function-pack-literal]
+anchor = "prov:function-pack-deduction"
+guarantee = "An untyped literal cannot independently deduce an element of a function parameter pack."
+smoke = ["12_generics/templates/pack_literal_deduction"]
+
+[claims.function-pack-following-deduced]
+anchor = "prov:template-pack-declaration"
+guarantee = "A function template pack may precede a parameter deducible from another function parameter type."
+smoke = ["12_generics/templates/pack_following_deduced_parameter"]
+
+[claims.function-pack-forwarding]
+anchor = "prov:function-pack-forwarding"
+guarantee = "A function parameter pack expands ordered argument designations for an ordinary function call."
+smoke = ["12_generics/templates/proof_pack_smoke"]
+
+[claims.pack-class-pattern-deduction]
+anchor = "prov:function-pack-deduction"
+guarantee = "A trailing expansion in a class specialization pattern deduces corresponding ordered type/value arguments."
+smoke = ["12_generics/templates/pack_class_pattern_deduction"]
+
+[claims.pack-conflicting-deductions]
+anchor = "prov:function-pack-deduction"
+guarantee = "Independent deductions of the same ordered pack must agree in elements and cardinality."
+smoke = ["12_generics/templates/pack_conflicting_deduction"]
+
+[claims.string-template-content-identity]
+anchor = "prov:string-template-identity"
+guarantee = "Equal literal contents identify the same specialization; embedded zero and following code units distinguish different complete contents."
+smoke = ["12_generics/templates/proof_specialization_smoke"]
+
+[claims.string-template-type-kind]
+anchor = "prov:template-argument-kind"
+guarantee = "A string value cannot supply a type template argument."
+smoke = ["12_generics/templates/string_value_type_reject"]
+
+[claims.string-template-runtime-rejected]
+anchor = "prov:template-value-parameter"
+guarantee = "A runtime pointer value cannot supply an independently undetermined compile-time value template argument."
+smoke = ["12_generics/templates/string_value_runtime_reject"]
+
+[claims.generated-identifier-use]
+anchor = "prov:generated-identifier-identity"
+guarantee = "A generated member identifier participates in ordinary access as if the spelling appeared literally."
+smoke = ["12_generics/templates/proof_specialization_smoke"]
+
+[claims.generated-identifier-invalid]
+anchor = "prov:generated-identifier-spelling"
+guarantee = "A generated identifier must be a valid ordinary identifier, not a keyword."
+smoke = ["12_generics/templates/identifier_splice_invalid"]
+
+[claims.generated-identifier-collision]
+anchor = "prov:generated-identifier-identity"
+guarantee = "Generated and literal declarations with the same spelling obey ordinary duplicate-name rules."
+smoke = ["12_generics/templates/identifier_splice_duplicate", "12_generics/templates/identifier_literal_duplicate"]
+
+[claims.meta-type-pack-expansion]
+anchor = "prov:meta-type-iteration"
+guarantee = "A type-pack meta iteration expands in pack order with separate local bindings, including empty expansion."
+smoke = ["12_generics/templates/proof_pack_smoke"]
+
+[claims.meta-type-pack-required]
+anchor = "prov:meta-type-iteration"
+guarantee = "A scalar type parameter is not the type pack required by a type meta iteration."
+smoke = ["12_generics/templates/meta_iteration_scalar"]
+
+[claims.meta-iteration-binding-scope]
+anchor = "prov:meta-type-iteration"
+guarantee = "The type binding of a meta iteration is scoped to its expansion and does not exist afterward."
+smoke = ["12_generics/templates/meta_iteration_scope"]
+
+[claims.meta-count-pack-required]
+anchor = "prov:meta-layout-query"
+guarantee = "Count-of requires a parameter pack, not a non-pack type parameter."
+smoke = ["13_compile_time/meta/count_nonpack", "12_generics/templates/pack_countof_scalar_bound"]
+
+[claims.value-parameter-concrete-conversion]
+anchor = "prov:concrete-numeric-conversion"
+guarantee = "An already typed numeric value parameter does not implicitly convert to a different concrete numeric type."
+smoke = ["12_generics/templates/value_parameter_numeric_conversion_reject"]
+
+[claims.string-template-readonly]
+anchor = "prov:pointer-cast-qualification"
+guarantee = "A read-only character-pointer value parameter cannot be converted to mutable-pointee pointer type."
+smoke = ["12_generics/templates/string_value_mutability_conversion_reject"]
+
+[claims.independent-shared-specializations]
+anchor = "prov:shared-specialization-storage"
+guarantee = "Shared function locals are persistent per resolved specialization and distinct between different specializations."
+smoke = ["12_generics/templates/proof_specialization_smoke"]
+
+[claims.shared-readonly-binding]
+anchor = "prov:shared-specialization-storage"
+guarantee = "Shared storage does not remove a const value binding qualification."
+smoke = ["12_generics/templates/shared_specialization_readonly"]
+
+[claims.initializer-list-object-element]
+anchor = "prov:initializer-list-element-type"
+guarantee = "The initializer-list element type must be an object type; void and ordinary reference element types are rejected."
+smoke = ["12_generics/templates/initializer_list_void", "12_generics/templates/initializer_list_reference"]
+
+[claims.initializer-list-copy-same-type]
+anchor = "prov:initializer-list-access"
+guarantee = "Default initialization yields an empty list and same-element-type copies preserve the non-owning view."
+smoke = ["12_generics/templates/initializer_list_default_copy"]
+
+[claims.initializer-list-copy-type-mismatch]
+anchor = "prov:initializer-list-access"
+guarantee = "View copying requires the same element type, not a different concrete list type."
+smoke = ["12_generics/templates/initializer_list_copy_mismatch"]
+
+[claims.dependent-operation-result-visible]
+anchor = "prov:dependent-operation-result-types"
+guarantee = "The exact types returned by a selected dependent operation can provide nominal alternatives for further operations in its instantiation."
+smoke = ["12_generics/templates/dependent_result"]
+
+[claims.concept-exact-witness]
+anchor = "prov:concept-exact-operation"
+guarantee = "Accessible operations match exact semantic parameter and ordinary result types without implicit conversions, including aliases."
+smoke = ["12_generics/concepts/proof_smoke"]
+
+[claims.concept-parameter-mismatch]
+anchor = "prov:concept-exact-operation"
+guarantee = "An operation with differing semantic ordinary parameter types cannot witness the requirement."
+smoke = ["12_generics/concepts/concept_wrong_parameter", "12_generics/concepts/concept_named_wrong_parameter"]
+
+[claims.concept-result-mismatch]
+anchor = "prov:concept-exact-operation"
+guarantee = "An ordinary result mismatch makes the operation requirement unsatisfied."
+smoke = ["12_generics/concepts/concept_named_wrong_return"]
+
+[claims.concept-parameter-mutability]
+anchor = "prov:concept-exact-operation"
+guarantee = "A parameter mutability mismatch makes the operation requirement unsatisfied."
+smoke = ["12_generics/concepts/concept_named_free_mutability"]
+
+[claims.concept-receiver-mismatch]
+anchor = "prov:concept-receiver-match"
+guarantee = "A mutable receiver cannot satisfy a read-only instance operation requirement."
+smoke = ["12_generics/concepts/concept_named_wrong_mutability"]
+
+[claims.concept-missing-witness]
+anchor = "prov:concept-witness"
+guarantee = "A missing operation is an unsatisfied structural requirement."
+smoke = ["12_generics/concepts/concept_named_missing"]
+
+[claims.concept-deleted-witness]
+anchor = "prov:concept-witness"
+guarantee = "A deleted selected operation cannot satisfy an operation requirement."
+smoke = ["12_generics/concepts/concept_deleted"]
+
+[claims.concept-ambiguous-witness]
+anchor = "prov:concept-witness"
+guarantee = "Equally eligible distinct matching operations do not satisfy an ambiguous requirement."
+smoke = ["12_generics/concepts/concept_ambiguous"]
+
+[claims.concept-constrained-witness]
+anchor = "prov:concept-witness"
+guarantee = "A matching operation whose own constraint is satisfied may witness a requirement."
+smoke = ["12_generics/concepts/proof_smoke"]
+
+[claims.concept-constructor-match]
+anchor = "prov:concept-construction-requirement"
+guarantee = "A dependent construction requirement may expand ordinary argument type packs and check a viable constructor."
+smoke = ["12_generics/concepts/proof_smoke"]
+
+[claims.concept-any-failure]
+anchor = "prov:concept-failure-match"
+guarantee = "A requirement ! var accepts empty and concrete effective failure sets without changing the actual operation interface."
+smoke = ["12_generics/concepts/concept_any_failure"]
+
+[claims.concept-environment-visible]
+anchor = "prov:concept-evaluation-environment"
+guarantee = "The evaluation environment at a requires clause supplies the matching operation."
+smoke = ["12_generics/concepts/evaluation_scope"]
+
+[claims.concept-caller-only-rejected]
+anchor = "prov:concept-evaluation-environment"
+guarantee = "A caller-only visible operation cannot satisfy a requirement in a constrained declaration."
+smoke = ["12_generics/concepts/concept_definition_scope"]
+
+[claims.concept-name-and-arity]
+anchor = "prov:concept-predicate"
+guarantee = "A concept predicate must resolve to a visible concept and supply appropriate arguments."
+smoke = ["12_generics/concepts/concept_named_unknown_concept", "12_generics/concepts/concept_named_wrong_arity"]
+
+[claims.concept-fallback]
+anchor = "prov:concept-function-eligibility"
+guarantee = "An unsatisfied function constraint excludes the candidate, permitting a different eligible overload."
+smoke = ["12_generics/concepts/proof_smoke"]
+
+[claims.concept-member-unsatisfied]
+anchor = "prov:concept-member-eligibility"
+guarantee = "An unsatisfied member function constraint excludes that member call without otherwise invalidating the class specialization."
+smoke = ["12_generics/concepts/concept_non_template_constraint_reject"]
+
+[claims.concept-logical-order]
+anchor = "prov:constraint-strict-order"
+guarantee = "A strictly stronger logically implying constraint is preferred among otherwise comparable candidates."
+smoke = ["12_generics/concepts/proof_smoke"]
+
+[claims.concept-equivalent-redeclaration]
+anchor = "prov:constraint-redeclaration"
+guarantee = "Logically equivalent constraints including reordered conjunctions redeclare the same function."
+smoke = ["12_generics/concepts/constraint_equivalence"]
+
+[claims.concept-coinduction]
+anchor = "prov:recursive-concept-occurrence"
+guarantee = "The same active recursive occurrence is provisionally satisfied; remaining requirements must still be checked."
+smoke = ["12_generics/concepts/coinductive_evaluation"]
+
+[claims.concept-coinduction-missing]
+anchor = "prov:recursive-concept-occurrence"
+guarantee = "A recursive provisional satisfaction cannot satisfy an independently missing requirement."
+smoke = ["12_generics/concepts/recursive_missing"]
+
+[claims.concept-result-reuse]
+anchor = "prov:concept-result-reuse"
+guarantee = "Repeated evaluation of a completed concept with identical semantic arguments and lookup environment remains consistent."
+smoke = ["12_generics/concepts/repeated_evaluation"]
+
+[claims.dependent-type-present]
+anchor = "prov:dependent-type-requirement"
+guarantee = "An accessible substituted dependent type satisfies a type requirement."
+smoke = ["12_generics/concepts/proof_smoke"]
+
+[claims.dependent-type-missing]
+anchor = "prov:dependent-type-requirement"
+guarantee = "A missing dependent member type makes the type requirement unsatisfied."
+smoke = ["12_generics/concepts/dependent_type_requirement_missing"]
+
+[claims.dependent-type-malformed]
+anchor = "prov:dependent-type-requirement"
+guarantee = "Malformed dependent type-requirement syntax remains an error."
+smoke = ["12_generics/concepts/dependent_type_requirement_malformed"]
+
+[claims.lambda-generic-call]
+anchor = "prov:lambda-closure-expression"
+guarantee = "Generic closure calls use explicit or deduced specializations, and matching captureless closures convert to function pointers."
+smoke = ["12_generics/lambdas/generic", "12_generics/lambdas/generic_callable"]
+
+[claims.lambda-inferred-result]
+anchor = "prov:lambda-closure-expression"
+guarantee = "Closure inference follows ordinary functions, including callable return and raised alternatives."
+smoke = ["12_generics/lambdas/inferred_callable", "12_generics/lambdas/inferred_closure_identity"]
+
+[claims.lambda-copy-move]
+anchor = "prov:lambda-closure-expression"
+guarantee = "Closure members follow ordinary copy and move construction rules and preserve callable behavior."
+smoke = ["12_generics/lambdas/closure_construction"]
+
+[claims.meta-layout-size-alignment]
+anchor = "prov:meta-layout-query"
+guarantee = "Size and alignment queries use the selected complete object type, including concrete and substituted generic/class/array types."
+smoke = ["13_compile_time/meta/proof_smoke"]
+
+[claims.meta-void-layout-rejected]
+anchor = "prov:meta-layout-query"
+guarantee = "Size and alignment queries require an object type, so void is invalid."
+smoke = ["13_compile_time/meta/sizeof_void", "13_compile_time/meta/alignof_void"]
+
+[claims.meta-selected-body]
+anchor = "prov:meta-conditional-selection"
+guarantee = "Exactly the selected compile-time branch participates in lookup, source registration and code generation; discarded branches do not register missing sources or check missing operations."
+smoke = ["13_compile_time/meta/proof_smoke"]
+
+[claims.meta-selected-import]
+anchor = "prov:meta-conditional-selection"
+guarantee = "Only a selected import/registration branch contributes sources and declarations."
+smoke = ["13_compile_time/meta/meta_selected_import"]
+
+[claims.meta-discarded-return-raise]
+anchor = "prov:meta-conditional-selection"
+guarantee = "Unselected compile-time returns and raises do not contribute to inferred interfaces."
+smoke = ["13_compile_time/meta/proof_smoke"]
+
+[claims.namespace-meta-constants]
+anchor = "prov:namespace-meta-constant"
+guarantee = "Visible global and namespace typed compile-time constants resolve by ordinary scoped lookup."
+smoke = ["13_compile_time/meta/proof_smoke"]
+
+[claims.namespace-meta-constant-private]
+anchor = "prov:namespace-meta-constant"
+guarantee = "A non-exported constant is not made visible by import."
+smoke = ["13_compile_time/meta/namespace_constant_private"]
+
+[claims.namespace-meta-no-storage]
+anchor = "prov:namespace-meta-constant"
+guarantee = "A compile-time constant supplies no runtime instance for assignment."
+smoke = ["13_compile_time/meta/namespace_constant_no_storage"]
+
+[claims.namespace-meta-name-collision]
+anchor = "prov:namespace-meta-constant"
+guarantee = "Compile-time constant declarations obey ordinary scope collision rules."
+smoke = ["13_compile_time/meta/namespace_constant_duplicate"]
+
+[claims.attribute-leading-declarations]
+anchor = "prov:attribute-leading-placement"
+guarantee = "Leading attributes may annotate diverse declarations, including class, function, constant, alias, concept and namespace entities."
+smoke = ["13_compile_time/attributes/proof_smoke"]
+
+[claims.attribute-distinct-key-values]
+anchor = "prov:attribute-key-comparison"
+guarantee = "Distinct numeric and string-content keys including embedded zeros can compose without duplicate-key rejection."
+smoke = ["13_compile_time/attributes/proof_smoke"]
+
+[claims.attribute-equal-numeric-key]
+anchor = "prov:attribute-semantic-identity"
+guarantee = "Equal numeric key values regardless of concrete spelling or numeric type cannot be attached twice to one entity."
+smoke = ["13_compile_time/attributes/duplicate_number", "13_compile_time/attributes/duplicate_rational"]
+
+[claims.attribute-equal-string-key]
+anchor = "prov:attribute-semantic-identity"
+guarantee = "Equal string-content attribute keys are duplicates even when declared with distinct spellings or compile-time references."
+smoke = ["13_compile_time/attributes/duplicate_string"]
+
+[claims.attribute-different-keys-compose]
+anchor = "prov:attribute-semantic-identity"
+guarantee = "Different keys on declarations of one semantic entity compose through its redeclaration and definition."
+smoke = ["13_compile_time/attributes/proof_smoke"]
+
+[claims.attribute-redeclaration-duplicate]
+anchor = "prov:attribute-semantic-identity"
+guarantee = "The same attribute key cannot occur twice on declarations of one semantic identity, including classes, functions, templates, namespaces, parameter declarations and associated types."
+smoke = ["13_compile_time/attribute_identity/attribute_class_redeclaration", "13_compile_time/attribute_identity/attribute_function_redeclaration", "13_compile_time/attribute_identity/attribute_template_redeclaration", "13_compile_time/attribute_identity/attribute_namespace_reopening", "13_compile_time/attribute_identity/attribute_parameter_redeclaration", "13_compile_time/attribute_identity/attribute_associated_redeclaration", "13_compile_time/attribute_followup/attribute_alpha_duplicate"]
+
+[claims.attribute-runtime-binding-rejected]
+anchor = "prov:attribute-compiletime-values"
+guarantee = "Attribute metadata is compile-time data; a shadowing runtime binding cannot supply the attribute value or key."
+smoke = ["13_compile_time/attributes/shadowed_runtime", "13_compile_time/attribute_followup/attribute_for_runtime_shadow"]
+
+[claims.string-value-template-argument]
+anchor = "prov:character-template-argument"
+guarantee = "A read-only character-pointer value template parameter may be supplied by a string literal."
+smoke = ["12_generics/templates/proof_specialization_smoke"]
+
+[claims.value-template-dependent-default]
+anchor = "prov:template-defaults"
+guarantee = "A value parameter default may depend on previous template parameters."
+smoke = ["12_generics/templates/value_defaults"]
+
+[claims.omitted-template-default-list]
+anchor = "prov:template-omitted-defaults"
+guarantee = "A type template with all parameters defaulted may omit the template argument list, with same specialization as an empty list."
+smoke = ["12_generics/templates/value_defaults"]
+
+[claims.function-parameter-pack-expansion]
+anchor = "prov:function-pack-parameters"
+guarantee = "The function parameter pack expands ordered ordinary parameter types and designations."
+smoke = ["12_generics/templates/proof_pack_smoke"]
+
+[claims.tagged-union-duplicate-alternative]
+anchor = "prov:tagged-union-alternative-identity"
+guarantee = "A tagged union cannot contain the same semantic type as two alternatives."
+smoke = ["12_generics/templates/direct_union_duplicate"]
+
+[claims.attribute-same-key-distinct-identity]
+anchor = "prov:attribute-semantic-identity"
+guarantee = "The same key may annotate different semantic entities."
+smoke = ["13_compile_time/attributes/proof_smoke"]
+
+[claims.thread-local-shared-required]
+anchor = "prov:thread-local-shared-required"
+guarantee = "Block and class-member thread_local declarations require shared."
+smoke = ["14_concurrency/thread_local/local", "14_concurrency/thread_local/member_without_shared"]
+
+[claims.thread-local-block-retention]
+anchor = "prov:thread-local-block-lifetime"
+guarantee = "A shared thread-local block object persists across repeated visits within the same thread."
+smoke = ["14_concurrency/thread_local/shared"]
+
+[claims.thread-local-block-retry]
+anchor = "prov:thread-local-block-lifetime"
+guarantee = "Failed shared thread-local initialization is retried and completed initialization is retained and destroyed once."
+smoke = ["14_concurrency/thread_local/fallible_shared"]
+
+[claims.thread-local-block-destruction]
+anchor = "prov:thread-local-block-lifetime"
+guarantee = "A successfully constructed thread-local block object survives scope exit and is destroyed at thread termination; multiple objects destroy in reverse construction order."
+smoke = ["14_concurrency/thread_local/nontrivial", "14_concurrency/thread_local/shared_destruction"]
+
+[claims.stdlib-output-exact]
+anchor = "prov:stdlib-output-bytes"
+guarantee = "The output operations write exactly the supplied bytes including embedded zero and no automatic newline, empty view adds no bytes, and print_error writes stderr."
+smoke = ["15_library/io/print"]
+
+[claims.stdlib-cli-members]
+anchor = "prov:stdlib-cli-generated-members"
+guarantee = "The parsed command exposes generated binding names, ignores argv[0], and rejects access to an absent member."
+smoke = ["15_library/io/arguments", "15_library/io/arguments_missing_descriptor"]
+
+[claims.stdlib-cli-argument-rules]
+anchor = "prov:stdlib-cli-argument-rules"
+guarantee = "Boolean flags default false and require presence when configured; positionals consume arguments in order and -- ends option recognition."
+smoke = ["15_library/io/arguments"]
+
+[claims.stdlib-cli-typed-errors]
+anchor = "prov:stdlib-cli-typed-errors"
+guarantee = "Unknown and duplicate options, duplicate descriptor names/bindings, missing and extra positionals raise corresponding typed errors."
+smoke = ["15_library/io/arguments"]
+
+[claims.stdlib-cli-parser-conversion]
+anchor = "prov:stdlib-cli-parser-conversion"
+guarantee = "Returned typed parser failures explicitly convert to std::error with descriptive text; a missing conversion is rejected."
+smoke = ["15_library/io/arguments", "15_library/io/arguments_invalid_parser"]
+
+[claims.stdlib-atomic-values]
+anchor = "prov:stdlib-atomic-operations"
+guarantee = "Load/store, exchange, fetch operations return their specified values and compare-exchange updates expected on failure."
+smoke = ["14_concurrency/atomics/operations"]
+
+[claims.stdlib-atomic-wrapping]
+anchor = "prov:stdlib-atomic-operations"
+guarantee = "Signed and unsigned 8-bit fetch arithmetic wraps at width."
+smoke = ["14_concurrency/atomics/wrapping"]
+
+[claims.stdlib-clock-elapsed]
+anchor = "prov:stdlib-clock-counts"
+guarantee = "Elapsed duration between successive monotonic samples exposes nonnegative nanoseconds."
+smoke = ["14_concurrency/clocks/clock"]
+
+[claims.stdlib-cancellation-state]
+anchor = "prov:stdlib-cancellation-state"
+guarantee = "Empty tokens cannot stop, requested state survives source destruction, and request_stop succeeds only once."
+smoke = ["14_concurrency/threading/token_lifetime", "14_concurrency/threading/stop"]
+
+[claims.stdlib-cancellation-callback]
+anchor = "prov:stdlib-cancellation-callback"
+guarantee = "Registered and late callbacks execute once; a reentrant stop request does not deadlock."
+smoke = ["14_concurrency/threading/stop"]
+
+[claims.stdlib-thread-join-destruction]
+anchor = "prov:stdlib-thread-owner"
+guarantee = "Destruction requests stop and waits until worker finishes."
+smoke = ["14_concurrency/threading/join"]
+
+[claims.stdlib-thread-explicit-release]
+anchor = "prov:stdlib-thread-owner"
+guarantee = "Join and detach release the owner without requesting cancellation; detached work continues."
+smoke = ["14_concurrency/threading/explicit_join_detach"]
+
+[claims.stdlib-limit-values]
+anchor = "prov:stdlib-limit-values"
+guarantee = "Tested integer type min and max constants match representative signed and unsigned bounds, including 128-bit and platform-width types."
+smoke = ["15_library/integer_limits/integer_limit_visibility"]
+
+[claims.stdlib-limit-visibility]
+anchor = "prov:stdlib-limit-visibility"
+guarantee = "Import exposes associated limits; missing import including include-only fails lookup."
+smoke = ["15_library/integer_limits/integer_limit_visibility", "15_library/integer_limits/integer_limit_no_import", "15_library/integer_limits/integer_limit_include_only"]
+
+[claims.stdlib-view-import-empty]
+anchor = "prov:stdlib-view-basics"
+guarantee = "The dedicated span and string view modules expose default-empty borrowed views."
+smoke = ["15_library/views/view_module_import"]
+
+[claims.stdlib-span-borrows]
+anchor = "prov:stdlib-span-construction"
+guarantee = "Pointer/count and mutable vector construction access the original mutable elements."
+smoke = ["15_library/views/span"]
+
+[claims.stdlib-span-size]
+anchor = "prov:stdlib-span-size"
+guarantee = "Span count, byte count and data designation describe the supplied range."
+smoke = ["15_library/views/span"]
+
+[claims.stdlib-span-access]
+anchor = "prov:stdlib-span-access"
+guarantee = "Nonempty at/front/back access grants receiver-qualified references; empty or invalid named access returns the ordinary out_of_range alternative."
+smoke = ["15_library/views/span_access_nonempty", "15_library/views/span_access_channels"]
+
+[claims.stdlib-span-subscript-error]
+anchor = "prov:stdlib-span-access"
+guarantee = "Invalid subscript raises out_of_range rather than returning an ordinary alternative."
+smoke = ["15_library/views/span_access_channels"]
+
+[claims.stdlib-span-subrange]
+anchor = "prov:stdlib-span-subrange"
+guarantee = "Subrange shares the originating designation, permits an empty end range, and rejects offset or count beyond the range."
+smoke = ["15_library/views/span_subrange_boundaries"]
+
+[claims.stdlib-stringview-construction]
+anchor = "prov:stdlib-stringview-construction"
+guarantee = "A count-based narrow character view includes embedded zero; implicit terminated-pointer and string-reference forms borrow the characters."
+smoke = ["15_library/views/string_view_equality"]
+
+[claims.stdlib-stringview-access]
+anchor = "prov:stdlib-stringview-access"
+guarantee = "Empty front/back and out-of-bounds substring return ordinary out_of_range; invalid subscript raises that error."
+smoke = ["15_library/views/string_view_access_channels", "15_library/views/string_search_boundaries"]
+
+[claims.stdlib-stringview-comparison]
+anchor = "prov:stdlib-stringview-comparison"
+guarantee = "Compare is lexicographic including embedded zero; equality agrees with compare, and an empty prefix or suffix matches."
+smoke = ["15_library/views/string_view_equality", "15_library/views/string_search_boundaries"]
+
+[claims.stdlib-stringview-search]
+anchor = "prov:stdlib-stringview-search"
+guarantee = "Search finds earliest matching start at or after the position; empty needle matches through the end, not beyond; absence returns npos."
+smoke = ["15_library/views/string_search_boundaries"]
+
+[claims.stdlib-optional-void]
+anchor = "prov:stdlib-optional-storage"
+guarantee = "Optional<void> repeats a tagged union alternative and is invalid."
+smoke = ["15_library/views/optional_void"]
+
+[claims.stdlib-optional-ordinary-empty]
+anchor = "prov:stdlib-optional-operations"
+guarantee = "Empty value and take return ordinary no_value."
+smoke = ["15_library/views/optional_empty"]
+
+[claims.stdlib-optional-take]
+anchor = "prov:stdlib-optional-operations"
+guarantee = "Take transfers payload and disengages the optional."
+smoke = ["15_library/views/optional_take"]
+
+[claims.stdlib-optional-reference]
+anchor = "prov:stdlib-optional-operations"
+guarantee = "Mutable and read-only value access grant corresponding references; self swap has no effect."
+smoke = ["15_library/views/optional_mutable_payload"]
+
+[claims.stdlib-map-list-copy]
+anchor = "prov:stdlib-map-list"
+guarantee = "List construction owns copied keys and values; duplicate keys retain the last supplied value."
+smoke = ["15_library/hash_map/initializer_list"]
+
+[claims.stdlib-map-list-copy-errors]
+anchor = "prov:stdlib-map-list"
+guarantee = "Raised allocation/overflow from entry copy propagates and a noncopyable entry is rejected."
+smoke = ["15_library/hash_map/initializer_list_copy_failure", "15_library/hash_map/initializer_list_noncopyable"]
+
+[claims.stdlib-set-list-copy]
+anchor = "prov:stdlib-set-list"
+guarantee = "Initializer list owns unique copied elements, propagates typed copy failures and rejects noncopyable elements."
+smoke = ["15_library/hash_set/hash_set", "15_library/hash_set/copy_failure", "15_library/hash_set/noncopyable_list"]
+
+[claims.stdlib-set-operations]
+anchor = "prov:stdlib-set-operations"
+guarantee = "Default set empty, contains reflects equivalence, and insert returns false for duplicates and true for new keys."
+smoke = ["15_library/hash_set/hash_set"]
+
+[claims.stdlib-unique-relocation]
+anchor = "prov:stdlib-unique-ownership"
+guarantee = "Relocation preserves pointer and designated object."
+smoke = ["15_library/containers/unique_owner"]
+
+[claims.stdlib-unique-reset]
+anchor = "prov:stdlib-unique-reset"
+guarantee = "Reset to identical pointer does nothing; reset discharges current ownership once and leaves owner empty."
+smoke = ["15_library/containers/unique_reset"]
+
+[claims.stdlib-unique-factory]
+anchor = "prov:stdlib-unique-factory"
+guarantee = "Factory directly initializes object with two constructor arguments and returns an owner."
+smoke = ["15_library/containers/unique_owner"]
+
+[claims.stdlib-deque-empty]
+anchor = "prov:stdlib-deque-sequence"
+guarantee = "A newly constructed deque is empty."
+smoke = ["15_library/deque/proof_smoke"]
+
+[claims.stdlib-deque-end-insertion]
+anchor = "prov:stdlib-deque-capacity"
+guarantee = "Reserve ensures requested capacity; push_front and push_back establish order and size."
+smoke = ["15_library/deque/proof_smoke"]
+
+[claims.stdlib-deque-end-removal]
+anchor = "prov:stdlib-deque-removal"
+guarantee = "Popping an empty deque has no effect; popping the two ends preserves the middle; clear retains capacity; invalid at returns ordinary out_of_range."
+smoke = ["15_library/deque/proof_smoke"]

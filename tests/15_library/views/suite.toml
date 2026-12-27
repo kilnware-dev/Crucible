@@ -3,50 +3,62 @@ source = "optional.cb"
 run = { exit = 0 }
 
 [optional_void]
+proofs = ["stdlib-optional-void"]
 source = "optional_void.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "duplicate tagged-union alternative" }
 
 [optional_take]
+proofs = ["stdlib-optional-take"]
 source = "optional_take.cb"
 run = { exit = 0 }
 
 [optional_empty]
+proofs = ["stdlib-optional-ordinary-empty"]
 source = "optional_empty.cb"
 run = { exit = 0 }
 
 [span_access_channels]
+proofs = ["stdlib-span-access", "stdlib-span-subscript-error"]
 source = "span_access_channels.cb"
 run = { exit = 0 }
 
 [span_access_nonempty]
+proofs = ["stdlib-span-access"]
 source = "span_access_nonempty.cb"
 run = { exit = 0 }
 
 [string_view_access_channels]
+proofs = ["stdlib-stringview-access"]
 source = "string_view_access_channels.cb"
 run = { exit = 0 }
 
 [string_search_boundaries]
+proofs = ["stdlib-stringview-access", "stdlib-stringview-comparison", "stdlib-stringview-search"]
 source = "string_search_boundaries.cb"
 run = { exit = 0 }
 
 [optional_mutable_payload]
+proofs = ["stdlib-optional-reference"]
 source = "optional_mutable_payload.cb"
 run = { exit = 0 }
 
 [span]
+proofs = ["stdlib-span-borrows", "stdlib-span-size", "stdlib-span-access", "stdlib-span-subrange"]
 source = "span.cb"
 run = { exit = 0 }
 
 [span_subrange_boundaries]
+proofs = ["stdlib-span-subrange"]
 source = "span_subrange_boundaries.cb"
 run = { exit = 0 }
 
 [string_view]
+proofs = ["stdlib-stringview-construction", "stdlib-stringview-search"]
 source = "string_view.cb"
 run = { exit = 0 }
 
 [view_module_import]
+proofs = ["stdlib-view-import-empty", "stdlib-span-borrows"]
 source = "view_module_import.cb"
 run = { exit = 0 }
 
@@ -56,5 +68,6 @@ source = "optional_operator_access.cb"
 run = { exit = 0 }
 
 [string_view_equality]
+proofs = ["stdlib-stringview-construction", "stdlib-stringview-comparison"]
 source = "string_view_equality.cb"
 run = { exit = 0 }

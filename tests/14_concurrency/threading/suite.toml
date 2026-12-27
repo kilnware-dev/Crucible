@@ -1,16 +1,20 @@
 [stop]
+proofs = ["stdlib-cancellation-state", "stdlib-cancellation-callback"]
 source = "stop.cb"
 run = { exit = 0 }
 
 [join]
+proofs = ["stdlib-thread-join-destruction"]
 source = "join.cb"
 run = { exit = 0 }
 
 [token_lifetime]
+proofs = ["stdlib-cancellation-state"]
 source = "token_lifetime.cb"
 run = { exit = 0 }
 
 [explicit_join_detach]
+proofs = ["stdlib-thread-explicit-release"]
 source = "explicit_join_detach.cb"
 platforms = ["win32"]
 run = { exit = 0 }

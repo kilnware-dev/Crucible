@@ -1,4 +1,5 @@
 [attribute_for_runtime_shadow]
+proofs = ["attribute-runtime-binding-rejected"]
 source = "for_runtime_shadow.cb"
 reject = { code = "CAT1007", message = "attribute expression depends on a lexical runtime or template binding" }
 
@@ -7,13 +8,16 @@ source = "for_scope_ends.cb"
 run = { exit = 0 }
 
 [attribute_alpha_duplicate]
+proofs = ["attribute-redeclaration-duplicate"]
 source = "alpha_duplicate.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "duplicate attribute key on the same semantic entity" }
 
 [attribute_alpha_call]
+proofs = ["attribute-different-keys-compose"]
 source = "alpha_call.cb"
 run = { exit = 0 }
 
 [attribute_alpha_distinct_positions]
+proofs = ["attribute-same-key-distinct-identity"]
 source = "alpha_distinct.cb"
 run = { exit = 0 }

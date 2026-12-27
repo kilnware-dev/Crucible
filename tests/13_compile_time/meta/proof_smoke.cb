@@ -1,0 +1,28 @@
+namespace settings { meta const usize count = 3; }
+meta const i32 number = 7;
+class pair { i32 first; i32 second; }
+template<typename T> fn size(T value) -> usize { return #sizeof(T); }
+concept Absent { typename never::Missing; }
+meta if (Absent) {
+    include "must_not_exist.cb";
+} else if (!Absent) {
+    fn selected() -> i32 { return number; }
+} else if (!Absent) {
+    include "must_not_exist.cb";
+}
+fn inferred() -> var ! var {
+    meta if (false) {
+        missing();
+        return true;
+        raise (i32)2;
+    }
+    return selected();
+}
+fn main(i32 argc, char** argv) -> i32 {
+    i32 n = 0;
+    if (size(n) != 4 || #sizeof(u64) != 8 || #sizeof(i32[settings::count]) != 12) return 1;
+    if (#alignof(i32) == 0 || #sizeof(pair) < 8 || #sizeof(pair) % #alignof(pair) != 0) return 2;
+    i32 value = inferred();
+    if (value != 7) return 3;
+    return 0;
+}

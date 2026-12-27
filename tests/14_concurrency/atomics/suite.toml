@@ -1,4 +1,5 @@
 [operations]
+proofs = ["stdlib-atomic-values"]
 source = "operations.cb"
 run = { exit = 0 }
 
@@ -8,5 +9,6 @@ source = "invalid_type.cb"
 reject = "CAT1006"
 
 [wrapping]
+proofs = ["stdlib-atomic-wrapping"]
 source = "wrapping.cb"
 run = { exit = 0 }

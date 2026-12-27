@@ -59,6 +59,7 @@ source = "vector_explicit_string_transfer.cb"
 run = { exit = 0 }
 
 [unique_owner]
+proofs = ["stdlib-unique-relocation", "stdlib-unique-factory"]
 source = "unique.cb"
 run = { exit = 0 }
 
@@ -73,6 +74,7 @@ source = "string_append_alias_terminator.cb"
 run = { exit = 0 }
 
 [unique_reset]
+proofs = ["stdlib-unique-reset"]
 source = "unique_reset.cb"
 run = { exit = 0 }
 

@@ -1,0 +1,44 @@
+template<typename T> class Box { T value; }
+using Alias = i32;
+fn read_box(Box<i32>& value) -> i32 { return value.value; }
+template<typename T, usize N> class Vec;
+template<typename U> class Vec<U,3>;
+template<typename V> class Vec<V,3> { V[3] values; }
+template<> class Vec<i32,3> { i32 selected; }
+template<typename T, usize N> class Storage { T[N] elements; fn count(this) -> usize { return N; } }
+template<typename T> using Two = Storage<T,2>;
+template<typename A, typename B> class Pair { i32 fallback; }
+template<typename T> class Pair<T,T> { i32 repeated; }
+template<typename T> class Pair<T*,T*> { i32 pointer; }
+template<typename T> class Pair<Box<T>,T> { i32 nested; }
+template<char* text> class text_tag {}
+fn same(text_tag<"lex">& value) -> i32 { return 1; }
+fn distinct(text_tag<"a">& value) -> i32 { return 2; }
+fn distinct(text_tag<"a\0b">& value) -> i32 { return 3; }
+template<char* binding> class option { i32 #identifier(binding); }
+template<typename T> fn next() -> i32 { shared i32 counter = 0; return ++counter; }
+fn main(i32 argc, char** argv) -> i32 {
+    Box<Alias> box;
+    box.value = 6;
+    if (read_box(box) != 6) return 1;
+    Vec<i32,0x3> explicit_value;
+    explicit_value.selected = 8;
+    Vec<f32,3> partial;
+    partial.values[2] = 3.0;
+    if (explicit_value.selected != 8 || partial.values[2] != 3.0) return 2;
+    Two<i32> storage;
+    if (storage.count() != 2 || #sizeof(Two<i32>) < #sizeof(i32[2])) return 3;
+    Pair<i32,f32> generic; generic.fallback = 4;
+    Pair<i32,i32> repeated; repeated.repeated = 5;
+    Pair<i32*,i32*> pointer; pointer.pointer = 6;
+    Pair<Box<i32>,i32> nested; nested.nested = 7;
+    if (generic.fallback != 4 || repeated.repeated != 5 || pointer.pointer != 6 || nested.nested != 7) return 4;
+    text_tag<"\154ex"> escaped;
+    text_tag<"a"> a;
+    text_tag<"a\0b"> b;
+    if (same(escaped) != 1 || distinct(a) != 2 || distinct(b) != 3) return 5;
+    option<"binding"> generated;
+    generated.binding = 9;
+    if (generated.binding != 9 || next<i32>() != 1 || next<Alias>() != 2 || next<i64>() != 1) return 6;
+    return 0;
+}

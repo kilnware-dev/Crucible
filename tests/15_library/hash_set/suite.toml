@@ -1,11 +1,14 @@
 [hash_set]
+proofs = ["stdlib-set-list-copy", "stdlib-set-operations"]
 source = "main.cb"
 run = { exit = 0 }
 
 [copy_failure]
+proofs = ["stdlib-set-list-copy"]
 source = "copy_failure.cb"
 run = { exit = 0 }
 
 [noncopyable_list]
+proofs = ["stdlib-set-list-copy"]
 source = "noncopyable_list.cb"
 reject = { code = "CAT1006", message = "implicit copy is unavailable" }

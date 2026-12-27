@@ -1,22 +1,27 @@
 [template_matching_deduction]
+proofs = ["ordinary-template-deduction"]
 source = "template_matching_deduction.cb"
 run = { exit = 0 }
 
 [template_transitive_specialization]
+proofs = ["ordinary-template-deduction"]
 source = "transitive_specialization/main.cb"
 run = { exit = 0 }
 
 [template_multiple_parameters]
+proofs = ["ordinary-template-deduction"]
 source = "multiple_parameters/main.cb"
 run = { exit = 0 }
 
 [template_multiple_specializations]
+proofs = ["ordinary-template-deduction"]
 source = "multiple_specializations/main.cb"
 run = { exit = 0 }
 
 [template_conflicting_deduction]
+proofs = ["conflicting-template-deduction"]
 source = "conflicting_deduction/main.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "no visible overload of 'same_type' matches these arguments" }
 
 [template_recursive_specialization]
 source = "recursive_specialization/main.cb"
@@ -27,6 +32,7 @@ source = "usage_site_lookup/main.cb"
 run = { exit = 0 }
 
 [template_literal_and_typed]
+proofs = ["template-contextual-argument"]
 source = "literal_and_typed/main.cb"
 run = { exit = 0 }
 
@@ -35,6 +41,7 @@ source = "member_template_pointer_lookup/main.cb"
 run = { exit = 0 }
 
 [generic_constructor]
+proofs = ["generic-constructor-operator"]
 source = "generic_constructor.cb"
 run = { exit = 0 }
 
@@ -47,170 +54,212 @@ source = "member_alias_private.cb"
 reject = "CAT1006"
 
 [direct_union_duplicate]
+proofs = ["tagged-union-duplicate-alternative"]
 source = "union_duplicate.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "duplicate tagged-union alternative" }
 
 [specialization_identity]
+proofs = ["template-identity-alias"]
 source = "specialization_identity.cb"
 run = { exit = 0 }
 
 [pack_cardinality]
+proofs = ["pack-cardinality"]
 source = "pack_cardinality.cb"
 run = { exit = 0 }
 
 [pack_indexing]
+proofs = ["pack-indexing"]
 source = "pack_indexing.cb"
 run = { exit = 0 }
 
 [default_arguments]
+proofs = ["template-default-type"]
 source = "default_arguments.cb"
 run = { exit = 0 }
 
 [pack_index_out_of_bounds]
+proofs = ["pack-index-invalid"]
 source = "pack_index_out_of_bounds.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "type pack index is out of bounds; while instantiating invalid<<unknown>>" }
 
 [class_specializations]
+proofs = ["class-specialization-best"]
 source = "class_specializations.cb"
 run = { exit = 0 }
 
 [class_specialization_ambiguity]
+proofs = ["class-specialization-ambiguous"]
 source = "class_specialization_ambiguity.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "ambiguous class template specialization" }
 
 [class_specialization_incomplete]
+proofs = ["class-specialization-incomplete"]
 source = "class_specialization_incomplete.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "selected class definition is incomplete" }
 
 [value_class_arguments]
+proofs = ["value-argument-array-bound"]
 source = "value_class_arguments.cb"
 run = { exit = 0 }
 
 [class_specialization_ordering]
+proofs = ["class-specialization-best"]
 source = "class_specialization_ordering.cb"
 run = { exit = 0 }
 
 [class_specialization_constraints]
+proofs = ["class-specialization-constrained"]
 source = "class_specialization_constraints.cb"
 run = { exit = 0 }
 
 [class_specialization_redeclaration]
+proofs = ["class-specialization-redeclare"]
 source = "class_specialization_redeclaration.cb"
 run = { exit = 0 }
 
 [class_specialization_primary_constraint]
+proofs = ["class-primary-constraint"]
 source = "class_specialization_primary_constraint.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "primary class constraint is not satisfied" }
 
 [alias_arrays]
+proofs = ["template-alias-shape"]
 source = "alias_arrays.cb"
 run = { exit = 0 }
 
 [class_specialization_namespace_constraint]
+proofs = ["class-specialization-constrained"]
 source = "class_specialization_namespace_constraint.cb"
 run = { exit = 0 }
 
 [contextual_arguments]
+proofs = ["template-contextual-argument"]
 source = "contextual_arguments.cb"
 run = { exit = 0 }
 
 [pointer_ordering]
+proofs = ["pointer-pattern-preferred"]
 source = "pointer_ordering.cb"
 run = { exit = 0 }
 
 [function_parameter_pack]
+proofs = ["function-pack-forwarding", "function-parameter-pack-expansion"]
 source = "function_parameter_pack.cb"
 run = { exit = 0 }
 
 [bare_parameter_rejected]
+proofs = ["template-typename-required"]
 source = "bare_parameter_rejected.cb"
-reject = "CAT1003"
+reject = { code = "CAT1003", message = "type parameter requires typename" }
 
 [generic_operator]
+proofs = ["generic-constructor-operator"]
 source = "generic_operator.cb"
 run = { exit = 0 }
 
 [explicit_function_specialization]
+proofs = ["function-specialization-match"]
 source = "explicit_function_specialization.cb"
 run = { exit = 0 }
 
 [untyped_identity_rejected]
+proofs = ["template-untyped-argument-rejected"]
 source = "untyped_identity_rejected.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "no visible overload of 'identity' matches these arguments" }
 
 [pack_patterns]
+proofs = ["pack-expansion-pattern"]
 source = "pack_patterns.cb"
 run = { exit = 0 }
 
 [pack_value_index]
+proofs = ["pack-indexing"]
 source = "pack_value_index.cb"
 run = { exit = 0 }
 
 [pack_function_patterns]
+proofs = ["function-pack-forwarding"]
 source = "pack_function_patterns.cb"
 run = { exit = 0 }
 
 [pack_zip]
+proofs = ["pack-zip"]
 source = "pack_zip.cb"
 run = { exit = 0 }
 
 [pack_zip_mismatch]
+proofs = ["pack-zip-mismatch"]
 source = "pack_zip_mismatch.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "pack expansion lengths disagree" }
 
 [pack_nonfinal_class]
+proofs = ["pack-class-final"]
 source = "pack_nonfinal_class.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "a class template parameter pack must be last" }
 
 [pack_default_rejected]
+proofs = ["pack-no-default"]
 source = "pack_default_rejected.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "parameter packs cannot have defaults" }
 
 [pack_unexpanded]
+proofs = ["pack-unexpanded-rejected"]
 source = "pack_unexpanded.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "template argument does not provide a type" }
 
 [pack_nontrailing_deduction]
+proofs = ["function-pack-nontrailing"]
 source = "pack_nontrailing_deduction.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "no visible overload of 'invalid' matches these arguments" }
 
 [pack_literal_deduction]
+proofs = ["function-pack-literal"]
 source = "pack_literal_deduction.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "no visible overload of 'count' matches these arguments" }
 
 [generic_constructor_rejected]
+proofs = ["generic-arity-rejected"]
 source = "generic_constructor_rejected.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "no visible member function 'Object::Object' accepts 2 argument(s)" }
 
 [generic_operator_rejected]
+proofs = ["generic-selected-body-error"]
 source = "generic_operator_rejected.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "no matching conversion function; while instantiating Number::operator+<Number>" }
 
 [explicit_function_specialization_mismatch]
+proofs = ["function-specialization-signature"]
 source = "explicit_function_specialization_mismatch.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "explicit function specialization does not match a primary template signature" }
 
 [explicit_class_specialization_duplicate]
+proofs = ["class-specialization-duplicate"]
 source = "explicit_class_specialization_duplicate.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "duplicate explicit class specialization definition" }
 
 [pack_base_and_initializer]
+proofs = ["pack-expansion-pattern"]
 source = "pack_base_and_initializer.cb"
 run = { exit = 0 }
 
 [pack_following_deduced_parameter]
+proofs = ["function-pack-following-deduced"]
 source = "pack_following_deduced_parameter.cb"
 run = { exit = 0 }
 
 [pack_class_pattern_deduction]
+proofs = ["pack-class-pattern-deduction"]
 source = "pack_class_pattern_deduction.cb"
 run = { exit = 0 }
 
 [pack_conflicting_deduction]
+proofs = ["pack-conflicting-deductions"]
 source = "pack_conflicting_deduction.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "no visible overload of 'same' matches these arguments" }
 
 [nested_template_diagnostic]
+proofs = ["generic-selected-body-error"]
 source = "nested.cb"
 reject = { code = "CAT1006", message = "while instantiating outer<i32>" }
 
@@ -259,26 +308,31 @@ source = "class_value_pack_specialization.cb"
 run = { exit = 0 }
 
 [class_pack_specialization_ambiguity]
+proofs = ["class-specialization-ambiguous"]
 source = "class_pack_specialization_ambiguity.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "ambiguous class template specialization" }
 
 [class_pack_specialization_missing_deduction]
+proofs = ["class-specialization-pack-deducibility"]
 source = "class_pack_specialization_missing_deduction.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "class specialization has a nondeducible parameter" }
 
 [class_pack_specialization_duplicate_empty]
+proofs = ["class-specialization-duplicate"]
 source = "class_pack_specialization_duplicate_empty.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "duplicate explicit class specialization definition" }
 
 [value_argument_representation]
 source = "value_argument_representation.cb"
 run = { exit = 0 }
 
 [string_value_argument]
+proofs = ["string-template-content-identity", "string-value-template-argument"]
 source = "string_value_argument.cb"
 run = { exit = 0 }
 
 [string_value_specialization]
+proofs = ["string-template-content-identity"]
 source = "string_value_specialization.cb"
 run = { exit = 0 }
 
@@ -287,66 +341,79 @@ source = "string_value_mutable_reject.cb"
 reject = "CAT1006"
 
 [string_value_type_reject]
+proofs = ["string-template-type-kind"]
 source = "string_value_type_reject.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "value template argument is not a type" }
 
 [string_value_runtime_reject]
+proofs = ["string-template-runtime-rejected"]
 source = "string_value_runtime_reject.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "expected a compile-time constant template argument" }
 
 [identifier_splice]
+proofs = ["generated-identifier-use"]
 source = "identifier_splice.cb"
 run = { exit = 0 }
 
 [identifier_splice_invalid]
+proofs = ["generated-identifier-invalid"]
 source = "identifier_splice_invalid.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "identifier splice must form exactly one non-keyword identifier" }
 
 [identifier_splice_duplicate]
+proofs = ["generated-identifier-collision"]
 source = "identifier_splice_duplicate.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "duplicate data member name" }
 
 [identifier_literal_duplicate]
+proofs = ["generated-identifier-collision"]
 source = "identifier_literal_duplicate.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "duplicate data member name" }
 
 [meta_iteration]
+proofs = ["meta-type-pack-expansion"]
 source = "meta_iteration.cb"
 run = { exit = 0 }
 
 [meta_iteration_scalar]
+proofs = ["meta-type-pack-required"]
 source = "meta_iteration_scalar.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "meta iteration requires a type parameter pack; while instantiating invalid<i32>" }
 
 [meta_iteration_value_pack]
 source = "meta_iteration_value_pack.cb"
 reject = "CAT1006"
 
 [meta_iteration_scope]
+proofs = ["meta-iteration-binding-scope"]
 source = "meta_iteration_scope.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "undefined type 'item_t'; while instantiating invalid<<unknown>>" }
 
 [meta_iteration_break]
 source = "meta_iteration_break.cb"
 reject = "CAT1006"
 
 [pack_countof_scalar_bound]
+proofs = ["meta-count-pack-required"]
 source = "pack_countof_scalar_bound.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "#countof requires a bound template parameter pack; while instantiating invalid<i32>" }
 
 [string_value_conversion]
 source = "string_value_conversion.cb"
 run = { exit = 0 }
 
 [value_parameter_numeric_conversion_reject]
+proofs = ["value-parameter-concrete-conversion"]
 source = "value_parameter_numeric_conversion_reject.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "returned value has the wrong type: expected i32, got u32; while instantiating get<u32>" }
 
 [string_value_mutability_conversion_reject]
+proofs = ["string-template-readonly"]
 source = "string_value_mutability_conversion_reject.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "returned value has the wrong type: expected mut char*, got char*; while instantiating get<char*>" }
 
 [shared_specialization_identity]
+proofs = ["independent-shared-specializations"]
 source = "shared_specialization_identity.cb"
 run = { exit = 0 }
 
@@ -355,18 +422,22 @@ source = "shared_specialization_retry.cb"
 run = { exit = 0, stdout = "attempt\nattempt\nconstructed\nmain done\ndestroyed\n" }
 
 [shared_specialization_readonly]
+proofs = ["shared-readonly-binding"]
 source = "shared_specialization_readonly.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "increment through immutable designation; while instantiating invalid<i32>" }
 
 [contextual_meta_boolean_deduction]
+proofs = ["template-contextual-argument"]
 source = "contextual_meta_boolean_deduction.cb"
 run = { exit = 0 }
 
 [untyped_scalar_deduction_reject]
+proofs = ["template-untyped-argument-rejected"]
 source = "untyped_scalar_deduction_reject.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "no visible overload of 'identity' matches these arguments" }
 
 [value_defaults]
+proofs = ["value-template-dependent-default", "omitted-template-default-list"]
 source = "value_defaults.cb"
 run = { exit = 0 }
 
@@ -379,10 +450,12 @@ source = "bool_default_numeric_reject.cb"
 reject = "CAT1006"
 
 [value_default_pack_reject]
+proofs = ["pack-no-default"]
 source = "value_default_pack_reject.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "parameter packs cannot have defaults" }
 
 [dependent_result]
+proofs = ["dependent-operation-result-visible"]
 source = "dependent_result/main.cb"
 run = { exit = 0 }
 
@@ -391,22 +464,26 @@ source = "initializer_list_type.cb"
 run = { exit = 0 }
 
 [initializer_list_void]
+proofs = ["initializer-list-object-element"]
 source = "initializer_list_void.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "initializer_list requires an object element type" }
 
 [initializer_list_reference]
+proofs = ["initializer-list-object-element"]
 source = "initializer_list_reference.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "initializer_list requires an object element type" }
 
 [initializer_list_readonly]
+proofs = ["list-readonly"]
 source = "initializer_list_readonly.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "assignment through immutable designation" }
 
 [initializer_list_mismatch]
 source = "initializer_list_mismatch.cb"
 reject = "CAT1006"
 
 [initializer_list_default_copy]
+proofs = ["initializer-list-copy-same-type"]
 source = "initializer_list_default_copy.cb"
 run = { exit = 0 }
 
@@ -415,5 +492,21 @@ source = "initializer_list_local_backing.cb"
 reject = "CAT1006"
 
 [initializer_list_copy_mismatch]
+proofs = ["initializer-list-copy-type-mismatch"]
 source = "initializer_list_copy_mismatch.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "initializer_list copy requires the same element type" }
+
+[proof_smoke]
+proofs = ["ordinary-template-deduction", "template-contextual-argument", "pointer-pattern-preferred", "template-default-type", "function-specialization-match", "generic-constructor-operator"]
+source = "proof_smoke.cb"
+run = { exit = 0 }
+
+[proof_specialization_smoke]
+proofs = ["template-identity-alias", "value-argument-array-bound", "template-alias-shape", "class-specialization-best", "class-specialization-redeclare", "string-template-content-identity", "generated-identifier-use", "independent-shared-specializations", "string-value-template-argument"]
+source = "proof_specialization_smoke.cb"
+run = { exit = 0 }
+
+[proof_pack_smoke]
+proofs = ["pack-cardinality", "pack-indexing", "pack-zip", "function-pack-forwarding", "meta-type-pack-expansion", "function-parameter-pack-expansion"]
+source = "proof_pack_smoke.cb"
+run = { exit = 0 }

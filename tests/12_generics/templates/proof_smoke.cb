@@ -1,0 +1,31 @@
+template<typename T> fn identity(T value) -> T { return value; }
+template<typename T> fn relay(T value) -> T { return identity(value); }
+template<typename T> fn same(T a, T b) -> T { return b; }
+template<typename T, typename U> fn select_first(T a, U b) -> T { return a; }
+template<typename T = i32> fn default_value() -> T { return T(); }
+template<typename T = i32> fn choose_default(T value) -> T { return value; }
+template<typename T> fn choose(T value) -> i32 { return 1; }
+template<typename T> fn choose(T* value) -> i32 { return 2; }
+template<typename T> fn special(T value) -> i32 { return 1; }
+template<> fn special<i32>(i32 value) -> i32 { return 2; }
+class number {
+    i32 n;
+    template<typename T> fn number(T input) { this.n = (i32)input; }
+    template<typename T> fn operator+(this, T rhs) -> i32 { return this.n + (i32)rhs; }
+}
+fn main(i32 argc, char** argv) -> i32 {
+    i32 narrow = 6;
+    i64 wide = 4294967297;
+    bool truth = true;
+    if (identity(narrow) != 6 || relay(wide) != wide || same(wide, wide) != wide) return 1;
+    if (select_first(wide, truth) != wide || select_first(narrow, wide) != 6) return 2;
+    if (same(wide, 9) != 9 || identity<i64>(7) != 7 || !identity(2 < 5)) return 3;
+    if (default_value() != 0 || choose_default(wide) != wide) return 4;
+    if (choose(&narrow) != 2 || choose(narrow) != 1) return 5;
+    if (special(narrow) != 2 || special(wide) != 1) return 6;
+    number n(narrow);
+    if (n.n != 6 || n + (i64)3 != 9) return 7;
+    var callback = [] template<typename T>(T x, T y) -> T { return x; };
+    if (callback(wide, 3) != wide) return 8;
+    return 0;
+}

@@ -1,0 +1,24 @@
+#[ "namespace": 1] namespace settings {
+    #[ "constant": 1] meta const i32 number = 7;
+    #[ "alias": number] using item = i32;
+    #[ "concept": true] concept present { typename item; }
+    #[ "tag": 1] class record;
+    #[ "definition": 2] class record {
+        #[ "field": 1] i32 number;
+    }
+    #[ "prototype": 1] fn value(i32 number) -> i32;
+    #[ "body": 2] fn value(i32 number) -> i32 { return number; }
+}
+#[ "a": 1]
+#[ "a\0b": 2]
+#[ 1/2: true]
+#[ 1: false]
+fn f() -> i32 { return 9; }
+#[ "forward": 1] template<typename T> fn identity(T value) -> T;
+#[ "definition": 2] template<typename U> fn identity(U other) -> U { return other; }
+fn main(i32 argc, char** argv) -> i32 {
+    settings::record value;
+    value.number = settings::value(7);
+    if (identity(value.number) != 7 || f() != 9) return 1;
+    return 0;
+}
