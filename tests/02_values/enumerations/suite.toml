@@ -105,3 +105,23 @@ run = { exit = 0 }
 [enum_fractional_literal_rejected]
 source = "enum_fractional_literal_rejected.cb"
 reject = "CAT1006"
+
+[enum_bitfield_opt_in]
+source = "enum_bitfield/main.cb"
+run = { exit = 0 }
+
+[enum_bitfield_unimported]
+source = "enum_bitfield/unimported.cb"
+reject = "CAT1009"
+
+[enum_bitfield_cross]
+source = "enum_bitfield/cross.cb"
+reject = "CAT1006"
+
+[enum_bitfield_unimported_value]
+source = "enum_bitfield/unimported_value.cb"
+reject = "CAT1009"
+
+[nondependent_specialization_not_visible]
+source = "nondependent_specialization/main.cb"
+reject = "CAT1009"

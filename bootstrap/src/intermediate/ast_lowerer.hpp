@@ -46,6 +46,7 @@ private:
     Program& program;
     std::stop_token cancellation;
     SourceSpan instantiation_lookup{};
+    std::span<const SourceSpan> dependent_formation_context{};
     std::span<const TemplateArgument> active_dependent_arguments{};
     struct DependentArgumentsGuard {
         std::span<const TemplateArgument>& slot;
@@ -54,7 +55,17 @@ private:
             : slot(slot), previous(slot) { slot = next; }
         ~DependentArgumentsGuard() { slot = previous; }
     };
-    bool dependent_class_visible(Class::ID id) const;
+    struct FormationContextGuard {
+        std::span<const SourceSpan>& slot;
+        std::span<const SourceSpan> previous;
+        FormationContextGuard(std::span<const SourceSpan>& slot, std::span<const SourceSpan> next)
+            : slot(slot), previous(slot) { slot = next; }
+        ~FormationContextGuard() { slot = previous; }
+    };
+    std::vector<SourceSpan> formation_context(SourceSpan span) const;
+    bool dependent_class_visible(Class::ID id, SourceSpan use) const;
+    void record_dependent_class(Class::ID id, SourceSpan use);
+    void record_dependent_result(Type type, SourceSpan use);
     struct LookupGuard {
         SourceSpan& slot;
         SourceSpan previous;
@@ -67,6 +78,18 @@ private:
     }
     std::pair<InstanceRequest::ID, bool> request_instance(InstanceKey key, SourceSpan span = {});
     bool alias_is_visible(const frontend::ast::TypeAlias& alias, SourceSpan span) const;
+    bool type_syntax_depends_on_parameters(frontend::ast::Type::ID type, TypeSubstitution substitution) const;
+    bool specialization_visible_at_formation(frontend::ast::Declaration::ID declaration) const;
+    core::Result<std::optional<Type>> resolve_member_class(Type owner, IdentifierTable::Symbol member,
+        SourceSpan span, bool require_definition, bool dependent_owner = false);
+    struct DependentMemberClass {
+        Class::ID id;
+        SourceSpan formation;
+        SourceSpan lexical_scope;
+    };
+    std::vector<DependentMemberClass> dependent_member_classes;
+    bool selected_member_alias_visible(const frontend::ast::TypeAlias& alias,
+        const ClassDefinition& owner, SourceSpan span, bool dependent_owner) const;
     struct LambdaCapture {
         frontend::ast::expr::Lambda::Capture syntax;
         Type storage_type;
@@ -80,7 +103,8 @@ private:
     };
     struct LambdaClosure {
         Class::ID type;
-        Function::ID enclosing;
+        SourceSpan enclosing_lookup;
+        bool enclosing_readonly_receiver{};
         frontend::ast::Expression::ID expression;
         std::vector<LambdaCapture> captures;
         std::vector<frontend::ast::TemplateParameterList::Parameter> enclosing_parameters;
@@ -88,14 +112,20 @@ private:
         frontend::ast::decl::Class::ID owner;
         std::vector<std::pair<IdentifierTable::Symbol, bool>> mutabilities;
         std::vector<LambdaInstance> instances;
+        std::vector<std::pair<IdentifierTable::Symbol, usize>> meta_expansion_path;
     };
     std::deque<LambdaClosure> lambda_closures;
     core::Result<Value::ID> lower_union_initializer(FunctionBuild& build, frontend::ast::Expression::ID expression, Type target);
     core::Result<Value::ID> lower_expression_body(FunctionBuild& build, frontend::ast::Expression::ID expression, Type expected);
+    core::Result<Value::ID> lower_initializer_list(FunctionBuild& build, frontend::ast::Expression::ID expression, Type expected);
+    std::optional<usize> initializer_list_conversion_rank(FunctionBuild& caller, frontend::ast::Expression::ID expression, Type target);
+    core::Result<Type> array_type(Type element, usize count, SourceSpan use_span);
+    Value::ID allocate_construction_storage(FunctionBuild& build, Type type, SourceSpan span, bool failure_storage = false);
     core::Result<Value::ID> lower_associated_block(FunctionBuild& build, frontend::ast::Expression::ID expression);
     void consume_associated_value(FunctionBuild& build, Value::ID value, SourceSpan span);
-    Value::ID register_lambda_temporary(FunctionBuild& build, Type type, Value::ID address, SourceSpan span);
-    core::Result<void> cleanup_lambda_temporaries(FunctionBuild& build, SourceSpan span, bool clear);
+    Value::ID register_expression_temporary(FunctionBuild& build, Type type, Value::ID address, SourceSpan span);
+    core::Result<void> cleanup_expression_temporary(FunctionBuild& build, const FunctionBuild::ExpressionTemporary& temporary, SourceSpan span);
+    core::Result<void> cleanup_expression_temporaries(FunctionBuild& build, SourceSpan span, bool clear);
     const LambdaClosure* find_lambda(Type type) const;
     LambdaClosure* find_lambda(Type type);
     core::Result<Value::ID> lower_lambda(FunctionBuild& build, frontend::ast::Expression::ID expression);
@@ -115,12 +145,17 @@ private:
     struct ClassSelection {
         frontend::ast::decl::Class::ID primary, selected;
         std::vector<TemplateArgument> arguments, bindings;
+        bool formation_selected{};
     };
     std::vector<ClassSelection> class_selections;
     core::Result<ClassSelection> select_class_specialization(frontend::ast::decl::Class::ID primary,
-        const std::vector<TemplateArgument>& arguments, SourceSpan span);
+        const std::vector<TemplateArgument>& arguments, SourceSpan span, bool dependent);
     core::Result<TemplateArgument> resolve_value_argument(frontend::ast::Type::ID syntax,
         Type expected, TypeSubstitution substitution, SourceSpan span);
+    core::Result<TemplateArgument> resolve_value_argument(frontend::ast::Type::ID syntax,
+        Type expected, TypeSubstitution substitution, SourceSpan span, bool default_argument);
+    core::Result<TemplateArgument> resolve_template_default(const frontend::ast::TemplateParameterList::Parameter& parameter,
+        TypeSubstitution substitution);
     const ClassSelection* selected_class(frontend::ast::decl::Class::ID declaration,
         std::span<const TemplateArgument> bindings) const;
     core::Result<void> index_class_identities();
@@ -160,14 +195,41 @@ private:
     core::Result<void> lower_return(FunctionBuild& build, frontend::ast::Expression::ID expression, SourceSpan span);
     core::Result<void> lower_statement(FunctionBuild& build, frontend::ast::Statement::ID statement);
     core::Result<void> lower_variable(FunctionBuild& build, const frontend::ast::decl::Variable& variable, SourceSpan span);
+    core::Result<void> lower_variable_body(FunctionBuild& build, const frontend::ast::decl::Variable& variable, SourceSpan span);
     core::Result<void> lower_shared_variable(FunctionBuild& build, const frontend::ast::decl::Variable& variable, SourceSpan span);
     core::Result<void> lower_global_variables();
-    struct EvaluatedConstant { Type type; std::string integer; };
+    struct EvaluatedConstant { Type type; std::string integer; std::optional<PointerConstant> pointer; };
+    usize constant_operator_depth{};
+    core::Result<std::optional<EvaluatedConstant>> lookup_enum_constant(IdentifierTable::Symbol name,
+        IdentifierTable::Symbol enclosing, SourceSpan span);
+    core::Result<EvaluatedConstant> evaluate_constant_operator(frontend::Token::Kind operation,
+        std::span<const EvaluatedConstant> operands, IdentifierTable::Symbol enclosing, SourceSpan span);
+
     std::vector<std::optional<EvaluatedConstant>> constant_values;
     std::vector<bool> evaluating_constants;
     core::Result<std::optional<usize>> lookup_constant(IdentifierTable::Symbol name, IdentifierTable::Symbol enclosing, SourceSpan span);
     core::Result<EvaluatedConstant> evaluate_constant(usize index);
+    core::Result<usize> pack_cardinality(IdentifierTable::Symbol name,
+        TypeSubstitution substitution, SourceSpan span) const;
+    core::Result<EvaluatedConstant> evaluate_constant_expression(frontend::ast::Expression::ID expression,
+        Type target, IdentifierTable::Symbol enclosing, TypeSubstitution substitution, SourceSpan span, SourceSpan dependent_lookup = {},
+        std::span<const std::pair<IdentifierTable::Symbol, EvaluatedConstant>> locals = {});
+    core::Result<IdentifierTable::Symbol> evaluate_identifier(frontend::ast::Expression::ID expression,
+        IdentifierTable::Symbol enclosing, TypeSubstitution substitution, SourceSpan span);
     core::Result<void> validate_constants();
+    // Program/thread storage belongs to the semantic specialization, not to
+    // a separately lowered implementation of its body at a lookup use site.
+    struct SharedStorage {
+        frontend::ast::Declaration::ID function;
+        SourceSpan declaration;
+        std::vector<TemplateArgument> arguments;
+        std::vector<std::pair<IdentifierTable::Symbol, bool>> mutabilities;
+        std::vector<std::pair<IdentifierTable::Symbol, usize>> meta_expansion_path;
+        bool readonly_receiver{};
+        usize guard_slot{};
+        usize value_slot{};
+    };
+    std::vector<SharedStorage> shared_storage;
     core::Result<void> promote_program_storage(FunctionBuild& build, LocalBinding& binding, usize slot, SourceSpan span,
         bool thread_local_storage = false);
     Value::ID global_address(FunctionBuild& build, usize slot, Type type, SourceSpan span);
@@ -181,7 +243,7 @@ private:
         const frontend::ast::decl::Function& constructor, TypeSubstitution substitution,
         Function::ID callee, std::vector<Value::ID> arguments, Type result_type, bool placement, SourceSpan span);
     core::Result<Value::ID> lower_class_constructor_call(FunctionBuild& build,
-        const frontend::ast::expr::Call& call, SourceSpan span);
+        const frontend::ast::expr::Call& call, SourceSpan span, std::optional<Type> resolved = {});
     core::Result<Value::ID> lower_member_call(FunctionBuild& build,
         const frontend::ast::expr::Call& call, SourceSpan span, Type constructed = {}, Value::ID destination = {},
         Type construction_result = {}, bool placement = false,
@@ -196,7 +258,7 @@ private:
     core::Result<Value::ID> lower_result_dispatch(FunctionBuild& build,
         const frontend::ast::expr::ResultDispatch& dispatch, SourceSpan span, Type expected = {});
     core::Result<void> lower_yield(FunctionBuild& build, frontend::ast::Expression::ID expression, SourceSpan span);
-    core::Result<void> emit_dispatch_yield(FunctionBuild& build, Value::ID value, SourceSpan span);
+    core::Result<void> emit_dispatch_yield(FunctionBuild& build, Value::ID value, SourceSpan span, bool finish_expression = false);
     void free_failure_storage(FunctionBuild& build, Value::ID address, SourceSpan span);
     core::Result<Value::ID> dispatch_result(FunctionBuild& build, const frontend::ast::expr::ResultDispatch& dispatch, Value::ID result, SourceSpan span, Type expected = {});
     core::Result<Value::ID> lower_result_payload(FunctionBuild& build, Value::ID result,
@@ -224,7 +286,9 @@ private:
     core::Result<Value::ID> copy_for_value(FunctionBuild& build, Value::ID value, SourceSpan span);
     core::Result<LValue> relocate_location(FunctionBuild& build, frontend::ast::Expression::ID operand);
     core::Result<void> complete_class(Type type, SourceSpan span);
+    core::Result<void> destroy_local_binding(FunctionBuild& build, const LocalBinding& binding, SourceSpan span);
     core::Result<void> lower_scope_destruction(FunctionBuild& build, usize first_scope, SourceSpan span);
+    core::Result<void> lower_transfer_destruction(FunctionBuild& build, usize first_scope, usize first_temporary, SourceSpan span);
     core::Result<void> propagate_result_alternative(FunctionBuild& build, Value::ID result,
         Type result_type, usize alternative_index, SourceSpan span);
     core::Result<Value::ID> lower_unary_expression(FunctionBuild& build, frontend::ast::Expression::ID expression, Type expected);
@@ -234,18 +298,29 @@ private:
     core::Result<Value::ID> lower_expression_raw(FunctionBuild& build, frontend::ast::Expression::ID expression, Type expected);
     core::Result<Value::ID> lower_expression(FunctionBuild& build, frontend::ast::Expression::ID expression,
                                              Type expected = Type{});
-    core::Result<std::optional<Value::ID>> lower_class_subscript(FunctionBuild& build, frontend::ast::Expression::ID expression);
+    // Either an existing designation or a once-evaluated rvalue receiver.
+    // Raw pointer/array indexing reuses the same receiver if no overload applies.
+    struct SubscriptReceiver {
+        std::optional<LValue> designation;
+        Value::ID evaluated{};
+    };
+    core::Result<std::optional<Value::ID>> lower_class_subscript(FunctionBuild& build, frontend::ast::Expression::ID expression,
+        SubscriptReceiver& receiver);
     core::Result<LValue> operator_receiver(FunctionBuild& build, Value::ID value, SourceSpan span);
     core::Result<Value::ID> lower_pointer_operator(FunctionBuild& build, Value::ID value, const char* name, SourceSpan span);
     core::Result<Value::ID> lower_dereference(FunctionBuild& build, Value::ID value, SourceSpan span);
     core::Result<LValue> lower_arrow_receiver(FunctionBuild& build, frontend::ast::Expression::ID expression, SourceSpan span);
     core::Result<Value::ID> read_designation(FunctionBuild& build, Value::ID value, SourceSpan span);
     core::Result<LValue> lower_lvalue(FunctionBuild& build, frontend::ast::Expression::ID expression,
-        std::optional<LValue> resolved_member = {});
+        std::optional<LValue> resolved_member = {}, const SubscriptReceiver* resolved_subscript = nullptr);
     SourceSpan type_definition(Type type) const;
     void describe_local(LocalBinding& binding, SourceSpan span, core::SemanticKind kind);
     core::Result<Value::ID> allocate_local(FunctionBuild& build, IdentifierTable::Symbol name, Type type,
                                            Value::ID initial_value, SourceSpan span);
+    core::Result<CandidateMatch> select_free_bitwise_operator(frontend::Token::Kind operation,
+        std::span<const Type> operands, IdentifierTable::Symbol enclosing, SourceSpan span);
+    core::Result<Value::ID> lower_free_bitwise_operator(FunctionBuild& build, frontend::Token::Kind operation,
+        std::span<const Value::ID> operands, SourceSpan span);
     struct CallArgument {
         frontend::ast::Expression::ID expression;
         LValue location;
@@ -254,9 +329,20 @@ private:
         IdentifierTable::Symbol function_name;
     };
     bool requires_explicit_argument_transfer(Type target, const CallArgument& argument);
-    std::optional<usize> argument_conversion_rank(Type source, Type target, const CallArgument& argument);
+    std::optional<usize> argument_conversion_rank(Type source, Type target, const CallArgument& argument, bool user_defined = true, FunctionBuild* caller = nullptr);
+    struct ConstructorConversion {
+        frontend::ast::decl::Function::ID declaration;
+        Type parameter;
+        std::vector<TemplateArgument> arguments;
+        std::vector<std::pair<IdentifierTable::Symbol, bool>> mutabilities;
+    };
+    core::Result<ConstructorConversion> select_implicit_constructor(Type source, Type target, SourceSpan span, const CallArgument* argument = nullptr);
+    core::Result<Value::ID> lower_constructor_conversion(FunctionBuild& build, Value::ID operand, Type target,
+        const ConstructorConversion& selected, SourceSpan span, LValue source_location = {}, Value::ID temporary_flag = {});
     void suggest_import(core::Error& error, SourceSpan definition, SourceSpan use, bool exported) const;
     core::Result<CallArgument> inspect_argument(FunctionBuild& build, frontend::ast::Expression::ID expression);
+    core::Result<Value::ID> bind_call_reference(FunctionBuild& build, const CallArgument& argument,
+        Type target, SourceSpan span);
     core::Result<std::optional<bool>> global_mutability(IdentifierTable::Symbol name,
         IdentifierTable::Symbol enclosing, frontend::ast::decl::Class::ID owner, SourceSpan span);
     std::vector<std::pair<IdentifierTable::Symbol, bool>> lexical_mutabilities(const FunctionBuild& build);
@@ -274,7 +360,7 @@ private:
     std::vector<ExplicitFunctionSpecialization> function_specializations;
     core::Result<std::vector<CandidateMatch>> visible_candidates(frontend::ast::Expression::ID expression,
                                                                   const frontend::ast::expr::Call& call,
-                                                                  std::span<const Type> argument_types, std::span<const CallArgument> designations, std::span<const Type> explicit_types = {});
+                                                                  std::span<const Type> argument_types, std::span<const CallArgument> designations, FunctionBuild* caller = nullptr);
     core::Result<const frontend::ast::NamedConcept*> lookup_concept(IdentifierTable::Symbol, SourceSpan) const;
     struct ActiveConcept {
         const frontend::ast::NamedConcept* declaration;
@@ -314,6 +400,8 @@ private:
         const frontend::ast::decl::Function& declaration, TypeSubstitution substitution);
     const frontend::ast::TypeSyntax* type_syntax(frontend::ast::Type::ID type) const;
     Type intern_function_signature(std::string abi, std::vector<Type> signature, u32 pointers);
+    core::Result<Type> initializer_list_type(Type element, SourceSpan span);
+    Type initializer_list_element(Type type) const;
     core::Result<std::pair<frontend::ast::Declaration::ID, Type>> select_function_address(IdentifierTable::Symbol name, Type expected, SourceSpan span);
     core::Result<Value::ID> lower_indirect_call(FunctionBuild& build, Value::ID callee,
         std::span<const frontend::ast::Expression::ID> arguments, SourceSpan span);
@@ -322,6 +410,7 @@ private:
         TypeSubstitution substitution, SourceSpan use_span);
     core::Result<Type> resolve_storage_type(frontend::ast::Type::ID type, TypeSubstitution substitution, SourceSpan use_span, bool ignore_suffixes = false);
     core::Result<Value::ID> bind_reference(FunctionBuild& build, frontend::ast::Expression::ID expression, Type target);
+    core::Result<Value::ID> bind_reference_location(FunctionBuild& build, LValue location, Type target, SourceSpan span);
     core::Result<void> initialize_virtual_slots(FunctionBuild& build, Type type, Value::ID object, SourceSpan span);
     core::Result<Value::ID> virtual_slot_address(FunctionBuild& build, Type type, Value::ID object, const std::vector<usize>& path, SourceSpan span);
     std::optional<std::vector<usize>> public_base_path(Class::ID source, Class::ID target) const;
@@ -343,8 +432,8 @@ private:
     bool is_floating_type(Type type) const;
     bool is_floating_literal(frontend::ast::Expression::ID expression) const;
     bool is_void_type(Type type) const;
-    std::optional<usize> implicit_conversion_rank(Type source, Type target);
-    core::Result<Value::ID> convert_implicit(FunctionBuild& build, Value::ID value, Type target, SourceSpan span);
+    std::optional<usize> implicit_conversion_rank(Type source, Type target, bool user_defined = true, SourceSpan use = {});
+    core::Result<Value::ID> convert_implicit(FunctionBuild& build, Value::ID value, Type target, SourceSpan span, LValue source_location = {}, Value::ID temporary_flag = {});
     Class::ID ensure_class_slot(intermediate::instantiation::InstanceRequest::ID request);
     intermediate::instantiation::CanonicalType canonical_type(Type type) const;
     Value::ID make_value(FunctionBuild& build, Type type, SourceSpan span);

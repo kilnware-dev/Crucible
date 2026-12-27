@@ -1,0 +1,8 @@
+include "owner.cb";
+include "provider.cb";
+import "owner.cb";
+template<typename T> fn parse() { T::parser value; }
+fn main(i32 argc, char** argv) -> i32 {
+    parse<payload>();
+    return 0;
+}

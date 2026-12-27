@@ -1,0 +1,8 @@
+using mutable_pointer = mut i32*;
+class object { fn object(mut mutable_pointer& slot) {} }
+fn main(i32 argc, char** argv) -> i32 {
+    i32 value;
+    i32* readonly = &value;
+    object invalid(@readonly);
+    return 0;
+}

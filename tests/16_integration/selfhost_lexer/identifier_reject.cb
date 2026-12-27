@@ -1,0 +1,11 @@
+include "../../../src/frontend/identifier.cb";
+import "../../../src/frontend/identifier.cb";
+
+fn use(frontend::identifier<usize> value) -> usize {
+    return value.value();
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    discard use((usize)1);
+    return 0;
+}

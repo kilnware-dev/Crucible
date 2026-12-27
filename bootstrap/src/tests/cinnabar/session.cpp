@@ -580,3 +580,23 @@ TEST_CASE("Cached syntax is rebuilt against the current semantic environment") {
     oracle.update_document(fixture.dir / "api.cb", "export fn changed() -> i32 { return 1; }");
     REQUIRE(invalid.diagnostics == oracle.validate(json_diagnostics()).diagnostics);
 }
+
+TEST_CASE("Checking an executable validates its entry without emitting an artifact") {
+    using namespace driver;
+    TempProject fixture;
+    fixture.write("main.cb", "fn main(i64 argc, char** argv) -> i32 { return 0; }");
+    CompilationSession session;
+    session.open_project(ProjectSettings{.entry = fixture.dir / "main.cb"});
+    auto request = CompileRequest{.validate_intermediate = true, .validation_target = backend::ArtifactKind::executable};
+    const auto invalid = session.compile(request);
+    REQUIRE(invalid.status == CompilationStatus::diagnostics_error);
+    REQUIRE_FALSE(invalid.artifact.has_value());
+    session.update_document(fixture.dir / "main.cb", "fn helper() -> i32 { return 0; }");
+    REQUIRE(session.compile(request).status == CompilationStatus::diagnostics_error);
+    session.update_document(fixture.dir / "main.cb", "fn main(i32 argc, char** argv) -> i32 ! var { return 0; }");
+    REQUIRE(session.compile(request).status == CompilationStatus::diagnostics_error);
+    session.update_document(fixture.dir / "main.cb", "fn main(i32 argc, char** argv) -> i32 { return 0; }");
+    const auto valid = session.compile(request);
+    REQUIRE(valid.status == CompilationStatus::success);
+    REQUIRE_FALSE(valid.artifact.has_value());
+}

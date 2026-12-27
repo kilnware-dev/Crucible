@@ -1,0 +1,12 @@
+include <std>;
+import <std::fs>;
+import <std::bitfield>;
+import <std::io>;
+import <std::numbers>;
+
+template<typename T> requires std::io::sink<T>
+fn accepts(T* value) -> i32 { return 0; }
+fn main(i32 argc, char** argv) -> i32 {
+    std::fs::file<std::fs::mode::read>* value = nullptr;
+    return accepts(value);
+}

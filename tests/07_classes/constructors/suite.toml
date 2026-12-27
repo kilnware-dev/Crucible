@@ -33,3 +33,11 @@ reject = "CAT1006"
 [copy_move_only_default]
 source = "copy_move_only_default.cb"
 run = { exit = 0 }
+
+[reference_subobject_constructors]
+source = "reference_subobject_constructors.cb"
+run = { exit = 0 }
+
+[reference_subobject_const]
+source = "reference_subobject_const.cb"
+reject = "CAT1006"

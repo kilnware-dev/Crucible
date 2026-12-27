@@ -1,0 +1,63 @@
+[arguments]
+source = "arguments.cb"
+run = { exit = 0 }
+
+[concepts]
+source = "concepts.cb"
+run = { exit = 0 }
+
+[file]
+source = "file.cb"
+platforms = ["win32"]
+run = { exit = 0 }
+
+[readonly]
+source = "readonly.cb"
+platforms = ["win32"]
+reject = "CAT1006"
+
+[writeonly]
+source = "writeonly.cb"
+platforms = ["win32"]
+reject = "CAT1006"
+
+[readonly_sink]
+source = "readonly_sink.cb"
+platforms = ["win32"]
+reject = "CAT1009"
+
+[writeonly_source]
+source = "writeonly_source.cb"
+platforms = ["win32"]
+reject = "CAT1009"
+
+[no_access]
+source = "no_access.cb"
+platforms = ["win32"]
+reject = "CAT1006"
+
+[truncate_readonly]
+source = "truncate_readonly.cb"
+platforms = ["win32"]
+reject = "CAT1006"
+
+[arguments_missing_descriptor]
+source = "arguments_missing_descriptor.cb"
+reject = { code = "CAT1006", message = "class has no member named 'absent'" }
+
+[arguments_invalid_parser]
+source = "arguments_invalid_parser.cb"
+reject = { code = "CAT1006", message = "no matching conversion function" }
+
+[print]
+source = "print.cb"
+platforms = ["win32"]
+run = { exit = 0, stdout = "start:a\u0000b:end", stderr = "diagnostic" }
+
+[arguments_duplicate_type]
+source = "arguments_duplicate_type.cb"
+reject = "CAT1006"
+
+[arguments_wrong_result]
+source = "arguments_wrong_result.cb"
+reject = "CAT1006"

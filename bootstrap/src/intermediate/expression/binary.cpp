@@ -291,6 +291,9 @@ core::Result<Value::ID> ast_lowerer::lower_binary_expression(FunctionBuild& buil
             case K::punc_star: spelling = "*"; break;
             case K::punc_slash: spelling = "/"; break;
             case K::punc_percent: spelling = "%"; break;
+            case K::punc_ampersand: spelling = "&"; break;
+            case K::punc_pipe: spelling = "|"; break;
+            case K::punc_caret: spelling = "^"; break;
             case K::punc_equalequal: spelling = "=="; break;
             case K::punc_exclamationequal: spelling = "!="; break;
             case K::punc_lchevron: spelling = "<"; break;
@@ -309,6 +312,14 @@ core::Result<Value::ID> ast_lowerer::lower_binary_expression(FunctionBuild& buil
         }
     }
     const auto* left_definition = program.find(left_type.class_type);
+    if ((binary.operation == frontend::Token::Kind::punc_ampersand || binary.operation == frontend::Token::Kind::punc_pipe ||
+         binary.operation == frontend::Token::Kind::punc_caret) && left_definition && left_definition->scoped_enum &&
+        !left_definition->unscoped_enum && !left_type.pointer_depth) {
+        auto right = contextual_right ? core::Result<Value::ID>{contextual_right} : lower_expression(build, binary.right);
+        if (!right) return right;
+        const Value::ID operands[] = {*left, *right};
+        return lower_free_bitwise_operator(build, binary.operation, operands, expression.span);
+    }
     if (const auto* def = program.find(left_type.class_type); def && def->unscoped_enum && !left_type.pointer_depth) {
         left_type = builtin_type(def->builtin_type);
         left = convert_implicit(build, *left, left_type, expression.span);
@@ -458,6 +469,60 @@ core::Result<Value::ID> ast_lowerer::lower_binary_expression(FunctionBuild& buil
     instruction.arguments = {*left, *right};
     append_instruction(build, std::move(instruction));
     return result;
+}
+
+core::Result<Value::ID> ast_lowerer::lower_free_bitwise_operator(FunctionBuild& build,
+    frontend::Token::Kind operation, std::span<const Value::ID> operands, SourceSpan span) {
+    std::vector<Type> types;
+    for (auto value : operands) {
+        if (!value) return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "operator requires a value operand"});
+        types.push_back(build.value_types.at(value));
+    }
+    auto selected = select_free_bitwise_operator(operation, types, build.function.name, span);
+    if (!selected) return std::unexpected(selected.error());
+    const auto& declaration = function(selected->declaration);
+    const auto& parameters = context.parameter_lists.at(declaration.parameters.index());
+    const auto& templates = context.template_parameter_lists.at(declaration.template_parameters.index()).parameters;
+    const TypeSubstitution substitution{selected->arguments, templates, {}, selected->mutabilities};
+    auto formation = formation_context(usage_lookup(span));
+    FormationContextGuard formation_guard(dependent_formation_context, formation);
+    LookupGuard lookup_guard(instantiation_lookup, usage_lookup(span));
+    DependentArgumentsGuard dependent_guard(active_dependent_arguments, selected->arguments);
+    std::vector<Value::ID> arguments;
+    for (usize index = 0; index < operands.size(); ++index) {
+        auto type = resolve_parameter_at(parameters, index, substitution, declaration.span);
+        if (!type) return std::unexpected(type.error());
+        if (type->reference_access) return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, span,
+            "reference-bound free bitwise operator is not lowered yet"});
+        auto converted = convert_implicit(build, operands[index], *type, span);
+        if (!converted) return converted;
+        auto copied = copy_for_value(build, *converted, span);
+        if (!copied) return std::unexpected(copied.error());
+        arguments.push_back(*copied);
+    }
+    InstanceKey key{};
+    key.declaration = {context.declarations.kind<frontend::ast::decl::Function>(),
+        frontend::ast::Declaration::Index{static_cast<u32>(selected->declaration.index() + 1)}};
+    key.template_arguments = selected->arguments;
+    key.mutabilities = selected->mutabilities;
+    key.definition_lookup = {declaration.span.file, declaration.span.offset};
+    auto [request, inserted] = request_instance(std::move(key), span);
+    const auto callee = ensure_function_slot(request);
+    auto result_type = resolve_function_result(declaration, substitution, declaration.span);
+    if (!result_type) return std::unexpected(result_type.error());
+    auto transport = resolve_transport(declaration, *result_type, substitution, declaration.span);
+    if (!transport) return std::unexpected(transport.error());
+    Function::Instruction instruction{};
+    instruction.kind = Function::Instruction::Kind::Call;
+    instruction.result = is_void_type(*transport) ? Value::ID{} : make_value(build, *transport, span);
+    instruction.type = *transport;
+    instruction.span = span;
+    instruction.callee = callee;
+    instruction.arguments = std::move(arguments);
+    const auto result = instruction.result;
+    if (result && declaration.discardable) build.discardable_calls.insert(result);
+    append_instruction(build, std::move(instruction));
+    return finish_call(build, result, *transport, *result_type, span);
 }
 
 } // namespace intermediate

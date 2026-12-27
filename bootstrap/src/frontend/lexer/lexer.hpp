@@ -3,9 +3,12 @@
 #include "frontend/token.hpp"
 
 #include <string_view>
+#include <optional>
 
 namespace frontend {
     TokenBuffer lex(std::string_view source, IdentifierTable& interner, std::vector<Token>* comments = nullptr);
+    // Validate the resulting spelling against the raw lexer, not splice expansion.
+    std::optional<IdentifierTable::Symbol> identifier_token(std::string_view text, IdentifierTable& interner);
     // Raw editor tokens; no preprocessor or parser state is reused.
     class LexicalCache {
     public:

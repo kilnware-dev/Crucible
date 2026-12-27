@@ -1,0 +1,8 @@
+include "api.cb";
+include "optin.cb";
+import "api.cb";
+import "optin.cb";
+
+fn main(i32 argc, char** argv) -> i32 {
+    return use_fixed_trait<i32>();
+}

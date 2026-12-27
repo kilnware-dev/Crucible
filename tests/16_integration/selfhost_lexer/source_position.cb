@@ -1,0 +1,34 @@
+include <std>;
+include "../../../src/frontend/source_position.cb";
+import <std>;
+import "../../../src/frontend/source_position.cb";
+
+fn at(std::string_view source, usize offset, usize line, usize column) -> bool ! std::out_of_range {
+    frontend::source_position position = frontend::locate_source(source, offset);
+    return position.line == line && position.column == column;
+}
+
+fn verify() -> i32 ! std::out_of_range {
+    // A CRLF advances the line once. UTF-8 continuation bytes do not add
+    // a column; the following tab occupies one column, as in the bootstrap.
+    std::string_view source("a\r\n\xc3\xa9\tb");
+    if (!at(source, 0, 1, 1) || !at(source, 1, 1, 2) || !at(source, 3, 2, 1))
+        return 1;
+    if (!at(source, 5, 2, 2) || !at(source, 6, 2, 3) || !at(source, 7, 2, 4))
+        return 2;
+    if (!at(std::string_view(), 0, 1, 1))
+        return 3;
+    if (!at("a\n", 2, 2, 1))
+        return 4;
+    frontend::source_position unexpected = frontend::locate_source(source, 8) ?? {
+        case std::out_of_range failure:
+            if (failure.index == 8 && failure.size == 7)
+                return 0;
+            return 5;
+    };
+    return 6;
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    return verify() ?? { default: return 100; };
+}

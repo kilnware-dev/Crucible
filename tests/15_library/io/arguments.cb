@@ -1,0 +1,142 @@
+include <std>;
+import <std::cli>;
+import <std::error>;
+import <std::concepts>;
+import <std::string_view>;
+
+class number {
+    i32 value;
+    fn number() {}
+    fn number(i32 value) : this.value = value {}
+}
+class malformed_number {
+    std::string_view spelling;
+    fn malformed_number(std::string_view spelling) : this.spelling = spelling {}
+    fn operator std::error(this) ! std::allocation_failure | std::overflow {
+        std::string message;
+        @message.append("invalid number: ") ?? {
+            case void: yield;
+            default failure: raise $failure;
+        };
+        @message.append(this.spelling.data(), this.spelling.size()) ?? {
+            case void: yield;
+            default failure: raise $failure;
+        };
+        return std::error($message);
+    }
+}
+class empty_number {
+    fn operator std::error(this) ! std::allocation_failure | std::overflow {
+        return std::error("empty number");
+    }
+}
+class number::parser {
+    fn parse(this, std::string_view text) -> number | malformed_number | empty_number {
+        if (text.empty())
+            return empty_number();
+        if (!(text == "7"))
+            return malformed_number(text);
+        return number(7);
+    }
+}
+template<typename parser_t>
+requires std::fallible_parser<parser_t, std::string_view, number, malformed_number, empty_number>
+fn verify_number_parser(parser_t& parser) {}
+
+template<typename parser_t>
+requires std::infallible_parser<parser_t, std::string_view, std::string_view>
+fn verify_view_parser(parser_t& parser) {}
+
+using lex_flag = std::cli::flag<bool, "--lex", "lex">;
+using path_arg = std::cli::positional<std::string_view, "source">;
+using number_arg = std::cli::positional<number, "number">;
+
+fn parse(usize argc, char** argv) -> i32 ! std::cli::unknown_option | std::cli::duplicate_option | std::cli::duplicate_descriptor | std::cli::missing_argument | std::cli::unexpected_argument | std::error | std::allocation_failure | std::overflow {
+    std::cli::command<lex_flag, path_arg, number_arg> parsed(argc, argv);
+    std::string_view expected("input.cb");
+    if (!parsed.lex || !parsed.source.equals(expected) || parsed.number.value != 7) { return 1; }
+    return 0;
+}
+using required_flag = std::cli::flag<bool, "--lex", "lex", true>;
+using other_flag = std::cli::flag<bool, "--lex", "other">;
+using same_binding = std::cli::flag<bool, "--other", "lex">;
+fn parse_duplicate_name(usize argc, char** argv) ! std::cli::unknown_option | std::cli::duplicate_option | std::cli::duplicate_descriptor | std::cli::missing_argument | std::cli::unexpected_argument | std::error | std::allocation_failure | std::overflow {
+    std::cli::command<lex_flag, other_flag> command(argc, argv);
+}
+fn parse_duplicate_binding(usize argc, char** argv) ! std::cli::unknown_option | std::cli::duplicate_option | std::cli::duplicate_descriptor | std::cli::missing_argument | std::cli::unexpected_argument | std::error | std::allocation_failure | std::overflow {
+    std::cli::command<lex_flag, same_binding> command(argc, argv);
+}
+fn duplicate_bindings(usize argc, char** argv) -> bool {
+    parse_duplicate_binding(argc, argv) ?? {
+        case std::cli::duplicate_descriptor failure: { std::string_view expected("lex"); return failure.name.equals(expected); }
+        default: return false;
+    };
+    return false;
+}
+fn duplicate_names(usize argc, char** argv) -> bool {
+    parse_duplicate_name(argc, argv) ?? {
+        case std::cli::duplicate_descriptor failure: { std::string_view expected("--lex"); return failure.name.equals(expected); }
+        default: return false;
+    };
+    return false;
+}
+fn optional_and_terminated(usize argc, char** argv) -> bool ! std::cli::unknown_option | std::cli::duplicate_option | std::cli::duplicate_descriptor | std::cli::missing_argument | std::cli::unexpected_argument | std::error | std::allocation_failure | std::overflow {
+    std::cli::command<other_flag, path_arg> parsed(argc, argv);
+    std::string_view expected("-input.cb");
+    return !parsed.other && parsed.source.equals(expected);
+}
+fn required_presence(usize argc, char** argv) -> bool ! std::cli::unknown_option | std::cli::duplicate_option | std::cli::duplicate_descriptor | std::cli::missing_argument | std::cli::unexpected_argument | std::error | std::allocation_failure | std::overflow {
+    std::cli::command<required_flag, path_arg> parsed(argc, argv);
+    return parsed.lex && parsed.source == "input.cb";
+}
+fn main(i32 argc, char** argv) -> i32 {
+    number::parser number_probe;
+    std::string_view::parser view_probe;
+    verify_number_parser(number_probe);
+    verify_view_parser(view_probe);
+    mut char*[5] synthetic;
+    synthetic[0] = "crucible";
+    synthetic[1] = "--lex";
+    synthetic[2] = "input.cb";
+    synthetic[3] = "7";
+    synthetic[4] = "extra";
+    i32 status = parse(4, &synthetic[0]) ?? { default: return 2; };
+    if (status != 0) { return 3; }
+    i32 missing = parse(3, &synthetic[0]) ?? { case std::cli::missing_argument failure: { std::string_view expected("number"); if (!failure.name.equals(expected)) { return 4; } yield (i32)42; } default: return 4; };
+    if (missing != 42) { return 4; }
+    i32 unexpected = parse(5, &synthetic[0]) ?? { case std::cli::unexpected_argument failure: { std::string_view expected("extra"); if (!failure.spelling.equals(expected)) { return 5; } yield (i32)42; } default: return 5; };
+    if (unexpected != 42) { return 5; }
+    synthetic[3] = "bad";
+    i32 invalid = parse(4, &synthetic[0]) ?? { case std::error failure: { if (!(std::string_view(failure.message) == "invalid number: bad")) { return 6; } yield (i32)42; } default: return 6; };
+    if (invalid != 42) { return 6; }
+    synthetic[3] = "";
+    i32 empty = parse(4, &synthetic[0]) ?? {
+        case std::error failure: { if (!(std::string_view(failure.message) == "empty number")) { return 6; } yield (i32)42; }
+        default: return 6;
+    };
+    if (empty != 42) { return 6; }
+    synthetic[3] = "7";
+    synthetic[1] = "--unknown";
+    i32 unknown = parse(4, &synthetic[0]) ?? { case std::cli::unknown_option failure: { std::string_view expected("--unknown"); if (!failure.spelling.equals(expected)) { return 7; } yield (i32)42; } default: return 7; };
+    if (unknown != 42) { return 7; }
+    synthetic[1] = "--lex";
+    synthetic[2] = "--lex";
+    i32 duplicate = parse(4, &synthetic[0]) ?? { case std::cli::duplicate_option failure: { std::string_view expected("--lex"); if (!failure.spelling.equals(expected)) { return 8; } yield (i32)42; } default: return 8; };
+    if (duplicate != 42) { return 8; }
+    if (!duplicate_bindings(1, &synthetic[0])) { return 9; }
+    if (!duplicate_names(1, &synthetic[0])) { return 10; }
+    synthetic[1] = "--";
+    synthetic[2] = "-input.cb";
+    bool omitted = optional_and_terminated(3, &synthetic[0]) ?? { default: return 11; };
+    if (!omitted) { return 11; }
+    synthetic[1] = "input.cb";
+    bool required_missing = required_presence(2, &synthetic[0]) ?? {
+        case std::cli::missing_argument failure: yield failure.name == "--lex";
+        default: return 12;
+    };
+    if (!required_missing) { return 12; }
+    synthetic[1] = "--lex";
+    synthetic[2] = "input.cb";
+    if (!(required_presence(3, &synthetic[0]) ?? { default: return 13; })) { return 13; }
+    return 0;
+}

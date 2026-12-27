@@ -1,0 +1,14 @@
+template<usize... N> class values { fn count(this) -> usize { return 99; } }
+template<usize H, usize... N> class values<H,N...> {
+    fn count(this) -> usize { return #countof(N); }
+    fn head(this) -> usize { return H; }
+}
+template<> class values<> { fn count(this) -> usize { return 0; } }
+fn main(i32 argc, char** argv) -> i32 {
+    values<> empty;
+    values<4> single;
+    values<4,5,6> multiple;
+    if (empty.count() != 0 || single.count() != 0 || single.head() != 4) { return 1; }
+    if (multiple.count() != 2 || multiple.head() != 4) { return 2; }
+    return 0;
+}

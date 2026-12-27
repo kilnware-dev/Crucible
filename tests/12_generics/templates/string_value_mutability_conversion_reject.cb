@@ -1,0 +1,2 @@
+template<char* text> fn get() -> mut char* { return text; }
+fn main(i32 argc, char** argv) -> i32 { mut char* pointer = get<"hello">(); return 0; }

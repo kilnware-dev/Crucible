@@ -1,0 +1,8 @@
+class Box {
+  private:
+    implicit fn Box(char* value) {}
+  public:
+    implicit fn Box(void* value) {}
+}
+fn consume(Box value) {}
+fn main(i32 argc, char** argv) -> i32 { consume("hello"); return 0; }

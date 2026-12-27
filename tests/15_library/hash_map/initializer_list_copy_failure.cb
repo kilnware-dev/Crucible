@@ -1,0 +1,32 @@
+include <std>;
+import <std>;
+class failure_value {
+    bool fail;
+    fn failure_value(bool fail) : this.fail = fail {}
+    fn failure_value(failure_value& source) ! std::overflow | std::allocation_failure {
+        if (source.fail)
+            raise std::allocation_failure(73, 16);
+        raise std::overflow(123);
+    }
+}
+fn check(bool fail) -> i32 {
+    std::hash_map<i32, failure_value> values({
+        std::hash_map_entry<i32, failure_value>(1, failure_value(fail))
+    }) ?? {
+        case std::allocation_failure error:
+            if (fail && error.amount == 73 && error.alignment == 16)
+                return 0;
+            return 1;
+        case std::overflow error:
+            if (!fail && error.amount == 123)
+                return 0;
+            return 2;
+    };
+    return 3;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    i32 first = check(true);
+    if (first != 0)
+        return first;
+    return check(false);
+}

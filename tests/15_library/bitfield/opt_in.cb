@@ -1,0 +1,29 @@
+include <std>;
+import <std::bitfield>;
+
+enum class example_flags : u08 {
+    first = 1,
+    second = 2
+};
+
+namespace std {
+    template<> class bitfield_traits<example_flags> {
+        using underlying_type = u08;
+    }
+}
+
+template<example_flags value>
+concept first_enabled { (value & example_flags::first) == example_flags::first; }
+
+template<example_flags value> requires first_enabled<value>
+fn accepts() -> example_flags { return value; }
+
+fn main(i32 argc, char** argv) -> i32 {
+    example_flags both = example_flags::first | example_flags::second;
+    if ((u08)both != 3) { return 1; }
+    if ((both & example_flags::first) != example_flags::first) { return 2; }
+    if ((both ^ example_flags::first) != example_flags::second) { return 3; }
+    if ((u08)~example_flags::first != 254) { return 4; }
+    if (accepts<example_flags::first | example_flags::second>() != both) { return 5; }
+    return 0;
+}

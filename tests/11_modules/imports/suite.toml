@@ -334,3 +334,24 @@ run = { exit = 0 }
 [visibility_meta_transitive_reexport]
 source = "visibility/meta_transitive_reexport/main.cb"
 run = { exit = 0 }
+
+
+[visibility_template_private_argument]
+source = "visibility/template_private_argument/main.cb"
+run = { exit = 0 }
+
+[visibility_template_private_argument_hidden]
+source = "visibility/template_private_argument/hidden.cb"
+reject = "CAT1006"
+
+[visibility_constructor_failure_definition]
+source = "visibility/constructor_failure_definition/main.cb"
+run = { exit = 0 }
+
+[visibility_constructor_failure_hidden]
+source = "visibility/constructor_failure_definition/hidden.cb"
+reject = "CAT1006"
+
+[visibility_constructor_failure_dependent]
+source = "visibility/constructor_failure_definition/dependent.cb"
+run = { exit = 0 }

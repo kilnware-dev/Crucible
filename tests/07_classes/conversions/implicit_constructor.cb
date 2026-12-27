@@ -1,0 +1,24 @@
+class View {
+    char* data;
+    implicit fn View(char* p) { this.data = p; }
+    fn first(this) -> char { return this.data[0]; }
+}
+fn read(View value) -> char { return value.first(); }
+fn read(char* direct) -> char { return direct[1]; }
+fn convert(View value) -> char { return value.first(); }
+fn make(char* text) -> View { return text; }
+class Consumer {
+    fn Consumer() {}
+    fn consume(this, View value) -> char { return value.first(); }
+}
+fn main(i32 argc, char** argv) -> i32 {
+    char* text = "hello";
+    View a = "hello";
+    View b = text;
+    View c = make(text);
+    Consumer consumer;
+    if (a.first() != (char)104 || b.first() != (char)104 || c.first() != (char)104) { return 1; }
+    if (convert("hello") != (char)104 || convert(text) != (char)104) { return 2; }
+    if (read("hello") != (char)101 || consumer.consume(text) != (char)104) { return 3; }
+    return 0;
+}

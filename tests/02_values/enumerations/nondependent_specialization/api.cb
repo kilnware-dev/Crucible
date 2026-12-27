@@ -1,0 +1,7 @@
+export template<typename T> class traits {}
+// T=i32 must not make the literal i32 below dependent.
+export template<typename T> concept fixed_requirement {
+    typename traits<i32>::representation;
+}
+export template<typename T> requires fixed_requirement<T>
+fn use_fixed_trait() -> i32 { return 0; }

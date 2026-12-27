@@ -1,10 +1,38 @@
 import <std::string>;
 
-import <clib>;
 
 
 namespace std {
-    export class not_found {}
+    // The original bytes and explanation outlive the caller's path view.
+    export class invalid_path {
+        std::string resource;
+        std::string reason;
+
+        fn invalid_path(std::string_view resource, std::string_view reason) ! std::allocation_failure | std::overflow {
+            mut std::string& resource_text = this.resource;
+            mut std::string& reason_text = this.reason;
+            @resource_text.assign(resource.data(), resource.size()) ?? {
+                case void: yield;
+                default failure: raise $failure;
+            };
+            @reason_text.assign(reason.data(), reason.size()) ?? {
+                case void: yield;
+                default failure: raise $failure;
+            };
+        }
+    }
+
+    export class not_found {
+        string resource;
+
+        fn not_found(string_view text) ! allocation_failure | overflow {
+            mut std::string& destination = this.resource;
+            @destination.assign(text.data(), text.size()) ?? {
+                case void: yield;
+                default failure: raise $failure;
+            };
+        }
+    }
     export class no_value {}
     export class overflow {
         // Attempted total; zero means it cannot be represented in amount.
@@ -15,9 +43,41 @@ namespace std {
     }
     export class timeout {
     }
-    export class interrupted {}
+    export class interrupted {
+        string resource;
+        string operation;
 
-    export class resource_exhausted {}
+        fn interrupted(string_view resource, string_view operation) ! allocation_failure | overflow {
+            mut string& resource_text = this.resource;
+            mut string& operation_text = this.operation;
+            @resource_text.assign(resource.data(), resource.size()) ?? {
+                case void: yield;
+                default failure: raise $failure;
+            };
+            @operation_text.assign(operation.data(), operation.size()) ?? {
+                case void: yield;
+                default failure: raise $failure;
+            };
+        }
+    }
+
+    export class resource_exhausted {
+        string resource;
+        string reason;
+
+        fn resource_exhausted(string_view resource, string_view reason) ! allocation_failure | overflow {
+            mut string& resource_text = this.resource;
+            mut string& reason_text = this.reason;
+            @resource_text.assign(resource.data(), resource.size()) ?? {
+                case void: yield;
+                default failure: raise $failure;
+            };
+            @reason_text.assign(reason.data(), reason.size()) ?? {
+                case void: yield;
+                default failure: raise $failure;
+            };
+        }
+    }
 
     export class allocation_failure {
         usize amount;
@@ -30,9 +90,9 @@ namespace std {
     export class permission_denied {
         string resource;
 
-        fn permission_denied(char* text) ! allocation_failure | overflow {
+        fn permission_denied(string_view text) ! allocation_failure | overflow {
             mut std::string& destination = this.resource;
-            @destination.assign(text, clib::strlen(text)) ?? {
+            @destination.assign(text.data(), text.size()) ?? {
                 case void: yield;
                 default failure: raise $failure;
             };
@@ -52,9 +112,11 @@ namespace std {
       public:
         fn error() {}
 
-        fn error(char* text) ! allocation_failure | overflow {
+        fn error(string message) : this.message = $message {}
+
+        fn error(string_view text) ! allocation_failure | overflow {
             mut std::string& destination = this.message;
-            @destination.assign(text, clib::strlen(text)) ?? {
+            @destination.assign(text.data(), text.size()) ?? {
                 case void: yield;
                 default failure: raise $failure;
             };

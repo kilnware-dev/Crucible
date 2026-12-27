@@ -1,6 +1,6 @@
-include "../../../libs/std/platform/win32/io/main.cb";
+include "../../../libs/std/platform/win32/io/handle.cb";
 include <windows>;
-import "../../../libs/std/platform/win32/io/main.cb";
+import "../../../libs/std/platform/win32/io/handle.cb";
 import <windows>;
 
 extern "system" fn entry(mut void* context) -> u32 {

@@ -1,0 +1,19 @@
+class View {
+    char* data;
+    implicit fn View(char* p) { this.data = p; }
+    fn first(this) -> char { return this.data[0]; }
+}
+template<char* text> fn get_view() -> View { return text; }
+template<char* text> fn get_erased() -> void* { return text; }
+template<char* text> class wrapper {
+    fn get(this) -> View { return text; }
+}
+fn main(i32 argc, char** argv) -> i32 {
+    View a = get_view<"first">();
+    wrapper<"second"> wrapped;
+    View b = wrapped.get();
+    void* pointer = get_erased<"third">();
+    char* restored = (char*)pointer;
+    if (a.first() != 'f' || b.first() != 's' || restored[0] != 't') { return 1; }
+    return 0;
+}

@@ -1,0 +1,101 @@
+include <std>;
+import <std>;
+
+class collision_policy {
+    fn hash(this, i32& key) -> usize { return 1; }
+    fn equal(this, i32& left, i32& right) -> bool { return left == right; }
+}
+
+// An explicit copying constructor allocates independent owned storage.
+class owned_value {
+    std::string text;
+
+    fn owned_value(std::string_view text) ! std::allocation_failure | std::overflow {
+        @this.text.append(text.data(), text.size()) ?? {
+            case void: yield;
+            default failure: raise $failure;
+        };
+    }
+
+    fn owned_value(owned_value& original) ! std::allocation_failure | std::overflow {
+        @this.text.append(original.text) ?? {
+            case void: yield;
+            default failure: raise $failure;
+        };
+    }
+}
+
+const std::hash_map<std::string_view, i32> keywords({
+    std::hash_map_entry<std::string_view, i32>("fn", 1),
+    std::hash_map_entry<std::string_view, i32>("const", 2),
+    std::hash_map_entry<std::string_view, i32>("let", 3)
+});
+
+fn exercise() -> i32 ! std::allocation_failure | std::overflow {
+    std::hash_map<i32, i32> empty({});
+    if (empty.size() != 0)
+        return 1;
+
+    std::hash_map<i32, i32, collision_policy> values({
+        std::hash_map_entry<i32, i32>(1, 10),
+        std::hash_map_entry<i32, i32>(2, 20),
+        std::hash_map_entry<i32, i32>(1, 99),
+        std::hash_map_entry<i32, i32>(3, 30)
+    });
+    if (values.size() != 3)
+        return 2;
+    i32 key = 1;
+    values.find(key) ?? {
+        case i32& value:
+            if (value != 99)
+                return 3;
+            yield;
+        case void: return 4;
+    };
+    key = 2;
+    values.find(key) ?? {
+        case i32& value:
+            if (value != 20)
+                return 5;
+            yield;
+        case void: return 6;
+    };
+
+    std::hash_map<i32, owned_value> owned({
+        std::hash_map_entry<i32, owned_value>(1, owned_value("owned"))
+    });
+    key = 1;
+    owned.find(key) ?? {
+        case owned_value& value:
+            if (!(std::string_view("owned") == value.text))
+                return 7;
+            yield;
+        case void: return 8;
+    };
+
+    std::string_view spelling("fn");
+    keywords.find(spelling) ?? {
+        case i32& kind:
+            if (kind != 1)
+                return 9;
+            yield;
+        case void: return 10;
+    };
+    spelling = std::string_view("fnx");
+    keywords.find(spelling) ?? {
+        case i32&: return 11;
+        case void: yield;
+    };
+    spelling = std::string_view("FN");
+    keywords.find(spelling) ?? {
+        case i32&: return 12;
+        case void: yield;
+    };
+    return 0;
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    return exercise() ?? {
+        default: yield (i32)100;
+    };
+}

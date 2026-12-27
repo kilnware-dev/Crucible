@@ -1,0 +1,5 @@
+template<typename... types> fn invalid() {
+    meta for (typename item_t : types) { item_t item; }
+    item_t outside;
+}
+fn main(i32 argc, char** argv) -> i32 { invalid<i32>(); return 0; }

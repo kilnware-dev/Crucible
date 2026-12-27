@@ -1,0 +1,28 @@
+extern "C" fn puts(char* text) -> discard i32;
+class trace {
+    fn trace(bool fail) ! bool {
+        puts("attempt");
+        if (fail)
+            raise true;
+        puts("constructed");
+    }
+    fn ~trace() { puts("destroyed"); }
+}
+
+template<typename T>
+fn attempt(bool fail) ! var {
+    shared trace value(fail);
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    bool caught = false;
+    attempt<i32>(true) ?? {
+        case bool failure: caught = failure; yield;
+    };
+    if (!caught)
+        return 1;
+    attempt<i32>(false) ?? { default failure: return 2; };
+    attempt<i32>(true) ?? { default failure: return 3; };
+    puts("main done");
+    return 0;
+}

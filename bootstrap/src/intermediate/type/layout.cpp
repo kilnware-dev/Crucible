@@ -26,6 +26,7 @@ core::Result<usize> ast_lowerer::size_of_type(Type type, SourceSpan use_span) co
         return sizeof(void*);
     }
 
+    if (initializer_list_element(type).class_type) return 2 * sizeof(void*);
     switch (builtin_kind(type)) {
     case frontend::Token::Kind::kw_bool:
     case frontend::Token::Kind::kw_i08:
@@ -61,6 +62,7 @@ core::Result<usize> ast_lowerer::alignment_of_type(Type type, SourceSpan use_spa
     if (type.pointer_depth > 0) {
         return alignof(void*);
     }
+    if (initializer_list_element(type).class_type) return alignof(void*);
 
     switch (builtin_kind(type)) {
     case frontend::Token::Kind::kw_bool:

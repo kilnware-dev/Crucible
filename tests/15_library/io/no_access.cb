@@ -1,0 +1,7 @@
+include <std>;
+import <std::fs>;
+import <std::bitfield>;
+fn main(i32 argc, char** argv) -> i32 {
+    std::fs::file<std::fs::mode::none>* invalid = nullptr;
+    return 0;
+}

@@ -1,0 +1,5 @@
+fn accept(initializer_list<i32> values) {}
+fn main(i32 argc, char** argv) -> i32 {
+    accept({"not an integer"});
+    return 0;
+}

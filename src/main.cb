@@ -1,7 +1,19 @@
 include <std>;
+include "frontend/identifier.cb";
+include "frontend/token.cb";
+include "frontend/operator_trie.cb";
+include "frontend/keywords.cb";
+include "frontend/string_interner.cb";
+include "frontend/lexer.cb";
+include "frontend/source_position.cb";
+include "driver/diagnostic.cb";
+include "driver/source.cb";
+include "driver/main.cb";
 
-import <std>;
+import "driver/main.cb";
 
 fn main(i32 argc, char** argv) -> i32 {
-	return 0;
+    if (argc < 0)
+        return 2;
+    return run((usize)argc, argv);
 }

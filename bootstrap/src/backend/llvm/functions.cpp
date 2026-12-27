@@ -10,6 +10,7 @@
 #include <llvm/IR/BasicBlock.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/Function.h>
+#include <llvm/IR/Intrinsics.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/Transforms/Utils/ModuleUtils.h>
 
@@ -126,6 +127,13 @@ core::Result<void> llvm_lowerer::lower_function(const intermediate::Function& fu
             }
 
             builder.CreateCondBr(condition->second, target->second, alternate->second);
+            continue;
+        }
+
+        if (terminator.kind == intermediate::Function::BasicBlock::Terminator::Kind::Terminate) {
+            auto* trap = llvm::Intrinsic::getOrInsertDeclaration(&module, llvm::Intrinsic::trap);
+            builder.CreateCall(trap);
+            builder.CreateUnreachable();
             continue;
         }
 

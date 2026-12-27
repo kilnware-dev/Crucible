@@ -1,0 +1,2 @@
+template<typename T> class label {}
+fn main(i32 argc, char** argv) -> i32 { label<"hello"> bad; return 0; }

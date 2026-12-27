@@ -19,6 +19,7 @@ struct Class {
         SourceSpan span;
         bool private_member{};
         bool base{};
+        Expression::ID name_expression{};
     };
 
     ID id;

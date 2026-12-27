@@ -258,12 +258,12 @@ namespace std {
         fn basic_string_view(char_t* pointer, usize count)
             : this.pointer = pointer, this.count = count {}
 
-        fn basic_string_view(char_t* terminated) {
+        implicit fn basic_string_view(char_t* terminated) {
             this.pointer = terminated;
             while (terminated[this.count] != char_t()) { ++this.count; }
         }
 
-        fn basic_string_view(basic_string<char_t>& source)
+        implicit fn basic_string_view(basic_string<char_t>& source)
             : this.pointer = source.data(), this.count = source.size() {}
 
         fn size(this) -> usize { return this.count; }
@@ -304,7 +304,7 @@ namespace std {
         fn substr(this, usize offset) -> basic_string_view | out_of_range {
             return this.substr(offset, usize::max);
         }
-        fn compare(this, basic_string_view& other) -> i32 {
+        fn compare(this, basic_string_view other) -> i32 {
             usize common = this.count;
             if (common > other.count) { common = other.count; }
             for (usize index = 0; index < common; ++index) {
@@ -318,21 +318,25 @@ namespace std {
             return 0;
         }
 
-        fn equals(this, basic_string_view& other) -> bool {
+        fn equals(this, basic_string_view other) -> bool {
             return this.compare(other) == 0;
         }
 
-        fn starts_with(this, basic_string_view& prefix) -> bool {
+        fn operator==(this, basic_string_view other) -> bool {
+            return this.equals(other);
+        }
+
+        fn starts_with(this, basic_string_view prefix) -> bool {
             if (prefix.count > this.count) { return false; }
             return this.matches_at(prefix, 0);
         }
 
-        fn ends_with(this, basic_string_view& suffix) -> bool {
+        fn ends_with(this, basic_string_view suffix) -> bool {
             if (suffix.count > this.count) { return false; }
             return this.matches_at(suffix, this.count - suffix.count);
         }
 
-        fn find(this, basic_string_view& needle, usize position) -> usize {
+        fn find(this, basic_string_view needle, usize position) -> usize {
             if (position > this.count) { return usize::max; }
             if (needle.count > this.count - position) { return usize::max; }
             if (needle.count == 0) { return position; }
@@ -346,7 +350,7 @@ namespace std {
             return usize::max;
         }
 
-        fn find(this, basic_string_view& needle) -> usize {
+        fn find(this, basic_string_view needle) -> usize {
             return this.find(needle, 0);
         }
 
@@ -360,7 +364,7 @@ namespace std {
         fn find(this, char_t needle) -> usize { return this.find(needle, 0); }
 
       private:
-        fn matches_at(this, basic_string_view& needle, usize position) -> bool {
+        fn matches_at(this, basic_string_view needle, usize position) -> bool {
             for (usize index = 0; index < needle.count; ++index) {
                 if (this.pointer[position + index] != needle.pointer[index]) { return false; }
             }
@@ -375,6 +379,12 @@ namespace std {
 
     export using string = basic_string<char>;
     export using string_view = basic_string_view<char>;
+    export class string_view::parser {
+        fn parse(this, string_view text) -> string_view {
+            return text;
+        }
+    }
+
     export meta const usize string_view::npos = usize::max;
     export using wstring = basic_string<wchar>;
     export using wstring_view = basic_string_view<wchar>;

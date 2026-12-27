@@ -1,0 +1,3 @@
+import "api.cb";
+import "owner.cb";
+export fn hidden_call() -> i32 { return parse<payload>(); }

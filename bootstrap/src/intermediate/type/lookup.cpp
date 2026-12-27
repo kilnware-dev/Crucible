@@ -34,9 +34,100 @@ core::Result<frontend::ast::decl::Class::ID> ast_lowerer::lookup_class(
                 suggest_import(error, declaration.span, span, declaration.exported);
         return std::unexpected(std::move(error));
     }
+    if (!definition_visible) {
+        for (usize index = 0; index < classes.size(); ++index) {
+            const auto& cls = classes[index];
+            if (canonical_classes.at(index) == result && (!cls.incomplete || cls.enum_base != frontend::Token::Kind::none) &&
+                declaration_is_visible({kind, frontend::ast::Declaration::Index{static_cast<u32>(index + 1)}, cls.span},
+                    span.file, span.offset)) {
+                definition_visible = true;
+                break;
+            }
+        }
+    }
     if (require_definition && !definition_visible && context.template_parameter_lists.at(classes[result.index()].template_parameters.index()).parameters.empty())
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "class definition is not visible"});
     return result;
+}
+
+core::Result<std::optional<Type>> ast_lowerer::resolve_member_class(Type owner, IdentifierTable::Symbol member,
+    SourceSpan span, bool require_definition, bool dependent_owner) {
+    if (owner.pointer_depth || owner.reference_access) return std::optional<Type>{};
+    const auto* def = program.find(owner.class_type);
+    if (!def) return std::optional<Type>{};
+    const auto owner_span = def->span;
+    const auto owner_name = std::string(sources.identifier_table().find(def->name));
+    const auto suffix = "::" + std::string(sources.identifier_table().find(member));
+    const auto& classes = context.declarations.pool<frontend::ast::decl::Class>();
+    const auto kind = context.declarations.kind<frontend::ast::decl::Class>();
+    frontend::ast::decl::Class::ID selected{};
+    bool definition_visible = false;
+    const auto visible = [&](usize index) {
+        const auto& nested = classes[index];
+        const frontend::ast::Declaration::ID declaration{
+            kind, frontend::ast::Declaration::Index{static_cast<u32>(index + 1)}, nested.span};
+        return declaration_is_visible(declaration, span.file, span.offset) ||
+            (dependent_owner && !nested.private_owner.file && specialization_visible_at_formation(declaration));
+    };
+    for (usize index = 0; index < classes.size(); ++index) {
+        const auto& nested = classes[index];
+        const std::string name(sources.identifier_table().find(nested.name));
+        if (nested.specialization || !name.ends_with(suffix) ||
+            !context.template_parameter_lists.at(nested.template_parameters.index()).parameters.empty()) continue;
+        if (!visible(index)) continue;
+        const auto parent = name.substr(0, name.size() - suffix.size());
+        // A physically nested declaration belongs to its selected owner, not
+        // another specialization that happens to have the same nominal name.
+        bool matches = parent == owner_name && nested.span.file == owner_span.file &&
+            nested.span.offset > owner_span.offset && nested.span.offset - owner_span.offset < owner_span.length;
+        if (!matches) {
+            const auto qualifier = sources.identifier_table().intern(parent);
+            // Namespace qualifiers are not type associations. Resolve only
+            // actual type declarations, using their own lexical environment.
+            const bool type_scope = lookup_class(qualifier, nested.span, false).has_value() ||
+                std::any_of(context.type_aliases.begin(), context.type_aliases.end(), [&](const auto& alias) {
+                    return alias.name == qualifier && alias_is_visible(alias, nested.span);
+                });
+            if (!type_scope) continue;
+            frontend::ast::TypeSyntax syntax{};
+            syntax.kind = frontend::ast::TypeSyntax::Kind::Named;
+            syntax.name = qualifier;
+            syntax.span = nested.span;
+            const auto qualifier_id = context.types.add_dependent({context.type_syntax.add(std::move(syntax))});
+            auto target = resolve_type(qualifier_id, {}, nested.span);
+            matches = target && *target == owner;
+        }
+        if (!matches) continue;
+        const auto canonical = canonical_classes.at(index);
+        if (selected && canonical != selected)
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "ambiguous associated member type"});
+        selected = canonical;
+        definition_visible |= !nested.incomplete || nested.enum_base != frontend::Token::Kind::none;
+    }
+    if (!selected) return std::optional<Type>{};
+    // A visible forward member can have its qualified definition supplied by
+    // another imported module; both declarations share the canonical class.
+    if (!definition_visible) {
+        for (usize index = 0; index < classes.size(); ++index) {
+            const auto& nested = classes[index];
+            if (canonical_classes.at(index) == selected &&
+                (!nested.incomplete || nested.enum_base != frontend::Token::Kind::none) &&
+                visible(index)) {
+                definition_visible = true;
+                break;
+            }
+        }
+    }
+    if (require_definition && !definition_visible)
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "member type definition is not visible"});
+    const auto& declaration = classes[selected.index()];
+    InstanceKey key{};
+    key.declaration = {kind, frontend::ast::Declaration::Index{static_cast<u32>(selected.index() + 1)}};
+    key.definition_lookup = {declaration.span.file, declaration.span.offset};
+    auto [request, inserted] = request_instance(std::move(key), span);
+    const auto id = ensure_class_slot(request);
+    if (dependent_owner) record_dependent_class(id, span);
+    return std::optional<Type>{Type{id, 0}};
 }
 
 void ast_lowerer::suggest_import(core::Error& error, SourceSpan definition, SourceSpan use, bool exported) const {
@@ -119,21 +210,64 @@ core::Result<std::vector<core::SourceLabel>> ast_lowerer::unsatisfied_requiremen
         if (!concept_decl) return std::unexpected(concept_decl.error());
         const auto& params = context.template_parameter_lists.at((*concept_decl)->parameters.index()).parameters;
         std::vector<TemplateArgument> args;
-        auto supplied = type_list(reference.arguments, substitution, reference.span);
-        if (!supplied) return std::unexpected(supplied.error());
-        usize next = 0;
-        for (const auto& parameter : params) {
-            if (parameter.pack) {
-                TemplateArgument pack{.kind = TemplateArgument::Kind::Pack};
-                while (next < supplied->size())
-                    pack.elements.push_back(TemplateArgument{.type = canonical_type((*supplied)[next++])});
-                args.push_back(std::move(pack));
-            } else if (next < supplied->size()) {
-                args.push_back(TemplateArgument{.type = canonical_type((*supplied)[next++])});
-            } else break;
-        }
-        if (args.size() != params.size() || next != supplied->size()) {
-            return std::unexpected(core::Error{core::ErrorCode::SemanticError, reference.span, "incorrect concept template argument count"});
+        const bool has_values = std::any_of(params.begin(), params.end(), [](const auto& parameter) {
+            return parameter.kind == frontend::ast::TemplateParameterList::Parameter::Kind::Value;
+        });
+        if (has_values) {
+            using P = frontend::ast::TemplateParameterList::Parameter;
+            usize next = 0;
+            for (const auto& parameter : params) {
+                const auto bind = [&](frontend::ast::Type::ID syntax) -> core::Result<TemplateArgument> {
+                    if (parameter.kind == P::Kind::Value) {
+                        auto expected = resolve_type(parameter.value_type, {args, params}, reference.span);
+                        if (!expected) return std::unexpected(expected.error());
+                        return resolve_value_argument(syntax, *expected, substitution, reference.span);
+                    }
+                    auto type = resolve_type(syntax, substitution, reference.span);
+                    if (!type) return std::unexpected(type.error());
+                    return TemplateArgument{.type = canonical_type(*type)};
+                };
+                if (parameter.pack) {
+                    TemplateArgument pack{.kind = TemplateArgument::Kind::Pack};
+                    while (next < reference.arguments.size()) {
+                        auto element = bind(reference.arguments[next++]);
+                        if (!element) return std::unexpected(element.error());
+                        pack.elements.push_back(std::move(*element));
+                    }
+                    args.push_back(std::move(pack));
+                } else if (next < reference.arguments.size()) {
+                    auto argument = bind(reference.arguments[next++]);
+                    if (!argument) return std::unexpected(argument.error());
+                    args.push_back(std::move(*argument));
+                } else if (parameter.default_type) {
+                    auto argument = resolve_template_default(parameter, {args, params});
+                    if (!argument) return std::unexpected(argument.error());
+                    args.push_back(std::move(*argument));
+                } else break;
+            }
+            if (args.size() != params.size() || next != reference.arguments.size())
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError, reference.span, "incorrect concept template argument count"});
+        } else {
+            auto supplied = type_list(reference.arguments, substitution, reference.span);
+            if (!supplied) return std::unexpected(supplied.error());
+            usize next = 0;
+            for (const auto& parameter : params) {
+                if (parameter.pack) {
+                    TemplateArgument pack{.kind = TemplateArgument::Kind::Pack};
+                    while (next < supplied->size())
+                        pack.elements.push_back(TemplateArgument{.type = canonical_type((*supplied)[next++])});
+                    args.push_back(std::move(pack));
+                } else if (next < supplied->size()) {
+                    args.push_back(TemplateArgument{.type = canonical_type((*supplied)[next++])});
+                } else if (parameter.default_type) {
+                    auto argument = resolve_template_default(parameter, {args, params});
+                    if (!argument) return std::unexpected(argument.error());
+                    args.push_back(std::move(*argument));
+                } else break;
+            }
+            if (args.size() != params.size() || next != supplied->size()) {
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError, reference.span, "incorrect concept template argument count"});
+            }
         }
         const instantiation::LookupPoint lookup{reference.span.file, reference.span.offset};
         for (const auto& active : active_concepts) {
@@ -216,6 +350,13 @@ core::Result<std::vector<core::SourceLabel>> ast_lowerer::unsatisfied_requiremen
     }
     for (const auto& requirement : declaration.requirements) {
         const auto evaluation_span = declaration.span;
+        if (requirement.expression.kind) {
+            auto result = evaluate_constant_expression(requirement.expression, builtin_type(frontend::Token::Kind::kw_bool),
+                requirement.expression_scope, substitution, requirement.span, evaluation_span);
+            if (!result) return std::unexpected(result.error());
+            if (result->integer == "0") failures.push_back({requirement.span, "Boolean requirement is false"});
+            continue;
+        }
         auto target = resolve_type(requirement.owner_type, substitution, evaluation_span);
         if (!requirement.name && requirement.owner_type) {
             if (!target) {
@@ -233,10 +374,10 @@ core::Result<std::vector<core::SourceLabel>> ast_lowerer::unsatisfied_requiremen
                         "::" + std::string(interner.find(requirement.required_member_type)));
                     // Only the selected specialization supplies member types.
                     const auto arguments = definition->template_arguments;
-                    const auto cls_span = definition->span;
                     for (const auto& alias : context.type_aliases) {
                         if (alias.enclosing_class != owner || alias.name != member ||
-                            !alias_is_visible(alias, evaluation_span)) continue;
+                            !selected_member_alias_visible(alias, *program.find(target->class_type), evaluation_span,
+                                type_syntax_depends_on_parameters(requirement.owner_type, substitution))) continue;
                         const auto& params = context.template_parameter_lists.at(alias.template_parameters.index()).parameters;
                         if (params.size() != alias.enclosing_parameter_count ||
                             arguments.size() != params.size()) continue;
@@ -250,17 +391,11 @@ core::Result<std::vector<core::SourceLabel>> ast_lowerer::unsatisfied_requiremen
                         present = valid;
                         if (present) break;
                     }
-                    // Ordinary nested class and enum declarations are types too.
                     if (!present) {
-                        for (const auto& nested : context.declarations.pool<frontend::ast::decl::Class>()) {
-                            if (nested.name != member || nested.specialization ||
-                                nested.span.file != cls_span.file || nested.span.offset <= cls_span.offset ||
-                                nested.span.offset - cls_span.offset >= cls_span.length) continue;
-                            if (!context.template_parameter_lists.at(nested.template_parameters.index()).parameters.empty()) continue;
-                            if (declaration_is_visible({context.declarations.kind<frontend::ast::decl::Class>(),
-                                frontend::ast::Declaration::Index{static_cast<u32>(nested.id.index() + 1)}, nested.span},
-                                evaluation_span.file, evaluation_span.offset)) { present = true; break; }
-                        }
+                        auto nested = resolve_member_class(*target, requirement.required_member_type, evaluation_span, false,
+                            type_syntax_depends_on_parameters(requirement.owner_type, substitution));
+                        if (!nested) return std::unexpected(nested.error());
+                        present = nested->has_value();
                     }
                 }
                 if (!present) failures.push_back({requirement.span, "required member type is not visible"});

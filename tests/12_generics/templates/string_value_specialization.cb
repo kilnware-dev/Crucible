@@ -1,0 +1,8 @@
+template<char* name> class selected { fn value(this) -> i32 { return 1; } }
+template<> class selected<"hello"> { fn value(this) -> i32 { return 2; } }
+fn main(i32 argc, char** argv) -> i32 {
+    selected<"hell\157"> same;
+    selected<"other"> different;
+    if (same.value() != 2 || different.value() != 1) { return 1; }
+    return 0;
+}

@@ -1,0 +1,50 @@
+mut i32 trace = 0;
+fn tick(i32 value) -> i32 { trace = trace * 10 + value; return value; }
+
+fn choose(initializer_list<i32> values, i32 tail) -> i32 { return values.data()[0] + tail; }
+fn choose(initializer_list<bool> values, i32 tail) -> i32 { return 100; }
+template<typename T> fn contextual(initializer_list<T> values, T tail) -> T { return values.data()[0] + tail; }
+template<typename T> fn typed(initializer_list<T> values) -> T { return values.data()[0]; }
+fn forward(initializer_list<i32> values) -> i32 { return typed(values); }
+
+class Receiver {
+    fn combine(this, initializer_list<i32> values, i32 tail) -> i32 { return values.data()[0] + tail; }
+    template<typename T> fn typed(this, initializer_list<T> values) -> T { return values.data()[0]; }
+}
+fn receiver() -> Receiver { trace = trace * 10 + 9; return Receiver(); }
+fn member_forward(initializer_list<i32> values) -> i32 { Receiver r; return r.typed(values); }
+
+fn marked(initializer_list<i32> values, mut i32& destination) { destination = values.data()[0]; }
+class Item {
+    fn Item() {}
+    fn Item(Item$ source) { trace = trace * 10 + 2; }
+}
+fn consume(initializer_list<i32> values, Item value) {}
+class Construct {
+    i32 value;
+    fn Construct(initializer_list<i32> list, i32 tail) : this.value = list.data()[0] + tail {}
+    fn Construct(initializer_list<bool> list, i32 tail) : this.value = 100 {}
+}
+fn main(i32 argc, char** argv) -> i32 {
+    if (choose({tick(1)}, tick(2)) != 3 || trace != 12) { return 1; }
+    trace = 0;
+    if (contextual({tick(1)}, tick(2)) != 3 || trace != 12) { return 2; }
+    if (forward({4}) != 4 || member_forward({5}) != 5) { return 3; }
+    trace = 0;
+    if (receiver().combine({tick(1)}, tick(2)) != 3 || trace != 912) { return 4; }
+    trace = 0;
+    mut i32[2] values;
+    marked({tick(1)}, @values[tick(2) - 2]);
+    if (trace != 12 || values[0] != 1) { return 5; }
+    trace = 0;
+    Item item;
+    consume({tick(1)}, $item);
+    if (trace != 12) { return 6; }
+    trace = 0;
+    Construct direct({tick(1)}, tick(2));
+    if (direct.value != 3 || trace != 12) { return 7; }
+    trace = 0;
+    var constructed = Construct({tick(1)}, tick(2));
+    if (constructed.value != 3 || trace != 12) { return 8; }
+    return 0;
+}

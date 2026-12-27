@@ -1,0 +1,22 @@
+class absent {}
+class cell {
+    i32 value;
+    fn get(auto this) -> auto(this) i32& | absent { return @this.value; }
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    cell object;
+    object.value = 7;
+    cell& readonly = object;
+    i32& read = readonly.get() ?? {
+        case i32& value: yield value;
+        case absent: return 1;
+    };
+    mut i32& write = @object.get() ?? {
+        case mut i32& value: yield @value;
+        case absent: return 2;
+    };
+    write = 11;
+    if (read != 11) { return 3; }
+    return 0;
+}

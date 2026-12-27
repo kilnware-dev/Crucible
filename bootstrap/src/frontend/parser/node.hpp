@@ -82,6 +82,7 @@ enum class syntax_kind : u08 {
     cast_expression,
     operator_function,
     member_call,
+    identifier_splice,
     prefix_expression,
     postfix_expression,
     result_dispatch,
@@ -122,6 +123,8 @@ enum class syntax_kind : u08 {
     lambda_result,
     mutable_call,
     associated_block,
+    meta_iteration,
+    initializer_list,
 };
 
 struct syntax_node {

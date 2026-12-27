@@ -138,7 +138,7 @@ core::Result<void> ast_builder::build_state::parse_alias(syntax_node::ID declara
     const usize offset = parsed_alias.size() == 7 ? 1 : 0;
     std::vector<planned_template_parameter> parameters = enclosing_parameters;
     if (offset) {
-        auto parsed = parse_template_parameters(parsed_alias.front().id);
+        auto parsed = parse_template_parameters(parsed_alias.front().id, namespace_prefix);
         if (!parsed) return std::unexpected(parsed.error());
         parameters.insert(parameters.end(), parsed->begin(), parsed->end());
         auto head = tree.children(parsed_alias.front().id);
@@ -297,7 +297,7 @@ for (;;) {
             concept_plan.span = span_of(declaration_node);
             concept_plan.exported = exported_declaration;
             concept_plan.name = qualify_symbol(tokens[tree.position(parsed.at(2).begin()).token_index].text, namespace_prefix);
-            auto parameters = parse_template_parameters(parsed.at(0).id);
+            auto parameters = parse_template_parameters(parsed.at(0).id, namespace_prefix);
             if (!parameters) return std::unexpected(parameters.error());
             concept_plan.type_parameters = std::move(*parameters);
             auto result = parse_requirements(parsed.at(4).id, namespace_prefix, concept_plan.type_parameters, concept_plan.requirements);
@@ -388,7 +388,8 @@ for (;;) {
         function_rule = tree.get(function_node).kind;
     }
     const bool external = function_rule == syntax_kind::foreign_function;
-    if (function_rule != syntax_kind::function && function_rule != syntax_kind::fallible_function && function_rule != syntax_kind::deleted_function && !external) {
+    if (function_rule != syntax_kind::function && function_rule != syntax_kind::fallible_function && function_rule != syntax_kind::operator_function &&
+        function_rule != syntax_kind::deleted_function && !external) {
         continue;
     }
     auto function = parse_function(function_node, namespace_prefix, exported_declaration, external, {}, {});
@@ -410,6 +411,9 @@ for (;;) {
     // It may be pulled from a static archive by the platform CRT; an application
     // can instead supply a separately named extern callback to that library.
     if (sources.identifier_table().find(function->name) == "main") {
+        if (function->infer_failures || !function->failure_types.empty())
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, function->span,
+                "main cannot declare a raised failure interface"});
         if (!function->function_abi.empty() && function->function_abi != "\"C\"")
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, function->span, "main requires the C ABI"});
         function->function_abi = "\"C\"";

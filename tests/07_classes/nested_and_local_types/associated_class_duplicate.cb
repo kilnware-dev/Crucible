@@ -1,0 +1,5 @@
+class Original {}
+using Alias = Original;
+class Alias::parser {}
+class Original::parser {}
+fn main(i32 argc, char** argv) -> i32 { return 0; }

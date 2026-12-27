@@ -1,0 +1,7 @@
+include "api.cb";
+import "api.cb";
+fn run() ! var { C c; }
+fn main(i32 argc, char** argv) -> i32 {
+    run() ?? { raise default: return 0; };
+    return 1;
+}

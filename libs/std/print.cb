@@ -1,0 +1,33 @@
+import <std::string_view>;
+import <std::error>;
+import "platform/main.cb";
+
+namespace std {
+    // Short writes are ordinary progress; zero bytes for nonempty input
+    // cannot make progress. Use the native untyped transfer for character data.
+    fn write_text(native_console_sink& output, string_view text) ! not_found | permission_denied | interrupted | resource_exhausted | error | allocation_failure | overflow {
+        usize offset = 0;
+        while (offset < text.size()) {
+            usize remaining = text.size() - offset;
+            usize written = output.write_bytes((void*)(text.data() + offset), remaining);
+            if (written == 0)
+                raise error("Standard stream made no write progress");
+            if (written > remaining)
+                raise error("Native write returned more bytes than requested");
+            offset += written;
+        }
+    }
+
+    // Write the supplied bytes exactly; no allocation or newline is required.
+    export fn print(string_view text) ! not_found | permission_denied | interrupted | resource_exhausted | error | allocation_failure | overflow {
+        if (text.empty()) { return; }
+        native_console_sink output(false);
+        write_text(output, text);
+    }
+
+    export fn print_error(string_view text) ! not_found | permission_denied | interrupted | resource_exhausted | error | allocation_failure | overflow {
+        if (text.empty()) { return; }
+        native_console_sink output(true);
+        write_text(output, text);
+    }
+}

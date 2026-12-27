@@ -1,3 +1,6 @@
 include "handle.cb";
+include "file.cb";
 
 export import "handle.cb";
+
+export import "file.cb";

@@ -116,7 +116,8 @@ core::Result<Value::ID> ast_lowerer::finish_call(FunctionBuild& build, Value::ID
             auto included = include_inferred_failure(build, alternatives[index], span);
             if (!included) return std::unexpected(included.error());
         }
-        if (std::find(build.failure_types.begin(), build.failure_types.end(), alternatives[index]) == build.failure_types.end())
+        if (!build.terminate_escaping_failure &&
+            std::find(build.failure_types.begin(), build.failure_types.end(), alternatives[index]) == build.failure_types.end())
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "unhandled raised failure requires compound dispatch or a declared failure type"});
     }
     const auto origin = build.current_block;
@@ -141,6 +142,12 @@ core::Result<Value::ID> ast_lowerer::finish_call(FunctionBuild& build, Value::ID
             .kind = Function::BasicBlock::Terminator::Kind::ConditionalBranch, .condition = condition,
             .target = matched, .alternate_target = next, .span = span};
         build.current_block = matched;
+        if (build.terminate_escaping_failure) {
+            build.function.blocks.at(matched.index()).terminator = {
+                .kind = Function::BasicBlock::Terminator::Kind::Terminate, .span = span};
+            build.current_block = next;
+            continue;
+        }
         if (failed_storage) free_failure_storage(build, failed_storage, span);
         auto payload = lower_result_payload(build, value, transport, index, span);
         if (!payload) return payload;
@@ -260,16 +267,23 @@ core::Result<void> ast_lowerer::lower_yield(FunctionBuild& build,
     const auto target = build.dispatch_targets.back();
     if (target.construction)
         return std::unexpected(core::Error {core::ErrorCode::UnsupportedFeature, span, "construction failure recovery is not supported"});
+    // The yield's result must be established before destroying objects used
+    // to produce it. This is a separate full expression in the handler.
+    struct YieldExpression {
+        FunctionBuild& build;
+        explicit YieldExpression(FunctionBuild& state) : build(state) { ++build.expression_depth; }
+        ~YieldExpression() { --build.expression_depth; }
+    } receiving_expression(build);
     Value::ID value {};
     if (expression.kind) {
         auto result = lower_expression(build, expression, target.has_expected ? target.type : Type {});
         if (!result) return std::unexpected(result.error());
         value = *result;
     }
-    return emit_dispatch_yield(build, value, span);
+    return emit_dispatch_yield(build, value, span, true);
 }
 
-core::Result<void> ast_lowerer::emit_dispatch_yield(FunctionBuild& build, Value::ID value, SourceSpan span) {
+core::Result<void> ast_lowerer::emit_dispatch_yield(FunctionBuild& build, Value::ID value, SourceSpan span, bool finish_expression) {
     auto& target = build.dispatch_targets.back();
     auto type = value ? build.value_types.at(value) : builtin_type(frontend::Token::Kind::kw_void);
     if (value && type.reference_access && target.has_expected && !target.type.reference_access) {
@@ -310,6 +324,10 @@ core::Result<void> ast_lowerer::emit_dispatch_yield(FunctionBuild& build, Value:
         store.arguments = {target.storage, *copied};
         store.span = span;
         append_instruction(build, std::move(store));
+    }
+    if (finish_expression) {
+        auto temporaries = cleanup_expression_temporaries(build, span, true);
+        if (!temporaries) return temporaries;
     }
     auto cleanup = lower_scope_destruction(build, target.scope_depth, span);
     if (!cleanup) return cleanup;
@@ -605,6 +623,12 @@ core::Result<Value::ID> ast_lowerer::dispatch_result(FunctionBuild& build,
             continue;
         }
         if (failure && branch_index == missing) {
+            if (build.terminate_escaping_failure) {
+                build.function.blocks.at(matched.index()).terminator = {
+                    .kind = Function::BasicBlock::Terminator::Kind::Terminate, .span = span};
+                if (has_following_alternative) build.current_block = next;
+                continue;
+            }
             const auto payload_type = alternatives[alternative_index];
             if (build.failure_probe) {
                 auto included = include_inferred_failure(build, payload_type, span);
@@ -660,6 +684,30 @@ core::Result<Value::ID> ast_lowerer::dispatch_result(FunctionBuild& build,
             describe_local(build.scopes.back().back(), branch_syntax.span, core::SemanticKind::variable);
         }
 
+        // Each statement in a dispatch handler has its own full expression.
+        // Keep the enclosing expression's registered objects available for a
+        // return, raise, or loop transfer, but outside normal handler cleanup.
+        struct HandlerExpressions {
+            FunctionBuild& build;
+            usize depth;
+            usize floor;
+            usize boundary;
+            explicit HandlerExpressions(FunctionBuild& state)
+                : build(state), depth(state.expression_depth), floor(state.expression_temporary_floor),
+                  boundary(state.expression_temporaries.size()) {
+                build.expression_depth = 0;
+                build.expression_temporary_floor = boundary;
+            }
+            ~HandlerExpressions() {
+                // Every handler path explicitly transfers control. Its
+                // temporaries are already discharged on that path; sibling
+                // handlers do not inherit their compile-time registry entries.
+                if (build.expression_temporaries.size() > boundary)
+                    build.expression_temporaries.resize(boundary);
+                build.expression_depth = depth;
+                build.expression_temporary_floor = floor;
+            }
+        } handler_expressions(build);
         if (branch_syntax.action == frontend::ast::expr::ResultDispatch::Compound) {
             auto lowered = lower_statement(build, branch_syntax.statement);
             if (!lowered) return std::unexpected(lowered.error());

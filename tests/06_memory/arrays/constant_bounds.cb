@@ -1,0 +1,14 @@
+namespace dimensions {
+    meta const usize count = 4;
+    meta const i32 signed_count = 2;
+    fn exercise() -> i32 {
+        mut u08[count + 1] values;
+        mut u08[signed_count * 2] other;
+        values[4] = 9;
+        other[3] = 7;
+        if (#sizeof(u08[count + 1]) != 5 || #sizeof(u08[signed_count * 2]) != 4) { return 1; }
+        if (values[4] != 9 || other[3] != 7) { return 2; }
+        return 0;
+    }
+}
+fn main(i32 argc, char** argv) -> i32 { return dimensions::exercise(); }

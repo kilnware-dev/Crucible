@@ -5,3 +5,11 @@ run = { exit = 0, stdout = "" }
 [negative_array_bound]
 source = "negative_array_bound.cb"
 reject = "CAT1006"
+
+[constant_array_bounds]
+source = "constant_bounds.cb"
+run = { exit = 0 }
+
+[negative_constant_array_bound]
+source = "negative_constant_bound.cb"
+reject = "CAT1006"

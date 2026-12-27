@@ -179,3 +179,22 @@ TEST_CASE("Special members have implicit mutable receivers") {
     REQUIRE(methods.at(3).has_receiver);
     REQUIRE(methods.at(3).receiver_mutable);
 }
+
+TEST_CASE("entry failure declarations are semantic errors, even when no failure is raised") {
+    for (const char* text : {
+        "fn main(i32 argc, char** argv) -> i32 ! var { return 0; }",
+        "fn main(i32 argc, char** argv) -> i32 ! bool { return 0; }"
+    }) {
+        IdentifierTable identifiers;
+        frontend::SourceFileTable sources(identifiers);
+        auto source = sources.add(std::filesystem::path{__FILE__}, text);
+        auto parsed = frontend::parse_source(sources.get(source).tokens);
+        REQUIRE(parsed.roots.size() == 1);
+        frontend::ast::ast_context context;
+        core::Diagnostics diagnostics;
+        frontend::ast::ast_builder builder(context, sources, diagnostics);
+        auto declarations = builder.build(parsed.tree, parsed.roots.front(), source);
+        REQUIRE_FALSE(declarations);
+        REQUIRE(declarations.error().code() == core::make_error_code(core::ErrorCode::SemanticError));
+    }
+}

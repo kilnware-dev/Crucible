@@ -70,6 +70,10 @@ namespace std {
             return this.ptr;
         }
 
+        fn get(auto this) -> auto(this) value_t* {
+            return this.ptr;
+        }
+
         fn get_deleter(auto this) -> auto(this) deleter_t& {
             return @this.deleter;
         }

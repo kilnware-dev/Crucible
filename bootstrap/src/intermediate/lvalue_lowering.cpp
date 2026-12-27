@@ -13,16 +13,52 @@
 namespace intermediate {
 
 core::Result<std::optional<Value::ID>> ast_lowerer::lower_class_subscript(FunctionBuild& build,
-    frontend::ast::Expression::ID expression) {
+    frontend::ast::Expression::ID expression, SubscriptReceiver& receiver) {
     const auto& subscript = context.expressions.get<frontend::ast::expr::Subscript>(expression);
-    auto info = inspect_argument(build, subscript.object);
-    if (!info) return std::unexpected(info.error());
-    if (!info->location.address || info->location.type.pointer_depth) return std::optional<Value::ID>{};
-    const auto* cls = program.find(info->location.type.class_type);
-    if (!cls || cls->builtin_type != frontend::Token::Kind::none || cls->result_type || cls->array_element.class_type) return std::optional<Value::ID>{};
+    if (subscript.object.kind == context.expressions.kind<frontend::ast::expr::MemberAccess>()) {
+        // A data member designates its storage, including a member of an array.
+        auto location = lower_lvalue(build, subscript.object);
+        if (!location) return std::unexpected(location.error());
+        receiver.designation = *location;
+    } else if (subscript.object.kind == context.expressions.kind<frontend::ast::expr::Reference>()) {
+        auto info = inspect_argument(build, subscript.object);
+        if (!info) return std::unexpected(info.error());
+        if (info->location.address) receiver.designation = info->location;
+    }
+    if (!receiver.designation) {
+        // Calls and nested subscripts can return either owned values or
+        // references. Evaluate them exactly once, then recover any designation.
+        auto value = lower_expression(build, subscript.object);
+        if (!value) return std::unexpected(value.error());
+        if (!*value || build.raised_outcomes.contains(*value))
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
+                "subscript requires a value operand"});
+        receiver.evaluated = *value;
+        auto type = build.value_types.at(*value);
+        if (type.reference_access) {
+            const bool readonly = type.reference_access == 1;
+            type.reference_access = 0;
+            type.remove_pointers();
+            receiver.designation = LValue{*value, type, readonly};
+        } else if (const auto found = build.designated_values.find(*value);
+                   found != build.designated_values.end() && found->second) {
+            receiver.designation = LValue{found->second, type, build.readonly_designations.contains(*value)};
+        }
+    }
+    const auto type = receiver.designation ? receiver.designation->type : build.value_types.at(receiver.evaluated);
+    const auto* cls = program.find(type.class_type);
+    if (type.pointer_depth || !cls || cls->builtin_type != frontend::Token::Kind::none ||
+        cls->result_type || cls->array_element.class_type || cls->function_signature) return std::optional<Value::ID>{};
+    if (!receiver.designation) {
+        // Keep a fresh class value alive through the full expression just as
+        // for every other overloaded operator receiver.
+        auto location = operator_receiver(build, receiver.evaluated, subscript.object.span);
+        if (!location) return std::unexpected(location.error());
+        receiver.designation = *location;
+    }
     const auto name = sources.identifier_table().intern("operator[]");
     auto value = lower_member_call(build, frontend::ast::expr::Call{name, {}, {subscript.index},
-        subscript.object, !info->location.readonly}, expression.span, {}, {}, {}, false, info->location, true);
+        subscript.object, !receiver.designation->readonly}, expression.span, {}, {}, {}, false, *receiver.designation, true);
     if (!value) return std::unexpected(value.error());
     return std::optional<Value::ID>{*value};
 }
@@ -69,7 +105,7 @@ core::Result<LValue> ast_lowerer::operator_receiver(FunctionBuild& build, Value:
         store.type = type; store.arguments = {address, value}; store.span = span;
         append_instruction(build, std::move(store));
     }
-    register_lambda_temporary(build, type, address, span);
+    register_expression_temporary(build, type, address, span);
     return LValue{address, type, readonly};
 }
 
@@ -172,7 +208,7 @@ core::Result<LValue> ast_lowerer::lower_arrow_receiver(FunctionBuild& build,
 }
 
 core::Result<LValue> ast_lowerer::lower_lvalue(FunctionBuild& build,
-    frontend::ast::Expression::ID expression, std::optional<LValue> resolved_member) {
+    frontend::ast::Expression::ID expression, std::optional<LValue> resolved_member, const SubscriptReceiver* resolved_subscript) {
     const auto reference_kind = context.expressions.kind<frontend::ast::expr::Reference>();
     const auto member_kind = context.expressions.kind<frontend::ast::expr::MemberAccess>();
     const auto subscript_kind = context.expressions.kind<frontend::ast::expr::Subscript>();
@@ -198,7 +234,14 @@ core::Result<LValue> ast_lowerer::lower_lvalue(FunctionBuild& build,
     }
 
     if (expression.kind == member_kind) {
-        const auto& member = context.expressions.get<frontend::ast::expr::MemberAccess>(expression);
+        const auto member = context.expressions.get<frontend::ast::expr::MemberAccess>(expression);
+        auto member_name = member.member;
+        if (member.name_expression.kind) {
+            auto name = evaluate_identifier(member.name_expression, build.function.name,
+                TypeSubstitution{build.template_arguments, build.template_parameters, build.owner_class, build.mutabilities}, expression.span);
+            if (!name) return std::unexpected(name.error());
+            member_name = *name;
+        }
         Value::ID object_address{};
         Type object_type{};
         bool readonly = false;
@@ -209,31 +252,15 @@ core::Result<LValue> ast_lowerer::lower_lvalue(FunctionBuild& build,
             object_address = location->address;
             readonly = location->readonly;
         } else {
-            if (member.object.kind == subscript_kind) {
-                auto location = lower_lvalue(build, member.object);
-                if (!location) return std::unexpected(location.error());
-                object_type = location->type;
-                object_address = location->address;
-                readonly = location->readonly;
-                if (object_type.pointer_depth) {
-                    const auto loaded = make_value(build, object_type, expression.span);
-                    Function::Instruction load{};
-                    load.kind = Function::Instruction::Kind::Load;
-                    load.type = object_type;
-                    load.result = loaded;
-                    load.arguments = {object_address};
-                    load.span = expression.span;
-                    append_instruction(build, std::move(load));
-                    object_address = loaded;
-                }
-            } else {
-                auto object_value = lower_expression(build, member.object);
-                if (!object_value) return std::unexpected(object_value.error());
-                object_address = *object_value;
-                if (!*object_value)
-                    return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "member access requires an object"});
-                object_type = build.value_types.at(*object_value);
-            }
+            // Subscripts, like calls, can denote storage or produce an owned
+            // value. Evaluate once and let operator_receiver recover/materialize
+            // the object instead of requiring a designation up front.
+            auto object_value = lower_expression(build, member.object);
+            if (!object_value) return std::unexpected(object_value.error());
+            object_address = *object_value;
+            if (!*object_value)
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "member access requires an object"});
+            object_type = build.value_types.at(*object_value);
             if (member.object.kind == reference_kind) {
                 const auto name = context.expressions.get<frontend::ast::expr::Reference>(member.object).name;
                 readonly = readonly || (build.readonly_receiver && sources.identifier_table().find(name) == "this");
@@ -241,9 +268,7 @@ core::Result<LValue> ast_lowerer::lower_lvalue(FunctionBuild& build,
             if (object_type.pointer_depth && !object_type.reference_access)
                 return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
                     "pointer member access requires -> or explicit indirection"});
-            if (object_type.pointer_depth == 0 && member.object.kind == subscript_kind) {
-                // The address and element type were obtained without loading or reevaluating the subscript.
-            } else if (object_type.pointer_depth == 0) {
+            if (object_type.pointer_depth == 0) {
                 // A dereference/member/call result can already carry its designation.
                 // Reuse it rather than evaluating an overloaded operator a second time.
                 auto object_lvalue = operator_receiver(build, object_address, expression.span);
@@ -270,7 +295,7 @@ core::Result<LValue> ast_lowerer::lower_lvalue(FunctionBuild& build,
         }
 
         usize field_index = 0;
-        while (field_index < definition->fields.size() && definition->fields[field_index].name != member.member) {
+        while (field_index < definition->fields.size() && definition->fields[field_index].name != member_name) {
             ++field_index;
         }
         if (field_index == definition->fields.size()) {
@@ -279,7 +304,7 @@ core::Result<LValue> ast_lowerer::lower_lvalue(FunctionBuild& build,
                 const auto* cls = program.find(id);
                 if (!cls) return;
                 for (const auto& field : cls->fields)
-                    if (!field.base && field.name == member.member) { matches.push_back(id); return; }
+                    if (!field.base && field.name == member_name) { matches.push_back(id); return; }
                 for (const auto& field : cls->fields)
                     if (field.base) self(self, field.type.class_type);
             };
@@ -295,12 +320,12 @@ core::Result<LValue> ast_lowerer::lower_lvalue(FunctionBuild& build,
                 return lower_lvalue(build, expression, LValue{*adjusted, Type{matches.front(), 0}, readonly});
             }
             auto qualified = sources.identifier_table().intern(std::string(sources.identifier_table().find(definition->name))
-                + "::" + std::string(sources.identifier_table().find(member.member)));
+                + "::" + std::string(sources.identifier_table().find(member_name)));
             auto shared = lookup_global(build, qualified, expression.span);
             if (!shared) return std::unexpected(shared.error());
             if (*shared) return **shared;
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
-                "class has no member named '" + std::string{sources.identifier_table().find(member.member)} + "'"});
+                "class has no member named '" + std::string{sources.identifier_table().find(member_name)} + "'"});
         }
 
         if (!build.associated_scopes.empty() && definition->declaration.index) {
@@ -311,8 +336,8 @@ core::Result<LValue> ast_lowerer::lower_lvalue(FunctionBuild& build,
                     "associated receiver does not grant private member access"});
         }
         const Type field_type = definition->fields[field_index].type;
-        sources.mark(expression.span, member.member, core::SemanticKind::property, false,
-            sources.declaration_name(definition->fields[field_index].span, member.member, core::SemanticKind::property),
+        sources.mark(expression.span, member_name, core::SemanticKind::property, false,
+            sources.declaration_name(definition->fields[field_index].span, member_name, core::SemanticKind::property),
             type_definition(field_type));
         if (field_type.pointer_depth == std::numeric_limits<u32>::max()) {
             return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, expression.span,
@@ -335,7 +360,12 @@ core::Result<LValue> ast_lowerer::lower_lvalue(FunctionBuild& build,
     }
 
     if (expression.kind == subscript_kind) {
-        auto overloaded = lower_class_subscript(build, expression);
+        // Expression lowering may have tested the same receiver for operator[].
+        // Pass both its designation and its already evaluated value through.
+        SubscriptReceiver receiver = resolved_subscript ? *resolved_subscript : SubscriptReceiver{};
+        auto overloaded = resolved_subscript
+            ? core::Result<std::optional<Value::ID>>{std::optional<Value::ID>{}}
+            : lower_class_subscript(build, expression, receiver);
         if (!overloaded) return std::unexpected(overloaded.error());
         if (overloaded->has_value()) {
             auto value = **overloaded;
@@ -351,9 +381,12 @@ core::Result<LValue> ast_lowerer::lower_lvalue(FunctionBuild& build,
         Value::ID object{};
         Type object_type{};
         Type element_type{};
-        if (subscript.object.kind == member_kind || subscript.object.kind == reference_kind || subscript.object.kind == subscript_kind) {
-            auto location = lower_lvalue(build, subscript.object);
-            if (!location) return std::unexpected(location.error());
+        if (receiver.evaluated && !build.value_types.at(receiver.evaluated).reference_access &&
+            build.value_types.at(receiver.evaluated).pointer_depth) {
+            object = receiver.evaluated;
+            object_type = build.value_types.at(object);
+        } else if (receiver.designation) {
+            const auto* location = &*receiver.designation;
             readonly = location->readonly;
             const auto* definition = program.find(location->type.class_type);
             if (!location->type.pointer_depth && definition && definition->array_element.class_type) {
@@ -372,10 +405,8 @@ core::Result<LValue> ast_lowerer::lower_lvalue(FunctionBuild& build,
                 load.arguments = {location->address};
                 append_instruction(build, std::move(load));
             }
-        } else {
-            auto value = lower_expression(build, subscript.object);
-            if (!value) return std::unexpected(value.error());
-            object = *value;
+        } else if (receiver.evaluated) {
+            object = receiver.evaluated;
             object_type = build.value_types.at(object);
         }
         if (!object_type.pointer_depth) {

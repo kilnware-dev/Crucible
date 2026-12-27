@@ -35,6 +35,7 @@ inline std::string preprocess(std::string_view source, const GlobalDefines& defi
         auto text = source.substr(pos, end - pos); auto directive = trim(text);
         if (closing.empty() && directive.starts_with('#') &&
            !directive.starts_with("#sizeof(") && !directive.starts_with("#alignof(") && !directive.starts_with("#countof(") &&
+           !(directive.starts_with("#identifier") && trim(directive.substr(11)).starts_with('(')) &&
            !(directive.starts_with("#ignore") && trim(directive.substr(7)).starts_with('('))) {
             fail();
         } else {

@@ -1,4 +1,5 @@
 #include "intermediate/expression_lowering.hpp"
+#include "frontend/ast/expr/numeric.hpp"
 #include "core/intrinsic.hpp"
 #include "intermediate/ast_lowerer.hpp"
 
@@ -14,6 +15,7 @@
 #include "frontend/ast/expr/unary.hpp"
 #include "frontend/ast/expr/result_dispatch.hpp"
 
+#include <algorithm>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -105,15 +107,34 @@ core::Result<Value::ID> ast_lowerer::bind_reference(FunctionBuild& build, fronte
     }
     auto location = lower_lvalue(build, expression);
     if (!location) return std::unexpected(location.error());
-    if (target.reference_access == 2 && location->readonly)
-        return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "cannot bind mutable reference to immutable designation"});
+    return bind_reference_location(build, *location, target, expression.span);
+}
+
+core::Result<Value::ID> ast_lowerer::bind_reference_location(FunctionBuild& build, LValue location, Type target, SourceSpan span) {
+    if (!location.address || !target.reference_access)
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "reference requires a designation"});
+    if (target.reference_access == 2 && location.readonly)
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "cannot bind mutable reference to immutable designation"});
     Type wanted = target;
     wanted.reference_access = 0;
     wanted.remove_pointers();
-    if (location->type != wanted && (location->type.pointer_depth || wanted.pointer_depth ||
-        !public_base_path(location->type.class_type, wanted.class_type)))
-        return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "reference initializer has the wrong designated type"});
-    return qualify_reference(build, location->address, target, expression.span);
+    // Compare the entire designated type, including every pointer's mutability.
+    // A reference to a pointer is never a reference conversion between pointees.
+    if (location.type != wanted && (location.type.pointer_depth || wanted.pointer_depth ||
+        !public_base_path(location.type.class_type, wanted.class_type)))
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "reference initializer has the wrong designated type"});
+    return qualify_reference(build, location.address, target, span);
+}
+
+core::Result<Value::ID> ast_lowerer::bind_call_reference(FunctionBuild& build, const CallArgument& argument, Type target, SourceSpan span) {
+    if ((target.reference_access == 2) != argument.marked || (target.reference_access == 3) != argument.consuming)
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "reference argument has the wrong access marker"});
+    if (argument.consuming) {
+        auto source = relocate_location(build, argument.expression);
+        if (!source) return std::unexpected(source.error());
+        return bind_reference_location(build, *source, target, span);
+    }
+    return bind_reference_location(build, argument.location, target, span);
 }
 
 core::Result<ast_lowerer::CallArgument> ast_lowerer::inspect_argument(FunctionBuild& build, frontend::ast::Expression::ID expression) {
@@ -128,6 +149,17 @@ core::Result<ast_lowerer::CallArgument> ast_lowerer::inspect_argument(FunctionBu
             info.expression = unary.operand;
         }
     }
+    if (info.marked) {
+        // Evaluate the marked designation once. The selected reference
+        // parameter will use this address, not evaluate the operand again.
+        auto location = lower_lvalue(build, info.expression);
+        if (!location) return std::unexpected(location.error());
+        if (!location->address || location->readonly)
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
+                "mutable argument requires a mutable designation"});
+        info.location = *location;
+        return info;
+    }
     if (info.expression.kind == context.expressions.kind<frontend::ast::expr::Reference>()) {
         const auto name = context.expressions.get<frontend::ast::expr::Reference>(info.expression).name;
         for (auto scope = build.scopes.rbegin(); scope != build.scopes.rend() - build.lookup_scope_floor; ++scope)
@@ -135,20 +167,15 @@ core::Result<ast_lowerer::CallArgument> ast_lowerer::inspect_argument(FunctionBu
                 if (binding->name == name) {
                     if (binding->relocated) return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "use of relocated argument"});
                     info.location = {binding->address, binding->type, binding->readonly};
-                    if (info.marked && (!info.location.address || info.location.readonly))
-                        return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "mutable argument requires a mutable designation"});
                     return info;
                 }
         auto global = lookup_global(build, name, expression.span);
         if (!global) return std::unexpected(global.error());
         if (*global) {
             info.location = **global;
-            if (info.marked && info.location.readonly)
-                return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "mutable argument requires a mutable designation"});
             return info;
         }
     }
-    if (info.marked) return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "mutable argument requires an addressable local"});
     return info;
 }
 
@@ -276,8 +303,8 @@ core::Result<Value::ID> ast_lowerer::lower_expression(FunctionBuild& build, fron
     auto value = lower_expression_body(build, expression, expected);
     --build.expression_depth;
     if (value && full && *value) consume_associated_value(build, *value, expression.span);
-    if (value && full && !build.lambda_temporaries.empty() && build.function.blocks.at(build.current_block.index()).terminator.kind == Function::BasicBlock::Terminator::Kind::None) {
-        auto cleanup = cleanup_lambda_temporaries(build, expression.span, true);
+    if (value && full && !build.expression_temporaries.empty() && build.function.blocks.at(build.current_block.index()).terminator.kind == Function::BasicBlock::Terminator::Kind::None) {
+        auto cleanup = cleanup_expression_temporaries(build, expression.span, true);
         if (!cleanup) return std::unexpected(cleanup.error());
     }
     return value;
@@ -309,7 +336,162 @@ core::Result<Value::ID> ast_lowerer::lower_union_initializer(FunctionBuild& buil
     return result;
 }
 
+std::optional<usize> ast_lowerer::initializer_list_conversion_rank(FunctionBuild& caller,
+    frontend::ast::Expression::ID expression, Type target) {
+    const auto element = initializer_list_element(target);
+    if (!element.class_type || expression.kind != context.expressions.kind<frontend::ast::expr::InitializerList>())
+        return std::nullopt;
+    const auto syntax_elements = context.expressions.get<frontend::ast::expr::InitializerList>(expression).elements;
+    // Probe the expressions only in a separate build, without evaluating them
+    // in the actual caller or consuming its locals. Numeric and null literals
+    // are contextual in precisely the same way as other call arguments.
+    FunctionBuild probe = caller;
+    std::vector<Type> inferred_failures, inferred_results;
+    if (caller.failure_probe) { inferred_failures = *caller.failure_probe; probe.failure_probe = &inferred_failures; }
+    if (caller.result_probe) { inferred_results = *caller.result_probe; probe.result_probe = &inferred_results; }
+    ++probe.expression_depth;
+    auto expanded = expand_arguments(probe, syntax_elements);
+    if (!expanded) return std::nullopt;
+    usize worst_rank = 0;
+    for (const auto item : *expanded) {
+        auto argument = inspect_argument(probe, item);
+        if (!argument || argument->marked) return std::nullopt;
+        Type source{};
+        if (!frontend::ast::is_meta_numeric(context, argument->expression) &&
+            argument->expression.kind != context.expressions.kind<frontend::ast::expr::Nullptr>()) {
+            auto value = lower_expression(probe, item);
+            if (!value || !*value) return std::nullopt;
+            // A returned ordinary reference is a designation from which the
+            // backing element is initialized, not a reference-valued element.
+            value = read_designation(probe, *value, item.span);
+            if (!value || !*value) return std::nullopt;
+            source = probe.value_types.at(*value);
+            if (!argument->location.address) {
+                if (auto location = probe.designated_values.find(*value); location != probe.designated_values.end())
+                    argument->location = {location->second, source, probe.readonly_designations.contains(*value)};
+            }
+        }
+        auto rank = argument_conversion_rank(source, element, *argument);
+        if (!rank) return std::nullopt;
+        worst_rank = std::max(worst_rank, *rank);
+    }
+    return worst_rank;
+}
+
+core::Result<Value::ID> ast_lowerer::lower_initializer_list(FunctionBuild& build,
+    frontend::ast::Expression::ID expression, Type expected) {
+    using I = Function::Instruction;
+    const auto element = initializer_list_element(expected);
+    if (!element.class_type)
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
+            "initializer-list argument requires a contextual initializer_list<T> value type"});
+    const auto syntax_elements = context.expressions.get<frontend::ast::expr::InitializerList>(expression).elements;
+    auto expanded = expand_arguments(build, syntax_elements);
+    if (!expanded) return std::unexpected(expanded.error());
+    const auto& elements = *expanded;
+    const auto usize_type = builtin_type(frontend::Token::Kind::kw_usize);
+    Type data_type = element;
+    ++data_type.pointer_depth;
+    // Access through a list never grants permission to mutate a backing element.
+    data_type.set_mutable_pointee(false);
+    auto allocate = [&](Type object, SourceSpan span) {
+        auto pointer = object;
+        ++pointer.pointer_depth;
+        const auto address = make_value(build, pointer, span);
+        I instruction{};
+        instruction.kind = I::Kind::Allocate;
+        instruction.result = address; instruction.type = pointer;
+        instruction.operand_type = object; instruction.span = span;
+        // Fixed-size storage is allocated once per activation, even when the
+        // expression occurs inside a loop. Construction still happens here.
+        auto& entry = build.function.blocks.front().instructions;
+        entry.insert(entry.begin(), std::move(instruction));
+        return address;
+    };
+    auto field_address = [&](Value::ID object, Type object_type, Type field_type, usize index, SourceSpan span) {
+        auto pointer = field_type;
+        ++pointer.pointer_depth;
+        auto result = make_value(build, pointer, span);
+        I field{};
+        field.kind = I::Kind::FieldAddress; field.type = pointer;
+        field.operand_type = object_type; field.result = result;
+        field.span = span; field.field_index = index; field.arguments = {object};
+        append_instruction(build, std::move(field));
+        return result;
+    };
+    auto store = [&](Value::ID destination, Type type, Value::ID value, SourceSpan span) {
+        I instruction{};
+        instruction.kind = I::Kind::Store; instruction.type = type;
+        instruction.span = span; instruction.arguments = {destination, value};
+        append_instruction(build, std::move(instruction));
+    };
+    Value::ID data{};
+    if (elements.empty()) {
+        data = make_value(build, data_type, expression.span);
+        I null{};
+        null.kind = I::Kind::NullPointer; null.type = data_type;
+        null.result = data; null.span = expression.span;
+        append_instruction(build, std::move(null));
+    } else {
+        auto backing_type = array_type(element, elements.size(), expression.span);
+        if (!backing_type) return std::unexpected(backing_type.error());
+        const auto backing = allocate(*backing_type, expression.span);
+        for (usize index = 0; index < elements.size(); ++index) {
+            const auto item = elements[index];
+            const auto destination = field_address(backing, *backing_type, element, index, item.span);
+            if (index == 0) {
+                auto readonly_data = qualify_reference(build, destination, data_type, item.span);
+                if (!readonly_data) return readonly_data;
+                data = *readonly_data;
+            }
+            // Construct a single backing element. Never register the complete
+            // array as live: a later element may raise before finishing.
+            struct DestinationGuard {
+                FunctionBuild& build;
+                std::optional<FunctionBuild::PreferredConstruction> previous;
+                ~DestinationGuard() { build.preferred_construction = previous; }
+            } guard{build, build.preferred_construction};
+            build.preferred_construction = FunctionBuild::PreferredConstruction{item.span, element, destination};
+            auto value = lower_expression(build, item, element);
+            if (!value) return value;
+            if (!*value || build.value_types.at(*value) != element || build.raised_outcomes.contains(*value))
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError, item.span,
+                    "initializer-list element does not initialize its contextual element type"});
+            auto copied = copy_for_value(build, *value, item.span);
+            if (!copied) return copied;
+            if (!*copied || build.value_types.at(*copied) != element || build.raised_outcomes.contains(*copied))
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError, item.span,
+                    "initializer-list element copy did not establish its contextual element type"});
+            // Direct construction, copying, or moving can target the array
+            // slot itself. Only a value with different storage needs a store.
+            const auto storage = build.construction_storage.find(*copied);
+            if (storage == build.construction_storage.end() || storage->second != destination)
+                store(destination, element, *copied, item.span);
+            if (storage != build.construction_storage.end()) build.construction_storage.erase(storage);
+            if (!element.pointer_depth && builtin_kind(element) == frontend::Token::Kind::none)
+                register_expression_temporary(build, element, destination, item.span);
+        }
+    }
+    const auto size = make_value(build, usize_type, expression.span);
+    I constant{};
+    constant.kind = I::Kind::Integer; constant.result = size;
+    constant.type = usize_type; constant.integer = std::to_string(elements.size());
+    constant.span = expression.span;
+    append_instruction(build, std::move(constant));
+    const auto view = allocate(expected, expression.span);
+    store(field_address(view, expected, data_type, 0, expression.span), data_type, data, expression.span);
+    store(field_address(view, expected, usize_type, 1, expression.span), usize_type, size, expression.span);
+    const auto result = make_value(build, expected, expression.span);
+    I load{};
+    load.kind = I::Kind::Load; load.type = expected;
+    load.result = result; load.span = expression.span; load.arguments = {view};
+    append_instruction(build, std::move(load));
+    return result;
+}
+
 core::Result<Value::ID> ast_lowerer::lower_expression_body(FunctionBuild& build, frontend::ast::Expression::ID expression, Type expected) {
+    if (expression.kind == context.expressions.kind<frontend::ast::expr::InitializerList>())
+        return lower_initializer_list(build, expression, expected);
     const Type boolean_type = builtin_type(frontend::Token::Kind::kw_bool);
     if (expected == boolean_type) {
         const auto null_kind = context.expressions.kind<frontend::ast::expr::Nullptr>();
@@ -334,6 +516,22 @@ core::Result<Value::ID> ast_lowerer::lower_expression_body(FunctionBuild& build,
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
                                            "operand cannot implicitly convert to bool"});
     }
+    // A meta literal must obtain its concrete context from the selected
+    // constructor parameter, never from an arbitrary default integer type.
+    const auto* expected_class = program.find(expected.class_type);
+    if (expected_class && expected_class->declaration.index && expected_class->builtin_type == frontend::Token::Kind::none &&
+        !expected.pointer_depth && !expected.reference_access &&
+        (frontend::ast::is_meta_numeric(context, expression) || expression.kind == context.expressions.kind<frontend::ast::expr::Nullptr>())) {
+        auto info = inspect_argument(build, expression);
+        if (!info) return std::unexpected(info.error());
+        auto constructor = select_implicit_constructor({}, expected, expression.span, &*info);
+        if (!constructor) return std::unexpected(constructor.error());
+        if (constructor->declaration) {
+            auto operand = lower_expression(build, expression, constructor->parameter);
+            if (!operand) return operand;
+            return lower_constructor_conversion(build, *operand, expected, *constructor, expression.span);
+        }
+    }
     auto value = lower_expression_raw(build, expression, expected);
     if (!value || !*value || expected == Type{} || expected.reference_access) return value;
     Type designated = build.value_types.at(*value);
@@ -343,12 +541,12 @@ core::Result<Value::ID> ast_lowerer::lower_expression_body(FunctionBuild& build,
             if (target && target->function_signature && expected.pointer_depth == 1)
                 return lambda_address(build, designated, expected, expression.span);
         }
-        if (!implicit_conversion_rank(designated, expected)) return value;
+        if (!implicit_conversion_rank(designated, expected, true, expression.span)) return value;
         return convert_implicit(build, *value, expected, expression.span);
     }
     designated.remove_pointers();
     designated.reference_access = 0;
-    if (!implicit_conversion_rank(designated, expected)) return value;
+    if (!implicit_conversion_rank(designated, expected, true, expression.span)) return value;
     auto loaded = make_value(build, designated, expression.span);
     Function::Instruction load{};
     load.kind = Function::Instruction::Kind::Load;
@@ -359,18 +557,32 @@ core::Result<Value::ID> ast_lowerer::lower_expression_body(FunctionBuild& build,
     return convert_implicit(build, loaded, expected, expression.span);
 }
 
-core::Result<Value::ID> ast_lowerer::convert_implicit(FunctionBuild& build, Value::ID value, Type target, SourceSpan span) {
+core::Result<Value::ID> ast_lowerer::convert_implicit(FunctionBuild& build, Value::ID value, Type target, SourceSpan span, LValue source_location, Value::ID temporary_flag) {
     const Type source = build.value_types.at(value);
     if (find_lambda(source) && target.pointer_depth == 1) {
         const auto* target_definition = program.find(target.class_type);
         if (target_definition && target_definition->function_signature)
             return lambda_address(build, source, target, span);
     }
-    const auto rank = implicit_conversion_rank(source, target);
+    const auto rank = implicit_conversion_rank(source, target, true, span);
     if (!rank) return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
         "argument cannot be converted to the parameter type"});
     if (source == target) return value;
-    if (*rank == 3) return lower_class_conversion(build, value, target, span, true);
+    if (*rank == 3) {
+        CallArgument argument{};
+        argument.expression.span = span;
+        argument.location = source_location;
+        if (const auto location = build.designated_values.find(value); location != build.designated_values.end())
+            argument.location = {location->second, source, build.readonly_designations.contains(value)};
+        auto constructor = select_implicit_constructor(source, target, span, &argument);
+        if (!constructor) return std::unexpected(constructor.error());
+        auto conversion = select_conversion_function(source, target, span, true);
+        if (!conversion) return std::unexpected(conversion.error());
+        if (*conversion && constructor->declaration)
+            return std::unexpected(core::Error{core::ErrorCode::AmbiguousSyntax, span, "ambiguous user-defined conversion"});
+        if (constructor->declaration) return lower_constructor_conversion(build, value, target, *constructor, span, argument.location, temporary_flag);
+        return lower_class_conversion(build, value, target, span, true);
+    }
     Function::Instruction conversion{};
     conversion.kind = Function::Instruction::Kind::Conversion;
     conversion.conversion = Function::Instruction::ConversionKind::NumericPromotion;
@@ -486,7 +698,10 @@ core::Result<Value::ID> ast_lowerer::lower_indirect_call(FunctionBuild& build, V
         if (requires_explicit_argument_transfer(signature[i + 1], *info))
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, arguments[i].span,
                 "passing an existing object by value requires explicit ownership transfer"});
-        auto argument = lower_expression(build, arguments[i], signature[i + 1]);
+        if (info->marked != (signature[i + 1].reference_access == 2))
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, arguments[i].span, "argument has the wrong mutable access marker"});
+        auto argument = info->marked ? bind_call_reference(build, *info, signature[i + 1], arguments[i].span)
+                                     : lower_expression(build, arguments[i], signature[i + 1]);
         if (!argument) return argument;
         if (!*argument || build.value_types.at(*argument) != signature[i + 1])
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "incompatible indirect call argument"});

@@ -1,0 +1,31 @@
+mut i32 trace = 0;
+class rejected {}
+class element {
+    i32 number;
+    fn element(i32 number) : this.number = number { trace = trace * 10 + number; }
+    fn ~element() { trace = trace * 10 + this.number; }
+}
+fn number() -> i32 ! rejected { raise rejected(); }
+fn receive(initializer_list<element> values) { trace = trace * 10 + 9; }
+fn main(i32 argc, char** argv) -> i32 {
+    i32 value = number() ?? {
+        case rejected:
+            for (i32 iteration = 0; iteration < 3; ++iteration) {
+                trace = 0;
+                receive({element(1)});
+                if (trace != 191) return 1;
+            }
+            yield (i32)4;
+    };
+    if (trace != 191 || value != 4) return 2;
+
+    trace = 0;
+    receive({element(1), element(number() ?? {
+        case rejected:
+            receive({element(2)});
+            if (trace != 1292) return 3;
+            yield (i32)4;
+    })});
+    if (trace != 12924941) return 4;
+    return 0;
+}

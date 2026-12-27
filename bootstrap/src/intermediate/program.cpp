@@ -10,6 +10,7 @@
 #include <string>
 #include <utility>
 #include <unordered_map>
+#include <unordered_set>
 #include "frontend/token_name.hpp"
 
 namespace intermediate {
@@ -134,6 +135,100 @@ core::Result<void> ast_lowerer::index_class_identities() {
         }
         canonical_classes[i] = frontend::ast::decl::Class::ID{static_cast<u32>(canonical + 1)};
     }
+    // Only qualified class declarations whose parent spelling names a type
+    // can be associated types. Most compilations have no competing member
+    // spellings at all, so do not allocate a speculative semantic registry.
+    std::unordered_set<std::string> type_scopes;
+    for (const auto& cls : classes)
+        type_scopes.emplace(sources.identifier_table().find(cls.name));
+    for (const auto& alias : context.type_aliases)
+        type_scopes.emplace(sources.identifier_table().find(alias.name));
+    std::unordered_map<std::string, std::vector<usize>> competing_members;
+    for (usize index = 0; index < classes.size(); ++index) {
+        const auto& cls = classes[index];
+        if (cls.specialization || !context.template_parameter_lists.at(cls.template_parameters.index()).parameters.empty()) continue;
+        const std::string spelling(sources.identifier_table().find(cls.name));
+        const auto separator = spelling.rfind("::");
+        if (separator == std::string::npos || !type_scopes.contains(spelling.substr(0, separator))) continue;
+        competing_members[spelling.substr(separator + 2)].push_back(index);
+    }
+    std::vector<usize> associated_candidates;
+    for (const auto& [member, group] : competing_members) {
+        if (group.size() < 2 || std::all_of(group.begin(), group.end(), [&](usize index) {
+            return canonical_classes[index] == canonical_classes[group.front()];
+        })) continue;
+        associated_candidates.insert(associated_candidates.end(), group.begin(), group.end());
+    }
+    // Resolve candidate owner types in an isolated registry. Distinct aliases
+    // of one semantic owner share one nominal class identity. Iterate only
+    // when groups merge, because an associated member can itself own members.
+    while (!associated_candidates.empty()) {
+        auto probe_context = context;
+        Program probe_program = program;
+        Instantiator probe_instantiator;
+        core::Diagnostics probe_diagnostics;
+        ast_lowerer probe(probe_context, sources, probe_diagnostics, probe_instantiator, probe_program);
+        probe.canonical_classes = canonical_classes;
+        struct Association {
+            usize declaration;
+            Type owner;
+            std::string member;
+        };
+        std::vector<Association> associations;
+        for (auto i : associated_candidates) {
+            const auto& cls = classes[i];
+            const std::string spelling(sources.identifier_table().find(cls.name));
+            const auto separator = spelling.rfind("::");
+            if (separator == std::string::npos) continue;
+            const auto qualifier = sources.identifier_table().intern(spelling.substr(0, separator));
+            const bool type_scope = probe.lookup_class(qualifier, cls.span, false).has_value() ||
+                std::any_of(context.type_aliases.begin(), context.type_aliases.end(), [&](const auto& alias) {
+                    return alias.name == qualifier && probe.alias_is_visible(alias, cls.span);
+                });
+            if (!type_scope) continue; // Namespace-qualified classes retain their ordinary identity.
+            frontend::ast::TypeSyntax syntax{};
+            syntax.kind = frontend::ast::TypeSyntax::Kind::Named;
+            syntax.name = qualifier;
+            syntax.span = cls.span;
+            const auto id = probe_context.types.add_dependent({probe_context.type_syntax.add(std::move(syntax))});
+            auto owner = probe.resolve_type(id, {}, cls.span);
+            // A bare class-template scope is not a concrete associated owner.
+            if (!owner || owner->pointer_depth || owner->reference_access) continue;
+            associations.push_back({i, *owner, spelling.substr(separator + 2)});
+        }
+        std::sort(associations.begin(), associations.end(), [](const auto& left, const auto& right) {
+            return left.member < right.member;
+        });
+        bool changed = false;
+        usize group_start = 0;
+        for (usize i = 0; i < associations.size(); ++i) {
+            const auto& left = associations[i];
+            if (i && associations[i - 1].member != left.member) group_start = i;
+            for (usize j = group_start; j < i; ++j) {
+                const auto& right = associations[j];
+                if (left.owner != right.owner) continue;
+                auto a = canonical_classes[left.declaration];
+                auto b = canonical_classes[right.declaration];
+                if (a == b) continue;
+                const auto& lhs = classes[a.index()];
+                const auto& rhs = classes[b.index()];
+                if (lhs.enum_base != rhs.enum_base || lhs.unscoped_enum != rhs.unscoped_enum)
+                    return std::unexpected(core::Error{core::ErrorCode::SemanticError, lhs.span,
+                        "conflicting associated type declarations"});
+                if (!lhs.incomplete && !rhs.incomplete) {
+                    core::Error error{core::ErrorCode::SemanticError, lhs.span, "multiple definitions of associated class"};
+                    error.add_label(rhs.span, "previous definition through equivalent type qualifier");
+                    return std::unexpected(std::move(error));
+                }
+                if ((!lhs.incomplete && rhs.incomplete) ||
+                    (lhs.incomplete == rhs.incomplete && a.index() < b.index())) std::swap(a, b);
+                for (auto& canonical : canonical_classes)
+                    if (canonical == a) canonical = b;
+                changed = true;
+            }
+        }
+        if (!changed) break;
+    }
     for (const auto& spec : classes) {
         if (!spec.specialization) continue;
         const frontend::ast::decl::Class* primary = nullptr;
@@ -154,37 +249,65 @@ core::Result<void> ast_lowerer::index_class_identities() {
             return error("class specialization requires a previously declared primary class template");
         const auto& base_params = context.template_parameter_lists.at(primary->template_parameters.index()).parameters;
         const auto& params = context.template_parameter_lists.at(spec.template_parameters.index()).parameters;
-        if (base_params.size() != spec.specialization_arguments.size())
+        using P = frontend::ast::TemplateParameterList::Parameter;
+        using S = frontend::ast::TypeSyntax;
+        const bool primary_pack = base_params.back().pack;
+        const auto count = spec.specialization_arguments.size();
+        const auto* last = count ? type_syntax(spec.specialization_arguments.back()) : nullptr;
+        const bool expansion = last && last->pack_expansion;
+        const usize fixed = count - expansion;
+        if ((!primary_pack && (expansion ? fixed > base_params.size() : count != base_params.size())) ||
+            (primary_pack && !expansion && fixed < base_params.size() - 1))
             return error("incorrect class specialization pattern count");
-        if (std::any_of(base_params.begin(), base_params.end(), [](const auto& p) { return p.pack; }) ||
-            std::any_of(params.begin(), params.end(), [](const auto& p) { return p.pack || p.default_type; }))
-            return error("specialization parameter packs and defaults are not supported");
+        if (std::any_of(params.begin(), params.end(), [](const auto& p) { return p.default_type; }))
+            return error("specialization parameters cannot have defaults");
         std::vector<bool> deduced(params.size());
-        const auto visit = [&](auto&& self, frontend::ast::Type::ID id) -> void {
+        const auto visit = [&](auto&& self, frontend::ast::Type::ID id, bool expanded) -> core::Result<bool> {
             const auto* syntax = type_syntax(id);
-            if (!syntax) return;
-            if (syntax->kind == frontend::ast::TypeSyntax::Kind::TemplateParameter ||
-                syntax->kind == frontend::ast::TypeSyntax::Kind::ValueParameter)
-                for (usize n = 0; n < params.size(); ++n)
-                    if (params[n].name == syntax->name) deduced[n] = true;
-            for (auto child : syntax->template_arguments) self(self, child);
+            if (!syntax) return false;
+            const bool local_expansion = syntax->pack_expansion;
+            bool contains_pack = false;
+            if (syntax->kind == S::Kind::TemplateParameter || syntax->kind == S::Kind::ValueParameter) {
+                for (usize n = 0; n < params.size(); ++n) {
+                    if (params[n].name != syntax->name) continue;
+                    if (params[n].pack && !(expanded || local_expansion))
+                        return std::unexpected(core::Error{core::ErrorCode::SemanticError, spec.span, "unexpanded pack in specialization pattern"});
+                    deduced[n] = true;
+                    contains_pack = params[n].pack;
+                }
+            }
+            for (usize n = 0; n < syntax->template_arguments.size(); ++n) {
+                const auto child = syntax->template_arguments[n];
+                const auto* part = type_syntax(child);
+                if (part && part->pack_expansion && n + 1 != syntax->template_arguments.size())
+                    return std::unexpected(core::Error{core::ErrorCode::SemanticError, spec.span, "specialization pattern expansion must be last"});
+                auto found = self(self, child, expanded || local_expansion);
+                if (!found) return std::unexpected(found.error());
+                if (!part || !part->pack_expansion) contains_pack |= *found;
+            }
+            if (local_expansion && !contains_pack)
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError, spec.span, "specialization expansion requires a deducible pack"});
+            return contains_pack;
         };
-        for (usize n = 0; n < base_params.size(); ++n) {
+        for (usize n = 0; n < count; ++n) {
             const auto id = spec.specialization_arguments[n];
             const auto* syntax = type_syntax(id);
-            const bool value = syntax && (syntax->kind == frontend::ast::TypeSyntax::Kind::ValueLiteral ||
-                syntax->kind == frontend::ast::TypeSyntax::Kind::ValueParameter);
-            if (value != (base_params[n].kind == frontend::ast::TemplateParameterList::Parameter::Kind::Value))
+            if (syntax && syntax->pack_expansion && n + 1 != count)
+                return error("specialization pattern expansion must be last");
+            const bool value = syntax && (syntax->kind == S::Kind::ValueLiteral || syntax->kind == S::Kind::ValueParameter);
+            if (value != (base_params[std::min(n, base_params.size() - 1)].kind == P::Kind::Value))
                 return error("class specialization pattern has the wrong argument kind");
-            visit(visit, id);
+            auto found = visit(visit, id, false);
+            if (!found) return std::unexpected(found.error());
         }
         if (std::find(deduced.begin(), deduced.end(), false) != deduced.end())
             return error("class specialization has a nondeducible parameter");
         if (params.empty() && !spec.incomplete) {
             std::vector<TemplateArgument> arguments;
-            for (usize n = 0; n < base_params.size(); ++n) {
-                if (base_params[n].kind == frontend::ast::TemplateParameterList::Parameter::Kind::Value) {
-                    auto expected = resolve_type(base_params[n].value_type, {}, spec.span);
+            for (usize n = 0; n < count; ++n) {
+                const auto& parameter = base_params[std::min(n, base_params.size() - 1)];
+                if (parameter.kind == frontend::ast::TemplateParameterList::Parameter::Kind::Value) {
+                    auto expected = resolve_type(parameter.value_type, {}, spec.span);
                     if (!expected) return std::unexpected(expected.error());
                     auto argument = resolve_value_argument(spec.specialization_arguments[n], *expected, {}, spec.span);
                     if (!argument) return std::unexpected(argument.error());
@@ -210,7 +333,7 @@ core::Result<void> ast_lowerer::index_class_identities() {
                         if (!type) return std::unexpected(type.error());
                         if (arguments[n].type != CanonicalType {type->class_type, type->pointer_depth, type->reference_access, type->mutable_pointers}) same = false;
                     } else {
-                        auto expected = resolve_type(base_params[n].value_type, {}, prior.span);
+                        auto expected = resolve_type(base_params[std::min(n, base_params.size() - 1)].value_type, {}, prior.span);
                         if (!expected) return std::unexpected(expected.error());
                         auto argument = resolve_value_argument(prior.specialization_arguments[n], *expected, {}, prior.span);
                         if (!argument) return std::unexpected(argument.error());
@@ -237,8 +360,17 @@ core::Result<Program> ast_lowerer::lower(std::stop_token stop) {
         if (!syntax || syntax->kind == frontend::ast::TypeSyntax::Kind::TemplateParameter ||
             syntax->kind == frontend::ast::TypeSyntax::Kind::ValueParameter ||
             syntax->kind == frontend::ast::TypeSyntax::Kind::ValueLiteral || !syntax->lookup_scope.empty()) return {};
-        for (auto arg : syntax->template_arguments) {
-            auto checked = self(self, arg, span);
+        std::span<const frontend::ast::TemplateParameterList::Parameter> expected;
+        if (syntax->kind == frontend::ast::TypeSyntax::Kind::Named && syntax->name && !syntax->template_arguments.empty()) {
+            auto cls = lookup_class(syntax->name, span, false);
+            if (cls) {
+                const auto& decl = context.declarations.pool<frontend::ast::decl::Class>()[cls->index()];
+                expected = context.template_parameter_lists.at(decl.template_parameters.index()).parameters;
+            }
+        }
+        for (usize i = 0; i < syntax->template_arguments.size(); ++i) {
+            if (!expected.empty() && expected[std::min(i, expected.size() - 1)].kind == frontend::ast::TemplateParameterList::Parameter::Kind::Value) continue;
+            auto checked = self(self, syntax->template_arguments[i], span);
             if (!checked) return checked;
         }
         if (syntax->kind == frontend::ast::TypeSyntax::Kind::Named && syntax->name) {
@@ -262,6 +394,20 @@ core::Result<Program> ast_lowerer::lower(std::stop_token stop) {
     }
     for (const auto& fn : context.declarations.pool<frontend::ast::decl::Function>()) {
         if (stop.stop_requested()) return cancelled();
+        if (fn.kind == frontend::ast::decl::Function::Kind::Operator && !fn.owner_class && !fn.has_receiver &&
+            context.template_parameter_lists.at(fn.template_parameters.index()).parameters.empty()) {
+            bool nominal = false;
+            for (auto parameter : context.parameter_lists.at(fn.parameters.index()).types) {
+                auto type = resolve_type(parameter, {}, fn.span);
+                if (!type) return std::unexpected(type.error());
+                if (type->reference_access) { type->remove_pointers(); type->reference_access = 0; }
+                const auto* cls = program.find(type->class_type);
+                nominal |= cls && !type->pointer_depth && (cls->scoped_enum ||
+                    (cls->declaration.index && cls->builtin_type == frontend::Token::Kind::none));
+            }
+            if (!nominal) return std::unexpected(core::Error{core::ErrorCode::SemanticError, fn.span,
+                "operator overload requires a non-primitive operand"});
+        }
         auto mutability_sources = signature_mutabilities(fn, {});
         if (!mutability_sources) return std::unexpected(mutability_sources.error());
         for (const auto& ref : fn.concept_references) {
@@ -274,11 +420,15 @@ core::Result<Program> ast_lowerer::lower(std::stop_token stop) {
                 const auto* syntax = type_syntax(arg);
                 expanded |= syntax && syntax->pack_expansion;
             }
-            if (!expanded && (ref.arguments.size() < params.size() - (packed ? 1 : 0) ||
-                (!packed && ref.arguments.size() != params.size())))
+            usize minimum_arguments = 0;
+            for (usize index = 0; index < params.size(); ++index)
+                if (!params[index].pack && !params[index].default_type) minimum_arguments = index + 1;
+            if (!expanded && (ref.arguments.size() < minimum_arguments ||
+                (!packed && ref.arguments.size() > params.size())))
                 return std::unexpected(core::Error{core::ErrorCode::SemanticError, ref.span, "incorrect concept template argument count"});
-            for (auto arg : ref.arguments) {
-                auto checked = validate_type(validate_type, arg, ref.span);
+            for (usize i = 0; i < ref.arguments.size(); ++i) {
+                if (!params.empty() && params[std::min(i, params.size() - 1)].kind == frontend::ast::TemplateParameterList::Parameter::Kind::Value) continue;
+                auto checked = validate_type(validate_type, ref.arguments[i], ref.span);
                 if (!checked) return std::unexpected(checked.error());
             }
         }

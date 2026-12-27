@@ -213,3 +213,207 @@ reject = "CAT1006"
 [nested_template_diagnostic]
 source = "nested.cb"
 reject = { code = "CAT1006", message = "while instantiating outer<i32>" }
+
+[explicit_member_template]
+source = "explicit_member_template.cb"
+run = { exit = 0 }
+
+[explicit_member_template_non_template]
+source = "explicit_member_template_non_template.cb"
+reject = "CAT1006"
+
+[explicit_member_template_excess]
+source = "explicit_member_template_excess.cb"
+reject = "CAT1006"
+
+[explicit_member_template_wrong_kind]
+source = "explicit_member_template_wrong_kind.cb"
+reject = "CAT1006"
+
+[explicit_member_template_private]
+source = "explicit_member_template_private.cb"
+reject = "CAT1006"
+
+[dependent_static_call]
+source = "dependent_static_call.cb"
+run = { exit = 0 }
+
+[explicit_member_template_missing_type]
+source = "explicit_member_template_missing_type.cb"
+reject = "CAT1006"
+
+[explicit_member_template_pointer_field]
+source = "explicit_member_template_pointer_field.cb"
+reject = "CAT1006"
+
+[class_pack_specializations]
+source = "class_pack_specializations.cb"
+run = { exit = 0 }
+
+[class_pack_nested_specializations]
+source = "class_pack_nested_specializations.cb"
+run = { exit = 0 }
+
+[class_value_pack_specialization]
+source = "class_value_pack_specialization.cb"
+run = { exit = 0 }
+
+[class_pack_specialization_ambiguity]
+source = "class_pack_specialization_ambiguity.cb"
+reject = "CAT1006"
+
+[class_pack_specialization_missing_deduction]
+source = "class_pack_specialization_missing_deduction.cb"
+reject = "CAT1006"
+
+[class_pack_specialization_duplicate_empty]
+source = "class_pack_specialization_duplicate_empty.cb"
+reject = "CAT1006"
+
+[value_argument_representation]
+source = "value_argument_representation.cb"
+run = { exit = 0 }
+
+[string_value_argument]
+source = "string_value_argument.cb"
+run = { exit = 0 }
+
+[string_value_specialization]
+source = "string_value_specialization.cb"
+run = { exit = 0 }
+
+[string_value_mutable_reject]
+source = "string_value_mutable_reject.cb"
+reject = "CAT1006"
+
+[string_value_type_reject]
+source = "string_value_type_reject.cb"
+reject = "CAT1006"
+
+[string_value_runtime_reject]
+source = "string_value_runtime_reject.cb"
+reject = "CAT1006"
+
+[identifier_splice]
+source = "identifier_splice.cb"
+run = { exit = 0 }
+
+[identifier_splice_invalid]
+source = "identifier_splice_invalid.cb"
+reject = "CAT1006"
+
+[identifier_splice_duplicate]
+source = "identifier_splice_duplicate.cb"
+reject = "CAT1006"
+
+[identifier_literal_duplicate]
+source = "identifier_literal_duplicate.cb"
+reject = "CAT1006"
+
+[meta_iteration]
+source = "meta_iteration.cb"
+run = { exit = 0 }
+
+[meta_iteration_scalar]
+source = "meta_iteration_scalar.cb"
+reject = "CAT1006"
+
+[meta_iteration_value_pack]
+source = "meta_iteration_value_pack.cb"
+reject = "CAT1006"
+
+[meta_iteration_scope]
+source = "meta_iteration_scope.cb"
+reject = "CAT1006"
+
+[meta_iteration_break]
+source = "meta_iteration_break.cb"
+reject = "CAT1006"
+
+[pack_countof_scalar_bound]
+source = "pack_countof_scalar_bound.cb"
+reject = "CAT1006"
+
+[string_value_conversion]
+source = "string_value_conversion.cb"
+run = { exit = 0 }
+
+[value_parameter_numeric_conversion_reject]
+source = "value_parameter_numeric_conversion_reject.cb"
+reject = "CAT1006"
+
+[string_value_mutability_conversion_reject]
+source = "string_value_mutability_conversion_reject.cb"
+reject = "CAT1006"
+
+[shared_specialization_identity]
+source = "shared_specialization_identity.cb"
+run = { exit = 0 }
+
+[shared_specialization_retry]
+source = "shared_specialization_retry.cb"
+run = { exit = 0, stdout = "attempt\nattempt\nconstructed\nmain done\ndestroyed\n" }
+
+[shared_specialization_readonly]
+source = "shared_specialization_readonly.cb"
+reject = "CAT1006"
+
+[contextual_meta_boolean_deduction]
+source = "contextual_meta_boolean_deduction.cb"
+run = { exit = 0 }
+
+[untyped_scalar_deduction_reject]
+source = "untyped_scalar_deduction_reject.cb"
+reject = "CAT1006"
+
+[value_defaults]
+source = "value_defaults.cb"
+run = { exit = 0 }
+
+[bool_value_numeric_reject]
+source = "bool_value_numeric_reject.cb"
+reject = "CAT1006"
+
+[bool_default_numeric_reject]
+source = "bool_default_numeric_reject.cb"
+reject = "CAT1006"
+
+[value_default_pack_reject]
+source = "value_default_pack_reject.cb"
+reject = "CAT1006"
+
+[dependent_result]
+source = "dependent_result/main.cb"
+run = { exit = 0 }
+
+[initializer_list_type]
+source = "initializer_list_type.cb"
+run = { exit = 0 }
+
+[initializer_list_void]
+source = "initializer_list_void.cb"
+reject = "CAT1006"
+
+[initializer_list_reference]
+source = "initializer_list_reference.cb"
+reject = "CAT1006"
+
+[initializer_list_readonly]
+source = "initializer_list_readonly.cb"
+reject = "CAT1006"
+
+[initializer_list_mismatch]
+source = "initializer_list_mismatch.cb"
+reject = "CAT1006"
+
+[initializer_list_default_copy]
+source = "initializer_list_default_copy.cb"
+run = { exit = 0 }
+
+[initializer_list_local_backing]
+source = "initializer_list_local_backing.cb"
+reject = "CAT1006"
+
+[initializer_list_copy_mismatch]
+source = "initializer_list_copy_mismatch.cb"
+reject = "CAT1006"

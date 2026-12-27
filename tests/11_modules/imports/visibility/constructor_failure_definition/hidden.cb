@@ -1,0 +1,3 @@
+include "api.cb";
+import "api.cb";
+fn main(i32 argc, char** argv) -> i32 { Failure f; return 0; }

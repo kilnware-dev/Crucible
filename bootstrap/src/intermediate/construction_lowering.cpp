@@ -1,5 +1,6 @@
 #include "frontend/ast/expr/numeric.hpp"
 #include "intermediate/ast_lowerer.hpp"
+#include "frontend/ast/expr/initializer_list.hpp"
 #include "frontend/ast/expr/unary.hpp"
 
 #include "frontend/ast/decl/class.hpp"
@@ -18,6 +19,31 @@
 #include <vector>
 
 namespace intermediate {
+
+Value::ID ast_lowerer::allocate_construction_storage(FunctionBuild& build, Type type, SourceSpan span, bool failure_storage) {
+    if (build.preferred_construction) {
+        const auto preferred = *build.preferred_construction;
+        if (preferred.type == type && preferred.span.file == span.file &&
+            preferred.span.offset == span.offset && preferred.span.length == span.length) {
+            build.preferred_construction.reset();
+            return preferred.address;
+        }
+    }
+    auto pointer = type;
+    ++pointer.pointer_depth;
+    const auto address = make_value(build, pointer, span);
+    Function::Instruction allocation{};
+    allocation.kind = Function::Instruction::Kind::Allocate;
+    allocation.result = address; allocation.type = pointer;
+    allocation.operand_type = type; allocation.span = span;
+    if (failure_storage && span.file == build.raise_operand.file && span.offset == build.raise_operand.offset &&
+        span.length == build.raise_operand.length) {
+        allocation.boolean = true;
+        build.failure_storage.insert(address);
+    }
+    append_instruction(build, std::move(allocation));
+    return address;
+}
 
 // All construction entry points use the constructor's real ABI result.
 // The destination is not read or registered as live until the success edge.
@@ -64,42 +90,62 @@ core::Result<Value::ID> ast_lowerer::emit_constructor_call(FunctionBuild& build,
 }
 
 core::Result<Value::ID> ast_lowerer::lower_class_constructor_call(FunctionBuild& build,
-    const frontend::ast::expr::Call& call_expression, SourceSpan span) {
+    const frontend::ast::expr::Call& call_expression, SourceSpan span, std::optional<Type> resolved) {
+    if (resolved && initializer_list_element(*resolved).class_type) {
+        if (call_expression.arguments.empty()) return lower_value_initialization(build, *resolved, span);
+        if (call_expression.arguments.size() == 1 &&
+            call_expression.arguments.front().kind == context.expressions.kind<frontend::ast::expr::InitializerList>())
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
+                "direct initializer_list construction from braces has no defined backing-storage lifetime"});
+        if (call_expression.arguments.size() != 1)
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
+                "initializer_list construction accepts zero arguments or an existing same-type view"});
+        auto value = lower_expression(build, call_expression.arguments.front(), *resolved);
+        if (!value) return value;
+        if (!*value || build.value_types.at(*value) != *resolved)
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
+                "initializer_list copy requires the same element type"});
+        return copy_for_value(build, *value, span);
+    }
     const auto& declarations = context.declarations.pool<frontend::ast::decl::Class>();
     const auto class_kind = context.declarations.kind<frontend::ast::decl::Class>();
-    auto selected = lookup_class(call_expression.source_name, span, true);
-    if (!selected) return std::unexpected(selected.error());
-    const auto selected_class = *selected;
+    frontend::ast::decl::Class::ID selected_class{};
+    if (resolved) {
+        if (auto completed = complete_class(*resolved, span); !completed) return std::unexpected(completed.error());
+        const auto* definition = program.find(resolved->class_type);
+        if (resolved->pointer_depth || resolved->reference_access || !definition || !definition->declaration.index)
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
+                "constructor arguments require a class type"});
+        selected_class = declarations.at(definition->declaration.index.index()).id;
+    } else {
+        auto selected = lookup_class(call_expression.source_name, span, true);
+        if (!selected) return std::unexpected(selected.error());
+        selected_class = *selected;
+    }
 
     const auto& declaration = declarations.at(selected_class.index());
     const auto class_location = sources.declaration_name(declaration.span, declaration.name, core::SemanticKind::class_name);
     sources.mark(span, call_expression.source_name, core::SemanticKind::class_name, false, {}, class_location);
     const auto& class_parameters = context.template_parameter_lists.at(declaration.template_parameters.index()).parameters;
     if (!class_parameters.empty()) {
-        if (!call_expression.explicit_template_list && build.owner_class != declaration.id)
-            return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
-                "class template construction requires explicit type arguments"});
-        frontend::ast::TypeSyntax syntax{};
-        syntax.kind = frontend::ast::TypeSyntax::Kind::Named;
-        syntax.name = declaration.name;
-        syntax.span = span;
-        syntax.template_arguments = call_expression.explicit_arguments;
-        const auto syntax_id = context.type_syntax.add(std::move(syntax));
-        const auto type_id = context.types.add_dependent({syntax_id});
-        auto type = resolve_body_type(build, type_id, span);
+        auto type = [&]() -> core::Result<Type> {
+            if (resolved) return *resolved;
+            if (!call_expression.explicit_template_list && build.owner_class != declaration.id)
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
+                    "class template construction requires explicit type arguments"});
+            frontend::ast::TypeSyntax syntax{};
+            syntax.kind = frontend::ast::TypeSyntax::Kind::Named;
+            syntax.name = declaration.name;
+            syntax.span = span;
+            syntax.template_arguments = call_expression.explicit_arguments;
+            const auto syntax_id = context.type_syntax.add(std::move(syntax));
+            const auto type_id = context.types.add_dependent({syntax_id});
+            return resolve_body_type(build, type_id, span);
+        }();
         if (!type) return std::unexpected(type.error());
         if (auto completed = complete_class(*type, span); !completed) return std::unexpected(completed.error());
         if (call_expression.arguments.empty()) return lower_value_initialization(build, *type, span);
-        Type pointer = *type;
-        ++pointer.pointer_depth;
-        const auto address = make_value(build, pointer, span);
-        Function::Instruction allocation{};
-        allocation.kind = Function::Instruction::Kind::Allocate;
-        allocation.result = address;
-        allocation.type = pointer;
-        allocation.operand_type = *type;
-        allocation.span = span;
-        append_instruction(build, std::move(allocation));
+        const auto address = allocate_construction_storage(build, *type, span);
         auto call = call_expression;
         auto name = sources.identifier_table().find(declaration.name);
         const auto separator = name.rfind("::");
@@ -117,7 +163,9 @@ core::Result<Value::ID> ast_lowerer::lower_class_constructor_call(FunctionBuild&
     static_cast<void>(class_inserted);
     const Class::ID class_id = ensure_class_slot(class_request);
     const Type object_type{class_id, 0};
-    if (call_expression.arguments.size() == 1) {
+    if (call_expression.arguments.size() == 1 &&
+        !(call_expression.arguments.front().kind == context.expressions.kind<frontend::ast::expr::Unary>() &&
+          context.expressions.get<frontend::ast::expr::Unary>(call_expression.arguments.front()).operation == frontend::Token::Kind::punc_at)) {
         auto argument = inspect_argument(build, call_expression.arguments.front());
         if (!argument) return std::unexpected(argument.error());
         if (argument->consuming && argument->location.type == object_type) {
@@ -128,16 +176,7 @@ core::Result<Value::ID> ast_lowerer::lower_class_constructor_call(FunctionBuild&
                     reference_kind(types.front()) != frontend::Token::Kind::punc_dollar) continue;
                 auto source = resolve_type(types.front(), {{}, {}, declaration.id}, span);
                 if (!source || source->class_type != object_type.class_type || source->pointer_depth != 1) continue;
-                auto pointer = object_type;
-                ++pointer.pointer_depth;
-                auto address = make_value(build, pointer, span);
-                Function::Instruction allocation {};
-                allocation.kind = Function::Instruction::Kind::Allocate;
-                allocation.result = address;
-                allocation.type = pointer;
-                allocation.operand_type = object_type;
-                allocation.span = span;
-                append_instruction(build, std::move(allocation));
+                const auto address = allocate_construction_storage(build, object_type, span);
                 auto call = call_expression;
                 auto name = sources.identifier_table().find(declaration.name);
                 const auto separator = name.rfind("::");
@@ -148,17 +187,7 @@ core::Result<Value::ID> ast_lowerer::lower_class_constructor_call(FunctionBuild&
             }
             auto source = relocate_location(build, argument->expression);
             if (!source) return std::unexpected(source.error());
-            auto pointer = object_type; ++pointer.pointer_depth;
-            auto address = make_value(build, pointer, span);
-            Function::Instruction storage{};
-            storage.kind = Function::Instruction::Kind::Allocate; storage.result = address;
-            storage.type = pointer; storage.operand_type = object_type; storage.span = span;
-            if (span.file == build.raise_operand.file && span.offset == build.raise_operand.offset &&
-                span.length == build.raise_operand.length) {
-                storage.boolean = true;
-                build.failure_storage.insert(address);
-            }
-            append_instruction(build, std::move(storage));
+            const auto address = allocate_construction_storage(build, object_type, span, true);
             return finish_move(build, object_type, address, source->address, span);
         }
         auto source = copy_source(build, call_expression.arguments.front(), object_type);
@@ -167,20 +196,14 @@ core::Result<Value::ID> ast_lowerer::lower_class_constructor_call(FunctionBuild&
     }
 
     const auto& functions = context.declarations.pool<frontend::ast::decl::Function>();
+    const bool has_initializer_list = std::any_of(call_expression.arguments.begin(), call_expression.arguments.end(), [&](auto argument) {
+        return argument.kind == context.expressions.kind<frontend::ast::expr::InitializerList>();
+    });
     for (auto method_id : declaration.methods) {
         const auto& method = functions.at(method_id.index());
         if (method.kind != frontend::ast::decl::Function::Kind::Constructor ||
-            context.template_parameter_lists.at(method.template_parameters.index()).parameters.empty()) continue;
-        Type pointer = object_type;
-        ++pointer.pointer_depth;
-        const auto address = make_value(build, pointer, span);
-        Function::Instruction allocation{};
-        allocation.kind = Function::Instruction::Kind::Allocate;
-        allocation.result = address;
-        allocation.type = pointer;
-        allocation.operand_type = object_type;
-        allocation.span = span;
-        append_instruction(build, std::move(allocation));
+            (!has_initializer_list && context.template_parameter_lists.at(method.template_parameters.index()).parameters.empty())) continue;
+        const auto address = allocate_construction_storage(build, object_type, span);
         auto call = call_expression;
         auto name = sources.identifier_table().find(declaration.name);
         const auto separator = name.rfind("::");
@@ -209,8 +232,8 @@ core::Result<Value::ID> ast_lowerer::lower_class_constructor_call(FunctionBuild&
             "' accepts " + std::to_string(call_expression.arguments.size()) + " argument(s)"});
     }
     std::vector<Value::ID> evaluated(call_expression.arguments.size());
+    std::vector<CallArgument> inspected;
     if (constructors.size() > 1) {
-        std::vector<CallArgument> inspected;
         std::vector<Type> types;
         for (usize i = 0; i < call_expression.arguments.size(); ++i) {
             auto argument = inspect_argument(build, call_expression.arguments[i]);
@@ -226,7 +249,14 @@ core::Result<Value::ID> ast_lowerer::lower_class_constructor_call(FunctionBuild&
                 auto value = lower_expression(build, expr);
                 if (!value) return value;
                 evaluated[i] = *value;
-                types.push_back(build.value_types.at(*value));
+                const auto actual = build.value_types.at(*value);
+                if (!argument->consuming && !argument->location.address) {
+                    if (const auto location = build.designated_values.find(*value);
+                        location != build.designated_values.end() && location->second) {
+                        inspected.back().location = {location->second, actual, build.readonly_designations.contains(*value)};
+                    }
+                }
+                types.push_back(actual);
             }
         }
         struct RankedConstructor {
@@ -289,21 +319,7 @@ core::Result<Value::ID> ast_lowerer::lower_class_constructor_call(FunctionBuild&
                                            "constructor template deduction is not implemented yet"});
     }
 
-    Type address_type = object_type;
-    ++address_type.pointer_depth;
-    const Value::ID address = make_value(build, address_type, span);
-    Function::Instruction allocation{};
-    allocation.kind = Function::Instruction::Kind::Allocate;
-    allocation.result = address;
-    allocation.type = address_type;
-    allocation.operand_type = object_type;
-    allocation.span = span;
-    if (span.file == build.raise_operand.file && span.offset == build.raise_operand.offset &&
-        span.length == build.raise_operand.length) {
-        allocation.boolean = true;
-        build.failure_storage.insert(address);
-    }
-    append_instruction(build, std::move(allocation));
+    const auto address = allocate_construction_storage(build, object_type, span, true);
 
     std::vector<Value::ID> arguments;
     arguments.reserve(call_expression.arguments.size() + 1);
@@ -316,12 +332,17 @@ core::Result<Value::ID> ast_lowerer::lower_class_constructor_call(FunctionBuild&
             return std::unexpected(parameter_type.error());
         }
 
-        auto info = inspect_argument(build, call_expression.arguments[index]);
+        auto info = inspected.empty() ? inspect_argument(build, call_expression.arguments[index]) :
+            core::Result<CallArgument>{inspected[index]};
         if (!info) return std::unexpected(info.error());
+        if (info->marked != (parameter_type->reference_access == 2))
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, call_expression.arguments[index].span, "constructor argument has the wrong mutable access marker"});
         if (requires_explicit_argument_transfer(*parameter_type, *info))
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, call_expression.arguments[index].span,
                 "passing an existing object by value requires explicit ownership transfer"});
-        auto argument = evaluated[index] && !parameter_type->reference_access
+        auto argument = info->marked || (parameter_type->reference_access == 1 && !inspected.empty() && info->location.address)
+            ? bind_call_reference(build, *info, *parameter_type, call_expression.arguments[index].span)
+            : evaluated[index] && !parameter_type->reference_access
             ? convert_implicit(build, evaluated[index], *parameter_type, call_expression.arguments[index].span)
             : lower_expression(build, call_expression.arguments[index], *parameter_type);
         if (!argument) return argument;
@@ -372,7 +393,9 @@ core::Result<Value::ID> ast_lowerer::lower_value_initialization(FunctionBuild& b
         append_instruction(build, std::move(zero));
         return result;
     }
-    if (definition->builtin_type != frontend::Token::Kind::none) {
+    if (definition->builtin_type != frontend::Token::Kind::none || definition->initializer_list_element.class_type) {
+        // A default list view is empty: null data and zero element count.
+        // Zero initialization creates no backing elements or storage ownership.
         const Value::ID result = make_value(build, type, span);
         Function::Instruction instruction{};
         instruction.kind = Function::Instruction::Kind::ZeroInitialize;
@@ -426,21 +449,7 @@ core::Result<Value::ID> ast_lowerer::lower_value_initialization(FunctionBuild& b
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "selected constructor is private"});
     if (!constructor.body.kind)
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "selected constructor is deleted"});
-    Type address_type = type;
-    ++address_type.pointer_depth;
-    const Value::ID address = make_value(build, address_type, span);
-    Function::Instruction allocation{};
-    allocation.kind = Function::Instruction::Kind::Allocate;
-    allocation.result = address;
-    allocation.type = address_type;
-    allocation.operand_type = type;
-    allocation.span = span;
-    if (span.file == build.raise_operand.file && span.offset == build.raise_operand.offset &&
-        span.length == build.raise_operand.length) {
-        allocation.boolean = true;
-        build.failure_storage.insert(address);
-    }
-    append_instruction(build, std::move(allocation));
+    const auto address = allocate_construction_storage(build, type, span, true);
 
     InstanceKey key{};
     key.declaration = {context.declarations.kind<frontend::ast::decl::Function>(),
@@ -462,12 +471,12 @@ core::Result<Value::ID> ast_lowerer::lower_value_initialization(FunctionBuild& b
         auto info = inspect_argument(build, argument);
         if (!info) return std::unexpected(info.error());
         if (parameter_type->reference_access) {
-            if ((parameter_type->reference_access == 2) != info->marked || !info->location.address)
-                return std::unexpected(core::Error{core::ErrorCode::SemanticError, argument.span, "default argument cannot bind to reference parameter"});
-            auto value = qualify_reference(build, info->location.address, *parameter_type, argument.span);
+            auto value = bind_call_reference(build, *info, *parameter_type, argument.span);
             if (!value) return std::unexpected(value.error());
             arguments.push_back(*value);
         } else {
+            if (info->marked)
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError, argument.span, "unexpected mutable marker on default value argument"});
             auto value = lower_expression(build, argument, *parameter_type);
             if (!value) return std::unexpected(value.error());
             auto copied = copy_for_value(build, *value, argument.span);

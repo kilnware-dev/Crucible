@@ -1,0 +1,24 @@
+class failure {}
+class item {
+    i32 number;
+    fn item(bool fail) ! failure : this.number = 42 {
+        if (fail)
+            raise failure();
+    }
+}
+
+fn answer() -> i32 ! failure {
+    raise failure();
+}
+
+item value(false);
+i32 handled = answer() ?? {
+    case failure problem:
+        yield (i32)42;
+};
+
+fn main(i32 argc, char** argv) -> i32 {
+    if (value.number != 42 || handled != 42)
+        return 1;
+    return 0;
+}

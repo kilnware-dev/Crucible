@@ -1,0 +1,4 @@
+using mutable_pointer = mut i32*;
+i32* readonly;
+fn change(mut mutable_pointer& slot = @readonly) {}
+fn main(i32 argc, char** argv) -> i32 { change(); return 0; }

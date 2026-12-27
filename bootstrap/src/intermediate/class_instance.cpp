@@ -1,10 +1,26 @@
 #include "intermediate/program.hpp"
 #include "intermediate/ast_lowerer.hpp"
+#include "frontend/lexer/lexer.hpp"
 
+#include <algorithm>
 #include <string>
 #include <utility>
 
 namespace intermediate {
+
+core::Result<IdentifierTable::Symbol> ast_lowerer::evaluate_identifier(frontend::ast::Expression::ID expression,
+    IdentifierTable::Symbol enclosing, TypeSubstitution substitution, SourceSpan span) {
+    auto evaluated = evaluate_constant_expression(expression, builtin_type(frontend::Token::Kind::kw_char, 1),
+        enclosing, substitution, span);
+    if (!evaluated) return std::unexpected(evaluated.error());
+    if (!evaluated->pointer || evaluated->pointer->null)
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "identifier splice requires a non-null compile-time string"});
+    const auto& text = evaluated->pointer->code_units;
+    auto name = frontend::identifier_token(text, sources.identifier_table());
+    if (!name)
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "identifier splice must form exactly one non-keyword identifier"});
+    return *name;
+}
 
 core::Result<void> ClassInstance::lower(ast_lowerer& lowerer, InstanceRequest::ID request) {
     const InstanceRequest queued = lowerer.instantiator.get(request);
@@ -25,6 +41,7 @@ core::Result<void> ClassInstance::lower(ast_lowerer& lowerer, InstanceRequest::I
     const auto& template_parameters = lowerer.context.template_parameter_lists.at(declaration.template_parameters.index()).parameters;
     ast_lowerer::LookupGuard lookup_guard(lowerer.instantiation_lookup,
         template_parameters.empty() ? SourceSpan{} : queued.use_span);
+    ast_lowerer::FormationContextGuard formation_guard(lowerer.dependent_formation_context, queued.formation_context);
     ast_lowerer::DependentArgumentsGuard dependent_guard(lowerer.active_dependent_arguments, queued.key.template_arguments);
     if (queued.key.template_arguments.size() != template_parameters.size()) {
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, declaration.span,
@@ -97,6 +114,21 @@ core::Result<void> ClassInstance::lower(ast_lowerer& lowerer, InstanceRequest::I
     }
 
     for (const frontend::ast::decl::Class::Field& field : declaration.fields) {
+        auto field_name = field.name;
+        if (field.name_expression.kind) {
+            const auto scope = lowerer.sources.identifier_table().intern(
+                std::string(lowerer.sources.identifier_table().find(declaration.name)) + "::$identifier");
+            auto name = lowerer.evaluate_identifier(field.name_expression, scope,
+                TypeSubstitution{queued.key.template_arguments, template_parameters, declaration.id}, field.span);
+            if (!name) return std::unexpected(name.error());
+            field_name = *name;
+        }
+        if (!field.base) {
+            for (const auto& prior : definition.fields) {
+                if (!prior.base && prior.name == field_name)
+                    return std::unexpected(core::Error{core::ErrorCode::SemanticError, field.span, "duplicate data member name"});
+            }
+        }
         std::vector<Type> field_types;
         const auto* syntax = lowerer.type_syntax(field.type);
         if (field.base && syntax && syntax->pack_expansion) {
@@ -135,7 +167,7 @@ core::Result<void> ClassInstance::lower(ast_lowerer& lowerer, InstanceRequest::I
         }
         lowerer.sources.mark_declared_type(lowerer.sources.declaration_name(field.span, field.name, core::SemanticKind::property),
             lowerer.type_definition(*type));
-        auto name = field.base ? lowerer.sources.identifier_table().intern("$base." + std::to_string(definition.fields.size())) : field.name;
+        auto name = field.base ? lowerer.sources.identifier_table().intern("$base." + std::to_string(definition.fields.size())) : field_name;
         definition.fields.push_back({name, *type, field.span, field.base, field.private_member});
         }
     }

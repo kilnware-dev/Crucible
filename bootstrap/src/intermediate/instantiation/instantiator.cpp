@@ -17,6 +17,7 @@ usize hash_argument(const TemplateArgument& argument) noexcept {
     combine_hash(result, argument.value.size());
     for (const TemplateArgument& element : argument.elements) combine_hash(result, hash_argument(element));
     combine_hash(result, argument.elements.size());
+    if (argument.pointer) combine_hash(result, PointerConstant::Hash{}(*argument.pointer));
     return result;
 }
 
@@ -25,7 +26,7 @@ bool CanonicalType::operator==(const CanonicalType& other) const {
 }
 
 bool TemplateArgument::operator==(const TemplateArgument& other) const {
-    return kind == other.kind && type == other.type && value == other.value && elements == other.elements;
+    return kind == other.kind && type == other.type && value == other.value && elements == other.elements && pointer == other.pointer;
 }
 
 usize hash_type(const CanonicalType& type) noexcept {
@@ -55,7 +56,7 @@ usize InstanceKey::Hash::operator()(const InstanceKey& key) const noexcept {
     return result;
 }
 
-std::pair<InstanceRequest::ID, bool> Instantiator::request(InstanceKey key, SourceSpan use_span) {
+std::pair<InstanceRequest::ID, bool> Instantiator::request(InstanceKey key, SourceSpan use_span, std::vector<SourceSpan> formation_context) {
     if (const auto found = by_key.find(key); found != by_key.end()) {
         return {found->second, false};
     }
@@ -64,7 +65,7 @@ std::pair<InstanceRequest::ID, bool> Instantiator::request(InstanceKey key, Sour
     }
 
     const InstanceRequest::ID id{static_cast<u32>(instances.size() + 1)};
-    instances.push_back(InstanceRequest{id, std::move(key), InstanceRequest::State::Queued, active, use_span});
+    instances.push_back(InstanceRequest{id, std::move(key), InstanceRequest::State::Queued, active, use_span, std::move(formation_context)});
     by_key.emplace(instances.back().key, id);
     pending.push_back(id);
     return {id, true};

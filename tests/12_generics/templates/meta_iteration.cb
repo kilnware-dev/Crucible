@@ -1,0 +1,92 @@
+template<typename... types>
+fn order() -> usize {
+    usize result = 0;
+    meta for (typename item_t : types) {
+        item_t local;
+        result = result * 10 + #sizeof(item_t);
+    }
+    return result;
+}
+
+template<typename element_t, typename... types>
+fn nested() -> usize {
+    usize result = #sizeof(element_t);
+    meta for (typename element_t : types) {
+        meta for (typename inner_t : types) {
+            result = result * 100 + #sizeof(element_t) * 10 + #sizeof(inner_t);
+        }
+    }
+    return result * 10 + #sizeof(element_t);
+}
+
+template<typename... types>
+fn skipped() -> i32 {
+    meta for (typename item_t : types) {
+        unknown_function(item_t());
+    }
+    return 17;
+}
+
+class failure {}
+template<typename... types>
+fn fallible() -> usize ! failure {
+    usize count = 0;
+    meta for (typename item_t : types) {
+        if (#sizeof(item_t) == 2)
+            raise failure();
+        ++count;
+    }
+    return count;
+}
+
+template<typename... types>
+fn array_size() -> usize {
+    u08[#countof(types)] bytes;
+    return #sizeof(u08[#countof(types)]);
+}
+
+template<usize... values>
+fn value_array_size() -> usize {
+    return #sizeof(u08[#countof(values)]);
+}
+
+template<typename... types>
+fn closure_state() -> i32 {
+    i32 total = 0;
+    meta for (typename item_t : types) {
+        var callback = []() -> i32 {
+            shared i32 count = 0;
+            ++count;
+            return count;
+        };
+        total = total + callback();
+    }
+    return total;
+}
+
+fn assign(mut i32& value) { value = 5; }
+
+fn main(i32 argc, char** argv) -> i32 {
+    if (order<>() != 0 || order<u08,u16,u08,u32>() != 1214)
+        return 1;
+    if (nested<u32,u08,u16>() != 4111221224)
+        return 2;
+    if (skipped<>() != 17)
+        return 3;
+    if ((fallible<u08,u32>() ?? { default failure: return 4; }) != 2)
+        return 4;
+    usize caught = fallible<u08,u16,u32>() ?? {
+        case failure: yield (usize)42;
+    };
+    if (caught != 42)
+        return 5;
+    if (array_size<>() != 0 || array_size<u08,u16,u32>() != 3 || value_array_size<1,2>() != 2)
+        return 6;
+    i32[2] array;
+    assign(@array[1]);
+    if (array[1] != 5)
+        return 7;
+    if (closure_state<i32,i32>() != 2 || closure_state<i32,i32>() != 4)
+        return 8;
+    return 0;
+}

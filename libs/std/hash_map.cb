@@ -1,0 +1,171 @@
+import <clib>;
+import <std::vector>;
+import <std::error>;
+import <std::hash>;
+import <std::string>;
+import <std::concepts>;
+
+namespace std {
+    export template<typename key_t, typename value_t>
+    class hash_map_entry {
+      public:
+        key_t key;
+        value_t value;
+        fn hash_map_entry(key_t key, value_t value)
+            : this.key = $key, this.value = $value {}
+    }
+
+    template<typename key_t, typename value_t>
+    class hash_map_record {
+      public:
+        key_t key;
+        value_t value;
+        usize hash;
+        fn hash_map_record(key_t key, value_t value, usize hash)
+            : this.key = $key, this.value = $value, this.hash = hash {}
+    }
+
+    template<typename value_t>
+    requires copyable<value_t>
+    fn copy_hash_map_value(value_t& source) -> value_t ! allocation_failure | overflow {
+        value_t result(source);
+        return $result;
+    }
+
+    template<typename value_t>
+    requires !copyable<value_t>
+    fn copy_hash_map_value(value_t& source) -> value_t {
+        return source;
+    }
+
+    template<typename key_t>
+    fn hash_key_equal(key_t& key, key_t& query) -> bool { return key == query; }
+
+    fn hash_key_equal(string& key, string_view& query) -> bool {
+        string_view view(key);
+        return view.equals(query);
+    }
+
+    fn hash_key_equal(string_view& key, string& query) -> bool {
+        string_view view(query);
+        return key.equals(view);
+    }
+
+    fn hash_key_equal(string& key, string& query) -> bool {
+        string_view view(query);
+        return hash_key_equal(key, view);
+    }
+
+    fn hash_key_equal(string_view& key, string_view& query) -> bool {
+        return key.equals(query);
+    }
+
+    export template<typename key_t>
+    class hash_map_policy {
+        template<typename query_t>
+        fn hash(this, query_t& query) -> usize { return std::hash(query); }
+
+        template<typename query_t>
+        fn equal(this, key_t& key, query_t& query) -> bool { return hash_key_equal(key, query); }
+    }
+
+    meta const usize hash_map_initial_capacity = 16;
+    meta const usize hash_map_load_factor_divisor = 2;
+
+    // Owns keys and values; policy_t supplies hash(query&) and equal(key&, query&).
+    // Equal keys must hash identically, including heterogeneous lookups.
+    // Keys cannot be mutated through the map. Insertion may invalidate references
+    // to existing values. A policy and moves/assignment must be infallible.
+    export template<typename key_t, typename value_t, typename policy_t = hash_map_policy<key_t>>
+    class hash_map {
+      public:
+        fn hash_map() {}
+
+        fn hash_map(initializer_list<hash_map_entry<key_t, value_t>> initial) ! allocation_failure | overflow {
+            @this.entries.reserve(initial.size()) ?? {
+                case void: yield;
+                default failure: raise $failure;
+            };
+            for (usize index = 0; index < initial.size(); ++index) {
+                hash_map_entry<key_t, value_t>& entry = initial.data()[index];
+                key_t key = copy_hash_map_value(entry.key);
+                value_t value = copy_hash_map_value(entry.value);
+                @this.insert_or_assign($key, $value) ?? {
+                    case void: yield;
+                    default failure: raise $failure;
+                };
+            }
+        }
+
+        fn size(this) -> usize { return this.entries.size(); }
+
+        template<typename query_t>
+        fn find(auto this, query_t& query) -> auto(this) value_t& | void {
+            if (this.buckets.size() == 0) { return; }
+            usize hash = this.policy.hash(query);
+            usize index = this.buckets.data()[this.find_slot(query, hash)];
+            if (index == 0) { return; }
+            // Operator notation deduces the receiver access of this vector, unlike
+            // an explicitly marked member call which requires mutable access.
+            auto(this) hash_map_record<key_t, value_t>& entry = this.entries[index - 1] ?? {
+                case out_of_range: {
+                    // A nonzero bucket index is established only after insertion.
+                    // If it no longer identifies an entry, the table is corrupt.
+                    clib::abort();
+                    return;
+                }
+            };
+            return @entry.value;
+        }
+
+        fn insert_or_assign(mut this, key_t key, value_t value) -> void | allocation_failure | overflow {
+            usize hash = this.policy.hash(key);
+            if (this.buckets.size() != 0) {
+                usize slot = this.find_slot(key, hash);
+                usize existing = this.buckets.data()[slot];
+                if (existing != 0) {
+                    @this.entries.data()[existing - 1].value = $value;
+                    return;
+                }
+            }
+            // Linear probing always has a free bucket, even after collisions.
+            if (this.entries.size() >= this.buckets.size() / hash_map_load_factor_divisor) { @this.grow() ?? void; }
+            usize slot = this.find_slot(key, hash);
+            @this.entries.push_back(hash_map_record<key_t, value_t>($key, $value, hash)) ?? void;
+            @this.buckets.data()[slot] = this.entries.size();
+        }
+
+      private:
+        template<typename query_t>
+        fn find_slot(this, query_t& query, usize hash) -> usize {
+            usize mask = this.buckets.size() - 1;
+            mut usize slot = hash & mask;
+            while (this.buckets.data()[slot] != 0) {
+                usize index = this.buckets.data()[slot];
+                hash_map_record<key_t, value_t>& entry = this.entries.data()[index - 1];
+                if (entry.hash == hash && this.policy.equal(entry.key, query)) { return slot; }
+                slot = (slot + 1) & mask;
+            }
+            return slot;
+        }
+
+        fn grow(mut this) -> void | allocation_failure | overflow {
+            mut usize capacity = hash_map_initial_capacity;
+            if (this.buckets.size() != 0) {
+                if (this.buckets.size() > this.buckets.max_size() / hash_map_load_factor_divisor) { return overflow((i128)this.buckets.size() * (i128)hash_map_load_factor_divisor); }
+                capacity = this.buckets.size() * hash_map_load_factor_divisor;
+            }
+            @this.buckets.resize(capacity) ?? void;
+            for (usize i = 0; i < capacity; ++i) { @this.buckets.data()[i] = 0; }
+            usize mask = capacity - 1;
+            for (usize i = 0; i < this.entries.size(); ++i) {
+                mut usize slot = this.entries.data()[i].hash & mask;
+                while (this.buckets.data()[slot] != 0) { slot = (slot + 1) & mask; }
+                @this.buckets.data()[slot] = i + 1;
+            }
+        }
+        policy_t policy;
+        vector<hash_map_record<key_t, value_t>> entries;
+        vector<usize> buckets;
+    }
+}

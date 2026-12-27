@@ -71,6 +71,8 @@ struct Function {
     };
 
     struct OperationRequirement {
+        Expression::ID expression;
+        IdentifierTable::Symbol expression_scope;
         Type::ID owner_type;
         IdentifierTable::Symbol name;
         IdentifierTable::Symbol required_member_type;

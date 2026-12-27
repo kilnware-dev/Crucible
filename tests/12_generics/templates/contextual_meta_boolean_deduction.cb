@@ -1,0 +1,12 @@
+template<typename T> fn identity(T value) -> T { return value; }
+template<typename T> fn first(T a, T b) -> T { return a; }
+fn main(i32 argc, char** argv) -> i32 {
+    i64 independent = 42;
+    if (!identity(1 == 1) || identity(1 != 1))
+        return 1;
+    if (first(1 + 2, independent) != 3 || first(4.0, independent) != 4)
+        return 2;
+    if (identity<i64>(7) != 7 || identity((i64)8) != 8)
+        return 3;
+    return 0;
+}

@@ -54,3 +54,7 @@ run = { exit = 0 }
 basis = "implementation"
 source = "optional_operator_access.cb"
 run = { exit = 0 }
+
+[string_view_equality]
+source = "string_view_equality.cb"
+run = { exit = 0 }

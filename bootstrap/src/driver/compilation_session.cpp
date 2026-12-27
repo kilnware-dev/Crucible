@@ -309,21 +309,37 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         if (std::find(program->native_links.begin(), program->native_links.end(), link) == program->native_links.end())
             program->native_links.push_back(link);
     }
-    if (request.artifact && *request.artifact == backend::ArtifactKind::executable) {
+    const auto validation_target = request.artifact ? request.artifact : request.validation_target;
+    if (validation_target && *validation_target == backend::ArtifactKind::executable) {
         using K = frontend::Token::Kind;
         const auto primitive = [&](intermediate::Type type, K kind, u32 depth) {
             const auto* definition = program->find(type.class_type);
             return definition && !definition->declaration.index && definition->builtin_type == kind &&
                 type.pointer_depth == depth && !type.reference_access && !type.mutable_pointers;
         };
+        bool defined_main = false;
+        const auto& declarations = context.declarations.pool<frontend::ast::decl::Function>();
         for (const auto& fn : program->functions) {
             if (!fn.id || fn.external || interner.find(fn.name) != "main") continue;
-            if (!primitive(fn.return_type, K::kw_i32, 0) || fn.parameters.size() != 2 ||
+            defined_main = true;
+            bool declares_failures = false;
+            if (fn.declaration.kind == context.declarations.kind<frontend::ast::decl::Function>() && fn.declaration.index) {
+                const auto& declaration = declarations.at(fn.declaration.index.index());
+                declares_failures = declaration.infer_failures || !declaration.failure_types.empty();
+            }
+            if (declares_failures || !primitive(fn.return_type, K::kw_i32, 0) || fn.parameters.size() != 2 ||
                 !primitive(fn.parameters[0].type, K::kw_i32, 0) || !primitive(fn.parameters[1].type, K::kw_char, 2)) {
                 diagnostics.errors.emplace_back(core::ErrorCode::SemanticError, fn.span,
-                    "executable entry point must be fn main(i32, char**) -> i32");
+                    "executable entry point must be fn main(i32, char**) -> i32 without a failure declaration");
                 return finish(CompilationStatus::diagnostics_error);
             }
+        }
+        // A foreign source may provide the native entry point instead; its
+        // own frontend and the linker validate that definition.
+        if (!defined_main && program->foreign_sources.empty()) {
+            diagnostics.errors.emplace_back(core::ErrorCode::SemanticError, SourceSpan{},
+                "executable target must define main");
+            return finish(CompilationStatus::diagnostics_error);
         }
     }
     result.validated = !request.artifact || project->foreign_link.empty();

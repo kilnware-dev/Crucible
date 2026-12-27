@@ -17,3 +17,43 @@ reject = "CAT1006"
 [local_union_type]
 source = "local_union_type.cb"
 run = { exit = 0 }
+
+[alias_constructor]
+source = "alias_constructor.cb"
+run = { exit = 0 }
+
+[associated_class]
+source = "associated_class.cb"
+run = { exit = 0 }
+
+[associated_class_wrong_owner]
+source = "associated_class_wrong_owner.cb"
+reject = "CAT1006"
+
+[associated_class_private]
+source = "associated_class_private.cb"
+reject = "CAT1006"
+
+[associated_class_unimported]
+source = "associated_visibility/main.cb"
+reject = "CAT1006"
+
+[associated_class_redeclaration]
+source = "associated_class_redeclaration.cb"
+run = { exit = 0 }
+
+[associated_class_duplicate]
+source = "associated_class_duplicate.cb"
+reject = "CAT1006"
+
+[associated_formation]
+source = "associated_formation/main.cb"
+run = { exit = 0 }
+
+[associated_formation_unimported]
+source = "associated_formation/unimported.cb"
+reject = "CAT1009"
+
+[associated_formation_isolation]
+source = "associated_formation/isolation.cb"
+reject = "CAT1009"

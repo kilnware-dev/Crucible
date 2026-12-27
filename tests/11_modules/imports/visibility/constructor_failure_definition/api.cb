@@ -1,0 +1,9 @@
+include "errors.cb";
+import "errors.cb";
+export class C {
+    fn C() ! Failure { raise Failure(); }
+}
+
+export template<typename T> class Box {
+    fn Box() ! T {}
+}

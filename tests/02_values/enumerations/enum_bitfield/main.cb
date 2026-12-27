@@ -1,0 +1,30 @@
+include "api.cb";
+include "values.cb";
+include "optin.cb";
+import "api.cb";
+import "values.cb";
+import "optin.cb";
+
+template<access_mode value> concept readable { (value & access_mode::read) == access_mode::read; }
+template<access_mode value> class flags {
+    requires readable<value> fn get(this) -> access_mode { return value; }
+}
+template<access_mode value> requires readable<value>
+fn accepts() -> access_mode { return value; }
+
+template<access_mode value> requires readable<value>
+fn forwarded() -> access_mode { return accepts<value>(); }
+
+fn main(i32 argc, char** argv) -> i32 {
+    access_mode a = access_mode::read;
+    access_mode b = access_mode::write;
+    if ((a | b) != (access_mode)3) { return 1; }
+    if ((a ^ b) != (access_mode)3 || (a & b) != (access_mode)0) { return 2; }
+    if ((~a) != (access_mode)254) { return 3; }
+    flags<access_mode::read | access_mode::write> both;
+    flags<access_mode::write | access_mode::read> same;
+    if (both.get() != same.get() || both.get() != (access_mode)3) { return 4; }
+    if (accepts<access_mode::read | access_mode::write>() != (access_mode)3) { return 5; }
+    if (forwarded<access_mode::read | access_mode::write>() != (access_mode)3) { return 6; }
+    return 0;
+}

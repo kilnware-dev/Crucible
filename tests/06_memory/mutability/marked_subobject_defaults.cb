@@ -1,0 +1,27 @@
+i32[3] values;
+i32 calls;
+fn next() -> usize {
+    usize offset = (usize)calls;
+    ++calls;
+    return offset;
+}
+fn change(mut i32& value = @values[next()]) { value = 11; }
+class changer {
+    fn set(this, mut i32& value = @values[next()]) { value = 22; }
+}
+class construction {
+    fn construction(mut i32& value = @values[next()]) { value = 33; }
+}
+fn main(i32 argc, char** argv) -> i32 {
+    change();
+    if (calls != 1 || values[0] != 11)
+        return 1;
+    changer change;
+    change.set();
+    if (calls != 2 || values[1] != 22)
+        return 2;
+    construction local;
+    if (calls != 3 || values[2] != 33)
+        return 3;
+    return 0;
+}

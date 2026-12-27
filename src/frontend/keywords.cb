@@ -1,0 +1,94 @@
+import <std::string_view>;
+import <std::hash_map>;
+import "frontend/token.cb";
+
+namespace frontend {
+    // Exact globally reserved spellings from the lexical conventions.
+    using keyword_entry = std::hash_map_entry<std::string_view, token_kind>;
+    const std::hash_map<std::string_view, token_kind> keywords({
+        keyword_entry("abandon", token_kind::kw_abandon),
+        keyword_entry("abstract", token_kind::kw_abstract),
+        keyword_entry("auto", token_kind::kw_auto),
+        keyword_entry("bool", token_kind::kw_bool),
+        keyword_entry("break", token_kind::kw_break),
+        keyword_entry("case", token_kind::kw_case),
+        keyword_entry("char", token_kind::kw_char),
+        keyword_entry("class", token_kind::kw_class),
+        keyword_entry("concept", token_kind::kw_concept),
+        keyword_entry("const", token_kind::kw_const),
+        keyword_entry("continue", token_kind::kw_continue),
+        keyword_entry("dchar", token_kind::kw_dchar),
+        keyword_entry("default", token_kind::kw_default),
+        keyword_entry("delete", token_kind::kw_delete),
+        keyword_entry("discard", token_kind::kw_discard),
+        keyword_entry("do", token_kind::kw_do),
+        keyword_entry("dynamic", token_kind::kw_dynamic),
+        keyword_entry("else", token_kind::kw_else),
+        keyword_entry("enum", token_kind::kw_enum),
+        keyword_entry("export", token_kind::kw_export),
+        keyword_entry("extern", token_kind::kw_extern),
+        keyword_entry("f32", token_kind::kw_f32),
+        keyword_entry("f64", token_kind::kw_f64),
+        keyword_entry("fallthrough", token_kind::kw_fallthrough),
+        keyword_entry("false", token_kind::kw_false),
+        keyword_entry("final", token_kind::kw_final),
+        keyword_entry("fn", token_kind::kw_fn),
+        keyword_entry("for", token_kind::kw_for),
+        keyword_entry("friend", token_kind::kw_friend),
+        keyword_entry("i08", token_kind::kw_i08),
+        keyword_entry("i128", token_kind::kw_i128),
+        keyword_entry("i16", token_kind::kw_i16),
+        keyword_entry("i32", token_kind::kw_i32),
+        keyword_entry("i64", token_kind::kw_i64),
+        keyword_entry("if", token_kind::kw_if),
+        keyword_entry("implicit", token_kind::kw_implicit),
+        keyword_entry("import", token_kind::kw_import),
+        keyword_entry("include", token_kind::kw_include),
+        keyword_entry("initializer_list", token_kind::kw_initializer_list),
+        keyword_entry("meta", token_kind::kw_meta),
+        keyword_entry("module", token_kind::kw_module),
+        keyword_entry("mut", token_kind::kw_mut),
+        keyword_entry("namespace", token_kind::kw_namespace),
+        keyword_entry("new", token_kind::kw_new),
+        keyword_entry("nullptr", token_kind::kw_nullptr),
+        keyword_entry("operator", token_kind::kw_operator),
+        keyword_entry("override", token_kind::kw_override),
+        keyword_entry("private", token_kind::kw_private),
+        keyword_entry("protected", token_kind::kw_protected),
+        keyword_entry("ptrdiff", token_kind::kw_ptrdiff),
+        keyword_entry("public", token_kind::kw_public),
+        keyword_entry("raise", token_kind::kw_raise),
+        keyword_entry("requires", token_kind::kw_requires),
+        keyword_entry("return", token_kind::kw_return),
+        keyword_entry("shared", token_kind::kw_shared),
+        keyword_entry("switch", token_kind::kw_switch),
+        keyword_entry("template", token_kind::kw_template),
+        keyword_entry("this", token_kind::kw_this),
+        keyword_entry("thread_local", token_kind::kw_thread_local),
+        keyword_entry("true", token_kind::kw_true),
+        keyword_entry("typename", token_kind::kw_typename),
+        keyword_entry("u08", token_kind::kw_u08),
+        keyword_entry("u128", token_kind::kw_u128),
+        keyword_entry("u16", token_kind::kw_u16),
+        keyword_entry("u32", token_kind::kw_u32),
+        keyword_entry("u64", token_kind::kw_u64),
+        keyword_entry("union", token_kind::kw_union),
+        keyword_entry("using", token_kind::kw_using),
+        keyword_entry("usize", token_kind::kw_usize),
+        keyword_entry("var", token_kind::kw_var),
+        keyword_entry("virtual", token_kind::kw_virtual),
+        keyword_entry("void", token_kind::kw_void),
+        keyword_entry("wchar", token_kind::kw_wchar),
+        keyword_entry("while", token_kind::kw_while),
+        keyword_entry("yield", token_kind::kw_yield)
+    });
+
+    export fn identifier_kind(std::string_view word) -> token_kind {
+        keywords.find(word) ?? {
+            case token_kind& kind:
+                return kind;
+            case void:
+                return token_kind::identifier;
+        };
+    }
+}

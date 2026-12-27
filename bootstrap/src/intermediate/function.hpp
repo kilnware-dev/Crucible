@@ -1,6 +1,8 @@
 #pragma once
 
 #include "intermediate/type.hpp"
+#include "intermediate/pointer_constant.hpp"
+#include <optional>
 
 #include <string>
 #include <vector>
@@ -37,13 +39,14 @@ struct Function {
         frontend::Token::Kind operation{frontend::Token::Kind::none};
         ConversionKind conversion{ConversionKind::Identity};
         Type operand_type;
+        std::optional<PointerConstant> pointer_constant;
     };
 
     struct BasicBlock {
         using ID = identifier<BasicBlock>;
 
         struct Terminator {
-            enum class Kind : u08 { None, Return, Branch, ConditionalBranch, Unreachable };
+            enum class Kind : u08 { None, Return, Branch, ConditionalBranch, Unreachable, Terminate };
 
             Kind kind{Kind::None};
             Value::ID value;

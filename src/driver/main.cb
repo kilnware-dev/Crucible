@@ -1,0 +1,98 @@
+import <std>;
+import "driver/diagnostic.cb";
+import "driver/source.cb";
+
+fn lex_file(std::string_view path) !
+    std::invalid_path | lexical_error | std::out_of_range | std::not_found | std::permission_denied | std::interrupted |
+    std::resource_exhausted | std::error | std::allocation_failure | std::overflow {
+    std::string source = read_source(path);
+    dump_tokens(source);
+}
+
+fn run_command(usize argc, char** argv) -> i32 ! std::cli::unknown_option | std::cli::duplicate_option |
+    std::cli::duplicate_descriptor | std::cli::missing_argument |
+    std::cli::unexpected_argument | std::out_of_range | std::not_found | std::permission_denied | std::interrupted |
+    std::resource_exhausted | std::error | std::allocation_failure | std::overflow {
+    std::string source;
+    std::cli::command<
+        std::cli::flag<bool, "--lex", "lex", true>,
+        std::cli::positional<std::string_view, "source">
+    > cli(argc, argv) ?? {
+        case std::error failure:
+            report_detail("invalid argument: ", failure.message);
+            return 2;
+    };
+
+    std::string_view& path = cli.source;
+    lex_file(path) ?? {
+        case lexical_error failure:
+            report_lexical_error(path, failure);
+            return 1;
+        case std::not_found failure:
+            report_detail("file not found: ", failure.resource);
+            return 2;
+        case std::permission_denied failure:
+            report_detail("permission denied: ", failure.resource);
+            return 2;
+        case std::invalid_path failure:
+            report_detail("invalid path: ", failure.resource);
+            report_detail("reason: ", failure.reason);
+            return 2;
+        case std::resource_exhausted failure:
+            report_detail("resources exhausted: ", failure.resource);
+            report_detail("reason: ", failure.reason);
+            return 2;
+        case std::interrupted failure:
+            report_detail("interrupted: ", failure.resource);
+            report_detail("operation: ", failure.operation);
+            return 2;
+        case std::error failure:
+            report_detail("error: ", failure.message);
+            return 2;
+        case std::allocation_failure failure:
+            report_detail("file: ", path);
+            report_number("allocation failed, bytes: ", failure.amount);
+            report_number("alignment: ", failure.alignment);
+            return 2;
+        case std::out_of_range failure:
+            report_detail("internal token range error in: ", path);
+            report_number("offset: ", failure.index);
+            report_number("source size: ", failure.size);
+            return 2;
+        case std::overflow failure:
+            report_detail("file: ", path);
+            report_number("overflow, attempted amount: ", failure.amount);
+            return 2;
+    };
+    return 0;
+}
+
+fn run_reporting(usize argc, char** argv) -> i32 ! std::out_of_range | std::not_found | std::permission_denied | std::interrupted |
+    std::resource_exhausted | std::error | std::allocation_failure | std::overflow {
+    return run_command(argc, argv) ?? {
+        case std::cli::unknown_option failure:
+            report_detail("unknown option: ", failure.spelling);
+            return 2;
+        case std::cli::duplicate_descriptor failure:
+            report_detail("duplicate descriptor: ", failure.name);
+            return 2;
+        case std::cli::duplicate_option failure:
+            report_detail("duplicate option: ", failure.spelling);
+            return 2;
+        case std::cli::missing_argument failure:
+            report_detail("missing argument: ", failure.name);
+            return 2;
+        case std::cli::unexpected_argument failure:
+            report_detail("unexpected argument: ", failure.spelling);
+            return 2;
+        default failure:
+            raise $failure;
+    };
+}
+
+export fn run(usize argc, char** argv) -> i32 {
+    return run_reporting(argc, argv) ?? {
+        // A failure while reporting cannot be reported recursively to the same stream.
+        default failure: return 2;
+    };
+}

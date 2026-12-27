@@ -1,0 +1,4 @@
+fn main(i32 argc, char** argv) -> i32 {
+    initializer_list<i32> cannot_keep({1, 2});
+    return 0;
+}

@@ -1,0 +1,244 @@
+import <windows>;
+import <std::limits>;
+import <std::error>;
+import <std::string>;
+import <std::numbers>;
+import <std::vector>;
+
+// Native declarations stay behind the standard-library platform selector.
+namespace win32 {
+    extern "system" fn CreateFileW(wchar* path, u32 access, u32 sharing, mut void* security, u32 creation, u32 attributes, HANDLE template_file) -> HANDLE;
+    extern "system" fn ReadFile(HANDLE handle, mut void* buffer, u32 requested, mut u32* actual, mut void* overlapped) -> BOOL;
+    extern "system" fn GetStdHandle(u32 designation) -> HANDLE;
+    extern "system" fn WriteFile(HANDLE handle, void* buffer, u32 requested, mut u32* actual, mut void* overlapped) -> BOOL;
+    extern "system" fn SetFilePointerEx(HANDLE handle, i64 offset, mut i64* position, u32 origin) -> BOOL;
+    extern "system" fn MultiByteToWideChar(u32 code_page, u32 flags, char* source, i32 source_count, mut wchar* destination, i32 destination_count) -> i32;
+    extern "system" fn WideCharToMultiByte(u32 code_page, u32 flags, wchar* source, i32 source_count, mut char* destination, i32 destination_count, char* default_char, mut i32* used_default) -> i32;
+    extern "system" fn FormatMessageW(u32 flags, void* source, u32 message_id, u32 language, mut wchar* buffer, u32 size, mut void* arguments) -> u32;
+}
+
+namespace std {
+    meta const u32 native_file_access_read = 0x80000000;
+    meta const u32 native_file_access_write = 0x40000000;
+    meta const u32 native_file_share_read = 1;
+    meta const u32 native_file_create_always = 2;
+    meta const u32 native_file_open_existing = 3;
+    meta const u32 native_file_open_always = 4;
+    meta const u32 native_file_truncate_existing = 5;
+    meta const u32 native_file_attribute_normal = 128;
+    meta const u32 native_file_begin = 0;
+    meta const u32 native_standard_output_handle = 0xfffffff5;
+    meta const u32 native_standard_error_handle = 0xfffffff4;
+    meta const u32 native_error_file_not_found = 2;
+    meta const u32 native_error_path_not_found = 3;
+    meta const u32 native_error_too_many_open_files = 4;
+    meta const u32 native_error_access_denied = 5;
+    meta const u32 native_error_not_enough_memory = 8;
+    meta const u32 native_error_out_of_memory = 14;
+    meta const u32 native_error_handle_eof = 38;
+    meta const u32 native_error_handle_disk_full = 39;
+    meta const u32 native_error_broken_pipe = 109;
+    meta const u32 native_error_disk_full = 112;
+    meta const u32 native_error_more_data = 234;
+    meta const u32 native_error_operation_aborted = 995;
+    meta const u32 native_format_message_ignore_inserts = 0x0200;
+    meta const u32 native_format_message_from_system = 0x1000;
+
+    meta const usize native_format_message_capacity = 1024;
+    meta const u32 native_code_page_utf8 = 65001;
+    meta const u32 native_mb_err_invalid_chars = 0x00000008;
+    meta const u32 native_wc_err_invalid_chars = 0x00000080;
+    meta const u32 native_error_no_unicode_translation = 1113;
+
+    fn append_file_diagnostic(mut string& message, string_view text) ! allocation_failure | overflow {
+        @message.append(text.data(), text.size()) ?? {
+            case void: yield;
+            default failure: raise $failure;
+        };
+    }
+
+    fn native_file_failure(u32 status, string_view operation, string_view resource) -> not_found | permission_denied | interrupted | resource_exhausted | error ! allocation_failure | overflow {
+        switch (status) {
+            case native_error_file_not_found: fallthrough;
+            case native_error_path_not_found: return not_found(resource);
+            case native_error_access_denied: return permission_denied(resource);
+            case native_error_operation_aborted: return interrupted(resource, operation);
+            case native_error_too_many_open_files: return resource_exhausted(resource, "open handle table exhausted");
+            case native_error_not_enough_memory: fallthrough;
+            case native_error_out_of_memory: return resource_exhausted(resource, "system memory exhausted");
+            case native_error_handle_disk_full: fallthrough;
+            case native_error_disk_full: return resource_exhausted(resource, "disk space exhausted");
+        }
+        // Preserve the actual operating-system diagnostic with operation and path.
+        mut string message;
+        append_file_diagnostic(@message, operation);
+        append_file_diagnostic(@message, " '");
+        append_file_diagnostic(@message, resource);
+        append_file_diagnostic(@message, "': ");
+        mut vector<wchar> wide;
+        @wide.resize(native_format_message_capacity) ?? {
+            case void: yield;
+            default failure: raise $failure;
+        };
+        u32 length = win32::FormatMessageW(native_format_message_from_system | native_format_message_ignore_inserts,
+            nullptr, status, 0, @wide.data(), (u32)native_format_message_capacity, nullptr);
+        mut bool formatted = false;
+        if (length != 0) {
+            i32 count = win32::WideCharToMultiByte(native_code_page_utf8, native_wc_err_invalid_chars,
+                wide.data(), (i32)length, nullptr, 0, nullptr, nullptr);
+            if (count > 0) {
+                mut vector<char> bytes;
+                @bytes.resize((usize)count) ?? {
+                    case void: yield;
+                    default failure: raise $failure;
+                };
+                i32 converted = win32::WideCharToMultiByte(native_code_page_utf8, native_wc_err_invalid_chars,
+                    wide.data(), (i32)length, @bytes.data(), count, nullptr, nullptr);
+                if (converted == count) {
+                    append_file_diagnostic(@message, string_view(bytes.data(), (usize)count));
+                    formatted = true;
+                }
+            }
+        }
+        if (!formatted) {
+            // Some system messages are unavailable for a particular language.
+            // Retain the status in the message rather than losing the cause.
+            append_file_diagnostic(@message, "Windows error ");
+            string number = to_string(status) ?? {
+                case string result: yield $result;
+                default failure: raise $failure;
+            };
+            append_file_diagnostic(@message, string_view(number));
+        }
+        return error($message);
+    }
+
+    // UTF-8 is the public path representation. Conversion is strict and
+    // uses the supplied length, rather than a locale-dependent code page.
+    export fn open_native_file(string_view path, bool readable, bool writable, bool create, bool truncate) -> mut void* ! std::invalid_path | not_found | permission_denied | interrupted | resource_exhausted | error | allocation_failure | overflow {
+        if (path.size() > (usize)i32::max) { raise overflow((i128)path.size()); }
+        mut i32 required = 0;
+        if (!path.empty()) {
+            required = win32::MultiByteToWideChar(native_code_page_utf8, native_mb_err_invalid_chars,
+                path.data(), (i32)path.size(), nullptr, 0);
+            if (required == 0) {
+                u32 status = (u32)win32::GetLastError();
+                if (status == native_error_no_unicode_translation) { raise std::invalid_path(path, "invalid UTF-8"); }
+                native_file_failure(status, "Decode UTF-8 path", path) ?? {
+                    default failure: raise $failure;
+                };
+            }
+        }
+        mut vector<wchar> wide_path;
+        @wide_path.resize((usize)required + 1) ?? {
+            case void: yield;
+            default failure: raise $failure;
+        };
+        if (required != 0) {
+            i32 converted = win32::MultiByteToWideChar(native_code_page_utf8, native_mb_err_invalid_chars,
+                path.data(), (i32)path.size(), @wide_path.data(), required);
+            if (converted == 0) {
+                u32 status = (u32)win32::GetLastError();
+                if (status == native_error_no_unicode_translation) { raise std::invalid_path(path, "invalid UTF-8"); }
+                native_file_failure(status, "Decode UTF-8 path", path) ?? {
+                    default failure: raise $failure;
+                };
+            }
+            if (converted != required) { raise error("UTF-8 path conversion returned an inconsistent length"); }
+        }
+        // resize default-initializes the extra UTF-16 terminator.
+        mut u32 access = 0;
+        if (readable) { access = access | native_file_access_read; }
+        if (writable) { access = access | native_file_access_write; }
+        mut u32 creation = native_file_open_existing;
+        if (create && truncate) { creation = native_file_create_always; }
+        else if (create) { creation = native_file_open_always; }
+        else if (truncate) { creation = native_file_truncate_existing; }
+        mut void* result = win32::CreateFileW(wide_path.data(), access, native_file_share_read, nullptr, creation, native_file_attribute_normal, nullptr);
+        if ((usize)result == usize::max) {
+            u32 status = (u32)win32::GetLastError();
+            native_file_failure(status, "Open", path) ?? {
+                default failure: raise $failure;
+            };
+        }
+        return result;
+    }
+
+    export fn close_native_file(mut void* handle) {
+        discard win32::CloseHandle(handle);
+    }
+
+    export fn read_native_file(mut void* handle, mut void* buffer, usize count, string_view resource) -> usize ! not_found | permission_denied | interrupted | resource_exhausted | error | allocation_failure | overflow {
+        mut u32 requested = u32::max;
+        if (count < (usize)requested) { requested = (u32)count; }
+        mut u32 transferred = 0;
+        if (win32::ReadFile(handle, buffer, requested, &transferred, nullptr) != win32::BOOL::FALSE) { return (usize)transferred; }
+        u32 status = (u32)win32::GetLastError();
+        if (status == native_error_handle_eof || status == native_error_broken_pipe) { return 0; }
+        // Message-mode pipes may return ERROR_MORE_DATA with valid bytes.
+        // The next read continues the message; there is no deferred error.
+        if (status == native_error_more_data && transferred != 0) { return (usize)transferred; }
+        native_file_failure(status, "Read", resource) ?? {
+            default failure: raise $failure;
+        };
+    }
+
+    export fn write_native_file(mut void* handle, void* buffer, usize count, string_view resource) -> usize ! not_found | permission_denied | interrupted | resource_exhausted | error | allocation_failure | overflow {
+        mut u32 requested = u32::max;
+        if (count < (usize)requested) { requested = (u32)count; }
+        mut u32 transferred = 0;
+        if (win32::WriteFile(handle, buffer, requested, &transferred, nullptr) != win32::BOOL::FALSE) { return (usize)transferred; }
+        u32 status = (u32)win32::GetLastError();
+        native_file_failure(status, "Write", resource) ?? {
+            default failure: raise $failure;
+        };
+    }
+
+    // Standard streams are borrowed from the process, never closed here.
+    // Redirection preserves the original bytes. Windows console rendering
+    // remains dependent on its active output code page.
+    export class native_console_sink {
+      public:
+        fn native_console_sink(bool diagnostic) ! not_found | permission_denied | interrupted | resource_exhausted | error | allocation_failure | overflow {
+            u32 designation = native_standard_output_handle;
+            this.resource = string_view("standard output");
+            if (diagnostic) {
+                designation = native_standard_error_handle;
+                this.resource = string_view("standard error");
+            }
+            this.handle = win32::GetStdHandle(designation);
+            if ((usize)this.handle == usize::max) {
+                u32 status = (u32)win32::GetLastError();
+                native_file_failure(status, "Get standard handle", this.resource) ?? {
+                    default failure: raise $failure;
+                };
+            }
+            if (this.handle == nullptr) { raise not_found(this.resource); }
+        }
+
+        fn write(mut this, byte* buffer, usize count) -> usize ! not_found | permission_denied | interrupted | resource_exhausted | error | allocation_failure | overflow {
+            return this.write_bytes((void*)buffer, count);
+        }
+
+        // Native byte transfer accepts untyped memory, so text may be
+        // written directly without treating char objects as byte objects.
+        fn write_bytes(this, void* buffer, usize count) -> usize ! not_found | permission_denied | interrupted | resource_exhausted | error | allocation_failure | overflow {
+            if (count == 0) { return 0; }
+            return write_native_file(this.handle, buffer, count, this.resource);
+        }
+
+      private:
+        mut void* handle;
+        string_view resource;
+    }
+
+    export fn seek_native_file(mut void* handle, usize offset, string_view resource) ! not_found | permission_denied | interrupted | resource_exhausted | error | allocation_failure | overflow {
+        if (offset > (usize)i64::max) { raise overflow((i128)offset); }
+        if (win32::SetFilePointerEx(handle, (i64)offset, nullptr, native_file_begin) == win32::BOOL::FALSE) {
+            u32 status = (u32)win32::GetLastError();
+            native_file_failure(status, "Seek", resource) ?? {
+                default failure: raise $failure;
+            };
+        }
+    }
+}

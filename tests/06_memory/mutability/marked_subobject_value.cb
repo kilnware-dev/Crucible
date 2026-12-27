@@ -1,0 +1,6 @@
+fn set(i32 value) {}
+fn main(i32 argc, char** argv) -> i32 {
+    i32[2] values;
+    set(@values[0]);
+    return 0;
+}

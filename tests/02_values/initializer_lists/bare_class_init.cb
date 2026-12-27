@@ -1,0 +1,7 @@
+class item {
+    fn item(initializer_list<i32> values) {}
+}
+fn main(i32 argc, char** argv) -> i32 {
+    item value = {1, 2};
+    return 0;
+}

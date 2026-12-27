@@ -19,6 +19,7 @@
 #include "frontend/ast/expr/unary.hpp"
 #include "frontend/ast/expr/lambda.hpp"
 #include "frontend/ast/expr/associated_block.hpp"
+#include "frontend/ast/expr/initializer_list.hpp"
 #include "frontend/ast/stmt/statement.hpp"
 #include "frontend/ast/stmt/block.hpp"
 #include "frontend/ast/stmt/declaration.hpp"
@@ -28,6 +29,7 @@
 #include "frontend/ast/stmt/for.hpp"
 #include "frontend/ast/stmt/discard.hpp"
 #include "frontend/ast/stmt/loop_control.hpp"
+#include "frontend/ast/stmt/meta_iteration.hpp"
 #include "core/typed_pool.hpp"
 
 namespace frontend::ast {
@@ -35,10 +37,10 @@ namespace frontend::ast {
 using ExpressionStorage = core::TypedPool<Expression, expr::Integer, expr::Reference, expr::Call,
                                     expr::Binary, expr::Conversion, expr::String, expr::Boolean, expr::Nullptr,
                                     expr::MemberAccess, expr::Subscript, expr::CountOf, expr::SizeOf, expr::AlignOf, expr::New, expr::Unary,
-                                    expr::ResultDispatch, expr::Lambda, expr::AssociatedBlock>;
+                                    expr::ResultDispatch, expr::Lambda, expr::AssociatedBlock, expr::InitializerList>;
 
 using StatementStorage = core::TypedPool<Statement, stmt::Return, stmt::Block, stmt::Expression, stmt::Declaration,
-                                         stmt::Conditional, stmt::For, stmt::Discard, stmt::Break, stmt::Continue, stmt::While, stmt::Switch, stmt::SwitchLabel>;
+                                         stmt::Conditional, stmt::For, stmt::Discard, stmt::Break, stmt::Continue, stmt::While, stmt::Switch, stmt::SwitchLabel, stmt::MetaIteration, stmt::MetaLocalType>;
 
 using DeclarationStorage = core::TypedPool<Declaration, decl::Function, decl::Class, decl::Variable>;
 

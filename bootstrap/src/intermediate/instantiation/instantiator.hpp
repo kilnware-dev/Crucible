@@ -4,6 +4,8 @@
 #include "frontend/ast/decl/declaration.hpp"
 #include "frontend/token.hpp"
 #include "frontend/source.hpp"
+#include "intermediate/pointer_constant.hpp"
+#include <optional>
 
 #include <deque>
 #include <functional>
@@ -43,6 +45,7 @@ struct TemplateArgument {
     CanonicalType type{};
     std::vector<u08> value;
     std::vector<TemplateArgument> elements;
+    std::optional<PointerConstant> pointer;
 
     bool operator==(const TemplateArgument& other) const;
 };
@@ -83,13 +86,14 @@ struct InstanceRequest {
     State state{State::Queued};
     ID parent{};
     SourceSpan use_span{};
+    std::vector<SourceSpan> formation_context;
 };
 
 class Instantiator {
 public:
     using Processor = std::function<core::Result<void>(Instantiator&, InstanceRequest::ID)>;
 
-    std::pair<InstanceRequest::ID, bool> request(InstanceKey key, SourceSpan use_span = {});
+    std::pair<InstanceRequest::ID, bool> request(InstanceKey key, SourceSpan use_span = {}, std::vector<SourceSpan> formation_context = {});
     core::Result<void> run(std::span<const InstanceKey> roots, const Processor& process);
     const InstanceRequest& get(InstanceRequest::ID id) const;
     const std::vector<InstanceRequest>& requests() const noexcept;

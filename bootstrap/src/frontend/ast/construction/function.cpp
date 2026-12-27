@@ -101,8 +101,8 @@ core::Result<planned_function> ast_builder::build_state::parse_function(syntax_n
     const bool defaulted = deleted && tokens[tree.position(function.at(function.size() - 2).begin()).token_index].kind == Token::Kind::kw_default;
     plan.deleted = leading_delete || (deleted && !defaulted);
     plan.defaulted = defaulted;
-    plan.forward_declaration = !leading_delete && (function_rule == syntax_kind::function || function_rule == syntax_kind::fallible_function) &&
-        function.back().is_token();
+    plan.forward_declaration = !leading_delete && (function_rule == syntax_kind::function || function_rule == syntax_kind::fallible_function ||
+        function_rule == syntax_kind::operator_function) && function.back().is_token();
     if (plan.forward_declaration) plan.deleted = true;
     if (constructor) {
         plan.kind = decl::Function::Kind::Constructor;
@@ -187,7 +187,7 @@ core::Result<planned_function> ast_builder::build_state::parse_function(syntax_n
     }
 
     if (templated) {
-        auto template_parameters = parse_template_parameters(function.at(0).id);
+        auto template_parameters = parse_template_parameters(function.at(0).id, namespace_prefix);
         if (!template_parameters) {
             return std::unexpected(template_parameters.error());
         }
@@ -279,6 +279,11 @@ core::Result<planned_function> ast_builder::build_state::parse_function(syntax_n
 
     }
 
+    if (operation && !owner_class) {
+        const usize arity = operator_token == Token::Kind::punc_tilde ? 1 : 2;
+        if (plan.has_receiver || plan.parameters.size() != arity)
+            return unsupported(function_node, "free bitwise operator has the wrong number of operands");
+    }
     if (destructor && !plan.parameters.empty()) return unsupported(function_node, "destructor cannot declare parameters");
     if (conversion_operator && (!plan.has_receiver || !plan.parameters.empty()))
         return std::unexpected(core::Error {core::ErrorCode::SemanticError, plan.span, "conversion function requires only an explicit receiver"});

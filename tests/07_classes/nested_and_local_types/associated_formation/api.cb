@@ -1,0 +1,8 @@
+export template<typename T>
+concept has_parser { typename T::parser; }
+
+export template<typename T> requires has_parser<T>
+fn parse() -> i32 {
+    T::parser object;
+    return object.get();
+}

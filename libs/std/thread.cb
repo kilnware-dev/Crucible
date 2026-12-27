@@ -372,25 +372,6 @@ namespace std {
             this.handle = start_thread<callable_t>(@state.get(), @id, $callable);
             this.state = @state.release();
         }
-        // @GPT: Replace the fixed-arity forms when general argument-pack
-        // storage and invocation are specified (§13.7).
-        template<typename callable_t, typename first_t>
-        fn thread(callable_t callable, first_t first) ! allocation_failure | overflow | resource_exhausted | permission_denied | error | var {
-            var bound = [$callable, $first](stop_token token) { callable($token, first); };
-            unique<stop_state, stop_source_deleter> state(create_stop_state());
-            mut u32& id = this.id;
-            this.handle = start_thread(@state.get(), @id, $bound);
-            this.state = @state.release();
-        }
-
-        template<typename callable_t, typename first_t, typename second_t>
-        fn thread(callable_t callable, first_t first, second_t second) ! allocation_failure | overflow | resource_exhausted | permission_denied | error | var {
-            var bound = [$callable, $first, $second](stop_token token) { callable($token, first, second); };
-            unique<stop_state, stop_source_deleter> state(create_stop_state());
-            mut u32& id = this.id;
-            this.handle = start_thread(@state.get(), @id, $bound);
-            this.state = @state.release();
-        }
 
         delete fn thread(thread& other);
         fn ~thread() {

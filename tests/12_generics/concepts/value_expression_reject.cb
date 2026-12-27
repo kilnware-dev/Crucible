@@ -1,0 +1,9 @@
+meta const usize read = 1;
+meta const usize write = 2;
+template<usize mode> concept readable { (mode & read) != 0; }
+template<usize mode> class file {
+    requires readable<mode> fn read_value(this) -> usize { return mode; }
+}
+template<typename T> concept source { fn T::read_value(this) -> usize; }
+template<typename T> requires source<T> fn check(T& item) -> usize { return item.read_value(); }
+fn main(i32 argc, char** argv) -> i32 { file<write> f; return (i32)check(f); }

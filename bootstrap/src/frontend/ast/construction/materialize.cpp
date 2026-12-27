@@ -19,6 +19,19 @@ TemplateParameterList::ID ast_builder::build_state::materialize_template_paramet
 void ast_builder::build_state::materialize_requirements(const std::vector<planned_requirement>& requirements, const std::vector<planned_template_parameter>& parameters, std::vector<decl::Function::OperationRequirement>& out) {
     for (const auto& requirement : requirements) {
         decl::Function::OperationRequirement req;
+        if (requirement.expression) {
+            auto saved_namespace = active_namespace_prefix;
+            auto saved_scope = active_type_scope;
+            auto saved_parameters = active_type_parameters;
+            active_namespace_prefix = requirement.scope;
+            active_type_scope = requirement.scope;
+            active_type_parameters = parameters;
+            req.expression = build_expression(requirement.expression);
+            req.expression_scope = sources.identifier_table().intern(requirement.scope + "$requirement");
+            active_namespace_prefix = std::move(saved_namespace);
+            active_type_scope = std::move(saved_scope);
+            active_type_parameters = std::move(saved_parameters);
+        }
         if (requirement.owner_type.name || requirement.type_requirement)
             req.owner_type = materialize_type(requirement.owner_type, parameters);
         req.name = requirement.name;
@@ -167,8 +180,13 @@ for (const planned_class& parsed_class : classes) {
         parsed_class.template_parameters, parsed_class.template_parameters);
     std::vector<decl::Class::Field> fields;
     fields.reserve(parsed_class.fields.size());
-    for (const planned_field& field : parsed_class.fields)
-        fields.push_back({field.name, materialize_type(field.type, parsed_class.template_parameters), field.span, field.private_member, field.base});
+    active_namespace_prefix = std::string(sources.identifier_table().find(parsed_class.name)) + "::";
+    active_type_scope = active_namespace_prefix;
+    active_type_parameters = parsed_class.template_parameters;
+    for (const planned_field& field : parsed_class.fields) {
+        auto name_expression = field.name_expression ? build_expression(field.name_expression) : Expression::ID{};
+        fields.push_back({field.name, materialize_type(field.type, parsed_class.template_parameters), field.span, field.private_member, field.base, name_expression});
+    }
     const decl::Class::ID class_id{static_cast<u32>(context.declarations.pool<decl::Class>().size() + 1)};
     std::vector<decl::Function::ID> methods;
     methods.reserve(parsed_class.method_indices.size());

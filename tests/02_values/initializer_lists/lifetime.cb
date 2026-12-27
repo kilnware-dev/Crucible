@@ -1,0 +1,33 @@
+mut i32 trace = 0;
+
+class element {
+    i32 number;
+    element* location;
+    fn element(i32 number) : this.number = number {
+        this.location = &this;
+        trace = trace * 10 + number;
+    }
+    fn ~element() { trace = trace * 10 + this.number; }
+}
+
+fn verify(initializer_list<element> values) -> bool {
+    if (trace != 12 || values.size() != 2) { return false; }
+    if (values.data()[0].location != &values.data()[0]) { return false; }
+    if (values.data()[1].location != &values.data()[1]) { return false; }
+    trace = trace * 10 + 3;
+    return true;
+}
+
+class receiver {
+    bool valid;
+    fn receiver(initializer_list<element> values) : this.valid = verify(values) {}
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    bool verified = verify({element(1), element(2)});
+    if (!verified || trace != 12321) { return 1; }
+    trace = 0;
+    receiver direct({element(1), element(2)});
+    if (!direct.valid || trace != 12321) { return 2; }
+    return 0;
+}

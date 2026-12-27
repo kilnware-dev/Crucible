@@ -1,0 +1,48 @@
+import <std::hash_map>;
+import <std::string>;
+import <std::string_view>;
+import <std::vector>;
+import <std::error>;
+
+import "frontend/identifier.cb";
+
+namespace frontend {
+    // The map owns immutable strings. Their allocated byte buffers survive map
+    // entry relocation; reverse views borrow those buffers for the interner lifetime.
+    export class string_interner {
+      public:
+        fn string_interner() {}
+        // Reverse views borrow owned key allocations; copying would alias another interner.
+        delete fn string_interner(string_interner& source);
+        fn intern(mut this, std::string_view query) -> identifier<usize> | std::allocation_failure | std::overflow {
+            this.symbols.find(query) ?? {
+                case identifier<usize>& existing:
+                    return existing;
+                case void:
+                    yield;
+            };
+            std::string key;
+            @key.assign(query.data(), query.size()) ?? void;
+            // Publish the reverse view only if insertion succeeds. The key's
+            // nonempty byte allocation remains stable when relocated into the map.
+            std::string_view spelling;
+            if (!query.empty())
+                spelling = key;
+            @this.spellings.push_back($spelling) ?? void;
+            identifier<usize> symbol(this.spellings.size());
+            @this.symbols.insert_or_assign($key, symbol) ?? {
+                case void:
+                    yield;
+                default failure:
+                    @this.spellings.pop_back();
+                    return $failure;
+            };
+            return symbol;
+        }
+        // Call only with a nonzero ID returned by this interner.
+        fn spelling(this, identifier<usize> symbol) -> std::string_view { return this.spellings.data()[symbol.value() - 1]; }
+      private:
+        std::hash_map<std::string, identifier<usize>> symbols;
+        std::vector<std::string_view> spellings;
+    }
+}

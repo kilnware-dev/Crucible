@@ -1,0 +1,17 @@
+class Failure { i32 code; fn Failure(i32 code) { this.code = code; } }
+class Box {
+    i32 value;
+    implicit fn Box(i32 value) ! Failure {
+        if (value < 0) { raise Failure(value); }
+        this.value = value;
+    }
+}
+mut i32 calls = 0;
+fn consume(Box box) -> i32 { ++calls; return box.value; }
+fn run(i32 value) -> i32 ! Failure { return consume(value); }
+fn main(i32 argc, char** argv) -> i32 {
+    i32 good = run(4) ?? { case Failure err: return 1; };
+    if (good != 4 || calls != 1) { return 2; }
+    discard run(-7) ?? { case Failure err: if (err.code != -7 || calls != 1) { return 3; } return 0; };
+    return 4;
+}

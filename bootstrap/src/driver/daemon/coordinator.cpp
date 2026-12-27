@@ -110,7 +110,8 @@ class Coordinator::Impl {
         p.pending = true; p.cancelled = false; p.checked.reset(); p.last_build.reset();
         ++p.validation_count;
         auto result = p.session.compile(CompileRequest{.diagnostics = diagnostic_options, .cancellation = stop,
-            .validate_intermediate = true, .lexical_caches = &p.cache->lexical, .parse_cache = &p.cache->syntax});
+            .validate_intermediate = true, .lexical_caches = &p.cache->lexical, .parse_cache = &p.cache->syntax,
+            .validation_target = p.kind});
         if (stop.stop_requested() || result.status == CompilationStatus::cancelled) return false;
         p.watched = result.inputs;
         if (!current_inputs(p.watched)) {

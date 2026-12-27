@@ -35,6 +35,14 @@ core::Result<void> ast_builder::build_state::parse_requirements(syntax_node::ID 
             requirement_id = requirement.back().id;
             continue;
         }
+        if (!requirement.front().is_token()) {
+            req.expression = requirement.front().id;
+            req.scope = namespace_prefix;
+            if (auto valid = validate_expression(req.expression); !valid) return valid;
+            requirements.push_back(std::move(req));
+            requirement_id = requirement.back().id;
+            continue;
+        }
         const std::string name{sources.identifier_table().find(qualified_symbol(requirement.at(1).id))};
         const auto separator = name.rfind("::");
         if (separator == std::string::npos || !is_type_parameter(sources.identifier_table().intern(name.substr(0, separator)), type_parameters)) {

@@ -1,0 +1,8 @@
+class holder {
+    template<usize count> fn value(this) -> usize { return count; }
+}
+fn main(i32 argc, char** argv) -> i32 {
+    holder target;
+    discard target.value<i32>();
+    return 0;
+}

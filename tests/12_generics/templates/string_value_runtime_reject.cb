@@ -1,0 +1,2 @@
+template<char* name> class label {}
+fn main(i32 argc, char** argv) -> i32 { char* runtime = "hello"; label<runtime> bad; return 0; }

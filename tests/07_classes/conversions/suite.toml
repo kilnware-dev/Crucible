@@ -93,3 +93,35 @@ run = { exit = 0 }
 [implicit_bool_class_conversion]
 source = "implicit_bool_class_conversion.cb"
 reject = "CAT1006"
+
+[implicit_constructor]
+source = "implicit_constructor.cb"
+run = { exit = 0 }
+
+[implicit_constructor_numeric]
+source = "implicit_constructor_numeric.cb"
+run = { exit = 0 }
+
+[implicit_constructor_unmarked]
+source = "implicit_constructor_unmarked.cb"
+reject = "CAT1006"
+
+[implicit_constructor_chain]
+source = "implicit_constructor_chain.cb"
+reject = "CAT1006"
+
+[implicit_constructor_ambiguous]
+source = "implicit_constructor_ambiguous.cb"
+reject = "CAT1008"
+
+[implicit_constructor_private]
+source = "implicit_constructor_private.cb"
+reject = "CAT1006"
+
+[implicit_constructor_mut_ref]
+source = "implicit_constructor_mut_ref.cb"
+reject = "CAT1006"
+
+[implicit_constructor_failure]
+source = "implicit_constructor_failure.cb"
+run = { exit = 0 }

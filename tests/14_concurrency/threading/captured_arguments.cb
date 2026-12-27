@@ -1,0 +1,21 @@
+include <std>;
+import <std::thread>;
+import <std::atomic>;
+
+mut u32 observed = 0;
+
+fn run() -> i32 ! var {
+    u32 first = 2;
+    u32 second = 3;
+    u32 third = 5;
+    std::thread worker([first, second, third](std::stop_token token) {
+        std::atomic::store<u32>(@observed, first + second + third);
+    });
+    @worker.join();
+    if (std::atomic::load(observed) != 10) { return 1; }
+    return 0;
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    return run() ?? { raise default: return 100; };
+}

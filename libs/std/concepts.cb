@@ -1,4 +1,17 @@
 namespace std {
+    export template<typename value_t>
+    concept default_constructible { fn value_t::value_t(); }
+
+    export template<typename parser_t, typename input_t, typename value_t>
+    concept infallible_parser {
+        fn parser_t::parse(this, input_t) -> value_t;
+    }
+
+    export template<typename parser_t, typename input_t, typename value_t, typename first_failure_t, typename... other_failure_t>
+    concept fallible_parser {
+        fn parser_t::parse(this, input_t) -> value_t | first_failure_t | other_failure_t...;
+    }
+
     // @GPT: A query for specified triviality properties still needs a language interface.
     export template<typename value_t, typename... argument_t>
     concept constructible {

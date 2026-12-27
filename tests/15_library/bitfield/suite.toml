@@ -1,0 +1,7 @@
+[opt_in]
+source = "opt_in.cb"
+run = { exit = 0 }
+
+[not_opted_in]
+source = "not_opted_in.cb"
+reject = "CAT1009"

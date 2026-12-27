@@ -1,0 +1,7 @@
+fn set(mut i32& value) { value = 7; }
+fn main(i32 argc, char** argv) -> i32 {
+    i32[2] values;
+    i32* readonly = &values[0];
+    set(@readonly[1]);
+    return 0;
+}

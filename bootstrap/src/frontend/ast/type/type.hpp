@@ -56,7 +56,8 @@ struct TypeSyntax {
         ValueParameter,
         ValuePattern,
         Union,
-        Transport
+        Transport,
+        InitializerList
     };
 
     Kind kind;
@@ -72,6 +73,9 @@ struct TypeSyntax {
     IdentifierTable::Symbol qualifier_source;
     std::string function_abi;
     std::string lookup_scope;
+    IdentifierTable::Symbol member_type;
+    IdentifierTable::Symbol value_name;
+    std::string value_lookup_scope;
     struct Suffix {
         Token::Kind kind;
         Expression::ID index;

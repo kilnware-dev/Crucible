@@ -1,5 +1,6 @@
 #include "core/trie.hpp"
 #include "frontend/lexer/detail.hpp"
+#include "frontend/narrow_string.hpp"
 #include <algorithm>
 #include <iterator>
 
@@ -50,6 +51,7 @@ namespace frontend {
         {"i128", Token::Kind::kw_i128},
         {"if", Token::Kind::kw_if},
         {"implicit", Token::Kind::kw_implicit},
+        {"initializer_list", Token::Kind::kw_initializer_list},
         {"include", Token::Kind::kw_include},
         {"import", Token::Kind::kw_import},
         {"mut", Token::Kind::kw_mut},
@@ -69,6 +71,7 @@ namespace frontend {
         {"raise", Token::Kind::kw_raise},
         {"yield", Token::Kind::kw_yield},
         {"#sizeof", Token::Kind::kw_sizeof},
+        {"#identifier", Token::Kind::kw_identifier},
         {"#ignore", Token::Kind::kw_ignore},
         {"shared", Token::Kind::kw_shared},
         {"switch", Token::Kind::kw_switch},
@@ -280,7 +283,7 @@ namespace frontend {
                    can_start_identifier(static_cast<uchar>(source[position + 1]))) {
             token = lex_identifier_or_keyword();
             if (token.kind != Token::Kind::kw_sizeof && token.kind != Token::Kind::kw_alignof && token.kind != Token::Kind::kw_countof &&
-                token.kind != Token::Kind::kw_ignore)
+                token.kind != Token::Kind::kw_ignore && token.kind != Token::Kind::kw_identifier)
                 token = Token::make_illegal(interner.intern(source.substr(start, position - start)));
         } else if (can_start_identifier(current)) {
             token = lex_identifier_or_keyword();
@@ -297,25 +300,67 @@ namespace frontend {
         return token;
     }
 
+    std::optional<IdentifierTable::Symbol> identifier_token(std::string_view text, IdentifierTable& interner) {
+        Lexer lexer(text, interner, nullptr);
+        auto token = lexer.next_token();
+        if (token.kind != Token::Kind::identifier || token.offset != 0 || token.length != text.size() ||
+            lexer.next_token().kind != Token::Kind::end_of_file) return std::nullopt;
+        return token.text;
+    }
+
+    // Literal splices are context independent. Expand them before source
+    // registration/parsing, keeping the complete source range on the resulting
+    // identifier. Dependent expressions remain explicit parser nodes.
+    static TokenBuffer expand_literal_identifiers(const TokenBuffer& raw, IdentifierTable& interner) {
+        TokenBuffer result(interner);
+        using K = Token::Kind;
+        for (usize i = 0; i < raw.size(); ++i) {
+            if (i + 3 < raw.size() && raw[i].kind == K::kw_identifier &&
+                raw[i + 1].kind == K::punc_lparen && raw[i + 2].kind == K::string_literal &&
+                raw[i + 3].kind == K::punc_rparen) {
+                const auto decoded = decode_narrow_string(interner.find(raw[i + 2].text));
+                const auto name = decoded ? identifier_token(*decoded, interner) : std::nullopt;
+                // Invalid literal splices stay unexpanded, so supported
+                // semantic positions can issue a precise diagnostic.
+                if (name) {
+                    auto token = Token::make_identifier(*name);
+                    token.offset = raw[i].offset;
+                    token.length = raw[i + 3].offset + raw[i + 3].length - token.offset;
+                    result.push_back(token);
+                    i += 3;
+                    continue;
+                }
+            }
+            result.push_back(raw[i]);
+        }
+        return result;
+    }
+
     TokenBuffer lex(std::string_view source, IdentifierTable& interner, std::vector<Token>* comments) {
         TokenBuffer tokens(interner);
         Lexer lexer(source, tokens.identifier_table(), comments);
 
+        bool has_splice = false;
         while (true) {
             Token token = lexer.next_token();
+            has_splice |= token.kind == Token::Kind::kw_identifier;
             const bool reached_end = token.kind == Token::Kind::end_of_file;
             tokens.push_back(std::move(token));
             if (reached_end) {
+                if (has_splice) return expand_literal_identifiers(tokens, interner);
                 return tokens;
             }
         }
     }
     TokenBuffer LexicalCache::copy_tokens(IdentifierTable& destination) const {
         TokenBuffer result(destination);
+        bool has_splice = false;
         for (auto token : previous_tokens) {
+            has_splice |= token.kind == Token::Kind::kw_identifier;
             if (token.text) token.text = destination.intern(identifiers.find(token.text));
             result.push_back(token);
         }
+        if (has_splice) return expand_literal_identifiers(result, destination);
         return result;
     }
 

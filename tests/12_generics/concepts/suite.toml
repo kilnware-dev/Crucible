@@ -128,4 +128,12 @@ reject = { code = "CAT1009", message = "required member type is not visible" }
 
 [dependent_type_requirement_malformed]
 source = "dependent_type_requirement_malformed.cb"
-reject = "CAT1003"
+reject = "CAT1001"
+
+[value_expression]
+source = "value_expression.cb"
+run = { exit = 0 }
+
+[value_expression_reject]
+source = "value_expression_reject.cb"
+reject = "CAT1009"

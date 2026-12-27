@@ -1,0 +1,25 @@
+include <std>;
+import <std::io>;
+import <std::numbers>;
+
+class failure {}
+class memory_source {
+    fn read(mut this, mut std::byte* buffer, usize count) -> usize ! failure { return count; }
+}
+class memory_sink {
+    fn write(mut this, std::byte* buffer, usize count) -> usize ! failure { return count; }
+}
+class not_source {}
+
+template<typename T> requires std::io::source<T>
+fn source_check(T* value) -> i32 { return 1; }
+template<typename T> requires std::io::sink<T>
+fn sink_check(T* value) -> i32 { return 1; }
+
+fn main(i32 argc, char** argv) -> i32 {
+    memory_source input;
+    memory_sink output;
+    if (source_check(&input) != 1) { return 1; }
+    if (sink_check(&output) != 1) { return 2; }
+    return 0;
+}

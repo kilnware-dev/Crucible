@@ -1,0 +1,8 @@
+fn answer() -> i32 { return 7; }
+using callback = (fn() -> i32)*;
+class holder { callback invoke; }
+fn main(i32 argc, char** argv) -> i32 {
+    holder target;
+    target.invoke = &answer;
+    return target.invoke<>();
+}

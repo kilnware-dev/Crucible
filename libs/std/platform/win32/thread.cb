@@ -1,6 +1,7 @@
 import <windows>;
 import <clib>;
 import <std::error>;
+import <std::string>;
 import "memory.cb";
 // Private native bridge selected by platform/main.cb.
 namespace std {
@@ -30,7 +31,7 @@ namespace std {
         switch (win32::GetLastError()) {
             case (win32::DWORD)(u32)win32::error_code::not_enough_memory: fallthrough;
             case (win32::DWORD)(u32)win32::error_code::out_of_memory:
-                raise resource_exhausted();
+                raise resource_exhausted("thread", "system memory exhausted");
             case (win32::DWORD)(u32)win32::error_code::access_denied:
                 raise permission_denied("thread");
         }

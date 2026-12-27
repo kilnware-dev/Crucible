@@ -1,0 +1,12 @@
+template<typename... T> class list {}
+template<typename A, typename B> class compare { fn count(this) -> usize { return 99; } }
+template<typename... T> class compare<list<T...>, list<T...>> { fn count(this) -> usize { return #countof(T); } }
+template<typename... T> class compare<list<T*...>, list<T*...>> { fn count(this) -> usize { return 10 + #countof(T); } }
+fn main(i32 argc, char** argv) -> i32 {
+    compare<list<i32,bool>, list<i32,bool>> matched;
+    compare<list<i32,bool>, list<i32>> lengths;
+    compare<list<i32,bool>, list<bool,i32>> elements;
+    compare<list<i32*, bool*>, list<i32*, bool*>> pointers;
+    if (matched.count() != 2 || lengths.count() != 99 || elements.count() != 99 || pointers.count() != 12) { return 1; }
+    return 0;
+}

@@ -1,0 +1,4 @@
+class First { implicit fn First(i32 value) {} }
+class Second { implicit fn Second(First value) {} }
+fn consume(Second value) {}
+fn main(i32 argc, char** argv) -> i32 { i32 number = 1; consume(number); return 0; }

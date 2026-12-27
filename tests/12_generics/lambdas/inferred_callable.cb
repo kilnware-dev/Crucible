@@ -1,0 +1,22 @@
+template<typename F>
+fn invoke(F callable) -> i32 { return callable(9); }
+
+class check_failure {
+    i32 code;
+    fn check_failure(i32 code) : this.code = code {}
+}
+fn check(bool fail) ! check_failure { if (fail) { raise check_failure(99); } }
+
+fn work(i32 n) -> i32 ! var {
+    check(n < 0);
+    var plain = [](i32 value) -> i32 { return value * 2; };
+    var captured = [n](i32 value) -> i32 { return value + n; };
+    return invoke(plain) + invoke(captured);
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    i32 result = work(8) ?? { raise default: return 1; };
+    if (result != 35) { return 2; }
+    discard work(-1) ?? { case check_failure failure: return failure.code - 99; };
+    return 3;
+}

@@ -1,0 +1,9 @@
+include "api.cb";
+include "owner.cb";
+include "provider.cb";
+import "api.cb";
+import "owner.cb";
+import "provider.cb";
+fn main(i32 argc, char** argv) -> i32 {
+    return parse<payload>() - 42;
+}

@@ -96,3 +96,7 @@ basis = "implementation"
 source = "native_handle_nonowner.cb"
 platforms = ["win32"]
 run = { exit = 0 }
+
+[member_subscript]
+source = "member_subscript.cb"
+run = { exit = 0 }

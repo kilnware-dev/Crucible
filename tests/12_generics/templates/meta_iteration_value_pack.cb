@@ -1,0 +1,4 @@
+template<usize... values> fn invalid() {
+    meta for (typename item_t : values) {}
+}
+fn main(i32 argc, char** argv) -> i32 { invalid<1,2>(); return 0; }

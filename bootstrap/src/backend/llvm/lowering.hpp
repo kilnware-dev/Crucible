@@ -32,6 +32,7 @@ private:
     llvm::LLVMContext& context;
     const IdentifierTable& identifiers;
     std::vector<llvm::GlobalVariable*> storage;
+    std::unordered_map<intermediate::PointerConstant, llvm::GlobalVariable*, intermediate::PointerConstant::Hash> pointer_literals;
     std::unordered_map<intermediate::Function::ID, llvm::Function*, intermediate::Function::ID::Hash> functions;
     std::unordered_map<intermediate::Class::ID, llvm::StructType*, intermediate::Class::ID::Hash> classes;
     std::unordered_map<intermediate::Function::BasicBlock::ID, llvm::BasicBlock*, intermediate::Function::BasicBlock::ID::Hash> blocks;

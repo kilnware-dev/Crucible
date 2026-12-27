@@ -1,4 +1,7 @@
 #include "intermediate/ast_lowerer.hpp"
+#include "frontend/ast/expr/initializer_list.hpp"
+#include "frontend/ast/expr/numeric.hpp"
+#include "frontend/ast/expr/nullptr.hpp"
 
 #include <algorithm>
 #include <functional>
@@ -77,6 +80,8 @@ core::Result<Value::ID> ast_lowerer::lower_lambda(FunctionBuild& build, frontend
             if (!e.receiver.index && !e.callee_expression.index) use(e.unqualified_name ? e.unqualified_name : e.source_name, id.span);
             walk_expression(e.receiver); walk_expression(e.callee_expression);
             for (auto arg : e.arguments) walk_expression(arg);
+        } else if (id.kind == pool.kind<expr::InitializerList>()) {
+            for (auto item : pool.get<expr::InitializerList>(id).elements) walk_expression(item);
         } else if (id.kind == pool.kind<expr::New>()) {
             const auto& e = pool.get<expr::New>(id);
             for (auto arg : e.arguments) walk_expression(arg);
@@ -137,6 +142,8 @@ core::Result<Value::ID> ast_lowerer::lower_lambda(FunctionBuild& build, frontend
             walk_expression(s.initializer);
             bound.push_back(s.variable_name);
             walk_expression(s.condition); walk_expression(s.increment); walk_statement(s.body);
+        } else if (id.kind == pool.kind<stmt::MetaIteration>()) {
+            walk_statement(pool.get<stmt::MetaIteration>(id).body);
         } else if (id.kind == pool.kind<stmt::While>()) {
             const auto& s = pool.get<stmt::While>(id);
             walk_expression(s.condition); walk_statement(s.body);
@@ -218,10 +225,18 @@ core::Result<Value::ID> ast_lowerer::lower_lambda(FunctionBuild& build, frontend
         values.push_back(value);
         capture_storage.push_back(storage_address);
     }
+    // Closure type identity must survive inference probes, unlike generated
+    // Function::IDs. Use the lexical expression and its semantic context.
+    const auto closure_mutabilities = lexical_mutabilities(build);
     LambdaClosure* closure = nullptr;
     for (auto& candidate : lambda_closures) {
-        if (candidate.enclosing == build.function.id && candidate.expression.index == expression.index &&
-            candidate.enclosing_arguments == build.template_arguments && candidate.captures.size() == fields.size() &&
+        if (candidate.expression.kind == expression.kind && candidate.expression.index == expression.index &&
+            candidate.enclosing_lookup.file == instantiation_lookup.file &&
+            candidate.enclosing_lookup.offset == instantiation_lookup.offset &&
+            candidate.enclosing_readonly_receiver == build.readonly_receiver &&
+            candidate.owner == build.owner_class && candidate.mutabilities == closure_mutabilities &&
+            candidate.enclosing_arguments == build.template_arguments &&
+            candidate.meta_expansion_path == build.meta_expansion_path && candidate.captures.size() == fields.size() &&
             std::equal(candidate.captures.begin(), candidate.captures.end(), fields.begin(), [](const auto& a, const auto& b) {
                 return a.syntax.name == b.syntax.name && a.storage_type == b.storage_type && a.readonly == b.readonly;
             })) {
@@ -238,8 +253,8 @@ core::Result<Value::ID> ast_lowerer::lower_lambda(FunctionBuild& build, frontend
         for (const auto& field : fields) definition.fields.push_back({field.syntax.name, field.storage_type, field.syntax.span});
         const auto id = definition.id;
         program.classes.push_back(std::move(definition));
-        lambda_closures.push_back({id, build.function.id, expression, fields, build.template_parameters,
-            build.template_arguments, build.owner_class, lexical_mutabilities(build), {}});
+        lambda_closures.push_back({id, instantiation_lookup, build.readonly_receiver, expression, fields,
+            build.template_parameters, build.template_arguments, build.owner_class, closure_mutabilities, {}, build.meta_expansion_path});
         closure = &lambda_closures.back();
     }
     const Type type {closure->type, 0};
@@ -378,6 +393,7 @@ core::Result<Function::ID> ast_lowerer::compile_lambda(LambdaClosure& closure, s
     build.scopes.emplace_back();
     build.template_parameters = closure.enclosing_parameters;
     build.template_arguments = closure.enclosing_arguments;
+    build.meta_expansion_path = closure.meta_expansion_path;
     build.owner_class = closure.owner;
     build.mutabilities = closure.mutabilities;
     if (lambda.template_parameters) {
@@ -518,7 +534,7 @@ core::Result<Value::ID> ast_lowerer::lambda_address(FunctionBuild& build, Type c
     return result;
 }
 
-Value::ID ast_lowerer::register_lambda_temporary(FunctionBuild& build, Type type, Value::ID address, SourceSpan span) {
+Value::ID ast_lowerer::register_expression_temporary(FunctionBuild& build, Type type, Value::ID address, SourceSpan span) {
     using I = Function::Instruction;
     const auto boolean = builtin_type(frontend::Token::Kind::kw_bool);
     auto pointer = type;
@@ -551,42 +567,52 @@ Value::ID ast_lowerer::register_lambda_temporary(FunctionBuild& build, Type type
     save.kind = I::Kind::Store; save.type = pointer; save.arguments = {slot, address}; save.span = span;
     append_instruction(build, std::move(save));
     set_destruction_flag(build, flag, true, span);
-    build.lambda_temporaries.push_back({type, slot, flag});
+    build.expression_temporaries.push_back({type, slot, flag, build.scopes.size(),
+        build.scopes.empty() ? usize{0} : build.scopes.back().size()});
     return flag;
 }
 
-core::Result<void> ast_lowerer::cleanup_lambda_temporaries(FunctionBuild& build, SourceSpan span, bool clear) {
+core::Result<void> ast_lowerer::cleanup_expression_temporary(FunctionBuild& build,
+    const FunctionBuild::ExpressionTemporary& temporary, SourceSpan span) {
     using I = Function::Instruction;
     using Term = Function::BasicBlock::Terminator;
     const auto boolean = builtin_type(frontend::Token::Kind::kw_bool);
-    for (auto item = build.lambda_temporaries.rbegin(); item != build.lambda_temporaries.rend(); ++item) {
-        const auto origin = build.current_block;
-        const auto destroy = add_block(build);
-        const auto done = add_block(build);
-        build.current_block = origin;
-        const auto active = make_value(build, boolean, span);
-        I load {};
-        load.kind = I::Kind::Load; load.type = boolean; load.result = active;
-        load.arguments = {item->active_flag}; load.span = span;
-        append_instruction(build, std::move(load));
-        build.function.blocks.at(origin.index()).terminator = Term {
-            .kind = Term::Kind::ConditionalBranch, .condition = active, .target = destroy, .alternate_target = done, .span = span};
-        build.current_block = destroy;
-        auto pointer = item->type;
-        ++pointer.pointer_depth;
-        const auto address = make_value(build, pointer, span);
-        I stored {};
-        stored.kind = I::Kind::Load; stored.type = pointer; stored.result = address;
-        stored.arguments = {item->pointer_slot}; stored.span = span;
-        append_instruction(build, std::move(stored));
-        auto destroyed = destroy_object(build, item->type, address, span);
+    const auto origin = build.current_block;
+    const auto destroy = add_block(build);
+    const auto done = add_block(build);
+    build.current_block = origin;
+    const auto active = make_value(build, boolean, span);
+    I load {};
+    load.kind = I::Kind::Load; load.type = boolean; load.result = active;
+    load.arguments = {temporary.active_flag}; load.span = span;
+    append_instruction(build, std::move(load));
+    build.function.blocks.at(origin.index()).terminator = Term {
+        .kind = Term::Kind::ConditionalBranch, .condition = active, .target = destroy, .alternate_target = done, .span = span};
+    build.current_block = destroy;
+    auto pointer = temporary.type;
+    ++pointer.pointer_depth;
+    const auto address = make_value(build, pointer, span);
+    I stored {};
+    stored.kind = I::Kind::Load; stored.type = pointer; stored.result = address;
+    stored.arguments = {temporary.pointer_slot}; stored.span = span;
+    append_instruction(build, std::move(stored));
+    auto destroyed = destroy_object(build, temporary.type, address, span);
+    if (!destroyed) return destroyed;
+    set_destruction_flag(build, temporary.active_flag, false, span);
+    build.function.blocks.at(build.current_block.index()).terminator = Term {
+        .kind = Term::Kind::Branch, .target = done, .span = span};
+    build.current_block = done;
+    return {};
+}
+
+core::Result<void> ast_lowerer::cleanup_expression_temporaries(FunctionBuild& build, SourceSpan span, bool clear) {
+    const auto floor = build.expression_temporary_floor;
+    for (usize index = build.expression_temporaries.size(); index > floor; --index) {
+        auto destroyed = cleanup_expression_temporary(build, build.expression_temporaries[index - 1], span);
         if (!destroyed) return destroyed;
-        set_destruction_flag(build, item->active_flag, false, span);
-        build.function.blocks.at(build.current_block.index()).terminator = Term {
-            .kind = Term::Kind::Branch, .target = done, .span = span};
-        build.current_block = done;
     }
-    if (clear) build.lambda_temporaries.clear();
+    if (clear && build.expression_temporaries.size() > floor)
+        build.expression_temporaries.resize(floor);
     return {};
 }
 
@@ -613,17 +639,23 @@ core::Result<Value::ID> ast_lowerer::lower_lambda_call(FunctionBuild& build, Val
     // must occur once, left to right, after the signature is known.
     if (lambda.template_parameters) {
         const auto generic = context.template_parameter_lists.at(lambda.template_parameters.index()).parameters;
-        std::vector<bool> contextual_literal(arguments.size());
         for (usize i = 0; i < arguments.size(); ++i) {
             const auto* syntax = type_syntax(lambda.parameters[i].type);
             if (!syntax || syntax->kind != TypeSyntax::Kind::TemplateParameter) continue;
             const auto p = std::find_if(generic.begin(), generic.end(), [&](const auto& parameter) { return parameter.name == syntax->name; });
             if (p == generic.end() || static_cast<usize>(p - generic.begin()) < explicit_types.size()) continue;
-            if (arguments[i].kind == context.expressions.kind<expr::Integer>() &&
-                !is_floating_literal(arguments[i]) && syntax->pointer_depth == 0) {
-                contextual_literal[i] = true;
+            // Meta numeric operands and nullptr require an independently
+            // determined concrete type, just as in ordinary generic calls.
+            // A meta comparison already has Boolean type and can bind T.
+            if (is_meta_numeric(context, arguments[i])) {
+                try {
+                    const auto meta = evaluate_meta_numeric(context, sources.identifier_table(), arguments[i]);
+                    if (meta.boolean) actual[i] = builtin_type(frontend::Token::Kind::kw_bool);
+                } catch (const std::exception& e) { return error(arguments[i].span, e.what()); }
                 continue;
             }
+            if (arguments[i].kind == context.expressions.kind<expr::Nullptr>() ||
+                arguments[i].kind == context.expressions.kind<expr::InitializerList>()) continue;
             FunctionBuild probe = build;
             auto info = inspect_argument(probe, arguments[i]);
             if (!info) return std::unexpected(info.error());
@@ -639,19 +671,7 @@ core::Result<Value::ID> ast_lowerer::lower_lambda_call(FunctionBuild& build, Val
                 actual[i] = probe.value_types.at(*value);
             }
         }
-        for (usize i = 0; i < actual.size(); ++i) {
-            if (!contextual_literal[i]) continue;
-            const auto* syntax = type_syntax(lambda.parameters[i].type);
-            bool already_deduced = false;
-            for (usize j = 0; j < actual.size(); ++j) {
-                const auto* other = type_syntax(lambda.parameters[j].type);
-                if (other && other->kind == TypeSyntax::Kind::TemplateParameter && other->name == syntax->name && actual[j] != Type {}) {
-                    already_deduced = true;
-                    break;
-                }
-            }
-            if (!already_deduced) actual[i] = builtin_type(frontend::Token::Kind::kw_i32);
-        }
+
     }
     auto signature = lambda_signature(*closure, actual, explicit_types, span);
     if (!signature) return std::unexpected(signature.error());
@@ -686,7 +706,7 @@ core::Result<Value::ID> ast_lowerer::lower_lambda_call(FunctionBuild& build, Val
                 store.kind = I::Kind::Store; store.type = type; store.arguments = {receiver, callee}; store.span = span;
                 append_instruction(build, std::move(store));
             }
-            register_lambda_temporary(build, type, receiver, span);
+            register_expression_temporary(build, type, receiver, span);
             temporary = true;
         }
     }
@@ -707,7 +727,8 @@ core::Result<Value::ID> ast_lowerer::lower_lambda_call(FunctionBuild& build, Val
         if (target.reference_access) {
             if ((target.reference_access == 2) != info.marked || (target.reference_access == 3) != info.consuming)
                 return error(arguments[i].span, "lambda reference argument has the wrong access marker");
-            auto location = target.reference_access == 3 ? relocate_location(build, info.expression) : lower_lvalue(build, info.expression);
+            auto location = target.reference_access == 3 ? relocate_location(build, info.expression) :
+                info.marked ? core::Result<LValue>{info.location} : lower_lvalue(build, info.expression);
             if (!location) return std::unexpected(location.error());
             Type wanted = target; wanted.remove_pointers(); wanted.reference_access = 0;
             if (location->type != wanted || (target.reference_access == 2 && location->readonly))

@@ -1,0 +1,15 @@
+class policy {
+    fn name() -> i32 { return 11; }
+    template<usize count> fn number() -> usize { return count; }
+}
+template<typename name_t> class descriptor {
+    fn value(this) -> i32 { return name_t::name(); }
+    template<usize count> fn number(this) -> usize { return name_t::number<count>(); }
+    template<usize count> fn static_value() -> usize { return name_t::number<count>(); }
+}
+fn main(i32 argc, char** argv) -> i32 {
+    descriptor<policy> item;
+    if (item.value() != 11 || item.number<7>() != 7) { return 1; }
+    if (descriptor<policy>::static_value<9>() != 9) { return 2; }
+    return 0;
+}

@@ -159,6 +159,10 @@ namespace frontend {
             punc_left_arrow,              // "<-"
             punc_coloncolon,              // "::"
             punc_ellipsis,                // "..."
+
+            // Append new tokens to preserve builtin IDs serialized in CBI files.
+            kw_identifier,                // "#identifier"
+            kw_initializer_list,          // "initializer_list"
         };
 
         using Symbol = IdentifierTable::Symbol;

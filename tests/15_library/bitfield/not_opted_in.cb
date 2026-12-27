@@ -1,0 +1,8 @@
+include <std>;
+import <std::bitfield>;
+
+enum class ordinary : u08 { a = 1, b = 2 };
+fn main(i32 argc, char** argv) -> i32 {
+    ordinary value = ordinary::a | ordinary::b;
+    return (i32)value;
+}

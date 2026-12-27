@@ -1,0 +1,36 @@
+include <std>;
+import <std>;
+
+fn exercise() -> i32 | std::allocation_failure | std::overflow {
+    // The FNV-1a hash of ASCII "hello" is defined and stable at 64 bits.
+    std::string_view hello("hello");
+    if (std::hash(hello) != (usize)(u64)0xa430d84680aabd0b) { return 1; }
+    mut char[3] bytes;
+    bytes[0] = 'a';
+    bytes[1] = (char)0;
+    bytes[2] = 'b';
+    std::string_view query(&bytes[0], 3);
+    std::string key;
+    @key.assign(query.data(), query.size()) ?? void;
+    if (std::hash(key) != std::hash(query)) { return 2; }
+    std::string_view short_query(&bytes[0], 1);
+    if (std::hash(short_query) == std::hash(query)) { return 3; }
+    std::hash_map<std::string, i32> strings;
+    @strings.insert_or_assign($key, 17) ?? void;
+    i32& found = strings.find(query) ?? { case i32& value: yield value; case void: return 4; };
+    if (found != 17) { return 5; }
+    strings.find(short_query) ?? { case i32&: return 6; case void: yield; };
+
+    std::hash_map<i32, i32> integers;
+    @integers.insert_or_assign(-1, 21) ?? void;
+    @integers.insert_or_assign(42, 22) ?? void;
+    i32 negative = -1;
+    i32 positive = 42;
+    i32& left = integers.find(negative) ?? { case i32& value: yield value; case void: return 7; };
+    i32& right = integers.find(positive) ?? { case i32& value: yield value; case void: return 8; };
+    if (left != 21 || right != 22) { return 9; }
+    return 0;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    exercise() ?? { case i32 code: return code; default: return 100; };
+}

@@ -1,0 +1,3 @@
+i32 value;
+fn change(i32 argument = @value) {}
+fn main(i32 argc, char** argv) -> i32 { change(); return 0; }

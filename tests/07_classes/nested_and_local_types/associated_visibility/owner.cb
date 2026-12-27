@@ -1,0 +1,2 @@
+export class payload {}
+export using alias = payload;

@@ -17,3 +17,11 @@ run = { exit = 0 }
 [initializer_scope]
 source = "initializer_scope.cb"
 reject = "CAT1006"
+
+[unbraced_bodies]
+source = "unbraced_bodies.cb"
+run = { exit = 0 }
+
+[unbraced_local_scope]
+source = "unbraced_local_scope.cb"
+reject = "CAT1006"

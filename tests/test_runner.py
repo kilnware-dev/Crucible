@@ -43,6 +43,26 @@ class RunnerTests(unittest.TestCase):
         with self.assertRaises(run.TestError):
             run.load_suites(self.root)
 
+    def test_source_paths_are_explicit_and_resolved_from_suite(self):
+        shared = self.root / "shared"
+        shared.mkdir()
+        suite = self.root / "suite.toml"
+        suite.write_text('[example]\nsource = "main.cb"\nsource-paths = ["shared"]\ncompile = true\n', encoding="utf-8")
+        case = run.load_suites(self.root)[0]
+        self.assertEqual(case[6], (shared.resolve(),))
+        generation = self.root / ".build/debug"
+        generation.mkdir(parents=True, exist_ok=True)
+        (generation / ("program.exe" if sys.platform == "win32" else "program")).touch()
+        result = subprocess.CompletedProcess([], 0, b"Build succeeded", b"")
+        with patch.object(run, "execute", return_value=result):
+            run.run_case(Path("compiler"), case, self.root, 1)
+        manifest = (self.root / "cinnabar.yaml").read_text(encoding="utf-8")
+        self.assertIn('    source-paths:\n      - "' + shared.resolve().as_posix() + '"', manifest)
+        for invalid in ('"shared"', '["missing"]', '["shared", "shared"]', '["/absolute"]'):
+            suite.write_text(f'[example]\nsource = "main.cb"\nsource-paths = {invalid}\ncompile = true\n', encoding="utf-8")
+            with self.assertRaises(run.TestError):
+                run.load_suites(self.root)
+
     def test_platform_restricted_case_discovery_and_skip(self):
         suite = self.root / "suite.toml"
         suite.write_text('[native]\nsource = "main.cb"\nplatforms = ["win32"]\ncompile = true\n', encoding="utf-8")
@@ -186,8 +206,7 @@ class RunnerTests(unittest.TestCase):
         with patch.object(run, "run_case", side_effect=fake), redirect_stdout(stdout), redirect_stderr(stderr):
             self.assertEqual(run.run_cases(Path("compiler"), cases, self.root, 1, 2), 1)
         self.assertEqual(len(seen), 2)
-        self.assertIn("START a", stdout.getvalue())
-        self.assertIn("START b", stdout.getvalue())
+        self.assertNotIn("START", stdout.getvalue())
         self.assertIn("PASS a", stdout.getvalue())
         self.assertIn("FAIL b: expected failure", stderr.getvalue())
 

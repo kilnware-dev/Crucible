@@ -1,0 +1,6 @@
+export template<typename A, typename B> class Box {
+    A left;
+    B right;
+    fn read(this) { this.reset(); }
+    fn reset(this) { this.left(42); }
+}

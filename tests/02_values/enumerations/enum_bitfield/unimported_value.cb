@@ -1,0 +1,10 @@
+include "api.cb";
+include "values.cb";
+include "optin.cb";
+import "api.cb";
+import "values.cb";
+template<access_mode value> class flags {}
+fn main(i32 argc, char** argv) -> i32 {
+    flags<access_mode::read | access_mode::write> both;
+    return 0;
+}

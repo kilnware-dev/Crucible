@@ -26,6 +26,7 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
     const auto& template_parameters = context.template_parameter_lists.at(declaration.template_parameters.index()).parameters;
     const auto& parameter_list = context.parameter_lists.at(declaration.parameters.index());
     LookupGuard lookup_guard(instantiation_lookup, SourceSpan{queued.key.usage_lookup.offset, 0, queued.key.usage_lookup.file});
+    FormationContextGuard formation_guard(dependent_formation_context, queued.formation_context);
     std::vector<frontend::ast::TemplateParameterList::Parameter> substitution_parameters;
     std::vector<TemplateArgument> substitution_arguments;
     std::vector<TemplateArgument> owner_arguments = queued.key.owner_arguments;
@@ -307,6 +308,14 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
             if (!location) return std::unexpected(location.error());
             auto initializer = std::find_if(declaration.constructor_initializers.begin(), declaration.constructor_initializers.end(),
                 [&](const auto& entry) { return entry.member == field.name; });
+            // The member's initialization is a full receiving expression.
+            // Its temporaries survive conversion, copying and the final store.
+            struct MemberExpression {
+                FunctionBuild& build;
+                bool full;
+                explicit MemberExpression(FunctionBuild& state) : build(state), full(state.expression_depth++ == 0) {}
+                ~MemberExpression() { --build.expression_depth; }
+            } receiving_expression(build);
             auto value = initializer == declaration.constructor_initializers.end()
                 ? lower_value_initialization(build, field.type, field.span)
                 : lower_union_initializer(build, initializer->expression, field.type);
@@ -323,6 +332,11 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
             store.arguments = {location->address, *value};
             append_instruction(build, std::move(store));
             build.constructed_members.push_back({field.type, location->address});
+            if (receiving_expression.full && !build.expression_temporaries.empty() &&
+                build.function.blocks.at(build.current_block.index()).terminator.kind == Function::BasicBlock::Terminator::Kind::None) {
+                auto cleanup = cleanup_expression_temporaries(build, field.span, true);
+                if (!cleanup) return cleanup;
+            }
         }
         auto slots = initialize_virtual_slots(build, receiver, build.scopes.front().front().address, declaration.span);
         if (!slots) return slots;

@@ -1,0 +1,33 @@
+import <std::string_view>;
+import <std::error>;
+
+namespace frontend {
+    export class source_position {
+        usize line;
+        usize column;
+
+        fn source_position(usize line, usize column)
+            : this.line = line, this.column = column {}
+    }
+
+    // Match the bootstrap's textual diagnostics: one-based LF-delimited
+    // lines, and columns counted by UTF-8 code points (not display width).
+    // The byte offset is still the authoritative source coordinate.
+    export fn locate_source(std::string_view source, usize offset) -> source_position ! std::out_of_range {
+        if (offset > source.size())
+            raise std::out_of_range(offset, source.size());
+
+        usize line = 1;
+        usize column = 1;
+        for (usize index = 0; index < offset; ++index) {
+            char unit = source.data()[index];
+            if (unit == '\n') {
+                ++line;
+                column = 1;
+            } else if (((u08)unit & (u08)0xc0) != (u08)0x80) {
+                ++column;
+            }
+        }
+        return source_position(line, column);
+    }
+}

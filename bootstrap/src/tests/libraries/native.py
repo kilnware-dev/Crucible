@@ -189,3 +189,33 @@ for rich in (False, True):
                                 capture_output=True, text=True, timeout=30)
         assert result.returncode == 0 and "Process exited with code 37\n" in result.stdout, (result.stdout, result.stderr)
         print("PASS static library main with application callback", rich)
+
+
+# A raised failure escaping global initialization terminates before main.
+for mode in ("success", "constructor", "rethrow"):
+    with tempfile.TemporaryDirectory(prefix="crucible-global-failure-") as name:
+        root = pathlib.Path(name)
+        declaration = 'Item value(false);'
+        if mode == "constructor":
+            declaration = 'Item value(true);'
+        elif mode == "rethrow":
+            declaration = 'i32 value = answer() ?? { case Failure problem: raise $problem; };'
+        (root / "app.cb").write_text(
+            'extern "C" fn puts(char* text) -> discard i32; '
+            'extern "C" fn fflush(mut void* stream) -> discard i32; '
+            'class Failure {} class Item { i32 number; fn Item(bool fail) ! Failure : this.number = 42 { '
+            'if (fail) { raise Failure(); } } } '
+            'fn answer() -> i32 ! Failure { raise Failure(); } '
+            + declaration + ' fn main(i32 argc, char** argv) -> i32 { puts("main entered"); fflush(nullptr); return 0; }')
+        (root / "cinnabar.yaml").write_text('version: "2026.12"\ndefault_target: app\ntargets:\n  app:\n    entry: app.cb\n')
+        result = run_shell([str(exe)], cwd=root, input="build app\nexit\n", capture_output=True, text=True, timeout=30)
+        assert result.returncode == 0 and "Build failed" not in result.stdout, (result.stdout, result.stderr)
+        artifact = root / ".build/debug" / ("app.exe" if os.name == "nt" else "app")
+        assert artifact.is_file(), artifact
+        result = run_process([str(artifact)], cwd=root, capture_output=True, timeout=30)
+        if mode == "success":
+            assert result.returncode == 0 and result.stdout.replace(b"\r\n", b"\n") == b"main entered\n", result
+        else:
+            abnormal = (result.returncode & 0xC0000000) == 0xC0000000 if os.name == "nt" else result.returncode < 0
+            assert abnormal and result.stdout == b"", (mode, result.returncode, result.stdout, result.stderr)
+        print("PASS global initialization", mode)

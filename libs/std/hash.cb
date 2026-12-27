@@ -1,0 +1,41 @@
+import <std::string>;
+import <std::concepts>;
+
+namespace std {
+    // FNV-1a, 64-bit variant. The final result is truncated to usize.
+    // The string overload hashes code units in order, not a trailing zero.
+    meta const u64 fnv_offset_basis = 14695981039346656037;
+    meta const u64 fnv_prime = 1099511628211;
+
+    export fn hash(string_view& text) -> usize {
+        mut u64 value = fnv_offset_basis;
+        for (usize index = 0; index < text.size(); ++index) {
+            value = (value ^ (u64)text.data()[index]) * fnv_prime;
+        }
+        return (usize)value;
+    }
+
+    export fn hash(string& text) -> usize {
+        string_view view(text.data(), text.size());
+        return hash(view);
+    }
+
+    // Hash each integer's fixed-width unsigned representation, least
+    // significant byte first, independently of native byte order.
+    export template<typename integer_t>
+    requires same_as<integer_t, i08> || same_as<integer_t, i16>
+        || same_as<integer_t, i32> || same_as<integer_t, i64>
+        || same_as<integer_t, i128> || same_as<integer_t, ptrdiff>
+        || same_as<integer_t, u08> || same_as<integer_t, u16>
+        || same_as<integer_t, u32> || same_as<integer_t, u64>
+        || same_as<integer_t, u128> || same_as<integer_t, usize>
+    fn hash(integer_t number) -> usize {
+        mut u128 bits = (u128)number;
+        mut u64 value = fnv_offset_basis;
+        for (usize index = 0; index < #sizeof(integer_t); ++index) {
+            value = (value ^ (u64)(bits & (u128)0xff)) * fnv_prime;
+            bits = bits >> 8;
+        }
+        return (usize)value;
+    }
+}

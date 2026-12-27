@@ -1,0 +1,12 @@
+include <std>;
+import <std>;
+fn exercise() ! std::allocation_failure | std::overflow {
+    std::string owned;
+    std::hash_map<i32, std::string> values({
+        std::hash_map_entry<i32, std::string>(1, $owned)
+    });
+}
+fn main(i32 argc, char** argv) -> i32 {
+    exercise() ?? { default: return 100; };
+    return 0;
+}

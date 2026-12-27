@@ -1,0 +1,2 @@
+export enum class access_mode : u08 { read = 1, write = 2, other = 4 };
+export enum class other_mode : u08 { read = 1, write = 2 };

@@ -1,0 +1,14 @@
+class Holder {
+    i32 number;
+}
+
+class Plain {
+    fn Plain(mut i32& source) { source = 1; }
+    fn Plain(bool alternate) {}
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    const Holder holder;
+    Plain rejected(@holder.number);
+    return 0;
+}

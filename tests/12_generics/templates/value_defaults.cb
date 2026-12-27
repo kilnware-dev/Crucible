@@ -1,0 +1,33 @@
+template<bool required = false> class marker {
+    fn get(this) -> bool { return required; }
+}
+template<> class marker<true> { fn get(this) -> bool { return true; } }
+template<typename T, T first = 2, T second = first + 3> class sequence {
+    fn get(this) -> T { return second; }
+}
+meta const bool selected = true;
+template<bool first = selected, bool second = !first> class inverse { fn get(this) -> bool { return second; } }
+template<bool value = false> using alias = marker<value>;
+template<bool value = true> fn flag() -> bool { return value; }
+template<bool value = true> concept enabled { value; }
+template<typename T> requires enabled<> fn test(T value) -> T { return value; }
+class receiver { template<bool value = false> fn get(this) -> bool { return value; } }
+fn same(marker<false>& value) -> bool { return value.get(); }
+fn main(i32 argc, char** argv) -> i32 {
+    marker<> a;
+    marker<false> b;
+    marker<true> c;
+    marker d;
+    alias<> e;
+    if (same(a) || same(b) || !c.get() || d.get() || e.get()) { return 1; }
+    sequence<i32> s;
+    sequence<i32, 4> t;
+    if (s.get() != 5 || t.get() != 7) { return 2; }
+    if (!flag<>() || flag<false>() || !flag() || test((i32)6) != 6) { return 3; }
+    receiver obj;
+    if (obj.get<>() || !obj.get<true>()) { return 4; }
+    inverse<> i;
+    inverse<false> j;
+    if (i.get() || !j.get()) { return 5; }
+    return 0;
+}

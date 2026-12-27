@@ -1,0 +1,63 @@
+template<typename T>
+fn next() -> i32 {
+    shared i32 counter = 0;
+    return ++counter;
+}
+
+template<usize N>
+fn value_next() -> i32 {
+    shared i32 counter = 0;
+    return ++counter;
+}
+
+template<typename T>
+class box {
+    fn next(this) -> i32 {
+        shared i32 counter = 0;
+        return ++counter;
+    }
+    fn next_auto(auto this) -> i32 {
+        shared i32 counter = 0;
+        return ++counter;
+    }
+}
+
+template<typename T>
+fn thread_next() -> i32 {
+    thread_local shared i32 counter = 0;
+    return ++counter;
+}
+
+using same_type = i32;
+
+i32 first_slot;
+i32 second_slot;
+
+template<typename T>
+fn shared_reference(mut i32& source) -> mut i32& {
+    shared mut i32& binding = source;
+    return @binding;
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    if (next<i32>() != 1 || next<i16>() != 1 || next<i32>() != 2 || next<i16>() != 2 || next<same_type>() != 3)
+        return 1;
+    if (value_next<3>() != 1 || value_next<4>() != 1 || value_next<0x3>() != 2)
+        return 2;
+    box<i32> a;
+    box<i32> b;
+    box<i16> c;
+    if (a.next() != 1 || b.next() != 2 || c.next() != 1 || a.next() != 3)
+        return 3;
+    if (thread_next<i32>() != 1 || thread_next<i16>() != 1 || thread_next<i32>() != 2)
+        return 4;
+    mut i32& first = shared_reference<i32>(@first_slot);
+    first = 7;
+    mut i32& second = shared_reference<i32>(@second_slot);
+    second = 8;
+    if (first_slot != 8 || second_slot != 0)
+        return 5;
+    if (a.next_auto() != 1 || @a.next_auto() != 1 || b.next_auto() != 2 || @b.next_auto() != 2)
+        return 6;
+    return 0;
+}

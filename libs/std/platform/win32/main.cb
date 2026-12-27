@@ -14,3 +14,5 @@ export import "chrono.cb";
 export import "thread.cb";
 export import "memory.cb";
 export import "lib.cb";
+
+export import "io/main.cb";

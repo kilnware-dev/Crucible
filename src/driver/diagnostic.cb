@@ -1,0 +1,151 @@
+import <std>;
+import "frontend/identifier.cb";
+import "frontend/token.cb";
+import "frontend/lexer.cb";
+import "frontend/source_position.cb";
+
+export class lexical_error {
+    usize offset;
+    usize length;
+    frontend::source_position position;
+    std::string spelling;
+
+    fn lexical_error(usize offset, frontend::source_position position, std::string_view spelling) ! std::allocation_failure | std::overflow
+        : this.offset = offset, this.length = spelling.size(), this.position = position {
+        mut std::string& destination = this.spelling;
+        @destination.assign(spelling.data(), spelling.size()) ?? {
+            case void: yield;
+            default failure: raise $failure;
+        };
+    }
+}
+
+fn write_text(std::string_view text, bool diagnostic) ! std::not_found | std::permission_denied | std::interrupted |
+    std::resource_exhausted | std::error | std::allocation_failure | std::overflow {
+    if (diagnostic)
+        std::print_error(text);
+    else
+        std::print(text);
+}
+
+fn write_escaped(std::string_view text, bool diagnostic) ! std::out_of_range | std::not_found | std::permission_denied | std::interrupted |
+    std::resource_exhausted | std::error | std::allocation_failure | std::overflow {
+    usize start = 0;
+    std::string_view hex("0123456789ABCDEF");
+    for (usize index = 0; index < text.size(); ++index) {
+        char unit = text[index];
+        u08 byte = (u08)unit;
+        if (byte >= 0x20 && byte != 0x7f && unit != '\\')
+            continue;
+
+        if (index != start) {
+            std::string_view part = text.substr(start, index - start) ?? {
+                case std::string_view value: yield value;
+                default failure: raise $failure;
+            };
+            write_text(part, diagnostic);
+        }
+
+        if (unit == '\0')
+            write_text("\\0", diagnostic);
+        else if (unit == '\n')
+            write_text("\\n", diagnostic);
+        else if (unit == '\r')
+            write_text("\\r", diagnostic);
+        else if (unit == '\t')
+            write_text("\\t", diagnostic);
+        else if (unit == '\\')
+            write_text("\\\\", diagnostic);
+        else {
+            char[4] escaped;
+            escaped[0] = '\\';
+            escaped[1] = 'x';
+            escaped[2] = hex[(usize)(byte >> 4)];
+            escaped[3] = hex[(usize)(byte & 0x0f)];
+            write_text(std::string_view(&escaped[0], 4), diagnostic);
+        }
+        start = index + 1;
+    }
+    if (start != text.size()) {
+        std::string_view part = text.substr(start) ?? {
+            case std::string_view value: yield value;
+            default failure: raise $failure;
+        };
+        write_text(part, diagnostic);
+    }
+}
+
+template<typename number_t>
+fn write_number(number_t value, bool diagnostic) ! std::not_found | std::permission_denied | std::interrupted |
+    std::resource_exhausted | std::error | std::allocation_failure | std::overflow {
+    std::string text = std::to_string(value) ?? {
+        case std::string result: yield $result;
+        default failure: raise $failure;
+    };
+    write_text(std::string_view(text), diagnostic);
+}
+
+export fn report_detail(std::string_view label, std::string_view detail) ! std::out_of_range | std::not_found | std::permission_denied | std::interrupted |
+    std::resource_exhausted | std::error | std::allocation_failure | std::overflow {
+    std::print_error(label);
+    write_escaped(detail, true);
+    std::print_error("\n");
+}
+
+export template<typename number_t>
+fn report_number(std::string_view label, number_t value) ! std::not_found | std::permission_denied | std::interrupted |
+    std::resource_exhausted | std::error | std::allocation_failure | std::overflow {
+    std::print_error(label);
+    write_number(value, true);
+    std::print_error("\n");
+}
+
+export fn report_lexical_error(std::string_view path, lexical_error& failure) ! std::out_of_range | std::not_found | std::permission_denied | std::interrupted |
+    std::resource_exhausted | std::error | std::allocation_failure | std::overflow {
+    write_escaped(path, true);
+    std::print_error("(");
+    write_number(failure.position.line, true);
+    std::print_error(",");
+    write_number(failure.position.column, true);
+    std::print_error("): lexical error (byte offset ");
+    write_number(failure.offset, true);
+    std::print_error(", length ");
+    write_number(failure.length, true);
+    std::print_error("): ");
+    write_escaped(std::string_view(failure.spelling), true);
+    std::print_error("\n");
+}
+
+export fn dump_tokens(std::string_view source) !
+    lexical_error | std::out_of_range | std::not_found | std::permission_denied | std::interrupted |
+    std::resource_exhausted | std::error | std::allocation_failure | std::overflow {
+    frontend::token_buffer tokens = frontend::lex(source) ?? {
+        case frontend::token_buffer result: yield $result;
+        default failure: raise $failure;
+    };
+    for (usize index = 0; index < tokens.size(); ++index) {
+        frontend::token& current = tokens.data()[index];
+        std::string_view spelling = source.substr(current.offset, current.length) ?? {
+            case std::string_view result: yield result;
+            default failure: raise $failure;
+        };
+        if (spelling.size() != current.length)
+            raise std::out_of_range(current.offset, source.size());
+        if (current.kind == frontend::token_kind::illegal) {
+            frontend::source_position position = frontend::locate_source(source, current.offset);
+            raise lexical_error(current.offset, position, spelling);
+        }
+
+        // Debug output until enum-name reflection is designed.
+        write_number((u16)current.kind, false);
+        std::print(" ");
+        write_number(current.offset, false);
+        std::print(" ");
+        write_number(current.length, false);
+        std::print(" ");
+        write_number(current.symbol.value(), false);
+        std::print(" ");
+        write_escaped(spelling, false);
+        std::print("\n");
+    }
+}

@@ -47,6 +47,9 @@ struct planned_type {
     bool union_type{};
     std::string function_abi;
     std::string lookup_scope;
+    IdentifierTable::Symbol member_type;
+    IdentifierTable::Symbol value_name;
+    std::string value_lookup_scope;
     std::vector<std::pair<Token::Kind, syntax_node::ID>> suffixes;
 };
 
@@ -78,10 +81,11 @@ struct planned_field {
     SourceSpan span;
     bool private_member{};
     bool base{};
+    syntax_node::ID name_expression{};
 };
 
 struct planned_statement {
-    enum class Kind : u08 { Return, Raise, Yield, Block, Variable, Expression, Conditional, For, Discard, Break, Continue, While, Switch, SwitchLabel };
+    enum class Kind : u08 { Return, Raise, Yield, Block, Variable, Expression, Conditional, For, Discard, Break, Continue, While, Switch, SwitchLabel, MetaIteration, MetaLocalType };
     Kind kind;
     SourceSpan span;
     syntax_node::ID expression;
@@ -89,6 +93,7 @@ struct planned_statement {
     Token::Kind type{Token::Kind::none};
     planned_type declared_type;
     IdentifierTable::Symbol name;
+    IdentifierTable::Symbol iteration_pack;
     std::vector<syntax_node::ID> arguments;
     bool has_constructor_initializer{};
     syntax_node::ID constructor_dispatch;
@@ -102,6 +107,8 @@ struct planned_statement {
 };
 
 struct planned_requirement {
+    syntax_node::ID expression;
+    std::string scope;
     planned_type owner_type;
     IdentifierTable::Symbol name;
     IdentifierTable::Symbol required_member_type;
@@ -196,6 +203,15 @@ struct ast_builder::build_state {
     std::string active_namespace_prefix;
     std::string active_type_scope;
     std::vector<planned_template_parameter> active_type_parameters;
+    // Lexical meta binders use an internal name so a nested binder can shadow
+    // an enclosing template parameter without changing its instance identity.
+    std::vector<std::pair<IdentifierTable::Symbol, IdentifierTable::Symbol>> meta_type_bindings;
+    IdentifierTable::Symbol meta_type_name(IdentifierTable::Symbol name) const {
+        for (auto binding = meta_type_bindings.rbegin(); binding != meta_type_bindings.rend(); ++binding)
+            if (binding->first == name) return binding->second;
+        return name;
+    }
+    usize planning_meta_iterations{};
     struct planned_global {
         planned_statement variable;
         std::string scope;
@@ -245,7 +261,7 @@ struct ast_builder::build_state {
     bool is_type_parameter(IdentifierTable::Symbol name, const std::vector<planned_template_parameter>& parameters);
     Type::ID materialize_type(const planned_type& type, const std::vector<planned_template_parameter>& parameters);
     planned_type qualify_type(planned_type type, const std::string& prefix, const std::vector<planned_template_parameter>& parameters);
-    core::Result<std::vector<planned_template_parameter>> parse_template_parameters(syntax_node::ID head_id);
+    core::Result<std::vector<planned_template_parameter>> parse_template_parameters(syntax_node::ID head_id, const std::string& namespace_prefix = {});
     core::Result<void> validate_expression(syntax_node::ID node_id);
     core::Result<void> validate_dispatch_branches(syntax_node::ID list_id);
     expr::ResultDispatch build_dispatch_branches(syntax_node::ID list_id, Expression::ID operand);
@@ -253,7 +269,7 @@ struct ast_builder::build_state {
     Expression::ID build_expression(syntax_node::ID node_id);
     core::Result<planned_statement> plan_dynamic(syntax_node::ID item, std::string abi = {});
     core::Result<planned_statement> plan_variable(syntax_node::ID item);
-    core::Result<std::vector<planned_statement>> plan_sequence(syntax_node::ID sequence_id);
+    core::Result<std::vector<planned_statement>> plan_sequence(syntax_node::ID sequence_id, bool single_statement = false);
     core::Result<std::vector<planned_statement>> plan_block(syntax_node::ID block_id);
     core::Result<void> parse_requirements(syntax_node::ID requirement_id, const std::string& namespace_prefix, const std::vector<planned_template_parameter>& type_parameters, std::vector<planned_requirement>& requirements);
     core::Result<planned_function> parse_function(syntax_node::ID function_node, const std::string& namespace_prefix, bool exported, bool external, decl::Class::ID owner_class, const std::vector<planned_template_parameter>& enclosing_parameters);

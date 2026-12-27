@@ -1,0 +1,10 @@
+fn main(i32 argc, char** argv) -> i32 {
+    char* ordinary = "\x41\0b";
+    char* prefixed = u8"\101\0b";
+    char* raw = R"(\x100)";
+    char* multiline = """\400""";
+    if (ordinary[0] != 'A' || ordinary[1] != (char)0 || ordinary[2] != 'b' || ordinary[3] != (char)0) { return 1; }
+    if (prefixed[0] != 'A' || prefixed[1] != (char)0 || prefixed[2] != 'b') { return 2; }
+    if (raw[0] != (char)92 || raw[1] != 'x' || multiline[0] != (char)92 || multiline[1] != '4') { return 3; }
+    return 0;
+}

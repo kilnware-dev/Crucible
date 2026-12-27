@@ -1,0 +1,27 @@
+meta const char* named = "lex";
+template<typename T, char* binding> class option {
+    T #identifier(binding);
+    fn set(mut this, T value) { this.#identifier(binding) = value; }
+    fn get(this) -> T { return this.#identifier(binding); }
+}
+namespace #identifier("generated") {
+    class #identifier("literal") { i32 #identifier("name"); }
+    fn #identifier("read")(literal& value) -> i32 { return value.#identifier("name"); }
+}
+class scoped { i32 #identifier(binding); }
+meta const char* scoped::binding = "local";
+fn main(i32 argc, char** argv) -> i32 {
+    mut option<i32, named> cli;
+    @cli.set(7);
+    if (cli.lex != 7 || cli.get() != 7) { return 1; }
+    mut option<i32, "parse"> other;
+    other.parse = 8;
+    if (other.#identifier("parse") != 8 || other.get() != 8) { return 2; }
+    #identifier("generated")::literal #identifier("value");
+    value.name = 9;
+    if (value.#identifier("name") != 9 || generated::#identifier("read")(#identifier("value")) != 9) { return 3; }
+    mut scoped local_value;
+    local_value.local = 10;
+    if (local_value.local != 10) { return 4; }
+    return 0;
+}

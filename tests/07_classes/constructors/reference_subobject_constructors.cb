@@ -1,0 +1,41 @@
+class Holder {
+    i32 number;
+    fn Holder(i32 number) : this.number = number {}
+}
+
+template<typename T>
+class Generic {
+    i32 number;
+    fn Generic(T& source) : this.number = source {}
+    fn Generic(bool alternate) : this.number = 0 {}
+}
+
+class Plain {
+    i32 number;
+    fn Plain(i32& source) : this.number = source {}
+    fn Plain(bool alternate) : this.number = 0 {}
+}
+
+fn next(mut usize& count) -> usize {
+    count = count + 1;
+    return 0;
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    Holder holder(42);
+    Generic<i32> local(holder.number);
+    Plain ordinary(holder.number);
+    Plain expression = Plain(holder.number);
+    if (local.number != 42 || ordinary.number != 42 || expression.number != 42)
+        return 1;
+    i32[1] values;
+    values[0] = 17;
+    usize count = 0;
+    Generic<i32> indexed(values[next(@count)]);
+    if (indexed.number != 17 || count != 1)
+        return 2;
+    Plain indexed_expression = Plain(values[next(@count)]);
+    if (indexed_expression.number != 17 || count != 2)
+        return 3;
+    return 0;
+}

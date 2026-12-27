@@ -8,14 +8,19 @@ meta if (Windows) {
     include "thread.cb";
     include "lib.cb";
     include "platform/desktop.cb";
+    include "filesystem/main.cb";
+    include "print.cb";
 }
 
+include "bitfield.cb";
 include "bytes.cb";
 include "chrono.cb";
 include "cli.cb";
+include "io.cb";
 include "concepts.cb";
 include "error.cb";
-include "filesystem/main.cb";
+include "hash.cb";
+include "hash_map.cb";
 include "math/main.cb";
 include "memory.cb";
 include "limits.cb";
@@ -34,7 +39,14 @@ module std {
     module cli {
         import "cli.cb";
     }
+    module io {
+        import "io.cb";
+        meta if (Windows) { import "print.cb"; }
+    }
     meta if (Windows) {
+        module fs {
+            import "filesystem/main.cb";
+        }
         module thread {
             import "thread.cb";
         }
@@ -53,7 +65,6 @@ module std {
         module lib {
             import "lib.cb";
         }
-        module io {}
     }
     module chrono {
         import "chrono.cb";
@@ -70,6 +81,9 @@ module std {
     module memory {
         import "memory.cb";
     }
+    module bitfield {
+        import "bitfield.cb";
+    }
     module bytes {
         import "bytes.cb";
     }
@@ -78,6 +92,12 @@ module std {
     }
     module string_view {
         import "string.cb";
+    }
+    module hash {
+        import "hash.cb";
+    }
+    module hash_map {
+        import "hash_map.cb";
     }
     module vector {
         import "vector.cb";

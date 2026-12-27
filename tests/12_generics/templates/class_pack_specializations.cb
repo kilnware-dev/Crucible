@@ -1,0 +1,35 @@
+template<typename... T> class schema;
+template<> class schema<> { fn count(this) -> usize { return 0; } }
+template<typename H, typename... T> class schema<H, T...> {
+    H first;
+    schema<T...> tail;
+    fn count(this) -> usize { return 1 + this.tail.count(); }
+}
+
+template<typename... T> class choose { fn rank(this) -> i32 { return 0; } }
+template<typename H, typename... T> class choose<H, T...> { fn rank(this) -> i32 { return 1; } }
+template<typename H, typename K, typename... T> class choose<H, K, T...> { fn rank(this) -> i32 { return 2; } }
+template<typename... T> class choose<i32, T...> { fn rank(this) -> i32 { return 3; } }
+template<> class choose<i32, bool> { fn rank(this) -> i32 { return 4; } }
+
+template<typename A, typename B> class pair { fn rank(this) -> i32 { return 0; } }
+template<typename H, typename... T> class pair<H*,T...> { fn rank(this) -> i32 { return 1; } }
+template<typename... T> class pair<T*...> { fn rank(this) -> i32 { return 2; } }
+
+fn main(i32 argc, char** argv) -> i32 {
+    schema<> empty;
+    schema<i32> one;
+    schema<i32,bool,f32> many;
+    if (empty.count() != 0 || one.count() != 1 || many.count() != 3) { return 1; }
+    choose<> a;
+    choose<bool> b;
+    choose<bool, i32, f32> c;
+    choose<i32> d;
+    choose<i32, bool> e;
+    if (a.rank() != 0 || b.rank() != 1 || c.rank() != 2 || d.rank() != 3 || e.rank() != 4) { return 2; }
+    pair<bool,i32> p;
+    pair<i32*,bool> q;
+    pair<i32*,bool*> r;
+    if (p.rank() != 0 || q.rank() != 1 || r.rank() != 2) { return 3; }
+    return 0;
+}

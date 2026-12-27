@@ -1,0 +1,55 @@
+class source {
+    i32 number;
+    fn source() { this.number = 41; }
+    fn value(this) -> i32 { return this.number; }
+}
+class other {
+    fn value(this) -> i32 { return 73; }
+}
+template<typename... descriptors> class command : public descriptors... {
+    fn command() : descriptors()... {}
+    template<typename descriptor>
+    fn get(this) -> descriptor& { return this; }
+    template<typename descriptor>
+    fn get_mut(mut this) -> mut descriptor& { return @this; }
+    fn choose(this) -> i32 { return 99; }
+    template<typename value_t> fn choose(this) -> i32 { return 12; }
+    template<typename value_t, typename deduced_t>
+    fn convert(this, value_t first, deduced_t second) -> deduced_t { return second; }
+    template<typename value_t> fn combine(this, value_t first, value_t second) -> value_t { return second; }
+    template<typename... types> fn arity_values(this, types... values) -> usize { return #countof(types); }
+    template<usize count> fn number(this) -> usize { return count; }
+    template<typename value_t = i32> fn size(this) -> usize { return #sizeof(value_t); }
+    template<typename... types> fn arity(this) -> usize { return #countof(types); }
+}
+template<typename descriptor, usize count>
+fn read(command<source, other>& args) -> i32 {
+    if (args.number<count>() != count) { return 1; }
+    return args.get<descriptor>().value();
+}
+template<typename value_t> class wrapper {}
+template<typename value_t> class selected {
+    template<typename argument_t> fn value(this) -> i32 { return 61; }
+}
+template<> class selected<i32> {
+    template<typename argument_t> fn value(this) -> i32 { return 62; }
+}
+fn main(i32 argc, char** argv) -> i32 {
+    command<source, other> args;
+    if (args.get<source>().value() != 41 || args.get<other>().value() != 73) { return 1; }
+    mut command<source, other>* address = &args;
+    mut source& result = @address->get_mut<source>();
+    result.number = 42;
+    if (read<source, 7>(args) != 42) { return 2; }
+    if (args.choose() != 99 || args.choose<i32>() != 12) { return 3; }
+    i16 second = 17;
+    if (args.convert<i32>(9, second) != second || args.combine<>(9, second) != second) { return 4; }
+    if (args.size<>() != #sizeof(i32) || args.size<wrapper<wrapper<i32>>>() != #sizeof(wrapper<wrapper<i32>>)) { return 5; }
+    if (args.arity<>() != 0 || args.arity<i32, i16>() != 2 || args.arity_values<i32>(9, second) != 2) { return 6; }
+    i32 limit = 100;
+    if (!(result.number < limit)) { return 7; }
+    selected<i16> primary;
+    selected<i32> specialization;
+    if (primary.value<u08>() != 61 || specialization.value<u08>() != 62) { return 8; }
+    return 0;
+}

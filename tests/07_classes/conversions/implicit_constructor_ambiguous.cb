@@ -1,0 +1,7 @@
+class Target { implicit fn Target(Source value) {} }
+class Source {
+    fn Source() {}
+    implicit fn operator Target(this) { return Target(Source()); }
+}
+fn consume(Target value) {}
+fn main(i32 argc, char** argv) -> i32 { Source source; consume(source); return 0; }

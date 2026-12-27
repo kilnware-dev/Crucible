@@ -1,5 +1,6 @@
 #include "frontend/ast/expr/numeric.hpp"
 #include "intermediate/ast_lowerer.hpp"
+#include "frontend/ast/expr/initializer_list.hpp"
 #include "frontend/ast/expr/unary.hpp"
 
 #include "frontend/ast/decl/class.hpp"
@@ -70,6 +71,26 @@ core::Result<void> ast_lowerer::lower_object_construction(FunctionBuild& build,
     if (definition == nullptr) {
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
                                            "class type has no registered intermediate definition"});
+    }
+    if (definition->initializer_list_element.class_type) {
+        if (!constructor_arguments.empty() &&
+            constructor_arguments.front().kind == context.expressions.kind<frontend::ast::expr::InitializerList>())
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
+                "direct initializer_list construction from braces has no defined backing-storage lifetime"});
+        if (constructor_arguments.size() > 1 || variable.constructor_dispatch.kind)
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
+                "initializer_list construction is infallible and accepts zero arguments or an existing same-type view"});
+        auto value = constructor_arguments.empty() ? lower_value_initialization(build, type, span)
+            : lower_expression(build, constructor_arguments.front(), type);
+        if (!value) return std::unexpected(value.error());
+        if (!*value || build.value_types.at(*value) != type)
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
+                "initializer_list copy requires the same element type"});
+        // allocate_local applies the ordinary copy and lifetime rules to the
+        // small view; it never duplicates or extends the backing array.
+        auto local = allocate_local(build, variable.name, type, *value, span);
+        if (!local) return std::unexpected(local.error());
+        return {};
     }
     const std::vector<TemplateArgument> class_arguments = definition->template_arguments;
     if (definition->builtin_type == frontend::Token::Kind::none && constructor_arguments.size() == 1 &&
@@ -216,7 +237,8 @@ core::Result<void> ast_lowerer::lower_object_construction(FunctionBuild& build,
     const auto& declaration = class_declarations[class_index];
 
     if (constructor_arguments.size() == 1 &&
-        constructor_arguments.front().kind == context.expressions.kind<frontend::ast::expr::Unary>()) {
+        constructor_arguments.front().kind == context.expressions.kind<frontend::ast::expr::Unary>() &&
+        context.expressions.get<frontend::ast::expr::Unary>(constructor_arguments.front()).operation == frontend::Token::Kind::punc_dollar) {
         const auto& unary = context.expressions.get<frontend::ast::expr::Unary>(constructor_arguments.front());
         auto argument = inspect_argument(build, constructor_arguments.front());
         if (!argument) return std::unexpected(argument.error());
@@ -261,19 +283,24 @@ core::Result<void> ast_lowerer::lower_object_construction(FunctionBuild& build,
 
     if (!variable.has_constructor_initializer && constructor_arguments.size() == 1 &&
         !variable.constructor_dispatch.kind) {
-        auto info = inspect_argument(build, constructor_arguments.front());
-        if (!info) return std::unexpected(info.error());
-        if ((info->location.address && info->location.type == builtin_type(frontend::Token::Kind::kw_bool)) ||
-            constructor_arguments.front().kind == context.expressions.kind<frontend::ast::expr::Boolean>() ||
-            (elided_value && build.value_types.at(elided_value) == builtin_type(frontend::Token::Kind::kw_bool)))
-            return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "no implicit conversion from bool to class type"});
+        auto value = elided_value ? convert_implicit(build, elided_value, type, span)
+                                  : lower_expression(build, constructor_arguments.front(), type);
+        if (!value) return std::unexpected(value.error());
+        if (!*value || build.value_types.at(*value) != type)
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "initializer requires an implicit conversion to the object type"});
+        auto local = allocate_local(build, variable.name, type, *value, span);
+        if (!local) return std::unexpected(local.error());
+        return {};
     }
     std::vector<frontend::ast::decl::Function::ID> constructors;
     const auto& functions = context.declarations.pool<frontend::ast::decl::Function>();
+    const bool has_initializer_list = std::any_of(constructor_arguments.begin(), constructor_arguments.end(), [&](auto argument) {
+        return argument.kind == context.expressions.kind<frontend::ast::expr::InitializerList>();
+    });
     for (auto method_id : definition->methods) {
         const auto& method = functions.at(method_id.index());
         if (method.kind != frontend::ast::decl::Function::Kind::Constructor ||
-            context.template_parameter_lists.at(method.template_parameters.index()).parameters.empty()) continue;
+            (!has_initializer_list && context.template_parameter_lists.at(method.template_parameters.index()).parameters.empty())) continue;
         if (elided_value) return std::unexpected(core::Error {core::ErrorCode::UnsupportedFeature, span,
             "call-result argument in templated constructor requires a named intermediate"});
         Type pointer = type;
@@ -344,8 +371,8 @@ core::Result<void> ast_lowerer::lower_object_construction(FunctionBuild& build,
             "' accepts " + std::to_string(constructor_arguments.size()) + " argument(s)"});
     }
     std::vector<Value::ID> evaluated(constructor_arguments.size());
+    std::vector<CallArgument> inspected;
     if (constructors.size() > 1) {
-        std::vector<CallArgument> inspected;
         std::vector<Type> types;
         for (usize i = 0; i < constructor_arguments.size(); ++i) {
             auto info = inspect_argument(build, constructor_arguments[i]);
@@ -358,7 +385,14 @@ core::Result<void> ast_lowerer::lower_object_construction(FunctionBuild& build,
                 if (!value) return std::unexpected(value.error());
                 evaluated[i] = *value;
             }
-            types.push_back(evaluated[i] ? build.value_types.at(evaluated[i]) : info->location.type);
+            const auto actual = evaluated[i] ? build.value_types.at(evaluated[i]) : info->location.type;
+            if (evaluated[i] && !info->consuming && !info->location.address) {
+                if (const auto location = build.designated_values.find(evaluated[i]);
+                    location != build.designated_values.end() && location->second) {
+                    inspected.back().location = {location->second, actual, build.readonly_designations.contains(evaluated[i])};
+                }
+            }
+            types.push_back(actual);
         }
         const auto& owner_parameters = context.template_parameter_lists.at(declaration.template_parameters.index()).parameters;
         std::vector<std::pair<frontend::ast::decl::Function::ID, std::vector<usize>>> viable;
@@ -438,7 +472,17 @@ core::Result<void> ast_lowerer::lower_object_construction(FunctionBuild& build,
             return std::unexpected(parameter_type.error());
         }
         Value::ID argument{};
-        if (evaluated[index] || (index == 0 && elided_value)) {
+        const bool marked = constructor_arguments[index].kind == context.expressions.kind<frontend::ast::expr::Unary>() &&
+            context.expressions.get<frontend::ast::expr::Unary>(constructor_arguments[index]).operation == frontend::Token::Kind::punc_at;
+        if (marked != (parameter_type->reference_access == 2))
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, constructor_arguments[index].span, "constructor argument has the wrong mutable access marker"});
+        if (marked || (parameter_type->reference_access == 1 && !inspected.empty() && inspected[index].location.address)) {
+            auto info = inspected.empty() ? inspect_argument(build, constructor_arguments[index]) : core::Result<CallArgument>{inspected[index]};
+            if (!info) return std::unexpected(info.error());
+            auto bound = bind_call_reference(build, *info, *parameter_type, constructor_arguments[index].span);
+            if (!bound) return std::unexpected(bound.error());
+            argument = *bound;
+        } else if (evaluated[index] || (index == 0 && elided_value)) {
             argument = evaluated[index] ? evaluated[index] : elided_value;
             if (build.value_types.at(argument) != *parameter_type) {
                 auto converted = convert_implicit(build, argument, *parameter_type, constructor_arguments[index].span);

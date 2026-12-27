@@ -1,0 +1,16 @@
+include "api.cb";
+import "api.cb";
+
+class local_failure {
+    fn operator i32(this) { return 7; }
+}
+class source {
+    fn get(this) -> i32 | local_failure {
+        return local_failure();
+    }
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    source value;
+    return read(value) - 7;
+}

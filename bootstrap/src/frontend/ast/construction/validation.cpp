@@ -155,8 +155,10 @@ core::Result<void> ast_builder::build_state::validate_expression(syntax_node::ID
     }
     if (expression_rule == syntax_kind::member_access) {
         if (match.front().is_token() == false) {
-            return validate_expression(match.front().id);
+            if (auto valid = validate_expression(match.front().id); !valid) return valid;
         }
+        if (tree.get(match.back().id).kind == syntax_kind::identifier_splice)
+            return validate_expression(tree.children(match.back().id).at(2).id);
         return {};
     }
     if (expression_rule == syntax_kind::subscript_expression) {
@@ -168,6 +170,13 @@ core::Result<void> ast_builder::build_state::validate_expression(syntax_node::ID
     if (expression_rule == syntax_kind::type_associated_call) {
         auto owner = token_type(match.front().id);
         if (!owner) return std::unexpected(owner.error());
+        if (tree.get(match.at(2).id).kind == syntax_kind::template_type) {
+            auto specialization = tree.children(match.at(2).id);
+            if (specialization.size() != 3) {
+                auto args = template_arguments(specialization.at(2).id);
+                if (!args) return std::unexpected(args.error());
+            }
+        }
         return validate_expression(match.at(4).id);
     }
     if (expression_rule == syntax_kind::call) {
@@ -175,9 +184,15 @@ core::Result<void> ast_builder::build_state::validate_expression(syntax_node::ID
             if (auto result = validate_expression(match.at(1).id); !result) return result;
             return validate_expression(match.at(4).id);
         }
-        if (tree.get(match.front().id).kind != syntax_kind::qualified_name &&
-            tree.get(match.front().id).kind != syntax_kind::template_type)
+        if (tree.get(match.front().id).kind == syntax_kind::template_type) {
+            auto specialization = tree.children(match.front().id);
+            if (specialization.size() != 3) {
+                auto args = template_arguments(specialization.at(2).id);
+                if (!args) return std::unexpected(args.error());
+            }
+        } else if (tree.get(match.front().id).kind != syntax_kind::qualified_name) {
             if (auto result = validate_expression(match.front().id); !result) return result;
+        }
         return validate_expression(match.at(2).id);
     }
     if (expression_rule == syntax_kind::member_call) {
@@ -188,7 +203,15 @@ core::Result<void> ast_builder::build_state::validate_expression(syntax_node::ID
         }
         const bool mutable_call = match.size() == 7;
         const usize receiver_capture = mutable_call ? 1 : 0;
+        const usize name_capture = mutable_call ? 3 : 2;
         const usize arguments_capture = mutable_call ? 5 : 4;
+        if (tree.get(match.at(name_capture).id).kind == syntax_kind::template_type) {
+            auto specialization = tree.children(match.at(name_capture).id);
+            if (specialization.size() != 3) {
+                auto args = template_arguments(specialization.at(2).id);
+                if (!args) return std::unexpected(args.error());
+            }
+        }
         const syntax_child& receiver = match.at(receiver_capture);
         if (receiver.is_token() == false) {
             if (auto result = validate_expression(receiver.id); !result) {
@@ -196,6 +219,9 @@ core::Result<void> ast_builder::build_state::validate_expression(syntax_node::ID
             }
         }
         return validate_expression(match.at(arguments_capture).id);
+    }
+    if (expression_rule == syntax_kind::initializer_list) {
+        return validate_expression(match.at(1).id);
     }
     if (expression_rule == syntax_kind::arguments) {
         for (auto child : match) {

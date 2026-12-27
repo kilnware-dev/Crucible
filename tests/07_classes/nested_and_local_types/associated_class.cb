@@ -1,0 +1,29 @@
+namespace example {
+    template<typename unit_t> class view {}
+    using narrow = view<char>;
+    using equivalent = narrow;
+    using wide = view<wchar>;
+
+    export class narrow::parser {
+        fn parse(i32 value) -> i32 { return value + 1; }
+        fn value(this) -> i32 { return 7; }
+    }
+
+    template<typename T>
+    concept has_parser { typename T::parser; }
+
+    template<typename T> requires has_parser<T>
+    fn parse() -> i32 {
+        T::parser object;
+        return T::parser::parse(34) + object.value();
+    }
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    example::equivalent::parser alias_value;
+    example::narrow::parser directly_named;
+    example::view<char>::parser instantiated;
+    if (alias_value.value() != directly_named.value() || instantiated.value() != alias_value.value()) { return 1; }
+    if (example::parse<example::equivalent>() != 42) { return 2; }
+    return 0;
+}

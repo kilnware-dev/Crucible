@@ -1,0 +1,28 @@
+using values = initializer_list<i32>;
+
+class holder {
+    values list;
+}
+
+fn verify(values list) -> i32 {
+    values copied = list;
+    values direct(copied);
+    values expression = values(direct);
+    if (copied.size() != list.size() || direct.data() != list.data() ||
+        expression.data() != list.data()) {
+        return 1;
+    }
+    if (expression.size() != 2 || expression.data()[0] != 3 || expression.data()[1] != 5)
+        return 2;
+    return 0;
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    values empty;
+    values empty_copy = empty;
+    holder object;
+    if (empty.size() != 0 || empty.data() != nullptr ||
+        empty_copy.size() != 0 || object.list.size() != 0 || object.list.data() != nullptr)
+        return 3;
+    return verify({3, 5});
+}

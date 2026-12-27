@@ -1,0 +1,15 @@
+using integers = initializer_list<i32>;
+fn count(integers values) -> usize { return values.size(); }
+fn first(integers values) -> i32 { return values.data()[0]; }
+fn forward(initializer_list<i32> values) -> usize { return count(values); }
+fn overloaded(initializer_list<i32> values) -> usize { return values.size(); }
+fn overloaded(initializer_list<char> values) -> usize { return values.size(); }
+template<typename T> fn inspect(initializer_list<T> values) -> usize { return values.size(); }
+
+fn main(i32 argc, char** argv) -> i32 {
+    if (#sizeof(initializer_list<i32>) != #sizeof(usize) * 2)
+        return 1;
+    if (#alignof(initializer_list<i32>) != #alignof(usize))
+        return 2;
+    return 0;
+}

@@ -41,3 +41,11 @@ reject = "CAT1006"
 [entry_wrong_argument_type]
 source = "entry_wrong_argument_type.cb"
 reject = "CAT1006"
+
+[entry_missing_definition]
+source = "entry_missing_definition.cb"
+reject = "CAT1006"
+
+[entry_declared_failure]
+source = "entry_declared_failure.cb"
+reject = "CAT1006"

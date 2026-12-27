@@ -1,0 +1,10 @@
+using mutable_pointer = mut i32*;
+fn change(mut mutable_pointer& slot) {}
+using callback = (fn(mut mutable_pointer&) -> void)*;
+fn main(i32 argc, char** argv) -> i32 {
+    i32 value;
+    i32* readonly = &value;
+    callback target = &change;
+    target(@readonly);
+    return 0;
+}

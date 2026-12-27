@@ -1,4 +1,5 @@
 #include "frontend/ast/expr/numeric.hpp"
+#include "frontend/narrow_string.hpp"
 #include "intermediate/expression_lowering.hpp"
 #include "intermediate/ast_lowerer.hpp"
 
@@ -72,7 +73,7 @@ core::Result<Value::ID> ast_lowerer::lower_associated_block(FunctionBuild& build
     build.scopes.back().push_back(LocalBinding{{}, {}, address, type});
     build.scopes.back().push_back(LocalBinding{sources.identifier_table().intern("this"), {}, address,
         type, false, true});
-    const bool permits_exit = build.lambda_temporaries.empty();
+    const bool permits_exit = build.expression_temporaries.empty();
     build.associated_scopes.push_back({scope, permits_exit});
     const bool saved_readonly = build.readonly_receiver;
     build.readonly_receiver = false;
@@ -80,15 +81,18 @@ core::Result<Value::ID> ast_lowerer::lower_associated_block(FunctionBuild& build
     // Statements in the compound statement have their own full expressions.
     // In particular, do not clean an enclosing call's temporary receivers here.
     const auto saved_depth = build.expression_depth;
-    auto saved_temporaries = std::move(build.lambda_temporaries);
-    build.lambda_temporaries.clear();
+    const auto saved_floor = build.expression_temporary_floor;
+    auto saved_temporaries = std::move(build.expression_temporaries);
+    build.expression_temporaries.clear();
     build.expression_depth = 0;
+    build.expression_temporary_floor = 0;
     const bool saved_root = build.root_block_pending;
     build.root_block_pending = false;
     auto body = lower_statement(build, associated.body);
     build.root_block_pending = saved_root;
     build.expression_depth = saved_depth;
-    build.lambda_temporaries = std::move(saved_temporaries);
+    build.expression_temporary_floor = saved_floor;
+    build.expression_temporaries = std::move(saved_temporaries);
     build.readonly_receiver = saved_readonly;
     build.associated_scopes.pop_back();
     build.scopes.pop_back();
@@ -112,7 +116,7 @@ core::Result<Value::ID> ast_lowerer::lower_associated_block(FunctionBuild& build
     // an ownership boundary is discharged. The hoisted activity flag protects
     // paths that did not construct this receiver.
     if (build.expression_depth > 1)
-        build.associated_temporaries.emplace(result, register_lambda_temporary(build, type, address, expression.span));
+        build.associated_temporaries.emplace(result, register_expression_temporary(build, type, address, expression.span));
     return result;
 }
 
@@ -120,6 +124,54 @@ core::Result<Value::ID> ast_lowerer::lower_associated_block(FunctionBuild& build
 core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, frontend::ast::Expression::ID expression,
                                                        Type expected) {
     const auto& interner = sources.identifier_table();
+    // Scalar value arguments and elements of value packs share the same
+    // canonical little-endian representation. Decode the complete value
+    // at its nominal type's width rather than going through a host integer.
+    const auto lower_template_value = [&](const TemplateArgument& argument) -> core::Result<Value::ID> {
+        auto type = materialize_type(argument.type, expression.span);
+        if (!type) return std::unexpected(type.error());
+        if (argument.pointer) {
+            if (type->pointer_depth != 1 || type->reference_access || type->mutable_pointee() ||
+                builtin_kind(*type) != frontend::Token::Kind::kw_char)
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "invalid symbolic pointer template argument"});
+            auto result = make_value(build, *type, expression.span);
+            Function::Instruction constant{};
+            constant.kind = argument.pointer->null ? Function::Instruction::Kind::NullPointer : Function::Instruction::Kind::String;
+            constant.result = result; constant.type = *type; constant.span = expression.span;
+            constant.pointer_constant = argument.pointer;
+            append_instruction(build, std::move(constant));
+            return result;
+        }
+        if (builtin_kind(*type) == frontend::Token::Kind::kw_bool && !type->pointer_depth && !type->reference_access) {
+            if (argument.value.size() != 1 || argument.value.front() > 1)
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "invalid Boolean value template argument representation"});
+            auto result = make_value(build, *type, expression.span);
+            Function::Instruction constant{};
+            constant.kind = Function::Instruction::Kind::Boolean;
+            constant.result = result; constant.type = *type; constant.span = expression.span;
+            constant.boolean = argument.value.front() != 0;
+            append_instruction(build, std::move(constant));
+            return result;
+        }
+        const auto [bits, signed_type] = frontend::numeric_integer_kind(builtin_kind(*type));
+        if (!bits || type->pointer_depth || type->reference_access || argument.value.size() != bits / 8)
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
+                "invalid integral value template argument representation"});
+        llvm::APInt number(bits, 0);
+        for (usize byte = 0; byte < argument.value.size(); ++byte)
+            number |= llvm::APInt(bits, argument.value[byte]).shl(static_cast<unsigned>(byte * 8));
+        llvm::SmallString<48> digits;
+        number.toString(digits, 10, signed_type);
+        auto result = make_value(build, *type, expression.span);
+        Function::Instruction constant{};
+        constant.kind = Function::Instruction::Kind::Integer;
+        constant.result = result;
+        constant.type = *type;
+        constant.span = expression.span;
+        constant.integer = digits.str().str();
+        append_instruction(build, std::move(constant));
+        return result;
+    };
     if (expression.kind == context.expressions.kind<frontend::ast::expr::AssociatedBlock>()) {
         if (expected.reference_access)
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
@@ -181,25 +233,20 @@ core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, 
     }
     if (expression.kind == context.expressions.kind<frontend::ast::expr::CountOf>()) {
         const auto name = context.expressions.get<frontend::ast::expr::CountOf>(expression).pack;
-        for (usize i = build.template_parameters.size(); i > 0; --i) {
-            const usize index = i - 1;
-            if (build.template_parameters[index].name != name) continue;
-            if (!build.template_parameters[index].pack || index >= build.template_arguments.size() ||
-                build.template_arguments[index].kind != TemplateArgument::Kind::Pack) break;
-            const Type type = builtin_type(frontend::Token::Kind::kw_usize);
-            if (expected != Type{} && expected != type)
-                return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "pack cardinality requires usize"});
-            const auto result = make_value(build, type, expression.span);
-            Function::Instruction instruction{};
-            instruction.kind = Function::Instruction::Kind::Integer;
-            instruction.result = result;
-            instruction.type = type;
-            instruction.span = expression.span;
-            instruction.integer = std::to_string(build.template_arguments[index].elements.size());
-            append_instruction(build, std::move(instruction));
-            return result;
-        }
-        return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "#countof requires a bound template parameter pack"});
+        auto count = pack_cardinality(name, {build.template_arguments, build.template_parameters, build.owner_class}, expression.span);
+        if (!count) return std::unexpected(count.error());
+        const Type type = builtin_type(frontend::Token::Kind::kw_usize);
+        if (expected != Type{} && expected != type)
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "pack cardinality requires usize"});
+        const auto result = make_value(build, type, expression.span);
+        Function::Instruction instruction{};
+        instruction.kind = Function::Instruction::Kind::Integer;
+        instruction.result = result;
+        instruction.type = type;
+        instruction.span = expression.span;
+        instruction.integer = std::to_string(*count);
+        append_instruction(build, std::move(instruction));
+        return result;
     }
     if (expression.kind == size_of_kind || expression.kind == align_of_kind) {
         const frontend::ast::Type::ID operand_syntax = expression.kind == size_of_kind
@@ -278,6 +325,15 @@ core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, 
     if (expression.kind == string_kind) {
         const auto& string = context.expressions.get<frontend::ast::expr::String>(expression);
         const auto spelling = interner.find(string.value);
+        const auto encoding = frontend::string_literal_encoding(spelling);
+        // Reject malformed narrow code units while checking the program, not
+        // only when the backend emits a storage object for this expression.
+        if (encoding == frontend::StringLiteralEncoding::narrow && !frontend::decode_narrow_string(spelling))
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
+                "invalid narrow string literal code-unit encoding"});
+        if (encoding == frontend::StringLiteralEncoding::unrecognized)
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
+                "invalid string literal encoding prefix"});
         const auto type = builtin_type(spelling.starts_with("L\"") ? frontend::Token::Kind::kw_wchar : frontend::Token::Kind::kw_char, 1);
         const Value::ID result = make_value(build, type, expression.span);
         Function::Instruction instruction{};
@@ -289,6 +345,7 @@ core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, 
         append_instruction(build, std::move(instruction));
         return result;
     }
+    SubscriptReceiver subscript_receiver;
     if (expression.kind == subscript_kind) {
         const auto& subscript = context.expressions.get<frontend::ast::expr::Subscript>(expression);
         if (subscript.object.kind == reference_kind) {
@@ -310,31 +367,17 @@ core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, 
                 const auto& pack = build.template_arguments[i].elements;
                 if (index >= pack.size() || pack[index].kind != TemplateArgument::Kind::Value)
                     return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "pack index is out of bounds"});
-                const auto& element = pack[index];
-                auto type = materialize_type(element.type, expression.span);
-                if (!type) return std::unexpected(type.error());
-                u64 number{};
-                if (element.value.size() > sizeof(number) && std::any_of(element.value.begin() + sizeof(number), element.value.end(), [](u08 byte) { return byte != 0; }))
-                    return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, expression.span, "value pack element exceeds 64-bit constant representation"});
-                for (usize b = std::min(element.value.size(), sizeof(number)); b > 0; --b) number = (number << 8) | element.value[b - 1];
-                auto result = make_value(build, *type, expression.span);
-                Function::Instruction constant{};
-                constant.kind = Function::Instruction::Kind::Integer;
-                constant.result = result;
-                constant.type = *type;
-                constant.span = expression.span;
-                constant.integer = std::to_string(number);
-                append_instruction(build, std::move(constant));
-                return result;
+                return lower_template_value(pack[index]);
             }
         }
-        auto overloaded = lower_class_subscript(build, expression);
+        auto overloaded = lower_class_subscript(build, expression, subscript_receiver);
         if (!overloaded) return std::unexpected(overloaded.error());
         if (overloaded->has_value()) {
             const auto value = **overloaded;
             if (!value || build.raised_outcomes.contains(value)) return value;
             Type type = build.value_types.at(value);
             if (!type.reference_access) return value;
+            const bool readonly = type.reference_access == 1;
             type.reference_access = 0;
             type.remove_pointers();
             const auto loaded = make_value(build, type, expression.span);
@@ -343,11 +386,12 @@ core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, 
             load.type = type; load.arguments = {value}; load.span = expression.span;
             append_instruction(build, std::move(load));
             build.designated_values.emplace(loaded, value);
+            if (readonly) build.readonly_designations.insert(loaded);
             return loaded;
         }
     }
     if (expression.kind == member_kind || expression.kind == subscript_kind) {
-        auto lvalue = lower_lvalue(build, expression);
+        auto lvalue = lower_lvalue(build, expression, {}, expression.kind == subscript_kind ? &subscript_receiver : nullptr);
         if (!lvalue) {
             return std::unexpected(lvalue.error());
         }
@@ -399,21 +443,10 @@ core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, 
             const usize i = n - 1;
             if (build.template_parameters[i].name != reference.name) continue;
             if (i >= build.template_arguments.size() || build.template_arguments[i].kind != TemplateArgument::Kind::Value) break;
-            const auto& arg = build.template_arguments[i];
-            Type type{arg.type.class_type, arg.type.pointer_depth, arg.type.reference_access};
-            if (expected != Type{} && expected != type)
-                return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "value template parameter has the wrong type"});
-            u64 number{};
-            for (usize b = arg.value.size(); b > 0; --b) number = (number << 8) | arg.value[b - 1];
-            auto result = make_value(build, type, expression.span);
-            Function::Instruction constant{};
-            constant.kind = Function::Instruction::Kind::Integer;
-            constant.result = result;
-            constant.type = type;
-            constant.span = expression.span;
-            constant.integer = std::to_string(number);
-            append_instruction(build, std::move(constant));
-            return result;
+            // The substituted parameter denotes a concrete value, not an
+            // untyped literal. Preserve its declared type here, then let the
+            // outer expression apply the same conversion rules as any value.
+            return lower_template_value(build.template_arguments[i]);
         }
 
         auto constant = lookup_constant(reference.name, build.function.name, expression.span);
@@ -427,8 +460,9 @@ core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, 
                 type_definition(evaluated->type));
             const auto result = make_value(build, evaluated->type, expression.span);
             Function::Instruction instruction {};
-            instruction.kind = evaluated->type == builtin_type(frontend::Token::Kind::kw_bool)
-                ? Function::Instruction::Kind::Boolean : Function::Instruction::Kind::Integer;
+            instruction.kind = evaluated->pointer ? (evaluated->pointer->null ? Function::Instruction::Kind::NullPointer : Function::Instruction::Kind::String)
+                : evaluated->type == builtin_type(frontend::Token::Kind::kw_bool) ? Function::Instruction::Kind::Boolean : Function::Instruction::Kind::Integer;
+            instruction.pointer_constant = evaluated->pointer;
             instruction.result = result;
             instruction.type = evaluated->type;
             instruction.span = expression.span;

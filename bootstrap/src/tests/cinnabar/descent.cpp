@@ -173,3 +173,46 @@ TEST_CASE("Recursive descent regression") {
               "syntax node allocation must scale linearly for repeated declarations");
     }
 }
+
+TEST_CASE("mutable receiver designation is a this expression under the prefix marker") {
+    IdentifierTable identifiers;
+    auto parsed = frontend::parse_source(frontend::lex(
+        "class C { fn borrow(mut this) -> mut C& { return @this; } }", identifiers));
+    REQUIRE_FALSE(parsed.failure);
+    REQUIRE(parsed.roots.size() == 1);
+    using S = frontend::syntax_kind;
+    using K = frontend::Token::Kind;
+    usize marker_count = 0;
+    for (const auto& node : parsed.tree.nodes) {
+        if (node.kind != S::prefix_expression) continue;
+        auto children = std::span<const frontend::syntax_node::ID>(parsed.tree.edges)
+            .subspan(node.first_child, node.child_count);
+        if (children.size() != 2 || parsed.tree.get(children.front()).terminal != K::punc_at) continue;
+        ++marker_count;
+        CHECK(parsed.tree.get(children.back()).kind == S::this_expression);
+    }
+    CHECK(marker_count == 1);
+}
+
+TEST_CASE("Literal identifier splices preserve their original source ranges") {
+    IdentifierTable identifiers;
+    frontend::LexicalCache cache;
+    const auto source = std::string("fn #identifier(\"hello\")() {}");
+    auto direct = frontend::lex(source, identifiers);
+    cache.update(source);
+    auto cached = cache.copy_tokens(identifiers);
+    REQUIRE(direct.size() == cached.size());
+    CHECK(direct[1].kind == frontend::Token::Kind::identifier);
+    CHECK(identifiers.find(direct[1].text) == "hello");
+    CHECK(direct[1].offset == 3);
+    CHECK(source.substr(direct[1].offset, direct[1].length) == "#identifier(\"hello\")");
+    CHECK(cached[1].text == direct[1].text);
+    CHECK(cached[1].length == direct[1].length);
+    cache.update("fn #identifier(\"world\")() {}");
+    auto edited = cache.copy_tokens(identifiers);
+    CHECK(identifiers.find(edited[1].text) == "world");
+    CHECK_FALSE(frontend::parse_source(edited).failure.has_value());
+    CHECK_FALSE(frontend::identifier_token("return", identifiers).has_value());
+    CHECK_FALSE(frontend::identifier_token("a b", identifiers).has_value());
+    CHECK_FALSE(frontend::identifier_token("#identifier(\"foo\")", identifiers).has_value());
+}

@@ -1,6 +1,8 @@
 #include "frontend/ast/expr/numeric.hpp"
+#include "frontend/narrow_string.hpp"
 #include "intermediate/type_resolution.hpp"
 #include "intermediate/ast_lowerer.hpp"
+#include "frontend/ast/expr/initializer_list.hpp"
 #include "intermediate/instantiation/instantiator.hpp"
 
 #include "frontend/source_registration.hpp"
@@ -28,15 +30,22 @@ bool ast_lowerer::constraint_implies(const frontend::ast::decl::Function& left, 
             const auto* syntax = type_syntax(type);
             if (!syntax) return "builtin:" + std::to_string(static_cast<unsigned>(context.types.builtin(type).kind));
             std::string key;
-            if (syntax->kind == frontend::ast::TypeSyntax::Kind::TemplateParameter) {
+            if (syntax->kind == frontend::ast::TypeSyntax::Kind::TemplateParameter ||
+                syntax->kind == frontend::ast::TypeSyntax::Kind::ValueParameter) {
                 auto parameter = std::find_if(parameters.begin(), parameters.end(), [&](const auto& p) { return p.name == syntax->name; });
-                key = "parameter:" + std::to_string(parameter - parameters.begin());
+                key = std::to_string(static_cast<unsigned>(syntax->kind)) + ":parameter:" + std::to_string(parameter - parameters.begin());
+            } else if (syntax->kind == frontend::ast::TypeSyntax::Kind::ValueLiteral && syntax->builtin == frontend::Token::Kind::string_literal) {
+                const auto decoded = frontend::decode_narrow_string(sources.identifier_table().find(syntax->name));
+                key = "string:";
+                constexpr char hex[] = "0123456789abcdef";
+                if (decoded) for (unsigned char byte : *decoded) { key += hex[byte >> 4]; key += hex[byte & 15]; }
+                else key += std::string(sources.identifier_table().find(syntax->name));
             } else {
-                key = "name:" + std::string(sources.identifier_table().find(syntax->name));
+                key = std::to_string(static_cast<unsigned>(syntax->kind)) + ":name:" + std::string(sources.identifier_table().find(syntax->name));
             }
             key += "<";
             for (auto argument : syntax->template_arguments) key += self(self, argument) + ";";
-            key += ">" + std::to_string(syntax->pointer_depth) + ":" + std::to_string(static_cast<unsigned>(syntax->reference_kind));
+            key += ">::" + std::string(sources.identifier_table().find(syntax->member_type)) + ":" + std::to_string(syntax->pointer_depth) + ":" + std::to_string(static_cast<unsigned>(syntax->reference_kind));
             return key;
         };
         std::vector<usize> result;
@@ -86,7 +95,7 @@ bool ast_lowerer::constraint_implies(const frontend::ast::decl::Function& left, 
 }
 
 bool ast_lowerer::requires_explicit_argument_transfer(Type target, const CallArgument& argument) {
-    if (argument.consuming || target.pointer_depth || target.reference_access ||
+    if (argument.consuming || argument.location.type != target || target.pointer_depth || target.reference_access ||
         builtin_kind(target) != frontend::Token::Kind::none) return false;
     const auto kind = argument.expression.kind;
     if (kind != context.expressions.kind<frontend::ast::expr::Reference>() &&
@@ -96,7 +105,12 @@ bool ast_lowerer::requires_explicit_argument_transfer(Type target, const CallArg
     return !allowed || !*allowed;
 }
 
-std::optional<usize> ast_lowerer::argument_conversion_rank(Type source, Type target, const CallArgument& argument) {
+std::optional<usize> ast_lowerer::argument_conversion_rank(Type source, Type target, const CallArgument& argument, bool user_defined, FunctionBuild* caller) {
+    if (argument.expression.kind == context.expressions.kind<frontend::ast::expr::InitializerList>()) {
+        if (!caller || argument.marked || argument.consuming) return std::nullopt;
+        return initializer_list_conversion_rank(*caller, argument.expression, target);
+    }
+    if (argument.marked && target.reference_access != 2) return std::nullopt;
     if (target.reference_access) {
         auto designated = target;
         designated.remove_pointers();
@@ -107,7 +121,16 @@ std::optional<usize> ast_lowerer::argument_conversion_rank(Type source, Type tar
     }
     if (requires_explicit_argument_transfer(target, argument)) return std::nullopt;
     if (source != Type{}) {
-        if (auto rank = implicit_conversion_rank(source, target)) return rank;
+        if (auto rank = implicit_conversion_rank(source, target, false)) return rank;
+        if (user_defined && source != builtin_type(frontend::Token::Kind::kw_bool) && target != builtin_type(frontend::Token::Kind::kw_bool)) {
+            if (const auto* definition = program.find(source.class_type); !source.pointer_depth && definition && definition->declaration.index &&
+                builtin_kind(source) == frontend::Token::Kind::none) {
+                auto conversion = select_conversion_function(source, target, argument.expression.span, true);
+                if ((conversion && *conversion) || (!conversion && conversion.error().code() == core::make_error_code(core::ErrorCode::AmbiguousSyntax))) return 3;
+            }
+            auto selected = select_implicit_constructor(source, target, argument.expression.span, &argument);
+            if ((selected && selected->declaration) || (!selected && selected.error().code() == core::make_error_code(core::ErrorCode::AmbiguousSyntax))) return 3;
+        }
         const auto* closure = find_lambda(source);
         const auto* pointer = program.find(target.class_type);
         if (!closure || !closure->captures.empty() || !pointer || !pointer->function_signature ||
@@ -160,17 +183,26 @@ std::optional<usize> ast_lowerer::argument_conversion_rank(Type source, Type tar
             }
         } catch (const std::exception&) { return std::nullopt; }
     }
+    if (user_defined) {
+        auto selected = select_implicit_constructor(source, target, argument.expression.span, &argument);
+        if ((selected && selected->declaration) || (!selected && selected.error().code() == core::make_error_code(core::ErrorCode::AmbiguousSyntax))) return 3;
+    }
     return std::nullopt;
 }
 
 core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
     frontend::ast::Expression::ID expression, const frontend::ast::expr::Call& call,
-    std::span<const Type> argument_types, std::span<const CallArgument> designations, std::span<const Type> explicit_types) {
+    std::span<const Type> argument_types, std::span<const CallArgument> designations, FunctionBuild* caller) {
     const auto& interner = sources.identifier_table();
     const frontend::SourceFile::ID use_file = expression.span.file;
     const usize use_offset = expression.span.offset;
     std::vector<CandidateMatch> matches;
     std::vector<core::SourceLabel> constraint_failures;
+    std::optional<core::Error> explicit_argument_error;
+    const auto caller_mutabilities = caller ? lexical_mutabilities(*caller)
+        : std::vector<std::pair<IdentifierTable::Symbol, bool>>{};
+    const TypeSubstitution caller_substitution = caller ? TypeSubstitution{
+        caller->template_arguments, caller->template_parameters, caller->owner_class, caller_mutabilities} : TypeSubstitution{};
     const auto& declarations = context.declarations.pool<frontend::ast::decl::Function>();
     const frontend::ast::Declaration::Kind declaration_kind = context.declarations.kind<frontend::ast::decl::Function>();
 
@@ -234,10 +266,10 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
         const auto& template_parameters = context.template_parameter_lists.at(candidate.template_parameters.index()).parameters;
         const auto& parameter_list = context.parameter_lists.at(candidate.parameters.index());
         usize pack_position = 0;
-        const frontend::ast::TypeSyntax* pack_syntax = nullptr;
+        std::optional<frontend::ast::TypeSyntax> pack_syntax;
         for (; pack_position < parameter_list.types.size(); ++pack_position)
-            if (const auto* syntax = type_syntax(parameter_list.types[pack_position]); syntax && syntax->pack_expansion) { pack_syntax = syntax; break; }
-        const bool pack = pack_syntax != nullptr;
+            if (const auto* syntax = type_syntax(parameter_list.types[pack_position]); syntax && syntax->pack_expansion) { pack_syntax = *syntax; break; }
+        const bool pack = pack_syntax.has_value();
         const usize fixed = parameter_list.types.size() - (pack ? 1 : 0);
         if ((!pack && argument_types.size() > fixed) ||
             (argument_types.size() < fixed && (parameter_list.defaults.size() < fixed || !parameter_list.defaults[argument_types.size()].kind))) continue;
@@ -259,48 +291,55 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
         for (const auto& parameter : template_parameters) {
             const bool value_parameter = parameter.kind == frontend::ast::TemplateParameterList::Parameter::Kind::Value;
             TemplateArgument argument{.kind = TemplateArgument::Kind::Type};
-            explicitly_bound.push_back(!parameter.pack && explicit_index < explicit_types.size());
-            if (parameter.pack) {
-                argument.kind = TemplateArgument::Kind::Pack;
-                while (explicit_index < explicit_types.size()) {
-                    if (value_parameter) {
-                        auto expected = resolve_type(parameter.value_type, {arguments, template_parameters}, candidate.span);
-                        if (!expected || explicit_types[explicit_index] != Type{}) { viable = false; break; }
-                        auto value = resolve_value_argument(call.explicit_arguments[explicit_index++], *expected, {}, expression.span);
-                        if (!value) { viable = false; break; }
-                        argument.elements.push_back(std::move(*value));
-                    } else {
-                        if (explicit_types[explicit_index] == Type{}) { viable = false; break; }
-                        argument.elements.push_back(TemplateArgument{.kind = TemplateArgument::Kind::Type,
-                            .type = canonical_type(explicit_types[explicit_index++])});
-                    }
-                }
-            } else if (explicit_index < explicit_types.size()) {
+            explicitly_bound.push_back(!parameter.pack && explicit_index < call.explicit_arguments.size());
+            const auto bind = [&](frontend::ast::Type::ID syntax) -> core::Result<TemplateArgument> {
                 if (value_parameter) {
                     auto expected = resolve_type(parameter.value_type, {arguments, template_parameters}, candidate.span);
-                    if (!expected || explicit_types[explicit_index] != Type{}) { viable = false; break; }
-                    auto value = resolve_value_argument(call.explicit_arguments[explicit_index++], *expected, {}, expression.span);
-                    if (!value) { viable = false; break; }
-                    argument = std::move(*value);
-                } else {
-                    if (explicit_types[explicit_index] == Type{}) { viable = false; break; }
-                    argument.type = canonical_type(explicit_types[explicit_index++]);
+                    if (!expected) return std::unexpected(expected.error());
+                    return resolve_value_argument(syntax, *expected, caller_substitution, expression.span);
                 }
-            } else if (value_parameter) { viable = false; break; }
+                auto type = caller ? resolve_body_type(*caller, syntax, expression.span)
+                                   : resolve_type(syntax, caller_substitution, expression.span);
+                if (!type) return std::unexpected(type.error());
+                return TemplateArgument{.kind = TemplateArgument::Kind::Type, .type = canonical_type(*type)};
+            };
+            if (parameter.pack) {
+                argument.kind = TemplateArgument::Kind::Pack;
+                while (explicit_index < call.explicit_arguments.size()) {
+                    auto element = bind(call.explicit_arguments[explicit_index++]);
+                    if (!element) {
+                        if (!explicit_argument_error) explicit_argument_error = std::move(element.error());
+                        viable = false;
+                        break;
+                    }
+                    argument.elements.push_back(std::move(*element));
+                }
+            } else if (explicit_index < call.explicit_arguments.size()) {
+                auto bound = bind(call.explicit_arguments[explicit_index++]);
+                if (!bound) {
+                    if (!explicit_argument_error) explicit_argument_error = std::move(bound.error());
+                    viable = false;
+                    break;
+                }
+                argument = std::move(*bound);
+            } else if (value_parameter && !parameter.default_type) { viable = false; break; }
             arguments.push_back(std::move(argument));
         }
-        if (!viable || explicit_index != explicit_types.size()) continue;
+        if (!viable || explicit_index != call.explicit_arguments.size()) continue;
 
         const usize pack_count = pack && argument_types.size() >= fixed ? argument_types.size() - fixed : 0;
         for (usize ordinary = 0; viable && ordinary < std::min(fixed, argument_types.size()); ++ordinary) {
             const usize parameter_index = pack && ordinary >= pack_position ? ordinary + pack_count : ordinary;
             const usize declared_index = pack && ordinary >= pack_position ? ordinary + 1 : ordinary;
             const frontend::ast::Type::ID parameter_type = parameter_list.types[declared_index];
+            // Braced elements never deduce a type. Rank them once the other
+            // arguments and defaults have established the concrete target.
+            if (designations[parameter_index].expression.kind == context.expressions.kind<frontend::ast::expr::InitializerList>()) continue;
             const auto& type_record = context.types.get(parameter_type);
             if (type_record.kind == frontend::ast::TypeKind::Builtin) {
                 auto resolved_parameter = resolve_type(parameter_type, TypeSubstitution{}, expression.span);
                 if (!resolved_parameter) viable = false;
-                else if (auto rank = argument_conversion_rank(argument_types[parameter_index], *resolved_parameter, designations[parameter_index]))
+                else if (auto rank = argument_conversion_rank(argument_types[parameter_index], *resolved_parameter, designations[parameter_index], true, caller))
                     conversion_ranks[parameter_index] = *rank;
                 else viable = false;
 
@@ -311,6 +350,24 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
                 continue;
             }
             const auto& syntax = context.type_syntax.get(context.types.dependent(parameter_type).syntax);
+            if (syntax.kind == frontend::ast::TypeSyntax::Kind::InitializerList) {
+                // A typed list argument can contribute its known element type,
+                // unlike a braced list that has not acquired a target type yet.
+                if (syntax.template_arguments.size() != 1) { viable = false; continue; }
+                const auto* pattern = type_syntax(syntax.template_arguments.front());
+                if (pattern && pattern->kind == frontend::ast::TypeSyntax::Kind::TemplateParameter &&
+                    !pattern->pointer_depth && pattern->reference_kind == frontend::Token::Kind::none && pattern->suffixes.empty()) {
+                    auto element = initializer_list_element(argument_types[parameter_index]);
+                    usize binding = 0;
+                    while (binding < template_parameters.size() && template_parameters[binding].name != pattern->name) ++binding;
+                    if (element != Type{} && binding < arguments.size() && !explicitly_bound[binding]) {
+                        const auto concrete = canonical_type(element);
+                        if (arguments[binding].type.class_type && arguments[binding].type != concrete) { viable = false; continue; }
+                        arguments[binding].type = concrete;
+                    }
+                }
+                continue; // all list targets rank after deduction/defaults
+            }
             if (syntax.kind == frontend::ast::TypeSyntax::Kind::Named || syntax.kind == frontend::ast::TypeSyntax::Kind::Function) {
                 LookupGuard guard(instantiation_lookup, template_parameters.empty() ? SourceSpan{} : usage_lookup(expression.span));
                 if (syntax.kind == frontend::ast::TypeSyntax::Kind::Named && syntax.template_arguments.size() == 1) {
@@ -337,7 +394,7 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
                     designated.reference_access = 0;
                     if (designations[parameter_index].location.type != designated ||
                         ((resolved_alias->reference_access == 3) != designations[parameter_index].consuming)) viable = false;
-                } else if (auto rank = argument_conversion_rank(argument_types[parameter_index], *resolved_alias, designations[parameter_index])) {
+                } else if (auto rank = argument_conversion_rank(argument_types[parameter_index], *resolved_alias, designations[parameter_index], true, caller)) {
                     conversion_ranks[parameter_index] = *rank;
                 } else viable = false;
                 continue;
@@ -356,7 +413,7 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
             if (explicitly_bound[template_index] || deduced.kind == TemplateArgument::Kind::Pack) {
                 auto resolved = resolve_type(parameter_type, {arguments, template_parameters, {}, *mutabilities}, candidate.span);
                 if (!resolved) viable = false;
-                else if (auto rank = argument_conversion_rank(argument_types[parameter_index], *resolved, designations[parameter_index]))
+                else if (auto rank = argument_conversion_rank(argument_types[parameter_index], *resolved, designations[parameter_index], true, caller))
                     conversion_ranks[parameter_index] = *rank;
                 else viable = false;
                 continue;
@@ -397,7 +454,7 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
             for (usize j = pack_position; viable && j < pack_position + pack_count; ++j) {
                 auto resolved = resolve_parameter_at(parameter_list, j, {arguments, template_parameters, {}, *mutabilities}, candidate.span);
                 if (!resolved) viable = false;
-                else if (auto rank = argument_conversion_rank(argument_types[j], *resolved, designations[j])) conversion_ranks[j] = *rank;
+                else if (auto rank = argument_conversion_rank(argument_types[j], *resolved, designations[j], true, caller)) conversion_ranks[j] = *rank;
                 else viable = false;
             }
         }
@@ -413,25 +470,28 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
                 break;
             }
             LookupGuard guard(instantiation_lookup, usage_lookup(expression.span));
-            auto argument = resolve_type(parameter.default_type,
-                TypeSubstitution{arguments, template_parameters}, parameter.span);
+            auto argument = resolve_template_default(parameter, TypeSubstitution{arguments, template_parameters});
             if (!argument) return std::unexpected(argument.error());
-            arguments[index].type = canonical_type(*argument);
+            arguments[index] = std::move(*argument);
         }
 
         for (usize ordinary = 0; viable && ordinary < std::min(fixed, argument_types.size()); ++ordinary) {
             const usize j = pack && ordinary >= pack_position ? ordinary + pack_count : ordinary;
             const usize declared_index = pack && ordinary >= pack_position ? ordinary + 1 : ordinary;
             const auto* syntax = type_syntax(parameter_list.types[declared_index]);
-            if (!syntax || syntax->kind != frontend::ast::TypeSyntax::Kind::TemplateParameter) continue;
+            const bool initializer_list = designations[j].expression.kind == context.expressions.kind<frontend::ast::expr::InitializerList>();
+            if (!initializer_list && (!syntax || (syntax->kind != frontend::ast::TypeSyntax::Kind::TemplateParameter &&
+                syntax->kind != frontend::ast::TypeSyntax::Kind::InitializerList))) continue;
             auto resolved = resolve_type(parameter_list.types[declared_index], {arguments, template_parameters, {}, *mutabilities}, candidate.span);
             if (!resolved) { viable = false; break; }
-            if (auto rank = argument_conversion_rank(argument_types[j], *resolved, designations[j]))
+            if (auto rank = argument_conversion_rank(argument_types[j], *resolved, designations[j], true, caller))
                 conversion_ranks[j] = *rank;
             else viable = false;
         }
 
         if (viable && (!candidate.requirements.empty() || !candidate.concept_references.empty())) {
+            auto formation = formation_context(usage_lookup(expression.span));
+            FormationContextGuard formation_guard(dependent_formation_context, formation);
             LookupGuard guard(instantiation_lookup, template_parameters.empty() ? SourceSpan{} : usage_lookup(expression.span));
             DependentArgumentsGuard dependent_guard(active_dependent_arguments, arguments);
             auto failures = unsatisfied_requirements(candidate, TypeSubstitution{arguments, template_parameters, {}, *mutabilities});
@@ -456,6 +516,7 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
             error.add_help("Provide an accessible operation matching each required signature, or select a different overload.");
             return std::unexpected(std::move(error));
         }
+        if (explicit_argument_error) return std::unexpected(std::move(*explicit_argument_error));
         core::Error error{core::ErrorCode::SemanticError, expression.span,
             visible_symbol ? "no visible overload of '" + name + "' matches these arguments" :
                              "undefined symbol '" + name + "'"};
@@ -508,6 +569,7 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
             if (!ap.empty()) {
                 if (bool(a_syntax) != bool(b_syntax)) return false;
                 if (a_syntax && (a_syntax->kind != b_syntax->kind || a_syntax->name != b_syntax->name ||
+                    a_syntax->member_type != b_syntax->member_type ||
                     a_syntax->pack_expansion != b_syntax->pack_expansion ||
                     a_syntax->pointer_depth != b_syntax->pointer_depth || a_syntax->reference_kind != b_syntax->reference_kind)) return false;
             }
@@ -620,6 +682,38 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
         break;
     }
     return matches;
+}
+
+core::Result<CandidateMatch> ast_lowerer::select_free_bitwise_operator(frontend::Token::Kind operation,
+    std::span<const Type> operands, IdentifierTable::Symbol enclosing, SourceSpan span) {
+    using K = frontend::Token::Kind;
+    std::string spelling = operation == K::punc_pipe ? "operator|" : operation == K::punc_ampersand ? "operator&" :
+        operation == K::punc_caret ? "operator^" : "operator~";
+    if (std::none_of(operands.begin(), operands.end(), [&](Type type) {
+        const auto* cls = program.find(type.class_type);
+        return !type.pointer_depth && !type.reference_access && cls && cls->scoped_enum;
+    })) return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, span,
+        "free bitwise operator lowering for non-enumeration operands is not implemented yet"});
+    const auto& names = sources.identifier_table();
+    std::string scope(names.find(enclosing));
+    const auto parent = scope.rfind("::");
+    scope = parent == std::string::npos ? std::string{} : scope.substr(0, parent + 2);
+    frontend::ast::expr::Call call{};
+    call.source_name = call.unqualified_name = sources.identifier_table().intern(spelling);
+    call.lookup_scope = std::move(scope);
+    std::vector<CallArgument> designations(operands.size());
+    for (auto& argument : designations) argument.expression.span = span;
+    // These are already evaluated by-value operands. Reference-bound free
+    // operators require designations and are not provided by this lowering.
+    frontend::ast::Expression::ID site{}; site.span = span;
+    auto matches = visible_candidates(site, call, operands, designations);
+    if (!matches) return std::unexpected(matches.error());
+    const auto& selected = matches->front();
+    const auto& decl = function(selected.declaration);
+    if (decl.deleted || decl.kind != frontend::ast::decl::Function::Kind::Operator)
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
+            "selected bitwise operator is unavailable"});
+    return selected;
 }
 
 } // namespace intermediate

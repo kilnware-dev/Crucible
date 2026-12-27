@@ -55,6 +55,9 @@ struct ClassDefinition {
     bool failure_transport{};
     usize array_count{};
     Type array_element;
+    // A runtime, nonowning braced-list view: fields are readonly element*
+    // and usize count. The semantic element identity is not inferred from layout.
+    Type initializer_list_element{};
     bool layout_complete{};
     bool layout_resolving{};
     frontend::Token::Kind builtin_type{frontend::Token::Kind::none};

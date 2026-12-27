@@ -1,0 +1,9 @@
+include <std>;
+import <std::fs>;
+import <std::bitfield>;
+import <std::numbers>;
+
+fn attempt(mut std::fs::file<std::fs::mode::read>& input) ! var {
+    discard @input.write(nullptr, 0);
+}
+fn main(i32 argc, char** argv) -> i32 { return 0; }

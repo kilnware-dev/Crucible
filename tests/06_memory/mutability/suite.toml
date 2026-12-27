@@ -53,3 +53,52 @@ reject = "CAT1006"
 [mutable_reference_return_explicit_marker]
 source = "mutable_reference_return_explicit_marker.cb"
 run = { exit = 0 }
+
+
+[marked_result_reference]
+source = "marked_result_reference.cb"
+run = { exit = 0 }
+
+[marked_result_reference_readonly_source]
+source = "marked_result_reference_readonly_source.cb"
+reject = "CAT1006"
+
+[unmarked_result_reference]
+source = "unmarked_result_reference.cb"
+reject = "CAT1006"
+
+[marked_subobject_arguments]
+source = "marked_subobject_arguments.cb"
+run = { exit = 0 }
+
+[marked_subobject_readonly]
+source = "marked_subobject_readonly.cb"
+reject = "CAT1006"
+
+[marked_subobject_value]
+source = "marked_subobject_value.cb"
+reject = "CAT1006"
+
+[marked_pointer_slot_local]
+source = "marked_pointer_slot_local.cb"
+reject = "CAT1006"
+
+[marked_pointer_slot_temporary]
+source = "marked_pointer_slot_temporary.cb"
+reject = "CAT1006"
+
+[marked_pointer_slot_indirect]
+source = "marked_pointer_slot_indirect.cb"
+reject = "CAT1006"
+
+[marked_pointer_slot_default]
+source = "marked_pointer_slot_default.cb"
+reject = "CAT1006"
+
+[marked_default_value]
+source = "marked_default_value.cb"
+reject = "CAT1006"
+
+[marked_subobject_defaults]
+source = "marked_subobject_defaults.cb"
+run = { exit = 0 }

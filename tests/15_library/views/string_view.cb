@@ -1,9 +1,14 @@
 include <std>;
 import <std>;
 
+fn view_of(char* terminated) -> std::string_view { return terminated; }
+fn view_length(std::string_view view) -> usize { return view.size(); }
+fn wide_length(std::wstring_view view) -> usize { return view.size(); }
+fn deep_length(std::dstring_view view) -> usize { return view.size(); }
+
 fn exercise() -> i32 | std::allocation_failure | std::overflow | std::out_of_range {
     std::string_view text("abcd", 3);
-    std::string_view suffix("bc");
+    std::string_view suffix = "bc";
     std::string_view needle("cd");
     if (text.size() != 3 || text.find(suffix) != 1) { return 1; }
     if (text.find(needle) != std::string_view::npos) { return 2; }
@@ -17,6 +22,24 @@ fn exercise() -> i32 | std::allocation_failure | std::overflow | std::out_of_ran
     std::string_view borrowed(owned);
     std::string_view prefix("he");
     if (!borrowed.starts_with(prefix) || borrowed.find('l') != 2) { return 6; }
+    std::wstring_view wide = L"ab";
+    if (wide.size() != 2 || wide.data()[1] != (wchar)98) { return 8; }
+    mut dchar[3] units;
+    units[0] = (dchar)97;
+    units[1] = (dchar)98;
+    units[2] = (dchar)0;
+    std::dstring_view deep = &units[0];
+    if (deep.size() != 2 || deep.data()[1] != (dchar)98) { return 9; }
+    if (view_length("hello") != 5 || view_of("abc").size() != 3) { return 10; }
+    char* pointer = "hello";
+    if (view_length(pointer) != 5 || view_of(pointer).data() != pointer) { return 11; }
+    if (wide_length(L"ab") != 2 || deep_length(&units[0]) != 2) { return 12; }
+    if (text.compare("abc") != 0 || !text.equals("abc")) { return 13; }
+    if (!text.starts_with("ab") || !text.ends_with("bc")) { return 14; }
+    if (text.find("b") != 1 || text.find("c", 1) != 2 || text.find('c') != 2) { return 15; }
+    if (!wide.equals(L"ab") || !wide.starts_with(L"a") || wide.find(L"b") != 1) { return 16; }
+    if (!deep.equals(&units[0]) || deep.find(&units[0]) != 0) { return 17; }
+
     return 0;
 }
 

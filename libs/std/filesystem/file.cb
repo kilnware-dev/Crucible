@@ -1,5 +1,112 @@
-
+import <std::numbers>;
+import <std::error>;
+import <std::string>;
+import <std::bitfield>;
+import "../platform/main.cb";
 
 namespace std::fs {
-	
+    export enum class mode : u08 {
+        none = 0,
+        read = 1,
+        write = 2,
+        create = 4,
+        truncate = 8
+    };
+}
+
+namespace std {
+    // Opt in using ordinary type specialization, not enum-specific compiler rules.
+    export template<> class bitfield_traits<std::fs::mode> {
+        using underlying_type = u08;
+    }
+}
+
+namespace std::fs {
+    template<mode flags>
+    concept readable { (flags & mode::read) == mode::read; }
+    template<mode flags>
+    concept writable { (flags & mode::write) == mode::write; }
+
+    fn append_closed_file_diagnostic(mut string& message, string_view text) ! allocation_failure | overflow {
+        @message.append(text.data(), text.size()) ?? {
+            case void: yield;
+            default failure: raise $failure;
+        };
+    }
+
+    fn closed_file_error(string_view operation, string_view resource) -> error ! allocation_failure | overflow {
+        mut string message;
+        append_closed_file_diagnostic(@message, operation);
+        append_closed_file_diagnostic(@message, " '");
+        append_closed_file_diagnostic(@message, resource);
+        append_closed_file_diagnostic(@message, "': file is closed");
+        return error($message);
+    }
+
+    template<mode flags>
+    concept valid_mode {
+        ((flags & mode::read) == mode::read) || ((flags & mode::write) == mode::write);
+        ((flags & mode::truncate) != mode::truncate) || ((flags & mode::write) == mode::write);
+        (flags & ~(mode::read | mode::write | mode::create | mode::truncate)) == mode::none;
+    }
+
+    export template<mode flags> requires valid_mode<flags>
+    class file {
+      public:
+        // A path is a length-bounded UTF-8 string; invalid sequences are rejected.
+        fn file(string_view path) ! invalid_path | not_found | permission_denied | interrupted | resource_exhausted | error | allocation_failure | overflow {
+            // Native paths are terminated, so an embedded zero would open a
+            // different resource from the one the caller supplied.
+            for (usize index = 0; index < path.size(); ++index) {
+                if (path.data()[index] == '\0')
+                    raise invalid_path(path, "embedded zero");
+            }
+            mut string& destination = this.resource;
+            @destination.assign(path.data(), path.size()) ?? {
+                case void: yield;
+                default failure: raise $failure;
+            };
+            this.handle = open_native_file(string_view(this.resource), (flags & mode::read) == mode::read,
+                (flags & mode::write) == mode::write, (flags & mode::create) == mode::create,
+                (flags & mode::truncate) == mode::truncate);
+        }
+
+        delete fn file(file& other);
+
+        fn ~file() { @this.close(); }
+
+        // Single transfers: positive short counts are ordinary progress.
+        requires readable<flags>
+        fn read(mut this, mut std::byte* buffer, usize count) -> usize ! not_found | permission_denied | interrupted | resource_exhausted | error | allocation_failure | overflow {
+            if (count == 0) { return 0; }
+            if (this.handle == nullptr) { raise closed_file_error("Read", string_view(this.resource)); }
+            return read_native_file(this.handle, (mut void*)buffer, count, string_view(this.resource));
+        }
+
+        requires writable<flags>
+        fn write(mut this, std::byte* buffer, usize count) -> usize ! not_found | permission_denied | interrupted | resource_exhausted | error | allocation_failure | overflow {
+            if (count == 0) { return 0; }
+            if (this.handle == nullptr) { raise closed_file_error("Write", string_view(this.resource)); }
+            return write_native_file(this.handle, (void*)buffer, count, string_view(this.resource));
+        }
+
+        // Absolute offset, in bytes from the beginning of the file.
+        fn seek(mut this, usize offset) ! not_found | permission_denied | interrupted | resource_exhausted | error | allocation_failure | overflow {
+            if (this.handle == nullptr) { raise closed_file_error("Seek", string_view(this.resource)); }
+            seek_native_file(this.handle, offset, string_view(this.resource));
+        }
+
+        // The owned handle is released at most once. Explicit close is idempotent.
+        fn close(mut this) {
+            if (this.handle == nullptr) { return; }
+            mut void* handle = this.handle;
+            this.handle = nullptr;
+            close_native_file(handle);
+        }
+
+      private:
+        mut void* handle;
+        // Metadata, owned because a borrowed caller view may expire before an I/O failure.
+        string resource;
+    }
 }

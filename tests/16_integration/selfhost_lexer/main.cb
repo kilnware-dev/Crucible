@@ -1,0 +1,85 @@
+include <std>;
+include "../../../src/frontend/identifier.cb";
+include "../../../src/frontend/token.cb";
+include "../../../src/frontend/operator_trie.cb";
+include "../../../src/frontend/keywords.cb";
+include "../../../src/frontend/string_interner.cb";
+include "../../../src/frontend/lexer.cb";
+import <std>;
+import "../../../src/frontend/identifier.cb";
+import "../../../src/frontend/token.cb";
+import "../../../src/frontend/lexer.cb";
+
+fn verify() -> i32 | std::allocation_failure | std::overflow {
+    // Includes keyword boundaries, longest punctuators and byte offsets.
+    frontend::token_buffer a = frontend::lex("fn fnx ->* // hi\n42") ?? frontend::token_buffer;
+    if (a.size() != 5) { return 1; }
+    if (a.data()[0].kind != frontend::token_kind::kw_fn || a.data()[0].offset != 0 || a.data()[0].length != 2) { return 2; }
+    if (a.data()[1].kind != frontend::token_kind::identifier || a.data()[1].offset != 3 || a.data()[1].length != 3) { return 3; }
+    if (a.data()[2].kind != frontend::token_kind::punc_arrowstar || a.data()[2].offset != 7 || a.data()[2].length != 3) { return 4; }
+    if (a.data()[3].kind != frontend::token_kind::number_literal || a.data()[3].offset != 17 || a.data()[3].length != 2) { return 5; }
+    if (a.data()[4].kind != frontend::token_kind::end_of_file || a.data()[4].offset != 19) { return 6; }
+    if (a.data()[0].symbol.valid() || a.data()[2].symbol.valid() || a.data()[4].symbol.valid())
+        return 26;
+    // NUL is data inside the supplied range, and lexing must continue afterwards.
+    frontend::token_buffer b = frontend::lex(std::string_view("a\0b", 3)) ?? frontend::token_buffer;
+    if (b.size() != 4 || b.data()[1].kind != frontend::token_kind::illegal || b.data()[1].offset != 1 || b.data()[2].kind != frontend::token_kind::identifier || b.data()[2].offset != 2) { return 7; }
+    // Invalid escape and unterminated block comment are reported, not skipped.
+    frontend::token_buffer c = frontend::lex("\"\\q\" /*") ?? frontend::token_buffer;
+    if (c.size() != 3 || c.data()[0].kind != frontend::token_kind::illegal || c.data()[0].length != 4 || c.data()[1].kind != frontend::token_kind::illegal || c.data()[1].offset != 5 || c.data()[1].length != 2) { return 8; }
+    frontend::token_buffer d = frontend::lex("0x1.fp2 u8'c' R\"x(hi)x\"") ?? frontend::token_buffer;
+    if (d.size() != 4 || d.data()[0].kind != frontend::token_kind::number_literal || d.data()[1].kind != frontend::token_kind::character_literal || d.data()[2].kind != frontend::token_kind::string_literal) { return 9; }
+    frontend::token_buffer e = frontend::lex("same same -> ->* < <=> <<=") ?? frontend::token_buffer;
+    if (e.size() != 8 || !e.data()[0].symbol.valid() || e.data()[0].symbol != e.data()[1].symbol) { return 10; }
+    if (!e.spelling(e.data()[0].symbol).equals("same")) { return 11; }
+    if (e.data()[2].kind != frontend::token_kind::punc_arrow || e.data()[3].kind != frontend::token_kind::punc_arrowstar || e.data()[4].kind != frontend::token_kind::punc_lchevron || e.data()[5].kind != frontend::token_kind::punc_spaceship || e.data()[6].kind != frontend::token_kind::punc_lchevron_lchevron_equal) { return 12; }
+    // Distinct buffers own independent spellings even when their IDs coincide.
+    if (a.data()[1].symbol != b.data()[0].symbol ||
+        !a.spelling(a.data()[1].symbol).equals("fnx") ||
+        !b.spelling(b.data()[0].symbol).equals("a")) {
+        return 13;
+    }
+    // Growth relocates entries; reverse views must continue borrowing the
+    // allocations of the owned keys. FNV-1a modulo 16 collides for a and q.
+    frontend::token_buffer many = frontend::lex("a q a b c d e f g h i j k l m n o p a q") ?? frontend::token_buffer;
+    frontend::identifier<usize> first = many.data()[0].symbol;
+    frontend::identifier<usize> collision = many.data()[1].symbol;
+    if (collision == first || many.data()[2].symbol != first ||
+        many.data()[18].symbol != first || many.data()[19].symbol != collision) {
+        return 14;
+    }
+    frontend::token_buffer moved = $many;
+    if (!moved.spelling(first).equals("a") || !moved.spelling(collision).equals("q")) {
+        return 24;
+    }
+    std::string_view illegal = b.spelling(b.data()[1].symbol);
+    if (illegal.size() != 1 || illegal.data()[0] != '\0') {
+        return 25;
+    }
+    frontend::token_buffer hash = frontend::lex("#sizeof #ignore #countof #alignof #name >>==") ?? frontend::token_buffer;
+    if (hash.size() != 13) { return 15; }
+    for (usize i = 0; i < 10; i += 2) {
+        if (hash.data()[i].kind != frontend::token_kind::punc_hash || hash.data()[i].length != 1 || hash.data()[i + 1].kind != frontend::token_kind::identifier || hash.data()[i + 1].offset != hash.data()[i].offset + 1) { return 16; }
+    }
+    if (hash.data()[10].kind != frontend::token_kind::punc_rchevron_rchevron_equal || hash.data()[11].kind != frontend::token_kind::punc_equal || hash.data()[12].kind != frontend::token_kind::end_of_file) { return 17; }
+    frontend::token_buffer keywords = frontend::lex("abstract final override alignas catch decltype float goto noexcept throw try typeid volatile Abstract") ?? frontend::token_buffer;
+    if (keywords.size() != 15 || keywords.data()[0].kind != frontend::token_kind::kw_abstract || keywords.data()[1].kind != frontend::token_kind::kw_final || keywords.data()[2].kind != frontend::token_kind::kw_override) { return 18; }
+    for (usize i = 3; i < 14; ++i) { if (keywords.data()[i].kind != frontend::token_kind::identifier) { return 19; } }
+    frontend::token_buffer list_keywords = frontend::lex("initializer_list initializer_listx Initializer_list") ?? frontend::token_buffer;
+    if (list_keywords.size() != 4 ||
+        list_keywords.data()[0].kind != frontend::token_kind::kw_initializer_list ||
+        list_keywords.data()[1].kind != frontend::token_kind::identifier ||
+        list_keywords.data()[2].kind != frontend::token_kind::identifier)
+        return 27;
+    frontend::token_buffer separators = frontend::lex("1'2'3 0xA'B'C") ?? frontend::token_buffer;
+    if (separators.size() != 3 || separators.data()[0].kind != frontend::token_kind::number_literal || separators.data()[0].length != 5 || separators.data()[1].kind != frontend::token_kind::number_literal || separators.data()[1].length != 7) { return 20; }
+    frontend::token_buffer malformed = frontend::lex("1' 0x1. 0b2") ?? frontend::token_buffer;
+    if (malformed.size() != 4) { return 21; }
+    for (usize i = 0; i < 3; ++i) { if (malformed.data()[i].kind != frontend::token_kind::illegal) { return 22; } }
+    frontend::token_buffer lines = frontend::lex("\"a\nb\" R\"tag(a\nb)tag\" \"\"\"a\nb\"\"\"") ?? frontend::token_buffer;
+    if (lines.size() != 4 || lines.data()[0].kind != frontend::token_kind::illegal || lines.data()[1].kind != frontend::token_kind::string_literal || lines.data()[2].kind != frontend::token_kind::string_literal) { return 23; }
+    return 0;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    verify() ?? { case i32 code: return code; default: return 100; };
+}

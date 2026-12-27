@@ -9,6 +9,7 @@ struct MemberAccess {
     Expression::ID object;
     IdentifierTable::Symbol member;
     bool indirect{};
+    Expression::ID name_expression{};
 };
 
 struct Subscript {

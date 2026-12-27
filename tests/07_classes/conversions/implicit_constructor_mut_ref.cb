@@ -1,0 +1,3 @@
+class Box { implicit fn Box(i32 value) {} }
+fn consume(mut Box& value) {}
+fn main(i32 argc, char** argv) -> i32 { mut i32 n = 1; consume(@n); return 0; }

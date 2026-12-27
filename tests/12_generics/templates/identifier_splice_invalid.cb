@@ -1,0 +1,5 @@
+template<char* binding> class option { i32 #identifier(binding); }
+fn main(i32 argc, char** argv) -> i32 {
+    option<"return"> value;
+    return 0;
+}

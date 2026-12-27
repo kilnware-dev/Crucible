@@ -1,0 +1,20 @@
+[hash_map]
+source = "main.cb"
+run = { exit = 0 }
+basis = "implementation"
+
+[default_policy]
+source = "default_policy.cb"
+run = { exit = 0 }
+
+[initializer_list]
+source = "initializer_list.cb"
+run = { exit = 0 }
+
+[initializer_list_noncopyable]
+source = "initializer_list_noncopyable.cb"
+reject = { code = "CAT1006", message = "implicit copy is unavailable" }
+
+[initializer_list_copy_failure]
+source = "initializer_list_copy_failure.cb"
+run = { exit = 0 }

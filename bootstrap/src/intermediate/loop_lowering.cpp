@@ -18,6 +18,14 @@ core::Result<void> ast_lowerer::lower_for_statement(FunctionBuild& build, fronte
             return std::unexpected(variable_type.error());
         }
 
+        // A declared for initializer establishes its object before ending
+        // the initializer's full expression.
+        struct InitializerExpression {
+            FunctionBuild& build;
+            bool full;
+            explicit InitializerExpression(FunctionBuild& state) : build(state), full(state.expression_depth++ == 0) {}
+            ~InitializerExpression() { --build.expression_depth; }
+        } receiving_expression(build);
         auto initial_value = lower_expression(build, loop.initializer, *variable_type);
         if (!initial_value) {
             build.scopes.pop_back();
@@ -28,6 +36,14 @@ core::Result<void> ast_lowerer::lower_for_statement(FunctionBuild& build, fronte
         if (!local) {
             build.scopes.pop_back();
             return std::unexpected(local.error());
+        }
+        if (receiving_expression.full && !build.expression_temporaries.empty() &&
+            build.function.blocks.at(build.current_block.index()).terminator.kind == Function::BasicBlock::Terminator::Kind::None) {
+            auto cleanup = cleanup_expression_temporaries(build, statement_id.span, true);
+            if (!cleanup) {
+                build.scopes.pop_back();
+                return cleanup;
+            }
         }
 
     } else if (loop.initializer.kind) {
@@ -64,7 +80,7 @@ core::Result<void> ast_lowerer::lower_for_statement(FunctionBuild& build, fronte
         .kind = *condition ? Function::BasicBlock::Terminator::Kind::ConditionalBranch : Function::BasicBlock::Terminator::Kind::Branch,
         .condition = *condition, .target = body_block, .alternate_target = exit_block, .span = statement_id.span};
 
-    build.loop_targets.push_back({exit_block, increment_block, build.scopes.size()});
+    build.loop_targets.push_back({exit_block, increment_block, build.scopes.size(), false, {}, build.expression_temporaries.size()});
     build.current_block = body_block;
     build.function.has_return = false;
     auto body_result = lower_statement(build, loop.body);
@@ -127,7 +143,7 @@ core::Result<void> ast_lowerer::lower_while_statement(FunctionBuild& build, fron
     build.function.blocks.at(build.current_block.index()).terminator = Function::BasicBlock::Terminator{
         .kind = Function::BasicBlock::Terminator::Kind::ConditionalBranch,
         .condition = *condition, .target = body_block, .alternate_target = exit_block, .span = statement_id.span};
-    build.loop_targets.push_back({exit_block, condition_block, build.scopes.size()});
+    build.loop_targets.push_back({exit_block, condition_block, build.scopes.size(), false, {}, build.expression_temporaries.size()});
     build.current_block = body_block;
     build.function.has_return = false;
     auto body_result = lower_statement(build, loop.body);

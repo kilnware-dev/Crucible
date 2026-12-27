@@ -23,3 +23,7 @@ run = { exit = 0 }
 [shared_destruction]
 source = "shared_destruction.cb"
 run = { exit = 0, stdout = "global\nmain done\nsecond\nfirst\nglobal\n" }
+
+[fallible_shared]
+source = "fallible_shared.cb"
+run = { exit = 0, stdout = "attempt\nattempt\nconstructed\nmain done\ndestroyed\n" }

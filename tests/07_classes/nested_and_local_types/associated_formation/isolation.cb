@@ -1,0 +1,10 @@
+include "api.cb";
+include "owner.cb";
+include "provider.cb";
+include "visible_call.cb";
+include "hidden_call.cb";
+import "visible_call.cb";
+import "hidden_call.cb";
+fn main(i32 argc, char** argv) -> i32 {
+    return visible_call() + hidden_call() - 84;
+}

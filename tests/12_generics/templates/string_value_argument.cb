@@ -1,0 +1,33 @@
+meta const char* named = "lex";
+meta const char* alias = named;
+template<char* text> class label { fn get(this) -> char* { return text; } }
+template<char* text> fn get_label() -> char* { return text; }
+fn check(label<"lex">& value) -> char* { return value.get(); }
+fn distinct(label<"a">& value) -> i32 { return 1; }
+fn distinct(label<"a\0b">& value) -> i32 { return 2; }
+fn distinct(label<"">& value) -> i32 { return 3; }
+fn distinct(label<"\0">& value) -> i32 { return 4; }
+template<char*... names> class labels { fn second(this) -> char* { return names[1]; } }
+class receiver { template<char* name> fn get(this) -> char* { return name; } }
+fn main(i32 argc, char** argv) -> i32 {
+    label<"\154ex"> escaped;
+    label<alias> named_label;
+    char* first = check(escaped);
+    char* second = check(named_label);
+    if (first[0] != 'l' || first[1] != 'e' || second[2] != 'x' || second[3] != (char)0) { return 1; }
+    label<"a"> a;
+    label<"a\0b"> b;
+    label<""> empty;
+    label<"\0"> explicit_zero;
+    if (distinct(a) != 1 || distinct(b) != 2 || distinct(empty) != 3 || distinct(explicit_zero) != 4) { return 2; }
+    char* embedded = b.get();
+    char* ordinary = "a\0b";
+    if (embedded[0] != 'a' || embedded[1] != (char)0 || embedded[2] != 'b' || embedded[3] != (char)0 || ordinary[2] != 'b') { return 3; }
+    labels<"first", "second"> pair;
+    char* packed = pair.second();
+    char* templated = get_label<"hello">();
+    receiver object;
+    char* member = object.get<"member">();
+    if (packed[0] != 's' || templated[0] != 'h' || member[0] != 'm' || alias[0] != 'l') { return 4; }
+    return 0;
+}

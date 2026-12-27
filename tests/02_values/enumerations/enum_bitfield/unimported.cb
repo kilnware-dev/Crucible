@@ -1,0 +1,9 @@
+include "api.cb";
+include "values.cb";
+include "optin.cb";
+import "api.cb";
+import "values.cb";
+fn main(i32 argc, char** argv) -> i32 {
+    discard access_mode::read | access_mode::write;
+    return 0;
+}

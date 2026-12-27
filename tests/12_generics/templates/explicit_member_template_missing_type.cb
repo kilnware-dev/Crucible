@@ -1,0 +1,7 @@
+class holder {
+    template<typename value_t> fn value(this, value_t number) -> i32 { return 1; }
+}
+fn main(i32 argc, char** argv) -> i32 {
+    holder target;
+    return target.value<>(7);
+}

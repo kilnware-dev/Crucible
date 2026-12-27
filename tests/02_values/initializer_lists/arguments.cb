@@ -1,0 +1,40 @@
+mut i32 trace = 0;
+
+fn tick(i32 value) -> i32 {
+    trace = trace * 10 + value;
+    return value;
+}
+
+fn first(initializer_list<i32> values, i32 tail) -> i32 {
+    if (values.size() != 2) { return 100; }
+    return values.data()[0] + values.data()[1] + tail;
+}
+
+fn last(i32 head, initializer_list<i32> values) -> i32 {
+    if (values.size() != 2) { return 100; }
+    return head + values.data()[0] + values.data()[1];
+}
+
+fn empty(initializer_list<i32> values) -> bool {
+    return values.size() == 0 && values.data() == nullptr;
+}
+
+class total {
+    i32 value;
+    fn total(initializer_list<i32> values) : this.value = 0 {
+        for (usize index = 0; index < values.size(); ++index) {
+            this.value += values.data()[index];
+        }
+    }
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    if (first({tick(1), tick(2)}, tick(3)) != 6 || trace != 123) { return 1; }
+    trace = 0;
+    if (last(tick(1), {tick(2), tick(3)}) != 6 || trace != 123) { return 2; }
+    if (!empty({})) { return 3; }
+    total direct({4, 5});
+    total expression = total({6, 7});
+    if (direct.value != 9 || expression.value != 13) { return 4; }
+    return 0;
+}

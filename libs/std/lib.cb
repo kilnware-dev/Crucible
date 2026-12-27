@@ -1,4 +1,5 @@
 import <std::error>;
+import <std::string>;
 import "platform/main.cb";
 
 namespace std {
@@ -23,7 +24,7 @@ namespace std {
             };
             if (this.handle == nullptr) {
                 switch (status) {
-                    case library_open_error::not_found: raise not_found();
+                    case library_open_error::not_found: raise not_found(path);
                     case library_open_error::permission_denied: raise permission_denied(path);
                     case library_open_error::invalid_format: raise invalid_format();
                     case library_open_error::incompatible_architecture: raise incompatible_architecture();
@@ -42,10 +43,13 @@ namespace std {
         }
 
         template<typename proc_t>
-        fn get_address(this, mut proc_t*& output, char* name) -> void | not_found {
+        fn get_address(this, mut proc_t*& output, char* name) -> void | not_found | allocation_failure | overflow {
             var address = library_address(this.handle, name);
             if (address == nullptr) {
-                return not_found();
+                return not_found(name) ?? {
+                    case allocation_failure failure: return failure;
+                    case overflow failure: return failure;
+                };
             }
             output = (proc_t*)address;
         }

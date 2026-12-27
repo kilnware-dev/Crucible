@@ -1,0 +1,4 @@
+import "api.cb";
+import "values.cb";
+export template<> class traits<access_mode> { using representation = u08; }
+export template<> class traits<other_mode> { using representation = u08; }

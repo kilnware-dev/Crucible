@@ -1,5 +1,6 @@
 include <std>;
 import <std::thread>;
+import <std::error>;
 fn unrequested() -> std::stop_token ! std::allocation_failure {
     std::stop_source source;
     return source.get_token();

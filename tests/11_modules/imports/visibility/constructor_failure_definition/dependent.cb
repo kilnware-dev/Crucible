@@ -1,0 +1,8 @@
+include "api.cb";
+import "api.cb";
+class Problem {}
+fn run() ! var { Box<Problem> box; }
+fn main(i32 argc, char** argv) -> i32 {
+    run() ?? { raise default: return 1; };
+    return 0;
+}

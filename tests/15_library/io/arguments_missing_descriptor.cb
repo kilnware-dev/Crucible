@@ -1,0 +1,14 @@
+include <std>;
+import <std::cli>;
+import <std::error>;
+import <std::string_view>;
+using present_flag = std::cli::flag<bool, "--present", "present">;
+fn bad(usize argc, char** argv) ! std::cli::unknown_option | std::cli::duplicate_option | std::cli::duplicate_descriptor | std::cli::missing_argument | std::cli::unexpected_argument | std::error | std::allocation_failure | std::overflow {
+    std::cli::command<present_flag> command(argc, argv);
+    discard command.absent;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    if (argc < 0) { return 1; }
+    bad((usize)argc, argv) ?? { default: return 1; };
+    return 0;
+}

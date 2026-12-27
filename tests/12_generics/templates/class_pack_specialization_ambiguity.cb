@@ -1,0 +1,4 @@
+template<typename... T> class choice;
+template<typename H, typename... T> class choice<H, H, T...> {};
+template<typename H, typename K, typename... T> class choice<H, K*, T...> {};
+fn main(i32 argc, char** argv) -> i32 { choice<i32*,i32*,f32> ambiguous; return 0; }

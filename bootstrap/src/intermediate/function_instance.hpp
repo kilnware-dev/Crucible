@@ -29,6 +29,7 @@ struct FunctionBuild {
         usize scope_depth{};
         bool switch_target {};
         Function::BasicBlock::ID fallthrough_target;
+        usize expression_temporary_floor{};
     };
 
     Function function;
@@ -36,21 +37,25 @@ struct FunctionBuild {
     bool deduce_lambda_result{};
     bool deduced_lambda_result{};
     usize expression_depth{};
+    usize expression_temporary_floor{};
     // Scope index of each active associated receiver, innermost last.
     struct AssociatedScope {
         usize index;
         bool permits_exit;
     };
     std::vector<AssociatedScope> associated_scopes;
-    struct LambdaTemporary {
+    struct ExpressionTemporary {
         Type type;
         Value::ID pointer_slot;
         Value::ID active_flag;
+        usize scope_depth{};
+        usize binding_count{};
     };
-    std::vector<LambdaTemporary> lambda_temporaries;
+    std::vector<ExpressionTemporary> expression_temporaries;
     std::unordered_map<Value::ID, Value::ID, Value::ID::Hash> associated_temporaries;
     std::vector<Type> failure_types;
     std::vector<Type>* failure_probe {};
+    bool terminate_escaping_failure{};
     bool infer_failures {};
     std::vector<Type>* result_probe {};
     bool infer_results {};
@@ -71,6 +76,8 @@ struct FunctionBuild {
     std::unordered_set<Value::ID, Value::ID::Hash> raised_outcomes;
     // Successful value construction keeps its original designation.
     std::unordered_map<Value::ID, Value::ID, Value::ID::Hash> construction_storage;
+    struct PreferredConstruction { SourceSpan span; Type type; Value::ID address; };
+    std::optional<PreferredConstruction> preferred_construction;
     // Loads of existing objects are designations converted to values, not newly
     // constructed temporaries. Check the copy rule only at ownership boundaries.
     std::unordered_map<Value::ID, Value::ID, Value::ID::Hash> designated_values;
@@ -83,6 +90,8 @@ struct FunctionBuild {
     std::unordered_map<Value::ID, Type, Value::ID::Hash> value_types;
     std::vector<frontend::ast::TemplateParameterList::Parameter> template_parameters;
     std::vector<instantiation::TemplateArgument> template_arguments;
+    // Stable lexical expansion identity, including repeated equal pack elements.
+    std::vector<std::pair<IdentifierTable::Symbol, usize>> meta_expansion_path;
     frontend::ast::decl::Class::ID owner_class;
     std::vector<std::pair<IdentifierTable::Symbol, bool>> mutabilities;
     bool readonly_receiver{};

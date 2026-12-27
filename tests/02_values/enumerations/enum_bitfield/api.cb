@@ -1,0 +1,16 @@
+export template<typename T> class traits {}
+export template<typename T> concept bitfield { typename traits<T>::representation; }
+export template<typename T> requires bitfield<T>
+fn operator|(T left, T right) -> T {
+    return (T)((traits<T>::representation)left | (traits<T>::representation)right);
+}
+export template<typename T> requires bitfield<T>
+fn operator&(T left, T right) -> T {
+    return (T)((traits<T>::representation)left & (traits<T>::representation)right);
+}
+export template<typename T> requires bitfield<T>
+fn operator^(T left, T right) -> T {
+    return (T)((traits<T>::representation)left ^ (traits<T>::representation)right);
+}
+export template<typename T> requires bitfield<T>
+fn operator~(T value) -> T { return (T)~(traits<T>::representation)value; }

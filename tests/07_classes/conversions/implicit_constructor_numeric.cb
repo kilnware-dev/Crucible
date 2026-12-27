@@ -1,0 +1,13 @@
+class Box {
+    i32 value;
+    implicit fn Box(i32 number) { this.value = number; }
+    fn get(this) -> i32 { return this.value; }
+}
+fn consume(Box box) -> i32 { return box.get(); }
+fn make() -> Box { return 7; }
+fn main(i32 argc, char** argv) -> i32 {
+    Box b = 8;
+    if (b.get() != 8 || consume(9) != 9) { return 1; }
+    Box c = make();
+    return c.get() - 7;
+}

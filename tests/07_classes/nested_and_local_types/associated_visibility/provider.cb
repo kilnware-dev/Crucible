@@ -1,0 +1,2 @@
+import "owner.cb";
+export class alias::parser {}

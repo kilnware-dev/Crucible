@@ -1,0 +1,18 @@
+include <std>;
+import <std::cli>;
+import <std::string_view>;
+class unsupported_failure {}
+class invalid_value {}
+class invalid_value::parser {
+    fn parse(this, std::string_view text) -> invalid_value | unsupported_failure {
+        return unsupported_failure();
+    }
+}
+fn main(i32 argc, char** argv) -> i32 {
+    if (argc < 0)
+        return 1;
+    std::cli::command<std::cli::positional<invalid_value, "number">> argument((usize)argc, argv) ?? {
+        default: return 1;
+    };
+    return 0;
+}

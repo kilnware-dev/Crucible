@@ -13,3 +13,23 @@ run = { exit = 0 }
 [capturing_default_rejected]
 source = "capturing_default_rejected.cb"
 reject = "CAT1006"
+
+[inferred_callable]
+source = "inferred_callable.cb"
+run = { exit = 0 }
+
+[inferred_closure_identity]
+source = "inferred_closure_identity.cb"
+run = { exit = 0 }
+
+[contextual_deduction]
+source = "contextual_deduction.cb"
+run = { exit = 0 }
+
+[untyped_numeric_deduction_reject]
+source = "untyped_numeric_deduction_reject.cb"
+reject = "CAT1006"
+
+[untyped_expression_deduction_reject]
+source = "untyped_expression_deduction_reject.cb"
+reject = "CAT1006"

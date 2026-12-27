@@ -20,6 +20,10 @@ class NativeMangler {
                     out += ":0x";
                     constexpr char hex[] = "0123456789abcdef";
                     for (auto byte : arg.value) { out += hex[byte >> 4]; out += hex[byte & 15]; }
+                    if (arg.pointer) {
+                        out += arg.pointer->null ? ":null" : ":string:";
+                        for (unsigned char byte : arg.pointer->code_units) { out += hex[byte >> 4]; out += hex[byte & 15]; }
+                    }
                 }
             }
         }
@@ -31,7 +35,9 @@ public:
         const auto* def = program.find(t.class_type);
         if (!def) return "<unresolved>";
         std::string out;
-        if (def->array_element.class_type) {
+        if (def->initializer_list_element.class_type) {
+            out = "initializer_list<" + type(def->initializer_list_element) + ">";
+        } else if (def->array_element.class_type) {
             out = "array<" + std::to_string(def->array_count) + ";" + type(def->array_element) + ">";
         } else if (def->result_type) {
             out = def->failure_transport ? "failure<" : "result<";

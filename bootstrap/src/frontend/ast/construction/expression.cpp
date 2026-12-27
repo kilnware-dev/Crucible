@@ -12,6 +12,38 @@ std::vector<Expression::ID> ast_builder::build_state::build_arguments(syntax_nod
 Expression::ID ast_builder::build_state::build_expression(syntax_node::ID node_id) {
     auto match = tree.children(node_id);
     const auto expression_rule = tree.get(node_id).kind;
+    const auto materialize_call_arguments = [&](expr::Call& call, syntax_node::ID name) {
+        if (tree.get(name).kind != syntax_kind::template_type) return;
+        auto specialization = tree.children(name);
+        call.explicit_template_list = true;
+        if (specialization.size() == 3) return;
+        auto args = template_arguments(specialization.at(2).id);
+        if (!args) throw std::logic_error("validated explicit template arguments became invalid");
+        for (auto& argument : *args)
+            call.explicit_arguments.push_back(materialize_type(
+                qualify_type(argument, active_type_scope, active_type_parameters), active_type_parameters));
+    };
+    const auto materialize_dependent_owner = [&](expr::Call& call, IdentifierTable::Symbol name, syntax_node::ID name_node) {
+        const std::string spelling(sources.identifier_table().find(name));
+        const auto qualifier_end = spelling.find("::");
+        if (qualifier_end == std::string::npos) return;
+        const auto member_end = spelling.find("::", qualifier_end + 2);
+        if (member_end != std::string::npos && spelling.find("::", member_end + 2) != std::string::npos) return;
+        const auto qualifier = sources.identifier_table().intern(spelling.substr(0, qualifier_end));
+        if (!is_type_parameter(qualifier, active_type_parameters)) return;
+        planned_type owner{};
+        owner.kind = Token::Kind::identifier;
+        owner.name = qualifier;
+        if (member_end != std::string::npos)
+            owner.member_type = sources.identifier_table().intern(spelling.substr(qualifier_end + 2, member_end - qualifier_end - 2));
+        const auto& qualifier_token = tokens[tree.position(tree.get(name_node).begin).token_index];
+        owner.span = SourceSpan{qualifier_token.offset, qualifier_token.length, source_id};
+        call.type_owner = materialize_type(owner, active_type_parameters);
+        call.source_name = sources.identifier_table().intern(spelling.substr(
+            (member_end == std::string::npos ? qualifier_end : member_end) + 2));
+        call.unqualified_name = {};
+        call.lookup_scope.clear();
+    };
     if (expression_rule == syntax_kind::associated_block) {
         auto operand = build_expression(match.at(0).id);
         auto body = plan_block(match.at(1).id);
@@ -108,7 +140,7 @@ Expression::ID ast_builder::build_state::build_expression(syntax_node::ID node_i
     }
     if (expression_rule == syntax_kind::countof_expression) {
         const auto name = tokens[tree.position(match.at(2).begin()).token_index].text;
-        return context.expressions.emplace<expr::CountOf>(span_of(node_id), expr::CountOf{name});
+        return context.expressions.emplace<expr::CountOf>(span_of(node_id), expr::CountOf{meta_type_name(name)});
     }
     if (expression_rule == syntax_kind::type_query_expression) {
         const auto head = match.front().value.terminal;
@@ -235,15 +267,26 @@ Expression::ID ast_builder::build_state::build_expression(syntax_node::ID node_i
                 span_of(node_id), expr::Reference{sources.identifier_table().intern("this")});
         }
         const usize member_index = tree.position(match.back().begin()).token_index;
-        mark_token(member_index, SK::property);
+        Expression::ID name_expression{};
+        IdentifierTable::Symbol name{};
+        if (tree.get(match.back().id).kind == syntax_kind::identifier_splice) {
+            name_expression = build_expression(tree.children(match.back().id).at(2).id);
+        } else {
+            mark_token(member_index, SK::property);
+            name = tokens[member_index].text;
+        }
         const Expression::ID member = context.expressions.emplace<expr::MemberAccess>(span_of(node_id),
-            expr::MemberAccess{object, tokens[member_index].text, match.at(1).value.terminal == Token::Kind::punc_arrow});
+            expr::MemberAccess{object, name, match.at(1).value.terminal == Token::Kind::punc_arrow, name_expression});
         return member;
     }
     if (expression_rule == syntax_kind::subscript_expression) {
         const Expression::ID object = build_expression(match.front().id);
         const Expression::ID index = build_expression(match.at(2).id);
         return context.expressions.emplace<expr::Subscript>(span_of(node_id), expr::Subscript{object, index});
+    }
+    if (expression_rule == syntax_kind::initializer_list) {
+        return context.expressions.emplace<expr::InitializerList>(span_of(node_id),
+            expr::InitializerList{build_arguments(match.at(1).id)});
     }
     if (expression_rule == syntax_kind::arguments) {
         return {};
@@ -254,6 +297,7 @@ Expression::ID ast_builder::build_state::build_expression(syntax_node::ID node_i
         expr::Call call{};
         call.type_owner = materialize_type(qualify_type(*owner, active_type_scope, active_type_parameters), active_type_parameters);
         call.source_name = tokens[tree.position(match.at(2).begin()).token_index].text;
+        materialize_call_arguments(call, match.at(2).id);
         call.arguments = build_arguments(match.at(4).id);
         return context.expressions.emplace<expr::Call>(span_of(node_id), std::move(call));
     }
@@ -272,15 +316,9 @@ Expression::ID ast_builder::build_state::build_expression(syntax_node::ID node_i
             auto name = qualified_symbol(specialization.at(0).id);
             mark_child(specialization.at(0), SK::function);
             expr::Call call{qualify_symbol(name, active_namespace_prefix), {}, std::move(arguments), {}, false, {}, name};
-            call.explicit_template_list = true;
             call.lookup_scope = active_namespace_prefix;
-            if (specialization.size() != 3) {
-                auto args = template_arguments(specialization.at(2).id);
-                if (!args) throw std::logic_error("invalid explicit template argument");
-                for (auto& argument : *args)
-                    call.explicit_arguments.push_back(materialize_type(
-                        qualify_type(argument, active_type_scope, active_type_parameters), active_type_parameters));
-            }
+            materialize_call_arguments(call, match.front().id);
+            materialize_dependent_owner(call, name, specialization.at(0).id);
             return context.expressions.emplace<expr::Call>(span_of(node_id), std::move(call));
         }
         IdentifierTable::Symbol call_name = local_type_name(qualified_symbol(match.at(0).id), span_of(node_id));
@@ -288,12 +326,13 @@ Expression::ID ast_builder::build_state::build_expression(syntax_node::ID node_i
         for (const planned_template_parameter& parameter : active_type_parameters) {
             if (parameter.kind == TemplateParameterList::Parameter::Kind::Type && parameter.name == call_name) {
                 return context.expressions.emplace<expr::Call>(span_of(node_id),
-                    expr::Call{call_name, {}, std::move(arguments)});
+                    expr::Call{meta_type_name(call_name), {}, std::move(arguments)});
             }
         }
         expr::Call call{qualify_symbol(call_name, active_namespace_prefix), {},
                        std::move(arguments), {}, false, {}, call_name};
         call.lookup_scope = active_namespace_prefix;
+        materialize_dependent_owner(call, call_name, match.at(0).id);
         return context.expressions.emplace<expr::Call>(span_of(node_id), std::move(call));
     }
     if (expression_rule == syntax_kind::member_call) {
@@ -322,6 +361,7 @@ Expression::ID ast_builder::build_state::build_expression(syntax_node::ID node_i
         const usize name_index = tree.position(match.at(name_capture).begin()).token_index;
         mark_token(name_index, SK::method);
         expr::Call call{tokens[name_index].text, {}, std::move(arguments), receiver, mutable_call};
+        materialize_call_arguments(call, match.at(name_capture).id);
         call.indirect_receiver = match.at(receiver_capture + 1).value.terminal == Token::Kind::punc_arrow;
         return context.expressions.emplace<expr::Call>(span_of(node_id), std::move(call));
     }

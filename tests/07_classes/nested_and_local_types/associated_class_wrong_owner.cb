@@ -1,0 +1,9 @@
+template<typename T> class view {}
+using narrow = view<char>;
+using wide = view<wchar>;
+class narrow::parser {}
+template<typename T> fn test() { T::parser value; }
+fn main(i32 argc, char** argv) -> i32 {
+    test<wide>();
+    return 0;
+}

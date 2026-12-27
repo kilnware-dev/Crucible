@@ -1,0 +1,44 @@
+include <std>;
+import <std>;
+
+// A deliberately constant hash forces collisions at every table capacity.
+class collision_policy {
+    fn hash(this, i32& key) -> usize { return 1; }
+    fn equal(this, i32& left, i32& right) -> bool { return left == right; }
+}
+
+fn exercise() -> i32 | std::allocation_failure | std::overflow {
+    std::hash_map<i32, i32, collision_policy> values;
+    i32 absent = -1;
+    values.find(absent) ?? {
+        case i32&: return 1;
+        case void: yield;
+    };
+    for (i32 i = 0; i < 40; ++i) { @values.insert_or_assign(i, i * 2) ?? void; }
+    if (values.size() != 40) { return 2; }
+    for (i32 i = 0; i < 40; ++i) {
+        values.find(i) ?? {
+            case i32& value: { if (value != i * 2) { return 3; } yield; }
+            case void: return 4;
+        };
+    }
+    @values.insert_or_assign(10, 123) ?? void;
+    if (values.size() != 40) { return 5; }
+    i32 key = 10;
+    @values.find(key) ?? {
+        case mut i32& value: { if (value != 123) { return 6; } value = 456; yield; }
+        case void: return 7;
+    };
+    values.find(key) ?? {
+        case i32& value: { if (value != 456) { return 8; } yield; }
+        case void: return 9;
+    };
+    values.find(absent) ?? {
+        case i32&: return 10;
+        case void: yield;
+    };
+    return 0;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    exercise() ?? { case i32 code: return code; default: return 100; };
+}

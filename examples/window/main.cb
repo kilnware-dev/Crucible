@@ -1,6 +1,29 @@
+
 include <std>;
+
 import <std::desktop>;
 
-fn main() -> i32 {
+
+fn main(i32 argc, char** argv) -> i32 {
+    std::vector<i32> foo;
+    std::desktop::init() ?? {
+        case void: yield;
+        default: return 1;
+    };
+
+    std::desktop::window window("Title", 1280, 720) ?? {
+        case std::desktop::creation_failed: return 2;
+        default: return 1;
+    };
+
+    while (true) {
+        std::desktop::poll_events();
+    }
+    
+    discard $#identifier("window");;
+
+    
+
+    // window deconstructs
     return 0;
 }

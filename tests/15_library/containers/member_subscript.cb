@@ -1,0 +1,82 @@
+include <std>;
+import <std>;
+
+class inner {
+    std::vector<i32> values;
+    fn add(mut this, i32 value) -> void | std::allocation_failure | std::overflow {
+        @this.values.push_back(value) ?? void;
+    }
+}
+class outer {
+    inner item;
+    fn add(mut this, i32 value) -> void | std::allocation_failure | std::overflow {
+        @this.item.add(value) ?? void;
+    }
+    fn at(auto this, usize index) -> auto(this) i32& ! std::out_of_range {
+        auto(this) i32& value = this.item.values[index] ?? {
+            case std::out_of_range failure: raise failure;
+        };
+        return @value;
+    }
+}
+
+class raw_holder {
+    i32[2] values;
+}
+fn observe(mut raw_holder& holder, mut i32& calls) -> mut raw_holder& {
+    calls = calls + 1;
+    return @holder;
+}
+
+// A nested overload or function call may produce an owned receiver rather
+// than a reference. Its temporary must survive the outer subscript exactly
+// through the full expression, then be destroyed once.
+class owned_slot {
+    i32 seed;
+    mut i32* drops;
+    fn owned_slot(i32 seed, mut i32* drops)
+        : this.seed = seed, this.drops = drops {}
+    fn operator[](this, usize index) -> i32 { return this.seed + (i32)index; }
+    fn ~owned_slot() { *this.drops = *this.drops + 1; }
+}
+class slot_factory {
+    mut i32* drops;
+    fn slot_factory(mut i32* drops) : this.drops = drops {}
+    fn operator[](this, usize index) -> owned_slot { return owned_slot((i32)index, this.drops); }
+}
+fn make_slot(mut i32& calls, mut i32* drops) -> owned_slot {
+    calls = calls + 1;
+    return owned_slot(40, drops);
+}
+
+fn exercise() -> i32 | std::allocation_failure | std::overflow | std::out_of_range {
+    mut outer object;
+    @object.add(7) ?? void;
+    i32& read = object.at(0) ?? { case std::out_of_range failure: return failure; };
+    if (read != 7) { return 1; }
+    mut i32& write = @object.at(0) ?? { case std::out_of_range failure: return failure; };
+    write = 11;
+    i32& changed = object.at(0) ?? { case std::out_of_range failure: return failure; };
+    if (changed != 11) { return 2; }
+    mut raw_holder holder;
+    mut i32 calls = 0;
+    holder.values[0] = 13;
+    if (observe(@holder, @calls).values[0] != 13 || calls != 1) { return 3; }
+    observe(@holder, @calls).values[1] = 17;
+    if (holder.values[1] != 17 || calls != 2) { return 4; }
+    mut i32 drops = 0;
+    slot_factory factory(&drops);
+    if (factory[3][4] != 7) { return 6; }
+    if (drops != 1) { return 7; }
+    mut i32 created = 0;
+    if (make_slot(@created, &drops)[2] != 42) { return 8; }
+    if (created != 1 || drops != 2) { return 9; }
+    if (factory[12].seed != 12) { return 10; }
+    if (drops != 3) { return 11; }
+    discard object.at(1) ?? { case std::out_of_range: return 0; };
+    return 5;
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    exercise() ?? { case i32 code: return code; default: return 100; };
+}

@@ -1,0 +1,33 @@
+namespace std {
+    // A scoped enum opts in by specializing this trait with its actual
+    // underlying integer type. The trait must name that exact representation;
+    // these operations preserve its width and return the same nominal enum.
+    export template<typename enum_t>
+    class bitfield_traits {}
+
+    export template<typename enum_t>
+    concept bitfield_enum {
+        typename bitfield_traits<enum_t>::underlying_type;
+    }
+
+}
+
+export template<typename enum_t> requires std::bitfield_enum<enum_t>
+fn operator|(enum_t left, enum_t right) -> enum_t {
+    return (enum_t)((std::bitfield_traits<enum_t>::underlying_type)left | (std::bitfield_traits<enum_t>::underlying_type)right);
+}
+
+export template<typename enum_t> requires std::bitfield_enum<enum_t>
+fn operator&(enum_t left, enum_t right) -> enum_t {
+    return (enum_t)((std::bitfield_traits<enum_t>::underlying_type)left & (std::bitfield_traits<enum_t>::underlying_type)right);
+}
+
+export template<typename enum_t> requires std::bitfield_enum<enum_t>
+fn operator^(enum_t left, enum_t right) -> enum_t {
+    return (enum_t)((std::bitfield_traits<enum_t>::underlying_type)left ^ (std::bitfield_traits<enum_t>::underlying_type)right);
+}
+
+export template<typename enum_t> requires std::bitfield_enum<enum_t>
+fn operator~(enum_t value) -> enum_t {
+    return (enum_t)~(std::bitfield_traits<enum_t>::underlying_type)value;
+}

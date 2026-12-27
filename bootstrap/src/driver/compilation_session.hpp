@@ -96,6 +96,8 @@ struct CompileRequest {
     bool semantic_highlighting{};
     frontend::SourceFileTable::LexicalCaches* lexical_caches{};
     ParseCache* parse_cache{};
+    // The target being checked, without requesting artifact emission.
+    std::optional<backend::ArtifactKind> validation_target;
 };
 
 struct CompilationResult {

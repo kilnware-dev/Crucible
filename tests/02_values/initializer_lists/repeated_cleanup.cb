@@ -1,0 +1,39 @@
+mut i32 trace = 0;
+mut i32 completed = 0;
+
+class rejected {}
+
+class element {
+    i32 number;
+    fn element(i32 number) ! rejected : this.number = number {
+        trace = trace * 10 + number;
+        if (number == 2) raise rejected();
+    }
+    fn ~element() {
+        trace = trace * 10 + this.number;
+    }
+}
+
+fn receive(initializer_list<element> values) {
+    trace = trace * 10 + 9;
+}
+
+fn exercise() ! rejected {
+    for (i32 iteration = 0; iteration < 4; ++iteration) {
+        trace = 0;
+        i32 second = 4;
+        if (iteration == 2) second = 2;
+        receive({element(1), element(second)});
+        if (trace != 14941) return;
+        ++completed;
+    }
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    exercise() ?? {
+        case rejected:
+            if (completed == 2 && trace == 121) return 0;
+            return 1;
+    };
+    return 2;
+}

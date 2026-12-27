@@ -1,0 +1,21 @@
+namespace frontend {
+    export template<typename storage_t>
+    class identifier {
+      public:
+        fn identifier() : this.index = 0 {}
+        fn identifier(storage_t index) : this.index = index {}
+
+        fn valid(this) -> bool { return this.index != 0; }
+        fn value(this) -> storage_t { return this.index; }
+
+        fn operator==(this, identifier<storage_t>& other) -> bool {
+            return this.index == other.index;
+        }
+        fn operator!=(this, identifier<storage_t>& other) -> bool {
+            return this.index != other.index;
+        }
+
+      private:
+        storage_t index;
+    }
+}

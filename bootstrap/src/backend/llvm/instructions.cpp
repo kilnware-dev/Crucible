@@ -1,3 +1,4 @@
+#include "frontend/narrow_string.hpp"
 #include "core/integer_literal.hpp"
 #include "intermediate/native_symbol.hpp"
 #include <set>
@@ -91,7 +92,31 @@ core::Result<llvm::Value*> llvm_lowerer::lower_instruction(const intermediate::F
         return llvm::Constant::getNullValue(type);
     }
     if (instruction.kind == intermediate::Function::Instruction::Kind::String) {
-        const std::string value = decode_string_literal(instruction.string_literal);
+        if (instruction.pointer_constant) {
+            const auto& literal = *instruction.pointer_constant;
+            if (auto found = pointer_literals.find(literal); found != pointer_literals.end()) return found->second;
+            auto* object = builder.CreateGlobalString(literal.code_units, "constant.string", 0, &module);
+            pointer_literals.emplace(literal, object);
+            return object;
+        }
+        const std::string_view spelling = instruction.string_literal;
+        // Ordinary, raw and multiline narrow strings share the same decoder
+        // as symbolic template arguments. Only the other encodings use the
+        // existing wide-literal path, never a failed narrow decoding.
+        const auto encoding = frontend::string_literal_encoding(spelling);
+        std::string value;
+        if (encoding == frontend::StringLiteralEncoding::narrow) {
+            auto decoded = frontend::decode_narrow_string(spelling);
+            if (!decoded)
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span,
+                    "invalid narrow string literal code-unit encoding"});
+            value = std::move(*decoded);
+        } else if (encoding == frontend::StringLiteralEncoding::wide) {
+            value = decode_string_literal(spelling);
+        } else {
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span,
+                "invalid string literal encoding prefix"});
+        }
         if (builtin_kind(instruction.type) == frontend::Token::Kind::kw_wchar) {
             llvm::SmallVector<llvm::UTF16, 32> utf16;
             if (!llvm::convertUTF8ToUTF16String(value, utf16))

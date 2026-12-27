@@ -594,20 +594,7 @@ core::Result<Value::ID> ast_lowerer::copy_object(FunctionBuild& build, Type type
 }
 
 core::Result<Value::ID> ast_lowerer::copy_value(FunctionBuild& build, Type type, Value::ID source, SourceSpan span) {
-    auto pointer = type;
-    ++pointer.pointer_depth;
-    const auto destination = make_value(build, pointer, span);
-    Function::Instruction allocation {};
-    allocation.kind = Function::Instruction::Kind::Allocate;
-    allocation.result = destination;
-    allocation.type = pointer;
-    allocation.operand_type = type;
-    allocation.span = span;
-    if (span.file == build.raise_operand.file && span.offset == build.raise_operand.offset && span.length == build.raise_operand.length) {
-        allocation.boolean = true;
-        build.failure_storage.insert(destination);
-    }
-    append_instruction(build, std::move(allocation));
+    const auto destination = allocate_construction_storage(build, type, span, true);
     return copy_object(build, type, destination, source, span);
 }
 
@@ -922,6 +909,42 @@ core::Result<Value::ID> ast_lowerer::move_object_outcome(FunctionBuild& build, T
     return result;
 }
 
+core::Result<void> ast_lowerer::destroy_local_binding(FunctionBuild& build, const LocalBinding& binding, SourceSpan span) {
+    if (!binding.address || binding.borrowed) return {};
+    if (binding.relocated) {
+        if (binding.owns_failure_storage) free_failure_storage(build, binding.address, span);
+        return {};
+    }
+    Function::BasicBlock::ID continuation{};
+    if (binding.destruction_flag) {
+        const auto type = builtin_type(frontend::Token::Kind::kw_bool);
+        const auto live = make_value(build, type, span);
+        Function::Instruction load{};
+        load.kind = Function::Instruction::Kind::Load;
+        load.type = type;
+        load.result = live;
+        load.arguments = {binding.destruction_flag};
+        load.span = span;
+        append_instruction(build, std::move(load));
+        const auto test = build.current_block;
+        const auto cleanup = add_block(build);
+        continuation = add_block(build);
+        build.function.blocks.at(test.index()).terminator = Function::BasicBlock::Terminator{
+            .kind = Function::BasicBlock::Terminator::Kind::ConditionalBranch, .condition = live,
+            .target = cleanup, .alternate_target = continuation, .span = span};
+        build.current_block = cleanup;
+    }
+    auto destroyed = destroy_object(build, binding.type, binding.address, span);
+    if (!destroyed) return destroyed;
+    if (binding.owns_failure_storage) free_failure_storage(build, binding.address, span);
+    if (continuation) {
+        build.function.blocks.at(build.current_block.index()).terminator = Function::BasicBlock::Terminator{
+            .kind = Function::BasicBlock::Terminator::Kind::Branch, .target = continuation, .span = span};
+        build.current_block = continuation;
+    }
+    return {};
+}
+
 core::Result<void> lifetime_lowering::lower_scope_destruction(ast_lowerer& lowerer, FunctionBuild& build,
                                                                usize first_scope, SourceSpan span) {
     if (first_scope > build.scopes.size())
@@ -929,42 +952,61 @@ core::Result<void> lifetime_lowering::lower_scope_destruction(ast_lowerer& lower
     for (usize index = build.scopes.size(); index > first_scope; --index) {
         const auto& scope = build.scopes[index - 1];
         for (auto binding = scope.rbegin(); binding != scope.rend(); ++binding) {
-            if (!binding->address || binding->borrowed) continue;
-            if (binding->relocated) {
-                if (binding->owns_failure_storage) lowerer.free_failure_storage(build, binding->address, span);
-                continue;
-            }
-            Function::BasicBlock::ID continuation{};
-            if (binding->destruction_flag) {
-                const auto type = lowerer.builtin_type(frontend::Token::Kind::kw_bool);
-                const auto live = lowerer.make_value(build, type, span);
-                Function::Instruction load{};
-                load.kind = Function::Instruction::Kind::Load;
-                load.type = type;
-                load.result = live;
-                load.arguments = {binding->destruction_flag};
-                load.span = span;
-                lowerer.append_instruction(build, std::move(load));
-                const auto test = build.current_block;
-                const auto cleanup = lowerer.add_block(build);
-                continuation = lowerer.add_block(build);
-                build.function.blocks.at(test.index()).terminator = Function::BasicBlock::Terminator{
-                    .kind = Function::BasicBlock::Terminator::Kind::ConditionalBranch, .condition = live,
-                    .target = cleanup, .alternate_target = continuation, .span = span};
-                build.current_block = cleanup;
-            }
-            auto destroyed = lowerer.destroy_object(build, binding->type, binding->address, span);
+            auto destroyed = lowerer.destroy_local_binding(build, *binding, span);
             if (!destroyed) return destroyed;
-            if (binding->owns_failure_storage) lowerer.free_failure_storage(build, binding->address, span);
-            if (continuation) {
-                build.function.blocks.at(build.current_block.index()).terminator = Function::BasicBlock::Terminator{
-                    .kind = Function::BasicBlock::Terminator::Kind::Branch, .target = continuation, .span = span};
-                build.current_block = continuation;
-            }
         }
     }
     return {};
 }
+
+core::Result<void> ast_lowerer::lower_transfer_destruction(FunctionBuild& build,
+    usize first_scope, usize first_temporary, SourceSpan span) {
+    if (first_scope > build.scopes.size())
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "invalid lifetime scope range"});
+    // Do not discard compile-time registry entries: another control-flow path
+    // may still reach the normal expression cleanup. Runtime activity flags
+    // ensure an escaped expression's objects are not destroyed again.
+    usize scope_depth = build.scopes.size();
+    usize binding_end = scope_depth ? build.scopes.back().size() : 0;
+    auto destroy_bindings = [&](usize first) -> core::Result<void> {
+        if (scope_depth <= first_scope) return {};
+        const auto& scope = build.scopes[scope_depth - 1];
+        while (binding_end > first) {
+            auto destroyed = destroy_local_binding(build, scope[--binding_end], span);
+            if (!destroyed) return destroyed;
+        }
+        return {};
+    };
+    auto leave_scope = [&]() -> core::Result<void> {
+        auto destroyed = destroy_bindings(0);
+        if (!destroyed) return destroyed;
+        --scope_depth;
+        binding_end = scope_depth ? build.scopes[scope_depth - 1].size() : 0;
+        return {};
+    };
+    for (usize index = build.expression_temporaries.size(); index > first_temporary; --index) {
+        const auto temporary = build.expression_temporaries[index - 1];
+        // A handler may introduce locals after an earlier backing element was
+        // established. Leave those scopes (or newer bindings in the same scope)
+        // before destroying that element; preserve enclosing expression objects.
+        while (scope_depth > first_scope && scope_depth > temporary.scope_depth) {
+            auto destroyed = leave_scope();
+            if (!destroyed) return destroyed;
+        }
+        if (scope_depth > first_scope && scope_depth == temporary.scope_depth) {
+            auto destroyed = destroy_bindings(temporary.binding_count);
+            if (!destroyed) return destroyed;
+        }
+        auto destroyed = cleanup_expression_temporary(build, temporary, span);
+        if (!destroyed) return destroyed;
+    }
+    while (scope_depth > first_scope) {
+        auto destroyed = leave_scope();
+        if (!destroyed) return destroyed;
+    }
+    return {};
+}
+
 core::Result<void> ast_lowerer::lower_scope_destruction(FunctionBuild& build, usize first_scope, SourceSpan span) {
     return lifetime_lowering::lower_scope_destruction(*this, build, first_scope, span);
 }

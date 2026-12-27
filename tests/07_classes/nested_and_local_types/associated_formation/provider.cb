@@ -1,0 +1,2 @@
+import "owner.cb";
+export class alias::parser { fn get(this) -> i32 { return 42; } }

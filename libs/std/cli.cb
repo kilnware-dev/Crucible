@@ -1,8 +1,171 @@
-
-
+import <std::string_view>;
+import <std::concepts>;
+import <std::error>;
 
 export namespace std::cli {
-	
+    export class unknown_option {
+        string_view spelling;
+        fn unknown_option(string_view spelling) : this.spelling = spelling {}
+    }
+    export class duplicate_option {
+        string_view spelling;
+        fn duplicate_option(string_view spelling) : this.spelling = spelling {}
+    }
+    export class duplicate_descriptor {
+        string_view name;
+        fn duplicate_descriptor(string_view name) : this.name = name {}
+    }
+    export class missing_argument {
+        string_view name;
+        fn missing_argument(string_view name) : this.name = name {}
+    }
+    export class unexpected_argument {
+        string_view spelling;
+        fn unexpected_argument(string_view spelling) : this.spelling = spelling {}
+    }
+    // A parser returns an ordinary value or typed error alternatives. A
+    // conversion operator on each error supplies its standard diagnostic.
+    template<typename value_t, typename parser_t>
+    requires infallible_parser<parser_t, string_view, value_t>
+    fn parse_value(parser_t& parser, string_view text) -> value_t {
+        return parser.parse(text);
+    }
+
+    // Without return-type introspection, the fallible branch validates the
+    // actual dependent operation and each alternative in the function body.
+    template<typename value_t, typename parser_t>
+    requires !infallible_parser<parser_t, string_view, value_t>
+    fn parse_value(parser_t& parser, string_view text) -> value_t ! error | allocation_failure | overflow {
+        return parser.parse(text) ?? {
+            case value_t value: yield $value;
+            return default failure: raise (error) failure;
+        };
+    }
+
+    // A boolean flag denotes presence. Other flag value semantics have not yet
+    // been defined; it does not parse a following argument implicitly.
+    // The option spelling must be a non-null terminated command-line string;
+    // argv cannot contain an embedded zero code unit.
+    export template<typename value_t, char* option, char* binding, bool required = false>
+    requires same_as<value_t, bool>
+    class flag {
+        value_t #identifier(binding);
+
+        fn flag() {}
+
+        fn cli_name(this) -> string_view { return option; }
+        fn cli_binding(this) -> string_view { return binding; }
+
+        fn cli_accept_option(mut this, string_view text, mut bool& supplied) -> bool ! duplicate_option {
+            if (!(text == option))
+                return false;
+            if (supplied)
+                raise duplicate_option(text);
+            this.#identifier(binding) = true;
+            supplied = true;
+            return true;
+        }
+
+        fn cli_accept_positional(mut this, string_view text, mut bool& supplied) -> bool {
+            return false;
+        }
+
+        fn cli_validate(this, bool supplied) ! missing_argument {
+            if (required && !supplied)
+                raise missing_argument(option);
+        }
+    }
+
+    export template<typename value_t, char* binding>
+    requires default_constructible<value_t::parser> && default_constructible<value_t>
+    class positional {
+        value_t #identifier(binding);
+
+        fn positional() {}
+
+        fn cli_name(this) -> string_view { return binding; }
+        fn cli_binding(this) -> string_view { return binding; }
+
+        fn cli_accept_option(mut this, string_view text, mut bool& supplied) -> bool {
+            return false;
+        }
+
+        fn cli_accept_positional(mut this, string_view text, mut bool& supplied) -> bool ! error | allocation_failure | overflow {
+            if (supplied)
+                return false;
+            value_t::parser parser;
+            value_t parsed = parse_value<value_t>(parser, text);
+            this.#identifier(binding) = $parsed;
+            supplied = true;
+            return true;
+        }
+
+        fn cli_validate(this, bool supplied) ! missing_argument {
+            if (!supplied)
+                raise missing_argument(binding);
+        }
+    }
+
+    // Descriptor fields become ordinary public base members. The argument
+    // vector is used only during construction; borrowed strings remain valid
+    // while the caller's argument bytes live.
+    export template<typename... descriptors>
+    class command : public descriptors... {
+        fn command(usize argc, char** argv) !
+            unknown_option | duplicate_option | duplicate_descriptor |
+            missing_argument | unexpected_argument | error | allocation_failure | overflow
+            : descriptors()... {
+            usize outer_index = 0;
+            meta for (typename left_t : descriptors) {
+                left_t& left = this;
+                usize inner_index = 0;
+                meta for (typename right_t : descriptors) {
+                    if (inner_index < outer_index) {
+                        right_t& right = this;
+                        if (left.cli_name() == right.cli_name())
+                            raise duplicate_descriptor(left.cli_name());
+                        if (left.cli_binding() == right.cli_binding())
+                            raise duplicate_descriptor(left.cli_binding());
+                    }
+                    ++inner_index;
+                }
+                ++outer_index;
+            }
+
+            bool[#countof(descriptors)] supplied;
+            bool options_enabled = true;
+            for (usize argument_index = 1; argument_index < argc; ++argument_index) {
+                string_view text = argv[argument_index];
+                if (options_enabled && text == "--") {
+                    options_enabled = false;
+                    continue;
+                }
+                bool is_option = options_enabled && text.starts_with("-") && text.size() > 1;
+                bool accepted = false;
+                usize index = 0;
+                meta for (typename descriptor_t : descriptors) {
+                    if (!accepted) {
+                        mut descriptor_t& descriptor = @this;
+                        if (is_option)
+                            accepted = @descriptor.cli_accept_option(text, @supplied[index]);
+                        else
+                            accepted = @descriptor.cli_accept_positional(text, @supplied[index]);
+                    }
+                    ++index;
+                }
+                if (!accepted) {
+                    if (is_option)
+                        raise unknown_option(text);
+                    raise unexpected_argument(text);
+                }
+            }
+
+            usize index = 0;
+            meta for (typename descriptor_t : descriptors) {
+                descriptor_t& descriptor = this;
+                descriptor.cli_validate(supplied[index]);
+                ++index;
+            }
+        }
+    }
 }
-
-

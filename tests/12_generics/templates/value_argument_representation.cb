@@ -1,0 +1,21 @@
+enum class signed_wide : i128 { minimum = ((i128)-170141183460469231731687303715884105728) };
+enum class unsigned_wide : u128 { maximum = 340282366920938463463374607431768211455 };
+meta const i32 negative = -17;
+meta const u128 large = 340282366920938463463374607431768211455;
+
+template<i32 N> fn scalar_signed() -> i32 { return N; }
+template<i32... N> fn pack_signed() -> i32 { return N[0]; }
+template<u128 N> fn scalar_unsigned() -> u128 { return N; }
+template<u128... N> fn pack_unsigned() -> u128 { return N[0]; }
+template<signed_wide N> fn scalar_enum() -> signed_wide { return N; }
+template<signed_wide... N> fn pack_enum() -> signed_wide { return N[0]; }
+template<unsigned_wide... N> fn pack_unsigned_enum() -> unsigned_wide { return N[0]; }
+
+fn main(i32 argc, char** argv) -> i32 {
+    if (scalar_signed<negative>() != -17 || pack_signed<negative>() != -17) { return 1; }
+    if (scalar_unsigned<large>() != large || pack_unsigned<large>() != large) { return 2; }
+    if (scalar_enum<signed_wide::minimum>() != signed_wide::minimum) { return 3; }
+    if (pack_enum<signed_wide::minimum>() != signed_wide::minimum) { return 4; }
+    if (pack_unsigned_enum<unsigned_wide::maximum>() != unsigned_wide::maximum) { return 5; }
+    return 0;
+}

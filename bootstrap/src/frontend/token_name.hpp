@@ -16,6 +16,8 @@ constexpr std::string_view token_name(Token::Kind kind) noexcept {
     case Token::Kind::end_of_file: return "end_of_file";
     case Token::Kind::kw_alignas: return "kw_alignas";
     case Token::Kind::kw_countof: return "kw_countof";
+    case Token::Kind::kw_identifier: return "kw_identifier";
+    case Token::Kind::kw_initializer_list: return "kw_initializer_list";
     case Token::Kind::kw_alignof: return "kw_alignof";
     case Token::Kind::kw_abandon: return "kw_abandon";
     case Token::Kind::kw_auto: return "kw_auto";

@@ -1,0 +1,9 @@
+include "generic.cb";
+import "generic.cb";
+mut i32 observed = 0;
+class Private { fn operator()(this, i32 value) { observed = value; } }
+export template<typename T> fn use() -> i32 {
+    Box<Private, T> box;
+    box.read();
+    return observed;
+}

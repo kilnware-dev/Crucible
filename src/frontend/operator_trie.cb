@@ -1,0 +1,69 @@
+import <std::string_view>;
+import "frontend/token.cb";
+
+namespace frontend {
+    // Fixed operator trie. Node i owns edges [edge_begin[i], edge_begin[i + 1]).
+    // Immutable program-storage arrays; no per-lexer construction or allocation.
+    const u16[58] edge_begin = {
+        0, 27, 29, 29, 32, 32, 33, 33, 34, 34, 37, 38,
+        40, 40, 42, 42, 44, 44, 44, 44, 45, 45, 46, 46,
+        47, 47, 47, 47, 48, 48, 49, 50, 50, 50, 50, 51,
+        51, 53, 53, 53, 53, 54, 54, 54, 55, 55, 56, 56,
+        56, 56, 56, 56, 56, 56, 56, 56, 56, 56
+    };
+    const char[56] edge_character = {
+        '!', '#', '$', '%', '&', '(', ')', '*', '+', ',', '-', '.',
+        '/', ':', ';', '<', '=', '>', '?', '@', '[', ']', '^', '{',
+        '|', '}', '~', '+', '=', '-', '=', '>', '=', '=', '-', '<',
+        '=', '>', '=', '>', '&', '=', '=', '|', '=', '=', '=', '=',
+        '=', '=', '?', '*', '.', '*', ':', '.'
+    };
+    const u16[56] edge_child = {
+        7, 56, 39, 23, 13, 54, 55, 19, 1, 48, 3, 36,
+        21, 43, 49, 9, 5, 11, 34, 38, 50, 51, 27, 52,
+        15, 53, 47, 2, 17, 4, 18, 40, 6, 8, 42, 29,
+        10, 33, 12, 30, 14, 25, 26, 16, 20, 22, 24, 28,
+        31, 32, 35, 37, 45, 41, 44, 46
+    };
+    const token_kind[57] terminal_kind = {
+        token_kind::illegal, token_kind::punc_plus, token_kind::punc_plusplus, token_kind::punc_minus,
+        token_kind::punc_minusminus, token_kind::punc_equal, token_kind::punc_equalequal, token_kind::punc_exclamation,
+        token_kind::punc_exclamationequal, token_kind::punc_lchevron, token_kind::punc_lchevron_equal, token_kind::punc_rchevron,
+        token_kind::punc_rchevron_equal, token_kind::punc_ampersand, token_kind::punc_ampersandampersand, token_kind::punc_pipe,
+        token_kind::punc_pipepipe, token_kind::punc_plusequal, token_kind::punc_minusequal, token_kind::punc_star,
+        token_kind::punc_starequal, token_kind::punc_slash, token_kind::punc_slashequal, token_kind::punc_percent,
+        token_kind::punc_percentequal, token_kind::punc_ampersandequal, token_kind::punc_pipeequal, token_kind::punc_caret,
+        token_kind::punc_caretequal, token_kind::punc_lchevron_lchevron, token_kind::punc_rchevron_rchevron, token_kind::punc_lchevron_lchevron_equal,
+        token_kind::punc_rchevron_rchevron_equal, token_kind::punc_spaceship, token_kind::punc_question, token_kind::punc_questionquestion,
+        token_kind::punc_dot, token_kind::punc_dotstar, token_kind::punc_at, token_kind::punc_dollar,
+        token_kind::punc_arrow, token_kind::punc_arrowstar, token_kind::punc_left_arrow, token_kind::punc_colon,
+        token_kind::punc_coloncolon, token_kind::illegal, token_kind::punc_ellipsis, token_kind::punc_tilde,
+        token_kind::punc_comma, token_kind::punc_semicolon, token_kind::punc_lbracket, token_kind::punc_rbracket,
+        token_kind::punc_lbrace, token_kind::punc_rbrace, token_kind::punc_lparen, token_kind::punc_rparen,
+        token_kind::punc_hash
+    };
+
+    export fn match_operator(std::string_view source, usize position) -> token {
+        if (position >= source.size())
+            return token(token_kind::end_of_file, position, 0);
+        usize node = 0;
+        usize cursor = position;
+        token_kind result = token_kind::illegal;
+        usize length = 1;
+        while (cursor < source.size()) {
+            usize edge = (usize)edge_begin[node];
+            usize end = (usize)edge_begin[node + 1];
+            while (edge < end && edge_character[edge] != source.data()[cursor])
+                ++edge;
+            if (edge == end)
+                break;
+            node = (usize)edge_child[edge];
+            ++cursor;
+            if (terminal_kind[node] != token_kind::illegal) {
+                result = terminal_kind[node];
+                length = cursor - position;
+            }
+        }
+        return token(result, position, length);
+    }
+}

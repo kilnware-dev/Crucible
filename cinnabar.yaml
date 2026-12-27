@@ -66,3 +66,10 @@ targets:
   crucible:
     type: executable
     entry: src/main.cb
+    source-paths:
+      - src
+  window_example:
+    type: executable
+    entry: examples/window/main.cb
+    source-paths:
+      - examples/window

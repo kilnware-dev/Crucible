@@ -1,5 +1,6 @@
 #include "frontend/ast/expr/numeric.hpp"
 #include "intermediate/ast_lowerer.hpp"
+#include "frontend/ast/expr/initializer_list.hpp"
 #include "frontend/ast/expr/unary.hpp"
 
 #include "frontend/ast/decl/class.hpp"
@@ -90,6 +91,38 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
         receiver_class->array_element.class_type || receiver_class->builtin_type == frontend::Token::Kind::kw_void)
         return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "member call requires an object"});
 
+    if (receiver_class->initializer_list_element.class_type) {
+        const auto name = sources.identifier_table().find(call_expression.source_name);
+        if (!receiver_argument || destination || call_expression.type_owner || call_expression.mutable_receiver ||
+            !call_expression.arguments.empty() || call_expression.explicit_template_list ||
+            (name != "data" && name != "size"))
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
+                "initializer_list exposes only read-only data() and size()"});
+        const usize index = name == "data" ? 0 : 1;
+        const auto field = receiver_class->fields[index].type;
+        auto address_type = field;
+        ++address_type.pointer_depth;
+        const auto address = make_value(build, address_type, span);
+        Function::Instruction access{};
+        access.kind = Function::Instruction::Kind::FieldAddress;
+        access.result = address;
+        access.type = address_type;
+        access.operand_type = receiver_object;
+        access.field_index = index;
+        access.span = span;
+        access.arguments = {receiver_argument};
+        append_instruction(build, std::move(access));
+        const auto result = make_value(build, field, span);
+        Function::Instruction load{};
+        load.kind = Function::Instruction::Kind::Load;
+        load.result = result;
+        load.type = field;
+        load.span = span;
+        load.arguments = {address};
+        append_instruction(build, std::move(load));
+        return result;
+    }
+
     const auto& class_declarations = context.declarations.pool<frontend::ast::decl::Class>();
     const auto& functions = context.declarations.pool<frontend::ast::decl::Function>();
     frontend::ast::decl::Class primitive_owner{};
@@ -112,7 +145,12 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
         }
     }
     const auto& call_arguments = call_expression.arguments;
-    const auto integer_kind = context.expressions.kind<frontend::ast::expr::Integer>();
+    // In a construction expression the explicit list has already selected
+    // the class specialization (or alias target), not a constructor template.
+    const bool explicit_method_list = !destination && call_expression.explicit_template_list;
+    const std::span<const frontend::ast::Type::ID> explicit_arguments = destination
+        ? std::span<const frontend::ast::Type::ID>{}
+        : std::span<const frontend::ast::Type::ID>{call_expression.explicit_arguments};
     const auto nullptr_kind = context.expressions.kind<frontend::ast::expr::Nullptr>();
 
     struct MethodCandidate {
@@ -127,16 +165,38 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
     std::vector<Value::ID> argument_values(call_arguments.size());
     std::vector<Type> argument_types(call_arguments.size());
     std::vector<Value::ID> argument_addresses(call_arguments.size());
-    std::vector<CallArgument> designations;
+    std::vector<CallArgument> designations(call_arguments.size());
     std::vector<bool> deferred_arguments(call_arguments.size());
-    for (usize index = 0; index < call_arguments.size(); ++index) {
+    const auto initializer_list_kind = context.expressions.kind<frontend::ast::expr::InitializerList>();
+    const bool replay_arguments = std::any_of(call_arguments.begin(), call_arguments.end(), [&](auto argument) {
+        return argument.kind == initializer_list_kind;
+    });
+    std::optional<FunctionBuild> selection_probe;
+    std::vector<Type> probe_failures, probe_results;
+    if (replay_arguments) {
+        selection_probe.emplace(build);
+        if (build.failure_probe) {
+            probe_failures = *build.failure_probe;
+            selection_probe->failure_probe = &probe_failures;
+        }
+        if (build.result_probe) {
+            probe_results = *build.result_probe;
+            selection_probe->result_probe = &probe_results;
+        }
+    }
+    auto& selection_build = selection_probe ? *selection_probe : build;
+    const auto gather_argument = [&](FunctionBuild& build, usize index) -> core::Result<void> {
+        argument_values[index] = {};
+        argument_types[index] = {};
+        argument_addresses[index] = {};
+        deferred_arguments[index] = false;
         auto info = inspect_argument(build, call_arguments[index]);
         if (!info) return std::unexpected(info.error());
-        designations.push_back(*info);
+        designations[index] = *info;
         const auto argument = info->expression;
-        if (frontend::ast::is_meta_numeric(context, argument) || argument.kind == nullptr_kind) {
+        if (frontend::ast::is_meta_numeric(context, argument) || argument.kind == nullptr_kind || argument.kind == initializer_list_kind) {
             deferred_arguments[index] = true;
-            continue;
+            return {};
         }
 
         argument_addresses[index] = info->location.address;
@@ -148,7 +208,7 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
         }
         if ((info->consuming || info->marked) && info->location.address) {
             argument_types[index] = info->location.type;
-            continue;
+            return {};
         }
         if (info->consuming) {
             return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, argument.span,
@@ -164,9 +224,14 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
             if (const auto location = build.designated_values.find(*value);
                 location != build.designated_values.end() && location->second) {
                 argument_addresses[index] = location->second;
-                designations.back().location = {location->second, argument_types[index], build.readonly_designations.contains(*value)};
+                designations[index].location = {location->second, argument_types[index], build.readonly_designations.contains(*value)};
             }
         }
+        return {};
+    };
+    for (usize index = 0; index < call_arguments.size(); ++index) {
+        auto gathered = gather_argument(selection_build, index);
+        if (!gathered) return std::unexpected(gathered.error());
     }
 
     std::vector<MethodCandidate> candidates;
@@ -197,11 +262,17 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
         ++receiver_method_count;
 
         const auto& method_template_parameters = context.template_parameter_lists.at(method.template_parameters.index()).parameters;
-
+        if (explicit_method_list && method_template_parameters.empty()) continue;
 
         const auto& parameters = context.parameter_lists.at(method.parameters.index());
-        const auto* pack_syntax = parameters.types.empty() ? nullptr : type_syntax(parameters.types.back());
-        const bool pack = pack_syntax && pack_syntax->pack_expansion;
+        usize pack_position = 0;
+        std::optional<frontend::ast::TypeSyntax> pack_syntax;
+        for (; pack_position < parameters.types.size(); ++pack_position)
+            if (const auto* syntax = type_syntax(parameters.types[pack_position]); syntax && syntax->pack_expansion) {
+                pack_syntax = *syntax;
+                break;
+            }
+        const bool pack = pack_syntax.has_value();
         const usize fixed = parameters.types.size() - (pack ? 1 : 0);
         if ((!pack && call_arguments.size() > fixed) ||
             (call_arguments.size() < fixed && (parameters.defaults.size() < fixed || !parameters.defaults[call_arguments.size()].kind))) continue;
@@ -215,56 +286,128 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
         auto mutabilities = deduce_mutabilities(method, designations, candidate.mutable_receiver);
         if (!mutabilities) continue;
         candidate.mutabilities = std::move(*mutabilities);
-        // Deduce method-local type parameters independently of the owner's
-        // template parameters. References deduce from the designated object.
-        candidate.template_arguments.resize(method_template_parameters.size());
+        // Bind explicit arguments in the caller's context before performing
+        // deduction. The owner arguments remain a separate prefix, so that a
+        // dependent value-parameter type can refer to an owner parameter or to
+        // an earlier method parameter.
+        using TemplateParameter = frontend::ast::TemplateParameterList::Parameter;
+        using Syntax = frontend::ast::TypeSyntax;
+        auto all_parameters = owner_parameters;
+        all_parameters.insert(all_parameters.end(), method_template_parameters.begin(), method_template_parameters.end());
+        auto arguments = owner_arguments;
+        const auto owner_count = arguments.size();
+        arguments.resize(owner_count + method_template_parameters.size());
+        const TypeSubstitution substitution_types{arguments, all_parameters, owner.id, candidate.mutabilities};
+        auto caller_mutabilities = lexical_mutabilities(build);
+        const TypeSubstitution caller_substitution{build.template_arguments, build.template_parameters,
+            build.owner_class, caller_mutabilities};
+        usize explicit_index = 0;
         bool deduced = true;
+        std::vector<bool> explicitly_bound(method_template_parameters.size());
         for (usize t = 0; t < method_template_parameters.size(); ++t) {
             const auto& parameter = method_template_parameters[t];
-            if (parameter.kind != frontend::ast::TemplateParameterList::Parameter::Kind::Type) {
-                deduced = false; break;
-            }
+            auto& slot = arguments[owner_count + t];
+            const auto bind = [&](frontend::ast::Type::ID syntax) -> core::Result<TemplateArgument> {
+                if (parameter.kind == TemplateParameter::Kind::Value) {
+                    auto expected = resolve_type(parameter.value_type, substitution_types, method.span);
+                    if (!expected) return std::unexpected(expected.error());
+                    return resolve_value_argument(syntax, *expected, caller_substitution, span);
+                }
+                auto type = resolve_body_type(build, syntax, span);
+                if (!type) return std::unexpected(type.error());
+                return TemplateArgument{.type = canonical_type(*type)};
+            };
             if (parameter.pack) {
-                if (!pack || pack_syntax->name != parameter.name) { deduced = false; break; }
-                auto& slot = candidate.template_arguments[t];
                 slot.kind = TemplateArgument::Kind::Pack;
-                for (usize i = fixed; i < call_arguments.size(); ++i) {
-                    const bool ref = pack_syntax->reference_kind != frontend::Token::Kind::none;
-                    auto actual = ref ? designations[i].location.type : argument_types[i];
-                    if (actual == Type{} && !ref && designations[i].expression.kind == integer_kind &&
-                        !is_floating_literal(designations[i].expression))
-                        actual = builtin_type(frontend::Token::Kind::kw_i32);
-                    const auto pointers = pack_syntax->pointer_depth - (ref ? 1 : 0);
-                    if (actual == Type{} || actual.pointer_depth < pointers) { deduced = false; break; }
-                    actual.remove_pointers(pointers);
-                    slot.elements.push_back(TemplateArgument{.type = canonical_type(actual)});
+                while (explicit_index < explicit_arguments.size()) {
+                    auto element = bind(explicit_arguments[explicit_index++]);
+                    if (!element) { deduced = false; break; }
+                    slot.elements.push_back(std::move(*element));
+                }
+            } else if (explicit_index < explicit_arguments.size()) {
+                auto argument = bind(explicit_arguments[explicit_index++]);
+                if (!argument) { deduced = false; break; }
+                slot = std::move(*argument);
+                explicitly_bound[t] = true;
+            }
+        }
+        if (!deduced || explicit_index != explicit_arguments.size()) continue;
+
+        const usize pack_count = pack && call_arguments.size() >= fixed ? call_arguments.size() - fixed : 0;
+        // Deduce method-local type parameters independently of the owner's
+        // parameters. Explicitly supplied types are matched by ordinary
+        // argument conversion after substitution, not re-deduced.
+        const auto deduced_type = [&](const Syntax& syntax, usize i) -> std::optional<CanonicalType> {
+            const bool ref = syntax.reference_kind != frontend::Token::Kind::none;
+            auto actual = ref ? designations[i].location.type : argument_types[i];
+            const auto pointers = syntax.pointer_depth - (ref && syntax.pointer_depth ? 1 : 0);
+            if (actual == Type{} || actual.pointer_depth < pointers) return std::nullopt;
+            actual.remove_pointers(pointers);
+            return canonical_type(actual);
+        };
+        for (usize t = 0; deduced && t < method_template_parameters.size(); ++t) {
+            const auto& parameter = method_template_parameters[t];
+            auto& slot = arguments[owner_count + t];
+            if (parameter.pack) {
+                if (!pack || pack_syntax->name != parameter.name) continue;
+                if (parameter.kind != TemplateParameter::Kind::Type || slot.elements.size() > pack_count ||
+                    (pack_position != fixed && slot.elements.size() != pack_count)) {
+                    deduced = false;
+                    break;
+                }
+                for (usize i = slot.elements.size(); i < pack_count; ++i) {
+                    auto actual = deduced_type(*pack_syntax, pack_position + i);
+                    if (!actual) { deduced = false; break; }
+                    slot.elements.push_back(TemplateArgument{.type = *actual});
                 }
                 continue;
             }
-            for (usize i = 0; i < std::min(fixed, call_arguments.size()); ++i) {
-                const auto* syntax = type_syntax(parameters.types[i]);
-                if (!syntax || syntax->kind != frontend::ast::TypeSyntax::Kind::TemplateParameter ||
-                    syntax->name != parameter.name) continue;
-                const bool ref = syntax->reference_kind != frontend::Token::Kind::none;
-                auto actual = ref ? designations[i].location.type : argument_types[i];
-                if (actual == Type{} && !ref && designations[i].expression.kind == integer_kind &&
-                    !is_floating_literal(designations[i].expression))
-                    actual = builtin_type(frontend::Token::Kind::kw_i32);
-                const auto pointers = syntax->pointer_depth - (ref && syntax->pointer_depth ? 1 : 0);
-                if (actual == Type{} || actual.pointer_depth < pointers) { deduced = false; break; }
-                actual.remove_pointers(pointers);
-                auto canonical = canonical_type(actual);
-                auto& slot = candidate.template_arguments[t];
-                if (slot.type.class_type && slot.type != canonical) { deduced = false; break; }
-                slot.type = canonical;
+            if (explicitly_bound[t]) continue;
+            if (parameter.kind == TemplateParameter::Kind::Value) { if (!parameter.default_type) deduced = false; continue; }
+            for (usize ordinary = 0; ordinary < std::min(fixed, call_arguments.size()); ++ordinary) {
+                const usize declared = pack && ordinary >= pack_position ? ordinary + 1 : ordinary;
+                const usize actual_index = pack && ordinary >= pack_position ? ordinary + pack_count : ordinary;
+                const auto* syntax = type_syntax(parameters.types[declared]);
+                if (syntax && syntax->kind == Syntax::Kind::InitializerList && syntax->template_arguments.size() == 1) {
+                    const auto* pattern = type_syntax(syntax->template_arguments.front());
+                    if (pattern && pattern->kind == Syntax::Kind::TemplateParameter && pattern->name == parameter.name &&
+                        !pattern->pointer_depth && pattern->reference_kind == frontend::Token::Kind::none && pattern->suffixes.empty()) {
+                        const auto element = initializer_list_element(argument_types[actual_index]);
+                        if (element != Type{}) {
+                            const auto concrete = canonical_type(element);
+                            if (slot.type.class_type && slot.type != concrete) { deduced = false; break; }
+                            slot.type = concrete;
+                        }
+                    }
+                    continue;
+                }
+                if (!syntax || syntax->kind != Syntax::Kind::TemplateParameter || syntax->name != parameter.name) continue;
+                // Literals without independently determined types contribute
+                // no deduction. They are checked against the substituted
+                // parameter type after another argument or a default binds it.
+                if (syntax->reference_kind == frontend::Token::Kind::none && argument_types[actual_index] == Type{}) continue;
+                auto actual = deduced_type(*syntax, actual_index);
+                if (!actual || (slot.type.class_type && slot.type != *actual)) { deduced = false; break; }
+                slot.type = *actual;
             }
-            if (!candidate.template_arguments[t].type.class_type) deduced = false;
         }
         if (!deduced) continue;
-        auto arguments = owner_arguments;
-        arguments.insert(arguments.end(), candidate.template_arguments.begin(), candidate.template_arguments.end());
-        auto all_parameters = owner_parameters;
-        all_parameters.insert(all_parameters.end(), method_template_parameters.begin(), method_template_parameters.end());
+        // Defaults have declaration context and may depend on already bound
+        // method or owner arguments. Unbound required parameters do not form
+        // a viable candidate.
+        for (usize t = 0; t < method_template_parameters.size(); ++t) {
+            auto& slot = arguments[owner_count + t];
+            const auto& parameter = method_template_parameters[t];
+            if (slot.kind == TemplateArgument::Kind::Pack || slot.type.class_type) continue;
+            if (!parameter.default_type) { deduced = false; break; }
+            LookupGuard guard(instantiation_lookup, usage_lookup(span));
+            auto argument = resolve_template_default(parameter, substitution_types);
+            if (!argument) { deduced = false; break; }
+            slot = std::move(*argument);
+        }
+        if (!deduced) continue;
+        if (pack && expanded_parameter_count(parameters, substitution_types) != call_arguments.size()) continue;
+        candidate.template_arguments.assign(arguments.begin() + owner_count, arguments.end());
         TypeSubstitution substitution{arguments, all_parameters, owner.id, candidate.mutabilities};
         if (!method.requirements.empty() || !method.concept_references.empty()) {
             LookupGuard lookup_guard(instantiation_lookup, all_parameters.empty() ? SourceSpan{} : usage_lookup(span));
@@ -282,10 +425,11 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
             LookupGuard guard(instantiation_lookup, all_parameters.empty() ? SourceSpan{} : usage_lookup(span));
             auto parameter_type = resolve_parameter_at(parameters, index, substitution, method.span);
             if (!parameter_type) {
-                return std::unexpected(parameter_type.error());
+                matches = false;
+                break;
             }
             if (deferred_arguments[index]) {
-                if (auto rank = argument_conversion_rank({}, *parameter_type, designations[index]))
+                if (auto rank = argument_conversion_rank({}, *parameter_type, designations[index], true, &build))
                     candidate.ranks[index] = *rank;
                 else matches = false;
             } else if (parameter_type->reference_access == 1 || parameter_type->reference_access == 2) {
@@ -301,7 +445,7 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
                     designated != argument_types[index]) {
                     matches = false;
                 }
-            } else if (auto rank = argument_conversion_rank(argument_types[index], *parameter_type, designations[index])) {
+            } else if (auto rank = argument_conversion_rank(argument_types[index], *parameter_type, designations[index], true, &build)) {
                 candidate.ranks[index] = *rank;
             } else {
                 matches = false;
@@ -367,6 +511,10 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
     if (function(selected.declaration).private_member && build.owner_class != function(selected.declaration).owner_class)
         return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "selected member function is private"});
     for (usize index = 0; index < call_arguments.size(); ++index) {
+        if (replay_arguments) {
+            auto gathered = gather_argument(build, index);
+            if (!gathered) return std::unexpected(gathered.error());
+        }
         if (designations[index].consuming) {
             const auto parameter = selected.parameter_types[index];
             if (parameter.reference_access == 3) {
@@ -397,10 +545,12 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
             if (!reference) return reference;
             argument_values[index] = *reference;
         } else {
-            auto converted = convert_implicit(build, argument_values[index], selected.parameter_types[index], call_arguments[index].span);
+            auto converted = convert_implicit(build, argument_values[index], selected.parameter_types[index], call_arguments[index].span, designations[index].location);
             if (!converted) return converted;
             argument_values[index] = *converted;
         }
+        if (!argument_values[index] || build.value_types.at(argument_values[index]) != selected.parameter_types[index])
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, call_arguments[index].span, "converted argument has the wrong type"});
         if (!selected.parameter_types[index].reference_access) {
             auto copied = copy_for_value(build, argument_values[index], call_arguments[index].span);
             if (!copied) return std::unexpected(copied.error());
@@ -427,12 +577,12 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
         auto info = inspect_argument(build, argument);
         if (!info) return std::unexpected(info.error());
         if (parameter_type->reference_access) {
-            if ((parameter_type->reference_access == 2) != info->marked || !info->location.address)
-                return std::unexpected(core::Error{core::ErrorCode::SemanticError, argument.span, "default argument cannot bind to reference parameter"});
-            auto value = qualify_reference(build, info->location.address, *parameter_type, argument.span);
+            auto value = bind_call_reference(build, *info, *parameter_type, argument.span);
             if (!value) return std::unexpected(value.error());
             argument_values.push_back(*value);
         } else {
+            if (info->marked)
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError, argument.span, "unexpected mutable marker on default value argument"});
             auto value = lower_expression(build, argument, *parameter_type);
             if (!value) return std::unexpected(value.error());
             auto copied = copy_for_value(build, *value, argument.span);
@@ -450,6 +600,11 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
     const auto [function_request, inserted] = request_instance(std::move(function_key), span);
     static_cast<void>(inserted);
 
+    // A selected operation on a resolved dependent receiver can expose exact
+    // ordinary and raised payload identities from its declared result. Keep
+    // that proof in the caller's lexical/formation context, not the callee's.
+    const auto caller_formation = instantiation_lookup;
+    const bool dependent_receiver = dependent_class_visible(receiver_object.class_type, span);
     LookupGuard signature_lookup(instantiation_lookup, result_parameters.empty() ? SourceSpan{} : usage_lookup(span));
     if (destination) {
         if (!selected_method.body.kind)
@@ -468,6 +623,10 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
     auto transport = resolve_transport(selected_method, *result_type,
         TypeSubstitution{result_arguments, result_parameters, owner.id, selected.mutabilities}, selected_method.span);
     if (!transport) return std::unexpected(transport.error());
+    if (dependent_receiver) {
+        LookupGuard result_lookup(instantiation_lookup, caller_formation);
+        record_dependent_result(*transport, span);
+    }
     const Value::ID result = is_void_type(*transport)
         ? Value::ID{} : make_value(build, *transport, span);
     Function::Instruction instruction{};

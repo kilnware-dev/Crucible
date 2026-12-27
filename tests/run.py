@@ -33,7 +33,7 @@ def load_suites(root):
         prefix = suite.parent.relative_to(root).as_posix()
         for name, case in data.items():
             label = f"{prefix}/{name}" if prefix != "." else name
-            if not isinstance(case, dict) or set(case) - {"source", "compile", "run", "reject", "platforms", "basis"}:
+            if not isinstance(case, dict) or set(case) - {"source", "compile", "run", "reject", "platforms", "basis", "source-paths"}:
                 raise TestError(f"{label}: expected a test table with known fields")
             source = case.get("source")
             if not isinstance(source, str) or not source or Path(source).is_absolute():
@@ -69,7 +69,15 @@ def load_suites(root):
             basis = case.get("basis", "conformance")
             if basis not in ("conformance", "implementation", "draft"):
                 raise TestError(f"{label}: basis must be conformance, implementation, or draft")
-            cases.append((label, source_path, kind, expectation, tuple(platforms), basis))
+            source_paths = case.get("source-paths", [])
+            if (not isinstance(source_paths, list) or
+                any(not isinstance(path, str) or not path or Path(path).is_absolute() for path in source_paths)):
+                raise TestError(f"{label}: source-paths must be a list of relative directories")
+            source_paths = [(suite.parent / path).resolve() for path in source_paths]
+            if (len(source_paths) != len(set(source_paths)) or
+                any(not path.is_dir() or not path.is_relative_to(root.parent.resolve()) for path in source_paths)):
+                raise TestError(f"{label}: source-paths must identify distinct existing directories in the repository")
+            cases.append((label, source_path, kind, expectation, tuple(platforms), basis, tuple(source_paths)))
     return cases
 
 
@@ -111,6 +119,11 @@ def run_case(compiler, case, work, timeout):
         "    types:\n      - std::platform::Linux\n"
     )
     manifest.write_text('version: "2026.12"\ncompiler: ' + json.dumps(compiler.resolve().as_posix(), ensure_ascii=False) + '\ndefault_target: program\n' + platforms + 'targets:\n  program:\n    type: executable\n    entry: ' + json.dumps(source.resolve().as_posix(), ensure_ascii=False) + '\n', encoding="utf-8")
+    if len(case) > 6 and case[6]:
+        with manifest.open("a", encoding="utf-8") as out:
+            out.write("    source-paths:\n")
+            for path in case[6]:
+                out.write("      - " + json.dumps(path.as_posix(), ensure_ascii=False) + "\n")
     # Register the same project libraries as the root manifest. clib is an
     # interface contract backed by the platform CRT, not a provider package.
     source_text = source.read_text(encoding="utf-8")
@@ -193,7 +206,6 @@ def run_case(compiler, case, work, timeout):
 
 def run_worker(compiler, case, work, timeout):
     try:
-        print(f"START {case[0]}", flush=True)
         work.mkdir()
         run_case(compiler, case, work, timeout)
         return None

@@ -1,0 +1,9 @@
+class value {
+  private:
+    class parser {}
+}
+template<typename T> fn test() { T::parser value; }
+fn main(i32 argc, char** argv) -> i32 {
+    test<value>();
+    return 0;
+}

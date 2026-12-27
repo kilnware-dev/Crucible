@@ -1,0 +1,18 @@
+fn main(i32 argc, char** argv) -> i32 {
+    var first = [] template<typename T>(T a, T b) -> T { return a; };
+    var identity = [] template<typename T>(T value) -> T { return value; };
+    var defaulted = [] template<typename T = i64>(T value) -> T { return value; };
+    i64 independent = 42;
+    char* text = "hello";
+    if (first(1 + 2, independent) != 3 || first(4.0, independent) != 4)
+        return 1;
+    if (first(independent, 5 + 6) != independent)
+        return 2;
+    if (identity<i64>(3) != 3 || identity((i64)7) != 7 || defaulted(8) != 8)
+        return 3;
+    if (!identity(1 == 1) || identity(1 != 1))
+        return 4;
+    if (first(nullptr, text) != nullptr || first(text, nullptr) != text)
+        return 5;
+    return 0;
+}

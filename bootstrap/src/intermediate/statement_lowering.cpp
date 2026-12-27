@@ -26,6 +26,19 @@ namespace intermediate {
 
 core::Result<void> ast_lowerer::lower_variable(FunctionBuild& build,
     const frontend::ast::decl::Variable& variable, SourceSpan span) {
+    // Establish the variable (including a selected implicit conversion)
+    // before ending the receiving full expression and its temporaries.
+    const bool full = build.expression_depth++ == 0;
+    auto lowered = lower_variable_body(build, variable, span);
+    --build.expression_depth;
+    if (lowered && full && !build.expression_temporaries.empty() &&
+        build.function.blocks.at(build.current_block.index()).terminator.kind == Function::BasicBlock::Terminator::Kind::None)
+        return cleanup_expression_temporaries(build, span, true);
+    return lowered;
+}
+
+core::Result<void> ast_lowerer::lower_variable_body(FunctionBuild& build,
+    const frontend::ast::decl::Variable& variable, SourceSpan span) {
     Type expected_type{};
     if (variable.type) {
         auto resolved = resolve_body_type(build, variable.type, span);
@@ -68,7 +81,7 @@ core::Result<void> ast_lowerer::lower_variable(FunctionBuild& build,
                                                "construction requires an explicit type"});
         }
         auto constructed = lower_object_construction(build, variable, expected_type, span);
-        if (constructed && variable.type) {
+        if (constructed && variable.type && !build.scopes.back().empty()) {
             if (readonly_binding)
                 build.scopes.back().back().readonly = true;
         }
@@ -79,7 +92,7 @@ core::Result<void> ast_lowerer::lower_variable(FunctionBuild& build,
         const ClassDefinition* definition = program.find(expected_type.class_type);
         if (expected_type.pointer_depth == 0 && definition != nullptr && definition->builtin_type == frontend::Token::Kind::none) {
             auto constructed = lower_object_construction(build, variable, expected_type, span);
-        if (constructed && variable.type) {
+        if (constructed && variable.type && !build.scopes.back().empty()) {
             if (readonly_binding)
                 build.scopes.back().back().readonly = true;
         }
@@ -316,7 +329,7 @@ core::Result<void> ast_lowerer::lower_switch_statement(FunctionBuild& build, fro
         }
         build.function.blocks.at(build.current_block.index()).terminator = Term{.kind = Term::Kind::Branch, .target = fallback, .span = statement_id.span};
     }
-    build.loop_targets.push_back({exit, {}, build.scopes.size(), true, {}});
+    build.loop_targets.push_back({exit, {}, build.scopes.size(), true, {}, build.expression_temporaries.size()});
     build.scopes.emplace_back();
     // No dispatch enters the instructions preceding the first label.
     build.current_block = add_block(build);
@@ -380,6 +393,46 @@ core::Result<void> ast_lowerer::lower_statement(FunctionBuild& build, frontend::
     if (statement_id.kind == context.statements.kind<frontend::ast::stmt::Switch>()) {
         return lower_switch_statement(build, statement_id);
     }
+    if (statement_id.kind == context.statements.kind<frontend::ast::stmt::MetaLocalType>())
+        return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, statement_id.span,
+            "local type declarations within meta iterations require distinct expansion identities"});
+    if (statement_id.kind == context.statements.kind<frontend::ast::stmt::MetaIteration>()) {
+        using Parameter = frontend::ast::TemplateParameterList::Parameter;
+        const auto iteration = context.statements.get<frontend::ast::stmt::MetaIteration>(statement_id);
+        const auto found = std::find_if(build.template_parameters.begin(), build.template_parameters.end(),
+            [&](const auto& parameter) { return parameter.name == iteration.pack; });
+        const auto index = static_cast<usize>(found - build.template_parameters.begin());
+        if (found == build.template_parameters.end() || index >= build.template_arguments.size() ||
+            found->kind != Parameter::Kind::Type || !found->pack ||
+            build.template_arguments[index].kind != TemplateArgument::Kind::Pack)
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, statement_id.span,
+                "meta iteration requires a type parameter pack"});
+
+        // Copy the sequence before adding bindings. A nested expansion can
+        // reallocate the substitution vectors, so preserve the actual outer
+        // buffers until the iteration finishes; its spans remain valid.
+        const auto elements = build.template_arguments[index].elements;
+        for (usize ordinal = 0; ordinal < elements.size(); ++ordinal) {
+            auto parameters = build.template_parameters;
+            auto arguments = build.template_arguments;
+            parameters.push_back(Parameter{.kind = Parameter::Kind::Type,
+                .name = iteration.binding, .span = statement_id.span});
+            arguments.push_back(elements[ordinal]);
+            build.template_parameters.swap(parameters);
+            build.template_arguments.swap(arguments);
+            core::Result<void> result;
+            build.meta_expansion_path.emplace_back(iteration.binding, ordinal);
+            {
+                DependentArgumentsGuard guard(active_dependent_arguments, build.template_arguments);
+                result = lower_statement(build, iteration.body);
+            }
+            build.meta_expansion_path.pop_back();
+            build.template_parameters.swap(parameters);
+            build.template_arguments.swap(arguments);
+            if (!result) return result;
+        }
+        return {};
+    }
     if (statement_id.kind == for_kind) {
         return lower_for_statement(build, statement_id);
     }
@@ -407,7 +460,8 @@ core::Result<void> ast_lowerer::lower_statement(FunctionBuild& build, frontend::
             if (target->scope_depth <= associated.index && !associated.permits_exit)
                 return std::unexpected(core::Error{core::ErrorCode::SemanticError, statement_id.span,
                     "break or continue cannot leave a value-producing associated block"});
-        auto cleanup = lower_scope_destruction(build, target->scope_depth, statement_id.span);
+        auto cleanup = lower_transfer_destruction(build, target->scope_depth,
+            target->expression_temporary_floor, statement_id.span);
         if (!cleanup) {
             return cleanup;
         }
@@ -520,15 +574,22 @@ core::Result<void> ast_lowerer::lower_statement(FunctionBuild& build, frontend::
         if (statement.abandon)
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, statement.expression.span,
                 "abandon requires a responsibility-bearing temporary reference"});
+        const bool full = build.expression_depth++ == 0;
         auto value = lower_expression(build, statement.expression);
+        --build.expression_depth;
         if (!value) {
             return std::unexpected(value.error());
         }
         if (statement.expression.kind == context.expressions.kind<frontend::ast::expr::Call>() ||
             statement.expression.kind == context.expressions.kind<frontend::ast::expr::ResultDispatch>() ||
             statement.expression.kind == context.expressions.kind<frontend::ast::expr::Conversion>() ||
-            statement.expression.kind == context.expressions.kind<frontend::ast::expr::AssociatedBlock>())
-            return destroy_unused_value(build, *value, statement.expression.span);
+            statement.expression.kind == context.expressions.kind<frontend::ast::expr::AssociatedBlock>()) {
+            auto destroyed = destroy_unused_value(build, *value, statement.expression.span);
+            if (!destroyed) return destroyed;
+        }
+        if (full && !build.expression_temporaries.empty() &&
+            build.function.blocks.at(build.current_block.index()).terminator.kind == Function::BasicBlock::Terminator::Kind::None)
+            return cleanup_expression_temporaries(build, statement.expression.span, true);
         return {};
     }
     if (statement_id.kind == conditional_kind) {

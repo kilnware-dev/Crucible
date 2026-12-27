@@ -1,0 +1,2 @@
+import "api.cb";
+export template<> class traits<i32> { using representation = i32; }

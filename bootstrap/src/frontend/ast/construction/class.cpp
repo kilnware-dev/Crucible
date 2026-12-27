@@ -16,10 +16,11 @@ core::Result<void> ast_builder::build_state::parse_class(syntax_node::ID declara
         plan.specialization = tree.get(name_node).kind == syntax_kind::template_type;
         if (plan.specialization) {
             auto pattern = tree.children(name_node);
-            if (pattern.size() != 4) return unsupported(name_node, "specialization requires argument patterns");
-            auto args = template_arguments(pattern.at(2).id);
-            if (!args) return std::unexpected(args.error());
-            plan.specialization_arguments = std::move(*args);
+            if (pattern.size() == 4) {
+                auto args = template_arguments(pattern.at(2).id);
+                if (!args) return std::unexpected(args.error());
+                plan.specialization_arguments = std::move(*args);
+            } else if (pattern.size() != 3) return unsupported(name_node, "specialization requires argument patterns");
             mark_child(pattern.at(0), SK::class_name, true);
             name_node = pattern.at(0).id;
         } else mark_child(parsed_class.at(name_capture), SK::class_name, true);
@@ -28,7 +29,7 @@ core::Result<void> ast_builder::build_state::parse_class(syntax_node::ID declara
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, plan.span, "qualified class scope is not declared"});
         const decl::Class::ID owner_class{static_cast<u32>(context.declarations.pool<decl::Class>().size() + classes.size() + 1)};
         if (templated) {
-            auto template_parameters = parse_template_parameters(parsed_class.at(0).id);
+            auto template_parameters = parse_template_parameters(parsed_class.at(0).id, namespace_prefix);
             if (!template_parameters) {
                 return std::unexpected(template_parameters.error());
             }
@@ -36,7 +37,7 @@ core::Result<void> ast_builder::build_state::parse_class(syntax_node::ID declara
         for (auto& parameter : plan.template_parameters)
             if (parameter.has_default) parameter.default_type = qualify_type(parameter.default_type, namespace_prefix, plan.template_parameters);
             for (usize i = 0; i + 1 < plan.template_parameters.size(); ++i)
-                if (plan.template_parameters[i].pack) return std::unexpected(core::Error {core::ErrorCode::SemanticError, plan.template_parameters[i].span, "a class template parameter pack must be last"});
+                if (!plan.specialization && plan.template_parameters[i].pack) return std::unexpected(core::Error {core::ErrorCode::SemanticError, plan.template_parameters[i].span, "a class template parameter pack must be last"});
             if (!plan.specialization && plan.template_parameters.empty()) return unsupported(declaration_node, "empty template head requires a specialization");
             for (auto& arg : plan.specialization_arguments) arg = qualify_type(arg, namespace_prefix, plan.template_parameters);
             plan.constraint.span = plan.span;
@@ -212,7 +213,15 @@ core::Result<void> ast_builder::build_state::parse_class(syntax_node::ID declara
                 return std::unexpected(type.error());
             }
             const auto name_index = tree.position(field.at(1).begin()).token_index;
-            mark_token(name_index, SK::property, true);
+            syntax_node::ID name_expression{};
+            IdentifierTable::Symbol name{};
+            if (tree.get(field.at(1).id).kind == syntax_kind::identifier_splice) {
+                name_expression = tree.children(field.at(1).id).at(2).id;
+                if (auto valid = validate_expression(name_expression); !valid) return valid;
+            } else {
+                name = tokens[name_index].text;
+                mark_token(name_index, SK::property, true);
+            }
             if (field.size() == 7) {
                 type->suffixes.emplace_back(Token::Kind::punc_lbracket, field.at(3).id);
                 auto tail_id = field.at(5).id;
@@ -224,8 +233,8 @@ core::Result<void> ast_builder::build_state::parse_class(syntax_node::ID declara
                     tail_id = tail.at(3).id;
                 }
             }
-            plan.fields.push_back({tokens[name_index].text, qualify_type(*type, class_scope, plan.template_parameters),
-                                   span_of(field_node.id), private_member});
+            plan.fields.push_back({name, qualify_type(*type, class_scope, plan.template_parameters),
+                                   span_of(field_node.id), private_member, false, name_expression});
 
         }
         classes[class_index] = std::move(plan);

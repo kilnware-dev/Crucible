@@ -45,19 +45,7 @@ core::Result<Value::ID> ast_lowerer::lower_unary_expression(FunctionBuild& build
             append_instruction(build, std::move(load));
             return value;
         }
-        Type pointer = source->type;
-        ++pointer.pointer_depth;
-        auto destination = make_value(build, pointer, expression.span);
-        Function::Instruction allocation{};
-        allocation.kind = Function::Instruction::Kind::Allocate;
-        allocation.result = destination; allocation.type = pointer;
-        allocation.operand_type = source->type; allocation.span = expression.span;
-        if (expression.span.file == build.raise_operand.file && expression.span.offset == build.raise_operand.offset &&
-            expression.span.length == build.raise_operand.length) {
-            allocation.boolean = true;
-            build.failure_storage.insert(destination);
-        }
-        append_instruction(build, std::move(allocation));
+        const auto destination = allocate_construction_storage(build, source->type, expression.span, true);
         return finish_move(build, source->type, destination, source->address, expression.span);
     }
     if (unary.operation == frontend::Token::Kind::punc_star) {
@@ -142,11 +130,31 @@ core::Result<Value::ID> ast_lowerer::lower_unary_expression(FunctionBuild& build
     }
 
     Type operand_type = build.value_types.at(*operand);
+    if (unary.operation == frontend::Token::Kind::punc_tilde) {
+        auto object_type = operand_type;
+        if (object_type.reference_access) { object_type.remove_pointers(); object_type.reference_access = 0; }
+        const auto* cls = program.find(object_type.class_type);
+        if (!object_type.pointer_depth && cls && cls->builtin_type == frontend::Token::Kind::none &&
+            !cls->result_type && !cls->array_element.class_type && !cls->function_signature) {
+            auto receiver = operator_receiver(build, *operand, expression.span);
+            if (!receiver) return std::unexpected(receiver.error());
+            frontend::ast::expr::Call call{};
+            call.source_name = sources.identifier_table().intern("operator~");
+            auto result = lower_member_call(build, call, expression.span, {}, {}, {}, false, *receiver, true);
+            if (!result) return result;
+            return read_designation(build, *result, expression.span);
+        }
+    }
     if (const auto* def = program.find(operand_type.class_type); def && def->unscoped_enum && !operand_type.pointer_depth &&
         unary.operation != frontend::Token::Kind::punc_plusplus && unary.operation != frontend::Token::Kind::punc_minusminus) {
         operand_type = builtin_type(def->builtin_type);
         operand = convert_implicit(build, *operand, operand_type, expression.span);
         if (!operand) return operand;
+    }
+    if (const auto* def = program.find(operand_type.class_type); def && def->scoped_enum && !operand_type.pointer_depth &&
+        unary.operation == frontend::Token::Kind::punc_tilde) {
+        const Value::ID operands[] = {*operand};
+        return lower_free_bitwise_operator(build, unary.operation, operands, expression.span);
     }
     if (const auto* def = program.find(operand_type.class_type); def && def->scoped_enum && !operand_type.pointer_depth)
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "unary arithmetic on scoped enum is prohibited"});

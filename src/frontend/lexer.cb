@@ -1,0 +1,368 @@
+import <std::vector>;
+import <std::error>;
+import <std::string_view>;
+import "frontend/identifier.cb";
+import "frontend/token.cb";
+import "frontend/operator_trie.cb";
+import "frontend/keywords.cb";
+import "frontend/string_interner.cb";
+
+namespace frontend {
+    meta const usize raw_delimiter_limit = 16;
+    meta const u32 unicode_max = 0x10ffff;
+    meta const u32 surrogate_first = 0xd800;
+    meta const u32 surrogate_last = 0xdfff;
+    fn digit(char c) -> bool {
+        return c >= '0' && c <= '9';
+    }
+    fn alpha(char c) -> bool {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+    }
+    fn digit_base(char c, u32 base) -> bool {
+        if (c >= '0' && c <= '9')
+            return (u32)(c - '0') < base;
+        if (c >= 'a' && c <= 'f')
+            return (u32)(c - 'a') + 10 < base;
+        if (c >= 'A' && c <= 'F')
+            return (u32)(c - 'A') + 10 < base;
+        return false;
+    }
+    class digit_sequence {
+        bool present;
+        bool valid;
+        fn digit_sequence(bool present, bool valid) : this.present = present, this.valid = valid {}
+    }
+    class scanner {
+      public:
+        std::string_view source;
+        usize position;
+
+        fn scanner(std::string_view source) : this.source = source, this.position = 0 {}
+        fn at_end(this) -> bool {
+            return this.position >= this.source.size();
+        }
+        fn peek(this) -> char {
+            if (this.at_end())
+                return '\0';
+            return this.source.data()[this.position];
+        }
+        fn starts(this, std::string_view text) -> bool {
+            // Cursor is maintained in [0, source.size()] by the scanner.
+            std::string_view rest = this.slice(this.position, this.source.size() - this.position);
+            return rest.starts_with(text);
+        }
+        // Call only with ranges derived from the checked scanner cursor.
+        fn slice(this, usize start, usize length) -> std::string_view {
+            return std::string_view(this.source.data() + start, length);
+        }
+        fn digits(mut this, u32 base) -> digit_sequence {
+            bool present = false;
+            while (!this.at_end() && digit_base(this.peek(), base)) {
+                ++this.position;
+                present = true;
+                if (!this.at_end() && this.peek() == '\'') {
+                    ++this.position;
+                    if (this.at_end() || !digit_base(this.peek(), base))
+                        return digit_sequence(true, false);
+                    // The loop consumes the next digit and can then see another separator.
+                }
+            }
+            return digit_sequence(present, true);
+        }
+        fn exponent(mut this, char lower, char upper) -> digit_sequence {
+            if (this.at_end() || (this.peek() != lower && this.peek() != upper))
+                return digit_sequence(false, true);
+            ++this.position;
+            if (!this.at_end() && (this.peek() == '+' || this.peek() == '-'))
+                ++this.position;
+            digit_sequence magnitude = @this.digits(10);
+            return digit_sequence(true, magnitude.present && magnitude.valid);
+        }
+        fn number(mut this, usize start) -> token {
+            bool valid = true;
+            if (this.peek() == '.') {
+                ++this.position;
+                digit_sequence fraction = @this.digits(10);
+                digit_sequence exponent = @this.exponent('e', 'E');
+                valid = fraction.present && fraction.valid && exponent.valid;
+            } else if (this.starts("0x") || this.starts("0X")) {
+                // Uppercase radix prefixes and leading decimal zeroes are open
+                // specification items; this slice keeps bootstrap behavior.
+                this.position = this.position + 2;
+                digit_sequence before = @this.digits(16);
+                bool point = false;
+                digit_sequence after(false, true);
+                if (!this.at_end() && this.peek() == '.') {
+                    point = true;
+                    ++this.position;
+                    after = @this.digits(16);
+                }
+                digit_sequence exponent = @this.exponent('p', 'P');
+                valid = (before.present || after.present) && before.valid && after.valid && exponent.valid && (!point || exponent.present);
+            } else if (this.starts("0b") || this.starts("0B")) {
+                this.position = this.position + 2;
+                digit_sequence sequence = @this.digits(2);
+                valid = sequence.present && sequence.valid;
+                if (!this.at_end() && digit(this.peek())) {
+                    valid = false;
+                    ++this.position;
+                }
+            } else if (this.starts("0o")) {
+                this.position = this.position + 2;
+                digit_sequence sequence = @this.digits(8);
+                valid = sequence.present && sequence.valid;
+                while (!this.at_end() && digit(this.peek())) {
+                    valid = false;
+                    ++this.position;
+                }
+            } else {
+                digit_sequence integer = @this.digits(10);
+                valid = integer.present && integer.valid;
+                if (!this.at_end() && this.peek() == '.') {
+                    ++this.position;
+                    digit_sequence fraction = @this.digits(10);
+                    valid = valid && fraction.valid;
+                }
+                digit_sequence exponent = @this.exponent('e', 'E');
+                valid = valid && exponent.valid;
+            }
+            if (!valid)
+                return token(token_kind::illegal, start, this.position - start);
+            return token(token_kind::number_literal, start, this.position - start);
+        }
+        fn escape(mut this) -> bool {
+            ++this.position;
+            if (this.at_end())
+                return false;
+            char c = this.peek();
+            ++this.position;
+            if (c == '\'' || c == '"' || c == '?' || c == '\\' || c == 'a' || c == 'b' || c == 'f' || c == 'n' || c == 'r' || c == 't' || c == 'v')
+                return true;
+            if (c >= '0' && c <= '7') {
+                usize n = 1;
+                while (n < 3 && !this.at_end() && this.peek() >= '0' && this.peek() <= '7') {
+                    ++this.position;
+                    ++n;
+                }
+                return true;
+            }
+            if (c == 'x') {
+                if (this.at_end() || !digit_base(this.peek(), 16))
+                    return false;
+                while (!this.at_end() && digit_base(this.peek(), 16))
+                    ++this.position;
+                return true;
+            }
+            usize required = 0;
+            if (c == 'u') {
+                required = 4;
+            } else if (c == 'U') {
+                required = 8;
+            } else {
+                return false;
+            }
+            u32 code = 0;
+            for (usize i = 0; i < required; ++i) {
+                if (this.at_end())
+                    return false;
+                char d = this.peek();
+                ++this.position;
+                if (!digit_base(d, 16))
+                    return false;
+                u32 value = 0;
+                if (digit(d)) {
+                    value = (u32)(d - '0');
+                }
+                else if (d >= 'a' && d <= 'f') {
+                    value = (u32)(d - 'a') + 10;
+                }
+                else {
+                    value = (u32)(d - 'A') + 10;
+                }
+                code = code * 16 + value;
+            }
+            return code <= unicode_max && !(code >= surrogate_first && code <= surrogate_last);
+        }
+        fn quoted(mut this, usize start, usize prefix, char quote) -> token {
+            this.position = this.position + prefix + 1;
+            bool bad = false;
+            bool terminated = false;
+            usize count = 0;
+            while (!this.at_end()) {
+                if (this.peek() == '\\') {
+                    if (!@this.escape()) {
+                        bad = true;
+                    }
+                    ++count;
+                    continue;
+                }
+                char c = this.peek();
+                ++this.position;
+                if (c == quote) {
+                    terminated = true;
+                    break;
+                }
+                if (c == '\n' || c == '\r') {
+                    bad = true;
+                    if (quote == '\'')
+                        break;
+                }
+                ++count;
+            }
+            if (!terminated || bad || (quote == '\'' && count != 1))
+                return token(token_kind::illegal, start, this.position - start);
+            if (quote == '\'')
+                return token(token_kind::character_literal, start, this.position - start);
+            return token(token_kind::string_literal, start, this.position - start);
+        }
+        fn raw(mut this, usize start, usize prefix) -> token {
+            this.position = this.position + prefix;
+            usize delim = this.position;
+            bool bad = false;
+            while (!this.at_end() && this.peek() != '(') {
+                char c = this.peek();
+                if (c <= ' ' || c == '\x7f' || c == ')' || c == '\\' || this.position - delim == raw_delimiter_limit) {
+                    bad = true;
+                }
+                ++this.position;
+            }
+            if (this.at_end())
+                return token(token_kind::illegal, start, this.position - start);
+            usize length = this.position - delim;
+            ++this.position;
+            bool terminated = false;
+            while (!this.at_end()) {
+                if (this.peek() == ')' && length < this.source.size() - this.position) {
+                    usize i = 0;
+                    while (i < length && this.source.data()[this.position + 1 + i] == this.source.data()[delim + i])
+                        ++i;
+                    if (i == length && this.position + 1 + length < this.source.size() && this.source.data()[this.position + 1 + length] == '"') {
+                        this.position = this.position + length + 2;
+                        terminated = true;
+                        break;
+                    }
+                }
+                ++this.position;
+            }
+            if (bad || !terminated)
+                return token(token_kind::illegal, start, this.position - start);
+            return token(token_kind::string_literal, start, this.position - start);
+        }
+        fn next(mut this) -> token ! std::allocation_failure | std::overflow {
+            while (!this.at_end()) {
+                char c = this.peek();
+                if (c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r') {
+                    ++this.position;
+                    continue;
+                }
+                if (this.starts("//")) {
+                    while (!this.at_end() && this.peek() != '\n' && this.peek() != '\r')
+                        ++this.position;
+                    continue;
+                }
+                if (this.starts("/*")) {
+                    usize start = this.position;
+                    this.position = this.position + 2;
+                    while (!this.at_end() && !this.starts("*/"))
+                        ++this.position;
+                    if (this.at_end())
+                        return token(token_kind::illegal, start, this.position - start);
+                    this.position = this.position + 2;
+                    continue;
+                }
+                break;
+            }
+            usize start = this.position;
+            if (this.at_end())
+                return token(token_kind::end_of_file, start, 0);
+            if (this.starts("u8R\""))
+                return @this.raw(start, 4);
+            if (this.starts("uR\"") || this.starts("UR\"") || this.starts("LR\""))
+                return @this.raw(start, 3);
+            if (this.starts("R\""))
+                return @this.raw(start, 2);
+            if (this.starts("\"\"\"")) {
+                this.position = this.position + 3;
+                while (!this.at_end() && !this.starts("\"\"\""))
+                    ++this.position;
+                if (this.at_end())
+                    return token(token_kind::illegal, start, this.position - start);
+                this.position = this.position + 3;
+                return token(token_kind::string_literal, start, this.position - start);
+            }
+            if (this.starts("u8\"") || this.starts("u8'"))
+                return @this.quoted(start, 2, this.source.data()[start + 2]);
+            if (this.starts("u\"") || this.starts("U\"") || this.starts("L\"") || this.starts("u'") || this.starts("U'") || this.starts("L'"))
+                return @this.quoted(start, 1, this.source.data()[start + 1]);
+            if (this.peek() == '"' || this.peek() == '\'')
+                return @this.quoted(start, 0, this.peek());
+            if (digit(this.peek()) || (this.peek() == '.' && this.position + 1 < this.source.size() && digit(this.source.data()[this.position + 1])))
+                return @this.number(start);
+            if (alpha(this.peek())) {
+                ++this.position;
+                while (!this.at_end() && (alpha(this.peek()) || digit(this.peek())))
+                    ++this.position;
+                std::string_view word = this.slice(start, this.position - start);
+                token_kind kind = identifier_kind(word);
+                return token(kind, start, this.position - start);
+            }
+            token matched = match_operator(this.source, this.position);
+            this.position = this.position + matched.length;
+            return matched;
+        }
+    }
+    // Token offsets refer to the caller's source. Spelling bytes are owned by
+    // this buffer and remain available independently of the source lifetime.
+    export class token_buffer {
+      public:
+        fn token_buffer() {}
+
+        fn token_buffer(std::string_view source) ! std::allocation_failure | std::overflow {
+            scanner scan(source);
+            while (true) {
+                token next = @scan.next();
+                token_kind kind = next.kind;
+                if (kind == token_kind::identifier || kind == token_kind::number_literal ||
+                    kind == token_kind::string_literal || kind == token_kind::character_literal ||
+                    kind == token_kind::illegal) {
+                    std::string_view spelling = scan.slice(next.offset, next.length);
+                    next.symbol = @this.strings.intern(spelling) ?? {
+                        case identifier<usize> symbol:
+                            yield symbol;
+                        default failure: raise $failure;
+                    };
+                }
+                @this.tokens.push_back($next) ?? {
+                    case void: yield;
+                    default failure: raise $failure;
+                };
+                if (kind == token_kind::end_of_file)
+                    break;
+            }
+        }
+
+        delete fn token_buffer(token_buffer& other);
+
+        fn size(this) -> usize {
+            return this.tokens.size();
+        }
+        fn data(this) -> token* {
+            return this.tokens.data();
+        }
+        // Only nonzero symbol IDs from this buffer may be supplied.
+        fn spelling(this, identifier<usize> symbol) -> std::string_view {
+            return this.strings.spelling(symbol);
+        }
+
+      private:
+        std::vector<token> tokens;
+        string_interner strings;
+    }
+
+    export fn lex(std::string_view source) -> token_buffer | std::allocation_failure | std::overflow {
+        token_buffer result(source) ?? {
+            default failure: return $failure;
+        };
+        return $result;
+    }
+}

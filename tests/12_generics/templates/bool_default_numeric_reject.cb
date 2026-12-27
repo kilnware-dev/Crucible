@@ -1,0 +1,2 @@
+template<bool value = 1> class marker {}
+fn main(i32 argc, char** argv) -> i32 { marker<> x; return 0; }

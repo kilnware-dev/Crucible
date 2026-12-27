@@ -4,7 +4,8 @@ namespace intermediate {
 
 core::Result<std::vector<Type>> ast_lowerer::default_construction_failures(Type type, SourceSpan span) {
     std::vector<Type> failures;
-    if (type.pointer_depth || builtin_kind(type) != frontend::Token::Kind::none) {
+    if (type.pointer_depth || builtin_kind(type) != frontend::Token::Kind::none ||
+        initializer_list_element(type).class_type) {
         return failures;
     }
     if (const auto* closure = find_lambda(type)) {

@@ -19,3 +19,8 @@ run = { exit = 0 }
 source = "creation_failure.cb"
 platforms = ["win32"]
 run = { exit = 0 }
+
+[captured_arguments]
+source = "captured_arguments.cb"
+platforms = ["win32"]
+run = { exit = 0 }

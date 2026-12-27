@@ -1,0 +1,10 @@
+include <std>;
+import <std::cli>;
+using option = std::cli::flag<bool, "--lex", "lex">;
+fn main(i32 argc, char** argv) -> i32 {
+    if (argc < 0) { return 1; }
+    std::cli::command<option, option> command((usize)argc, argv) ?? {
+        default failure: return 1;
+    };
+    return 0;
+}

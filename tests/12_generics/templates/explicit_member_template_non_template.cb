@@ -1,0 +1,5 @@
+class plain { fn value(this) -> i32 { return 1; } }
+fn main(i32 argc, char** argv) -> i32 {
+    plain target;
+    return target.value<>();
+}

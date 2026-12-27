@@ -19,6 +19,14 @@
 
 namespace intermediate {
 
+// Return/raise payload initialization may borrow from an argument temporary.
+// Keep that temporary live until emit_return establishes the payload.
+struct PayloadExpression {
+    FunctionBuild& build;
+    explicit PayloadExpression(FunctionBuild& state) : build(state) { ++build.expression_depth; }
+    ~PayloadExpression() { --build.expression_depth; }
+};
+
 // Only the outermost expression grants implicit discard permission. The AST
 // already removes grouping parentheses; a nested marked call grants nothing.
 core::Result<void> ast_lowerer::lower_unused_expression(FunctionBuild& build, frontend::ast::Expression::ID expression) {
@@ -27,10 +35,14 @@ core::Result<void> ast_lowerer::lower_unused_expression(FunctionBuild& build, fr
     const auto previous = build.temporary_scope_root;
     build.temporary_scope_root = expression;
     build.scopes.emplace_back();
+    const bool full = build.expression_depth++ == 0;
     auto lowered = lower_unused_expression_body(build, expression);
+    --build.expression_depth;
     if (lowered && build.function.blocks.at(build.current_block.index()).terminator.kind ==
         Function::BasicBlock::Terminator::Kind::None) {
-        lowered = lower_scope_destruction(build, build.scopes.size() - 1, expression.span);
+        if (full && !build.expression_temporaries.empty())
+            lowered = cleanup_expression_temporaries(build, expression.span, true);
+        if (lowered) lowered = lower_scope_destruction(build, build.scopes.size() - 1, expression.span);
     }
     build.scopes.pop_back();
     build.temporary_scope_root = previous;
@@ -96,9 +108,7 @@ core::Result<void> ast_lowerer::emit_return(FunctionBuild& build, Value::ID valu
         append_instruction(build, std::move(construct));
         value = wrapped;
     }
-    auto temporaries = cleanup_lambda_temporaries(build, span, false);
-    if (!temporaries) return temporaries;
-    auto cleanup = lower_scope_destruction(build, 0, span);
+    auto cleanup = lower_transfer_destruction(build, 0, 0, span);
     if (!cleanup) return cleanup;
     if (failure_index) {
         // Only subobjects whose initialization completed are alive on this
@@ -117,6 +127,7 @@ core::Result<void> ast_lowerer::emit_return(FunctionBuild& build, Value::ID valu
 }
 
 core::Result<void> ast_lowerer::lower_raise(FunctionBuild& build, frontend::ast::Expression::ID expression, SourceSpan span) {
+    PayloadExpression full_expression(build);
     const auto saved = build.raise_operand;
     build.raise_operand = expression.span;
     std::optional<LValue> named;
@@ -136,14 +147,28 @@ core::Result<void> ast_lowerer::lower_raise(FunctionBuild& build, frontend::ast:
         if (!included) return included;
     }
     const auto it = std::find(build.failure_types.begin(), build.failure_types.end(), type);
-    if (it == build.failure_types.end())
+    const bool terminate = build.terminate_escaping_failure;
+    if (terminate && (is_void_type(type) || type.reference_access))
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "raise requires an owned nonvoid payload"});
+    if (!terminate && it == build.failure_types.end())
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "raised payload is not in the enclosing function failure set"});
-    const auto index = static_cast<usize>(it - build.failure_types.begin()) + 1;
-    const auto storage_type = program.result_storage_type(build.function.return_type, index);
+    const auto index = terminate ? usize{0} : static_cast<usize>(it - build.failure_types.begin()) + 1;
+    auto storage_type = type;
+    if (terminate) ++storage_type.pointer_depth;
+    else storage_type = program.result_storage_type(build.function.return_type, index);
+    const auto escape = [&](Value::ID payload) -> core::Result<void> {
+        if (!terminate) return emit_return(build, payload, span, index);
+        build.function.blocks.at(build.current_block.index()).terminator = {
+            .kind = Function::BasicBlock::Terminator::Kind::Terminate, .span = span};
+        build.function.has_return = true;
+        return {};
+    };
     if (storage_type != type) {
         auto found = build.construction_storage.find(*value);
-        if (found != build.construction_storage.end() && build.failure_storage.contains(found->second))
-            return emit_return(build, found->second, span, index);
+        if (found != build.construction_storage.end() && build.failure_storage.contains(found->second)) {
+            consume_associated_value(build, *value, span);
+            return escape(found->second);
+        }
         const auto address = make_value(build, storage_type, span);
         Function::Instruction allocation{};
         allocation.kind = Function::Instruction::Kind::Allocate;
@@ -160,7 +185,7 @@ core::Result<void> ast_lowerer::lower_raise(FunctionBuild& build, frontend::ast:
                 "raising a named class payload requires explicit construction or relocation"});
             auto copied = copy_object(build, type, address, named->address, span, true);
             if (!copied) return std::unexpected(copied.error());
-            return emit_return(build, address, span, index);
+            return escape(address);
         }
         auto copied = copy_for_value(build, *value, span);
         if (!copied) return std::unexpected(copied.error());
@@ -182,7 +207,7 @@ core::Result<void> ast_lowerer::lower_raise(FunctionBuild& build, frontend::ast:
         store.arguments = {address, *value};
         store.span = span;
         append_instruction(build, std::move(store));
-        return emit_return(build, address, span, index);
+        return escape(address);
     }
     if (named) {
         const auto loaded = make_value(build, type, span);
@@ -193,10 +218,11 @@ core::Result<void> ast_lowerer::lower_raise(FunctionBuild& build, frontend::ast:
         build.designated_values.emplace(loaded, named->address);
         value = loaded;
     }
-    return emit_return(build, *value, span, index);
+    return escape(*value);
 }
 
 core::Result<void> ast_lowerer::lower_return(FunctionBuild& build, frontend::ast::Expression::ID expression, SourceSpan span) {
+    PayloadExpression full_expression(build);
     if (build.result_probe) {
         Value::ID value {};
         if (expression.kind && expression.index) {
@@ -242,7 +268,6 @@ core::Result<void> ast_lowerer::lower_return(FunctionBuild& build, frontend::ast
                 if (unary.operation == frontend::Token::Kind::punc_at) {
                     auto location = lower_lvalue(build, unary.operand);
                     if (!location) return std::unexpected(location.error());
-                    if (location->readonly) return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "mutable reference return requires mutable designation"});
                     designation = *location;
                     marked_reference = true;
                 }
@@ -263,8 +288,9 @@ core::Result<void> ast_lowerer::lower_return(FunctionBuild& build, frontend::ast
                     Type designated = candidate;
                     designated.remove_pointers();
                     designated.reference_access = 0;
-                    if (designated != designation.type || (candidate.reference_access == 2 && (!marked_reference || designation.readonly)) ||
-                        (marked_reference && candidate.reference_access != 2)) continue;
+                    // A marker can also supply a read-only reference, but cannot upgrade access.
+                    if (designated != designation.type ||
+                        (candidate.reference_access == 2 && (!marked_reference || designation.readonly))) continue;
                     if (reference_target.reference_access)
                         return std::unexpected(core::Error{core::ErrorCode::AmbiguousSyntax, expression.span, "designation matches multiple reference result alternatives"});
                     reference_target = candidate;

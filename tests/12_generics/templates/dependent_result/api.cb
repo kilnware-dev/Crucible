@@ -1,0 +1,7 @@
+export template<typename T>
+fn read(T& source) -> i32 {
+    return source.get() ?? {
+        case i32 value: yield value;
+        return default failure: yield (i32)failure;
+    };
+}

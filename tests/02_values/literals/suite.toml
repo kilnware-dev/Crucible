@@ -73,3 +73,18 @@ reject = "CAT1006"
 [explicit_numeric_crossing]
 source = "explicit_numeric_crossing.cb"
 run = { exit = 0 }
+
+# The draft's numeric escape width policy is not yet a full conformance rule.
+[narrow_hex_escape_range]
+basis = "draft"
+source = "narrow_hex_escape_range.cb"
+reject = "CAT1006"
+
+[narrow_octal_escape_range]
+basis = "draft"
+source = "narrow_octal_escape_range.cb"
+reject = "CAT1006"
+
+[narrow_string_escapes]
+source = "narrow_string_escapes.cb"
+run = { exit = 0 }

@@ -132,7 +132,10 @@ core::Result<planned_type> ast_builder::build_state::token_type(syntax_node::ID 
     const bool inline_class = atom.size() == 2 &&
         atom.front().is_token() &&
         tokens[tree.position(atom.front().begin()).token_index].kind == Token::Kind::kw_class;
-    if ((atom.size() != 1 && !inline_class && !function_atom)) {
+    const bool member_atom = atom.size() == 3 && !atom.front().is_token() &&
+        tree.get(atom.front().id).kind == syntax_kind::template_type &&
+        atom.at(1).value.terminal == Token::Kind::punc_coloncolon && atom.back().value.terminal == Token::Kind::identifier;
+    if ((atom.size() != 1 && !inline_class && !function_atom && !member_atom)) {
         return unsupported(node_id, "type name is not supported yet");
     }
     planned_type result{};
@@ -151,6 +154,8 @@ core::Result<planned_type> ast_builder::build_state::token_type(syntax_node::ID 
         if (tree.get(atom_capture.id).kind == syntax_kind::template_type) {
             auto template_type = tree.children(atom_capture.id);
             result.name = qualified_symbol(template_type.at(0).id);
+            if (tokens[tree.position(template_type.at(0).begin()).token_index].kind == Token::Kind::kw_initializer_list)
+                result.kind = Token::Kind::kw_initializer_list;
             mark_child(template_type.at(0), SK::type);
             if (template_type.size() != 3) {
                 auto args = template_arguments(template_type.at(2).id);
@@ -165,6 +170,10 @@ core::Result<planned_type> ast_builder::build_state::token_type(syntax_node::ID 
         const usize index = tree.position(atom_capture.begin()).token_index;
         result.kind = tokens[index].kind;
         result.name = tokens[index].text;
+    }
+    if (member_atom) {
+        result.member_type = tokens[tree.position(atom.back().begin()).token_index].text;
+        mark_child(atom.back(), SK::type);
     }
     result.span = span_of(node_id);
     syntax_node::ID tail_id = type.at(1).id;
@@ -199,23 +208,27 @@ bool ast_builder::build_state::is_type_parameter(IdentifierTable::Symbol name, c
 }
 
 Type::ID ast_builder::build_state::materialize_type(const planned_type& type, const std::vector<planned_template_parameter>& parameters) {
-    if (!type.union_type && type.kind != Token::Kind::number_literal && type.kind != Token::Kind::identifier && type.kind != Token::Kind::none && type.pointer_depth == 0 && type.suffixes.empty() && !type.pack_expansion && type.qualifier == Token::Kind::none) {
+    if (!type.union_type && type.kind != Token::Kind::number_literal && type.kind != Token::Kind::string_literal && type.kind != Token::Kind::kw_nullptr && type.kind != Token::Kind::kw_true && type.kind != Token::Kind::kw_false && type.kind != Token::Kind::identifier && type.kind != Token::Kind::kw_initializer_list && type.kind != Token::Kind::none && type.pointer_depth == 0 && type.suffixes.empty() && !type.pack_expansion && type.qualifier == Token::Kind::none) {
         return context.types.builtin_id(type.kind);
     }
 
     TypeSyntax syntax{};
     syntax.kind = is_type_parameter(type.name, parameters) ? TypeSyntax::Kind::TemplateParameter : TypeSyntax::Kind::Named;
-    if (type.kind == Token::Kind::number_literal) syntax.kind = TypeSyntax::Kind::ValueLiteral;
-    else if (type.kind == Token::Kind::identifier && std::any_of(parameters.begin(), parameters.end(), [&](const auto& parameter) {
+    if (type.kind == Token::Kind::number_literal || type.kind == Token::Kind::string_literal || type.kind == Token::Kind::kw_nullptr || type.kind == Token::Kind::kw_true || type.kind == Token::Kind::kw_false) syntax.kind = TypeSyntax::Kind::ValueLiteral;
+    else if (syntax.kind != TypeSyntax::Kind::TemplateParameter && type.kind == Token::Kind::identifier && std::any_of(parameters.begin(), parameters.end(), [&](const auto& parameter) {
         return parameter.kind == TemplateParameterList::Parameter::Kind::Value && parameter.name == type.name;
     })) syntax.kind = TypeSyntax::Kind::ValueParameter;
+    if (type.kind == Token::Kind::kw_initializer_list) syntax.kind = TypeSyntax::Kind::InitializerList;
     if (type.function_type) syntax.kind = TypeSyntax::Kind::Function;
     if (type.union_type) syntax.kind = type.kind == Token::Kind::punc_exclamation
         ? TypeSyntax::Kind::Transport : TypeSyntax::Kind::Union;
     if (syntax.kind == TypeSyntax::Kind::TemplateParameter) sources.mark(type.span, type.name, SK::type_parameter);
     syntax.function_abi = type.function_abi;
     syntax.lookup_scope = type.lookup_scope;
-    syntax.name = type.name;
+    syntax.member_type = type.member_type;
+    syntax.value_name = type.value_name;
+    syntax.value_lookup_scope = type.value_lookup_scope;
+    syntax.name = syntax.kind == TypeSyntax::Kind::TemplateParameter ? meta_type_name(type.name) : type.name;
     syntax.span = type.span;
     syntax.builtin = type.kind;
     syntax.pointer_depth = type.pointer_depth;
@@ -238,6 +251,23 @@ Type::ID ast_builder::build_state::materialize_type(const planned_type& type, co
 }
 
 planned_type ast_builder::build_state::qualify_type(planned_type type, const std::string& prefix, const std::vector<planned_template_parameter>& parameters) {
+    if (type.union_type || type.value_pattern || std::any_of(type.suffixes.begin(), type.suffixes.end(),
+        [](const auto& suffix) { return suffix.first == Token::Kind::punc_lbracket; })) type.value_lookup_scope = prefix;
+    if (type.kind == Token::Kind::identifier && !type.member_type) {
+        const std::string spelling(sources.identifier_table().find(type.name));
+        const auto separator = spelling.find("::");
+        if (separator != std::string::npos && spelling.find("::", separator + 2) == std::string::npos) {
+            const auto owner = sources.identifier_table().intern(spelling.substr(0, separator));
+            if (is_type_parameter(owner, parameters)) {
+                type.name = owner;
+                type.member_type = sources.identifier_table().intern(spelling.substr(separator + 2));
+            }
+        }
+    }
+    if (type.kind == Token::Kind::identifier && !type.value_name) {
+        type.value_name = type.name;
+        type.value_lookup_scope = prefix;
+    }
     if (type.kind == Token::Kind::identifier && !is_type_parameter(type.name, parameters))
         type.name = local_type_name(type.name, type.span);
     if (type.kind == Token::Kind::identifier && !prefix.empty() &&
@@ -271,7 +301,7 @@ planned_type ast_builder::build_state::qualify_type(planned_type type, const std
     return type;
 }
 
-core::Result<std::vector<planned_template_parameter>> ast_builder::build_state::parse_template_parameters(syntax_node::ID head_id) {
+core::Result<std::vector<planned_template_parameter>> ast_builder::build_state::parse_template_parameters(syntax_node::ID head_id, const std::string& namespace_prefix) {
     auto head = tree.children(head_id);
     if (head.size() == 3) return std::vector<planned_template_parameter>{};
     if (head.size() < 4) {
@@ -316,8 +346,15 @@ core::Result<std::vector<planned_template_parameter>> ast_builder::build_state::
             const usize name_index = tree.position(parameter.at(1).begin()).token_index;
             result.name = tokens[name_index].text;
             mark_token(name_index, result.kind == TemplateParameterList::Parameter::Kind::Type ? SK::type_parameter : SK::parameter, true);
-            if (result.value_type.kind == Token::Kind::identifier && !is_type_parameter(result.value_type.name, parameters)) {
-                return unsupported(parameter.at(0).id, "value parameter type must name an earlier type parameter or built-in type");
+            result.value_type = qualify_type(result.value_type, namespace_prefix, parameters);
+            if (parameter.size() == 4) {
+                if (result.pack)
+                    return std::unexpected(core::Error {core::ErrorCode::SemanticError, result.span, "parameter packs cannot have defaults"});
+                result.default_type.value_pattern = parameter.at(3).id;
+                result.default_type.span = span_of(parameter.at(3).id);
+                result.default_type.value_lookup_scope = namespace_prefix;
+                if (auto valid = validate_expression(result.default_type.value_pattern); !valid) return std::unexpected(valid.error());
+                result.has_default = true;
             }
         }
         parameters.push_back(result);

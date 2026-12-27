@@ -1,0 +1,40 @@
+namespace sample {
+    class item {
+        i32 value;
+        fn item(i32 value) : this.value = value {}
+    }
+    using item_alias = item;
+    template<typename value_t>
+    class box {
+        value_t value;
+        fn box(value_t value) : this.value = value {}
+    }
+    using box_alias = box<i32>;
+    namespace inner {
+        fn enclosing_alias() -> i32 {
+            var first = box_alias(5);
+            var second = box_alias(7);
+            var direct = item(11);
+            return first.value + second.value + direct.value;
+        }
+        fn item_alias(i32 value) -> i32 { return value + 1; }
+        namespace shadow {
+            fn choose_function() -> i32 { return item_alias(19); }
+        }
+    }
+    fn local_alias() -> i32 {
+        var first = item_alias(9);
+        var second = box_alias(8);
+        return first.value + second.value;
+    }
+}
+fn main(i32 argc, char** argv) -> i32 {
+    var first = sample::item_alias(42);
+    if (first.value != 42) { return 1; }
+    var second = sample::box_alias(17);
+    if (second.value != 17) { return 2; }
+    if (sample::local_alias() != 17) { return 3; }
+    if (sample::inner::enclosing_alias() != 23) { return 4; }
+    if (sample::inner::shadow::choose_function() != 20) { return 5; }
+    return 0;
+}

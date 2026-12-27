@@ -1,0 +1,7 @@
+class absent {}
+fn borrow(mut i32& value) -> mut i32& | absent { return value; }
+fn main(i32 argc, char** argv) -> i32 {
+    i32 value = 7;
+    discard borrow(@value);
+    return 0;
+}

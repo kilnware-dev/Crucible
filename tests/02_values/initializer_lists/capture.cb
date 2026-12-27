@@ -1,0 +1,13 @@
+fn first(initializer_list<i32> values) -> i32 {
+    return values.data()[0];
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    i32 value = 5;
+    var snapshot = [=]() -> i32 { return first({value}); };
+    var reference = [&]() -> i32 { return first({value}); };
+    value = 7;
+    if (snapshot() != 5 || reference() != 7)
+        return 1;
+    return 0;
+}

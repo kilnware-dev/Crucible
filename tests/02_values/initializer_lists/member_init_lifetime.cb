@@ -1,0 +1,27 @@
+mut i32 trace = 0;
+class rejected {}
+
+class element {
+    i32 number;
+    fn element(i32 number) : this.number = number {
+        trace = trace * 10 + number;
+    }
+    implicit fn element(element& source) : this.number = source.number + 1 {
+        trace = trace * 10 + this.number;
+    }
+    fn ~element() {
+        trace = trace * 10 + this.number;
+    }
+}
+
+fn borrowed(initializer_list<element> values) -> element& { return values.data()[0]; }
+class owner {
+    element member;
+    fn owner() : this.member = borrowed({element(1)}) {}
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    owner result;
+    if (result.member.number != 2 || trace != 121) return 1;
+    return 0;
+}

@@ -1,0 +1,15 @@
+import <std::numbers>;
+
+export namespace std::io {
+    // A zero-size operation returns zero. A nonzero read returns zero at EOF;
+    // a short transfer is ordinary progress, not an error.
+    export template<typename source_t>
+    concept source {
+        fn source_t::read(mut this, mut std::byte*, usize) -> usize ! var;
+    }
+
+    export template<typename sink_t>
+    concept sink {
+        fn sink_t::write(mut this, std::byte*, usize) -> usize ! var;
+    }
+}

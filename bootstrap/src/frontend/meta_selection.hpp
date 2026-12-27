@@ -14,7 +14,10 @@ inline std::string select_meta_dependencies(std::string source, IdentifierTable&
     auto tokens = cache ? cache->copy_tokens(identifiers) : lex(source, identifiers);
     std::map<std::string, bool> concepts;
     auto kind = [&](usize i) { return i < tokens.size() ? tokens[i].kind : K::end_of_file; };
-    auto text = [&](usize i) { return source.substr(tokens[i].offset, tokens[i].length); };
+    auto text = [&](usize i) {
+        if (tokens[i].kind == K::identifier) return std::string(identifiers.find(tokens[i].text));
+        return source.substr(tokens[i].offset, tokens[i].length);
+    };
     auto mask = [&](usize a, usize b) {
         if (a == b)return;
         auto end = tokens[b - 1].offset + tokens[b - 1].length;

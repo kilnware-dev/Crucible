@@ -1,0 +1,2 @@
+template<typename T> fn accept(initializer_list<T> values) {}
+fn main(i32 argc, char** argv) -> i32 { accept({1, 2}); return 0; }

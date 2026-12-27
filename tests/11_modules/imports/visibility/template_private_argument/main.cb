@@ -1,0 +1,4 @@
+include "api.cb";
+import "api.cb";
+class CallerType {}
+fn main(i32 argc, char** argv) -> i32 { return use<CallerType>() - 42; }

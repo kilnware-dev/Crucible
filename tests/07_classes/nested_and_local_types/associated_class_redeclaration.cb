@@ -1,0 +1,26 @@
+class Original {}
+using Alias = Original;
+class Alias::parser;
+class Original::parser { fn get(this) -> i32 { return 7; } }
+
+template<typename T>
+concept has_parser { typename T::parser; }
+
+template<typename T> requires has_parser<T>
+fn use() -> i32 {
+    T::parser p;
+    return p.get();
+}
+
+class PointerOwner {}
+class PointerOwner::parser;
+template<typename T> requires has_parser<T>
+fn accepts() -> i32 { return 2; }
+
+fn main(i32 argc, char** argv) -> i32 {
+    Alias::parser via_alias;
+    Original::parser& same = via_alias;
+    if (same.get() != 7 || use<Alias>() != 7) { return 1; }
+    if (accepts<PointerOwner>() != 2) { return 2; }
+    return 0;
+}

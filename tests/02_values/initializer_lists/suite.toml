@@ -1,0 +1,87 @@
+[arguments]
+source = "arguments.cb"
+run = { exit = 0 }
+
+[lifetime]
+source = "lifetime.cb"
+run = { exit = 0 }
+
+[failure_cleanup]
+source = "failure_cleanup.cb"
+run = { exit = 0 }
+
+[wrong_element]
+source = "wrong_element.cb"
+reject = "CAT1006"
+
+[readonly]
+source = "readonly.cb"
+reject = "CAT1006"
+
+[bare_class_init]
+source = "bare_class_init.cb"
+reject = "CAT1007"
+
+[ambiguous]
+source = "ambiguous.cb"
+reject = "CAT1008"
+
+[contextual_call_selection]
+source = "call_selection.cb"
+run = { exit = 0 }
+
+[undeduced_list]
+source = "undeduced_list.cb"
+reject = "CAT1006"
+
+[repeated_cleanup]
+source = "repeated_cleanup.cb"
+run = { exit = 0 }
+
+[indirect_lambda]
+source = "indirect_lambda.cb"
+run = { exit = 0 }
+
+[discard_order]
+source = "discard_order.cb"
+run = { exit = 0 }
+
+[lambda_capture]
+source = "capture.cb"
+run = { exit = 0 }
+
+[pack_elements]
+source = "pack.cb"
+run = { exit = 0 }
+
+[reference_elements]
+source = "reference_elements.cb"
+run = { exit = 0 }
+
+[control_cleanup]
+source = "control_cleanup.cb"
+run = { exit = 0 }
+
+[return_raise_order]
+source = "return_raise_order.cb"
+run = { exit = 0 }
+
+[handler_full_expression]
+source = "handler_full_expression.cb"
+run = { exit = 0 }
+
+[copy_initializer_lifetime]
+source = "copy_initializer_lifetime.cb"
+run = { exit = 0 }
+
+[yield_lifetime]
+source = "yield_lifetime.cb"
+run = { exit = 0 }
+
+[member_init_lifetime]
+source = "member_init_lifetime.cb"
+run = { exit = 0 }
+
+[for_init_lifetime]
+source = "for_init_lifetime.cb"
+run = { exit = 0 }

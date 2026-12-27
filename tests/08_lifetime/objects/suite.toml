@@ -237,3 +237,7 @@ run = { exit = 0, stdout = "first\nsecond\ndone\n" }
 [reconstructed_member_order]
 source = "reconstructed_member_order.cb"
 run = { exit = 0 }
+
+[global_fallible_success]
+source = "global_fallible_success.cb"
+run = { exit = 0 }

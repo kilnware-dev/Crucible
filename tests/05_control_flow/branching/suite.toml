@@ -10,3 +10,11 @@ reject = "CAT1006"
 [integer_conditional_expression]
 source = "integer_conditional_expression.cb"
 reject = "CAT1006"
+
+[unbraced_conditional]
+source = "unbraced_conditional.cb"
+run = { exit = 0 }
+
+[unbraced_scope]
+source = "unbraced_scope.cb"
+run = { exit = 0 }

@@ -12,8 +12,10 @@ fn main(i32 argc, char** argv) -> i32 {
     payload fallback;
     fallback.value = 5;
     std::optional<payload> empty;
-    payload copied = empty.value_or(fallback);
-    if (copied.value != 5) { return 1; }
+    payload& borrowed = empty.value_or(fallback);
+    if (borrowed.value != 5) { return 1; }
+    fallback.value = 6;
+    if (borrowed.value != 6) { return 6; }
 
     payload item;
     item.value = 7;
@@ -22,7 +24,10 @@ fn main(i32 argc, char** argv) -> i32 {
         case mut payload& value: yield @value;
         case std::no_value: return 2;
     };
+    payload& present_borrowed = present.value_or(fallback);
+    if (present_borrowed.value != 7) { return 7; }
     mutable_item.value = 9;
+    if (present_borrowed.value != 9 || fallback.value != 6) { return 8; }
     const std::optional<payload>& readonly = present;
     i32 result = readonly->value ?? { case std::no_value: return 3; };
     if (result != 9) { return 4; }
