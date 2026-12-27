@@ -580,13 +580,8 @@ core::Result<void> ast_lowerer::lower_statement(FunctionBuild& build, frontend::
         if (!value) {
             return std::unexpected(value.error());
         }
-        if (statement.expression.kind == context.expressions.kind<frontend::ast::expr::Call>() ||
-            statement.expression.kind == context.expressions.kind<frontend::ast::expr::ResultDispatch>() ||
-            statement.expression.kind == context.expressions.kind<frontend::ast::expr::Conversion>() ||
-            statement.expression.kind == context.expressions.kind<frontend::ast::expr::AssociatedBlock>()) {
-            auto destroyed = destroy_unused_value(build, *value, statement.expression.span);
-            if (!destroyed) return destroyed;
-        }
+        auto destroyed = destroy_unused_value(build, *value, statement.expression.span);
+        if (!destroyed) return destroyed;
         if (full && !build.expression_temporaries.empty() &&
             build.function.blocks.at(build.current_block.index()).terminator.kind == Function::BasicBlock::Terminator::Kind::None)
             return cleanup_expression_temporaries(build, statement.expression.span, true);

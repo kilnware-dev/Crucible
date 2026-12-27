@@ -118,24 +118,37 @@ namespace std {
             return @entry.value;
         }
 
+        fn insert(mut this, key_t key, value_t value) -> bool | allocation_failure | overflow {
+            return @this.insert_record($key, $value, false);
+        }
+
         fn insert_or_assign(mut this, key_t key, value_t value) -> void | allocation_failure | overflow {
+            discard @this.insert_record($key, $value, true) ?? bool;
+        }
+
+      private:
+        fn insert_record(mut this, key_t key, value_t value, bool assign_existing) -> bool | allocation_failure | overflow {
             usize hash = this.policy.hash(key);
             if (this.buckets.size() != 0) {
                 usize slot = this.find_slot(key, hash);
                 usize existing = this.buckets.data()[slot];
                 if (existing != 0) {
-                    @this.entries.data()[existing - 1].value = $value;
-                    return;
+                    if (assign_existing) {
+                        @this.entries.data()[existing - 1].value = $value;
+                        return false;
+                    }
+                    return false;
                 }
             }
             // Linear probing always has a free bucket, even after collisions.
-            if (this.entries.size() >= this.buckets.size() / hash_map_load_factor_divisor) { @this.grow() ?? void; }
+            if (this.entries.size() >= this.buckets.size() / hash_map_load_factor_divisor)
+                @this.grow() ?? void;
             usize slot = this.find_slot(key, hash);
             @this.entries.push_back(hash_map_record<key_t, value_t>($key, $value, hash)) ?? void;
             @this.buckets.data()[slot] = this.entries.size();
+            return true;
         }
 
-      private:
         template<typename query_t>
         fn find_slot(this, query_t& query, usize hash) -> usize {
             usize mask = this.buckets.size() - 1;
@@ -167,5 +180,43 @@ namespace std {
         policy_t policy;
         vector<hash_map_record<key_t, value_t>> entries;
         vector<usize> buckets;
+    }
+
+    class hash_set_marker {}
+
+    // Owns unique keys. A policy must hash equivalent keys identically,
+    // including heterogeneous queries. Insertion never replaces an existing key.
+    export template<typename key_t, typename policy_t = hash_map_policy<key_t>>
+    class hash_set {
+      public:
+        fn hash_set() {}
+
+        fn hash_set(initializer_list<key_t> initial) ! allocation_failure | overflow {
+            for (usize index = 0; index < initial.size(); ++index) {
+                key_t key = copy_hash_map_value(initial.data()[index]);
+                @this.insert($key) ?? {
+                    case bool: yield;
+                    default failure: raise $failure;
+                };
+            }
+        }
+
+        fn size(this) -> usize { return this.keys.size(); }
+        fn empty(this) -> bool { return this.size() == 0; }
+
+        template<typename query_t>
+        fn contains(this, query_t& query) -> bool {
+            this.keys.find(query) ?? {
+                case hash_set_marker&: return true;
+                case void: return false;
+            };
+        }
+
+        fn insert(mut this, key_t key) -> bool | allocation_failure | overflow {
+            return @this.keys.insert($key, hash_set_marker());
+        }
+
+      private:
+        hash_map<key_t, hash_set_marker, policy_t> keys;
     }
 }

@@ -1,0 +1,27 @@
+[marked_operations]
+source = "marked_operations.cb"
+run = { exit = 0 }
+
+[raised_operations]
+source = "raised_operations.cb"
+run = { exit = 0 }
+
+[nested_marked_call]
+source = "nested_marked_call.cb"
+reject = { code = "CAT1006", message = "unused non-void result" }
+
+[indirect_marked_call]
+source = "indirect_marked_call.cb"
+reject = { code = "CAT1006", message = "unused non-void result" }
+
+[marked_arrow_receiver]
+source = "marked_arrow_receiver.cb"
+reject = { code = "CAT1006", message = "unused non-void result" }
+
+[unmarked_operator]
+source = "unmarked_operator.cb"
+reject = { code = "CAT1006", message = "unused non-void result" }
+
+[owned_results]
+source = "owned_results.cb"
+run = { exit = 0 }

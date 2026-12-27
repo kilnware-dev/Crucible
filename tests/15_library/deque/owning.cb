@@ -1,0 +1,48 @@
+include <std>;
+import <std::deque>;
+import <std::memory>;
+import <std::error>;
+
+class object {
+    mut i32* destroyed;
+    i32 id;
+
+    fn object(mut i32* destroyed, i32 id) : this.destroyed = destroyed, this.id = id {}
+    fn ~object() { *this.destroyed = *this.destroyed + 1; }
+}
+
+fn exercise(mut i32& destroyed) -> i32 | std::allocation_failure | std::overflow | std::out_of_range {
+    std::deque<std::unique<object>> values;
+    @values.reserve(2) ?? void;
+    var first = std::unique<object>::make(&destroyed, (i32)1) ?? std::unique<object>;
+    var second = std::unique<object>::make(&destroyed, (i32)2) ?? std::unique<object>;
+    var third = std::unique<object>::make(&destroyed, (i32)3) ?? std::unique<object>;
+    var fourth = std::unique<object>::make(&destroyed, (i32)4) ?? std::unique<object>;
+    @values.push_back($first) ?? void;
+    @values.push_back($second) ?? void;
+    @values.pop_front();
+    if (destroyed != 1) return 1;
+    @values.push_back($third) ?? void;
+    @values.push_front($fourth) ?? void;
+    if (destroyed != 1 || values.size() != 3) return 2;
+    var relocated = $values;
+    for (usize index = 0; index < relocated.size(); ++index) {
+        std::unique<object>& item = relocated.at(index) ?? (std::unique<object>&);
+        i32 expected = (i32)index + 1;
+        if (index == 0) expected = 4;
+        if (item.get()->id != expected) return 3;
+    }
+    @relocated.pop_back();
+    if (destroyed != 2) return 4;
+    @relocated.pop_front();
+    if (destroyed != 3) return 5;
+    return 0;
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    i32 destroyed = 0;
+    i32 result = exercise(@destroyed) ?? { case i32 code: yield code; default: return 100; };
+    if (result != 0) return result;
+    if (destroyed != 4) return 6;
+    return 0;
+}

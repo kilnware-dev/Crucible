@@ -1,0 +1,11 @@
+[hash_set]
+source = "main.cb"
+run = { exit = 0 }
+
+[copy_failure]
+source = "copy_failure.cb"
+run = { exit = 0 }
+
+[noncopyable_list]
+source = "noncopyable_list.cb"
+reject = { code = "CAT1006", message = "implicit copy is unavailable" }

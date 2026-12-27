@@ -1,3 +1,12 @@
-class Error {}
-fn process(bool ok) -> i32 | Error ! Error { if (ok) { return (i32)7; } raise Error(); }
-fn main(i32 argc, char** argv) -> i32 { return 0; }
+class Error { i32 code; fn Error(i32 code) : this.code = code {} }
+fn process(i32 mode) -> i32 | Error ! Error {
+    if (mode == 0) { return (i32)7; }
+    if (mode == 1) { return Error(8); }
+    raise Error(9);
+}
+fn check(i32 mode) -> i32 {
+    return process(mode) ?? { case i32 n: yield n; case Error value: yield value.code; };
+}
+fn main(i32 argc, char** argv) -> i32 {
+    return check(0) + check(1) + check(2) - 24;
+}

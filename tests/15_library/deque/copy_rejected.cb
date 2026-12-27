@@ -1,0 +1,8 @@
+include <std>;
+import <std::deque>;
+
+fn main(i32 argc, char** argv) -> i32 {
+    std::deque<i32> original;
+    std::deque<i32> copied(original);
+    return 0;
+}

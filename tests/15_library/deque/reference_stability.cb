@@ -1,0 +1,27 @@
+include <std>;
+import <std::deque>;
+import <std::error>;
+fn exercise() -> i32 | std::allocation_failure | std::overflow | std::out_of_range {
+    std::deque<i32> values;
+    @values.reserve(5) ?? void;
+    @values.push_back(20) ?? void;
+    mut i32& first = @values.front() ?? (mut i32&);
+    @values.push_front(10) ?? void;
+    @values.push_back(30) ?? void;
+    first = 21;
+    i32& middle = values.at(1) ?? (i32&);
+    if (middle != 21 || &middle != &first)
+        return 1;
+    @values.pop_front();
+    i32& current = values.front() ?? (i32&);
+    if (current != 21 || &current != &first)
+        return 2;
+    @values.pop_back();
+    first = 22;
+    if (current != 22)
+        return 3;
+    return 0;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    exercise() ?? { case i32 code: return code; default: return 100; };
+}

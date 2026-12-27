@@ -1,0 +1,27 @@
+include <std>;
+import <std::memory>;
+import <std::error>;
+include "api.cb";
+import "api.cb";
+
+class local_failure {
+    i32 code;
+    fn local_failure(i32 code) : this.code = code {}
+    fn operator i32(this) { return this.code; }
+}
+
+class object {
+    fn object(i32 code) ! local_failure {
+        raise local_failure(code);
+    }
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    mut object* storage = (mut object*)(std::malloc(#sizeof(object), #alignof(object)) ?? {
+        case mut void* value: yield value;
+        default: return 100;
+    });
+    i32 result = construct(storage);
+    std::free(storage);
+    return result - 7;
+}

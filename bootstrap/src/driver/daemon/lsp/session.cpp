@@ -66,6 +66,12 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
     std::stop_source cancellation;
     std::uint64_t generation = 0;
     bool stopping = false;
+    // Edits supersede work immediately, but background semantic analysis
+    // starts after a short quiet interval. Explicit editor requests bypass it.
+    constexpr auto edit_debounce = 75ms;
+    constexpr auto disk_poll_interval = 250ms;
+    Clock::time_point analysis_not_before{};
+    Clock::time_point next_disk_poll{};
     const auto error_reply = [&](const Json& id, int code, const std::string& message) {
         transport.send({ {"jsonrpc", "2.0"}, {"id", id}, {"error", { {"code", code}, {"message", message} }} });
     };
@@ -174,8 +180,12 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
     std::string last_analysis_log;
     const auto publish_diagnostics = [&](const Analysis& analysis, const CompilationResult& result) {
         std::map<std::string, Json> grouped;
-        if (!result.diagnostics.empty()) {
-            const auto parsed_diagnostics = Json::parse(result.diagnostics);
+        // Each supplemental result is an actual source owner of an open
+        // document, not a path heuristic. Preserve the active target's
+        // diagnostics and add distinct reports from those owners.
+        const auto collect = [&](const CompilationResult& source) {
+            if (source.structured_diagnostics.empty()) return;
+            const auto parsed_diagnostics = Json::parse(source.structured_diagnostics);
             for (const auto& diagnostic : parsed_diagnostics.at("diagnostics")) {
                 if (!diagnostic.contains("location")) continue;
                 const auto& location = diagnostic.at("location");
@@ -183,7 +193,7 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                 auto uri = lsp::file_uri(path_text(path));
                 Json start = {{"line", location.value("line", 0)}, {"character", location.value("column", 0)}};
                 Json end = start;
-                for (const auto& input : result.inputs)
+                for (const auto& input : source.inputs)
                     if (input.path == path && input.contents) {
                         start = lsp::position(*input.contents, location.at("start_byte").get<std::size_t>());
                         end = lsp::position(*input.contents, location.at("end_byte").get<std::size_t>());
@@ -191,11 +201,15 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                     }
                 auto severity = diagnostic.value("severity", "error");
                 if (!grouped.contains(uri)) grouped[uri] = Json::array();
-                grouped[uri].push_back({ {"range", {{"start", start}, {"end", end}}},
-                                         {"severity", severity == "error" ? 1 : severity == "warning" ? 2 : 3},
-                                         {"source", "Crucible"}, {"code", diagnostic.at("code")}, {"message", diagnostic.at("message")} });
+                Json item = { {"range", {{"start", start}, {"end", end}}},
+                              {"severity", severity == "error" ? 1 : severity == "warning" ? 2 : 3},
+                              {"source", "Crucible"}, {"code", diagnostic.at("code")}, {"message", diagnostic.at("message")} };
+                auto& items = grouped[uri];
+                if (std::find(items.begin(), items.end(), item) == items.end()) items.push_back(std::move(item));
             }
-        }
+        };
+        collect(result);
+        for (const auto& other : analysis.other_results) collect(other);
         for (const auto& uri : published) if (!grouped.contains(uri)) grouped[uri] = Json::array();
         published.clear();
         for (const auto& [uri, items] : grouped) {
@@ -213,6 +227,14 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
         cached.reset();
         for (const auto& token : editor_requests) error_reply(token.id, -32801, "Document content changed");
         editor_requests.clear();
+        // A report describes a particular source graph, not merely a file.
+        // Another document's edit can invalidate a previously reported error.
+        for (const auto& uri : published) {
+            Json params = {{"uri", uri}, {"diagnostics", Json::array()}};
+            if (auto doc = documents.find(uri); doc != documents.end()) params["version"] = doc->second.version;
+            transport.notify("textDocument/publishDiagnostics", std::move(params));
+        }
+        published.clear();
     };
     const auto schedule = [&](bool invalidate = true) {
         if (!initialized || workspace_only || shutdown) return;
@@ -251,6 +273,7 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
         std::lock_guard lock(analysis_mutex);
         pending = Analysis {std::move(session), documents, generation, refresh_supported, visual_studio_tokens, selected,
                             std::move(other_sessions), {}};
+        analysis_not_before = Clock::now() + (invalidate ? 0ms : edit_debounce);
         analysis_ready.notify_one();
     };
     // One compiler worker per LSP host. Parse/semantic storage belongs to its
@@ -264,22 +287,32 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                 continue;
             }
             if (!pending) {
-                analysis_ready.wait_for(lock, 250ms, [&] { return stopping || pending.has_value() ||
-                    (cached.has_value() && !editor_requests.empty()); });
+                // Poll exact on-disk input contents periodically (including
+                // same-size/same-timestamp changes), not once for every hover,
+                // completion, or semantic-token request against a valid cache.
+                analysis_ready.wait_until(lock, cached ? next_disk_poll : Clock::now() + disk_poll_interval, [&] {
+                    return stopping || pending.has_value() || (cached.has_value() && !editor_requests.empty());
+                });
                 if (stopping || stop.stop_requested()) break;
                 if (!pending && current && cached) {
-                    auto inputs = cached->inputs;
-                    const auto observed = generation;
-                    auto token = cancellation.get_token();
-                    lock.unlock();
-                    const bool unchanged = current_inputs(inputs, token);
-                    lock.lock();
-                    if (stopping || stop.stop_requested()) break;
-                    if (generation != observed || pending_editor_inputs.load(std::memory_order_acquire) != 0) continue;
+                    bool unchanged = true;
+                    if (Clock::now() >= next_disk_poll) {
+                        auto inputs = cached->inputs;
+                        const auto observed = generation;
+                        auto token = cancellation.get_token();
+                        lock.unlock();
+                        unchanged = current_inputs(inputs, token);
+                        lock.lock();
+                        if (stopping || stop.stop_requested()) break;
+                        if (generation != observed || token.stop_requested() || pending_editor_inputs.load(std::memory_order_acquire) != 0) continue;
+                        next_disk_poll = Clock::now() + disk_poll_interval;
+                    }
+                    if (pending_editor_inputs.load(std::memory_order_acquire) != 0) continue;
                     if (!unchanged) {
                         pending = std::move(current);
                         pending->revision = ++generation;
                         cached.reset();
+                        analysis_not_before = Clock::now();
                     } else {
                         for (const auto& item : editor_requests) {
                             try { respond_editor_request(item, *current, *cached); }
@@ -290,6 +323,10 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                 }
             }
             if (!pending || pending_editor_inputs.load(std::memory_order_acquire) != 0) continue;
+            if (editor_requests.empty() && Clock::now() < analysis_not_before) {
+                analysis_ready.wait_until(lock, analysis_not_before);
+                continue;
+            }
             Analysis job = std::move(*pending);
             pending.reset();
             cancellation = std::stop_source {};
@@ -333,6 +370,7 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
             if (!inputs_current) { pending = std::move(job); continue; }
             current = std::move(job);
             cached = std::move(result);
+            next_disk_poll = Clock::now() + disk_poll_interval;
             if (!current->documents.empty()) {
                 std::osyncstream(std::cout) << "[LSP] " << current->target << " editor analysis "
                     << (cached->status == CompilationStatus::success ? "succeeded" : "failed")
@@ -619,8 +657,6 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                 }
                 input_ready.notify_all();
             }
-            invalidate_analysis();
-            cancel_build("Build superseded by editor change");
             std::map<std::string, EditorDocument> touched;
             for (const auto& edit : batch) {
                 try {
@@ -654,6 +690,10 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                     transport.notify("window/logMessage", {{"type", 1}, {"message", e.what()}});
                 }
             }
+            if (!touched.empty()) {
+                invalidate_analysis();
+                cancel_build("Build superseded by editor change");
+            }
             for (const auto& [uri, doc] : touched) {
                 try {
                     const bool closed = !documents.contains(uri);
@@ -666,7 +706,19 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                 }
             }
             try {
-                if (pending_editor_inputs.load(std::memory_order_acquire) == batch.size()) schedule(false);
+                if (pending_editor_inputs.load(std::memory_order_acquire) == batch.size()) {
+                    bool needs_analysis = !touched.empty();
+                    if (!needs_analysis) {
+                        std::lock_guard lock(analysis_mutex);
+                        // A duplicate/out-of-order notification may have
+                        // interrupted a running job on the reader thread.
+                        // Retain a completed snapshot, but restart unfinished
+                        // work (including an earlier edit in the same burst).
+                        needs_analysis = !cached.has_value();
+                        if (!needs_analysis) cancellation = std::stop_source{};
+                    }
+                    if (needs_analysis) schedule(false);
+                }
             }
             catch (const std::exception& e) { transport.notify("window/logMessage", {{"type", 1}, {"message", e.what()}}); }
             pending_editor_inputs.fetch_sub(static_cast<unsigned>(batch.size()), std::memory_order_acq_rel);

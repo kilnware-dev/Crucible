@@ -95,7 +95,7 @@ struct FunctionBuild {
     frontend::ast::decl::Class::ID owner_class;
     std::vector<std::pair<IdentifierTable::Symbol, bool>> mutabilities;
     bool readonly_receiver{};
-    std::unordered_set<Value::ID, Value::ID::Hash> discardable_calls;
+    bool discardable_root{};
     u32 next_value{1};
     Function::BasicBlock::ID current_block;
     std::vector<LoopTargets> loop_targets;

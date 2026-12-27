@@ -1,0 +1,8 @@
+export template<typename T>
+fn construct(mut T* storage) -> i32 {
+    discard new T((i32)7) @ (storage) ?? {
+        default failure: return (i32)failure;
+    };
+    discard $*storage;
+    return 0;
+}

@@ -1,0 +1,14 @@
+[unique_factories]
+basis = "implementation"
+source = "factories.cb"
+run = { exit = 0 }
+
+[infallibly_constructible_import]
+basis = "implementation"
+source = "concepts_import.cb"
+run = { exit = 0 }
+
+[unique_distinct_constructor_failure]
+basis = "implementation"
+source = "distinct_failure.cb"
+run = { exit = 0 }

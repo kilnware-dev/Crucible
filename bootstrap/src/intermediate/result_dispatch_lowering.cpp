@@ -506,20 +506,10 @@ core::Result<Value::ID> ast_lowerer::dispatch_result(FunctionBuild& build,
         if (!explicit_type) return std::unexpected(explicit_type.error());
         expected = *explicit_type;
     }
-    // A single success result is a normal yield of the same dispatch.
-    if (failure && !mixed_arrow && !construction && expected == Type{}) expected = alternatives.front();
-    const auto depth = build.dispatch_targets.size();
-    build.dispatch_targets.push_back({origin, continuation, build.scopes.size(), expected, {}, expected != Type{}, false, construction.has_value()});
-    struct TargetGuard {
-        FunctionBuild& build;
-        usize depth;
-        ~TargetGuard() { build.dispatch_targets.resize(depth); }
-    } target_guard {build, depth};
     const usize missing = dispatch.branches.size();
     using Channel = frontend::ast::expr::ResultDispatch::Branch::Channel;
     usize default_index = missing;
     usize ordinary_default = missing, raised_default = missing;
-    bool reaches_continuation = failure && !mixed_arrow;
     // A final tagged-union result remains an ordinary union even if evaluating
     // its receiver raised failures. Apply the same case/default clauses to
     // each result domain without confusing ordinary payloads with raised ones.
@@ -549,27 +539,49 @@ core::Result<Value::ID> ast_lowerer::dispatch_result(FunctionBuild& build,
             return std::unexpected(branch_type.error());
         }
 
-        usize alternative_index = alternatives.size();
-        for (usize index = failure ? 1 : 0; index < alternatives.size(); ++index) {
-            if (alternatives[index] == *branch_type) {
-                alternative_index = index;
-                break;
-            }
+        bool matched = false;
+        // Transport slot zero contains the entire ordinary result. Raised
+        // slots remain separate even when a typed case matches both channels.
+        for (usize index = failure && (mixed_arrow || construction) ? 1 : 0; index < alternatives.size(); ++index) {
+            if (alternatives[index] != *branch_type) continue;
+            if (branch_for_alternative[index] != missing)
+                return std::unexpected(core::Error {core::ErrorCode::SemanticError, dispatch.branches[branch_index].span,
+                    "result dispatch branch is unknown or duplicated"});
+            branch_for_alternative[index] = branch_index;
+            matched = true;
         }
         const bool ordinary_match = mixed_arrow &&
             std::find(ordinary_alternatives.begin(), ordinary_alternatives.end(), *branch_type) != ordinary_alternatives.end();
         if (ordinary_match) ordinary_dispatch.branches.push_back(dispatch.branches[branch_index]);
-        if (alternative_index == alternatives.size() && ordinary_match) continue;
-        if (alternative_index == alternatives.size() || branch_for_alternative[alternative_index] != dispatch.branches.size()) {
+        if (!matched && !ordinary_match)
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, dispatch.branches[branch_index].span,
-                                               "result dispatch branch is unknown or duplicated"});
-        }
-        branch_for_alternative[alternative_index] = branch_index;
+                "result dispatch branch is unknown or duplicated"});
     }
+
+    // A channel-qualified ordinary default explicitly handles even a
+    // scalar ordinary result. The unqualified default on a failure-only
+    // scalar dispatch retains its existing raised-only fallback behavior.
+    if (failure && !mixed_arrow && !construction && branch_for_alternative.front() == missing &&
+        ordinary_default != missing && dispatch.branches[ordinary_default].channel == Channel::Ordinary)
+        branch_for_alternative.front() = ordinary_default;
+
+    const bool implicit_success = failure && !mixed_arrow && branch_for_alternative.front() == missing;
+    bool reaches_continuation = implicit_success;
+    // An ordinary scalar result not covered by a typed case passes through.
+    if (implicit_success && !construction && expected == Type{}) expected = alternatives.front();
+    const auto depth = build.dispatch_targets.size();
+    build.dispatch_targets.push_back({origin, continuation, build.scopes.size(), expected, {}, expected != Type{}, false, construction.has_value()});
+    struct TargetGuard {
+        FunctionBuild& build;
+        usize depth;
+        ~TargetGuard() { build.dispatch_targets.resize(depth); }
+    } target_guard {build, depth};
 
     default_index = failure ? raised_default : ordinary_default;
     for (usize alternative_index = 0; alternative_index < alternatives.size(); ++alternative_index) {
-        const usize branch_index = branch_for_alternative[alternative_index] == missing ? default_index : branch_for_alternative[alternative_index];
+        const bool ordinary_slot = failure && alternative_index == 0;
+        const usize branch_index = branch_for_alternative[alternative_index] == missing
+            ? (ordinary_slot ? missing : default_index) : branch_for_alternative[alternative_index];
         if (!failure && branch_index == dispatch.branches.size()) {
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
                                                "result dispatch is missing an alternative"});
@@ -600,7 +612,7 @@ core::Result<Value::ID> ast_lowerer::dispatch_result(FunctionBuild& build,
         }
 
         build.current_block = matched;
-        if (failure && alternative_index == 0) {
+        if (ordinary_slot && branch_index == missing) {
             if (mixed_arrow) {
                 auto payload = lower_result_payload(build, *result, source_type, 0, span);
                 if (!payload) return payload;
@@ -654,6 +666,33 @@ core::Result<Value::ID> ast_lowerer::dispatch_result(FunctionBuild& build,
         build.scopes.emplace_back();
         if (temporary_union)
             build.scopes.back().push_back(LocalBinding{{}, {}, temporary_union, source_type});
+        const auto alternative_type = alternatives[alternative_index];
+        // An ordinary payload in slot zero is a value, not the pointer-owned
+        // raised payload representation. Materialize its designation for the
+        // handler, with branch-local ownership unless explicitly relocated.
+        // An ordinary reference already designates its original object.
+        Value::ID local_ordinary_owner{};
+        if (ordinary_slot && *payload && !alternative_type.reference_access) {
+            auto pointer = alternative_type;
+            ++pointer.pointer_depth;
+            local_ordinary_owner = make_value(build, pointer, branch_syntax.span);
+            Function::Instruction allocation{};
+            allocation.kind = Function::Instruction::Kind::Allocate;
+            allocation.result = local_ordinary_owner;
+            allocation.type = pointer;
+            allocation.operand_type = alternative_type;
+            allocation.span = branch_syntax.span;
+            append_instruction(build, std::move(allocation));
+            Function::Instruction store{};
+            store.kind = Function::Instruction::Kind::Store;
+            store.type = alternative_type;
+            store.arguments = {local_ordinary_owner, *payload};
+            store.span = branch_syntax.span;
+            append_instruction(build, std::move(store));
+            consume_associated_value(build, *payload, branch_syntax.span);
+            build.designated_values.insert_or_assign(*payload, local_ordinary_owner);
+            build.scopes.back().push_back(LocalBinding{{}, {}, local_ordinary_owner, alternative_type});
+        }
         const bool owning_payload = failure && alternative_index != 0 &&
             program.result_storage_type(source_type, alternative_index) != alternatives[alternative_index];
         if (owning_payload) {
@@ -677,7 +716,7 @@ core::Result<Value::ID> ast_lowerer::dispatch_result(FunctionBuild& build,
                        found != build.designated_values.end() && found->second) {
                 auto& binding = build.scopes.back().emplace_back(LocalBinding{branch_syntax.name, {}, found->second, payload_type,
                     false, true, build.readonly_designations.contains(*payload)});
-                binding.temporary_union_owner = temporary_union;
+                binding.temporary_union_owner = local_ordinary_owner ? local_ordinary_owner : temporary_union;
             } else {
                 build.scopes.back().push_back(LocalBinding{branch_syntax.name, *payload, {}, payload_type, false, true});
             }

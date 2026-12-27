@@ -27,13 +27,29 @@ struct PayloadExpression {
     ~PayloadExpression() { --build.expression_depth; }
 };
 
-// Only the outermost expression grants implicit discard permission. The AST
-// already removes grouping parentheses; a nested marked call grants nothing.
+// Only an operation selected at the statement's root grants permission.
+// A nested marked call might yield the same IR value (e.g. unary plus), and
+// a raised call might yield a different IR value on success. Neither changes
+// the identity of the source operation.
+void ast_lowerer::record_discardable_operation(FunctionBuild& build, SourceSpan span, bool discardable) {
+    if (!discardable) return;
+    const auto root = build.temporary_scope_root;
+    if (!root.kind || root.span.file != span.file || root.span.offset != span.offset || root.span.length != span.length)
+        return;
+    using namespace frontend::ast;
+    if (root.kind == context.expressions.kind<expr::Call>() || root.kind == context.expressions.kind<expr::Binary>() ||
+        root.kind == context.expressions.kind<expr::Unary>() || root.kind == context.expressions.kind<expr::Subscript>())
+        build.discardable_root = true;
+}
+
+// The AST removes grouping parentheses; a nested marked call grants nothing.
 core::Result<void> ast_lowerer::lower_unused_expression(FunctionBuild& build, frontend::ast::Expression::ID expression) {
     // A standalone call is a full-expression. Its materialized argument
     // temporaries belong to this scope, including on early failure returns.
     const auto previous = build.temporary_scope_root;
+    const auto previous_discardable = build.discardable_root;
     build.temporary_scope_root = expression;
+    build.discardable_root = false;
     build.scopes.emplace_back();
     const bool full = build.expression_depth++ == 0;
     auto lowered = lower_unused_expression_body(build, expression);
@@ -46,6 +62,7 @@ core::Result<void> ast_lowerer::lower_unused_expression(FunctionBuild& build, fr
     }
     build.scopes.pop_back();
     build.temporary_scope_root = previous;
+    build.discardable_root = previous_discardable;
     return lowered;
 }
 
@@ -53,9 +70,8 @@ core::Result<void> ast_lowerer::lower_unused_expression_body(FunctionBuild& buil
     if (expression.kind == context.expressions.kind<frontend::ast::expr::Unary>()) {
         const auto& unary = context.expressions.get<frontend::ast::expr::Unary>(expression);
         if (unary.operation == frontend::Token::Kind::punc_dollar) {
-            auto source = relocate_location(build, unary.operand);
-            if (!source) return std::unexpected(source.error());
-            return destroy_object(build, source->type, source->address, expression.span);
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
+                "unused relocation result; use 'discard' to explicitly relinquish it"});
         }
     }
     auto value = lower_expression(build, expression);
@@ -67,11 +83,11 @@ core::Result<void> ast_lowerer::lower_unused_expression_body(FunctionBuild& buil
     if (expression.kind == context.expressions.kind<expr::AssociatedBlock>())
         return destroy_unused_value(build, *value, expression.span);
     if (expression.kind == context.expressions.kind<expr::New>()) return {};
-    if (expression.kind == context.expressions.kind<expr::Call>() &&
-        build.discardable_calls.contains(*value)) return destroy_unused_value(build, *value, expression.span);
+    if (build.discardable_root) return destroy_unused_value(build, *value, expression.span);
     if (expression.kind == context.expressions.kind<expr::Unary>()) {
         const auto op = context.expressions.get<expr::Unary>(expression).operation;
-        if (op == K::punc_plusplus || op == K::punc_minusminus) return {};
+        if (op == K::punc_plusplus || op == K::punc_minusminus)
+            return destroy_unused_value(build, *value, expression.span);
     }
     if (expression.kind == context.expressions.kind<expr::Binary>()) {
         const auto op = context.expressions.get<expr::Binary>(expression).operation;
@@ -80,7 +96,7 @@ core::Result<void> ast_lowerer::lower_unused_expression_body(FunctionBuild& buil
         case K::punc_starequal: case K::punc_slashequal: case K::punc_percentequal:
         case K::punc_ampersandequal: case K::punc_pipeequal: case K::punc_caretequal:
         case K::punc_lchevron_lchevron_equal: case K::punc_rchevron_rchevron_equal:
-            return {};
+            return destroy_unused_value(build, *value, expression.span);
         default: break;
         }
     }

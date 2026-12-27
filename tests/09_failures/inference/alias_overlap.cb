@@ -1,4 +1,8 @@
-class Error {}
+class Error { i32 code; fn Error(i32 code) : this.code = code {} }
 using Alias = Error;
-fn process(bool ok) -> var ! var { if (ok) { return Alias(); } raise Error(); }
-fn main(i32 argc, char** argv) -> i32 { return 0; }
+fn process(bool ok) -> var ! var { if (ok) { return Alias(7); } raise Error(8); }
+fn forward(bool ok) -> var ! var { return process(ok); }
+fn check(bool ok) -> i32 {
+    return forward(ok) ?? { case Alias value: yield value.code; };
+}
+fn main(i32 argc, char** argv) -> i32 { return check(true) + check(false) - 15; }

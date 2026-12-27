@@ -343,8 +343,8 @@ test_id	source	expected_kind	expected_outcome	basis	platforms	related_spec_label
 09_failures/inference/standalone_return_alternatives	09_failures/inference/standalone_return_alternatives.cb	run	"{""exit"":0}"	conformance		sec:return-forms sec:return-statements sec:raise-statements
 09_failures/inference/standalone_return_void	09_failures/inference/standalone_return_void.cb	run	"{""exit"":0}"	conformance		sec:return-forms sec:return-statements sec:raise-statements
 09_failures/inference/standalone_return_and_failure	09_failures/inference/standalone_return_and_failure.cb	run	"{""exit"":0}"	conformance		sec:return-forms sec:return-statements sec:raise-statements
-09_failures/inference/overlapping_channels	09_failures/inference/overlapping_channels.cb	reject	"""CAT1006"""	conformance		sec:return-forms sec:return-statements sec:raise-statements
-09_failures/inference/alias_overlap	09_failures/inference/alias_overlap.cb	reject	"""CAT1006"""	conformance		sec:return-forms sec:return-statements sec:raise-statements
+09_failures/inference/overlapping_channels	09_failures/inference/overlapping_channels.cb	run	"{""exit"":0}"	conformance		sec:return-forms sec:return-statements sec:raise-statements
+09_failures/inference/alias_overlap	09_failures/inference/alias_overlap.cb	run	"{""exit"":0}"	conformance		sec:return-forms sec:return-statements sec:raise-statements
 09_failures/inference/failure_only_overload	09_failures/inference/failure_only_overload.cb	reject	"""CAT1006"""	conformance		sec:return-forms sec:return-statements sec:raise-statements
 09_failures/inference/singleton_mixed_return	09_failures/inference/singleton_mixed_return.cb	run	"{""exit"":0}"	conformance		sec:return-forms sec:return-statements sec:raise-statements
 09_failures/inference/unreachable_return_inference	09_failures/inference/unreachable_return_inference.cb	run	"{""exit"":0}"	conformance		sec:return-forms sec:return-statements sec:raise-statements

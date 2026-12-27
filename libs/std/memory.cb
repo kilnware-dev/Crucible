@@ -4,11 +4,6 @@ import <std::error>;
 
 
 namespace std {
-    template<typename value_t, typename... argument_t>
-    concept infallibly_constructible {
-        fn value_t::value_t(argument_t...);
-    }
-
     export fn malloc(usize bytes, usize alignment) -> mut void* | allocation_failure {
         if (alignment == 0 || (alignment & (alignment - 1)) != 0) {
             return allocation_failure(bytes, alignment);
@@ -34,7 +29,7 @@ namespace std {
         fn operator()(this, mut value_t* ptr) {
             if (ptr == nullptr) { return; }
             discard $*ptr;
-            std::free(ptr);
+            free(ptr);
         }
     }
 
@@ -54,19 +49,27 @@ namespace std {
         template<typename... argument_t>
         requires constructible<value_t, argument_t...> && infallibly_constructible<value_t, argument_t...>
         fn make(argument_t... arguments) -> unique<value_t> | allocation_failure {
-            mut value_t* storage = (mut value_t*)(std::malloc(#sizeof(value_t), #alignof(value_t)) ?? mut void*);
-            new value_t(arguments...) @ (storage);
+            mut value_t* storage = (mut value_t*)(malloc(#sizeof(value_t), #alignof(value_t)) ?? mut void*);
+            discard new value_t(arguments...) @ (storage);
             return unique<value_t>(storage);
         }
+        template<typename... argument_t>
+        requires constructible<value_t, argument_t...> && !infallibly_constructible<value_t, argument_t...>
+        fn make(argument_t... arguments) -> unique<value_t> | allocation_failure ! var {
+            mut value_t* storage = (mut value_t*)(malloc(#sizeof(value_t), #alignof(value_t)) ?? mut void*);
+            discard new value_t(arguments...) @ (storage) ?? {
+                default failure:
+                    free(storage);
+                    raise $failure;
+            };
+            return unique<value_t>(storage);
+        }
+
         fn ~unique() {
             @this.reset();
         }
 
-        fn get(this) -> value_t* {
-            return this.ptr;
-        }
-
-        fn get(mut this) -> mut value_t* {
+        fn get(auto this) -> auto(this) value_t* {
             return this.ptr;
         }
 

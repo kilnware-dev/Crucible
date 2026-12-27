@@ -161,7 +161,9 @@ void ast_lowerer::free_failure_storage(FunctionBuild& build, Value::ID address, 
 }
 
 core::Result<void> ast_lowerer::destroy_unused_value(FunctionBuild& build, Value::ID value, SourceSpan span) {
-    if (!value) return {};
+    // Ignoring a borrowed designation does not acquire its destruction
+    // responsibility, even if expression lowering has read its object value.
+    if (!value || build.designated_values.contains(value)) return {};
     consume_associated_value(build, value, span);
     Type type = build.value_types.at(value);
     const auto* definition = program.find(type.class_type);

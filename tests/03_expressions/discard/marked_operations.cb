@@ -1,0 +1,40 @@
+mut i32 trace = 0;
+
+class result {
+    i32 number;
+    fn result(i32 number) : this.number = number {}
+    fn ~result() { trace = trace * 10 + this.number; }
+}
+
+class operand {
+    fn operator+(this, i32 number) -> discard result { return result(number); }
+    fn operator~(this) -> discard result { return result(2); }
+    fn operator[](this, usize index) -> discard result { return result((i32)index); }
+    fn method(this) -> discard result { return result(4); }
+}
+
+class borrowed {
+    fn operator+(this, i32 ignored) -> discard borrowed& { return this; }
+    fn ~borrowed() { trace = trace * 10 + 5; }
+}
+
+fn make() -> discard result { return result(6); }
+
+fn exercise() -> i32 {
+    operand value;
+    value + 1;
+    ~value;
+    value[3];
+    value.method();
+    borrowed source;
+    source + 0;
+    if (trace != 1234) return 1;
+    make();
+    if (trace != 12346) return 2;
+    return 0;
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    if (exercise() != 0 || trace != 123465) return 1;
+    return 0;
+}

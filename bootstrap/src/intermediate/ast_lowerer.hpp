@@ -183,6 +183,7 @@ private:
     core::Result<void> probe_failure_set(const InstanceKey& key, FailureInference& state, SourceSpan span);
     void include_inferred_result(FunctionBuild& build, Type type);
     core::Result<void> include_inferred_failure(FunctionBuild& build, Type type, SourceSpan span);
+    void record_discardable_operation(FunctionBuild& build, SourceSpan span, bool discardable);
     core::Result<void> lower_unused_expression(FunctionBuild& build, frontend::ast::Expression::ID expression);
     core::Result<void> lower_unused_expression_body(FunctionBuild& build, frontend::ast::Expression::ID expression);
     core::Result<void> emit_return(FunctionBuild& build, Value::ID value, SourceSpan span, usize failure_index = 0);
@@ -241,7 +242,8 @@ private:
         const frontend::ast::decl::Variable& variable, Type type, SourceSpan span);
     core::Result<Value::ID> emit_constructor_call(FunctionBuild& build,
         const frontend::ast::decl::Function& constructor, TypeSubstitution substitution,
-        Function::ID callee, std::vector<Value::ID> arguments, Type result_type, bool placement, SourceSpan span);
+        Function::ID callee, std::vector<Value::ID> arguments, Type result_type, bool placement, SourceSpan span,
+        std::optional<SourceSpan> dependent_result_formation = {});
     core::Result<Value::ID> lower_class_constructor_call(FunctionBuild& build,
         const frontend::ast::expr::Call& call, SourceSpan span, std::optional<Type> resolved = {});
     core::Result<Value::ID> lower_member_call(FunctionBuild& build,

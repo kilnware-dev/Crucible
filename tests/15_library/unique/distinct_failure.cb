@@ -1,0 +1,52 @@
+include <std>;
+import <std::memory>;
+import <std::error>;
+
+mut i32 cleaned;
+
+class marker {
+    fn ~marker() { cleaned += 1; }
+}
+class failure {
+    i32 code;
+    fn failure(i32 code) : this.code = code {}
+}
+class object {
+    marker member;
+    fn object(bool fail) ! failure {
+        if (fail) raise failure(42);
+    }
+}
+
+class default_object {
+    marker member;
+    fn default_object() ! failure { raise failure(43); }
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    {
+        var owner = std::unique<object>::make(false) ?? {
+            case std::unique<object> value: yield $value;
+            default: return 1;
+        };
+        if (owner.get() == nullptr || cleaned != 0) return 2;
+    }
+    if (cleaned != 1) return 3;
+    std::unique<object>::make(true) ?? {
+        case std::unique<object>: return 4;
+        case std::allocation_failure: return 5;
+        case failure error:
+            if (error.code != 42) return 6;
+            yield;
+    };
+    if (cleaned != 2) return 7;
+    std::unique<default_object>::make() ?? {
+        case std::unique<default_object>: return 8;
+        case std::allocation_failure: return 9;
+        case failure error:
+            if (error.code != 43) return 10;
+            yield;
+    };
+    if (cleaned != 3) return 11;
+    return 0;
+}

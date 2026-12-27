@@ -19,6 +19,11 @@ namespace std {
         fn value_t::value_t(argument_t...) ! var;
     }
 
+    export template<typename value_t, typename... argument_t>
+    concept infallibly_constructible {
+        fn value_t::value_t(argument_t...);
+    }
+
     export template<typename value_t>
     concept movable {
         fn value_t::value_t(value_t$) ! var;

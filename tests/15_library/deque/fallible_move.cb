@@ -1,0 +1,17 @@
+include <std>;
+import <std::deque>;
+import <std::error>;
+class value {
+    fn value() {}
+    fn value(value$ other) ! std::allocation_failure {
+        raise std::allocation_failure(73, 16);
+    }
+}
+fn exercise() -> void | std::allocation_failure | std::overflow {
+    std::deque<value> values;
+    @values.reserve(4) ?? void;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    exercise() ?? { default: return 100; };
+    return 0;
+}

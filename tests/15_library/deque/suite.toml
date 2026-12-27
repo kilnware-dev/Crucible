@@ -1,0 +1,24 @@
+[deque_circular]
+basis = "implementation"
+source = "circular.cb"
+run = { exit = 0 }
+
+[deque_owning_elements]
+basis = "implementation"
+source = "owning.cb"
+run = { exit = 0 }
+
+[deque_copy_rejected]
+basis = "implementation"
+source = "copy_rejected.cb"
+reject = "CAT1006"
+
+[deque_fallible_move_rejected]
+basis = "implementation"
+source = "fallible_move.cb"
+reject = { code = "CAT1006", message = "unhandled raised failure" }
+
+[deque_reference_stability]
+basis = "implementation"
+source = "reference_stability.cb"
+run = { exit = 0 }

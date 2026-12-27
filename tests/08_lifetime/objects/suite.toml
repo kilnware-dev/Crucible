@@ -241,3 +241,19 @@ run = { exit = 0 }
 [global_fallible_success]
 source = "global_fallible_success.cb"
 run = { exit = 0 }
+
+[relocation_requires_discard]
+source = "relocation_requires_discard.cb"
+reject = { code = "CAT1006", message = "unused relocation result" }
+
+[parenthesized_relocation_requires_discard]
+source = "parenthesized_relocation_requires_discard.cb"
+reject = { code = "CAT1006", message = "unused relocation result" }
+
+[for_initializer_relocation_requires_discard]
+source = "for_initializer_relocation_requires_discard.cb"
+reject = { code = "CAT1006", message = "unused relocation result" }
+
+[for_iteration_relocation_requires_discard]
+source = "for_iteration_relocation_requires_discard.cb"
+reject = { code = "CAT1006", message = "unused relocation result" }

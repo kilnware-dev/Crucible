@@ -1,0 +1,7 @@
+class Item { fn ~Item() {} }
+
+fn main(i32 argc, char** argv) -> i32 {
+    Item value;
+    ($value);
+    return 0;
+}

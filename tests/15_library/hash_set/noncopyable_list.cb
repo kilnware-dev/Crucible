@@ -1,0 +1,14 @@
+include <std>;
+import <std::hash_set>;
+import <std::string>;
+import <std::error>;
+
+fn verify() ! std::allocation_failure | std::overflow {
+    std::string owned;
+    std::hash_set<std::string> values({$owned});
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    verify() ?? { default: return 100; };
+    return 0;
+}

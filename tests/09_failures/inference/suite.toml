@@ -48,11 +48,11 @@ run = { exit = 0 }
 
 [overlapping_channels]
 source = "overlapping_channels.cb"
-reject = "CAT1006"
+run = { exit = 0 }
 
 [alias_overlap]
 source = "alias_overlap.cb"
-reject = "CAT1006"
+run = { exit = 0 }
 
 [failure_only_overload]
 source = "failure_only_overload.cb"

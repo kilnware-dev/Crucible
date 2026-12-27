@@ -1,0 +1,46 @@
+include <std>;
+import <std::hash_set>;
+import <std::error>;
+
+class entry {
+    i32 number;
+    fn entry(i32 number) : this.number = number {}
+    fn entry(entry& source) ! std::allocation_failure | std::overflow {
+        if (source.number == 1)
+            raise std::allocation_failure(73, 16);
+        if (source.number == 2)
+            raise std::overflow(123);
+        this.number = source.number;
+    }
+}
+class policy {
+    fn hash(this, entry& key) -> usize { return 0; }
+    fn equal(this, entry& left, entry& right) -> bool { return left.number == right.number; }
+}
+
+fn verify(i32 number) -> i32 {
+    std::hash_set<entry, policy> values({entry(number)}) ?? {
+        case std::allocation_failure error:
+            if (number == 1 && error.amount == 73 && error.alignment == 16)
+                return 0;
+            return 1;
+        case std::overflow error:
+            if (number == 2 && error.amount == 123)
+                return 0;
+            return 2;
+    };
+    if (number != 3)
+        return 3;
+    entry query(3);
+    if (!values.contains(query))
+        return 4;
+    return 0;
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    if (verify(1) != 0)
+        return 1;
+    if (verify(2) != 0)
+        return 2;
+    return verify(3);
+}

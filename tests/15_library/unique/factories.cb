@@ -1,0 +1,79 @@
+include <std>;
+import <std::memory>;
+import <std::error>;
+
+mut i32 member_destroyed;
+mut i32 object_destroyed;
+
+class part {
+    fn ~part() { member_destroyed += 1; }
+}
+
+class failure {
+    i32 code;
+    fn failure(i32 code) : this.code = code {}
+}
+
+class object {
+    part member;
+    i32 number;
+
+    fn object(i32 number) : this.number = number {}
+    fn object(i32 number, bool fail) ! failure | std::allocation_failure
+        : this.number = number {
+        if (fail) {
+            if (number == 7) raise std::allocation_failure(77, 8);
+            raise failure(number);
+        }
+    }
+
+    fn ~object() { object_destroyed += 1; }
+}
+
+fn read(std::unique<object>& owner) -> object* {
+    return owner.get();
+}
+
+fn write(mut std::unique<object>& owner) -> mut object* {
+    return @owner.get();
+}
+
+fn exercise() -> i32 | std::allocation_failure ! failure | std::allocation_failure {
+    {
+        var owner = std::unique<object>::make((i32)10) ?? std::unique<object>;
+        mut object* writable = write(@owner);
+        writable->number = 11;
+        object* readable = read(owner);
+        if (readable->number != 11) return 1;
+    }
+    {
+        var owner = std::unique<object>::make((i32)20, false) ?? {
+            case std::unique<object> value: yield $value;
+            case std::allocation_failure: return 100;
+            case failure: return 101;
+        };
+        if (owner.get()->number != 20) return 2;
+    }
+    if (member_destroyed != 2 || object_destroyed != 2) return 3;
+    std::unique<object>::make((i32)42, true) ?? {
+        case std::unique<object>: return 10;
+        case failure error:
+            if (error.code != 42) return 4;
+            yield;
+        case std::allocation_failure: return 5;
+    };
+    if (member_destroyed != 3 || object_destroyed != 2) return 6;
+    std::unique<object>::make((i32)7, true) ?? {
+        case std::unique<object>: return 11;
+        case failure: return 7;
+        case std::allocation_failure error:
+            if (error.amount != 77 || error.alignment != 8) return 8;
+            yield;
+    };
+    if (member_destroyed != 4 || object_destroyed != 2) return 9;
+    return 0;
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    exercise() ?? { case i32 code: return code; default: return 100; };
+}

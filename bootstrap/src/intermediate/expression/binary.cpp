@@ -520,7 +520,7 @@ core::Result<Value::ID> ast_lowerer::lower_free_bitwise_operator(FunctionBuild& 
     instruction.callee = callee;
     instruction.arguments = std::move(arguments);
     const auto result = instruction.result;
-    if (result && declaration.discardable) build.discardable_calls.insert(result);
+    record_discardable_operation(build, span, declaration.discardable);
     append_instruction(build, std::move(instruction));
     return finish_call(build, result, *transport, *result_type, span);
 }

@@ -632,12 +632,8 @@ core::Result<Type> ast_lowerer::resolve_storage_type(frontend::ast::Type::ID typ
                 if (!resolved) return resolved;
                 if (!parts.empty()) {
                     if (is_void_type(*resolved) || resolved->reference_access ||
-                        std::find(parts.begin(), parts.end(), *resolved) != parts.end())
-                        return std::unexpected(core::Error {core::ErrorCode::SemanticError, use_span, "invalid or overlapping function failure type"});
-                    const auto* ordinary = program.find(parts.front().class_type);
-                    if (ordinary && ordinary->result_type &&
-                        std::find(ordinary->result_alternatives.begin(), ordinary->result_alternatives.end(), *resolved) != ordinary->result_alternatives.end())
-                        return std::unexpected(core::Error {core::ErrorCode::SemanticError, use_span, "overlapping function result and failure interfaces"});
+                        std::find(parts.begin() + 1, parts.end(), *resolved) != parts.end())
+                        return std::unexpected(core::Error {core::ErrorCode::SemanticError, use_span, "invalid or duplicate function failure type"});
                 }
                 parts.push_back(*resolved);
             }
@@ -1922,13 +1918,6 @@ core::Result<Type> ast_lowerer::resolve_transport(const frontend::ast::decl::Fun
         }
     }
     if (alternatives.size() == 1) return ordinary;
-    const auto* ordinary_definition = program.find(ordinary.class_type);
-    for (auto payload = alternatives.begin() + 1; payload != alternatives.end(); ++payload) {
-        if (*payload == ordinary || (ordinary_definition && ordinary_definition->result_type &&
-            std::find(ordinary_definition->result_alternatives.begin(), ordinary_definition->result_alternatives.end(), *payload) !=
-                ordinary_definition->result_alternatives.end()))
-            return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "ordinary result and raised failure interfaces must be disjoint"});
-    }
     // The transport wraps the entire ordinary result in slot zero. Call-site
     // metadata distinguishes a raised outcome from an ordinary tagged union.
     auto name = sources.identifier_table().intern("$failure." + std::to_string(program.classes.size()));

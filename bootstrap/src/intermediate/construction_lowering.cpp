@@ -49,11 +49,20 @@ Value::ID ast_lowerer::allocate_construction_storage(FunctionBuild& build, Type 
 // The destination is not read or registered as live until the success edge.
 core::Result<Value::ID> ast_lowerer::emit_constructor_call(FunctionBuild& build,
     const frontend::ast::decl::Function& constructor, TypeSubstitution substitution,
-    Function::ID callee, std::vector<Value::ID> arguments, Type result_type, bool placement, SourceSpan span) {
+    Function::ID callee, std::vector<Value::ID> arguments, Type result_type, bool placement, SourceSpan span,
+    std::optional<SourceSpan> dependent_result_formation) {
     const auto address = arguments.front();
+    // Direct construction already has its caller's lookup context. The member
+    // path supplies that proof explicitly before entering signature lookup.
+    const auto formation = dependent_result_formation ? *dependent_result_formation :
+        (dependent_class_visible(build.value_types.at(address).class_type, span) ? instantiation_lookup : SourceSpan{});
     const auto ordinary = builtin_type(frontend::Token::Kind::kw_void);
     auto transport = resolve_transport(constructor, ordinary, substitution, span);
     if (!transport) return std::unexpected(transport.error());
+    if (formation.file) {
+        LookupGuard result_lookup(instantiation_lookup, formation);
+        record_dependent_result(*transport, span);
+    }
     Function::Instruction call{};
     call.kind = Function::Instruction::Kind::Call;
     call.type = *transport;

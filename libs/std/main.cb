@@ -19,6 +19,7 @@ include "cli.cb";
 include "io.cb";
 include "concepts.cb";
 include "error.cb";
+include "deque.cb";
 include "hash.cb";
 include "hash_map.cb";
 include "math/main.cb";
@@ -98,6 +99,12 @@ module std {
     }
     module hash_map {
         import "hash_map.cb";
+    }
+    module hash_set {
+        import "hash_map.cb";
+    }
+    module deque {
+        import "deque.cb";
     }
     module vector {
         import "vector.cb";

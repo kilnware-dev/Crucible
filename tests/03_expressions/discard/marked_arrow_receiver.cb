@@ -1,0 +1,12 @@
+class target { fn get(this) -> i32 { return 1; } }
+class proxy {
+    target* pointer;
+    fn proxy(target* pointer) : this.pointer = pointer {}
+    fn operator ->(this) -> discard target* { return this.pointer; }
+}
+fn main(i32 argc, char** argv) -> i32 {
+    target value;
+    proxy wrapper(&value);
+    wrapper->get();
+    return 0;
+}

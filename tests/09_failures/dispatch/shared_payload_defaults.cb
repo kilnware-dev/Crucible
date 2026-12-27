@@ -1,0 +1,37 @@
+fn both(bool raised) -> bool | i32 ! i32 {
+    if (raised) { raise (i32)6; }
+    return (i32)5;
+}
+fn distinguish(bool raised) -> i32 {
+    both(raised) ?? {
+        case bool: return 0;
+        return default ordinary: return ordinary + 10;
+        raise default failure: return failure + 20;
+    };
+}
+fn scalar(bool raised) -> i32 ! i32 {
+    if (raised) { raise (i32)6; }
+    return 5;
+}
+fn scalar_defaults(bool raised) -> i32 {
+    scalar(raised) ?? {
+        return default ordinary: return ordinary + 30;
+        raise default failure: return failure + 40;
+    };
+}
+fn read(i32& value) -> i32 { return value; }
+
+fn scalar_case(bool raised) -> i32 {
+    return scalar(raised) ?? {
+        case i32 value:
+            i32* address = &value;
+            yield read(value) + *address;
+    };
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    if (distinguish(false) != 15 || distinguish(true) != 26) { return 1; }
+    if (scalar_defaults(false) != 35 || scalar_defaults(true) != 46) { return 2; }
+    if (scalar_case(false) != 10 || scalar_case(true) != 12) { return 3; }
+    return 0;
+}

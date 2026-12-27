@@ -1,0 +1,7 @@
+using Callback = (fn() -> i32)*;
+fn marked() -> discard i32 { return 1; }
+fn main(i32 argc, char** argv) -> i32 {
+    Callback callback = &marked;
+    callback();
+    return 0;
+}

@@ -1,0 +1,5 @@
+fn both(bool raised) -> i32 ! i32 | i32 {
+    if (raised) { raise (i32)6; }
+    return (i32)5;
+}
+fn main(i32 argc, char** argv) -> i32 { return 0; }

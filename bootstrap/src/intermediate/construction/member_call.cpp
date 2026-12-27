@@ -612,7 +612,8 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
         argument_values.insert(argument_values.begin(), destination);
         return emit_constructor_call(build, selected_method,
             TypeSubstitution{result_arguments, result_parameters, owner.id, selected.mutabilities},
-            ensure_function_slot(function_request), std::move(argument_values), construction_result, placement, span);
+            ensure_function_slot(function_request), std::move(argument_values), construction_result, placement, span,
+            dependent_receiver ? caller_formation : SourceSpan{});
     }
     auto result_type = resolve_function_result(selected_method,
         TypeSubstitution{result_arguments, result_parameters, owner.id, selected.mutabilities}, selected_method.span);
@@ -635,7 +636,7 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
     instruction.type = *transport;
     instruction.span = span;
     instruction.callee = ensure_function_slot(function_request);
-    if (result && selected_method.discardable) build.discardable_calls.insert(result);
+    record_discardable_operation(build, span, selected_method.discardable);
     instruction.arguments.reserve(argument_values.size() + 1);
     if (!call_expression.type_owner) {
         if (selected_method.virtual_member) {

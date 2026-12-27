@@ -630,7 +630,7 @@ core::Result<Value::ID> ast_lowerer::lower_call_expression(FunctionBuild& build,
     instruction.type = *transport;
     instruction.span = expression.span;
     instruction.callee = callee;
-    if (result && selected_function.discardable) build.discardable_calls.insert(result);
+    record_discardable_operation(build, expression.span, selected_function.discardable);
     instruction.arguments = std::move(arguments);
     append_instruction(build, std::move(instruction));
 

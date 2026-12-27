@@ -1,0 +1,68 @@
+include <std>;
+import <std::deque>;
+import <std::error>;
+import <std::memory>;
+import <std::limits>;
+
+fn exercise() -> i32 | std::allocation_failure | std::overflow | std::out_of_range {
+    std::deque<i32> values;
+    if (!values.empty() || values.size() != 0 || values.capacity() != 0) return 1;
+    @values.pop_back();
+    @values.pop_front();
+    std::out_of_range empty_front = values.front() ?? { case std::out_of_range error: yield error; default: return 2; };
+    std::out_of_range empty_back = values.back() ?? { case std::out_of_range error: yield error; default: return 2; };
+    std::out_of_range empty_at = values.at(3) ?? { case std::out_of_range error: yield error; default: return 2; };
+    if (empty_front.size != 0 || empty_back.size != 0 || empty_at.index != 3) return 2;
+
+    @values.reserve(4) ?? void;
+    @values.push_back(1) ?? void;
+    @values.push_back(2) ?? void;
+    @values.push_back(3) ?? void;
+    @values.push_back(4) ?? void;
+    @values.pop_front();
+    @values.pop_front();
+    @values.push_back(5) ?? void;
+    @values.push_back(6) ?? void;
+    if (values.capacity() != 4 || values.size() != 4) return 3;
+    for (usize index = 0; index < 4; ++index) {
+        i32& element = values[index] ?? { default error: return error; };
+        if (element != (i32)index + 3) return 4;
+    }
+
+    @values.push_front(2) ?? void;
+    if (values.capacity() != 8 || values.size() != 5) return 5;
+    for (usize index = 0; index < 5; ++index) {
+        i32& element = values.at(index) ?? (i32&);
+        if (element != (i32)index + 2) return 6;
+    }
+    mut i32& first = @values.front() ?? (mut i32&);
+    mut i32& last = @values.back() ?? (mut i32&);
+    first = 12;
+    last = 16;
+    @values.pop_front();
+    @values.pop_back();
+    @values.push_front(12) ?? void;
+    @values.push_back(16) ?? void;
+    i32& front = values.front() ?? (i32&);
+    i32& back = values.back() ?? (i32&);
+    if (front != 12 || back != 16) return 7;
+    std::overflow too_large = @values.reserve(usize::max) ?? { case std::overflow error: yield error; default: return 8; };
+    if (too_large.amount != (i128)usize::max || values.capacity() != 8 || values.size() != 5) return 8;
+    @values.clear();
+    @values.clear();
+    if (!values.empty() || values.capacity() != 8) return 9;
+    @values.push_front(21) ?? void;
+    i32& reused = values.back() ?? (i32&);
+    if (reused != 21) return 10;
+    discard values[values.size()] ?? {
+        default error: {
+            if (error.index != values.size() || error.size != values.size()) return 12;
+            return 0;
+        }
+    };
+    return 11;
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    exercise() ?? { case i32 result: return result; default: return 100; };
+}

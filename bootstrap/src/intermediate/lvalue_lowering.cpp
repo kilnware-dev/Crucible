@@ -196,8 +196,12 @@ core::Result<LValue> ast_lowerer::lower_arrow_receiver(FunctionBuild& build,
             span.offset - saved_capture.offset <= saved_capture.length &&
             span.length <= saved_capture.length - (span.offset - saved_capture.offset))
             build.failure_capture = span;
+        const auto saved_discardable = build.discardable_root;
         value = lower_member_call(build, call, span, {}, {}, {}, false, *receiver, true);
         build.failure_capture = saved_capture;
+        // An implicit arrow delegation is part of receiver resolution, not
+        // the member call (or member access) whose result is discarded.
+        build.discardable_root = saved_discardable;
         if (!value) return std::unexpected(value.error());
     }
     if (type.pointer_depth != 1 || type.reference_access)

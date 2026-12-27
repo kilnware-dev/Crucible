@@ -1,0 +1,40 @@
+mut i32 trace = 0;
+class rejected { i32 number; fn rejected(i32 number) : this.number = number {} }
+class result {
+    i32 number;
+    fn result(i32 number) : this.number = number {}
+    fn ~result() { trace = trace * 10 + this.number; }
+}
+
+fn make(i32 number) -> discard result ! rejected {
+    if (number == 2) raise rejected(number);
+    return result(number);
+}
+
+class operand {
+    fn operator+(this, i32 number) -> discard result ! rejected {
+        if (number == 2) raise rejected(number);
+        return result(number);
+    }
+}
+
+fn free_operation(i32 number) ! rejected { make(number); }
+fn member_operation(i32 number) ! rejected { operand value; value + number; }
+
+fn main(i32 argc, char** argv) -> i32 {
+    free_operation(1) ?? { case rejected: return 1; };
+    if (trace != 1) return 2;
+    member_operation(3) ?? { case rejected: return 3; };
+    if (trace != 13) return 4;
+    free_operation(2) ?? {
+        case rejected error:
+            if (error.number != 2 || trace != 13) return 5;
+            yield;
+    };
+    member_operation(2) ?? {
+        case rejected error:
+            if (error.number != 2 || trace != 13) return 6;
+            return 0;
+    };
+    return 7;
+}

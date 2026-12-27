@@ -291,7 +291,7 @@ test_id	basis	review_verdict	reason
 08_lifetime/objects/shared_lazy	conformance	aligned	An unreached shared local never constructs and a reached one initializes only once.
 08_lifetime/objects/shared_private	conformance	aligned	Shared class member access respects private access.
 08_lifetime/objects/shared_retry	conformance	aligned	Failed shared-local construction can be retried; successful initialization happens once.
-08_lifetime/objects/standalone_relinquishment_not_move	conformance	aligned	Standalone relinquishing expression does not invoke move constructor and destroys at expression expiration.
+08_lifetime/objects/standalone_relinquishment_not_move	conformance	aligned	Explicit discard of a relinquishing expression does not invoke a move constructor and destroys at expression expiration.
 08_lifetime/objects/surviving_subobjects	conformance	aligned	Pointer values can still be copied and compared after the abandoned array's occupancy ends.
 08_lifetime/objects/tagged_copy_move	conformance	aligned	Tagged result copy and move preserve the active alternative and value.
 08_lifetime/objects/temporary_cleanup	conformance	aligned	Temporary survives its call and is destroyed at full-expression completion.
@@ -331,7 +331,7 @@ test_id	basis	review_verdict	reason
 09_failures/function_types/function_pointer_failure_match	conformance	aligned	Function pointer matches exact ordinary and raised result sets and dispatches both outcomes.
 09_failures/function_types/function_pointer_failure_widen	conformance	aligned	Function pointer failure alternatives cannot be widened implicitly.
 09_failures/function_types/function_pointer_ordinary_widen	conformance	aligned	Function pointer ordinary alternatives cannot be widened implicitly.
-09_failures/inference/alias_overlap	conformance	aligned	Alias identity does not hide overlap between inferred channels.
+09_failures/inference/alias_overlap	conformance	aligned	Alias identity resolves to the same semantic type in both inferred channels; a shared case handles either.
 09_failures/inference/constructors	conformance	aligned	Constructor failure inference propagates through members and cleans completed subobjects.
 09_failures/inference/failure_only_overload	conformance	aligned	Failure result set alone does not distinguish overload signatures.
 09_failures/inference/handled	conformance	aligned	Locally consumed ordinary and raised alternatives do not escape into inferred failures.
@@ -339,7 +339,7 @@ test_id	basis	review_verdict	reason
 09_failures/inference/missing_failure	conformance	aligned	Inferred failure must be handled or declared at its caller.
 09_failures/inference/move_failure	conformance	aligned	Inferred move failure discharges relinquished source before handler.
 09_failures/inference/ordinary_propagation	conformance	aligned	Abbreviated ordinary dispatch propagates unmatched alternative into inferred ordinary result set.
-09_failures/inference/overlapping_channels	conformance	aligned	A type cannot be in both ordinary and raised result channels.
+09_failures/inference/overlapping_channels	conformance	aligned	A shared semantic type may occur in both channels and match the same explicit case.
 09_failures/inference/positions	conformance	aligned	Inferred failure alternatives merge into each explicit alternative set without duplication.
 09_failures/inference/recursive	conformance	aligned	Mutually recursive inference with concrete seeds converges to both failures.
 09_failures/inference/recursive_result_no_seed	conformance	aligned	Unseeded recursive result inference is ill-formed.

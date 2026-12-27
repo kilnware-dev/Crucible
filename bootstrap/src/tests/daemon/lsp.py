@@ -242,6 +242,33 @@ targets:
             "line": 0, "character": backend_text.index("backend_helper")}, definition
         send("cinnabar/configurations", {}, 72)
         assert response(72)["target"] == "app"
+        # Supplemental owners must publish their diagnostics too. The active
+        # run target does not import this backend; repairing it must clear the
+        # diagnostic without a Build, Run, or navigation request.
+        broken_backend = backend_text.replace("backend_helper(7)", "unknown_backend_call(7)")
+        send("textDocument/didChange", {"textDocument": {"uri": backend.as_uri(), "version": 2},
+                                       "contentChanges": [{"text": broken_backend}]})
+        def backend_diagnostics(version, errors):
+            deadline = time.monotonic() + 30
+            while True:
+                message = next_message(deadline, f"backend diagnostics version {version}")
+                if isinstance(message, Exception):
+                    raise message
+                if message.get("method") == "textDocument/publishDiagnostics":
+                    packet = message["params"]
+                    if packet["uri"] == backend.as_uri() and packet.get("version") == version:
+                        if bool(packet["diagnostics"]) == errors:
+                            return
+        backend_diagnostics(2, True)
+        send("textDocument/didChange", {"textDocument": {"uri": backend.as_uri(), "version": 3},
+                                       "contentChanges": [{"text": backend_text}]})
+        backend_diagnostics(3, False)
+        # A stale duplicate must never overwrite the known-good version.
+        send("textDocument/didChange", {"textDocument": {"uri": backend.as_uri(), "version": 2},
+                                       "contentChanges": [{"text": broken_backend}]})
+        send("textDocument/definition", {"textDocument": {"uri": backend.as_uri()},
+             "position": {"line": 1, "character": use_column}}, 73)
+        assert response(73)["uri"] == backend.as_uri()
         send("textDocument/didClose", {"textDocument": {"uri": backend.as_uri()}})
         opened(api, old_api)
         assert any(token[3] == "function" and token[4] & 1 for token in tokens(api, 2))

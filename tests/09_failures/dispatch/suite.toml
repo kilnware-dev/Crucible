@@ -125,3 +125,27 @@ run = { exit = 0 }
 [dispatch_typed_default_raise]
 source = "default_raise.cb"
 run = { exit = 0 }
+
+[shared_payload]
+source = "shared_payload.cb"
+run = { exit = 0 }
+
+[shared_payload_defaults]
+source = "shared_payload_defaults.cb"
+run = { exit = 0 }
+
+[shared_payload_duplicate]
+source = "shared_payload_duplicate.cb"
+reject = "CAT1006"
+
+[shared_payload_unhandled]
+source = "shared_payload_unhandled.cb"
+reject = "CAT1006"
+
+[shared_payload_duplicate_failure]
+source = "shared_payload_duplicate_failure.cb"
+reject = "CAT1006"
+
+[shared_payload_duplicate_pointer]
+source = "shared_payload_duplicate_pointer.cb"
+reject = "CAT1006"

@@ -1,0 +1,5 @@
+fn marked() -> discard i32 { return 1; }
+fn main(i32 argc, char** argv) -> i32 {
+    +marked();
+    return 0;
+}

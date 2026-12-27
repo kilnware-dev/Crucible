@@ -1,0 +1,79 @@
+mut i32 destroyed = 0;
+
+class Error {
+    i32 code;
+    fn Error(i32 code) : this.code = code {}
+    fn ~Error() { destroyed += 1; }
+}
+
+fn single(bool fail) -> Error ! Error {
+    if (fail) { raise Error(22); }
+    return Error(11);
+}
+
+fn forward(bool fail) -> Error ! Error {
+    return single(fail);
+}
+
+using Callback = (fn(bool) -> Error ! Error)*;
+
+fn shared_single(bool fail) -> i32 {
+    Callback call = &forward;
+    return call(fail) ?? {
+        case Error value: yield value.code;
+    };
+}
+
+fn move_shared(bool fail) -> Error {
+    return forward(fail) ?? {
+        case Error value: yield $value;
+    };
+}
+
+fn combined(i32 mode) -> i32 | Error ! Error | bool {
+    if (mode == 0) { return (i32)9; }
+    if (mode == 1) { return Error(11); }
+    if (mode == 2) { raise Error(22); }
+    raise true;
+}
+
+fn shared_union(i32 mode) -> i32 {
+    return combined(mode) ?? {
+        case i32 value: yield value;
+        case Error value: yield value.code;
+        case bool value: if (value) { yield (i32)99; } yield (i32)0;
+    };
+}
+
+fn channel(bool fail) -> i32 {
+    // Implicit ordinary success stays ordinary; only the raise reaches
+    // this failure default, even though its payload has the same type.
+    var value = forward(fail) ?? { raise default error: return error.code + 100; };
+    return value.code;
+}
+
+fn unrelated(bool fail) -> i32 ! bool {
+    if (fail) { raise true; }
+    return 17;
+}
+
+fn distinct(bool fail) -> i32 {
+    return unrelated(fail) ?? {
+        case i32 value: yield value + 1;
+        case bool: yield (i32)19;
+    };
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    if (shared_single(false) != 11 || shared_single(true) != 22 || destroyed != 2) { return 1; }
+    if (shared_union(0) != 9 || shared_union(1) != 11 || shared_union(2) != 22 || shared_union(3) != 99 || destroyed != 4) { return 2; }
+    if (channel(false) != 11 || channel(true) != 122 || destroyed != 6) { return 3; }
+    if (distinct(false) != 18 || distinct(true) != 19) { return 4; }
+    {
+        Error ordinary = move_shared(false);
+        Error raised = move_shared(true);
+        if (ordinary.code != 11 || raised.code != 22 || destroyed != 6) { return 5; }
+    }
+    if (destroyed != 8) { return 6; }
+    return 0;
+}
