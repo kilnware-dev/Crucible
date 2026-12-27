@@ -18,6 +18,8 @@ import tomllib
 from shell_runner import STATUS, run_shell
 from process_runner import exit_description, run_process
 import proofs
+from resident_runner import Residents
+from contextlib import nullcontext
 
 ROOT = Path(__file__).resolve().parent
 
@@ -281,7 +283,7 @@ class SharedLibraries:
         return private
 
 
-def run_case(compiler, case, work, timeout, shared_libraries=None, batch=False):
+def run_case(compiler, case, work, timeout, shared_libraries=None, batch=False, residents=None):
     label, source, kind, expected = case[:4]
     output = work / ".build" / "debug" / ("program.exe" if os.name == "nt" else "program")
     manifest = work / "cinnabar.yaml"
@@ -322,7 +324,13 @@ def run_case(compiler, case, work, timeout, shared_libraries=None, batch=False):
     if batch:
         command = [str(compiler), "--batch", "check" if kind == "reject" else "build",
                    str(manifest), "program"]
-        result = execute(command, work, timeout)
+        if residents is None:
+            result = execute(command, work, timeout)
+        else:
+            try:
+                result = residents.execute(command, timeout)
+            except (OSError, RuntimeError) as exc:
+                raise TestError(f"could not complete resident batch {command!r}: {exc}") from exc
     else:
         command = [str(compiler), str(manifest)]
         result = execute(command, work, timeout, b"check program\nexit\n" if kind == "reject" else b"build program\nexit\n")
@@ -387,10 +395,12 @@ def run_case(compiler, case, work, timeout, shared_libraries=None, batch=False):
                 raise TestError(f"unexpected {stream}; expected {expected[stream]!r}\n{context}")
 
 
-def run_worker(compiler, case, work, timeout, shared_libraries=None, batch=False):
+def run_worker(compiler, case, work, timeout, shared_libraries=None, batch=False, residents=None):
     try:
         work.mkdir()
-        if batch:
+        if residents is not None:
+            run_case(compiler, case, work, timeout, shared_libraries, batch=True, residents=residents)
+        elif batch:
             run_case(compiler, case, work, timeout, shared_libraries, batch=True)
         elif shared_libraries is None:
             run_case(compiler, case, work, timeout)
@@ -401,7 +411,7 @@ def run_worker(compiler, case, work, timeout, shared_libraries=None, batch=False
         return str(exc)
 
 
-def run_cases(compiler, cases, root, timeout, jobs, failed_ids=None, shared_libraries=None, batch=False):
+def run_cases(compiler, cases, root, timeout, jobs, failed_ids=None, shared_libraries=None, batch=False, resident=False):
     failures = 0
     # Numbered top-level groups form execution stages. Finish a stage before
     # scheduling the next one, while keeping independent cases parallel.
@@ -410,9 +420,10 @@ def run_cases(compiler, cases, root, timeout, jobs, failed_ids=None, shared_libr
         top = case[0].split("/", 1)[0]
         stage = top if re.fullmatch(r"[0-9]{2}_.+", top) else ""
         stages.setdefault(stage, []).append((index, case))
-    with ThreadPoolExecutor(max_workers=min(jobs, len(cases))) as pool:
+    with (Residents(compiler, root) if resident else nullcontext()) as residents, \
+            ThreadPoolExecutor(max_workers=min(jobs, len(cases))) as pool:
         for stage in sorted(stages):
-            pending = {pool.submit(run_worker, compiler, case, root / str(index), timeout, shared_libraries, batch): case[0]
+            pending = {pool.submit(run_worker, compiler, case, root / str(index), timeout, shared_libraries, batch, residents): case[0]
                        for index, case in stages[stage]}
             for future in as_completed(pending):
                 label = pending[future]
@@ -447,7 +458,12 @@ def main(argv=None):
                         help="opt in to a private per-invocation cache of common native project libraries")
     parser.add_argument("--batch", action="store_true",
                         help="opt in to one-shot compilation; custom library fixtures retain the manifest shell")
+    parser.add_argument("--resident", action="store_true",
+                        help="opt in to bounded persistent batch compiler workers (fresh session per case)")
     args = parser.parse_args(argv)
+    if args.resident:
+        args.batch = True
+    worker_options = {"resident": True} if args.resident else {}
     if args.jobs < 1:
         parser.error("--jobs must be positive")
     if not 0 < args.timeout < float("inf"):
@@ -543,7 +559,7 @@ def main(argv=None):
                 failed_ids = set()
                 smoke_root = Path(temp) / "smoke"
                 smoke_root.mkdir()
-                failures = run_cases(compiler, cases, smoke_root, args.timeout, args.jobs, failed_ids, cache, batch=args.batch)
+                failures = run_cases(compiler, cases, smoke_root, args.timeout, args.jobs, failed_ids, cache, batch=args.batch, **worker_options)
                 if failed_ids:
                     failed_claims, finer = proofs.drill_down(eligible, cases, failed_ids)
                     for key in sorted(failed_claims):
@@ -552,13 +568,13 @@ def main(argv=None):
                     if finer:
                         detail_root = Path(temp) / "detail"
                         detail_root.mkdir()
-                        failures += run_cases(compiler, finer, detail_root, args.timeout, args.jobs, shared_libraries=cache, batch=args.batch)
+                        failures += run_cases(compiler, finer, detail_root, args.timeout, args.jobs, shared_libraries=cache, batch=args.batch, **worker_options)
                         cases = cases + finer
                 skipped += len(eligible) - len(cases)
                 if missing:
                     print("Quick evidence incomplete; run a full suite or --proof selection.")
             else:
-                failures = run_cases(compiler, cases, Path(temp), args.timeout, args.jobs, shared_libraries=cache, batch=args.batch)
+                failures = run_cases(compiler, cases, Path(temp), args.timeout, args.jobs, shared_libraries=cache, batch=args.batch, **worker_options)
         print(f"{len(cases) - failures} passed, {failures} failed, {skipped} skipped")
         return 1 if failures or (args.quick and missing) else 0
     except (TestError, proofs.ProofError) as exc:

@@ -2,6 +2,7 @@
 #include "driver/daemon/runtime.hpp"
 #include "driver/test_runner.hpp"
 #include <cwchar>
+#include <nlohmann/json.hpp>
 
 namespace driver::daemon {
 
@@ -174,6 +175,61 @@ void launch_console(const std::filesystem::path& path) {
 }
 #endif
 
+namespace {
+using WorkerMessage = nlohmann::json;
+
+// The protocol transports raw diagnostic bytes rather than assuming terminal
+// encoding. Each request owns a fresh shell/coordinator and private artifacts.
+std::string encode_worker_bytes(std::string_view bytes) {
+    constexpr std::string_view digits = "0123456789abcdef";
+    std::string result;
+    result.reserve(bytes.size() * 2);
+    for (unsigned char byte : bytes) {
+        result.push_back(digits[byte >> 4]);
+        result.push_back(digits[byte & 15]);
+    }
+    return result;
+}
+
+int batch_worker(ArtifactEmitter emitter, const std::filesystem::path& installed) {
+    constexpr int version = 1;
+    std::cout << WorkerMessage{{"version", version}, {"ready", true}}.dump() << '\n' << std::flush;
+    const auto initial_directory = std::filesystem::current_path();
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        if (line.size() > 65536) return 2;
+        auto message = WorkerMessage::parse(line, nullptr, false);
+        if (!message.is_object() || !message.contains("version") || !message.at("version").is_number_integer() ||
+            message.at("version") != version ||
+            !message.contains("token") || !message.at("token").is_string() ||
+            !message.contains("operation") || !message.at("operation").is_string() ||
+            !message.contains("manifest") || !message.at("manifest").is_string() ||
+            !message.contains("target") || !message.at("target").is_string()) return 2;
+        const auto token = message.at("token").get<std::string>();
+        const auto operation = message.at("operation").get<std::string>();
+        const auto manifest = from_utf8(message.at("manifest").get<std::string>());
+        const auto target = message.at("target").get<std::string>();
+        if (token.empty() || token.size() > 64 || (operation != "build" && operation != "check") || target.empty() ||
+            !manifest.is_absolute() || (manifest.extension() != ".yaml" && manifest.extension() != ".yml")) return 2;
+        std::ostringstream standard, errors;
+        auto* stdout_buffer = std::cout.rdbuf(standard.rdbuf());
+        auto* stderr_buffer = std::cerr.rdbuf(errors.rdbuf());
+        int code = 2;
+        try {
+            std::filesystem::current_path(manifest.parent_path());
+            code = shell(manifest, emitter, installed, operation, target);
+        } catch (const std::exception& e) { std::cerr << "Crucible manifest: " << e.what() << '\n'; }
+        std::cout.rdbuf(stdout_buffer);
+        std::cerr.rdbuf(stderr_buffer);
+        std::filesystem::current_path(initial_directory);
+        std::cout << WorkerMessage{{"version", version}, {"token", token}, {"code", code},
+            {"stdout", encode_worker_bytes(standard.str())}, {"stderr", encode_worker_bytes(errors.str())}}.dump()
+                  << '\n' << std::flush;
+    }
+    return std::cin.eof() ? 0 : 2;
+}
+} // namespace
+
 int dispatch(int argc, char** argv, ArtifactEmitter emitter) {
 #ifdef _WIN32
     if (argc >= 3 && std::string_view(argv[1]) == "--console-child") {
@@ -204,11 +260,12 @@ int dispatch(int argc, char** argv, ArtifactEmitter emitter) {
     }
 #endif
     const bool batch = argc == 5 && std::string_view(argv[1]) == "--batch";
+    const bool worker = argc == 2 && std::string_view(argv[1]) == "--batch-worker";
     const auto usage = [] {
         std::cerr << "Usage: crucible [cinnabar.yaml | --version]\n"
                      "       crucible --batch build|check <manifest> <target>\n";
     };
-    if (!batch && (argc > 2 || (argc == 2 && argv[1][0] == '-'))) {
+    if (!batch && !worker && (argc > 2 || (argc == 2 && argv[1][0] == '-'))) {
         usage(); return 2;
     }
     const std::string_view operation = batch ? std::string_view(argv[2]) : std::string_view{};
@@ -224,6 +281,7 @@ int dispatch(int argc, char** argv, ArtifactEmitter emitter) {
     if (!ec)installed = executable.parent_path() / "libraries";
 #endif
     try {
+        if (worker) return batch_worker(emitter, installed);
         auto manifest_path = std::filesystem::current_path() / "cinnabar.yaml";
         std::string target;
         if (argc == 2 || batch) {
