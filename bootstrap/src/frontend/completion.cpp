@@ -106,12 +106,53 @@ CompletionIndex::CompletionIndex(std::shared_ptr<const IdentifierTable> ids,
             s.visibility = cl->span; s.exported = cl->exported; break;
         }
     }
+    const auto rename_declaration = [&](SourceSpan span, IdentifierTable::Symbol symbol,
+        core::SemanticKind kind, SourceSpan scope = {}) {
+        const auto token = sources->declaration_name(span, symbol, kind);
+        if (!token.file || !sources->contains(token.file)) return;
+        const auto& file = sources->get(token.file);
+        if (file.foreign_source || file.interface_only || file.imported_library_source) return;
+        rename_declarations[file.canonical_path].emplace(token.offset, RenameDeclaration{
+            token.offset, token.length, scope.offset, scope.offset + scope.length, static_cast<bool>(scope.file)});
+    };
+    std::unordered_map<IdentifierTable::Symbol, usize, IdentifierTable::Symbol::Hash> function_counts;
+    for (const auto& f : c.declarations.pool<ast::decl::Function>())
+        if (f.kind == ast::decl::Function::Kind::Ordinary && !f.owner_class) ++function_counts[f.name];
+
     auto local = [&](std::string n, std::string t, SourceSpan span, SourceSpan lifetime, int kind = 6) {
         if (n.empty()) return;
         auto& s = add(n, t + " " + n, kind, span, false);
         s.type = t; s.local_begin = lifetime.offset; s.local_end = lifetime.offset + lifetime.length;
     };
     for (const auto& f : c.declarations.pool<ast::decl::Function>()) {
+        if (c.statements.contains(f.body) && f.body.kind == ast::StatementStorage::kind<ast::stmt::Block>() &&
+            sources->contains(f.body.span.file)) {
+            const auto& file = sources->get(f.body.span.file);
+            if (!file.foreign_source && !file.imported_library_source && !file.interface_only) {
+                // Syntax spans run to the next parser token, potentially
+                // including a trailing comment. Normalize to the actual
+                // opening and closing tokens of this AST block.
+                const auto token_at = [&](usize offset) {
+                    return std::lower_bound(file.tokens.begin(), file.tokens.end(), offset,
+                        [](const Token& token, usize value) { return token.offset < value; });
+                };
+                const auto first = token_at(f.body.span.offset);
+                const auto after = token_at(f.body.span.offset + f.body.span.length);
+                if (first != file.tokens.end() && first < after && first->kind == K::punc_lbrace &&
+                    first->offset == f.body.span.offset && std::prev(after)->kind == K::punc_rbrace) {
+                    const auto& last = *std::prev(after);
+                    implementation_bodies[file.canonical_path].emplace(first->offset, last.offset + last.length);
+                }
+            }
+        }
+        const bool concrete_body = c.statements.contains(f.body) && !f.external &&
+            (!f.template_parameters || c.template_parameter_lists.at(f.template_parameters.index()).parameters.empty()) &&
+            f.specialization_arguments.empty() && !f.implicit_constructor;
+        const bool eligible_locals = concrete_body && !f.owner_class &&
+            f.kind == ast::decl::Function::Kind::Ordinary;
+        if (eligible_locals && !f.native_extern && f.function_abi.empty() && !f.forward_declaration &&
+            function_counts[f.name] == 1 && name(f.name) != "main")
+            rename_declaration(f.span, f.name, core::SemanticKind::function);
         auto n = name(f.name);
         auto owner = classes.find(f.owner_class);
         auto owner_name = owner == classes.end() ? "" : name(owner->second->name);
@@ -141,6 +182,8 @@ CompletionIndex::CompletionIndex(std::shared_ptr<const IdentifierTable> ids,
                 if (c.statements.contains(f.body)) {
                     auto span = f.span;
                     if (auto marked = sources->declaration_name(f.span, i < p.names.size() ? p.names[i] : IdentifierTable::Symbol{}, core::SemanticKind::parameter); marked.file) span = marked;
+                    if (eligible_locals && i < p.names.size())
+                        rename_declaration(span, p.names[i], core::SemanticKind::parameter, f.span);
                     local(pn, t, span, f.body.span);
                 }
             }
@@ -167,6 +210,7 @@ CompletionIndex::CompletionIndex(std::shared_ptr<const IdentifierTable> ids,
                 auto d = c.statements.get<Declaration>(id).declaration;
                 if (d.kind == ast::DeclarationStorage::kind<ast::decl::Variable>() && c.declarations.contains(d)) {
                     const auto& v = c.declarations.get<ast::decl::Variable>(d);
+                    if (eligible_locals) rename_declaration(d.span, v.name, core::SemanticKind::variable, f.span);
                     local(name(v.name), format(v.type), d.span, lifetime);
                 }
             } else if (id.kind == ast::StatementStorage::kind<Conditional>()) {
@@ -174,6 +218,7 @@ CompletionIndex::CompletionIndex(std::shared_ptr<const IdentifierTable> ids,
                 walk(branch.then_branch, branch.then_branch.span); walk(branch.else_branch, branch.else_branch.span);
             } else if (id.kind == ast::StatementStorage::kind<For>()) {
                 const auto& loop = c.statements.get<For>(id);
+                if (eligible_locals) rename_declaration(id.span, loop.variable_name, core::SemanticKind::variable, f.span);
                 local(name(loop.variable_name), format(loop.variable_type), id.span, id.span); walk(loop.body, loop.body.span);
             } else if (id.kind == ast::StatementStorage::kind<While>()) {
                 auto body = c.statements.get<While>(id).body; walk(body, body.span);
@@ -199,6 +244,33 @@ CompletionIndex::CompletionIndex(std::shared_ptr<const IdentifierTable> ids,
         }
     }
     for (const auto& file : sources->all()) if (!file->foreign_source) recover(*file);
+}
+
+std::optional<CompletionIndex::RenameDeclaration> CompletionIndex::rename_declaration(
+    const std::filesystem::path& path, usize offset) const {
+    auto file = rename_declarations.find(path);
+    if (file == rename_declarations.end()) return {};
+    auto mark = file->second.find(offset);
+    if (mark == file->second.end()) return {};
+    return mark->second;
+}
+
+bool CompletionIndex::contains_identifier(std::string_view spelling) const {
+    // Includes external/project-contract declarations not directly editable,
+    // as well as compiler-generated declarations whose raw source spelling
+    // may not contain the identifier. A conservative collision check.
+    for (const auto& file : sources->all())
+        for (const auto& token : file->tokens)
+            if (token.kind == Token::Kind::identifier && identifiers->find(token.text) == spelling)
+                return true;
+    for (const auto& symbol : symbols)
+        if (tail(symbol.name) == spelling) return true;
+    return false;
+}
+
+bool CompletionIndex::implementation_body(const std::filesystem::path& path, usize begin, usize end) const {
+    auto file = implementation_bodies.find(path);
+    return file != implementation_bodies.end() && file->second.contains({begin, end});
 }
 
 const SourceFile* CompletionIndex::file_at(const std::filesystem::path& path) const {

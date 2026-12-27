@@ -40,6 +40,14 @@ targets:
 """)
     text = 'include "api.cb"; import "api.cb";\nfn main(i32 argc, char** argv) -> i32 { Thing item; return helper(2); }\n'
     old_api = "export fn helper(i32 n) -> i32 { return n; }\nexport class Thing { public: i32 value; }\n"
+    text += ("fn local_scope(i32 local_value) -> i32 {\n"
+             "    { i32 local_value = 2; discard local_value; }\n"
+             "    return local_value;\n"
+             "}\n"
+             "/* braces inside a comment {\n"
+             "   still a comment } */\n"
+             "fn overloaded(i32 n) -> i32 { return n; }\n"
+             "fn overloaded(bool n) -> bool { return n; }\n")
     main.write_text(text)
     api.write_text(old_api)
     dep = root / "dep" / "main.cb"
@@ -191,10 +199,11 @@ targets:
 
         print("LSP: semantic navigation and workspace diagnostics", flush=True)
         messages, write = start_connection()
-        send("initialize", {"capabilities": {}}, 1)
+        send("initialize", {"capabilities": {"workspace": {"workspaceEdit": {"documentChanges": True}}}}, 1)
         capabilities = response(1)["capabilities"]
         assert capabilities["definitionProvider"] and capabilities["typeDefinitionProvider"]
         assert capabilities["hoverProvider"] and ":" in capabilities["completionProvider"]["triggerCharacters"]
+        assert capabilities["renameProvider"]["prepareProvider"] and capabilities["foldingRangeProvider"]
         legend = capabilities["semanticTokensProvider"]["legend"]["tokenTypes"]
         send("initialized", {})
         send("cinnabar/configurations", {}, 44)
@@ -296,9 +305,69 @@ targets:
         assert type_definition["range"]["start"] == {"line": 1, "character": 13}
         second_f12 = goto("textDocument/definition", main, 1, text.splitlines()[1].index("item"), 24)
         assert second_f12 == type_definition
+        # Refactoring is an exact semantic operation; one workspace edit
+        # covers the definition and its resolved use with buffer versions.
+        helper_column = text.splitlines()[1].index("helper")
+        # A source outside the configured target graph may be included in a
+        # different platform/target configuration. Do not silently rename
+        # only the active graph if such a file has a potential use.
+        inactive = root / "inactive.cb"
+        inactive.write_text("fn inactive() -> i32 { return helper(3); }")
+        assert goto("textDocument/prepareRename", main, 1, helper_column, 79) is None
+        inactive.unlink()
+        prepared = goto("textDocument/prepareRename", main, 1, helper_column, 80)
+        assert prepared["placeholder"] == "helper", prepared
+        def rename(path, line, column, new_name, request_id):
+            send("textDocument/rename", {"textDocument": {"uri": path.as_uri()},
+                 "position": {"line": line, "character": column}, "newName": new_name}, request_id)
+            return response(request_id)
+        # A newer version supersedes prepareRename's old snapshot; use the
+        # current source and current version, not a stored prepare token.
+        send("textDocument/didChange", {"textDocument": {"uri": api.as_uri(), "version": 2},
+                                       "contentChanges": [{"text": old_api + "// unsaved version\n"}]})
+        assert any(token[3] == "function" for token in tokens(api, 81))
+        edit = rename(main, 1, helper_column, "renamed_helper", 82)
+        changes = {obj["textDocument"]["uri"]: obj for obj in edit["documentChanges"]}
+        assert set(changes) == {main.as_uri(), api.as_uri()}, edit
+        assert changes[main.as_uri()]["textDocument"]["version"] == 1
+        assert changes[api.as_uri()]["textDocument"]["version"] == 2
+        for uri, line, column in ((main.as_uri(), 1, helper_column), (api.as_uri(), 0, old_api.index("helper"))):
+            assert changes[uri]["edits"] == [{"range": {
+                "start": {"line": line, "character": column},
+                "end": {"line": line, "character": column + len("helper")}}, "newText": "renamed_helper"}]
+        # The same-spelled nested local is a different declaration. Only
+        # the outer parameter and its resolved use are edited.
+        local_column = text.splitlines()[4].index("local_value")
+        local_edit = rename(main, 4, local_column, "renamed_local", 83)
+        local_changes = local_edit["documentChanges"]
+        assert len(local_changes) == 1 and local_changes[0]["textDocument"]["uri"] == main.as_uri(), local_edit
+        assert {obj["range"]["start"]["line"] for obj in local_changes[0]["edits"]} == {2, 4}, local_edit
+        assert len(local_changes[0]["edits"]) == 2, local_edit
+        inner_column = text.splitlines()[3].rindex("local_value")
+        inner_edit = rename(main, 3, inner_column, "renamed_inner", 87)
+        inner_changes = inner_edit["documentChanges"]
+        assert len(inner_changes) == 1 and len(inner_changes[0]["edits"]) == 2, inner_edit
+        assert all(obj["range"]["start"]["line"] == 3 for obj in inner_changes[0]["edits"]), inner_edit
+        # Overloaded function families are not a safe individual edit.
+        assert goto("textDocument/prepareRename", main, 8,
+                    text.splitlines()[8].index("overloaded"), 84) is None
+        send("textDocument/rename", {"textDocument": {"uri": main.as_uri()},
+             "position": {"line": 1, "character": helper_column}, "newName": "answer"}, 85)
+        deadline = time.monotonic() + 30
+        while True:
+            msg = next_message(deadline, "rename collision rejection")
+            if isinstance(msg, Exception):
+                raise msg
+            if msg.get("id") == 85:
+                assert msg["error"]["code"] == -32602, msg
+                break
+        send("textDocument/foldingRange", {"textDocument": {"uri": main.as_uri()}}, 86)
+        folds = response(86)
+        assert any(f["startLine"] == 2 and f["endLine"] == 5 and f["kind"] == "region" for f in folds), folds
+        assert any(f["startLine"] == 6 and f["endLine"] == 7 and f["kind"] == "comment" for f in folds), folds
         # Change the second buffer without saving. Its old version must not win.
         new_api = old_api.replace("helper", "changed")
-        send("textDocument/didChange", {"textDocument": {"uri": api.as_uri(), "version": 2},
+        send("textDocument/didChange", {"textDocument": {"uri": api.as_uri(), "version": 3},
             "contentChanges": [{"range": {"start": {"line": 0, "character": 10},
                                           "end": {"line": 0, "character": 16}}, "text": "changed"}]})
         assert any(t[:4] == (0, 10, 7, "function") for t in tokens(api, 4))
@@ -378,6 +447,19 @@ targets:
                     assert packet["data"], packet
                     break
             assert time.monotonic() < deadline, "immediate lexical highlighting not received"
+        # Complete VS packets carry the same snapshot's folding ranges;
+        # the ordinary function body is marked as an implementation.
+        deadline = time.monotonic() + 30
+        while True:
+            msg = next_message(deadline, "semantic folding ranges")
+            if isinstance(msg, Exception):
+                raise msg
+            if msg.get("method") == "cinnabar/semanticTokens":
+                packet = msg["params"]
+                if packet["uri"] == main.as_uri() and packet["complete"]:
+                    assert any(f["startLine"] == 2 and f["endLine"] == 5 and f.get("implementation")
+                               for f in packet["foldingRanges"]), packet
+                    break
         opened(backend, backend_text)
         deadline = time.monotonic() + 30
         while True:

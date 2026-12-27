@@ -2,6 +2,7 @@
 #include "driver/daemon/lsp/session.hpp"
 #include "driver/daemon/lsp/server.hpp"
 #include "driver/daemon/lsp/semantic.hpp"
+#include "driver/daemon/lsp/refactoring.hpp"
 #include <syncstream>
 #include <deque>
 #include <exception>
@@ -33,6 +34,8 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
     bool initialized = false;
     bool refresh_supported = false;
     bool visual_studio_tokens = false;
+    bool document_changes_supported = false;
+    const auto workspace_root = frontend::SourceFileTable::canonicalize(manifest.file.parent_path());
     const auto update_target = [&](const std::string& name, const std::string& uri, const EditorDocument& doc, bool close) {
         const auto path = path_field(lsp::uri_path(uri));
         auto& version = versions[name][path];
@@ -52,8 +55,12 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
         std::string target;
         std::vector<std::unique_ptr<CompilationSession>> other_sessions;
         std::vector<CompilationResult> other_results;
+        bool full_workspace{};
     };
-    struct EditorRequest { Json id; std::string uri; std::optional<Json> range; std::string method; Json position; };
+    struct EditorRequest { Json id; std::string uri; std::optional<Json> range; std::string method; Json position;
+        std::optional<std::string> new_name;
+        bool refactor() const { return method == "textDocument/prepareRename" || method == "textDocument/rename"; }
+    };
     std::map<std::string, frontend::LexicalCache> lexical_cache;
     frontend::SourceFileTable::LexicalCaches compiler_lexical_cache;
     ParseCache compiler_parse_cache;
@@ -66,6 +73,7 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
     std::stop_source cancellation;
     std::uint64_t generation = 0;
     bool stopping = false;
+    bool scheduled_full = false;
     // Edits supersede work immediately, but background semantic analysis
     // starts after a short quiet interval. Explicit editor requests bypass it.
     constexpr auto edit_debounce = 75ms;
@@ -93,6 +101,64 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
         else {
             for (const auto& input : result.inputs)
                 if (input.path == path && input.contents) { text = *input.contents; break; }
+        }
+        if (token.refactor()) {
+            Json response = nullptr;
+            try {
+                std::vector<const CompilationResult*> results{&primary};
+                for (const auto& other : analysis.other_results) results.push_back(&other);
+                const auto plan = lsp::plan_rename(results, result, workspace_root, path,
+                    lsp::byte_offset(text, token.position), token.new_name);
+                std::map<std::filesystem::path, std::string_view> overlays;
+                for (const auto& [uri, doc] : analysis.documents)
+                    overlays.emplace(path_field(lsp::uri_path(uri)), doc.text);
+                lsp::verify_uncompiled_rename_sources(plan, workspace_root, overlays, token.new_name,
+                    [&] { return pending_editor_inputs.load(std::memory_order_acquire) != 0; });
+                if (token.method == "textDocument/prepareRename") {
+                    response = {{"range", {{"start", lsp::position(text, plan.selection.offset)},
+                                            {"end", lsp::position(text, plan.selection.offset + plan.selection.length)}}},
+                                {"placeholder", plan.spelling}};
+                } else {
+                    std::map<std::string, Json> grouped;
+                    for (const auto& edit : plan.edits) {
+                        auto uri = lsp::file_uri(path_text(edit.path));
+                        const auto& contents = *plan.inputs.at(edit.path);
+                        if (auto doc = analysis.documents.find(uri); doc != analysis.documents.end() && doc->second.text != contents)
+                            throw std::runtime_error("Editor buffer changed during rename");
+                        if (!grouped.contains(uri)) grouped[uri] = Json::array();
+                        grouped[uri].push_back({{"range", {{"start", lsp::position(contents, edit.offset)},
+                                                           {"end", lsp::position(contents, edit.offset + edit.length)}}},
+                                                {"newText", *token.new_name}});
+                    }
+                    if (document_changes_supported) {
+                        Json changes = Json::array();
+                        for (auto& [uri, edits] : grouped) {
+                            Json version = nullptr;
+                            if (auto doc = analysis.documents.find(uri); doc != analysis.documents.end()) version = doc->second.version;
+                            changes.push_back({{"textDocument", {{"uri", uri}, {"version", version}}}, {"edits", std::move(edits)}});
+                        }
+                        response = {{"documentChanges", std::move(changes)}};
+                    } else response = {{"changes", std::move(grouped)}};
+                }
+                // Refactors require exact disk contents immediately before
+                // publication, not just the normal periodic editor cache.
+                if (pending_editor_inputs.load(std::memory_order_acquire) != 0 ||
+                    !current_inputs(primary.inputs) || pending_editor_inputs.load(std::memory_order_acquire) != 0) {
+                    error_reply(token.id, -32801, "Document content changed"); return;
+                }
+            } catch (const std::exception& e) {
+                if (pending_editor_inputs.load(std::memory_order_acquire) != 0) {
+                    error_reply(token.id, -32801, "Document content changed"); return;
+                }
+                if (token.method == "textDocument/rename") { error_reply(token.id, -32602, e.what()); return; }
+            }
+            transport.send({{"jsonrpc", "2.0"}, {"id", token.id}, {"result", std::move(response)}});
+            return;
+        }
+        if (token.method == "textDocument/foldingRange") {
+            transport.send({{"jsonrpc", "2.0"}, {"id", token.id},
+                {"result", lsp::folding_ranges(text, lexical_cache[token.uri], result.completion.get(), path)}});
+            return;
         }
         if (token.method == "textDocument/completion" || token.method == "textDocument/hover") {
             Json response = nullptr;
@@ -163,7 +229,9 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
             if (auto it = result.semantic.find(path); it != result.semantic.end()) marks = it->second;
             transport.notify("cinnabar/semanticTokens", {
                 {"uri", uri}, {"version", doc.version}, {"revision", analysis.revision}, {"fingerprint", lsp::semantic_fingerprint(doc.text)},
-                {"legend", legend}, {"complete", result.status == CompilationStatus::success && result.semantic.contains(path)}, {"data", lsp::semantic_tokens(doc.text, marks, {}, &lexical_cache[uri]).at("data")} });
+                {"legend", legend}, {"complete", result.status == CompilationStatus::success && result.semantic.contains(path)},
+                {"data", lsp::semantic_tokens(doc.text, marks, {}, &lexical_cache[uri]).at("data")},
+                {"foldingRanges", lsp::folding_ranges(doc.text, lexical_cache[uri], result.completion.get(), path)} });
         }
     };
     // Lexical highlighting must not wait for a complete dependency build or
@@ -175,7 +243,8 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
             {"uri", uri}, {"version", doc.version}, {"revision", generation},
             {"fingerprint", lsp::semantic_fingerprint(doc.text)},
             {"legend", lsp::semantic_legend().at("tokenTypes")}, {"complete", false},
-            {"data", lsp::semantic_tokens(doc.text, {}, {}, &lexical_cache[uri]).at("data")} });
+            {"data", lsp::semantic_tokens(doc.text, {}, {}, &lexical_cache[uri]).at("data")},
+            {"foldingRanges", lsp::folding_ranges(doc.text, lexical_cache[uri])} });
     };
     std::string last_analysis_log;
     const auto publish_diagnostics = [&](const Analysis& analysis, const CompilationResult& result) {
@@ -209,7 +278,17 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
             }
         };
         collect(result);
-        for (const auto& other : analysis.other_results) collect(other);
+        for (const auto& other : analysis.other_results) {
+            // Refactoring may inspect unrelated targets, but must not flood
+            // the normal editor diagnostic view with their private errors.
+            if (analysis.full_workspace) {
+                bool open_source = false;
+                for (const auto& [uri, doc] : analysis.documents)
+                    if (other.direct_semantic.contains(path_field(lsp::uri_path(uri)))) { open_source = true; break; }
+                if (!open_source) continue;
+            }
+            collect(other);
+        }
         for (const auto& uri : published) if (!grouped.contains(uri)) grouped[uri] = Json::array();
         published.clear();
         for (const auto& [uri, items] : grouped) {
@@ -225,6 +304,7 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
         ++generation;
         pending.reset();
         cached.reset();
+        scheduled_full = false;
         for (const auto& token : editor_requests) error_reply(token.id, -32801, "Document content changed");
         editor_requests.clear();
         // A report describes a particular source graph, not merely a file.
@@ -236,10 +316,33 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
         }
         published.clear();
     };
-    const auto schedule = [&](bool invalidate = true) {
+    const auto schedule = [&](bool invalidate = true, bool full_workspace = false) {
         if (!initialized || workspace_only || shutdown) return;
         if (invalidate) invalidate_analysis();
+        // Full-workspace scanning is on demand only. Snapshot temporarily
+        // opened targets under the workspace mutex and close them before
+        // allowing the background native build worker to run again.
         open(selected);
+        std::vector<std::string> temporary_targets;
+        const auto close_temporary = [&] {
+            for (const auto& name : temporary_targets) {
+                if (!active.contains(name)) continue;
+                auto state = request({"status", name});
+                request({"close", name, state.fields[1]});
+                active.erase(name);
+                versions.erase(name);
+            }
+            temporary_targets.clear();
+        };
+        struct TemporaryTargets {
+            std::function<void()> close;
+            ~TemporaryTargets() { try { close(); } catch (...) {} }
+        } temporary_guard {close_temporary};
+        if (full_workspace) for (const auto& [name, target] : manifest.targets) {
+            if (active.contains(name)) continue;
+            temporary_targets.push_back(name);
+            open(name);
+        }
         auto session = coordinator.editor_session(selected);
         // The run target is not necessarily the owner of every open source
         // file (e.g. a dynamically loaded backend). Snapshot other active
@@ -262,7 +365,7 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                 for (const auto& root : target.sources) score = std::max(score, depth(root, path));
                 for (const auto& root : target.source_paths) score = std::max(score, depth(root, path));
             }
-            if (score) candidates.emplace_back(score, name);
+            if (score || full_workspace) candidates.emplace_back(score, name);
         }
         // Try the closest source roots first, but accept only actual compiler
         // source membership, never a guess based on a filename.
@@ -270,10 +373,12 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
         std::vector<std::unique_ptr<CompilationSession>> other_sessions;
         for (const auto& [score, name] : candidates)
             other_sessions.push_back(coordinator.editor_session(name));
+        close_temporary();
         std::lock_guard lock(analysis_mutex);
         pending = Analysis {std::move(session), documents, generation, refresh_supported, visual_studio_tokens, selected,
-                            std::move(other_sessions), {}};
-        analysis_not_before = Clock::now() + (invalidate ? 0ms : edit_debounce);
+                            std::move(other_sessions), {}, full_workspace};
+        scheduled_full = full_workspace;
+        analysis_not_before = Clock::now() + (invalidate || full_workspace ? 0ms : edit_debounce);
         analysis_ready.notify_one();
     };
     // One compiler worker per LSP host. Parse/semantic storage belongs to its
@@ -296,7 +401,8 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                 if (stopping || stop.stop_requested()) break;
                 if (!pending && current && cached) {
                     bool unchanged = true;
-                    if (Clock::now() >= next_disk_poll) {
+                    if (Clock::now() >= next_disk_poll || std::any_of(editor_requests.begin(), editor_requests.end(),
+                        [](const auto& item) { return item.refactor(); })) {
                         auto inputs = cached->inputs;
                         const auto observed = generation;
                         auto token = cancellation.get_token();
@@ -314,11 +420,12 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                         cached.reset();
                         analysis_not_before = Clock::now();
                     } else {
-                        for (const auto& item : editor_requests) {
-                            try { respond_editor_request(item, *current, *cached); }
-                            catch (const std::exception& e) { error_reply(item.id, -32603, e.what()); }
+                        for (auto it = editor_requests.begin(); it != editor_requests.end();) {
+                            if (it->refactor() && !current->full_workspace) { ++it; continue; }
+                            try { respond_editor_request(*it, *current, *cached); }
+                            catch (const std::exception& e) { error_reply(it->id, -32603, e.what()); }
+                            it = editor_requests.erase(it);
                         }
-                        editor_requests.clear();
                     }
                 }
             }
@@ -346,11 +453,12 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                     if (!result.direct_semantic.contains(path)) missing.insert(std::move(path));
                 }
                 for (auto& session : job.other_sessions) {
-                    if (missing.empty() || token.stop_requested()) break;
+                    if ((!job.full_workspace && missing.empty()) || token.stop_requested()) break;
                     CompilationResult other;
                     try { other = session->compile(compile_request); }
                     catch (const std::exception& e) {
                         std::osyncstream(std::cerr) << "[LSP] Supplemental target analysis failed: " << e.what() << std::endl;
+                        if (job.full_workspace) job.other_results.push_back(CompilationResult{});
                         continue;
                     }
                     // Cache validity also depends on the supplemental target's
@@ -359,7 +467,7 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                     bool useful = false;
                     for (const auto& path : other.direct_semantic)
                         if (missing.erase(path)) useful = true;
-                    if (useful) job.other_results.push_back(std::move(other));
+                    if (useful || job.full_workspace) job.other_results.push_back(std::move(other));
                 }
             } catch (const std::exception& e) { result.message = e.what(); }
             const bool inputs_current = !token.stop_requested() && current_inputs(result.inputs, token);
@@ -391,11 +499,12 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
             } catch (const std::exception& e) {
                 transport.notify("window/logMessage", { {"type", 1}, {"message", e.what()} });
             }
-            for (const auto& item : editor_requests) {
-                try { respond_editor_request(item, *current, *cached); }
-                catch (const std::exception& e) { error_reply(item.id, -32603, e.what()); }
+            for (auto it = editor_requests.begin(); it != editor_requests.end();) {
+                if (it->refactor() && !current->full_workspace) { ++it; continue; }
+                try { respond_editor_request(*it, *current, *cached); }
+                catch (const std::exception& e) { error_reply(it->id, -32603, e.what()); }
+                it = editor_requests.erase(it);
             }
-            editor_requests.clear();
             if (current->refresh)
                 transport.send({ {"jsonrpc", "2.0"}, {"id", "semantic-refresh-" + std::to_string(generation)},
                             {"method", "workspace/semanticTokens/refresh"} });
@@ -708,16 +817,18 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
             try {
                 if (pending_editor_inputs.load(std::memory_order_acquire) == batch.size()) {
                     bool needs_analysis = !touched.empty();
+                    bool resume_full = false;
                     if (!needs_analysis) {
                         std::lock_guard lock(analysis_mutex);
                         // A duplicate/out-of-order notification may have
                         // interrupted a running job on the reader thread.
                         // Retain a completed snapshot, but restart unfinished
                         // work (including an earlier edit in the same burst).
-                        needs_analysis = !cached.has_value();
+                        resume_full = scheduled_full;
+                        needs_analysis = !cached.has_value() || (resume_full && (!current || !current->full_workspace));
                         if (!needs_analysis) cancellation = std::stop_source{};
                     }
-                    if (needs_analysis) schedule(false);
+                    if (needs_analysis) schedule(false, resume_full);
                 }
             }
             catch (const std::exception& e) { transport.notify("window/logMessage", {{"type", 1}, {"message", e.what()}}); }
@@ -740,11 +851,15 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                 visual_studio_tokens = initialization.is_object() && initialization.value("cinnabarVisualStudio", false);
                 workspace_only = initialization.is_object() && initialization.value("cinnabarWorkspaceOnly", false);
                 auto capabilities = params.value("capabilities", Json::object());
+                document_changes_supported = capabilities.value("workspace", Json::object())
+                    .value("workspaceEdit", Json::object()).value("documentChanges", false);
                 refresh_supported = capabilities.value("workspace", Json::object())
                     .value("semanticTokens", Json::object()).value("refreshSupport", false);
                 result = {{"capabilities", {{"textDocumentSync", {{"openClose", true}, {"change", 2}, {"save", true}}}, {"positionEncoding", "utf-16"}, {"definitionProvider", true}, {"typeDefinitionProvider", true}, {"semanticTokensProvider", {{"legend", lsp::semantic_legend()}, {"full", true}, {"range", true}}}, {"experimental", {{"cinnabarBuild", true}, {"cinnabarConfigurations", true}}}}}, {"serverInfo", {{"name", "Crucible"}}}};
                 result["capabilities"]["completionProvider"] = {{"triggerCharacters", Json::array({".", ":", "<"})}, {"resolveProvider", false}};
                 result["capabilities"]["hoverProvider"] = true;
+                result["capabilities"]["renameProvider"] = {{"prepareProvider", true}};
+                result["capabilities"]["foldingRangeProvider"] = true;
                 if (visual_studio_tokens) {
                     result["capabilities"].erase("semanticTokensProvider");
                     refresh_supported = false;
@@ -765,6 +880,35 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                     << " connected: " << selected << " (" << profile << ", " << platform << ")" << std::endl;
                 publish_builds();
                 if (!reload_if_changed()) schedule();
+            }
+            else if (method == "textDocument/foldingRange") {
+                const auto uri = lsp::file_uri(path_text(path_field(lsp::uri_path(params.at("textDocument").at("uri").get<std::string>()))));
+                if (auto doc = documents.find(uri); doc != documents.end()) {
+                    frontend::LexicalCache local;
+                    result = lsp::folding_ranges(doc->second.text, local);
+                } else {
+                    std::lock_guard lock(analysis_mutex);
+                    if (editor_requests.size() >= 256) error_reply(message->at("id"), -32603, "Too many pending editor requests");
+                    else { editor_requests.push_back({message->at("id"), uri, {}, method, {}}); analysis_ready.notify_one(); }
+                    continue;
+                }
+            } else if (method == "textDocument/prepareRename" || method == "textDocument/rename") {
+                if (workspace_only || !initialized) { error_reply(message->at("id"), -32600, "Editor session not initialized"); continue; }
+                auto uri = lsp::file_uri(path_text(path_field(lsp::uri_path(params.at("textDocument").at("uri").get<std::string>()))));
+                EditorRequest item{message->at("id"), std::move(uri), {}, method, params.at("position")};
+                if (method == "textDocument/rename") item.new_name = params.at("newName").get<std::string>();
+                bool needs_full;
+                {
+                    std::lock_guard lock(analysis_mutex);
+                    needs_full = !scheduled_full;
+                }
+                if (needs_full) schedule(false, true);
+                {
+                    std::lock_guard lock(analysis_mutex);
+                    if (editor_requests.size() >= 256) error_reply(item.id, -32603, "Too many pending editor requests");
+                    else { editor_requests.push_back(std::move(item)); analysis_ready.notify_one(); }
+                }
+                continue;
             }
             else if (method == "textDocument/semanticTokens/full" || method == "textDocument/semanticTokens/range" || method == "textDocument/definition" || method == "textDocument/typeDefinition" || method == "textDocument/completion" || method == "textDocument/hover") {
                 auto uri = lsp::file_uri(path_text(path_field(lsp::uri_path(params.at("textDocument").at("uri").get<std::string>()))));

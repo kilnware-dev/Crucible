@@ -2,6 +2,7 @@
 
 #include "frontend/ast/context.hpp"
 #include "frontend/source.hpp"
+#include <set>
 
 namespace frontend {
 
@@ -20,6 +21,16 @@ public:
     std::vector<Item> complete(const std::filesystem::path&, usize offset) const;
     std::optional<Hover> hover(const std::filesystem::path&, usize offset) const;
 
+    // Refactoring eligibility is recorded from real AST declarations only.
+    // Completion recovery suggestions are never a source of edit identity.
+    struct RenameDeclaration {
+        usize offset{}, length{}, scope_begin{}, scope_end{};
+        bool local{};
+    };
+    std::optional<RenameDeclaration> rename_declaration(const std::filesystem::path&, usize offset) const;
+    bool contains_identifier(std::string_view spelling) const;
+    bool implementation_body(const std::filesystem::path&, usize begin, usize end) const;
+
 private:
     struct Symbol {
         std::string name, detail, type, owner;
@@ -37,6 +48,8 @@ private:
     std::shared_ptr<const IdentifierTable> identifiers;
     std::shared_ptr<const SourceFileTable> sources;
     std::vector<Symbol> symbols;
+    std::map<std::filesystem::path, std::map<usize, RenameDeclaration>> rename_declarations;
+    std::map<std::filesystem::path, std::set<std::pair<usize, usize>>> implementation_bodies;
     std::vector<Scope> scopes;
     const SourceFile* file_at(const std::filesystem::path&) const;
     Scope scope_at(SourceFile::ID, usize) const;
