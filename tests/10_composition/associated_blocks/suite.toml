@@ -1,99 +1,128 @@
 [constructor]
 source = "constructor.cb"
 run = { exit = 0 }
+proofs = ["scope-block-constructed-object", "scope-block-retained-initialization"]
 
 [factory_return]
 source = "factory_return.cb"
 run = { exit = 0 }
+proofs = ["scope-block-retained-initialization"]
 
 [standalone_order]
 source = "standalone_order.cb"
 run = { exit = 0 }
+proofs = ["scope-block-standalone-cleanup"]
 
 [nested]
 source = "nested.cb"
 run = { exit = 0 }
+proofs = ["scope-block-constructed-object"]
 
 [parser]
 source = "parser.cb"
 run = { exit = 0 }
+proofs = ["scope-block-constructed-object"]
 
 [early_return]
 source = "early_return.cb"
 run = { exit = 0 }
+proofs = ["scope-block-return-cleanup"]
 
 [loop_exit]
 source = "loop_exit.cb"
 run = { exit = 0 }
+proofs = ["scope-block-loop-transfer-cleanup"]
 
 [short_circuit]
 source = "short_circuit.cb"
 run = { exit = 0 }
+proofs = ["scope-block-short-circuit"]
 
 [void_operand]
 source = "void_operand.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "associated block requires a fresh class object value" }
+proofs = ["scope-block-owned-target-required"]
 
 [scalar_operand]
 source = "scalar_operand.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "associated block requires a fresh class object value" }
+proofs = ["scope-block-owned-target-required"]
 
 [borrowed_operand]
 source = "borrowed_operand.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "associated block requires a fresh class object value" }
+proofs = ["scope-block-owned-target-required"]
 
 [pointer_operand]
 source = "pointer_operand.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "associated block requires a fresh class object value" }
+proofs = ["scope-block-owned-target-required"]
 
 [private_member]
 source = "private_member.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "no visible member function 'Item::secret' accepts 0 argument(s)" }
+proofs = ["scope-block-no-private-access"]
 
 [private_field]
 source = "private_field.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "associated receiver does not grant private member access" }
+proofs = ["scope-block-no-private-access"]
 
 [outside_this]
 source = "outside_this.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "unknown local name 'this'" }
+proofs = ["scope-block-this-local"]
 
 [immutable_alias]
 source = "immutable_alias.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "mutable call on immutable receiver" }
+proofs = ["scope-block-reference-binding"]
 
 [value_exit]
 source = "value_exit.cb"
 run = { exit = 0 }
+proofs = ["scope-block-return-cleanup"]
 
 [explicit_destruction]
 source = "explicit_destruction.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "explicit destruction in an associated block is not supported" }
+proofs = ["scope-block-no-explicit-destruction"]
 
 [relocation]
 source = "relocation.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "cannot relocate the associated receiver or its subobjects" }
+proofs = ["scope-block-no-explicit-destruction"]
 
 [borrow_argument]
 source = "borrow_argument.cb"
 run = { exit = 0 }
+proofs = ["scope-block-reference-binding"]
 
 [chain]
 source = "chain.cb"
 run = { exit = 0 }
+proofs = ["scope-block-same-object-chain"]
 
 [failure_exit]
 source = "failure_exit.cb"
 run = { exit = 0 }
+proofs = ["scope-block-raise-cleanup"]
 
 [reference_operand]
 source = "reference_operand.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "associated block requires a fresh class object value" }
+proofs = ["scope-block-owned-target-required"]
 
 [missing_declaration_semicolon]
 source = "missing_declaration_semicolon.cb"
-reject = "CAT1003"
+reject = { code = "CAT1003", message = "unexpected token 'return'; expected ';' while parsing variable declaration" }
 
 [retained_raise_cleanup]
 source = "retained_raise_cleanup.cb"
 run = { exit = 0 }
+proofs = ["scope-block-raise-cleanup"]
+
+[proof_smoke]
+source = "proof_smoke.cb"
+run = { exit = 0 }
+proofs = ["scope-block-constructed-object", "scope-block-loop-transfer-cleanup", "scope-block-raise-cleanup", "scope-block-reference-binding", "scope-block-retained-initialization", "scope-block-return-cleanup", "scope-block-same-object-chain", "scope-block-short-circuit", "scope-block-standalone-cleanup"]

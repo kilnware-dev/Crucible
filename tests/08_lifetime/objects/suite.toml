@@ -6,17 +6,17 @@ run = { exit = 0 }
 [destruction_responsibility_join]
 proofs = ["relocation-responsibility-join"]
 source = "destruction_responsibility_join.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "inconsistent relocation or destruction responsibility at control-flow join" }
 
 [relocated_identity_join]
 proofs = ["relocation-responsibility-join"]
 source = "relocated_identity_join.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "inconsistent relocation or destruction responsibility at control-flow join" }
 
 [relocated_identity_use]
 proofs = ["direct-relocated-binding-unusable"]
 source = "relocated_identity_use.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "use of relocated binding" }
 
 [responsibility_order]
 proofs = ["temporary-parameter-responsibility-order"]
@@ -71,7 +71,7 @@ run = { exit = 0, stdout = "move distinct\ndestroy 11\ndestroy 11\nrestored\ndes
 [abandon_non_reference]
 proofs = ["abandon-requires-temporary-reference"]
 source = "abandon_non_reference.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "abandon requires a responsibility-bearing temporary reference" }
 
 [member_consumption]
 proofs = ["by-value-relinquishment-initialization"]
@@ -96,12 +96,12 @@ run = { exit = 0, stdout = "" }
 [implicit_member_copy]
 proofs = ["destructor-suppresses-generated-copy"]
 source = "implicit_member_copy.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "no visible member function 'Receiver::accept' accepts 1 argument(s)" }
 
 [implicit_free_copy]
 proofs = ["destructor-suppresses-generated-copy"]
 source = "implicit_free_copy.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "no visible overload of 'accept' matches these arguments" }
 
 [explicit_free_transfer]
 proofs = ["by-value-relinquishment-initialization"]
@@ -111,7 +111,7 @@ run = { exit = 0, stdout = "accept\ndestroy\nafter\n" }
 [constructor_no_default]
 proofs = ["default-suppression-local"]
 source = "constructor_no_default.cb"
-reject = { code = "CAT1006", message = "constructor" }
+reject = { code = "CAT1006", message = "class has no default constructor" }
 
 [constructor_explicit_default]
 proofs = ["explicit-default-initialization"]
@@ -133,12 +133,12 @@ reject = "CAT1006"
 [constructor_deleted_default]
 proofs = ["deleted-default-constructor-selection"]
 source = "constructor_deleted_default.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "selected constructor is deleted" }
 
 [constructor_member_no_default]
 proofs = ["default-constructor-unavailable-member"]
 source = "constructor_member_no_default.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "class has no default constructor" }
 
 [program_storage]
 proofs = ["program-storage-persistent-identity", "program-storage-initialization-order", "program-storage-termination-order", "shared-block-lazy-once"]
@@ -153,12 +153,12 @@ run = { exit = 0, stdout = "" }
 [shared_private]
 proofs = ["shared-private-unqualified-access"]
 source = "shared_private.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "shared member is private" }
 
 [global_duplicate]
 proofs = ["duplicate-global-definition"]
 source = "global_duplicate.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "duplicate global definition" }
 
 [global_pointer]
 proofs = ["namespace-storage-null-value"]
@@ -193,12 +193,12 @@ run = { exit = 0 }
 [destructor_no_copy]
 proofs = ["destructor-suppresses-generated-copy"]
 source = "destructor_no_copy.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "class has no copy constructor" }
 
 [member_deleted_copy]
 proofs = ["required-subobject-copy-unavailable"]
 source = "member_deleted_copy.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "selected copy constructor is inaccessible or deleted" }
 
 [defaulted_copy]
 proofs = ["unmarked-explicit-copy"]
@@ -213,17 +213,17 @@ run = { exit = 0 }
 [deleted_move]
 proofs = ["deleted-move-no-copy-fallback"]
 source = "deleted_move.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "selected move constructor is deleted" }
 
 [nontrivial_copy_inferred]
 proofs = ["destructor-suppresses-generated-copy"]
 source = "nontrivial_copy_inferred.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "implicit copy is unavailable; use explicit construction or relocation" }
 
 [nontrivial_copy_return]
 proofs = ["destructor-suppresses-generated-copy"]
 source = "nontrivial_copy_return.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "implicit copy is unavailable; use explicit construction or relocation" }
 
 [nontrivial_copy_assignment]
 source = "nontrivial_copy_assignment.cb"
@@ -232,7 +232,7 @@ reject = "CAT1006"
 [recursive_copy_rejected]
 proofs = ["required-subobject-copy-unavailable"]
 source = "recursive_copy_rejected.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "implicit copy is unavailable; use explicit construction or relocation" }
 
 [tagged_copy_move]
 proofs = ["tagged-copy-move-value-preservation"]
@@ -262,12 +262,12 @@ run = { exit = 0 }
 [abandoned_array_use]
 proofs = ["direct-relocated-binding-unusable"]
 source = "abandoned_array_use.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "use of relocated argument" }
 
 [destructor_failure_escape]
 proofs = ["destructor-failure-handling"]
 source = "destructor_failure_escape.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "unhandled raised failure requires compound dispatch or a declared failure type" }
 
 [destructor_handled_failure]
 proofs = ["destructor-failure-handling"]

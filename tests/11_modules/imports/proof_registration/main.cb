@@ -1,0 +1,16 @@
+// The same API arrives through a repeated canonical path, a diamond, and
+// a cyclic registration/re-export graph. Import may precede registration.
+import "left.cb";
+include "left.cb";
+include "./left.cb";
+include "right.cb";
+import "right.cb";
+import "./left.cb";
+
+fn main(i32 argc, char** argv) -> i32 {
+    if (value() != 42) return 1;
+    if (left_value() != 19 || right_value() != 23) return 2;
+    (fn() -> i32)* address = &value;
+    if (address() != 42) return 3;
+    return 0;
+}

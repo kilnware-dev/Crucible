@@ -6,22 +6,22 @@ run = { exit = 0 }
 [dispatch_implicit_next]
 proofs = ["dispatch-explicit-branch-exit"]
 source = "dispatch_implicit_next.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "dispatch branch must explicitly transfer control" }
 
 [dispatch_implicit_end]
 proofs = ["dispatch-explicit-branch-exit"]
 source = "dispatch_implicit_end.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "dispatch branch must explicitly transfer control" }
 
 [dispatch_nested_break]
 proofs = ["dispatch-explicit-branch-exit"]
 source = "dispatch_nested_break.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "dispatch branch must explicitly transfer control" }
 
 [dispatch_conditional_completion]
 proofs = ["dispatch-explicit-branch-exit"]
 source = "dispatch_conditional_completion.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "dispatch branch must explicitly transfer control" }
 
 [dispatch_branch_cleanup]
 proofs = ["dispatch-yield-cleans-locals"]
@@ -81,12 +81,12 @@ run = { exit = 0 }
 [combined_missing_ordinary]
 proofs = ["dispatch-ordinary-exhaustive"]
 source = "combined_missing_ordinary.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "result dispatch is missing an alternative" }
 
 [combined_incompatible_failure]
 proofs = ["dispatch-unmatched-raised-propagation"]
 source = "combined_incompatible_failure.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "unhandled raised failure requires a declared failure type" }
 
 [separate_channel_defaults]
 proofs = ["channel-defaults"]
@@ -96,7 +96,7 @@ run = { exit = 0 }
 [overlapping_channel_defaults]
 proofs = ["dispatch-default-channel-overlap"]
 source = "overlapping_channel_defaults.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "duplicate ordinary default result dispatch branch" }
 
 [failure_payload_construction_fails]
 proofs = ["raise-payload-construction-failure"]
@@ -131,17 +131,17 @@ run = { exit = 0 }
 [dispatch_default_invalid_instantiation]
 proofs = ["dispatch-default-invalid-instantiation"]
 source = "default_unhandled.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "returned value has the wrong type: expected i32, got failure" }
 
 [dispatch_default_void_binding]
 proofs = ["dispatch-default-invalid-instantiation"]
 source = "default_void.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "cannot bind a void dispatch alternative" }
 
 [dispatch_duplicate_default]
 proofs = ["dispatch-default-channel-overlap"]
 source = "duplicate_default.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "duplicate ordinary default result dispatch branch" }
 
 [dispatch_unused_default]
 proofs = ["dispatch-default-instantiates-covered-types"]
@@ -181,7 +181,7 @@ reject = { code = "CAT1006", message = "unhandled raised failure requires compou
 [shared_payload_duplicate_failure]
 proofs = ["duplicate-raised-interface-type"]
 source = "shared_payload_duplicate_failure.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "invalid or duplicate failure type" }
 
 [shared_payload_duplicate_pointer]
 source = "shared_payload_duplicate_pointer.cb"

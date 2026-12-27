@@ -1,0 +1,1 @@
+export fn explicit_value() -> i32 { return 17; }

@@ -1,0 +1,26 @@
+fn global_value() -> i32 { return 5; }
+namespace outer {
+    fn parent_value() -> i32 { return 7; }
+    namespace inner {
+        fn read() -> i32 { return parent_value() + global_value(); }
+    }
+}
+namespace library::part { fn first() -> i32 { return 19; } }
+namespace library { namespace part { fn second() -> i32 { return 23; } } }
+fn library::part::third() -> i32 { return library::part::first() + library::part::second(); }
+namespace sample {
+    class Token {}
+    fn read(Token input) -> i32 { return 11; }
+}
+fn number(i32 value) -> i32 { return 19; }
+fn number(i64 value) -> i32 { return 23; }
+fn main(i32 argc, char** argv) -> i32 {
+    if (outer::inner::read() != 12) return 1;
+    if (library::part::third() != 42) return 2;
+    sample::Token token;
+    if (sample::read(token) != 11) return 3;
+    i32 a = 1;
+    i64 b = 1;
+    if (number(a) + number(b) != 42) return 4;
+    return 0;
+}

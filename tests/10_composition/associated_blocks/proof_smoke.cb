@@ -1,0 +1,226 @@
+// One quick executable; each witness is isolated in its own namespace.
+// The individual fixtures remain in the full suite for precise drill-down.
+
+namespace witness_constructor {
+    mut i32 constructions = 0;
+    mut i32 destructions = 0;
+    class Item {
+        i32 n;
+        fn Item() { constructions = constructions + 1; this.n = 1; }
+        delete fn Item(Item& other);
+        delete fn Item(Item$ other);
+        fn ~Item() { destructions = destructions + 1; }
+        fn set(mut this, i32 value) { this.n = value; }
+    }
+    fn verify() -> i32 {
+        {
+            var item = Item() { @this.set(42); };
+            if (item.n != 42 || constructions != 1 || destructions != 0) { return 1; }
+        }
+        return destructions - 1;
+    }
+}
+
+namespace witness_factory_return {
+    mut i32 constructions = 0;
+    mut i32 destructions = 0;
+    class Resource {
+        i32 n;
+        fn Resource() { constructions = constructions + 1; this.n = 1; }
+        delete fn Resource(Resource& other);
+        delete fn Resource(Resource$ other);
+        fn ~Resource() { destructions = destructions + 1; }
+    }
+    fn factory() -> Resource { return Resource(); }
+    fn prepared() -> Resource { return factory() { this.n = 9; }; }
+    fn verify() -> i32 {
+        {
+            Resource result = prepared() { this.n = this.n + 1; };
+            if (result.n != 10 || constructions != 1 || destructions != 0) { return 1; }
+        }
+        return destructions - 1;
+    }
+}
+
+namespace witness_standalone_order {
+    mut i32 trace = 0;
+    class Guard {
+        fn ~Guard() { trace = trace * 10 + 3; }
+    }
+    class Local {
+        fn ~Local() { trace = trace * 10 + 2; }
+    }
+    fn verify() -> i32 {
+        Guard() {
+            Local value;
+            trace = trace * 10 + 1;
+        }
+        if (trace != 123) { return 1; }
+        Guard() {};
+        if (trace != 1233) { return 2; }
+        return 0;
+    }
+}
+
+namespace witness_nested {
+    class Item {
+        i32 n;
+        fn set(mut this, i32 value) { this.n = value; }
+        fn run(mut this) -> i32 {
+            mut Item& outer = this;
+            var item = Item() {
+                @this.set(2);
+                mut Item& associated = this;
+                var inner = Item() {
+                    @this.set(3);
+                    associated.n = associated.n + 4;
+                    outer.n = 9;
+                };
+                this.n = this.n + inner.n;
+            };
+            return item.n + this.n;
+        }
+    }
+    fn verify() -> i32 {
+        Item item = Item() { this.n = 0; };
+        return @item.run() - 18;
+    }
+}
+
+namespace witness_parser {
+    class Item {
+        i32 n;
+        fn Item(i32 value) : this.n = value {}
+    }
+    fn verify() -> i32 {
+        var callback = [](i32 n) -> i32 {
+            var value = Item(n) { this.n = this.n + 1; };
+            return value.n;
+        };
+        i32 count = 0;
+        while (count < 2) { count = count + 1; }
+        for (i32 i = 0; i < 2; i = i + 1) { count = count + 1; }
+        if (callback(count) == 5) { return 0; }
+        return 1;
+    }
+}
+
+namespace witness_early_return {
+    mut i32 trace = 0;
+    class Guard { fn ~Guard() { trace = trace * 10 + 2; } }
+    class Local { fn ~Local() { trace = trace * 10 + 1; } }
+    fn run(bool early) -> i32 {
+        Guard() {
+            Local local;
+            if (early) { return 7; }
+        }
+        return 3;
+    }
+    fn verify() -> i32 {
+        if (run(true) != 7 || trace != 12) { return 1; }
+        if (run(false) != 3 || trace != 1212) { return 2; }
+        return 0;
+    }
+}
+
+namespace witness_loop_exit {
+    mut i32 count = 0;
+    class Guard { fn ~Guard() { count = count + 1; } }
+    fn verify() -> i32 {
+        i32 i = 0;
+        while (i < 3) {
+            i = i + 1;
+            Guard() {
+                if (i == 1) { continue; }
+                if (i == 2) { break; }
+            }
+            return 1;
+        }
+        if (i != 2 || count != 2) { return 2; }
+        return 0;
+    }
+}
+
+namespace witness_short_circuit {
+    mut i32 count = 0;
+    class Item { fn ~Item() { count = count + 1; } }
+    fn consume(Item item) -> bool { return true; }
+    fn verify() -> i32 {
+        if (false && consume(Item() {})) { return 1; }
+        if (count != 0) { return 2; }
+        if (true && consume(Item() {})) {}
+        return count - 1;
+    }
+}
+
+namespace witness_value_exit {
+    mut i32 trace = 0;
+    class Item { fn ~Item() { trace = trace * 10 + 2; } }
+    class Local { fn ~Local() { trace = trace * 10 + 1; } }
+    fn run() -> i32 { var value = Item() { Local local; return 7; }; return 9; }
+    fn verify() -> i32 { if (run() != 7 || trace != 12) { return 1; } return 0; }
+}
+
+namespace witness_borrow_argument {
+    mut i32 count = 0;
+    class Item {
+        i32 n;
+        fn ~Item() { count = count + 1; }
+    }
+    fn inspect(Item& item) { if (item.n == 7 && count == 0) { count = 10; } }
+    fn verify() -> i32 {
+        inspect(Item() { this.n = 7; });
+        return count - 11;
+    }
+}
+
+namespace witness_chain {
+    mut i32 count = 0;
+    class Item {
+        i32 n;
+        fn Item() { count = count + 1; this.n = 1; }
+    }
+    fn verify() -> i32 {
+        var value = Item() { this.n = this.n + 1; } { this.n = this.n * 3; };
+        if (count != 1) { return 1; }
+        return value.n - 6;
+    }
+}
+
+namespace witness_failure_exit {
+    mut i32 count = 0;
+    class Guard { fn ~Guard() { count = count + 1; } }
+    fn operation() ! bool { raise true; }
+    fn run() ! bool {
+        Guard() { operation() ?? { default err: raise err; }; }
+    }
+    fn verify() -> i32 {
+        run() ?? { case bool failed: if (failed && count == 1) { return 0; } return 1; };
+        return 2;
+    }
+}
+
+namespace witness_retained_raise_cleanup {
+    mut i32 trace = 0;
+    class Item { fn ~Item() { trace = trace * 10 + 2; } }
+    class Local { fn ~Local() { trace = trace * 10 + 1; } }
+    fn run() ! bool { var value = Item() { Local local; raise true; }; }
+    fn verify() -> i32 { run() ?? { case bool failed: if (failed && trace == 12) { return 0; } return 1; }; return 2; }
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    if (witness_constructor::verify() != 0) return 1;
+    if (witness_factory_return::verify() != 0) return 2;
+    if (witness_standalone_order::verify() != 0) return 3;
+    if (witness_nested::verify() != 0) return 4;
+    if (witness_parser::verify() != 0) return 5;
+    if (witness_early_return::verify() != 0) return 6;
+    if (witness_loop_exit::verify() != 0) return 7;
+    if (witness_short_circuit::verify() != 0) return 8;
+    if (witness_value_exit::verify() != 0) return 9;
+    if (witness_borrow_argument::verify() != 0) return 10;
+    if (witness_chain::verify() != 0) return 11;
+    if (witness_failure_exit::verify() != 0) return 12;
+    if (witness_retained_raise_cleanup::verify() != 0) return 13;
+    return 0;
+}

@@ -1,6 +1,7 @@
 [private_by_value]
 source = "private_by_value.cb"
 run = { exit = 0 }
+proofs = ["provider-class-completeness"]
 
 [representation_linux]
 basis = "implementation"
@@ -15,19 +16,24 @@ run = { exit = 0 }
 [hidden_layout_diagnostic]
 source = "hidden_layout_diagnostic.cb"
 reject = { code = "CAT1006", message = "class definition is not visible" }
+proofs = ["provider-class-completeness"]
 
 [class_provider_linux]
 source = "main.cb"
 run = { exit = 0 }
+proofs = ["provider-class-completeness", "selected-class-definition-variants"]
 
 [class_provider_windows]
 source = "alternate.cb"
 run = { exit = 0 }
+proofs = ["provider-class-completeness", "selected-class-definition-variants"]
 
 [class_provider_conflict]
 source = "conflict.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "multiple definitions of class 'File'" }
+proofs = ["provider-class-redeclaration"]
 
 [class_provider_redeclaration]
 source = "redeclared.cb"
 run = { exit = 0 }
+proofs = ["provider-class-completeness", "provider-class-redeclaration"]

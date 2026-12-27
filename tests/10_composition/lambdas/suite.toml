@@ -1,63 +1,84 @@
 [captureless]
 source = "captureless.cb"
 run = { exit = 0 }
+proofs = ["lambda-native-pointer-conversion"]
 
 [captures]
 source = "captures.cb"
 run = { exit = 0 }
+proofs = ["lambda-receiver-mutability", "lambda-value-reference-captures"]
 
 [capturing_pointer]
 source = "capturing_pointer.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "only a captureless lambda converts to a compatible native function pointer" }
+proofs = ["lambda-native-pointer-conversion"]
 
 [default_relocation]
 source = "default_relocation.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "invalid default lambda capture" }
+proofs = ["lambda-no-default-relocation"]
 
 [duplicate_capture]
 source = "duplicate_capture.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "duplicate lambda capture" }
+proofs = ["lambda-duplicate-capture"]
 
 [explicit_copy]
 source = "explicit_copy.cb"
 run = { exit = 0 }
+proofs = ["lambda-initializer-copy"]
 
 [immutable_capture]
 source = "immutable_capture.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "assignment through immutable designation" }
+proofs = ["lambda-receiver-mutability"]
 
 [heterogeneous_result]
 source = "heterogeneous_result.cb"
 run = { exit = 0 }
+proofs = ["lambda-heterogeneous-ordinary-result"]
 
 [lifetime]
 source = "lifetime.cb"
 run = { exit = 0 }
+proofs = ["lambda-relocation-capture"]
 
 [mutable_receiver]
 source = "mutable_receiver.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "assignment through immutable designation" }
+proofs = ["lambda-receiver-mutability"]
 
 [nested]
 source = "nested.cb"
 run = { exit = 0 }
+proofs = ["lambda-local-capture-required"]
 
 [noncopyable_capture]
 source = "noncopyable_capture.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "implicit copy is unavailable; use explicit construction or relocation" }
+proofs = ["lambda-initializer-copy"]
 
 [relocated_source]
 source = "relocated_source.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "use of relocated binding" }
+proofs = ["lambda-relocation-capture"]
 
 [uncaptured]
 source = "uncaptured.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "local variable is not captured by lambda" }
+proofs = ["lambda-local-capture-required"]
 
 [void_result]
 source = "void_result.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "void function cannot return a value" }
+proofs = ["lambda-heterogeneous-ordinary-result"]
 
 [temporary_cleanup]
 source = "temporary_cleanup.cb"
 run = { exit = 0 }
+proofs = ["lambda-full-expression-cleanup"]
+
+[proof_smoke]
+source = "proof_smoke.cb"
+run = { exit = 0 }
+proofs = ["lambda-full-expression-cleanup", "lambda-heterogeneous-ordinary-result", "lambda-initializer-copy", "lambda-local-capture-required", "lambda-native-pointer-conversion", "lambda-receiver-mutability", "lambda-relocation-capture", "lambda-value-reference-captures"]

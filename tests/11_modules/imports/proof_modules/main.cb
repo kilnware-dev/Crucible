@@ -1,0 +1,42 @@
+module leaf {
+    fn leaf_value() -> i32 { return 19; }
+}
+module aggregate {
+    import <leaf>;
+    fn combined() -> i32 { return leaf_value() + 23; }
+    module nested {
+        fn nested_value() -> i32 { return 7; }
+    }
+}
+module cycle_a { import <cycle_b>; }
+module cycle_b {
+    import <cycle_a>;
+    fn cycle_value() -> i32 { return 31; }
+}
+module explicit_placement {
+    namespace explicit_scope {
+        include "explicit.cb";
+        import "explicit.cb";
+        fn answer() -> i32 { return explicit_value(); }
+    }
+}
+module namespace shorthand {
+    include "shorthand.cb";
+    import "shorthand.cb";
+    fn answer() -> i32 { return shorthand_value(); }
+}
+
+import <aggregate::nested>;
+fn direct_nested() -> i32 { return nested_value(); }
+import <aggregate>;
+import <aggregate>;
+import <cycle_a>;
+import <explicit_placement>;
+import <shorthand>;
+
+fn main(i32 argc, char** argv) -> i32 {
+    if (combined() != 42 || leaf_value() != 19 || direct_nested() != 7) return 1;
+    if (cycle_value() != 31) return 2;
+    if (explicit_scope::answer() != 17 || shorthand::answer() != 23) return 3;
+    return 0;
+}

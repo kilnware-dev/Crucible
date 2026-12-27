@@ -1950,3 +1950,299 @@ smoke = ["09_failures/dispatch/shared_payload_duplicate_failure"]
 anchor = "prov:call-evaluation-order"
 guarantee = "A failing overloaded arrow receiver prevents the member function from executing; successful receiver evaluation allows the ordinary member outcome to be dispatched."
 smoke = ["09_failures/operators/fallible_arrow_tagged_union_dispatch"]
+
+
+[claims.lambda-native-pointer-conversion]
+anchor = "prov:lambda-closure-expression"
+guarantee = "A captureless closure can be invoked directly, converted and passed as a compatible function pointer; a captureful closure cannot implicitly convert to that pointer."
+smoke = ["10_composition/lambdas/proof_smoke", "10_composition/lambdas/capturing_pointer"]
+
+[claims.lambda-value-reference-captures]
+anchor = "prov:lambda-closure-expression"
+guarantee = "Explicit and default value captures retain copied values, reference captures borrow the original, and named mutable calls modify the closure rather than the copied-from local."
+smoke = ["10_composition/lambdas/proof_smoke"]
+
+[claims.lambda-initializer-copy]
+anchor = "prov:lambda-closure-expression"
+guarantee = "An initializing capture uses ordinary value construction; explicit copy of a nontrivial object is accepted while unavailable implicit copy is rejected."
+smoke = ["10_composition/lambdas/proof_smoke", "10_composition/lambdas/noncopyable_capture"]
+
+[claims.lambda-relocation-capture]
+anchor = "prov:lambda-closure-expression"
+guarantee = "Explicit relocation capture transfers the object to a closure, moving the closure conserves destruction responsibility, and using the relinquished source is rejected."
+smoke = ["10_composition/lambdas/proof_smoke", "10_composition/lambdas/relocated_source"]
+
+[claims.lambda-no-default-relocation]
+anchor = "prov:lambda-closure-expression"
+guarantee = "A default relocation capture is rejected."
+smoke = ["10_composition/lambdas/default_relocation"]
+
+[claims.lambda-duplicate-capture]
+anchor = "prov:lambda-closure-expression"
+guarantee = "Duplicate captures of one local are rejected."
+smoke = ["10_composition/lambdas/duplicate_capture"]
+
+[claims.lambda-local-capture-required]
+anchor = "prov:lambda-closure-expression"
+guarantee = "An enclosing local automatic object may be used through a capture, including within a nested closure, but not without a capture."
+smoke = ["10_composition/lambdas/proof_smoke", "10_composition/lambdas/uncaptured"]
+
+[claims.lambda-receiver-mutability]
+anchor = "prov:lambda-closure-expression"
+guarantee = "Assignment to a closure value capture requires mutable access to the named closure and does not remove immutability of a captured const object."
+smoke = ["10_composition/lambdas/proof_smoke", "10_composition/lambdas/mutable_receiver", "10_composition/lambdas/immutable_capture"]
+
+[claims.lambda-heterogeneous-ordinary-result]
+anchor = "prov:lambda-closure-expression"
+guarantee = "Closure result inference can establish multiple ordinary result alternatives; a lambda with void result cannot return a value."
+smoke = ["10_composition/lambdas/proof_smoke", "10_composition/lambdas/void_result"]
+
+[claims.lambda-full-expression-cleanup]
+anchor = "prov:full-expression-temporary-cleanup"
+guarantee = "A temporary closure capture remains alive through the enclosing logical expression and is destroyed at its completion."
+smoke = ["10_composition/lambdas/proof_smoke"]
+
+[claims.scope-block-constructed-object]
+anchor = "prov:scope-block-target"
+guarantee = "The class object is constructed before its attached block executes and this designates that same mutable object, including nested scope blocks."
+smoke = ["10_composition/associated_blocks/proof_smoke"]
+
+[claims.scope-block-owned-target-required]
+anchor = "prov:scope-block-target"
+guarantee = "Borrowed object/reference, pointer, scalar and void operands cannot be associated scope-block targets."
+smoke = ["10_composition/associated_blocks/borrowed_operand", "10_composition/associated_blocks/reference_operand", "10_composition/associated_blocks/pointer_operand", "10_composition/associated_blocks/scalar_operand", "10_composition/associated_blocks/void_operand"]
+
+[claims.scope-block-no-private-access]
+anchor = "prov:scope-block-target"
+guarantee = "The associated receiver does not grant class-private field or member access."
+smoke = ["10_composition/associated_blocks/private_field", "10_composition/associated_blocks/private_member"]
+
+[claims.scope-block-this-local]
+anchor = "prov:this-designation"
+guarantee = "The this designation in an associated scope block does not introduce a this expression outside the block."
+smoke = ["10_composition/associated_blocks/outside_this"]
+
+[claims.scope-block-retained-initialization]
+anchor = "prov:scope-block-result-lifetime"
+guarantee = "A retained scope block modifies the object in its destination without extra copy or move, even when those operations are deleted."
+smoke = ["10_composition/associated_blocks/proof_smoke"]
+
+[claims.scope-block-standalone-cleanup]
+anchor = "prov:scope-block-result-lifetime"
+guarantee = "Standalone associated objects are destroyed after the block-local objects at full-expression completion."
+smoke = ["10_composition/associated_blocks/proof_smoke"]
+
+[claims.scope-block-same-object-chain]
+anchor = "prov:scope-block-result-lifetime"
+guarantee = "Chained scope blocks act in sequence on the same once-constructed object."
+smoke = ["10_composition/associated_blocks/proof_smoke"]
+
+[claims.scope-block-reference-binding]
+anchor = "prov:scope-block-result-lifetime"
+guarantee = "A borrowed call sees the constructed associated object alive; a readonly alias cannot make a mutable call."
+smoke = ["10_composition/associated_blocks/proof_smoke", "10_composition/associated_blocks/immutable_alias"]
+
+[claims.scope-block-return-cleanup]
+anchor = "prov:scope-block-transfer-cleanup"
+guarantee = "Early return in a standalone or interrupted retained scope block destroys block locals before the associated object."
+smoke = ["10_composition/associated_blocks/proof_smoke"]
+
+[claims.scope-block-loop-transfer-cleanup]
+anchor = "prov:scope-block-transfer-cleanup"
+guarantee = "Break and continue leaving a scope block clean up its constructed associated object."
+smoke = ["10_composition/associated_blocks/proof_smoke"]
+
+[claims.scope-block-raise-cleanup]
+anchor = "prov:scope-block-transfer-cleanup"
+guarantee = "A propagated raised failure or raise during retained initialization destroys the associated object and first cleans up block locals where present."
+smoke = ["10_composition/associated_blocks/proof_smoke"]
+
+[claims.scope-block-no-explicit-destruction]
+anchor = "prov:scope-block-transfer-cleanup"
+guarantee = "Explicit relocation or destruction of the associated object within its scope block is rejected."
+smoke = ["10_composition/associated_blocks/relocation", "10_composition/associated_blocks/explicit_destruction"]
+
+[claims.scope-block-short-circuit]
+anchor = "prov:boolean-logic"
+guarantee = "A short-circuited logical operand does not construct its associated object; an evaluated operand constructs it and ordinary cleanup occurs."
+smoke = ["10_composition/associated_blocks/proof_smoke"]
+
+[claims.source-registration-dedup]
+anchor = "prov:source-registration-identity"
+guarantee = "Repeated and diamond-path registration of a source does not compile another copy of its definitions; registration cycles terminate."
+smoke = ["11_modules/imports/proof_registration"]
+
+[claims.canonical-source-path]
+anchor = "prov:source-path-resolution"
+guarantee = "Equivalent relative paths identify the same registered source and declaration identity."
+smoke = ["11_modules/imports/proof_registration"]
+
+[claims.completed-registration-closure]
+anchor = "prov:source-path-resolution"
+guarantee = "A file import can precede its registration in the completed graph; a file import without registration is rejected."
+smoke = ["11_modules/imports/proof_registration", "11_modules/imports/visibility_import_without_registration"]
+
+[claims.registration-not-visibility]
+anchor = "prov:source-registration-effect"
+guarantee = "Registration alone does not make another source file’s declaration visible."
+smoke = ["11_modules/imports/include_does_not_make_declarations_visible"]
+
+[claims.file-import-export-visibility]
+anchor = "prov:import-target-visibility"
+guarantee = "File imports expose exported declarations from each imported source, not a private declaration."
+smoke = ["11_modules/imports/proof_registration", "11_modules/imports/import_exposes_only_exports", "11_modules/imports/export_scopes_hidden"]
+
+[claims.import-point-of-appearance]
+anchor = "prov:import-target-visibility"
+guarantee = "A file import affects later declarations in its receiving context, not an earlier function definition."
+smoke = ["11_modules/imports/import_visible_before_directive"]
+
+[claims.repeated-import-identity]
+anchor = "prov:imported-identity-visibility"
+guarantee = "Repeated imports and independent paths to a single declaration identity do not make the call or address formation ambiguous."
+smoke = ["11_modules/imports/proof_registration"]
+
+[claims.file-reexport-visibility]
+anchor = "prov:exported-context-interfaces"
+guarantee = "Re-exported file imports contribute their exposed interface; ordinary non-reexported imports do not make their dependencies visible to importers."
+smoke = ["11_modules/imports/proof_registration", "11_modules/imports/visibility_ordinary_import_not_transitive"]
+
+[claims.cyclic-reexport-identity]
+anchor = "prov:exported-context-interfaces"
+guarantee = "Cyclic re-export and module-aggregation graphs retain the actual exposed declarations and terminate."
+smoke = ["11_modules/imports/proof_registration", "11_modules/imports/proof_modules"]
+
+[claims.module-direct-declarations]
+anchor = "prov:exported-context-interfaces"
+guarantee = "A module’s direct declarations and imported module’s exposed declarations are available to importers without explicit export markers."
+smoke = ["11_modules/imports/proof_modules"]
+
+[claims.module-import-required]
+anchor = "prov:imported-identity-visibility"
+guarantee = "A declaration in a module is not exposed merely by registration of its file or use of the same namespace."
+smoke = ["11_modules/imports/visibility_module_direct_unimported", "11_modules/imports/visibility_module_file_isolation", "11_modules/imports/visibility_module_context_isolation", "11_modules/imports/visibility_module_namespace_unimported", "11_modules/imports/missing_class_import", "11_modules/imports/missing_function_import"]
+
+[claims.module-registration-not-interface]
+anchor = "prov:module-context"
+guarantee = "Registration inside a module does not expose the named file’s declarations without import."
+smoke = ["11_modules/imports/visibility_module_registration_only"]
+
+[claims.module-import-no-enclosing-scope-leak]
+anchor = "prov:module-context"
+guarantee = "Imports in a module do not make their declarations visible in the surrounding ordinary file context."
+smoke = ["11_modules/imports/visibility_module_body_not_file_import"]
+
+[claims.module-name-not-namespace]
+anchor = "prov:module-context"
+guarantee = "Importing a module does not make its module name a namespace qualifier for an unqualified declaration."
+smoke = ["11_modules/imports/visibility_module_not_namespace"]
+
+[claims.module-interface-availability]
+anchor = "prov:module-interface-availability"
+guarantee = "Importing an unavailable named module is rejected."
+smoke = ["11_modules/imports/visibility_module_unknown"]
+
+[claims.nested-module-name-and-aggregation]
+anchor = "prov:nested-module-identity"
+guarantee = "An exactly named nested module can be imported directly; importing an enclosing module exposes its nested module’s interface and explicit imports, without duplicate identities."
+smoke = ["11_modules/imports/proof_modules"]
+
+[claims.nested-module-sibling-isolation]
+anchor = "prov:nested-module-identity"
+guarantee = "Importing a named nested module does not expose declarations in a sibling module."
+smoke = ["11_modules/imports/module_nested_sibling_isolation", "11_modules/imports/visibility_module_namespace_nested_isolation"]
+
+[claims.namespace-file-import-placement]
+anchor = "prov:namespace-import-placement"
+guarantee = "A quoted file import within a namespace places exposed declarations in that namespace without exposing the original private declarations."
+smoke = ["11_modules/imports/proof_modules", "11_modules/imports/visibility_module_namespace_private", "11_modules/imports/visibility_module_namespace_no_qualifier"]
+
+[claims.module-namespace-placement]
+anchor = "prov:module-namespace-placement"
+guarantee = "A module namespace body without nested modules and explicit namespace placement both allow its importer to call the namespace-qualified declarations."
+smoke = ["11_modules/imports/proof_modules"]
+
+[claims.named-module-retains-namespace]
+anchor = "prov:namespace-import-placement"
+guarantee = "Importing a named module retains the namespace qualification its interface establishes."
+smoke = ["11_modules/imports/proof_modules"]
+
+[claims.target-definition-identity]
+anchor = "prov:one-definition-per-target"
+guarantee = "Matching declarations and one definition across registered files denote one callable identity; distinct repeated definitions of an ordinary function or class are rejected even when unused."
+smoke = ["11_modules/imports/visibility_repeated_declarations", "11_modules/imports/visibility_repeated_declarations_address", "11_modules/imports/visibility_distinct_function_definitions", "11_modules/imports/visibility_distinct_class_definitions", "11_modules/imports/odr_same_file_duplicate_unused"]
+
+[claims.namespace-qualified-scope]
+anchor = "prov:namespace-qualification"
+guarantee = "Qualified nested namespace spelling and nested declaration syntax introduce the same namespace scope for qualified lookup."
+smoke = ["11_modules/imports/proof_namespaces"]
+
+[claims.qualified-function-established-scope]
+anchor = "prov:qualified-function-scope"
+guarantee = "A qualified function definition requires an established namespace or class scope."
+smoke = ["11_modules/imports/visibility_namespace_missing_qualifier"]
+
+[claims.qualified-function-introduces-definition]
+anchor = "prov:qualified-function-identity"
+guarantee = "A qualified function definition can introduce a new function in an already established named namespace without a prior function declaration."
+smoke = ["11_modules/imports/proof_namespaces"]
+
+[claims.namespace-lexical-lookup]
+anchor = "prov:call-candidate-lookup"
+guarantee = "Calls may find functions in lexical parent and global namespaces, or by explicit namespace qualification; sibling-only or argument-associated namespace candidates are not added implicitly."
+smoke = ["11_modules/imports/proof_namespaces", "11_modules/imports/namespace_sibling_isolation", "11_modules/imports/visibility_no_adl"]
+
+[claims.distinct-function-overloads]
+anchor = "prov:function-overload-declarations"
+guarantee = "Functions with distinct parameter signatures are distinct overloads, and matching a typed argument selects the corresponding function."
+smoke = ["11_modules/imports/proof_namespaces"]
+
+[claims.nested-class-scope-identity]
+anchor = "prov:nested-type-declaration"
+guarantee = "Nested classes belong to their enclosing class scope; distinct enclosing classes have independent nested types and by-value member storage."
+smoke = ["11_modules/imports/nested_class_inline"]
+
+[claims.class-definition-visible]
+anchor = "prov:class-completeness-visibility"
+guarantee = "An imported complete class permits by-value storage and member use, while an exported forward declaration without its visible definition does not permit by-value storage."
+smoke = ["11_modules/imports/nested_class_provider", "11_modules/imports/nested_class_incomplete"]
+
+[claims.provider-class-completeness]
+anchor = "prov:class-completeness-visibility"
+guarantee = "A consumer can use an exported complete class, including private implementation subobjects, by value; importing only its forward declaration is insufficient."
+smoke = ["11_modules/imports/class_provider/private_by_value", "11_modules/imports/class_provider/hidden_layout_diagnostic"]
+
+[claims.provider-class-redeclaration]
+anchor = "prov:class-declaration-identity"
+guarantee = "Compatible class forward declaration and the selected definition can coexist; two complete definitions with the same class identity are rejected."
+smoke = ["11_modules/imports/class_provider/class_provider_redeclaration", "11_modules/imports/class_provider/class_provider_conflict"]
+
+[claims.selected-class-definition-variants]
+anchor = "prov:build-variant-class-definition"
+guarantee = "Independent selected providers with the same class name can expose differing implementations; each consumer is analyzed against its selected class definition."
+smoke = ["11_modules/imports/class_provider/class_provider_linux", "11_modules/imports/class_provider/class_provider_windows"]
+
+[claims.opaque-enum-forward-representation]
+anchor = "prov:opaque-enum-identity"
+guarantee = "An imported enum forward declaration establishes representation and permits by-value use without exporting the hidden enumerator names."
+smoke = ["11_modules/imports/opaque_enum", "11_modules/imports/opaque_enum_hidden"]
+
+[claims.selected-meta-reexport]
+anchor = "prov:meta-conditional-selection"
+guarantee = "Only the selected conditional registration/re-export body participates; an unavailable file in the discarded alternative is not registered."
+smoke = ["11_modules/imports/visibility_meta_transitive_reexport"]
+
+[claims.explicit-template-argument-visibility]
+anchor = "prov:imported-identity-visibility"
+guarantee = "A template use can name an imported or locally declared type; merely registering the provider without importing its type does not make that unqualified name visible."
+smoke = ["11_modules/imports/visibility_template_argument_at_use", "11_modules/imports/visibility_template_argument_local", "11_modules/imports/visibility_template_argument_not_visible"]
+
+[claims.private-template-argument-name-hidden]
+anchor = "prov:import-target-visibility"
+guarantee = "A private class usable inside an imported generic interface is not thereby exposed as an unqualified type name to the importer."
+smoke = ["11_modules/imports/visibility_template_private_argument_hidden"]
+
+[claims.hidden-failure-name-not-transitive]
+anchor = "prov:exported-context-interfaces"
+guarantee = "A typed constructor failure declared in an ordinary dependency that is not re-exported cannot be named by a consumer solely importing the constructor’s file."
+smoke = ["11_modules/imports/visibility_constructor_failure_hidden"]

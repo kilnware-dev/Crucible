@@ -1,0 +1,117 @@
+// One quick executable; each witness is isolated in its own namespace.
+// The individual fixtures remain in the full suite for precise drill-down.
+
+namespace witness_captureless {
+    using Callback = (fn(i32) -> i32)*;
+    fn apply(Callback callback, i32 value) -> i32 { return callback(value); }
+    fn verify() -> i32 {
+        var twice = [](i32 value) -> i32 { return value * 2; };
+        Callback pointer = twice;
+        if (twice(3) != 6 || pointer(4) != 8 || apply(twice, 5) != 10) { return 1; }
+        var immediate = [](i32 value) -> i32 { return value + 1; }(7);
+        if (immediate != 8) { return 2; }
+        ([]() {})();
+        return 0;
+    }
+}
+
+namespace witness_captures {
+    fn verify() -> i32 {
+        i32 original = 7;
+        i32 counter = 0;
+        var callback = [original, &counter]() -> i32 {
+            counter = counter + 1;
+            original = original + 1;
+            return original;
+        };
+        if (@callback() != 8 || @callback() != 9 || original != 7 || counter != 2) { return 1; }
+        var copied = callback;
+        if (@copied() != 10 || @callback() != 10 || counter != 4) { return 2; }
+        var ref = [&]() { counter = counter + 1; };
+        ref();
+        var snapshot = [=]() -> i32 { return original; };
+        original = 12;
+        if (snapshot() != 7 || counter != 5) { return 3; }
+        var init = [number = (i32)11]() -> i32 { number = number + 1; return number; };
+        if (@init() != 12) { return 4; }
+        return 0;
+    }
+}
+
+namespace witness_explicit_copy {
+    class Value {
+        i32 value;
+        fn Value() = default;
+        fn Value(Value& source) { this.value = source.value + 1; }
+        fn ~Value() {}
+    }
+    fn verify() -> i32 {
+        Value value;
+        value.value = 4;
+        var callback = [copy = Value(value)]() -> i32 { return copy.value; };
+        return callback() - 5;
+    }
+}
+
+namespace witness_heterogeneous_result {
+    fn verify() -> i32 {
+        var callback = [](bool condition) -> var { if (condition) { return (i32)7; } return true; };
+        callback(true) ?? { case i32 number: if (number != 7) { return 1; } yield; case bool: return 2; };
+        callback(false) ?? { case i32: return 3; case bool value: if (!value) { return 4; } yield; };
+        return 0;
+    }
+}
+
+namespace witness_lifetime {
+    mut i32 count = 0;
+    class Resource {
+        i32 value;
+        fn ~Resource() { count = count + 1; }
+    }
+    fn verify() -> i32 {
+        {
+            Resource resource;
+            resource.value = 9;
+            var callback = [$resource]() -> i32 { return resource.value; };
+            var moved = $callback;
+            if (moved() != 9 || count != 0) { return 1; }
+        }
+        return count - 1;
+    }
+}
+
+namespace witness_nested {
+    fn verify() -> i32 {
+        i32 outside = 8;
+        var outer = [=](i32 n) -> var {
+            var inner = [=]() -> i32 { return outside + n; };
+            return $inner;
+        };
+        var callback = outer(4);
+        return callback() - 12;
+    }
+}
+
+namespace witness_temporary_cleanup {
+    mut i32 destroyed = 0;
+    class Resource { fn ~Resource() { destroyed = destroyed + 1; } }
+    fn still_live() -> bool { return destroyed == 0; }
+    fn verify() -> i32 {
+        bool result = [value = Resource()]() -> bool { return true; }() && still_live();
+        if (!result || destroyed != 1) { return 1; }
+        bool skipped = false && [value = Resource()]() -> bool { return true; }();
+        if (skipped || destroyed != 1) { return 2; }
+        return 0;
+    }
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    if (witness_captureless::verify() != 0) return 1;
+    if (witness_captures::verify() != 0) return 2;
+    if (witness_explicit_copy::verify() != 0) return 3;
+    if (witness_heterogeneous_result::verify() != 0) return 4;
+    if (witness_lifetime::verify() != 0) return 5;
+    if (witness_nested::verify() != 0) return 6;
+    if (witness_temporary_cleanup::verify() != 0) return 7;
+    return 0;
+}

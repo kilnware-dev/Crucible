@@ -1,182 +1,227 @@
 [import_reexports_registered_source]
 source = "reexports_registered_source/main.cb"
 run = { exit = 0 }
+proofs = ["file-reexport-visibility"]
 
 [import_after_include]
 source = "import_after_include/main.cb"
 run = { exit = 0 }
+proofs = ["completed-registration-closure", "file-import-export-visibility"]
 
 [include_does_not_make_declarations_visible]
 source = "include_does_not_make_declarations_visible/main.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "undefined symbol 'hidden_value'" }
+proofs = ["registration-not-visibility"]
 
 [import_exposes_only_exports]
 source = "import_exposes_only_exports/main.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "undefined symbol 'hidden_value'" }
+proofs = ["file-import-export-visibility"]
 
 [import_visible_before_directive]
 source = "import_visible_throughout_file/main.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "undefined symbol 'value'" }
+proofs = ["import-point-of-appearance"]
 
 [multiple_imported_sources]
 source = "multiple_imports/main.cb"
 run = { exit = 0 }
+proofs = ["file-import-export-visibility"]
 
 [nested_class_provider]
 source = "nested_class/main.cb"
 run = { exit = 0 }
+proofs = ["class-definition-visible", "nested-class-scope-identity"]
 
 [nested_class_duplicate]
 source = "nested_class/duplicate.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "multiple definitions of class 'io::sink::native'" }
+proofs = ["target-definition-identity"]
 
 [nested_class_incomplete]
 source = "nested_class/incomplete.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "member type definition is not visible" }
+proofs = ["class-definition-visible"]
 
 [nested_class_inline]
 source = "nested_class/inline.cb"
 run = { exit = 0 }
+proofs = ["nested-class-scope-identity"]
 
 [visibility_repeat_empty]
 source = "visibility/repeat_empty/main.cb"
 run = { exit = 0 }
+proofs = ["source-registration-dedup"]
 
 [visibility_repeat_definition_identity]
 source = "visibility/repeat_definition_identity/main.cb"
 run = { exit = 0 }
+proofs = ["repeated-import-identity", "source-registration-dedup", "target-definition-identity"]
 
 [visibility_repeat_import]
 source = "visibility/repeat_import/main.cb"
 run = { exit = 0 }
+proofs = ["repeated-import-identity"]
 
 [visibility_canonical_path_identity]
 source = "visibility/canonical_path_identity/main.cb"
 run = { exit = 0 }
+proofs = ["canonical-source-path", "repeated-import-identity"]
 
 [visibility_distinct_function_definitions]
 source = "visibility/distinct_function_definitions/main.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "multiple definitions of function (ODR violation)" }
+proofs = ["target-definition-identity"]
 
 [visibility_distinct_class_definitions]
 source = "visibility/distinct_class_definitions/main.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "multiple definitions of class 'Token'" }
+proofs = ["target-definition-identity"]
 
 [visibility_repeated_declarations]
 source = "visibility/repeated_declarations/main.cb"
 run = { exit = 0 }
+proofs = ["target-definition-identity"]
 
 [visibility_repeated_declarations_address]
 source = "visibility/repeated_declarations/prototypes_only.cb"
 run = { exit = 0 }
+proofs = ["target-definition-identity"]
 
 [visibility_repeated_foreign_declarations]
 source = "visibility/repeated_declarations/foreign.cb"
 run = { exit = 0 }
+proofs = ["target-definition-identity"]
 
 [odr_repeated_native_definitions]
 source = "visibility/repeated_declarations/duplicate_definition.cb"
 reject = { code = "CAT1006", message = "ODR violation" }
+proofs = ["target-definition-identity"]
 
 [visibility_diamond_registration]
 source = "visibility/diamond_registration/main.cb"
 run = { exit = 0 }
+proofs = ["file-reexport-visibility", "repeated-import-identity", "source-registration-dedup"]
 
 [visibility_import_without_registration]
 source = "visibility/import_without_registration/main.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "imported file was not found: api.cb" }
+proofs = ["completed-registration-closure"]
 
 [visibility_import_before_registration]
 source = "visibility/import_before_registration/main.cb"
 run = { exit = 0 }
+proofs = ["completed-registration-closure"]
 
 [visibility_ordinary_import_not_transitive]
 source = "visibility/ordinary_import_not_transitive/main.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "undefined symbol 'value'" }
+proofs = ["file-reexport-visibility"]
 
 [visibility_reexport_cycle]
 source = "visibility/reexport_cycle/main.cb"
 run = { exit = 0 }
+proofs = ["cyclic-reexport-identity"]
 
 [visibility_module_aggregate]
 source = "visibility/module_aggregate/main.cb"
 run = { exit = 0 }
+proofs = ["module-direct-declarations"]
 
 [visibility_module_registration_only]
 source = "visibility/module_registration_only/main.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "undefined symbol 'value'" }
+proofs = ["module-registration-not-interface"]
 
 [visibility_module_body_not_file_import]
 source = "visibility/module_body_not_file_import/main.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "undefined symbol 'value'" }
+proofs = ["module-import-no-enclosing-scope-leak"]
 
 [visibility_module_unknown]
 source = "visibility/module_unknown/main.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "unregistered module: missing" }
+proofs = ["module-interface-availability"]
 
 [visibility_module_repeat]
 source = "visibility/module_repeat/main.cb"
 run = { exit = 0 }
+proofs = ["nested-module-name-and-aggregation"]
 
 [visibility_module_composition]
 source = "visibility/module_composition/main.cb"
 run = { exit = 0 }
+proofs = ["module-direct-declarations"]
 
 [visibility_module_cycle]
 source = "visibility/module_cycle/main.cb"
 run = { exit = 0 }
+proofs = ["cyclic-reexport-identity"]
 
 [visibility_module_not_namespace]
 source = "visibility/module_not_namespace/main.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "undefined symbol 'aggregate::value'" }
+proofs = ["module-name-not-namespace"]
 
 [visibility_module_direct]
 source = "visibility/module_direct/main.cb"
 run = { exit = 0 }
+proofs = ["module-direct-declarations"]
 
 [visibility_module_direct_unimported]
 source = "visibility/module_direct_unimported/main.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "undefined symbol 'answer'" }
+proofs = ["module-import-required"]
 
 [visibility_module_context_isolation]
 source = "visibility/module_context_isolation/main.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "undefined symbol 'secret'" }
+proofs = ["module-import-required"]
 
 [visibility_module_namespace]
 source = "visibility/module_namespace/main.cb"
 run = { exit = 0 }
+proofs = ["named-module-retains-namespace"]
 
 [visibility_module_namespace_explicit]
 source = "visibility/module_namespace_explicit/main.cb"
 run = { exit = 0 }
+proofs = ["module-namespace-placement", "namespace-file-import-placement"]
 
 [visibility_module_namespace_shorthand]
 source = "visibility/module_namespace_explicit/shorthand.cb"
 run = { exit = 0 }
+proofs = ["module-namespace-placement", "namespace-file-import-placement"]
 
 [visibility_module_namespace_private]
 source = "visibility/module_namespace_private/main.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "undefined symbol 'amalgam::hidden'" }
+proofs = ["namespace-file-import-placement"]
 
 [visibility_module_namespace_no_qualifier]
 source = "visibility/module_namespace_no_qualifier/main.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "undefined symbol 'value'" }
+proofs = ["namespace-file-import-placement"]
 
 [visibility_module_type_direct]
 source = "visibility/module_type_direct/main.cb"
 run = { exit = 0 }
+proofs = ["named-module-retains-namespace"]
 
 [visibility_module_file_isolation]
 source = "visibility/module_file_isolation/main.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "undefined symbol 'secret'" }
+proofs = ["module-import-required"]
 
 [visibility_module_import_composition]
 source = "visibility/module_import_composition/main.cb"
 run = { exit = 0 }
+proofs = ["module-direct-declarations"]
 
 [visibility_module_namespace_reexport]
 source = "visibility/module_namespace_reexport/main.cb"
 run = { exit = 0 }
+proofs = ["namespace-file-import-placement"]
 
 [visibility_multiple_namespace_contexts]
 basis = "draft"
@@ -185,67 +230,80 @@ run = { exit = 0 }
 
 [visibility_multiple_namespace_contexts_isolation]
 source = "visibility/multiple_namespace_contexts/isolation.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "undefined symbol 'std::value'" }
 
 [visibility_module_namespace_unimported]
 source = "visibility/module_namespace_unimported/main.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "undefined symbol 'value'" }
+proofs = ["module-import-required"]
 
 [visibility_module_namespace_nested]
 source = "visibility/module_namespace_nested/main.cb"
 run = { exit = 0 }
+proofs = ["named-module-retains-namespace", "nested-module-name-and-aggregation"]
 
 [visibility_module_namespace_nested_aggregate]
 source = "visibility/module_namespace_nested_aggregate/main.cb"
 run = { exit = 0 }
+proofs = ["named-module-retains-namespace", "nested-module-name-and-aggregation"]
 
 [visibility_module_namespace_nested_isolation]
 source = "visibility/module_namespace_nested_isolation/main.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "undefined symbol 'amalgam::bytes::secret'" }
+proofs = ["nested-module-sibling-isolation"]
 
 [visibility_namespace_reopen]
 source = "visibility/namespace_reopen/main.cb"
 run = { exit = 0 }
+proofs = ["namespace-qualified-scope"]
 
 [visibility_namespace_export]
 source = "visibility/namespace_export/main.cb"
 run = { exit = 0 }
+proofs = ["file-import-export-visibility"]
 
 [visibility_namespace_missing_qualifier]
 source = "visibility/namespace_missing_qualifier/main.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "qualified function scope is not declared" }
+proofs = ["qualified-function-established-scope"]
 
 [visibility_namespace_qualified_definition]
 source = "visibility/namespace_qualified_definition/main.cb"
 run = { exit = 0 }
+proofs = ["qualified-function-introduces-definition"]
 
 [visibility_qualified_class_missing_namespace]
 source = "visibility/qualified_class_missing_namespace/main.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "qualified class scope is not declared" }
 
 [visibility_no_adl]
 source = "visibility/no_adl/main.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "undefined symbol 'value'" }
+proofs = ["namespace-lexical-lookup"]
 
 [visibility_qualified_call]
 source = "visibility/qualified_call/main.cb"
 run = { exit = 0 }
+proofs = ["namespace-lexical-lookup"]
 
 [visibility_template_argument_at_use]
 source = "visibility/template_argument_at_use/main.cb"
 run = { exit = 0 }
+proofs = ["explicit-template-argument-visibility"]
 
 [visibility_template_argument_not_visible]
 source = "visibility/template_argument_not_visible/main.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "undefined type 'Text'" }
+proofs = ["explicit-template-argument-visibility"]
 
 [visibility_template_argument_local]
 source = "visibility/template_argument_local/main.cb"
 run = { exit = 0 }
+proofs = ["explicit-template-argument-visibility"]
 
 [visibility_template_definition_scope]
 source = "visibility/template_definition_scope/main.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "undefined symbol 'helper'" }
 
 [visibility_template_private_helper]
 source = "visibility/template_private_helper/main.cb"
@@ -254,38 +312,46 @@ run = { exit = 0 }
 [visibility_nested_module_direct]
 source = "visibility/nested_module_direct/main.cb"
 run = { exit = 0 }
+proofs = ["nested-module-name-and-aggregation"]
 
 [namespace_lexical_parent]
 source = "visibility/lexical_parent/main.cb"
 run = { exit = 0 }
+proofs = ["namespace-lexical-lookup"]
 
 [namespace_sibling_isolation]
 source = "visibility/sibling_isolation/main.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "undefined symbol 'value'" }
+proofs = ["namespace-lexical-lookup"]
 
 [odr_overload_distinct_signatures]
 source = "visibility/overload_signatures/main.cb"
 run = { exit = 0 }
+proofs = ["distinct-function-overloads"]
 
 [odr_same_file_duplicate]
 source = "visibility/same_file_duplicate/main.cb"
 reject = { code = "CAT1006", message = "ODR violation" }
+proofs = ["target-definition-identity"]
 
 [module_nested_sibling_isolation]
 source = "visibility/nested_sibling/main.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "undefined symbol 'value'" }
+proofs = ["nested-module-sibling-isolation"]
 
 [odr_same_file_duplicate_unused]
 source = "visibility/same_file_duplicate/unused.cb"
 reject = { code = "CAT1006", message = "ODR violation" }
+proofs = ["target-definition-identity"]
 
 [namespace_lexical_global]
 source = "visibility/lexical_global/main.cb"
 run = { exit = 0 }
+proofs = ["namespace-lexical-lookup"]
 
 [namespace_lexical_hiding]
 source = "visibility/lexical_hiding/main.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "no visible overload of 'outer::inner::value' matches these arguments" }
 
 [circular_module_pointer_layout]
 source = "circular_layout/main.cb"
@@ -302,30 +368,37 @@ run = { exit = 0 }
 [missing_class_import]
 source = "missing_module/main.cb"
 reject = { code = "CAT1006", message = "import <sample>;" }
+proofs = ["module-import-required"]
 
 [missing_function_import]
 source = "missing_module/function.cb"
 reject = { code = "CAT1006", message = "import <sample>;" }
+proofs = ["module-import-required"]
 
 [imported_constructor_literals]
 source = "missing_module/visible.cb"
 run = { exit = 0 }
+proofs = ["module-import-required"]
 
 [opaque_enum]
 source = "opaque_enum/main.cb"
 run = { exit = 0 }
+proofs = ["opaque-enum-forward-representation"]
 
 [opaque_enum_hidden]
 source = "opaque_enum/hidden.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "unknown local name 'state::hidden'" }
+proofs = ["opaque-enum-forward-representation"]
 
 [export_scopes]
 source = "declaration_scopes/main.cb"
 run = { exit = 0 }
+proofs = ["file-import-export-visibility"]
 
 [export_scopes_hidden]
 source = "declaration_scopes/hidden.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "undefined symbol 'hidden'" }
+proofs = ["file-import-export-visibility"]
 
 [imported_alias_payload_library]
 source = "alias_payload_library/main.cb"
@@ -334,7 +407,7 @@ run = { exit = 0 }
 [visibility_meta_transitive_reexport]
 source = "visibility/meta_transitive_reexport/main.cb"
 run = { exit = 0 }
-
+proofs = ["selected-meta-reexport"]
 
 [visibility_template_private_argument]
 source = "visibility/template_private_argument/main.cb"
@@ -342,7 +415,8 @@ run = { exit = 0 }
 
 [visibility_template_private_argument_hidden]
 source = "visibility/template_private_argument/hidden.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "undefined type 'Private'" }
+proofs = ["private-template-argument-name-hidden"]
 
 [visibility_constructor_failure_definition]
 source = "visibility/constructor_failure_definition/main.cb"
@@ -350,8 +424,24 @@ run = { exit = 0 }
 
 [visibility_constructor_failure_hidden]
 source = "visibility/constructor_failure_definition/hidden.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "undefined type 'Failure'" }
+proofs = ["hidden-failure-name-not-transitive"]
 
 [visibility_constructor_failure_dependent]
 source = "visibility/constructor_failure_definition/dependent.cb"
 run = { exit = 0 }
+
+[proof_registration]
+source = "proof_registration/main.cb"
+run = { exit = 0 }
+proofs = ["canonical-source-path", "completed-registration-closure", "cyclic-reexport-identity", "file-import-export-visibility", "file-reexport-visibility", "repeated-import-identity", "source-registration-dedup"]
+
+[proof_modules]
+source = "proof_modules/main.cb"
+run = { exit = 0 }
+proofs = ["cyclic-reexport-identity", "module-direct-declarations", "module-namespace-placement", "named-module-retains-namespace", "namespace-file-import-placement", "nested-module-name-and-aggregation"]
+
+[proof_namespaces]
+source = "proof_namespaces/main.cb"
+run = { exit = 0 }
+proofs = ["distinct-function-overloads", "namespace-lexical-lookup", "namespace-qualified-scope", "qualified-function-introduces-definition"]

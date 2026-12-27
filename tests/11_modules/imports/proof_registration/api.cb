@@ -1,0 +1,3 @@
+include "left.cb";
+export import "left.cb";
+export fn value() -> i32 { return 42; }

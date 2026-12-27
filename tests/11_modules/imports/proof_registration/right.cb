@@ -1,0 +1,3 @@
+include "api.cb";
+export import "api.cb";
+export fn right_value() -> i32 { return 23; }
