@@ -1,7 +1,9 @@
 [unknown_variable]
+proofs = ["undeclared-variable"]
 source = "unknown_variable/main.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "unknown local name 'missing'" }
 
 [local_outside_scope]
+proofs = ["block-local-visibility"]
 source = "local_outside_scope/main.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "unknown local name 'inner'" }

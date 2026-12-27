@@ -1,8 +1,10 @@
 [radix_literals]
+proofs = ["integer-radix-spellings"]
 source = "radix_literals.cb"
 run = { exit = 0 }
 
 [comments]
+proofs = ["line-block-comment-delimiters"]
 source = "comments.cb"
 run = { exit = 0 }
 
@@ -10,4 +12,9 @@ run = { exit = 0 }
 [digit_separators]
 basis = "draft"
 source = "digit_separators.cb"
+run = { exit = 0 }
+
+[proof_smoke]
+proofs = ["line-block-comment-delimiters", "integer-radix-spellings"]
+source = "proof_smoke.cb"
 run = { exit = 0 }

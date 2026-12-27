@@ -1,7 +1,9 @@
 [conditional_branches]
+proofs = ["if-selected-branch"]
 source = "conditional/main.cb"
 run = { exit = 0 }
 
 [conditional_false_path]
+proofs = ["if-selected-branch"]
 source = "conditional_false/main.cb"
 run = { exit = 0 }

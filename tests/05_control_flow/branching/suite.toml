@@ -1,20 +1,25 @@
 [pointer_condition]
+proofs = ["if-boolean-required"]
 source = "pointer_condition.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "operand cannot implicitly convert to bool" }
 
 [integer_condition]
+proofs = ["if-boolean-required"]
 source = "integer_condition.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "operand cannot implicitly convert to bool" }
 
 
 [integer_conditional_expression]
+proofs = ["ternary-boolean-required"]
 source = "integer_conditional_expression.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "operand cannot implicitly convert to bool" }
 
 [unbraced_conditional]
+proofs = ["if-selected-branch", "nearest-else"]
 source = "unbraced_conditional.cb"
 run = { exit = 0 }
 
 [unbraced_scope]
+proofs = ["unbraced-scope-cleanup"]
 source = "unbraced_scope.cb"
 run = { exit = 0 }

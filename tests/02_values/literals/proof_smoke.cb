@@ -1,0 +1,24 @@
+// Numeric meta context, exact arithmetic, explicit numeric crossings and shifts.
+fn accept_f32(f32 value) -> bool { return value == .5; }
+fn accept_f64(f64 value) -> bool { return value == 0x1.8p+1; }
+fn main(i32 argc, char** argv) -> i32 {
+    u08 n = 200 + 100 - 100;
+    i32 whole = 1.0;
+    u08 exact = 2.5 + 0.5;
+    f64 half = 1 / 2;
+    f32 float_whole = 1;
+    if (n != 200 || whole != 1 || exact != 3 || half != .5 || float_whole != 1.0) return 1;
+    if ((u08)300 != 44 || !(1 + 2 == 3)) return 2;
+    if (!accept_f32(.5) || !accept_f64(3)) return 3;
+    f32 negative = -3.75;
+    f64 positive = 3.75;
+    if ((i32)negative != -3 || (i32)positive != 3 || (i32)3.75 != 3) return 4;
+    i32 three = 3;
+    f32 small = (f32)three;
+    f64 wide = (f64)small;
+    i64 extended = (i64)three;
+    if (small != 3 || wide != 3 || extended != 3) return 5;
+    u08 shifted = (1 << 8) >> 1;
+    if (shifted != 128) return 6;
+    return 0;
+}

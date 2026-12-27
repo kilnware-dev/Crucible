@@ -1,27 +1,39 @@
 [short_circuit_loops]
+proofs = ["do-while-for-order", "boolean-short-circuit", "loop-break-continue"]
 source = "short_circuit_loops/main.cb"
 run = { exit = 0 }
 
 [integer_loop_condition]
+proofs = ["loop-boolean-required"]
 source = "integer_loop_condition.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "operand cannot implicitly convert to bool" }
 
 [empty_bodies]
+proofs = ["empty-expression-statement"]
 source = "empty_bodies.cb"
 run = { exit = 0 }
 
 [do_and_continue]
+proofs = ["do-while-for-order", "loop-break-continue"]
 source = "do_and_continue.cb"
 run = { exit = 0 }
 
 [initializer_scope]
+proofs = ["for-initializer-scope"]
 source = "initializer_scope.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "unknown local name 'i'" }
 
 [unbraced_bodies]
+proofs = ["unbraced-scope-cleanup", "do-while-for-order"]
 source = "unbraced_bodies.cb"
 run = { exit = 0 }
 
 [unbraced_local_scope]
+proofs = ["unbraced-local-visibility"]
 source = "unbraced_local_scope.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "unknown local name 'local'" }
+
+[proof_smoke]
+proofs = ["nearest-else", "unbraced-scope-cleanup", "do-while-for-order", "boolean-short-circuit", "loop-break-continue"]
+source = "proof_smoke.cb"
+run = { exit = 0 }

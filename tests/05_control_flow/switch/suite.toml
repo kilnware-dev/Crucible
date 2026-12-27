@@ -1,55 +1,74 @@
 [switch_statements]
+proofs = ["loop-break-continue", "switch-case-selection"]
 source = "switch/main.cb"
 run = { exit = 0 }
 
 [switch_duplicate]
+proofs = ["switch-duplicate-case"]
 source = "switch/duplicate.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "duplicate switch case value" }
 
 [switch_bypassed_initialization]
+proofs = ["switch-init-bypass"]
 source = "switch/bypassed_initialization.cb"
 reject = { code = "CAT1006", message = "bypasses variable initialization" }
 
 [switch_nonconstant]
+proofs = ["switch-constant-required"]
 source = "switch/nonconstant.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "case requires a representable integer constant expression" }
 
 [switch_case_out_of_range]
+proofs = ["switch-integer-case-range"]
 source = "switch/overflow.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "case constant is outside the selector's range" }
 
 [switch_scoped_enum_mismatch]
+proofs = ["switch-scoped-case-types"]
 source = "switch/scoped_mismatch.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "case requires an explicit conversion to the selector's type" }
 
 [switch_scoped_enum_match]
+proofs = ["switch-scoped-case-values"]
 source = "switch/scoped_match.cb"
 run = { exit = 0 }
 
 [switch_scoped_enum_integer_rejected]
+proofs = ["switch-scoped-case-types"]
 source = "switch_scoped_enum_integer_rejected.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "case requires an explicit conversion to the selector's type" }
 
 [switch_scoped_enum_explicit_cast]
+proofs = ["switch-scoped-case-values"]
 source = "switch_scoped_enum_explicit_cast.cb"
 run = { exit = 0 }
 
 [switch_implicit_next]
+proofs = ["switch-explicit-case-exit"]
 source = "switch_implicit_next.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "reachable switch case must explicitly transfer control" }
 
 [switch_implicit_end]
+proofs = ["switch-explicit-case-exit"]
 source = "switch_implicit_end.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "reachable switch case must explicitly transfer control" }
 
 [switch_nested_break]
+proofs = ["switch-explicit-case-exit"]
 source = "switch_nested_break.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "reachable switch case must explicitly transfer control" }
 
 [switch_final_fallthrough]
+proofs = ["switch-fallthrough-must-have-next"]
 source = "switch_final_fallthrough.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "fallthrough requires a following switch label" }
 
 [switch_selector_once]
+proofs = ["switch-case-selection", "switch-selector-exactly-once"]
 source = "switch_selector_once.cb"
+run = { exit = 0 }
+
+[proof_smoke]
+proofs = ["switch-case-selection", "switch-selector-exactly-once", "switch-scoped-case-values"]
+source = "proof_smoke.cb"
 run = { exit = 0 }

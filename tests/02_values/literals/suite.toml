@@ -1,76 +1,95 @@
 [literal_meta_arithmetic]
+proofs = ["mathematical-literal-evaluation", "explicit-unsigned-residue"]
 source = "literal_meta_arithmetic.cb"
 run = { exit = 0 }
 
 [literal_unsigned_range]
+proofs = ["literal-implicit-unsigned-range"]
 source = "literal_unsigned_range.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "numeric value is outside destination range" }
 
 [literal_signed_range]
+proofs = ["literal-implicit-signed-range"]
 source = "literal_signed_range.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "numeric value is outside destination range" }
 
 [literal_var_rejected]
+proofs = ["literal-inferred-type-rejected"]
 source = "literal_var_rejected.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "inferred variable requires a concrete numeric type" }
 
 [floating_literals]
+proofs = ["floating-literal-context"]
 source = "floating_literals/main.cb"
 run = { exit = 0 }
 
 [fractional_literal_integer_rejected]
+proofs = ["fractional-literal-rejected"]
 source = "fractional_literal_integer_rejected/main.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "numeric value is not integral" }
 
 [floating_explicit_integer_conversion]
+proofs = ["floating-integer-truncation"]
 source = "floating_explicit_integer_conversion.cb"
 run = { exit = 0 }
 
 [floating_typed_implicit_integer_rejected]
+proofs = ["typed-numeric-implicit-rejected"]
 source = "floating_typed_implicit_integer_rejected.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "initializer has the wrong type: expected i32, got f64" }
 
 [floating_untyped_var_rejected]
+proofs = ["literal-inferred-type-rejected"]
 source = "floating_untyped_var_rejected.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "inferred variable requires a concrete numeric type" }
 
 [literal_unsigned_assignment_range]
+proofs = ["literal-implicit-unsigned-range"]
 source = "literal_unsigned_assignment_range.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "numeric value is outside destination range" }
 
 [literal_unsigned_parameter_range]
+proofs = ["literal-implicit-unsigned-range"]
 source = "literal_unsigned_parameter_range.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "no visible overload of 'accept' matches these arguments" }
 
 [literal_unsigned_return_range]
+proofs = ["literal-implicit-unsigned-range"]
 source = "literal_unsigned_return_range.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "numeric value is outside destination range" }
 
 [unified_numeric_literals]
+proofs = ["mathematical-literal-evaluation", "floating-literal-context"]
 source = "unified_numeric_literals.cb"
 run = { exit = 0 }
 
 [fractional_literal_quotient_rejected]
+proofs = ["fractional-literal-rejected"]
 source = "fractional_literal_quotient_rejected.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "numeric value is not integral" }
 
 [unbounded_literal_shift]
+proofs = ["unbounded-literal-shift"]
 source = "unbounded_literal_shift.cb"
 run = { exit = 0 }
 
 [typed_integer_to_float_rejected]
+proofs = ["typed-numeric-implicit-rejected"]
 source = "typed_integer_to_float_rejected.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "initializer has the wrong type: expected f64, got i32" }
 
 [typed_float_widen_rejected]
+proofs = ["typed-numeric-implicit-rejected"]
 source = "typed_float_widen_rejected.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "initializer has the wrong type: expected f64, got f32" }
 
 [typed_integer_widen_rejected]
+proofs = ["typed-numeric-implicit-rejected"]
 source = "typed_integer_widen_rejected.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "initializer has the wrong type: expected i64, got i32" }
 
 [explicit_numeric_crossing]
+proofs = ["floating-integer-truncation", "typed-numeric-explicit-crossing"]
 source = "explicit_numeric_crossing.cb"
 run = { exit = 0 }
 
@@ -87,4 +106,9 @@ reject = "CAT1006"
 
 [narrow_string_escapes]
 source = "narrow_string_escapes.cb"
+run = { exit = 0 }
+
+[proof_smoke]
+proofs = ["mathematical-literal-evaluation", "explicit-unsigned-residue", "floating-literal-context", "floating-integer-truncation", "typed-numeric-explicit-crossing", "unbounded-literal-shift"]
+source = "proof_smoke.cb"
 run = { exit = 0 }

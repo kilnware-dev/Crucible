@@ -2,8 +2,8 @@
 # Smoke lists are explicit witnesses (not universal proofs of a provision).
 [claims.entry-signature]
 anchor = "prov:executable-main-signature"
-guarantee = "A global i32 main(i32, char**) is accepted; no-parameter main and i64 first parameter are rejected."
-smoke = ["00_foundation/01_functions/entry_point", "00_foundation/01_functions/entry_missing_arguments", "00_foundation/01_functions/entry_wrong_argument_type"]
+guarantee = "A global i32 main(i32, char**) is accepted; no-parameter main, i64 first parameter, missing main definition, and failure declaration are rejected."
+smoke = ["00_foundation/01_functions/entry_point", "00_foundation/01_functions/entry_missing_arguments", "00_foundation/01_functions/entry_wrong_argument_type", "00_foundation/01_functions/entry_missing_definition", "00_foundation/01_functions/entry_declared_failure"]
 
 [claims.list-one-contextual-argument]
 anchor = "prov:initializer-list-context"
@@ -85,3 +85,258 @@ smoke = ["02_values/initializer_lists/proof_smoke"]
 anchor = "prov:initializer-list-elements"
 guarantee = "Materialized backing elements exist at their contiguous storage designations during receipt."
 smoke = ["02_values/initializer_lists/proof_smoke"]
+
+[claims.ordinary-return-value]
+anchor = "prov:ordinary-return-operand"
+guarantee = "Ordinary function calls return their declared value, including nested calls and parameter values."
+smoke = ["00_foundation/01_functions/proof_smoke"]
+
+[claims.ordinary-void-return]
+anchor = "prov:ordinary-return-operand"
+guarantee = "An operandless return in a void function completes without supplying a value."
+smoke = ["00_foundation/01_functions/proof_smoke"]
+
+[claims.ordinary-return-operand-required]
+anchor = "prov:ordinary-return-operand"
+guarantee = "An ordinary non-void return must have a value operand."
+smoke = ["00_foundation/01_functions/missing_return_operand"]
+
+[claims.typed-local-initialization]
+anchor = "prov:typed-variable-initialization"
+guarantee = "An explicitly typed local can be initialized with a same-type parameter value."
+smoke = ["00_foundation/01_functions/proof_smoke"]
+
+[claims.unknown-function-lookup]
+anchor = "prov:call-candidate-lookup"
+guarantee = "A call to an undeclared ordinary function has no visible candidate."
+smoke = ["00_foundation/01_functions/unknown_function"]
+
+[claims.call-argument-count]
+anchor = "prov:call-candidate-viability"
+guarantee = "A call without parameter defaults is rejected when it supplies too few or too many arguments."
+smoke = ["00_foundation/01_functions/too_few_arguments", "00_foundation/01_functions/too_many_arguments"]
+
+[claims.call-incompatible-argument]
+anchor = "prov:call-candidate-viability"
+guarantee = "A void call cannot supply a value argument of type i32."
+smoke = ["00_foundation/01_functions/incompatible_argument"]
+
+[claims.undeclared-variable]
+anchor = "prov:declaration-visibility"
+guarantee = "An undeclared name cannot designate a variable."
+smoke = ["00_foundation/02_scope/unknown_variable"]
+
+[claims.block-local-visibility]
+anchor = "prov:block-scope"
+guarantee = "A declaration in an inner compound block cannot be used after that block ends."
+smoke = ["00_foundation/02_scope/local_outside_scope"]
+
+[claims.if-selected-branch]
+anchor = "prov:if-condition"
+guarantee = "A true condition executes only the then-branch, and a false condition executes only the else-branch."
+smoke = ["00_foundation/01_functions/proof_smoke"]
+
+[claims.empty-expression-statement]
+anchor = "prov:expression-statement-results"
+guarantee = "An empty expression statement is accepted, including as a controlled body."
+smoke = ["00_foundation/01_functions/proof_smoke"]
+
+[claims.line-block-comment-delimiters]
+anchor = "prov:comment-delimiters"
+guarantee = "Line comments and block comments are ignored as source tokens; // inside a block comment is not a line comment."
+smoke = ["01_lexical/literals/proof_smoke"]
+
+[claims.integer-radix-spellings]
+anchor = "prov:integer-radix-literals"
+guarantee = "Decimal, binary 0b, octal 0o and hexadecimal 0x integer literals have the stated values."
+smoke = ["01_lexical/literals/proof_smoke"]
+
+[claims.character-distinct-types]
+anchor = "prov:character-code-unit-types"
+guarantee = "char, wchar and dchar have distinct code-unit types and widths 8, 16, 32, distinct from u08."
+smoke = ["02_values/characters/proof_smoke"]
+
+[claims.character-implicit-conversion-rejected]
+anchor = "prov:character-arithmetic"
+guarantee = "Implicit conversions between typed integers and char, wchar or dchar are rejected in either direction."
+smoke = ["02_values/characters/character_to_integer", "02_values/characters/integer_to_character", "02_values/characters/wchar_to_integer", "02_values/characters/dchar_to_integer", "02_values/characters/integer_to_wchar", "02_values/characters/integer_to_dchar"]
+
+[claims.character-wrapping-arithmetic]
+anchor = "prov:character-arithmetic"
+guarantee = "Matching character-type arithmetic and bitwise operations retain the character type and use unsigned wrapping semantics."
+smoke = ["02_values/characters/proof_smoke"]
+
+[claims.character-explicit-mask-shift]
+anchor = "prov:character-shift-mask"
+guarantee = "Explicit conversion of an integer mask or count to the character type permits a same-type mask or shift."
+smoke = ["02_values/characters/proof_smoke"]
+
+[claims.character-integer-count-shift]
+anchor = "prov:character-shift-mask"
+guarantee = "A character shift accepts an independently typed integer count, retains character type, and has unsigned shift semantics."
+smoke = ["02_values/characters/proof_smoke"]
+
+[claims.primitive-default-values]
+anchor = "prov:default-object-construction"
+guarantee = "Default construction of char, i32 and bool establishes zero or false."
+smoke = ["00_foundation/01_functions/proof_smoke"]
+
+[claims.void-not-constructible]
+anchor = "prov:construction-expression"
+guarantee = "Empty-parentheses construction requires an object type; void() is rejected."
+smoke = ["02_values/initialization/void_default_construction"]
+
+[claims.mathematical-literal-evaluation]
+anchor = "prov:meta-numeric-context"
+guarantee = "Literal-only arithmetic is mathematical before contextual conversion; integral decimal spellings can initialize integers and exact literal division yields a mathematical quotient."
+smoke = ["02_values/literals/proof_smoke"]
+
+[claims.literal-implicit-unsigned-range]
+anchor = "prov:meta-numeric-context"
+guarantee = "A final literal expression outside u08 range is rejected in initialization, assignment, parameter and return contexts."
+smoke = ["02_values/literals/literal_unsigned_range", "02_values/literals/literal_unsigned_assignment_range", "02_values/literals/literal_unsigned_parameter_range", "02_values/literals/literal_unsigned_return_range"]
+
+[claims.literal-implicit-signed-range]
+anchor = "prov:meta-numeric-context"
+guarantee = "A final literal expression above signed i08 range is rejected."
+smoke = ["02_values/literals/literal_signed_range"]
+
+[claims.fractional-literal-rejected]
+anchor = "prov:meta-numeric-context"
+guarantee = "Fractional literal spellings and nonintegral literal-only quotients cannot implicitly initialize an integer."
+smoke = ["02_values/literals/fractional_literal_integer_rejected", "02_values/literals/fractional_literal_quotient_rejected"]
+
+[claims.literal-inferred-type-rejected]
+anchor = "prov:meta-numeric-context"
+guarantee = "An untyped integer or floating literal alone cannot establish an inferred runtime variable type."
+smoke = ["02_values/literals/literal_var_rejected", "02_values/literals/floating_untyped_var_rejected"]
+
+[claims.explicit-unsigned-residue]
+anchor = "prov:explicit-integer-conversion"
+guarantee = "Explicit narrowing to u08 yields the least nonnegative residue of an integral value modulo 256."
+smoke = ["02_values/literals/proof_smoke"]
+
+[claims.floating-literal-context]
+anchor = "prov:floating-context-conversion"
+guarantee = "An independently supplied f32 or f64 context accepts matching mathematical numeric literals regardless of their spelling."
+smoke = ["02_values/literals/proof_smoke"]
+
+[claims.floating-integer-truncation]
+anchor = "prov:floating-context-conversion"
+guarantee = "Explicit float-to-integer conversion truncates both signs toward zero when representable."
+smoke = ["02_values/literals/proof_smoke"]
+
+[claims.typed-numeric-implicit-rejected]
+anchor = "prov:concrete-numeric-conversion"
+guarantee = "Already typed concrete numeric types require explicit crossings, including integer widening, floating widening and integer/float crossings."
+smoke = ["02_values/literals/floating_typed_implicit_integer_rejected", "02_values/literals/typed_integer_to_float_rejected", "02_values/literals/typed_float_widen_rejected", "02_values/literals/typed_integer_widen_rejected"]
+
+[claims.typed-numeric-explicit-crossing]
+anchor = "prov:concrete-numeric-conversion"
+guarantee = "Explicit casts permit representable crossings between concrete numeric types, including both integer and floating widening."
+smoke = ["02_values/literals/proof_smoke"]
+
+[claims.unbounded-literal-shift]
+anchor = "prov:meta-integer-shift"
+guarantee = "A literal-only shift uses unbounded mathematical integers, with only final contextual representability checked."
+smoke = ["02_values/literals/proof_smoke"]
+
+[claims.if-boolean-required]
+anchor = "prov:if-condition"
+guarantee = "An if condition requires bool; an integer or a pointer condition is rejected."
+smoke = ["05_control_flow/branching/pointer_condition", "05_control_flow/branching/integer_condition"]
+
+[claims.ternary-boolean-required]
+anchor = "prov:boolean-logic"
+guarantee = "The condition of ?: must have type bool; an integer condition is rejected."
+smoke = ["05_control_flow/branching/integer_conditional_expression"]
+
+[claims.nearest-else]
+anchor = "prov:if-condition"
+guarantee = "Else associates with the nearest preceding unmatched if, including unbraced nested statements."
+smoke = ["05_control_flow/loops/proof_smoke"]
+
+[claims.unbraced-scope-cleanup]
+anchor = "prov:controlled-substatement-scope"
+guarantee = "A controlled non-compound statement establishes its own scope; objects are destroyed on exit, including each execution of an unbraced loop body."
+smoke = ["05_control_flow/loops/proof_smoke"]
+
+[claims.unbraced-local-visibility]
+anchor = "prov:controlled-substatement-scope"
+guarantee = "An unbraced controlled substatement declaration is not visible after that substatement."
+smoke = ["05_control_flow/loops/unbraced_local_scope"]
+
+[claims.loop-boolean-required]
+anchor = "prov:jump-targets"
+guarantee = "A while condition requires bool; an integer condition is rejected."
+smoke = ["05_control_flow/loops/integer_loop_condition"]
+
+[claims.for-initializer-scope]
+anchor = "prov:loop-execution"
+guarantee = "A for initializer declaration is not visible after the loop."
+smoke = ["05_control_flow/loops/initializer_scope"]
+
+[claims.do-while-for-order]
+anchor = "prov:loop-execution"
+guarantee = "Do performs its body before testing; continue reaches the appropriate loop continuation and a for loop executes its iteration expression after a normally completed or continued body."
+smoke = ["05_control_flow/loops/proof_smoke"]
+
+[claims.boolean-short-circuit]
+anchor = "prov:boolean-logic"
+guarantee = "Built-in && and || evaluate their right operand only when required by the left Boolean operand."
+smoke = ["05_control_flow/loops/proof_smoke"]
+
+[claims.loop-break-continue]
+anchor = "prov:jump-targets"
+guarantee = "Continue selects the nearest loop and break exits the nearest enclosing loop or switch."
+smoke = ["05_control_flow/loops/proof_smoke"]
+
+[claims.switch-case-selection]
+anchor = "prov:switch-execution"
+guarantee = "Matching, default and unmatched selectors choose the stated path, and explicit fallthrough and break transfer correctly."
+smoke = ["05_control_flow/switch/proof_smoke"]
+
+[claims.switch-selector-exactly-once]
+anchor = "prov:switch-execution"
+guarantee = "A side-effecting switch selector is evaluated once, including when a selected case explicitly falls through."
+smoke = ["05_control_flow/switch/proof_smoke"]
+
+[claims.switch-duplicate-case]
+anchor = "prov:switch-execution"
+guarantee = "Duplicate converted case values are rejected."
+smoke = ["05_control_flow/switch/switch_duplicate"]
+
+[claims.switch-constant-required]
+anchor = "prov:switch-execution"
+guarantee = "A runtime variable cannot be a case constant."
+smoke = ["05_control_flow/switch/switch_nonconstant"]
+
+[claims.switch-explicit-case-exit]
+anchor = "prov:switch-execution"
+guarantee = "Normal case completion may reach neither another label nor switch end; a nested-loop break is not a switch exit."
+smoke = ["05_control_flow/switch/switch_implicit_next", "05_control_flow/switch/switch_implicit_end", "05_control_flow/switch/switch_nested_break"]
+
+[claims.switch-init-bypass]
+anchor = "prov:switch-init-bypass"
+guarantee = "A case label may not bypass initialization of a variable whose scope contains that label."
+smoke = ["05_control_flow/switch/switch_bypassed_initialization"]
+
+[claims.switch-integer-case-range]
+anchor = "prov:switch-case-type"
+guarantee = "An integer case value must fit its selector type without wrapping."
+smoke = ["05_control_flow/switch/switch_case_out_of_range"]
+
+[claims.switch-scoped-case-types]
+anchor = "prov:switch-case-type"
+guarantee = "Scoped enum selectors require matching enum constants, not raw integers or a distinct enum type."
+smoke = ["05_control_flow/switch/switch_scoped_enum_mismatch", "05_control_flow/switch/switch_scoped_enum_integer_rejected"]
+
+[claims.switch-scoped-case-values]
+anchor = "prov:switch-case-type"
+guarantee = "A matching scoped enum case constant, including an explicit cast to that enum, selects the corresponding branch."
+smoke = ["05_control_flow/switch/proof_smoke"]
+
+[claims.switch-fallthrough-must-have-next]
+anchor = "prov:jump-targets"
+guarantee = "An explicit fallthrough is rejected when no following label belongs to its switch."
+smoke = ["05_control_flow/switch/switch_final_fallthrough"]

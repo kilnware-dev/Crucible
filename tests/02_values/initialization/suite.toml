@@ -1,7 +1,9 @@
 [primitive_default_construction]
+proofs = ["primitive-default-values"]
 source = "primitive_default/main.cb"
 run = { exit = 0 }
 
 [void_default_construction]
+proofs = ["void-not-constructible"]
 source = "void_default/main.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "type cannot be value-initialized" }

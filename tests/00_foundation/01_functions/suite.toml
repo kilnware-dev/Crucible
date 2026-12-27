@@ -4,36 +4,44 @@ source = "entry_point.cb"
 run = { exit = 0 }
 
 [ordinary_call]
+proofs = ["ordinary-return-value"]
 source = "ordinary_call.cb"
 run = { exit = 0 }
 
 [parameter_and_local]
+proofs = ["ordinary-return-value", "typed-local-initialization"]
 source = "parameter_and_local.cb"
 run = { exit = 0 }
 
 [void_function]
+proofs = ["ordinary-void-return"]
 source = "void_function.cb"
 run = { exit = 0 }
 
 [unknown_function]
+proofs = ["unknown-function-lookup"]
 source = "unknown_function/main.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "undefined symbol 'missing'" }
 
 [too_few_arguments]
+proofs = ["call-argument-count"]
 source = "too_few_arguments/main.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "no visible overload of 'add' matches these arguments" }
 
 [too_many_arguments]
+proofs = ["call-argument-count"]
 source = "too_many_arguments/main.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "no visible overload of 'identity' matches these arguments" }
 
 [incompatible_argument]
+proofs = ["call-incompatible-argument"]
 source = "incompatible_argument/main.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "cannot determine argument type" }
 
 [missing_return_operand]
+proofs = ["ordinary-return-operand-required"]
 source = "missing_return_operand/main.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "return value required here" }
 
 [entry_missing_arguments]
 proofs = ["entry-signature"]
@@ -46,9 +54,16 @@ source = "entry_wrong_argument_type.cb"
 reject = { code = "CAT1006", message = "executable entry point must be fn main(i32, char**) -> i32 without a failure declaration" }
 
 [entry_missing_definition]
+proofs = ["entry-signature"]
 source = "entry_missing_definition.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "executable target must define main" }
 
 [entry_declared_failure]
+proofs = ["entry-signature"]
 source = "entry_declared_failure.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "main cannot declare a raised failure interface" }
+
+[proof_smoke]
+proofs = ["ordinary-return-value", "ordinary-void-return", "typed-local-initialization", "if-selected-branch", "empty-expression-statement", "primitive-default-values"]
+source = "proof_smoke.cb"
+run = { exit = 0 }
