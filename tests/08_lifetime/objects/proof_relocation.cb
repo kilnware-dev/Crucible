@@ -1,0 +1,170 @@
+// Grouped runtime witnesses: each check is independent; retain the original
+// cases as finer-grained diagnostics if this witness fails.
+extern "C" fn puts(char* text) -> discard i32;
+
+namespace witness_member_relocation {
+    class Item {
+        i32 value;
+        fn Item() { this.value = 11; }
+        fn Item(Item$ source) {
+            this.value = source.value;
+            Item* source_address = &source;
+            Item* destination_address = &this;
+            if (source_address != destination_address) { puts("move distinct"); }
+        }
+        fn ~Item() {
+            if (this.value == 11) { puts("destroy 11"); }
+        }
+    }
+    class Owner { Item item; i32 sibling; }
+    fn witness(i32 argc, char** argv) -> i32 {
+        mut Owner owner;
+        Item* original_address = &owner.item;
+        mut Item* storage = &owner.item;
+        owner.sibling = 7;
+        discard $owner.item;
+        if (owner.sibling != 7) { return 1; }
+        Item& restored = new Item() @ (storage);
+        Item* restored_address = &restored;
+        if (restored_address != original_address || restored.value != 11 || owner.sibling != 7) { return 2; }
+        puts("restored");
+        return 0;
+    }
+}
+
+namespace witness_reconstructed_member_order {
+    i32 trace;
+    class Part {
+        i32 identifier;
+        fn Part(i32 number) { this.identifier = number; }
+        fn ~Part() { trace = trace * 10 + this.identifier; }
+    }
+    class Owner {
+        Part first;
+        Part second;
+        fn Owner() : this.first = Part(1), this.second = Part(2) {}
+    }
+    fn witness(i32 argc, char** argv) -> i32 {
+        {
+            Owner owner;
+            mut Part* storage = &owner.first;
+            discard $owner.first;
+            new Part(1) @ (storage);
+            trace = 0;
+        }
+        if (trace != 21) { return 1; }
+        return 0;
+    }
+}
+
+namespace witness_owning_array_move_before_abandon {
+    i32[2] releases;
+    i32 moves;
+    i32 next_identity;
+    i32[8] destructions;
+    class Owner {
+        mut i32* resource;
+        i32 id;
+        i32 identity;
+        fn Owner() { this.resource = nullptr; this.identity = next_identity; next_identity += 1; }
+        fn Owner(Owner$ source) {
+            this.resource = source.resource;
+            this.id = source.id;
+            this.identity = next_identity; next_identity += 1;
+            source.resource = nullptr;
+            moves += 1;
+        }
+        fn ~Owner() {
+            if (this.identity >= 0 && this.identity < 8) { destructions[this.identity] += 1; }
+            if (this.resource != nullptr) {
+                releases[this.id] += 1;
+            }
+        }
+    }
+    fn witness(i32 argc, char** argv) -> i32 {
+        // Track logical resource release separately from storage ownership.
+        // These are already-live objects; no allocation or raw-storage access is needed.
+        i32 first = 17;
+        i32 second = 23;
+        mut i32* a = &first;
+        mut i32* b = &second;
+        {
+            Owner[2] items;
+            items[0].resource = a; items[0].id = 0;
+            items[1].resource = b; items[1].id = 1;
+            Owner saved = $items[0];
+            abandon $items;
+            if (saved.resource != a || *saved.resource != 17 || moves == 0) { return 2; }
+            if (releases[0] != 0 || releases[1] != 0 || *b != 23) { return 3; }
+        }
+        if (releases[0] != 1 || releases[1] != 0) { return 4; }
+        // Array element 1 is abandoned; every other constructed identity is
+        // destroyed once, including any moved-from intermediate.
+        if (next_identity != moves + 2 || next_identity > 8) { return 5; }
+        for (i32 i = 0; i < next_identity; i += 1) {
+            if (i == 1) {
+                if (destructions[i] != 0) { return 6; }
+            } else {
+                if (destructions[i] != 1) { return 7; }
+            }
+        }
+        // The abandoned element's resource remains a live independent object.
+        if (*b != 23) { return 8; }
+        return 0;
+    }
+}
+
+namespace witness_empty_subobject_lifetimes {
+    mut i32 constructed = 0;
+    mut i32 destroyed = 0;
+    class Empty {
+        fn Empty() { constructed += 1; }
+        fn ~Empty() { destroyed += 1; }
+    }
+    class Owner : public Empty {
+        Empty member;
+        i32 value;
+    }
+    fn witness(i32 argc, char** argv) -> i32 {
+        if (#sizeof(Empty) == 0) { return 1; }
+        {
+            Owner owner;
+            if (constructed != 2 || destroyed != 0) { return 2; }
+            owner.value = 42;
+            if (owner.value != 42) { return 3; }
+        }
+        if (destroyed != 2) { return 4; }
+        return 0;
+    }
+}
+
+namespace witness_surviving_subobjects {
+    class Item {
+        i32 value;
+        fn ~Item() { puts("destroy"); }
+    }
+    fn witness(i32 argc, char** argv) -> i32 {
+        Item[2] items;
+        items[0].value = 7;
+        items[1].value = 8;
+        Item* first = &items[0];
+        Item* second = &items[1];
+        if (first->value != 7 || second->value != 8 || first == second) { return 1; }
+        abandon $items;
+        Item* copied = first;
+        if (copied != first || copied == second) { return 2; }
+        copied = second;
+        if (copied != second) { return 3; }
+        puts("abandoned");
+        return 0;
+    }
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    if (witness_member_relocation::witness(argc, argv) != 0) return 1;
+    if (witness_reconstructed_member_order::witness(argc, argv) != 0) return 2;
+    if (witness_owning_array_move_before_abandon::witness(argc, argv) != 0) return 3;
+    if (witness_empty_subobject_lifetimes::witness(argc, argv) != 0) return 4;
+    if (witness_surviving_subobjects::witness(argc, argv) != 0) return 5;
+    return 0;
+}

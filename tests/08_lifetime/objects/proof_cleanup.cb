@@ -1,0 +1,217 @@
+// Grouped runtime witnesses: each check is independent; retain the original
+// cases as finer-grained diagnostics if this witness fails.
+extern "C" fn puts(char* text) -> discard i32;
+
+namespace witness_responsibility_order {
+    class Item {
+        i32 id;
+        fn Item(i32 id) { this.id = id; }
+        fn ~Item() {
+            if (this.id == 1) { puts("first"); }
+            if (this.id == 2) { puts("second"); }
+        }
+    }
+    fn consume(Item$ second, Item$ first) { puts("consume"); }
+    fn witness(i32 argc, char** argv) -> i32 {
+        Item first(1);
+        Item second(2);
+        consume($second, $first);
+        puts("after");
+        return 0;
+    }
+}
+
+namespace witness_responsibility_transfer {
+    class Item {
+        i32 value;
+        fn Item(i32 value) { this.value = value; }
+        fn ~Item() { if (this.value == 42) { puts("destroy"); } }
+    }
+
+    fn consume(Item$ value, Item* original) {
+        if (&value == original && value.value == 42) { puts("consume"); }
+    }
+    fn witness(i32 argc, char** argv) -> i32 {
+        Item value(42);
+        Item* original = &value;
+        consume($value, original);
+        puts("after");
+        return 0;
+    }
+}
+
+namespace witness_conditional_discharge {
+    class Item {
+        fn ~Item() { puts("destroy"); }
+    }
+
+    fn check(bool explicit) {
+        Item item;
+        if (explicit) {
+            item.~Item();
+            puts("leaving");
+            return;
+        }
+        puts("leaving");
+    }
+
+    fn witness(i32 argc, char** argv) -> i32 {
+        check(true);
+        check(false);
+        return 0;
+    }
+}
+
+namespace witness_base_member_destruction_order {
+    class Base { fn ~Base() { puts("base"); } }
+    class First { fn ~First() { puts("first"); } }
+    class Second { fn ~Second() { puts("second"); } }
+    class Owner : public Base {
+        First first;
+        Second second;
+        fn ~Owner() { puts("owner"); }
+    }
+    fn witness(i32 argc, char** argv) -> i32 {
+        { Owner owner; }
+        puts("after");
+        return 0;
+    }
+}
+
+namespace witness_array_order {
+    class Element {
+        i32 id;
+        fn ~Element() {
+            if (this.id == 1) { puts("one"); }
+            if (this.id == 2) { puts("two"); }
+            if (this.id == 3) { puts("three"); }
+        }
+    }
+    fn witness(i32 argc, char** argv) -> i32 {
+        mut Element[3] items;
+        items[0].id = 1;
+        items[1].id = 2;
+        items[2].id = 3;
+        return 0;
+    }
+}
+
+namespace witness_temporary_cleanup {
+    class Item {
+        fn ~Item() { puts("destroy"); }
+    }
+
+    fn inspect(Item& value) { puts("inspect"); }
+    fn witness(i32 argc, char** argv) -> i32 {
+        inspect(Item());
+        puts("after");
+        return 0;
+    }
+}
+
+namespace witness_standalone_relinquishment_not_move {
+    mut i32 moves = 0;
+    mut i32 destroyed = 0;
+
+    class Item {
+        i32 number;
+        fn Item(i32 number) : this.number = number {}
+        fn Item(Item$ source) : this.number = source.number { ++moves; }
+        fn ~Item() { destroyed = destroyed * 10 + this.number; }
+    }
+
+    fn exercise() -> i32 {
+        Item first(1);
+        Item second(2);
+        Item third(3);
+        discard ($second);
+        if (moves != 0 || destroyed != 2) return 1;
+        return 0;
+    }
+
+    fn witness(i32 argc, char** argv) -> i32 {
+        if (exercise() != 0 || moves != 0 || destroyed != 231) return 1;
+        return 0;
+    }
+}
+
+namespace witness_nested_array_abandonment {
+    class Item { fn ~Item() { puts("destroyed"); } }
+    class Owner { Item[2] items; Item another; }
+    fn witness(i32 argc, char** argv) -> i32 { Owner owner; abandon $owner; puts("after"); return 0; }
+}
+
+namespace witness_discard_result {
+    class First {
+        fn ~First() { puts("first"); }
+    }
+    class Second {
+        fn ~Second() { puts("second"); }
+    }
+
+    fn result(i32 which) -> void | First | Second {
+        if (which == 0) { return; }
+        if (which == 1) { return First(); }
+        return Second();
+    }
+
+    fn witness(i32 argc, char** argv) -> i32 {
+        discard result(0);
+        discard result(1);
+        discard result(2);
+        puts("done");
+        return 0;
+    }
+}
+
+namespace witness_destructor_handled_failure {
+    mut i32 handled = 0;
+    fn fail() ! bool { raise true; }
+    class Item { fn ~Item() { fail() ?? { case bool: handled += 1; yield; }; } }
+    fn witness(i32 argc, char** argv) -> i32 { { Item value; } return handled - 1; }
+}
+
+namespace witness_explicit_free_transfer {
+    class Value {
+        fn ~Value() { puts("destroy"); }
+    }
+    fn accept(Value value) { puts("accept"); }
+    fn witness(i32 argc, char** argv) -> i32 {
+        Value value;
+        accept($value);
+        puts("after");
+        return 0;
+    }
+}
+
+namespace witness_member_consumption {
+    class Value {
+        fn ~Value() { puts("destroy"); }
+    }
+    class Receiver {
+        fn accept(this, Value value) { puts("accept"); }
+    }
+    fn witness(i32 argc, char** argv) -> i32 {
+        Receiver receiver;
+        Value value;
+        receiver.accept($value);
+        puts("after");
+        return 0;
+    }
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    if (witness_responsibility_order::witness(argc, argv) != 0) return 1;
+    if (witness_responsibility_transfer::witness(argc, argv) != 0) return 2;
+    if (witness_conditional_discharge::witness(argc, argv) != 0) return 3;
+    if (witness_base_member_destruction_order::witness(argc, argv) != 0) return 4;
+    if (witness_array_order::witness(argc, argv) != 0) return 5;
+    if (witness_temporary_cleanup::witness(argc, argv) != 0) return 6;
+    if (witness_standalone_relinquishment_not_move::witness(argc, argv) != 0) return 7;
+    if (witness_nested_array_abandonment::witness(argc, argv) != 0) return 8;
+    if (witness_discard_result::witness(argc, argv) != 0) return 9;
+    if (witness_destructor_handled_failure::witness(argc, argv) != 0) return 10;
+    if (witness_explicit_free_transfer::witness(argc, argv) != 0) return 11;
+    if (witness_member_consumption::witness(argc, argv) != 0) return 12;
+    return 0;
+}

@@ -1,3 +1,4 @@
 [fallible_arrow_tagged_union_dispatch]
+proofs = ["failed-arrow-receiver-prevents-call"]
 source = "arrow_failure/main.cb"
 run = { exit = 0 }

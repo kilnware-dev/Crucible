@@ -1615,3 +1615,338 @@ smoke = ["15_library/deque/proof_smoke"]
 anchor = "prov:stdlib-deque-removal"
 guarantee = "Popping an empty deque has no effect; popping the two ends preserves the middle; clear retains capacity; invalid at returns ordinary out_of_range."
 smoke = ["15_library/deque/proof_smoke"]
+
+[claims.temporary-parameter-responsibility-order]
+anchor = "prov:temporary-parameter-responsibility"
+guarantee = "Temporary-reference parameters consume corresponding references; their destruction occurs in reverse binding order, even when original object order differs."
+smoke = ["08_lifetime/objects/proof_cleanup"]
+
+[claims.identity-relinquishment-existing-storage]
+anchor = "prov:direct-relocation-responsibility"
+guarantee = "Direct identity relocation transfers responsibility for the same object and preserves its address; the original identity does not destroy it again."
+smoke = ["08_lifetime/objects/proof_cleanup"]
+
+[claims.explicit-destruction-discharges]
+anchor = "prov:destruction-responsibility-transfer"
+guarantee = "Explicit destructor invocation discharges responsibility so scope exit does not destroy that object again; a path without explicit destruction still cleans up."
+smoke = ["08_lifetime/objects/proof_cleanup"]
+
+[claims.remaining-scope-cleanup-order]
+anchor = "prov:scope-cleanup-order"
+guarantee = "Remaining automatic bindings destroy in reverse establishment order, excluding an explicitly relinquished and discarded binding already discharged."
+smoke = ["08_lifetime/objects/proof_cleanup"]
+
+[claims.class-subobject-destruction-order]
+anchor = "prov:class-array-destruction-order"
+guarantee = "A class destructor body runs before member destruction in reverse declaration order, then destruction of its direct base."
+smoke = ["08_lifetime/objects/proof_cleanup"]
+
+[claims.array-element-destruction-order]
+anchor = "prov:class-array-destruction-order"
+guarantee = "The three live array elements are destroyed in descending index order."
+smoke = ["08_lifetime/objects/proof_cleanup"]
+
+[claims.temporary-full-expression-cleanup]
+anchor = "prov:full-expression-temporary-cleanup"
+guarantee = "A temporary borrowed by a call remains alive within that call and is destroyed before the next statement."
+smoke = ["08_lifetime/objects/proof_cleanup"]
+
+[claims.relinquishment-without-move]
+anchor = "prov:relinquishment-no-move"
+guarantee = "Discarding a directly relinquished complete object causes destruction at full-expression completion without invoking its declared move constructor."
+smoke = ["08_lifetime/objects/proof_cleanup"]
+
+[claims.recursive-abandonment-no-destructors]
+anchor = "prov:abandon-recursive"
+guarantee = "Abandoning a containing object ends its remaining member and array-element lifetimes without invoking their destructors."
+smoke = ["08_lifetime/objects/proof_cleanup"]
+
+[claims.abandon-requires-temporary-reference]
+anchor = "prov:abandon-operand"
+guarantee = "Abandoning an ordinary named object without a responsibility-bearing temporary reference is rejected."
+smoke = ["08_lifetime/objects/abandon_non_reference"]
+
+[claims.direct-relocated-binding-unusable]
+anchor = "prov:direct-relocated-identity"
+guarantee = "Subsequent use through a directly relocated identity is rejected, including use of an abandoned array's identity."
+smoke = ["08_lifetime/objects/relocated_identity_use", "08_lifetime/objects/abandoned_array_use"]
+
+[claims.relocation-responsibility-join]
+anchor = "prov:relocated-identity-join"
+guarantee = "A reachable control-flow join with differing direct relocation or destruction-responsibility state is rejected even when the object is not used afterward."
+smoke = ["08_lifetime/objects/destruction_responsibility_join", "08_lifetime/objects/relocated_identity_join"]
+
+[claims.tagged-active-payload-destruction]
+anchor = "prov:tagged-union-destruction"
+guarantee = "Discarding ordinary tagged result alternatives destroys the selected class payload once; a void alternative destroys no class payload."
+smoke = ["08_lifetime/objects/proof_cleanup"]
+
+[claims.destructor-failure-handling]
+anchor = "prov:destructor-failure-rule"
+guarantee = "A destructor may locally handle a raised operation; a potentially escaping raised failure is statically rejected."
+smoke = ["08_lifetime/objects/proof_cleanup", "08_lifetime/objects/destructor_failure_escape"]
+
+[claims.member-relocation-distinct-storage]
+anchor = "prov:subobject-relocation-result"
+guarantee = "Relocating a named member performs the selected custom move into distinct storage rather than merely transferring the original member designation."
+smoke = ["08_lifetime/objects/proof_relocation"]
+
+[claims.member-relocation-enclosing-live]
+anchor = "prov:subobject-relocation-root-live"
+guarantee = "An enclosing object's sibling remains accessible after member extraction; reconstruction at the original member address restores its value and ordinary cleanup."
+smoke = ["08_lifetime/objects/proof_relocation"]
+
+[claims.reconstructed-member-order]
+anchor = "prov:member-reconstruction-order"
+guarantee = "A member reconstructed at its original storage is destroyed in its original member-order position, not in replacement construction-time order."
+smoke = ["08_lifetime/objects/proof_relocation"]
+
+[claims.extracted-array-object-survives-abandon]
+anchor = "prov:abandon-recursive"
+guarantee = "An independently moved array element retains its value and cleanup responsibility after abandonment of the containing array; abandoned elements are not destroyed."
+smoke = ["08_lifetime/objects/proof_relocation"]
+
+[claims.empty-complete-class-size]
+anchor = "prov:complete-object-size"
+guarantee = "A complete empty class has nonzero size."
+smoke = ["08_lifetime/objects/proof_relocation"]
+
+[claims.empty-class-subobject-lifetimes]
+anchor = "prov:object-phase-independence"
+guarantee = "Empty-type base and member subobjects undergo their own construction and destruction even without ordinary data members."
+smoke = ["08_lifetime/objects/proof_relocation"]
+
+[claims.generated-copy-nested-array]
+anchor = "prov:generated-copy"
+guarantee = "Generated copy preserves nested class member and array-element values; modifying the destination's nested scalar does not modify the source."
+smoke = ["08_lifetime/objects/proof_construction"]
+
+[claims.unrelated-constructor-copy-preserved]
+anchor = "prov:copy-operation-availability"
+guarantee = "Declaring an unrelated default constructor does not suppress automatic copy availability for an otherwise copyable class."
+smoke = ["08_lifetime/objects/proof_construction"]
+
+[claims.unmarked-explicit-copy]
+anchor = "prov:copy-constructor-form"
+guarantee = "An unmarked declared same-type reference copy constructor can be selected by explicit direct initialization and construction expression."
+smoke = ["08_lifetime/objects/proof_construction"]
+
+[claims.copy-source-remains-live]
+anchor = "prov:copy-preserves-source"
+guarantee = "Custom direct copying leaves the source value accessible and unchanged in the observed copy sequence."
+smoke = ["08_lifetime/objects/proof_construction"]
+
+[claims.implicit-user-copy-use]
+anchor = "prov:copy-constructor-form"
+guarantee = "A user-defined copy constructor marked implicit is available for inferred value initialization, by-value arguments and object-valued returns."
+smoke = ["08_lifetime/objects/proof_construction"]
+
+[claims.destructor-suppresses-generated-copy]
+anchor = "prov:copy-operation-availability"
+guarantee = "A class with a user-defined destructor and no declared copy lacks automatic copy construction; direct copying, named value initialization, argument transfer and return are rejected."
+smoke = ["08_lifetime/objects/destructor_no_copy", "08_lifetime/objects/nontrivial_copy_inferred", "08_lifetime/objects/implicit_free_copy", "08_lifetime/objects/implicit_member_copy", "08_lifetime/objects/nontrivial_copy_return"]
+
+[claims.required-subobject-copy-unavailable]
+anchor = "prov:copy-operation-availability"
+guarantee = "An enclosing generated copy is unavailable when a required member copy is deleted or unavailable."
+smoke = ["08_lifetime/objects/member_deleted_copy", "08_lifetime/objects/recursive_copy_rejected"]
+
+[claims.defaulted-copy-owner-opt-in]
+anchor = "prov:copy-operation-availability"
+guarantee = "An explicitly defaulted copy restores explicit copy availability despite a user-defined destructor when required subobject copying is available."
+smoke = ["08_lifetime/objects/proof_construction"]
+
+[claims.defaulted-move-constructor]
+anchor = "prov:move-constructor-form"
+guarantee = "An explicitly defaulted move constructor transfers a scalar member through direct initialization and a construction expression."
+smoke = ["08_lifetime/objects/proof_construction"]
+
+[claims.deleted-move-no-copy-fallback]
+anchor = "prov:move-constructor-selection"
+guarantee = "Selecting a deleted move constructor from a same-type temporary reference is rejected rather than falling back to copy."
+smoke = ["08_lifetime/objects/deleted_move"]
+
+[claims.tagged-copy-move-value-preservation]
+anchor = "prov:generated-copy"
+guarantee = "The active integer tag and payload survive an explicit tagged-union copy, as observed after relocating the copied value."
+smoke = ["08_lifetime/objects/proof_construction"]
+
+[claims.program-storage-persistent-identity]
+anchor = "prov:shared-specialization-storage"
+guarantee = "A shared class member is the same storage across two instances, and namespace and shared block variables retain values across operations."
+smoke = ["08_lifetime/objects/proof_storage"]
+
+[claims.program-storage-initialization-order]
+anchor = "prov:program-storage-initialization"
+guarantee = "Global and shared class objects initialize before main in declaration order within one source file."
+smoke = ["08_lifetime/objects/proof_storage"]
+
+[claims.program-storage-termination-order]
+anchor = "prov:program-storage-destruction"
+guarantee = "Successfully initialized program-duration objects survive block/function exit and destroy at normal termination in reverse order of completed initialization."
+smoke = ["08_lifetime/objects/proof_storage"]
+
+[claims.shared-block-lazy-once]
+anchor = "prov:program-storage-initialization"
+guarantee = "An unvisited shared block declaration is not initialized; first execution initializes its value and later execution retains it without reevaluating the initializer."
+smoke = ["08_lifetime/objects/proof_storage"]
+
+[claims.shared-block-retry-after-failure]
+anchor = "prov:program-storage-initialization"
+guarantee = "A failed shared-block initialization is retried on later execution; once successful it is not retried and its object is destroyed once at program termination."
+smoke = ["08_lifetime/objects/proof_storage"]
+
+[claims.program-initializer-fallible-success]
+anchor = "prov:program-storage-initialization"
+guarantee = "Successful fallible construction and a locally handled failure in global initialization establish their values before main."
+smoke = ["08_lifetime/objects/proof_storage"]
+
+[claims.duplicate-global-definition]
+anchor = "prov:one-definition-per-target"
+guarantee = "Repeating a definition of the same namespace/global variable in one target is rejected."
+smoke = ["08_lifetime/objects/global_duplicate"]
+
+[claims.deleted-default-constructor-selection]
+anchor = "prov:deleted-operation-selection"
+guarantee = "Selecting a deleted zero-argument constructor in a default object definition is rejected."
+smoke = ["08_lifetime/objects/constructor_deleted_default"]
+
+[claims.default-constructor-unavailable-member]
+anchor = "prov:default-constructor-selection"
+guarantee = "A defaulted constructor cannot initialize a member with no selectable default constructor."
+smoke = ["08_lifetime/objects/constructor_member_no_default"]
+
+[claims.explicit-default-initialization]
+anchor = "prov:default-object-construction"
+guarantee = "An explicitly defaulted zero-argument constructor zero-initializes its scalar member both in a default object definition and empty-parentheses construction."
+smoke = ["08_lifetime/objects/proof_construction"]
+
+[claims.by-value-relinquishment-initialization]
+anchor = "prov:move-constructor-selection"
+guarantee = "A directly relinquished same-type object can initialize a by-value parameter in a free function or a member call, and only the established parameter object is destroyed once."
+smoke = ["08_lifetime/objects/proof_cleanup"]
+
+[claims.lifetime-invalidated-pointer-copy]
+anchor = "prov:pointer-lifetime-provenance"
+guarantee = "After abandoning an array, its formerly designating pointers may still be copied and compared as stored values without accessing the abandoned objects."
+smoke = ["08_lifetime/objects/proof_relocation"]
+
+[claims.multidimensional-array-size]
+anchor = "prov:array-size-and-zero"
+guarantee = "The size of a two-by-three integer array is six integer element sizes and its initialized elements are independently indexed."
+smoke = ["08_lifetime/objects/multidimensional_array"]
+
+[claims.shared-private-unqualified-access]
+anchor = "prov:identifier-member-lookup"
+guarantee = "An unqualified class-associated access from outside the class cannot select a private shared data member."
+smoke = ["08_lifetime/objects/shared_private"]
+
+[claims.namespace-storage-null-value]
+anchor = "prov:shared-specialization-storage"
+guarantee = "A namespace pointer variable explicitly initialized to null is accessible through its namespace functions and class member operations and can be reset to null."
+smoke = ["08_lifetime/objects/global_pointer"]
+
+[claims.default-suppression-local]
+anchor = "prov:default-constructor-selection"
+guarantee = "A non-copy/non-move constructor with no defaults suppresses implicit zero-argument default construction."
+smoke = ["08_lifetime/objects/constructor_no_default"]
+
+[claims.dispatch-branch-local-scopes]
+anchor = "prov:dispatch-branch-scope"
+guarantee = "Each compound branch admits its own local declarations with the same spelling in distinct branches, and only the selected branch executes."
+smoke = ["09_failures/dispatch/proof_branches"]
+
+[claims.dispatch-explicit-branch-exit]
+anchor = "prov:dispatch-explicit-exit"
+guarantee = "A void-valued dispatch branch must explicitly yield or transfer outside the branch; implicit end, implicit next branch, an inner-loop break, and an incompletely terminating conditional are rejected."
+smoke = ["09_failures/dispatch/proof_branches", "09_failures/dispatch/dispatch_implicit_next", "09_failures/dispatch/dispatch_implicit_end", "09_failures/dispatch/dispatch_nested_break", "09_failures/dispatch/dispatch_conditional_completion"]
+
+[claims.dispatch-yield-cleans-locals]
+anchor = "prov:yield-result-cleanup"
+guarantee = "A branch-local object is destroyed on yield before the next statement outside the dispatch executes, and the yielded scalar retains its value."
+smoke = ["09_failures/dispatch/proof_branches"]
+
+[claims.dispatch-default-instantiates-covered-types]
+anchor = "prov:dispatch-case-binding"
+guarantee = "Binding defaults independently handle the covered ordinary or raised payload types and need no instantiation when no alternatives remain."
+smoke = ["09_failures/dispatch/proof_branches"]
+
+[claims.dispatch-default-invalid-instantiation]
+anchor = "prov:dispatch-case-binding"
+guarantee = "A binding default is rejected when a covered payload cannot initialize the enclosing result or when a covered alternative has no associated value."
+smoke = ["09_failures/dispatch/dispatch_default_invalid_instantiation", "09_failures/dispatch/dispatch_default_void_binding"]
+
+[claims.dispatch-default-channel-overlap]
+anchor = "prov:compound-dispatch-matching"
+guarantee = "Overlapping defaults are rejected, including a return default combined with an overlapping unqualified default."
+smoke = ["09_failures/dispatch/dispatch_duplicate_default", "09_failures/dispatch/overlapping_channel_defaults"]
+
+[claims.dispatch-ordinary-exhaustive]
+anchor = "prov:compound-dispatch-matching"
+guarantee = "All ordinary tagged alternatives need a matching explicit case or default even if raised cases are also provided."
+smoke = ["09_failures/dispatch/combined_missing_ordinary"]
+
+[claims.dispatch-unmatched-raised-propagation]
+anchor = "prov:raised-failure-propagation"
+guarantee = "A raised alternative not handled by ordinary-result branches propagates through a compatible explicit or inferred raised interface, and is rejected if the enclosing interface cannot propagate it."
+smoke = ["09_failures/dispatch/proof_branches", "09_failures/dispatch/combined_incompatible_failure"]
+
+[claims.failed-construction-subobject-cleanup]
+anchor = "prov:failed-construction-cleanup"
+guarantee = "A failing class construction destroys earlier successfully constructed members or array elements without invoking the failed object's destructor."
+smoke = ["09_failures/dispatch/proof_failed_construction"]
+
+[claims.failed-construction-cleanup-before-handler]
+anchor = "prov:raised-handler-after-cleanup"
+guarantee = "A construction handler executes after reverse destruction of the previously established subobjects."
+smoke = ["09_failures/dispatch/proof_failed_construction"]
+
+[claims.typed-construction-failure-propagation]
+anchor = "prov:raised-failure-propagation"
+guarantee = "An unhandled typed construction failure propagates through an enclosing compatible raised interface after partial construction cleanup."
+smoke = ["09_failures/dispatch/proof_failed_construction"]
+
+[claims.failed-user-move-cleanup]
+anchor = "prov:failed-user-move-cleanup"
+guarantee = "A failed custom move destroys initialized destination subobjects and discharges the relinquished source responsibility exactly once; no rollback to the former bearer."
+smoke = ["09_failures/dispatch/proof_failed_construction"]
+
+[claims.failed-generated-move-cleanup]
+anchor = "prov:generated-move"
+guarantee = "A generated move failing in a later member cleans up the successful destination member and remaining source members without double resource release."
+smoke = ["09_failures/dispatch/proof_failed_construction"]
+
+[claims.raise-payload-construction-failure]
+anchor = "prov:raise-payload-initialization"
+guarantee = "If construction of the requested failure payload itself raises, only the replacement typed failure is established."
+smoke = ["09_failures/dispatch/proof_failed_construction"]
+
+[claims.raise-payload-copy-move-selection]
+anchor = "prov:raise-payload-initialization"
+guarantee = "Raising a named copyable class value selects implicit copying, while raising its relinquished value selects move construction; both preserve payload value and cleanup."
+smoke = ["09_failures/dispatch/proof_failed_construction"]
+
+[claims.raised-payload-designation-preserved]
+anchor = "prov:raised-payload-lifetime"
+guarantee = "A self-address-bearing constructor failure payload retains its original designation through handling and through propagation and is destroyed once after handling."
+smoke = ["09_failures/dispatch/proof_failed_construction"]
+
+[claims.constructor-direct-destination-dispatch]
+anchor = "prov:constructor-dispatch-destination"
+guarantee = "A parenthesized direct initializer with result dispatch establishes its successful object at the declared destination and establishes no object on failure."
+smoke = ["09_failures/dispatch/proof_failed_construction"]
+
+[claims.raised-payload-relinquishment-transfer]
+anchor = "prov:raised-payload-relinquishment"
+guarantee = "Explicit relocation through a raised-payload case binding transfers responsibility into a move initialization without an extra cleanup by the previous bearer."
+smoke = ["09_failures/dispatch/proof_failed_construction"]
+
+[claims.duplicate-raised-interface-type]
+anchor = "prov:failure-declaration-form"
+guarantee = "An explicit repeated raised payload type in an ordinary function declaration is rejected even if the same type is also an ordinary result."
+smoke = ["09_failures/dispatch/shared_payload_duplicate_failure"]
+
+[claims.failed-arrow-receiver-prevents-call]
+anchor = "prov:call-evaluation-order"
+guarantee = "A failing overloaded arrow receiver prevents the member function from executing; successful receiver evaluation allows the ordinary member outcome to be dispatched."
+smoke = ["09_failures/operators/fallible_arrow_tagged_union_dispatch"]

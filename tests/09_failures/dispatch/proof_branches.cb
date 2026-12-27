@@ -1,0 +1,180 @@
+// Grouped runtime witnesses: each check is independent; retain the original
+// cases as finer-grained diagnostics if this witness fails.
+extern "C" fn puts(char* text) -> discard i32;
+
+namespace witness_dispatch_branch_sequence {
+    fn operation(bool pick) -> i32 | bool {
+        if (pick) { return (i32)6; }
+        return false;
+    }
+    fn check(bool pick, mut i32& calls) -> i32 {
+        i32 value = operation(pick) ?? {
+            case i32 n:
+                i32 local = n + 1;
+                calls += 1;
+                yield local;
+            case bool b:
+                i32 local = (i32)b + 9;
+                calls += 2;
+                yield local;
+        };
+        return value;
+    }
+    fn witness(i32 argc, char** argv) -> i32 {
+        i32 calls = 0;
+        if (check(true, @calls) != 7 || calls != 1) { return 1; }
+        if (check(false, @calls) != 9 || calls != 3) { return 2; }
+        return 0;
+    }
+}
+
+namespace witness_dispatch_branch_cleanup {
+    class Local {
+        fn ~Local() { puts("local"); }
+    }
+    fn operation(bool pick) -> i32 | bool {
+        if (pick) { return (i32)7; }
+        return false;
+    }
+    fn witness(i32 argc, char** argv) -> i32 {
+        i32 result = operation(true) ?? {
+            case i32 n:
+                Local local;
+                puts("handler");
+                yield n;
+            case bool b: yield (i32)b;
+        };
+        if (result != 7) { return 1; }
+        puts("after");
+        return 0;
+    }
+}
+
+namespace witness_dispatch_void_termination {
+    fn operation(bool choice) -> void | i32 {
+        if (choice) { return; }
+        return (i32)5;
+    }
+    fn check(bool choice) -> i32 {
+        i32 n = 0;
+        operation(choice) ?? {
+            case void: n = 1; yield;
+            case i32 value: n = value; yield;
+        };
+        return n;
+    }
+    fn witness(i32 argc, char** argv) -> i32 {
+        if (check(true) != 1 || check(false) != 5) { return 1; }
+        return 0;
+    }
+}
+
+namespace witness_default_return {
+    fn operation(i32 which) -> void | i32 | bool {
+        if (which == 0) { return; }
+        if (which == 1) { return 7; }
+        return true;
+    }
+    fn forward(i32 which) -> void | i32 | bool {
+        operation(which) ?? {
+            case void: yield;
+            return default err: return err;
+        };
+    }
+    fn check_void() -> i32 {
+        forward(0) ?? { case void: return 0; default: return 1; };
+    }
+    fn check_integer() -> i32 {
+        forward(1) ?? { case i32 value: return value; default: return 0; };
+    }
+    fn check_boolean() -> bool {
+        forward(2) ?? { case bool value: return value; default: return false; };
+    }
+    fn witness(i32 argc, char** argv) -> i32 {
+        if (check_void() != 0) { return 1; }
+        if (check_integer() != 7) { return 2; }
+        if (check_boolean() != true) { return 3; }
+        return 0;
+    }
+}
+
+namespace witness_default_failure {
+    fn operation(i32 which) -> i32 ! bool | usize {
+        if (which == 0) { return 7; }
+        if (which == 1) { raise true; }
+        raise (usize)9;
+    }
+    fn forward(i32 which) -> i32 | bool | usize {
+        i32 value = operation(which) ?? { raise default err: return err; };
+        return value;
+    }
+    fn check_success() -> i32 {
+        forward(0) ?? { case i32 value: return value; default: return 0; };
+    }
+    fn check_bool() -> bool {
+        forward(1) ?? { case bool value: return value; default: return false; };
+    }
+    fn check_size() -> usize {
+        forward(2) ?? { case usize value: return value; default: return 0; };
+    }
+    fn witness(i32 argc, char** argv) -> i32 {
+        if (check_success() != 7) { return 1; }
+        if (check_bool() != true) { return 2; }
+        if (check_size() != 9) { return 3; }
+        return 0;
+    }
+}
+
+namespace witness_default_raise {
+    fn operation(i32 which) ! i32 | bool {
+        if (which == 0) { return; }
+        if (which == 1) { raise (i32)5; }
+        raise true;
+    }
+    fn forward(i32 which) ! i32 | bool {
+        operation(which) ?? { raise default err: raise err; };
+    }
+    fn check(i32 which) -> i32 {
+        forward(which) ?? {
+            case i32 code: return code;
+            case bool value: if (value) { return 11; } return 12;
+        };
+        return 0;
+    }
+    fn witness(i32 argc, char** argv) -> i32 {
+        if (check(0) != 0) { return 1; }
+        if (check(1) != 5) { return 2; }
+        if (check(2) != 11) { return 3; }
+        return 0;
+    }
+}
+
+namespace witness_unused_default {
+    fn operation() -> i32 | bool { return true; }
+    fn witness(i32 argc, char** argv) -> i32 {
+        operation() ?? {
+            default err: return unknown_name;
+            case i32: return 1;
+            case bool: return 0;
+        };
+    }
+}
+
+namespace witness_combined_result_propagation {
+    class Problem {}
+    fn source(i32 n) -> i32 | bool ! Problem { if (n == 0) { return (i32)7; } if (n == 1) { return true; } raise Problem(); }
+    fn forward(i32 n) -> i32 ! var { return source(n) ?? { case i32 value: yield value; case bool value: if (value) { yield (i32)9; } yield (i32)0; }; }
+    fn witness(i32 argc, char** argv) -> i32 { if ((forward(0) ?? { case Problem: return 1; }) != 7) { return 2; } if ((forward(1) ?? { case Problem: return 3; }) != 9) { return 4; } discard forward(2) ?? { case Problem: return 0; }; return 5; }
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    if (witness_dispatch_branch_sequence::witness(argc, argv) != 0) return 1;
+    if (witness_dispatch_branch_cleanup::witness(argc, argv) != 0) return 2;
+    if (witness_dispatch_void_termination::witness(argc, argv) != 0) return 3;
+    if (witness_default_return::witness(argc, argv) != 0) return 4;
+    if (witness_default_failure::witness(argc, argv) != 0) return 5;
+    if (witness_default_raise::witness(argc, argv) != 0) return 6;
+    if (witness_unused_default::witness(argc, argv) != 0) return 7;
+    if (witness_combined_result_propagation::witness(argc, argv) != 0) return 8;
+    return 0;
+}

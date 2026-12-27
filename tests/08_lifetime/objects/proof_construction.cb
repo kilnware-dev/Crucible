@@ -1,0 +1,150 @@
+// Grouped runtime witnesses: each check is independent; retain the original
+// cases as finer-grained diagnostics if this witness fails.
+namespace witness_constructor_explicit_default {
+    class Item {
+        i32 n;
+        fn Item(i32 n) { this.n = n; }
+        fn Item() = default;
+    }
+    fn witness(i32 argc, char** argv) -> i32 {
+        Item value;
+        if (value.n != 0) { return 1; }
+        Item supplied(42);
+        if (supplied.n != 42) { return 2; }
+        Item expression = Item();
+        if (expression.n != 0) { return 3; }
+        return 0;
+    }
+}
+
+namespace witness_constructor_generated_copy {
+    class Value { i32 n; fn Value() { this.n = 7; } }
+    fn witness(i32 argc, char** argv) -> i32 { Value a; Value b(a); var c = b; return c.n - 7; }
+}
+
+namespace witness_generated_explicit_copy {
+    class Point { i32 x; i32 y; }
+    class Aggregate { Point point; i32[2] values; }
+    fn witness(i32 argc, char** argv) -> i32 {
+        Aggregate original;
+        mut Point& original_point = original.point;
+        original_point.x = 7;
+        original.values[1] = 9;
+        Aggregate copied(original);
+        mut Point& copied_point = copied.point;
+        if (copied_point.x != 7) { return 1; }
+        if (copied.values[1] != 9) { return 1; }
+        copied_point.x = 11;
+        if (original_point.x != 7) { return 2; }
+        var other = Point(original.point);
+        if (other.x != 7) { return 3; }
+        return 0;
+    }
+}
+
+namespace witness_custom_explicit_copy {
+    class Value {
+        i32 n;
+        fn Value(i32 n) { this.n = n; }
+        fn Value(Value& source) { this.n = source.n + 1; }
+    }
+    fn witness(i32 argc, char** argv) -> i32 {
+        var a = Value(7);
+        Value b(a);
+        var c = Value(b);
+        if (b.n != 8 || c.n != 9 || a.n != 7) { return 1; }
+        return 0;
+    }
+}
+
+namespace witness_custom_implicit_copy {
+    mut i32 destroyed = 0;
+    class Value {
+        i32 n;
+        fn Value() = default;
+        implicit fn Value(Value& source) { this.n = source.n + 1; }
+        fn ~Value() { destroyed = destroyed + 1; }
+    }
+    fn by_value(Value value) -> i32 { return value.n; }
+    fn copy(Value& value) -> Value { return value; }
+    fn witness(i32 argc, char** argv) -> i32 {
+        Value a;
+        a.n = 3;
+        var b = a;
+        if (b.n != 4 || by_value(b) != 5) { return 1; }
+        var c = copy(b);
+        if (c.n != 5) { return 2; }
+        return 0;
+    }
+}
+
+namespace witness_defaulted_copy {
+    class Value {
+        i32 n;
+        fn Value() = default;
+        fn Value(Value& source) = default;
+    }
+    fn witness(i32 argc, char** argv) -> i32 {
+        Value a;
+        a.n = 7;
+        Value b(a);
+        return b.n - 7;
+    }
+}
+
+namespace witness_defaulted_move {
+    class Value {
+        i32 n;
+        fn Value() = default;
+        fn Value(Value$ source) = default;
+    }
+    fn witness(i32 argc, char** argv) -> i32 {
+        Value a;
+        a.n = 7;
+        Value b($a);
+        var c = Value($b);
+        return c.n - 7;
+    }
+}
+
+namespace witness_destructor_defaulted_copy {
+    class Value {
+        i32 n;
+        fn Value() = default;
+        fn Value(Value& source) = default;
+        fn ~Value() {}
+    }
+    fn witness(i32 argc, char** argv) -> i32 {
+        Value a;
+        a.n = 12;
+        Value b(a);
+        return b.n - 12;
+    }
+}
+
+namespace witness_tagged_copy_move {
+    using Choice = i32 | bool;
+    fn choose() -> Choice { return (i32)7; }
+    fn witness(i32 argc, char** argv) -> i32 {
+        var a = choose();
+        Choice b(a);
+        var c = $b;
+        c ?? {
+            case i32 value: return value - 7;
+            case bool value: return 1;
+        };
+    }
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    if (witness_constructor_explicit_default::witness(argc, argv) != 0) return 1;
+    if (witness_constructor_generated_copy::witness(argc, argv) != 0) return 2;
+    if (witness_generated_explicit_copy::witness(argc, argv) != 0) return 3;
+    if (witness_custom_explicit_copy::witness(argc, argv) != 0) return 4;
+    if (witness_custom_implicit_copy::witness(argc, argv) != 0) return 5;
+    if (witness_defaulted_copy::witness(argc, argv) != 0) return 6;
+    if (witness_defaulted_move::witness(argc, argv) != 0) return 7;
+    if (witness_destructor_defaulted_copy::witness(argc, argv) != 0) return 8;
+    if (witness_tagged_copy_move::witness(argc, argv) != 0) return 9;
+    return 0;
+}

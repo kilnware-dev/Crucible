@@ -1,96 +1,120 @@
 [empty_subobject_lifetimes]
+proofs = ["empty-complete-class-size", "empty-class-subobject-lifetimes"]
 source = "empty_subobject_lifetimes.cb"
 run = { exit = 0 }
 
 [destruction_responsibility_join]
+proofs = ["relocation-responsibility-join"]
 source = "destruction_responsibility_join.cb"
 reject = "CAT1006"
 
 [relocated_identity_join]
+proofs = ["relocation-responsibility-join"]
 source = "relocated_identity_join.cb"
 reject = "CAT1006"
 
 [relocated_identity_use]
+proofs = ["direct-relocated-binding-unusable"]
 source = "relocated_identity_use.cb"
 reject = "CAT1006"
 
 [responsibility_order]
+proofs = ["temporary-parameter-responsibility-order"]
 source = "responsibility_order.cb"
 run = { exit = 0, stdout = "consume\nfirst\nsecond\nafter\n" }
 
 [base_member_destruction_order]
+proofs = ["class-subobject-destruction-order"]
 source = "base_member_destruction_order.cb"
 run = { exit = 0, stdout = "owner\nsecond\nfirst\nbase\nafter\n" }
 
 [responsibility_transfer]
+proofs = ["identity-relinquishment-existing-storage"]
 source = "responsibility_transfer.cb"
 run = { exit = 0, stdout = "consume\ndestroy\nafter\n" }
 
 [explicit_discharge]
+proofs = ["explicit-destruction-discharges"]
 source = "explicit_discharge.cb"
 run = { exit = 0, stdout = "destroy\nafter explicit\nafter scope\n" }
 
 [member_order]
+proofs = ["class-subobject-destruction-order"]
 source = "member_order.cb"
 run = { exit = 0, stdout = "owner\nsecond\nfirst\n" }
 
 [array_order]
+proofs = ["array-element-destruction-order"]
 source = "array_order.cb"
 run = { exit = 0, stdout = "three\ntwo\none\n" }
 
 [temporary_cleanup]
+proofs = ["temporary-full-expression-cleanup"]
 source = "temporary_cleanup.cb"
 run = { exit = 0, stdout = "inspect\ndestroy\nafter\n" }
 
 [abandonment]
+proofs = ["recursive-abandonment-no-destructors"]
 source = "abandonment.cb"
 run = { exit = 0, stdout = "after\n" }
 
 [surviving_subobjects]
+proofs = ["lifetime-invalidated-pointer-copy"]
 source = "surviving_subobjects.cb"
 run = { exit = 0, stdout = "abandoned\n" }
 
 [member_relocation]
+proofs = ["member-relocation-distinct-storage", "member-relocation-enclosing-live"]
 source = "member_relocation.cb"
 run = { exit = 0, stdout = "move distinct\ndestroy 11\ndestroy 11\nrestored\ndestroy 11\n" }
 
 [abandon_non_reference]
+proofs = ["abandon-requires-temporary-reference"]
 source = "abandon_non_reference.cb"
 reject = "CAT1006"
 
 [member_consumption]
+proofs = ["by-value-relinquishment-initialization"]
 source = "member_consumption.cb"
 run = { exit = 0, stdout = "accept\ndestroy\nafter\n" }
 
 [conditional_discharge]
+proofs = ["explicit-destruction-discharges"]
 source = "conditional_discharge.cb"
 run = { exit = 0, stdout = "destroy\nleaving\nleaving\ndestroy\n" }
 
 [multidimensional_array]
+proofs = ["multidimensional-array-size"]
 source = "multidimensional_array.cb"
 run = { exit = 0 }
 
 [array_zero_bound]
+proofs = ["array-zero-elements"]
 source = "array_zero_bound.cb"
 run = { exit = 0, stdout = "" }
 
 [implicit_member_copy]
+proofs = ["destructor-suppresses-generated-copy"]
 source = "implicit_member_copy.cb"
 reject = "CAT1006"
 
 [implicit_free_copy]
+proofs = ["destructor-suppresses-generated-copy"]
 source = "implicit_free_copy.cb"
 reject = "CAT1006"
 
 [explicit_free_transfer]
+proofs = ["by-value-relinquishment-initialization"]
 source = "explicit_free_transfer.cb"
 run = { exit = 0, stdout = "accept\ndestroy\nafter\n" }
 
 [constructor_no_default]
+proofs = ["default-suppression-local"]
 source = "constructor_no_default.cb"
 reject = { code = "CAT1006", message = "constructor" }
 
 [constructor_explicit_default]
+proofs = ["explicit-default-initialization"]
 source = "constructor_explicit_default.cb"
 run = { exit = 0 }
 
@@ -107,78 +131,97 @@ source = "constructor_private_defaulted.cb"
 reject = "CAT1006"
 
 [constructor_deleted_default]
+proofs = ["deleted-default-constructor-selection"]
 source = "constructor_deleted_default.cb"
 reject = "CAT1006"
 
 [constructor_member_no_default]
+proofs = ["default-constructor-unavailable-member"]
 source = "constructor_member_no_default.cb"
 reject = "CAT1006"
 
 [program_storage]
+proofs = ["program-storage-persistent-identity", "program-storage-initialization-order", "program-storage-termination-order", "shared-block-lazy-once"]
 source = "program_storage.cb"
 run = { exit = 0, stdout = "global constructed\nclass constructed\nmain\nlocal constructed\nmain done\nlocal destroyed\nclass destroyed\nglobal destroyed\n" }
 
 [shared_lazy]
+proofs = ["shared-block-lazy-once"]
 source = "shared_lazy.cb"
 run = { exit = 0, stdout = "" }
 
 [shared_private]
+proofs = ["shared-private-unqualified-access"]
 source = "shared_private.cb"
 reject = "CAT1006"
 
 [global_duplicate]
+proofs = ["duplicate-global-definition"]
 source = "global_duplicate.cb"
 reject = "CAT1006"
 
 [global_pointer]
+proofs = ["namespace-storage-null-value"]
 source = "global_pointer.cb"
 run = { exit = 0 }
 
 [shared_retry]
+proofs = ["program-storage-termination-order", "shared-block-retry-after-failure"]
 source = "shared_retry.cb"
 run = { exit = 0, stdout = "attempt\nattempt\nconstructed\nmain done\ndestroyed\n" }
 
 [global_initialization]
+proofs = ["program-storage-initialization-order"]
 source = "global_initialization.cb"
 run = { exit = 0 }
 
 [generated_explicit_copy]
+proofs = ["generated-copy-nested-array", "copy-source-remains-live"]
 source = "generated_explicit_copy.cb"
 run = { exit = 0 }
 
 [custom_explicit_copy]
+proofs = ["unmarked-explicit-copy", "copy-source-remains-live"]
 source = "custom_explicit_copy.cb"
 run = { exit = 0 }
 
 [constructor_generated_copy]
+proofs = ["unrelated-constructor-copy-preserved"]
 source = "constructor_generated_copy.cb"
 run = { exit = 0 }
 
 [destructor_no_copy]
+proofs = ["destructor-suppresses-generated-copy"]
 source = "destructor_no_copy.cb"
 reject = "CAT1006"
 
 [member_deleted_copy]
+proofs = ["required-subobject-copy-unavailable"]
 source = "member_deleted_copy.cb"
 reject = "CAT1006"
 
 [defaulted_copy]
+proofs = ["unmarked-explicit-copy"]
 source = "defaulted_copy.cb"
 run = { exit = 0 }
 
 [defaulted_move]
+proofs = ["defaulted-move-constructor"]
 source = "defaulted_move.cb"
 run = { exit = 0 }
 
 [deleted_move]
+proofs = ["deleted-move-no-copy-fallback"]
 source = "deleted_move.cb"
 reject = "CAT1006"
 
 [nontrivial_copy_inferred]
+proofs = ["destructor-suppresses-generated-copy"]
 source = "nontrivial_copy_inferred.cb"
 reject = "CAT1006"
 
 [nontrivial_copy_return]
+proofs = ["destructor-suppresses-generated-copy"]
 source = "nontrivial_copy_return.cb"
 reject = "CAT1006"
 
@@ -187,58 +230,72 @@ source = "nontrivial_copy_assignment.cb"
 reject = "CAT1006"
 
 [recursive_copy_rejected]
+proofs = ["required-subobject-copy-unavailable"]
 source = "recursive_copy_rejected.cb"
 reject = "CAT1006"
 
 [tagged_copy_move]
+proofs = ["tagged-copy-move-value-preservation"]
 source = "tagged_copy_move.cb"
 run = { exit = 0 }
 
 [custom_implicit_copy]
+proofs = ["implicit-user-copy-use"]
 source = "custom_implicit_copy.cb"
 run = { exit = 0 }
 
 [destructor_defaulted_copy]
+proofs = ["unmarked-explicit-copy", "defaulted-copy-owner-opt-in"]
 source = "destructor_defaulted_copy.cb"
 run = { exit = 0 }
 
 [nested_array_abandonment]
+proofs = ["recursive-abandonment-no-destructors"]
 source = "nested_array_abandonment.cb"
 run = { exit = 0, stdout = "after\n" }
 
 [move_before_abandon]
+proofs = ["extracted-array-object-survives-abandon"]
 source = "move_before_abandon.cb"
 run = { exit = 0 }
 
 [abandoned_array_use]
+proofs = ["direct-relocated-binding-unusable"]
 source = "abandoned_array_use.cb"
 reject = "CAT1006"
 
 [destructor_failure_escape]
+proofs = ["destructor-failure-handling"]
 source = "destructor_failure_escape.cb"
 reject = "CAT1006"
 
 [destructor_handled_failure]
+proofs = ["destructor-failure-handling"]
 source = "destructor_handled_failure.cb"
 run = { exit = 0 }
 
 [standalone_relinquishment_not_move]
+proofs = ["remaining-scope-cleanup-order", "relinquishment-without-move"]
 source = "standalone_relinquishment_not_move.cb"
 run = { exit = 0 }
 
 [owning_array_move_before_abandon]
+proofs = ["extracted-array-object-survives-abandon"]
 source = "owning_array_move_before_abandon.cb"
 run = { exit = 0 }
 
 [discard_result_active_payload]
+proofs = ["tagged-active-payload-destruction"]
 source = "discard_result.cb"
 run = { exit = 0, stdout = "first\nsecond\ndone\n" }
 
 [reconstructed_member_order]
+proofs = ["reconstructed-member-order"]
 source = "reconstructed_member_order.cb"
 run = { exit = 0 }
 
 [global_fallible_success]
+proofs = ["program-initializer-fallible-success"]
 source = "global_fallible_success.cb"
 run = { exit = 0 }
 
@@ -261,3 +318,23 @@ reject = { code = "CAT1006", message = "unused relocation result" }
 proofs = ["explicit-relocation-discard"]
 source = "for_iteration_relocation_requires_discard.cb"
 reject = { code = "CAT1006", message = "unused relocation result" }
+
+[proof_cleanup]
+proofs = ["temporary-parameter-responsibility-order", "identity-relinquishment-existing-storage", "explicit-destruction-discharges", "remaining-scope-cleanup-order", "class-subobject-destruction-order", "array-element-destruction-order", "temporary-full-expression-cleanup", "relinquishment-without-move", "recursive-abandonment-no-destructors", "tagged-active-payload-destruction", "destructor-failure-handling", "by-value-relinquishment-initialization"]
+source = "proof_cleanup.cb"
+run = { exit = 0, stdout = "consume\nfirst\nsecond\nafter\nconsume\ndestroy\nafter\ndestroy\nleaving\nleaving\ndestroy\nowner\nsecond\nfirst\nbase\nafter\nthree\ntwo\none\ninspect\ndestroy\nafter\nafter\nfirst\nsecond\ndone\naccept\ndestroy\nafter\naccept\ndestroy\nafter\n" }
+
+[proof_relocation]
+proofs = ["member-relocation-distinct-storage", "member-relocation-enclosing-live", "reconstructed-member-order", "extracted-array-object-survives-abandon", "empty-complete-class-size", "empty-class-subobject-lifetimes", "lifetime-invalidated-pointer-copy"]
+source = "proof_relocation.cb"
+run = { exit = 0, stdout = "move distinct\ndestroy 11\ndestroy 11\nrestored\ndestroy 11\nabandoned\n" }
+
+[proof_construction]
+proofs = ["generated-copy-nested-array", "unrelated-constructor-copy-preserved", "unmarked-explicit-copy", "copy-source-remains-live", "implicit-user-copy-use", "defaulted-copy-owner-opt-in", "defaulted-move-constructor", "tagged-copy-move-value-preservation", "explicit-default-initialization"]
+source = "proof_construction.cb"
+run = { exit = 0, stdout = "" }
+
+[proof_storage]
+proofs = ["program-storage-persistent-identity", "program-storage-initialization-order", "program-storage-termination-order", "shared-block-lazy-once", "shared-block-retry-after-failure", "program-initializer-fallible-success"]
+source = "proof_storage.cb"
+run = { exit = 0, stdout = "global constructed\nclass constructed\nmain\nlocal constructed\nmain done\nattempt\nattempt\nconstructed\nmain done\ndestroyed\nlocal destroyed\nclass destroyed\nglobal destroyed\n" }

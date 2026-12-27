@@ -1,128 +1,160 @@
 [dispatch_branch_sequence]
+proofs = ["dispatch-branch-local-scopes"]
 source = "dispatch_branch_sequence.cb"
 run = { exit = 0 }
 
 [dispatch_implicit_next]
+proofs = ["dispatch-explicit-branch-exit"]
 source = "dispatch_implicit_next.cb"
 reject = "CAT1006"
 
 [dispatch_implicit_end]
+proofs = ["dispatch-explicit-branch-exit"]
 source = "dispatch_implicit_end.cb"
 reject = "CAT1006"
 
 [dispatch_nested_break]
+proofs = ["dispatch-explicit-branch-exit"]
 source = "dispatch_nested_break.cb"
 reject = "CAT1006"
 
 [dispatch_conditional_completion]
+proofs = ["dispatch-explicit-branch-exit"]
 source = "dispatch_conditional_completion.cb"
 reject = "CAT1006"
 
 [dispatch_branch_cleanup]
+proofs = ["dispatch-yield-cleans-locals"]
 source = "dispatch_branch_cleanup.cb"
 run = { exit = 0, stdout = "handler\nlocal\nafter\n" }
 
 [dispatch_void_termination]
+proofs = ["dispatch-explicit-branch-exit"]
 source = "dispatch_void_termination.cb"
 run = { exit = 0 }
 
 [partial_construction_cleanup]
+proofs = ["failed-construction-subobject-cleanup"]
 source = "partial_construction_cleanup.cb"
 run = { exit = 0, stdout = "second\nfirst\n" }
 
 [cleanup_before_dispatch]
+proofs = ["failed-construction-subobject-cleanup", "failed-construction-cleanup-before-handler"]
 source = "cleanup_before_dispatch.cb"
 run = { exit = 0, stdout = "second\nfirst\nhandler\n" }
 
 [construction_failure_propagation]
+proofs = ["typed-construction-failure-propagation"]
 source = "construction_failure_propagation.cb"
 run = { exit = 0, stdout = "second\nfirst\n" }
 
 [fallible_move]
+proofs = ["failed-user-move-cleanup"]
 source = "fallible_move.cb"
 run = { exit = 0, stdout = "source destroyed\nhandled\n" }
 
 [typed_construction]
+proofs = ["failed-construction-subobject-cleanup", "failed-construction-cleanup-before-handler", "typed-construction-failure-propagation"]
 source = "typed_construction.cb"
 run = { exit = 0, stdout = "second\nfirst\nhandler\n" }
 
 [owning_constructor_payload]
+proofs = ["raised-payload-designation-preserved", "constructor-direct-destination-dispatch"]
 source = "owning_constructor_payload.cb"
 run = { exit = 0, stdout = "direct handler\npayload destroyed\ninferred handler\npayload destroyed\npropagated handler\npayload destroyed\nowner destroyed\nowner destroyed\n" }
 
 [payload_copy_move]
+proofs = ["raise-payload-copy-move-selection"]
 source = "payload_copy_move.cb"
 run = { exit = 0, stdout = "copy\ndestroy\ndestroy\nmove\ndestroy\ndestroy\n" }
 
 [unbraced_constructor]
+proofs = ["raised-payload-designation-preserved", "constructor-direct-destination-dispatch"]
 source = "unbraced_constructor.cb"
 run = { exit = 0, stdout = "inferred\ndestroy\ndirect\ndestroy\nyield\ndestroy\n" }
 
 [combined_result_propagation]
+proofs = ["dispatch-unmatched-raised-propagation"]
 source = "combined_result_propagation.cb"
 run = { exit = 0 }
 
 [combined_missing_ordinary]
+proofs = ["dispatch-ordinary-exhaustive"]
 source = "combined_missing_ordinary.cb"
 reject = "CAT1006"
 
 [combined_incompatible_failure]
+proofs = ["dispatch-unmatched-raised-propagation"]
 source = "combined_incompatible_failure.cb"
 reject = "CAT1006"
 
 [separate_channel_defaults]
+proofs = ["channel-defaults"]
 source = "separate_channel_defaults.cb"
 run = { exit = 0 }
 
 [overlapping_channel_defaults]
+proofs = ["dispatch-default-channel-overlap"]
 source = "overlapping_channel_defaults.cb"
 reject = "CAT1006"
 
 [failure_payload_construction_fails]
+proofs = ["raise-payload-construction-failure"]
 source = "failure_payload_construction_fails.cb"
 run = { exit = 0 }
 
 [array_element_construction_failure]
+proofs = ["failed-construction-subobject-cleanup"]
 source = "array_element_construction_failure.cb"
 run = { exit = 0 }
 
 [raised_payload_relinquishment]
+proofs = ["raised-payload-relinquishment-transfer"]
 source = "raised_payload_relinquishment.cb"
 run = { exit = 0 }
 
 [fallible_move_partial_destination]
+proofs = ["failed-user-move-cleanup"]
 source = "fallible_move_partial_destination.cb"
 run = { exit = 0 }
 
 [fallible_move_partial_source]
+proofs = ["failed-generated-move-cleanup"]
 source = "fallible_move_partial_source.cb"
 run = { exit = 0 }
 
 [dispatch_typed_default_return]
+proofs = ["dispatch-default-instantiates-covered-types"]
 source = "default_return.cb"
 run = { exit = 0 }
 
 [dispatch_default_invalid_instantiation]
+proofs = ["dispatch-default-invalid-instantiation"]
 source = "default_unhandled.cb"
 reject = "CAT1006"
 
 [dispatch_default_void_binding]
+proofs = ["dispatch-default-invalid-instantiation"]
 source = "default_void.cb"
 reject = "CAT1006"
 
 [dispatch_duplicate_default]
+proofs = ["dispatch-default-channel-overlap"]
 source = "duplicate_default.cb"
 reject = "CAT1006"
 
 [dispatch_unused_default]
+proofs = ["dispatch-default-instantiates-covered-types"]
 source = "unused_default.cb"
 run = { exit = 0 }
 
 [dispatch_typed_default_failure]
+proofs = ["dispatch-default-instantiates-covered-types"]
 source = "default_failure.cb"
 run = { exit = 0 }
 
 [dispatch_typed_default_raise]
+proofs = ["dispatch-default-instantiates-covered-types"]
 source = "default_raise.cb"
 run = { exit = 0 }
 
@@ -147,6 +179,7 @@ source = "shared_payload_unhandled.cb"
 reject = { code = "CAT1006", message = "unhandled raised failure requires compound dispatch or a declared failure type" }
 
 [shared_payload_duplicate_failure]
+proofs = ["duplicate-raised-interface-type"]
 source = "shared_payload_duplicate_failure.cb"
 reject = "CAT1006"
 
@@ -158,3 +191,13 @@ reject = "CAT1006"
 proofs = ["shared-typed-case", "shared-type-interface", "channel-defaults"]
 source = "proof_smoke.cb"
 run = { exit = 0 }
+
+[proof_branches]
+proofs = ["dispatch-branch-local-scopes", "dispatch-explicit-branch-exit", "dispatch-yield-cleans-locals", "dispatch-default-instantiates-covered-types", "dispatch-unmatched-raised-propagation"]
+source = "proof_branches.cb"
+run = { exit = 0, stdout = "handler\nlocal\nafter\n" }
+
+[proof_failed_construction]
+proofs = ["failed-construction-subobject-cleanup", "failed-construction-cleanup-before-handler", "typed-construction-failure-propagation", "failed-user-move-cleanup", "failed-generated-move-cleanup", "raise-payload-construction-failure", "raise-payload-copy-move-selection", "raised-payload-designation-preserved", "constructor-direct-destination-dispatch", "raised-payload-relinquishment-transfer"]
+source = "proof_failed_construction.cb"
+run = { exit = 0, stdout = "second\nfirst\nhandler\nsecond\nfirst\ncopy\ndestroy\ndestroy\nmove\ndestroy\ndestroy\ndirect handler\npayload destroyed\ninferred handler\npayload destroyed\npropagated handler\npayload destroyed\nowner destroyed\nowner destroyed\ninferred\ndestroy\ndirect\ndestroy\nyield\ndestroy\n" }
