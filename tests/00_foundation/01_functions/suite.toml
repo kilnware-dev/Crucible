@@ -1,4 +1,5 @@
 [entry_point]
+proofs = ["entry-signature"]
 source = "entry_point.cb"
 run = { exit = 0 }
 
@@ -35,12 +36,14 @@ source = "missing_return_operand/main.cb"
 reject = "CAT1006"
 
 [entry_missing_arguments]
+proofs = ["entry-signature"]
 source = "entry_missing_arguments.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "executable entry point must be fn main(i32, char**) -> i32 without a failure declaration" }
 
 [entry_wrong_argument_type]
+proofs = ["entry-signature"]
 source = "entry_wrong_argument_type.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "executable entry point must be fn main(i32, char**) -> i32 without a failure declaration" }
 
 [entry_missing_definition]
 source = "entry_missing_definition.cb"

@@ -15,6 +15,7 @@ import tomllib
 
 from shell_runner import STATUS, run_shell
 from process_runner import exit_description, run_process
+import proofs
 
 ROOT = Path(__file__).resolve().parent
 
@@ -33,7 +34,7 @@ def load_suites(root):
         prefix = suite.parent.relative_to(root).as_posix()
         for name, case in data.items():
             label = f"{prefix}/{name}" if prefix != "." else name
-            if not isinstance(case, dict) or set(case) - {"source", "compile", "run", "reject", "platforms", "basis", "source-paths"}:
+            if not isinstance(case, dict) or set(case) - {"source", "compile", "run", "reject", "platforms", "basis", "source-paths", "proofs"}:
                 raise TestError(f"{label}: expected a test table with known fields")
             source = case.get("source")
             if not isinstance(source, str) or not source or Path(source).is_absolute():
@@ -77,7 +78,12 @@ def load_suites(root):
             if (len(source_paths) != len(set(source_paths)) or
                 any(not path.is_dir() or not path.is_relative_to(root.parent.resolve()) for path in source_paths)):
                 raise TestError(f"{label}: source-paths must identify distinct existing directories in the repository")
-            cases.append((label, source_path, kind, expectation, tuple(platforms), basis, tuple(source_paths)))
+            claim_ids = case.get("proofs", [])
+            if (not isinstance(claim_ids, list) or
+                any(not isinstance(key, str) or not proofs.CLAIM_ID.fullmatch(key) for key in claim_ids) or
+                len(claim_ids) != len(set(claim_ids)) or ("proofs" in case and not claim_ids)):
+                raise TestError(f"{label}: proofs must be a nonempty list of distinct claim IDs")
+            cases.append((label, source_path, kind, expectation, tuple(platforms), basis, tuple(source_paths), tuple(claim_ids)))
     return cases
 
 
@@ -213,7 +219,7 @@ def run_worker(compiler, case, work, timeout):
         return str(exc)
 
 
-def run_cases(compiler, cases, root, timeout, jobs):
+def run_cases(compiler, cases, root, timeout, jobs, failed_ids=None):
     failures = 0
     # Numbered top-level groups form execution stages. Finish a stage before
     # scheduling the next one, while keeping independent cases parallel.
@@ -233,6 +239,8 @@ def run_cases(compiler, cases, root, timeout, jobs):
                     print(f"PASS {label}", flush=True)
                 else:
                     failures += 1
+                    if failed_ids is not None:
+                        failed_ids.add(label)
                     print(f"FAIL {label}: {error}", file=sys.stderr, flush=True)
     return failures
 
@@ -243,6 +251,11 @@ def main(argv=None):
     parser.add_argument("--conformance-only", action="store_true", help="exclude implementation regressions and draft expectations")
     parser.add_argument("--include-drafts", action="store_true", help="also run unresolved draft expectations")
     parser.add_argument("--compiler", type=Path, help="path to compiler executable")
+    parser.add_argument("--quick", action="store_true", help="run reviewed smoke witnesses; drill down on failed claims")
+    parser.add_argument("--proof", help="select all tests mapped to one reviewed claim ID")
+    parser.add_argument("--proof-report", action="store_true", help="report reviewed claim coverage and unmapped tests, then exit")
+    parser.add_argument("--require-proofs", action="store_true", help="fail if any selected conformance test has no reviewed claim (audit only without --compiler)")
+    parser.add_argument("--spec", type=Path, help="Cinnabar repository or docs/spec directory for provision-anchor validation")
     parser.add_argument("--suite", help="suite or stage path relative to tests (use . for all stages)")
     parser.add_argument("--test", help="full test ID, relative to tests")
     parser.add_argument("--timeout", type=float, default=30, help="seconds per compiler or program invocation")
@@ -253,10 +266,19 @@ def main(argv=None):
         parser.error("--jobs must be positive")
     if not 0 < args.timeout < float("inf"):
         parser.error("--timeout must be a positive finite number")
-    if not args.list and args.compiler is None:
+    if not args.list and not args.proof_report and not args.require_proofs and args.compiler is None:
         parser.error("--compiler is required unless --list is used")
     try:
         cases = load_suites(ROOT)
+        catalog = proofs.load_claims(ROOT / "proofs.toml", cases)
+        adjacent_spec = ROOT.parent.parent / "Cinnabar"
+        spec = args.spec or (adjacent_spec if (adjacent_spec / "docs/spec/sections").is_dir() else None)
+        if spec is not None:
+            proofs.validate_anchors(catalog, spec)
+        if args.proof:
+            if args.proof not in catalog:
+                raise TestError(f"unknown proof claim: {args.proof}")
+            cases = [case for case in cases if args.proof in proofs.case_claims(case)]
         if args.suite is not None:
             if args.suite != ".":
                 prefix = args.suite.rstrip("/") + "/"
@@ -273,7 +295,21 @@ def main(argv=None):
             raise TestError("no tests found or selected")
         if args.conformance_only:
             cases = [case for case in cases if case[5] == "conformance"]
-        if args.list:
+        if args.require_proofs:
+            unmapped = [case[0] for case in cases if case[5] == "conformance" and not proofs.case_claims(case)]
+            if unmapped:
+                proofs.report(cases, catalog)
+                for label in unmapped:
+                    print(f"UNMAPPED {label}", file=sys.stderr)
+                raise TestError(f"{len(unmapped)} selected conformance tests lack reviewed claims")
+            if spec is None:
+                raise TestError("strict proof audit requires provision-anchor validation; pass --spec")
+        if args.proof_report or (args.require_proofs and args.compiler is None and not args.list):
+            proofs.report(cases, catalog)
+            if spec is None:
+                print("Provision anchors not verified; pass --spec <Cinnabar repository>.")
+            return 0
+        if args.list and not args.quick:
             for case in cases:
                 print(case[0])
             return 0
@@ -281,12 +317,34 @@ def main(argv=None):
         cases = []
         for case in selected:
             if case[5] == "draft" and not args.include_drafts:
-                print(f"SKIP {case[0]}: unresolved draft expectation (use --include-drafts)")
+                if not args.list:
+                    print(f"SKIP {case[0]}: unresolved draft expectation (use --include-drafts)")
             elif case[4] and sys.platform not in case[4]:
-                print(f"SKIP {case[0]}: requires {', '.join(case[4])}")
+                if not args.list:
+                    print(f"SKIP {case[0]}: requires {', '.join(case[4])}")
             else:
                 cases.append(case)
         skipped = len(selected) - len(cases)
+        if args.quick:
+            eligible = cases
+            cases, missing = proofs.select_quick(eligible, catalog)
+            if not args.list:
+                proofs.report(eligible, catalog)
+                if spec is None:
+                    print("Provision anchors not verified; pass --spec <Cinnabar repository>.")
+                for key, ids in missing.items():
+                    print(f"INCOMPLETE {key}: witnesses excluded by selection/platform: {', '.join(ids)}")
+                print(f"Quick: {len(cases)} smoke witnesses of {len(eligible)} eligible tests; "
+                      "full suite remains required.")
+            if missing and args.list:
+                for key, ids in missing.items():
+                    print(f"INCOMPLETE {key}: {', '.join(ids)}", file=sys.stderr)
+            if not cases:
+                raise TestError("no reviewed quick witnesses in selection")
+            if args.list:
+                for case in cases:
+                    print(case[0])
+                return 1 if missing else 0
         if not cases:
             print(f"0 passed, 0 failed, {skipped} skipped")
             return 0
@@ -294,10 +352,29 @@ def main(argv=None):
         if not compiler.is_file():
             raise TestError(f"compiler does not exist: {compiler}")
         with tempfile.TemporaryDirectory(prefix="crucible-tests-") as temp:
-            failures = run_cases(compiler, cases, Path(temp), args.timeout, args.jobs)
+            if args.quick:
+                failed_ids = set()
+                smoke_root = Path(temp) / "smoke"
+                smoke_root.mkdir()
+                failures = run_cases(compiler, cases, smoke_root, args.timeout, args.jobs, failed_ids)
+                if failed_ids:
+                    failed_claims, finer = proofs.drill_down(eligible, cases, failed_ids)
+                    for key in sorted(failed_claims):
+                        print(f"DRILL {key} [{catalog[key].anchor}]: {catalog[key].guarantee}", flush=True)
+                    print(f"Running {len(finer)} additional mapped tests", flush=True)
+                    if finer:
+                        detail_root = Path(temp) / "detail"
+                        detail_root.mkdir()
+                        failures += run_cases(compiler, finer, detail_root, args.timeout, args.jobs)
+                        cases = cases + finer
+                skipped += len(eligible) - len(cases)
+                if missing:
+                    print("Quick evidence incomplete; run a full suite or --proof selection.")
+            else:
+                failures = run_cases(compiler, cases, Path(temp), args.timeout, args.jobs)
         print(f"{len(cases) - failures} passed, {failures} failed, {skipped} skipped")
-        return 1 if failures else 0
-    except TestError as exc:
+        return 1 if failures or (args.quick and missing) else 0
+    except (TestError, proofs.ProofError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 

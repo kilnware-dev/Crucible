@@ -1,12 +1,15 @@
 [arguments]
+proofs = ["list-call-order", "list-empty-access", "list-one-contextual-argument", "call-argument-order", "list-direct-construction"]
 source = "arguments.cb"
 run = { exit = 0 }
 
 [lifetime]
+proofs = ["list-normal-lifetime", "list-object-identity"]
 source = "lifetime.cb"
 run = { exit = 0 }
 
 [failure_cleanup]
+proofs = ["list-failed-cleanup"]
 source = "failure_cleanup.cb"
 run = { exit = 0 }
 
@@ -15,8 +18,9 @@ source = "wrong_element.cb"
 reject = "CAT1006"
 
 [readonly]
+proofs = ["list-readonly"]
 source = "readonly.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "assignment through immutable designation" }
 
 [bare_class_init]
 source = "bare_class_init.cb"
@@ -27,18 +31,22 @@ source = "ambiguous.cb"
 reject = "CAT1008"
 
 [contextual_call_selection]
+proofs = ["list-call-order", "list-one-contextual-argument", "call-argument-order", "list-direct-construction"]
 source = "call_selection.cb"
 run = { exit = 0 }
 
 [undeduced_list]
+proofs = ["list-no-type-deduction"]
 source = "undeduced_list.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "no visible overload of 'accept' matches these arguments" }
 
 [repeated_cleanup]
+proofs = ["list-normal-lifetime", "list-failed-cleanup"]
 source = "repeated_cleanup.cb"
 run = { exit = 0 }
 
 [indirect_lambda]
+proofs = ["list-one-contextual-argument", "call-argument-order"]
 source = "indirect_lambda.cb"
 run = { exit = 0 }
 
@@ -59,22 +67,27 @@ source = "reference_elements.cb"
 run = { exit = 0 }
 
 [control_cleanup]
+proofs = ["list-normal-lifetime"]
 source = "control_cleanup.cb"
 run = { exit = 0 }
 
 [return_raise_order]
+proofs = ["list-normal-lifetime"]
 source = "return_raise_order.cb"
 run = { exit = 0 }
 
 [handler_full_expression]
+proofs = ["list-normal-lifetime"]
 source = "handler_full_expression.cb"
 run = { exit = 0 }
 
 [copy_initializer_lifetime]
+proofs = ["list-normal-lifetime"]
 source = "copy_initializer_lifetime.cb"
 run = { exit = 0 }
 
 [yield_lifetime]
+proofs = ["list-normal-lifetime"]
 source = "yield_lifetime.cb"
 run = { exit = 0 }
 
@@ -84,4 +97,9 @@ run = { exit = 0 }
 
 [for_init_lifetime]
 source = "for_init_lifetime.cb"
+run = { exit = 0 }
+
+[proof_smoke]
+proofs = ["list-one-contextual-argument", "list-call-order", "list-empty-access", "list-normal-lifetime", "list-failed-cleanup", "call-argument-order", "list-direct-construction", "list-object-identity"]
+source = "proof_smoke.cb"
 run = { exit = 0 }

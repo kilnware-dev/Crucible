@@ -1,0 +1,87 @@
+# Reviewed observable claims, each anchored to one stable normative provision.
+# Smoke lists are explicit witnesses (not universal proofs of a provision).
+[claims.entry-signature]
+anchor = "prov:executable-main-signature"
+guarantee = "A global i32 main(i32, char**) is accepted; no-parameter main and i64 first parameter are rejected."
+smoke = ["00_foundation/01_functions/entry_point", "00_foundation/01_functions/entry_missing_arguments", "00_foundation/01_functions/entry_wrong_argument_type"]
+
+[claims.list-one-contextual-argument]
+anchor = "prov:initializer-list-context"
+guarantee = "A braced list supplies one argument contextually typed by an independently established receiving parameter."
+smoke = ["02_values/initializer_lists/proof_smoke"]
+
+[claims.list-no-type-deduction]
+anchor = "prov:initializer-list-context"
+guarantee = "A braced list alone cannot deduce a missing element type."
+smoke = ["02_values/initializer_lists/undeduced_list"]
+
+[claims.list-call-order]
+anchor = "prov:initializer-list-elements"
+guarantee = "Runtime list elements are evaluated in their order of appearance."
+smoke = ["02_values/initializer_lists/proof_smoke"]
+
+[claims.list-normal-lifetime]
+anchor = "prov:initializer-list-elements"
+guarantee = "Initialized backing objects stay live throughout receipt and are destroyed when the receiving full expression completes."
+smoke = ["02_values/initializer_lists/proof_smoke"]
+
+[claims.list-failed-cleanup]
+anchor = "prov:initializer-list-elements"
+guarantee = "A failure while constructing a later element prevents later arguments and the receiving call and destroys previously initialized elements."
+smoke = ["02_values/initializer_lists/proof_smoke"]
+
+[claims.list-readonly]
+anchor = "prov:initializer-list-elements"
+guarantee = "Writing to a backing element through data() is rejected."
+smoke = ["02_values/initializer_lists/readonly"]
+
+[claims.list-empty-access]
+anchor = "prov:initializer-list-access"
+guarantee = "An empty braced list has size zero and null data()."
+smoke = ["02_values/initializer_lists/proof_smoke"]
+
+[claims.shared-type-interface]
+anchor = "prov:function-result-channels"
+guarantee = "Ordinary and raised interfaces may share the same semantic type, with both value-producing paths valid."
+smoke = ["09_failures/dispatch/proof_smoke"]
+
+[claims.shared-typed-case]
+anchor = "prov:compound-dispatch-matching"
+guarantee = "One typed case handles either occurrence of a shared type, yielding the selected payload's value for scalar and tagged ordinary results."
+smoke = ["09_failures/dispatch/proof_smoke"]
+
+[claims.channel-defaults]
+anchor = "prov:compound-dispatch-matching"
+guarantee = "An explicit ordinary default and raised default distinguish occurrences of a shared type."
+smoke = ["09_failures/dispatch/proof_smoke"]
+
+[claims.shared-case-unique]
+anchor = "prov:compound-dispatch-matching"
+guarantee = "Repeating a case type is rejected even when that type occurs in both interfaces."
+smoke = ["09_failures/dispatch/shared_payload_duplicate"]
+
+[claims.raised-channel-propagation]
+anchor = "prov:raised-failure-propagation"
+guarantee = "An unhandled raised value cannot propagate into an enclosing ordinary-only interface of the same type."
+smoke = ["09_failures/dispatch/shared_payload_unhandled"]
+
+[claims.explicit-relocation-discard]
+anchor = "prov:expression-statement-results"
+guarantee = "A bare relocation result is not implicitly discardable as an expression statement, for initializer, or for iteration expression."
+smoke = ["08_lifetime/objects/relocation_requires_discard", "08_lifetime/objects/parenthesized_relocation_requires_discard", "08_lifetime/objects/for_initializer_relocation_requires_discard", "08_lifetime/objects/for_iteration_relocation_requires_discard"]
+
+
+[claims.call-argument-order]
+anchor = "prov:call-evaluation-order"
+guarantee = "Call arguments evaluate once in lexical order, including braced-list arguments."
+smoke = ["02_values/initializer_lists/proof_smoke"]
+
+[claims.list-direct-construction]
+anchor = "prov:initializer-list-context"
+guarantee = "A braced list inside a parenthesized constructor argument list supplies one contextual argument."
+smoke = ["02_values/initializer_lists/proof_smoke"]
+
+[claims.list-object-identity]
+anchor = "prov:initializer-list-elements"
+guarantee = "Materialized backing elements exist at their contiguous storage designations during receipt."
+smoke = ["02_values/initializer_lists/proof_smoke"]

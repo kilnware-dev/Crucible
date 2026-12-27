@@ -127,20 +127,24 @@ source = "default_raise.cb"
 run = { exit = 0 }
 
 [shared_payload]
+proofs = ["shared-typed-case", "shared-type-interface"]
 source = "shared_payload.cb"
 run = { exit = 0 }
 
 [shared_payload_defaults]
+proofs = ["shared-typed-case", "shared-type-interface", "channel-defaults"]
 source = "shared_payload_defaults.cb"
 run = { exit = 0 }
 
 [shared_payload_duplicate]
+proofs = ["shared-case-unique"]
 source = "shared_payload_duplicate.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "result dispatch branch is unknown or duplicated" }
 
 [shared_payload_unhandled]
+proofs = ["raised-channel-propagation"]
 source = "shared_payload_unhandled.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "unhandled raised failure requires compound dispatch or a declared failure type" }
 
 [shared_payload_duplicate_failure]
 source = "shared_payload_duplicate_failure.cb"
@@ -149,3 +153,8 @@ reject = "CAT1006"
 [shared_payload_duplicate_pointer]
 source = "shared_payload_duplicate_pointer.cb"
 reject = "CAT1006"
+
+[proof_smoke]
+proofs = ["shared-typed-case", "shared-type-interface", "channel-defaults"]
+source = "proof_smoke.cb"
+run = { exit = 0 }
