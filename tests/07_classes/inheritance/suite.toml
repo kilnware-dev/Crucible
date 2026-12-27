@@ -1,19 +1,29 @@
 [base_reference_designation]
+proofs = ["derived-reference-existing-base"]
 source = "base_reference_designation.cb"
 run = { exit = 0 }
 
 [leading_override]
+proofs = ["leading-override-virtual-dispatch"]
 source = "leading_override.cb"
 run = { exit = 0 }
 
 [override_without_base]
+proofs = ["override-requires-inherited-virtual"]
 source = "override_without_base.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "override has no matching inherited virtual member" }
 
 [covariant_reference]
+proofs = ["covariant-reference-result"]
 source = "covariant_reference.cb"
 run = { exit = 0 }
 
 [covariant_unrelated_rejected]
+proofs = ["covariant-unrelated-class-rejected"]
 source = "covariant_unrelated_rejected.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "incompatible virtual result type" }
+
+[proof_inheritance]
+proofs = ["derived-reference-existing-base", "leading-override-virtual-dispatch", "covariant-reference-result"]
+source = "proof_inheritance.cb"
+run = { exit = 0 }

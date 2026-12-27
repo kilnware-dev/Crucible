@@ -36,6 +36,7 @@ run = { exit = 0 }
 [core_calls_and_locals]
 source = "core_calls/main.cb"
 run = { exit = 0 }
+proofs = ["namespace-function-forward-lookup"]
 
 [native_forward_declaration]
 proofs = ["ordinary-forward-definition"]

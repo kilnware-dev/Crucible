@@ -105,6 +105,7 @@ source = "narrow_octal_escape_range.cb"
 reject = "CAT1006"
 
 [narrow_string_escapes]
+proofs = ["narrow-string-escape-values", "raw-string-no-escape", "multiline-string-no-escape"]
 source = "narrow_string_escapes.cb"
 run = { exit = 0 }
 

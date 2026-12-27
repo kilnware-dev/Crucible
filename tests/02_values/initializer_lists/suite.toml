@@ -14,8 +14,9 @@ source = "failure_cleanup.cb"
 run = { exit = 0 }
 
 [wrong_element]
+proofs = ["list-context-incompatible-element"]
 source = "wrong_element.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "no visible overload of 'accept' matches these arguments" }
 
 [readonly]
 proofs = ["list-readonly"]
@@ -23,8 +24,9 @@ source = "readonly.cb"
 reject = { code = "CAT1006", message = "assignment through immutable designation" }
 
 [bare_class_init]
+proofs = ["list-no-bare-class-construction"]
 source = "bare_class_init.cb"
-reject = "CAT1007"
+reject = { code = "CAT1007", message = "braced initialization is currently supported for arrays" }
 
 [ambiguous]
 source = "ambiguous.cb"
@@ -51,18 +53,22 @@ source = "indirect_lambda.cb"
 run = { exit = 0 }
 
 [discard_order]
+proofs = ["list-receiver-discard-cleanup", "list-normal-lifetime", "list-call-order"]
 source = "discard_order.cb"
 run = { exit = 0 }
 
 [lambda_capture]
+proofs = ["list-one-contextual-argument"]
 source = "capture.cb"
 run = { exit = 0 }
 
 [pack_elements]
+proofs = ["list-pack-expansion", "list-one-contextual-argument"]
 source = "pack.cb"
 run = { exit = 0 }
 
 [reference_elements]
+proofs = ["list-reference-expression", "list-one-contextual-argument"]
 source = "reference_elements.cb"
 run = { exit = 0 }
 
@@ -92,10 +98,12 @@ source = "yield_lifetime.cb"
 run = { exit = 0 }
 
 [member_init_lifetime]
+proofs = ["list-member-init-cleanup", "list-normal-lifetime"]
 source = "member_init_lifetime.cb"
 run = { exit = 0 }
 
 [for_init_lifetime]
+proofs = ["list-for-init-cleanup", "list-normal-lifetime"]
 source = "for_init_lifetime.cb"
 run = { exit = 0 }
 

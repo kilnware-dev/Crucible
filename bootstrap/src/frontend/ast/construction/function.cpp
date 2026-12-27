@@ -76,7 +76,7 @@ core::Result<void> ast_builder::build_state::parse_class_constraint(syntax_node:
     return {};
 }
 
-core::Result<planned_function> ast_builder::build_state::parse_function(syntax_node::ID function_node, const std::string& namespace_prefix, bool exported, bool external, decl::Class::ID owner_class, const std::vector<planned_template_parameter>& enclosing_parameters) {
+core::Result<planned_function> ast_builder::build_state::parse_function(syntax_node::ID function_node, const std::string& enclosing_namespace, bool exported, bool external, decl::Class::ID owner_class, const std::vector<planned_template_parameter>& enclosing_parameters) {
     const auto declaration_span = span_of(function_node);
     const bool leading_delete = tree.get(function_node).kind == syntax_kind::deleted_function &&
         tree.children(function_node).front().value.terminal == Token::Kind::kw_delete;
@@ -86,6 +86,7 @@ core::Result<planned_function> ast_builder::build_state::parse_function(syntax_n
     const auto constraint_node = standalone_constraint ? children.front() : syntax_node::ID{};
     syntax_children function{standalone_constraint ? children.subspan(1) : children, tree.nodes};
 
+    std::string namespace_prefix = enclosing_namespace;
     planned_function plan;
     plan.span = declaration_span;
     plan.owner_class = owner_class;
@@ -184,6 +185,19 @@ core::Result<planned_function> ast_builder::build_state::parse_function(syntax_n
         plan.name = qualify_symbol(qualified_symbol(name_node), namespace_prefix);
         if (!owner_class && !established_scope(sources.identifier_table().find(plan.name)))
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, plan.span, "qualified function scope is not declared"});
+        if (!owner_class) {
+            const auto full_name = sources.identifier_table().find(plan.name);
+            const auto separator = full_name.rfind("::");
+            if (separator != std::string_view::npos) {
+                const auto qualifier = full_name.substr(0, separator);
+                if (std::any_of(environment.begin(), environment.end(), [&](const auto& entry) {
+                    return entry.namespace_declaration && entry.name == qualifier;
+                })) {
+                    namespace_prefix = std::string(qualifier) + "::";
+                    plan.namespace_prefix = namespace_prefix;
+                }
+            }
+        }
     }
 
     if (templated) {

@@ -100,5 +100,6 @@ platforms = ["win32"]
 run = { exit = 0 }
 
 [member_subscript]
+proofs = ["member-subscript-temporary-lifetime"]
 source = "member_subscript.cb"
 run = { exit = 0 }

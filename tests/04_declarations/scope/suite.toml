@@ -5,16 +5,18 @@ run = { exit = 0 }
 
 [declaration_scopes_type_mismatch]
 source = "declaration_scopes/type_mismatch.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "conflicting foreign variable declarations" }
 
 [declaration_scopes_duplicate]
 source = "declaration_scopes/duplicate.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "duplicate foreign variable definition" }
+proofs = ["foreign-variable-single-definition"]
 
 [declaration_scopes_abi_mismatch]
 source = "declaration_scopes/abi_mismatch.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "conflicting foreign variable declarations" }
 
 [declaration_scopes_wrong_order]
 source = "declaration_scopes/wrong_order.cb"
-reject = "CAT1001"
+reject = { code = "CAT1001", message = "unexpected token 'export'; export must precede extern while parsing declaration" }
+proofs = ["namespace-export-linkage-order"]

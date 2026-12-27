@@ -11,6 +11,11 @@ fn main(i32 argc, char** argv) -> i32 {
     @item.emplace(42);
     i32& engaged = item.value_or(fallback);
     if (!item.has_value() || engaged != 42) { return 2; }
+    @item.value() ?? {
+        case mut i32& payload: { payload = 43; yield; }
+        case std::no_value: return 6;
+    };
+    if (engaged != 43 || fallback != 18) { return 7; }
     std::optional<i32> other;
     @item.swap(@other);
     if (item.has_value() || !other.has_value()) { return 3; }

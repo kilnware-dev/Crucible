@@ -21,6 +21,7 @@ run = { exit = 0 }
 [forward_concept]
 source = "forward_concept.cb"
 run = { exit = 0 }
+proofs = ["concept-forward-lookup"]
 
 [recursive_missing]
 proofs = ["concept-coinduction-missing"]
@@ -105,6 +106,7 @@ reject = { code = "CAT1009", message = "receiver mutability does not match" }
 [concept_named_unknown_type]
 source = "named_unknown_type.cb"
 reject = { code = "CAT1006", message = "failure" }
+proofs = ["concept-unknown-signature-type"]
 
 [concept_named_unknown_concept]
 proofs = ["concept-name-and-arity"]

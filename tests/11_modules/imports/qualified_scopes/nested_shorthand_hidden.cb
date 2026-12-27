@@ -1,0 +1,8 @@
+module namespace outer {
+    fn parent_value() -> i32 { return 7; }
+    module child {
+        fn value() -> i32 { return 42; }
+    }
+}
+import <outer::child>;
+fn main(i32 argc, char** argv) -> i32 { return outer::parent_value(); }

@@ -1,4 +1,5 @@
 [operations]
+platforms = ["win32"]
 proofs = ["stdlib-atomic-values"]
 source = "operations.cb"
 run = { exit = 0 }
@@ -6,9 +7,10 @@ run = { exit = 0 }
 [invalid_type]
 basis = "implementation"
 source = "invalid_type.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "invalid compiler intrinsic signature: atomic_load" }
 
 [wrapping]
+platforms = ["win32"]
 proofs = ["stdlib-atomic-wrapping"]
 source = "wrapping.cb"
 run = { exit = 0 }

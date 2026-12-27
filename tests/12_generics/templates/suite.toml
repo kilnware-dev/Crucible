@@ -26,10 +26,12 @@ reject = { code = "CAT1006", message = "no visible overload of 'same_type' match
 [template_recursive_specialization]
 source = "recursive_specialization/main.cb"
 compile = true
+proofs = ["recursive-template-ordinary-call"]
 
 [template_usage_site_lookup]
 source = "usage_site_lookup/main.cb"
 run = { exit = 0 }
+proofs = ["template-definition-imported-operation"]
 
 [template_literal_and_typed]
 proofs = ["template-contextual-argument"]
@@ -39,6 +41,7 @@ run = { exit = 0 }
 [member_template_pointer_lookup]
 source = "member_template_pointer_lookup/main.cb"
 run = { exit = 0 }
+proofs = ["member-template-assigned-indirect-call"]
 
 [generic_constructor]
 proofs = ["generic-constructor-operator"]
@@ -48,10 +51,12 @@ run = { exit = 0 }
 [template_member_alias_union]
 source = "member_alias_union.cb"
 run = { exit = 0 }
+proofs = ["substituted-member-alias"]
 
 [member_alias_private]
 source = "member_alias_private.cb"
 reject = "CAT1006"
+proofs = ["private-member-alias-and-template-hidden"]
 
 [direct_union_duplicate]
 proofs = ["tagged-union-duplicate-alternative"]
@@ -266,46 +271,57 @@ reject = { code = "CAT1006", message = "while instantiating outer<i32>" }
 [explicit_member_template]
 source = "explicit_member_template.cb"
 run = { exit = 0 }
+proofs = ["member-template-explicit-prefix"]
 
 [explicit_member_template_non_template]
 source = "explicit_member_template_non_template.cb"
 reject = "CAT1006"
+proofs = ["member-template-explicit-target"]
 
 [explicit_member_template_excess]
 source = "explicit_member_template_excess.cb"
 reject = "CAT1006"
+proofs = ["member-template-excess-argument"]
 
 [explicit_member_template_wrong_kind]
 source = "explicit_member_template_wrong_kind.cb"
 reject = "CAT1006"
+proofs = ["member-template-wrong-argument-kind"]
 
 [explicit_member_template_private]
 source = "explicit_member_template_private.cb"
 reject = "CAT1006"
+proofs = ["private-member-alias-and-template-hidden"]
 
 [dependent_static_call]
 source = "dependent_static_call.cb"
 run = { exit = 0 }
+proofs = ["dependent-qualified-static-call"]
 
 [explicit_member_template_missing_type]
 source = "explicit_member_template_missing_type.cb"
 reject = "CAT1006"
+proofs = ["template-untyped-argument-rejected"]
 
 [explicit_member_template_pointer_field]
 source = "explicit_member_template_pointer_field.cb"
 reject = "CAT1006"
+proofs = ["member-template-explicit-target"]
 
 [class_pack_specializations]
 source = "class_pack_specializations.cb"
 run = { exit = 0 }
+proofs = ["class-specialization-best"]
 
 [class_pack_nested_specializations]
 source = "class_pack_nested_specializations.cb"
 run = { exit = 0 }
+proofs = ["class-specialization-best"]
 
 [class_value_pack_specialization]
 source = "class_value_pack_specialization.cb"
 run = { exit = 0 }
+proofs = ["class-specialization-best"]
 
 [class_pack_specialization_ambiguity]
 proofs = ["class-specialization-ambiguous"]
@@ -325,6 +341,7 @@ reject = { code = "CAT1006", message = "duplicate explicit class specialization 
 [value_argument_representation]
 source = "value_argument_representation.cb"
 run = { exit = 0 }
+proofs = ["pack-indexing", "value-parameter-substituted-value"]
 
 [string_value_argument]
 proofs = ["string-template-content-identity", "string-value-template-argument"]
@@ -383,6 +400,7 @@ reject = { code = "CAT1006", message = "meta iteration requires a type parameter
 [meta_iteration_value_pack]
 source = "meta_iteration_value_pack.cb"
 reject = "CAT1006"
+proofs = ["meta-type-pack-required"]
 
 [meta_iteration_scope]
 proofs = ["meta-iteration-binding-scope"]
@@ -392,6 +410,7 @@ reject = { code = "CAT1006", message = "undefined type 'item_t'; while instantia
 [meta_iteration_break]
 source = "meta_iteration_break.cb"
 reject = "CAT1006"
+proofs = ["meta-iteration-no-runtime-loop"]
 
 [pack_countof_scalar_bound]
 proofs = ["meta-count-pack-required"]
@@ -401,6 +420,7 @@ reject = { code = "CAT1006", message = "#countof requires a bound template param
 [string_value_conversion]
 source = "string_value_conversion.cb"
 run = { exit = 0 }
+proofs = ["implicit-constructor-single-conversion"]
 
 [value_parameter_numeric_conversion_reject]
 proofs = ["value-parameter-concrete-conversion"]
@@ -420,6 +440,7 @@ run = { exit = 0 }
 [shared_specialization_retry]
 source = "shared_specialization_retry.cb"
 run = { exit = 0, stdout = "attempt\nattempt\nconstructed\nmain done\ndestroyed\n" }
+proofs = ["shared-block-retry-after-failure"]
 
 [shared_specialization_readonly]
 proofs = ["shared-readonly-binding"]
@@ -444,10 +465,12 @@ run = { exit = 0 }
 [bool_value_numeric_reject]
 source = "bool_value_numeric_reject.cb"
 reject = "CAT1006"
+proofs = ["value-template-boolean-conversion"]
 
 [bool_default_numeric_reject]
 source = "bool_default_numeric_reject.cb"
 reject = "CAT1006"
+proofs = ["value-template-boolean-conversion"]
 
 [value_default_pack_reject]
 proofs = ["pack-no-default"]
@@ -481,6 +504,7 @@ reject = { code = "CAT1006", message = "assignment through immutable designation
 [initializer_list_mismatch]
 source = "initializer_list_mismatch.cb"
 reject = "CAT1006"
+proofs = ["initializer-list-copy-type-mismatch"]
 
 [initializer_list_default_copy]
 proofs = ["initializer-list-copy-same-type"]

@@ -1,0 +1,32 @@
+// Grouped runtime witnesses, independent semantic checks. The original cases
+// remain available for focused diagnostics.
+
+namespace witness_local_class_enum_alias {
+    fn witness(i32 argc, char** argv) -> i32 {
+        class Local { i32 n; }
+        enum class choice : i32 { yes = 7 }
+        using Alias = Local;
+        Alias value; value.n = (i32)choice::yes;
+        return value.n - 7;
+    }
+}
+
+namespace witness_nested_types_and_alias {
+    class Outer {
+        class Inner { i32 n; }
+        using Alias = Inner;
+        enum class Code : i32 { value = 5 }
+    }
+    fn witness(i32 argc, char** argv) -> i32 { witness_nested_types_and_alias::Outer::Alias x; x.n = (i32)witness_nested_types_and_alias::Outer::Code::value; return x.n - 5; }
+}
+
+namespace witness_local_union_type {
+    fn witness(i32 argc, char** argv) -> i32 { union Local { i32 first; i64 second; } using Alias = Local; if (#sizeof(Alias) < #sizeof(i64)) { return 1; } return 0; }
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    if (witness_local_class_enum_alias::witness(argc, argv) != 0) return 1;
+    if (witness_nested_types_and_alias::witness(argc, argv) != 0) return 2;
+    if (witness_local_union_type::witness(argc, argv) != 0) return 3;
+    return 0;
+}

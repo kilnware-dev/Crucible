@@ -1,4 +1,5 @@
 [bitwise_operators]
+proofs = ["literal-bitwise-arithmetic", "literal-bitwise-shifts"]
 source = "bitwise_operators/main.cb"
 run = { exit = 0 }
 

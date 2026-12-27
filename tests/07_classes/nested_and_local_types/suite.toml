@@ -1,59 +1,79 @@
 [local_class_enum_alias]
+proofs = ["local-class-enum-union-alias"]
 source = "local_class_enum_alias.cb"
 run = { exit = 0 }
 
 [local_type_outside_scope]
+proofs = ["local-type-scope-ends"]
 source = "local_type_outside_scope.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "undefined type 'Local'" }
 
 [nested_types_and_alias]
+proofs = ["nested-qualified-type-lookup"]
 source = "nested_types_and_alias.cb"
 run = { exit = 0 }
 
 [private_nested_type]
+proofs = ["private-nested-type-not-visible"]
 source = "private_nested_type.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "undefined type 'Outer::Inner'" }
 
 [local_union_type]
+proofs = ["local-class-enum-union-alias"]
 source = "local_union_type.cb"
 run = { exit = 0 }
 
 [alias_constructor]
+proofs = ["alias-type-construction-expression"]
 source = "alias_constructor.cb"
 run = { exit = 0 }
 
 [associated_class]
+proofs = ["associated-class-semantic-owner"]
 source = "associated_class.cb"
 run = { exit = 0 }
 
 [associated_class_wrong_owner]
+proofs = ["associated-class-semantic-owner"]
 source = "associated_class_wrong_owner.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "required member type is not visible" }
 
 [associated_class_private]
+proofs = ["private-nested-type-not-visible"]
 source = "associated_class_private.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "required member type is not visible" }
 
 [associated_class_unimported]
+proofs = ["associated-class-import-required"]
 source = "associated_visibility/main.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "required member type is not visible" }
 
 [associated_class_redeclaration]
+proofs = ["associated-class-forward-definition-identity", "associated-forward-type-satisfies-requirement"]
 source = "associated_class_redeclaration.cb"
 run = { exit = 0 }
 
 [associated_class_duplicate]
+proofs = ["associated-class-duplicate-definition"]
 source = "associated_class_duplicate.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "multiple definitions of associated class" }
 
 [associated_formation]
+proofs = ["dependent-associated-formation-visibility"]
 source = "associated_formation/main.cb"
 run = { exit = 0 }
 
 [associated_formation_unimported]
+proofs = ["dependent-associated-formation-visibility"]
 source = "associated_formation/unimported.cb"
-reject = "CAT1009"
+reject = { code = "CAT1009", message = "concept constraints not satisfied for 'parse': required member type is not visible" }
 
 [associated_formation_isolation]
+proofs = ["dependent-associated-formation-isolation"]
 source = "associated_formation/isolation.cb"
-reject = "CAT1009"
+reject = { code = "CAT1009", message = "concept constraints not satisfied for 'parse': required member type is not visible" }
+
+[proof_local_types]
+proofs = ["local-class-enum-union-alias", "nested-qualified-type-lookup"]
+source = "proof_local_types.cb"
+run = { exit = 0 }

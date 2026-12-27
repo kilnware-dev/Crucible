@@ -1,18 +1,21 @@
 [pointer_operators]
+proofs = ["overloaded-operator-operand-count", "operator-notation-mutable-access", "pointer-member-indirection-notation"]
 source = "pointer_operators/main.cb"
 run = { exit = 0 }
 
 [pointer_operator_readonly]
+proofs = ["readonly-operator-reference-nonmutable"]
 source = "pointer_operators/readonly.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "assignment through immutable designation" }
 
 [pointer_operator_invalid_arrow]
 source = "pointer_operators/invalid_arrow.cb"
 reject = "CAT1006"
 
 [pointer_operator_invalid_dot]
+proofs = ["pointer-member-indirection-notation"]
 source = "pointer_operators/invalid_dot.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "pointer member access requires -> or explicit indirection" }
 
 [pointer_operator_invalid_arity]
 source = "pointer_operators/invalid_arity.cb"
@@ -25,3 +28,8 @@ reject = "CAT1006"
 [pointer_operator_invalid_star_arity]
 source = "pointer_operators/invalid_star_arity.cb"
 reject = "CAT1006"
+
+[proof_notation]
+proofs = ["overloaded-operator-operand-count", "operator-notation-mutable-access", "pointer-member-indirection-notation"]
+source = "proof_notation.cb"
+run = { exit = 0 }

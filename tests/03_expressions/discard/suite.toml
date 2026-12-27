@@ -4,6 +4,7 @@ source = "marked_operations.cb"
 run = { exit = 0 }
 
 [raised_operations]
+proofs = ["discard-does-not-consume-raised-failure"]
 source = "raised_operations.cb"
 run = { exit = 0 }
 

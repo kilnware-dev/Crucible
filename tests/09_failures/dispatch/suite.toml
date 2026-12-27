@@ -184,8 +184,9 @@ source = "shared_payload_duplicate_failure.cb"
 reject = { code = "CAT1006", message = "invalid or duplicate failure type" }
 
 [shared_payload_duplicate_pointer]
+proofs = ["duplicate-function-type-failure"]
 source = "shared_payload_duplicate_pointer.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "invalid or duplicate function failure type" }
 
 [proof_smoke]
 proofs = ["shared-typed-case", "shared-type-interface", "channel-defaults"]

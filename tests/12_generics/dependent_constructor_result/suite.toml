@@ -1,3 +1,4 @@
 [dependent_constructor_result]
 source = "main.cb"
 run = { exit = 0 }
+proofs = ["dependent-new-construction-failure"]

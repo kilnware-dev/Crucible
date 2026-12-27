@@ -1,110 +1,137 @@
 [enum_scoped_to_integer]
+proofs = ["enum-scoped-integer-reject"]
 source = "enum_scoped_to_integer.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "initializer has the wrong type" }
 
 [enum_unscoped_to_bool]
+proofs = ["enum-bool-reject"]
 source = "enum_unscoped_to_bool.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "operand cannot implicitly convert to bool" }
 
 [enum_scoped_to_bool]
+proofs = ["enum-bool-reject"]
 source = "enum_scoped_to_bool.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "operand cannot implicitly convert to bool" }
 
 [enum_integer_to_unscoped]
+proofs = ["enum-integer-implicit-reject"]
 source = "enum_integer_to_unscoped.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "initializer has the wrong type" }
 
 [enum_character_base_rejected]
+proofs = ["enum-underlying-type"]
 source = "enum_character_base_rejected.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "enum base must be an unqualified integer type" }
 
 [enum_cross_same_base]
+proofs = ["enum-cross-reject"]
 source = "enum_cross_same_base.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "direct conversion between distinct enumerations" }
 
 [enum_integer_bridge]
+proofs = ["enum-explicit-bridge"]
 source = "enum_integer_bridge.cb"
 run = { exit = 0 }
 
 [enum_shift_result_out_of_range]
+proofs = ["enum-initializer-range-reject"]
 source = "enum_shift_result_out_of_range.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "invalid or out-of-range enumerator constant" }
 
 [enum_constant_divide_zero]
+proofs = ["enum-initializer-invalid-constant"]
 source = "enum_constant_divide_zero.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "invalid or out-of-range enumerator constant" }
 
 [enum_out_of_range]
+proofs = ["enum-initializer-range-reject"]
 source = "enum_out_of_range.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "invalid or out-of-range enumerator constant" }
 
 [enum_successor_overflow]
+proofs = ["enum-initializer-successor-reject"]
 source = "enum_successor_overflow.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "invalid or out-of-range enumerator constant" }
 
 [enum_casts]
+proofs = ["enum-explicit-integer"]
 source = "enum_casts/main.cb"
 run = { exit = 0 }
 
 [enum_cross_cast]
+proofs = ["enum-cross-reject"]
 source = "enum_cross_cast/main.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "direct conversion between distinct enumerations" }
 
 [enum_bitwise_reject]
+proofs = ["enum-scoped-bitwise-reject"]
 source = "enum_bitwise_reject/main.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "undefined symbol 'operator|'" }
 
 [enum_implicit_reject]
+proofs = ["enum-integer-implicit-reject"]
 source = "enum_implicit_reject/main.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "numeric literal requires a concrete numeric context" }
 
 [unscoped_enum]
+proofs = ["enum-scopes", "enum-unscoped-integer", "enum-initializer-successors", "enum-unscoped-bitwise"]
 source = "unscoped_enum/main.cb"
 run = { exit = 0 }
 
 [enum_declarations]
+proofs = ["enum-scopes", "enum-forward-definition", "enum-initializer-successors", "enum-initializer-wide-evaluation"]
 source = "enum_declarations/main.cb"
 run = { exit = 0 }
 
 [enum_declarations_base_mismatch]
+proofs = ["enum-definition-agreement"]
 source = "enum_declarations/base_mismatch.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "conflicting type declarations" }
 
 [enum_declarations_scope_mismatch]
+proofs = ["enum-definition-agreement"]
 source = "enum_declarations/scope_mismatch.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "conflicting type declarations" }
 
 [enum_declarations_duplicate]
+proofs = ["enum-definition-agreement"]
 source = "enum_declarations/duplicate.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "multiple definitions of enum" }
 
 [enum_declarations_bad_base]
+proofs = ["enum-underlying-type"]
 source = "enum_declarations/bad_base.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "enum base must be an unqualified integer type" }
 
 [enum_declarations_wide_overflow]
+proofs = ["enum-initializer-successor-reject"]
 source = "enum_declarations/wide_overflow.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "invalid or out-of-range enumerator constant" }
 
 [enum_explicit_wrapping]
+proofs = ["enum-initializer-explicit-cast"]
 source = "enum_declarations/explicit_wrapping.cb"
 run = { exit = 0 }
 
 [enum_declarations_promoted_signed_overflow]
+proofs = ["enum-initializer-range-reject"]
 source = "enum_declarations/promoted_signed_overflow.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "invalid or out-of-range enumerator constant" }
 
 [enum_unbounded_literal_shift]
+proofs = ["enum-initializer-wide-evaluation"]
 source = "enum_unbounded_literal_shift.cb"
 run = { exit = 0 }
 
 [enum_integral_numeric_literal]
+proofs = ["enum-initializer-integral"]
 source = "enum_integral_numeric_literal.cb"
 run = { exit = 0 }
 
 [enum_fractional_literal_rejected]
+proofs = ["enum-initializer-fraction-reject"]
 source = "enum_fractional_literal_rejected.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "invalid or out-of-range enumerator constant" }
 
 [enum_bitfield_opt_in]
 source = "enum_bitfield/main.cb"
@@ -123,5 +150,6 @@ source = "enum_bitfield/unimported_value.cb"
 reject = "CAT1009"
 
 [nondependent_specialization_not_visible]
+proofs = ["concept-fixed-specialization-visibility"]
 source = "nondependent_specialization/main.cb"
-reject = "CAT1009"
+reject = { code = "CAT1009", message = "required member type is not visible" }

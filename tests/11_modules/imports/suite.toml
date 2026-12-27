@@ -231,6 +231,7 @@ run = { exit = 0 }
 [visibility_multiple_namespace_contexts_isolation]
 source = "visibility/multiple_namespace_contexts/isolation.cb"
 reject = { code = "CAT1006", message = "undefined symbol 'std::value'" }
+proofs = ["module-name-not-namespace", "named-module-retains-namespace"]
 
 [visibility_module_namespace_unimported]
 source = "visibility/module_namespace_unimported/main.cb"
@@ -403,6 +404,7 @@ proofs = ["file-import-export-visibility"]
 [imported_alias_payload_library]
 source = "alias_payload_library/main.cb"
 run = { exit = 0 }
+proofs = ["imported-template-alias-union"]
 
 [visibility_meta_transitive_reexport]
 source = "visibility/meta_transitive_reexport/main.cb"
@@ -421,6 +423,7 @@ proofs = ["private-template-argument-name-hidden"]
 [visibility_constructor_failure_definition]
 source = "visibility/constructor_failure_definition/main.cb"
 run = { exit = 0 }
+proofs = ["imported-constructor-failure-inferred"]
 
 [visibility_constructor_failure_hidden]
 source = "visibility/constructor_failure_definition/hidden.cb"
@@ -430,6 +433,7 @@ proofs = ["hidden-failure-name-not-transitive"]
 [visibility_constructor_failure_dependent]
 source = "visibility/constructor_failure_definition/dependent.cb"
 run = { exit = 0 }
+proofs = ["substituted-constructor-failure-inferred"]
 
 [proof_registration]
 source = "proof_registration/main.cb"

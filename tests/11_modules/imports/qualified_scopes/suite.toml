@@ -1,0 +1,14 @@
+[nested_shorthand]
+source = "nested_shorthand.cb"
+run = { exit = 0 }
+proofs = ["module-namespace-placement", "nested-module-name-and-aggregation", "nested-shorthand-inherits-placement"]
+
+[qualified_definition_lookup]
+source = "qualified_definition_lookup.cb"
+run = { exit = 0 }
+proofs = ["namespace-lexical-lookup", "qualified-function-introduces-definition", "qualified-definition-named-namespace-lookup"]
+
+[nested_shorthand_hidden]
+source = "nested_shorthand_hidden.cb"
+reject = { code = "CAT1006", message = "undefined symbol 'outer::parent_value'" }
+proofs = ["nested-module-name-and-aggregation", "nested-shorthand-isolated-import"]

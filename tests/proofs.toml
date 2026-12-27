@@ -2246,3 +2246,543 @@ smoke = ["11_modules/imports/visibility_template_private_argument_hidden"]
 anchor = "prov:exported-context-interfaces"
 guarantee = "A typed constructor failure declared in an ordinary dependency that is not re-exported cannot be named by a consumer solely importing the constructor’s file."
 smoke = ["11_modules/imports/visibility_constructor_failure_hidden"]
+
+[claims.marked-subobject-designation-once]
+anchor = "prov:call-evaluation-order"
+guarantee = "An indexed mutable-reference argument evaluates its subscript expression once, including free, member, lambda and indirect calls and direct class construction."
+smoke = ["06_memory/mutability/proof_marked_calls"]
+
+[claims.marked-subobject-reference-mutation]
+anchor = "prov:call-candidate-viability"
+guarantee = "Explicit mutable-access arguments can designate mutable array elements, fields and dereferenced pointers; changes through the parameter affect that object."
+smoke = ["06_memory/mutability/proof_marked_calls"]
+
+[claims.marked-readonly-subscript-rejected]
+anchor = "prov:mutable-receiver-prefix"
+guarantee = "Marking a read-only pointer subscript with @ does not permit binding it to a mutable-reference parameter."
+smoke = ["06_memory/mutability/marked_subobject_readonly"]
+
+[claims.marked-value-argument-rejected]
+anchor = "prov:call-candidate-viability"
+guarantee = "A value argument not declared to require mutable access cannot be supplied with @, even when its operand is a mutable subobject."
+smoke = ["06_memory/mutability/marked_subobject_value"]
+
+[claims.marked-pointer-slot-preserves-pointee-qualification]
+anchor = "prov:object-qualification"
+guarantee = "Marking a mutable pointer-object slot does not change its read-only pointee qualification; it cannot bind as the designated mutable-pointee pointer object required by a mutable reference."
+smoke = ["06_memory/mutability/marked_pointer_slot_local", "06_memory/mutability/marked_pointer_slot_temporary", "06_memory/mutability/marked_pointer_slot_indirect", "06_memory/mutability/marked_pointer_slot_default"]
+
+[claims.marked-default-subobject-argument]
+anchor = "prov:ordinary-default-arguments"
+guarantee = "Omitted mutable-reference arguments in free, member and constructor calls evaluate their marked subobject defaults once and mutate the designated array elements."
+smoke = ["06_memory/mutability/proof_marked_calls"]
+
+[claims.marked-default-value-rejected]
+anchor = "prov:ordinary-default-arguments"
+guarantee = "The same marker requirement applies to a default expression: a marked default for an ordinary value parameter is rejected."
+smoke = ["06_memory/mutability/marked_default_value"]
+
+[claims.constructor-reference-subobject-argument]
+anchor = "prov:call-candidate-viability"
+guarantee = "A read-only reference parameter of a class or generic-class constructor accepts a member or indexed integer designation; each index evaluation supplies the intended value once."
+smoke = ["07_classes/constructors/reference_subobject_constructors"]
+
+[claims.selected-deleted-conversion-rejected]
+anchor = "prov:deleted-operation-selection"
+guarantee = "An explicit cast cannot invoke a deleted selected conversion function."
+smoke = ["07_classes/conversions/deleted_conversion"]
+
+[claims.wide-integer-context-exactness]
+anchor = "prov:meta-numeric-context"
+guarantee = "Concrete wide integer contexts preserve the exact decimal and hexadecimal literal values, including 2^64 in u128 and adjacent large i128 values."
+smoke = ["07_classes/conversions/proof_casts"]
+
+[claims.cast-precedence-and-parentheses]
+anchor = "prov:operator-grouping"
+guarantee = "Casting the operands before multiplication differs from casting the wrapped multiplication result; parenthesized indirection and chained casts group as specified."
+smoke = ["07_classes/conversions/proof_casts"]
+
+[claims.construction-expression-not-explicit-conversion]
+anchor = "prov:construction-expression"
+guarantee = "The explicit conversion function selected by a cast does not make the corresponding parenthesized type construction viable when no constructor accepts its source."
+smoke = ["07_classes/conversions/conversion_not_constructor"]
+
+[claims.equally-ranked-user-conversions-ambiguous]
+anchor = "prov:conversion-rank"
+guarantee = "An implicit converting constructor and an implicit conversion function that supply equally ranked conversions to the same target make the argument conversion ambiguous."
+smoke = ["07_classes/conversions/implicit_constructor_ambiguous"]
+
+[claims.derived-reference-existing-base]
+anchor = "prov:derived-base-reference"
+guarantee = "An accessible unambiguous derived-to-base reference designates the existing base subobject; a subsequent write through the derived object's member is observed through that base reference."
+smoke = ["07_classes/inheritance/proof_inheritance"]
+
+[claims.leading-override-virtual-dispatch]
+anchor = "prov:virtual-final-overrider-call"
+guarantee = "A leading override without repeated virtual is invoked as the final overrider through a base reference."
+smoke = ["07_classes/inheritance/proof_inheritance"]
+
+[claims.override-requires-inherited-virtual]
+anchor = "prov:virtual-override-covariance"
+guarantee = "Leading override without a matching inherited virtual member is rejected."
+smoke = ["07_classes/inheritance/override_without_base"]
+
+[claims.covariant-reference-result]
+anchor = "prov:virtual-override-covariance"
+guarantee = "A derived-reference override returns its accessible derived designation through the derived interface and the existing base designation through the base interface."
+smoke = ["07_classes/inheritance/proof_inheritance"]
+
+[claims.covariant-unrelated-class-rejected]
+anchor = "prov:virtual-override-covariance"
+guarantee = "An overriding pointer result designating an unrelated class is not a valid covariant replacement."
+smoke = ["07_classes/inheritance/covariant_unrelated_rejected"]
+
+[claims.local-class-enum-union-alias]
+anchor = "prov:local-type-lexical-scope"
+guarantee = "Local class, enum, union and alias declarations are usable in their enclosing block; a local alias denotes the declared type."
+smoke = ["07_classes/nested_and_local_types/proof_local_types"]
+
+[claims.local-type-scope-ends]
+anchor = "prov:local-type-lexical-scope"
+guarantee = "A type declared in an inner block is not visible after that block ends."
+smoke = ["07_classes/nested_and_local_types/local_type_outside_scope"]
+
+[claims.nested-qualified-type-lookup]
+anchor = "prov:nested-type-declaration"
+guarantee = "A nested class is accessible through its enclosing type's alias member, and a nested enumeration is accessible through that enclosing type."
+smoke = ["07_classes/nested_and_local_types/proof_local_types"]
+
+[claims.private-nested-type-not-visible]
+anchor = "prov:nested-type-declaration"
+guarantee = "Outside the owning class, unqualified access to a private nested type through its owner is rejected, including a dependent owner."
+smoke = ["07_classes/nested_and_local_types/private_nested_type", "07_classes/nested_and_local_types/associated_class_private"]
+
+[claims.alias-type-construction-expression]
+anchor = "prov:construction-expression"
+guarantee = "A type alias naming an ordinary class or concrete class-template specialization supplies the corresponding constructor-call type."
+smoke = ["07_classes/nested_and_local_types/alias_constructor"]
+
+[claims.associated-class-semantic-owner]
+anchor = "prov:associated-class-identity"
+guarantee = "A class associated with a specialization is found through equivalent aliases and the concrete owner type; a different specialization does not own it."
+smoke = ["07_classes/nested_and_local_types/associated_class", "07_classes/nested_and_local_types/associated_class_wrong_owner"]
+
+[claims.associated-class-forward-definition-identity]
+anchor = "prov:associated-class-identity"
+guarantee = "An associated class forward declaration and definition written through equivalent owner aliases denote one semantic class; a reference using one spelling binds an object constructed using the other."
+smoke = ["07_classes/nested_and_local_types/associated_class_redeclaration"]
+
+[claims.associated-class-duplicate-definition]
+anchor = "prov:class-declaration-identity"
+guarantee = "Two complete associated-class definitions through equivalent semantic owner spellings violate the one-definition rule."
+smoke = ["07_classes/nested_and_local_types/associated_class_duplicate"]
+
+[claims.associated-forward-type-satisfies-requirement]
+anchor = "prov:dependent-type-requirement"
+guarantee = "An accessible associated-class forward declaration satisfies a dependent type requirement without requiring a complete definition."
+smoke = ["07_classes/nested_and_local_types/associated_class_redeclaration"]
+
+[claims.associated-class-import-required]
+anchor = "prov:associated-class-identity"
+guarantee = "Registering an associated-class provider without importing it does not permit use through a dependent owner."
+smoke = ["07_classes/nested_and_local_types/associated_class_unimported"]
+
+[claims.dependent-associated-formation-visibility]
+anchor = "prov:dependent-associated-formation"
+guarantee = "A dependent owner can resolve an association visible in its formation context, but not one merely registered and not imported there."
+smoke = ["07_classes/nested_and_local_types/associated_formation", "07_classes/nested_and_local_types/associated_formation_unimported"]
+
+[claims.dependent-associated-formation-isolation]
+anchor = "prov:dependent-associated-formation"
+guarantee = "Resolving an association in one instantiation's visible formation context does not expose it to another caller lacking that import."
+smoke = ["07_classes/nested_and_local_types/associated_formation_isolation"]
+
+[claims.overloaded-operator-operand-count]
+anchor = "prov:conversion-rank"
+guarantee = "Unary and binary notation select their corresponding viable non-primitive * overloads without replacing ordinary primitive multiplication."
+smoke = ["07_classes/pointer_operators/proof_notation"]
+
+[claims.operator-notation-mutable-access]
+anchor = "prov:call-candidate-viability"
+guarantee = "Operator notation invokes a mutable receiver operation without an explicit receiver marker and observes its mutation."
+smoke = ["07_classes/pointer_operators/proof_notation"]
+
+[claims.readonly-operator-reference-nonmutable]
+anchor = "prov:object-qualification"
+guarantee = "An overloaded operator returning a read-only reference does not permit modifying its designated object."
+smoke = ["07_classes/pointer_operators/pointer_operator_readonly"]
+
+[claims.pointer-member-indirection-notation]
+anchor = "prov:member-access-indirection"
+guarantee = "An object pointer permits arrow or explicit dereference followed by dot; dot directly on the pointer is rejected."
+smoke = ["07_classes/pointer_operators/proof_notation", "07_classes/pointer_operators/pointer_operator_invalid_dot"]
+
+[claims.primitive-associated-instance-and-static]
+anchor = "prov:primitive-associated-functions"
+guarantee = "A primitive-associated instance function uses receiver call notation and its static counterpart uses type-qualified call notation."
+smoke = ["07_classes/qualified_members/qualified_primitive_receiver"]
+
+[claims.primitive-associated-virtual-rejected]
+anchor = "prov:primitive-associated-functions"
+guarantee = "A primitive-associated function cannot declare virtual dispatch."
+smoke = ["07_classes/qualified_members/qualified_primitive_virtual"]
+
+[claims.dynamic-binding-current-pointer]
+anchor = "prov:dynamic-binding-pointer-value"
+guarantee = "A dynamic binding starts null, can be assigned a compatible function address, rebound and reset to null; calls use the currently assigned value."
+smoke = ["16_integration/native_binding/dynamic_function_binding"]
+
+[claims.dynamic-binding-abi-selection]
+anchor = "prov:dynamic-binding-calling-convention"
+guarantee = "An explicit ABI before a dynamic declaration or inherited from a linkage group selects the pointed-to function calling convention, and addresses with a different convention cannot initialize it."
+smoke = ["16_integration/native_binding/dynamic_function_binding", "16_integration/native_binding/dynamic_function_wrong_abi"]
+
+[claims.dynamic-binding-compatible-signature]
+anchor = "prov:function-pointer-identity"
+guarantee = "A dynamic function pointer cannot be assigned a function address with a different parameter signature."
+smoke = ["16_integration/native_binding/dynamic_function_wrong_signature"]
+
+[claims.dynamic-binding-module-export]
+anchor = "prov:dynamic-function-bindings"
+guarantee = "A dynamic binding with program storage can be exported through a namespace and imported module; assignment and indirect invocation address that binding."
+smoke = ["16_integration/native_binding/dynamic_function_module"]
+
+[claims.dynamic-binding-no-function-body]
+anchor = "prov:dynamic-function-bindings"
+guarantee = "A dynamic function declaration cannot supply a function body."
+smoke = ["16_integration/native_binding/dynamic_function_body_rejected"]
+
+[claims.dynamic-binding-unsupported-abi]
+anchor = "prov:function-type-identity"
+guarantee = "An unsupported calling-convention spelling for a dynamic function pointer is diagnosed."
+smoke = ["16_integration/native_binding/dynamic_function_unknown_abi"]
+
+[claims.foreign-variable-single-definition]
+anchor = "prov:one-definition-per-target"
+guarantee = "Two definitions of the same foreign variable in a target are rejected."
+smoke = ["04_declarations/scope/declaration_scopes_duplicate"]
+
+[claims.namespace-export-linkage-order]
+anchor = "prov:declaration-forms"
+guarantee = "A namespace declaration with export and linkage follows the prescribed export-before-linkage grammar; the reversed order is rejected."
+smoke = ["04_declarations/scope/declaration_scopes_wrong_order"]
+
+[claims.namespace-function-forward-lookup]
+anchor = "prov:namespace-forward-lookup"
+guarantee = "Within one source file and applicable namespace lookup environment, a function can call another function whose declaration occurs later."
+smoke = ["04_declarations/functions/core_calls_and_locals"]
+
+[claims.imported-template-alias-union]
+anchor = "prov:template-alias-substitution"
+guarantee = "Substituting an imported class type into an alias template denoting a tagged union with void permits the void alternative to be initialized and dispatched through that specialization."
+smoke = ["11_modules/imports/imported_alias_payload_library"]
+
+[claims.imported-constructor-failure-inferred]
+anchor = "prov:effective-failure-inference"
+guarantee = "A selected imported constructor’s actual propagated failure contributes to the enclosing inferred raised interface, and a raised-default handler receives that outcome."
+smoke = ["11_modules/imports/visibility_constructor_failure_definition"]
+
+[claims.substituted-constructor-failure-inferred]
+anchor = "prov:failure-inference-fixed-point"
+guarantee = "A selected substituted constructor’s declared effective failure contributes to inference even when the observed construction completes normally."
+smoke = ["11_modules/imports/visibility_constructor_failure_dependent"]
+
+[claims.enum-scopes]
+anchor = "prov:enum-enumerator-scopes"
+guarantee = "Unscoped enumerator names are available in the enclosing scope; scoped enumerator values are accessible through the enumeration name."
+smoke = ["02_values/enumerations/unscoped_enum", "02_values/enumerations/enum_declarations"]
+
+[claims.enum-unscoped-integer]
+anchor = "prov:enumeration-conversions"
+guarantee = "An unscoped enum value converts implicitly to its integer representation."
+smoke = ["02_values/enumerations/unscoped_enum"]
+
+[claims.enum-explicit-integer]
+anchor = "prov:enumeration-conversions"
+guarantee = "Explicit integer-to-enum and enum-to-integer conversions preserve representable values, including an unnamed enum value."
+smoke = ["02_values/enumerations/enum_casts"]
+
+[claims.enum-explicit-bridge]
+anchor = "prov:enumeration-conversions"
+guarantee = "Conversion between distinct enum types through explicit integer casts is permitted."
+smoke = ["02_values/enumerations/enum_integer_bridge"]
+
+[claims.enum-cross-reject]
+anchor = "prov:enumeration-conversions"
+guarantee = "A direct conversion between distinct enum types is rejected even when their underlying types coincide."
+smoke = ["02_values/enumerations/enum_cross_same_base", "02_values/enumerations/enum_cross_cast"]
+
+[claims.enum-scoped-integer-reject]
+anchor = "prov:enumeration-conversions"
+guarantee = "A scoped enum value does not initialize an integer implicitly."
+smoke = ["02_values/enumerations/enum_scoped_to_integer"]
+
+[claims.enum-bool-reject]
+anchor = "prov:enumeration-conversions"
+guarantee = "Neither scoped nor unscoped enum values initialize bool implicitly."
+smoke = ["02_values/enumerations/enum_scoped_to_bool", "02_values/enumerations/enum_unscoped_to_bool"]
+
+[claims.enum-integer-implicit-reject]
+anchor = "prov:enumeration-conversions"
+guarantee = "An integer cannot initialize a scoped or unscoped enum implicitly."
+smoke = ["02_values/enumerations/enum_implicit_reject", "02_values/enumerations/enum_integer_to_unscoped"]
+
+[claims.enum-underlying-type]
+anchor = "prov:enum-underlying-type"
+guarantee = "A character or floating-point base cannot be an enum underlying type."
+smoke = ["02_values/enumerations/enum_character_base_rejected", "02_values/enumerations/enum_declarations_bad_base"]
+
+[claims.enum-definition-agreement]
+anchor = "prov:opaque-enum-identity"
+guarantee = "A redeclaration with a different scopedness or underlying type is rejected, as is a second enum definition."
+smoke = ["02_values/enumerations/enum_declarations_base_mismatch", "02_values/enumerations/enum_declarations_scope_mismatch", "02_values/enumerations/enum_declarations_duplicate"]
+
+[claims.enum-forward-definition]
+anchor = "prov:opaque-enum-identity"
+guarantee = "An enum forward declaration and matching definition identify one type; an opaque forward declaration permits by-value use with explicit representation casts."
+smoke = ["02_values/enumerations/enum_declarations"]
+
+[claims.enum-initializer-successors]
+anchor = "prov:enum-initializer-values"
+guarantee = "Omitted enumerators start at zero and proceed by increment, including after explicit negative or composite values."
+smoke = ["02_values/enumerations/unscoped_enum", "02_values/enumerations/enum_declarations"]
+
+[claims.enum-initializer-integral]
+anchor = "prov:enum-initializer-values"
+guarantee = "An explicit initializer with integral mathematical value is accepted even when written as a decimal fraction with zero fractional part."
+smoke = ["02_values/enumerations/enum_integral_numeric_literal"]
+
+[claims.enum-initializer-fraction-reject]
+anchor = "prov:enum-initializer-values"
+guarantee = "An explicit enumerator initializer with a fractional mathematical value is rejected."
+smoke = ["02_values/enumerations/enum_fractional_literal_rejected"]
+
+[claims.enum-initializer-wide-evaluation]
+anchor = "prov:enum-constant-evaluation"
+guarantee = "Enumerator constant expressions support earlier names and arithmetic and bitwise expressions, including intermediate values that exceed the final underlying range."
+smoke = ["02_values/enumerations/enum_declarations", "02_values/enumerations/enum_unbounded_literal_shift"]
+
+[claims.enum-initializer-range-reject]
+anchor = "prov:enum-constant-evaluation"
+guarantee = "An explicit enumerator result outside the underlying range is rejected without implicit modular wrapping."
+smoke = ["02_values/enumerations/enum_out_of_range", "02_values/enumerations/enum_shift_result_out_of_range", "02_values/enumerations/enum_declarations_promoted_signed_overflow"]
+
+[claims.enum-initializer-successor-reject]
+anchor = "prov:enum-constant-evaluation"
+guarantee = "An omitted successor following the maximum underlying value is rejected rather than wrapping, including a 128-bit unsigned maximum."
+smoke = ["02_values/enumerations/enum_successor_overflow", "02_values/enumerations/enum_declarations_wide_overflow"]
+
+[claims.enum-initializer-invalid-constant]
+anchor = "prov:enum-constant-evaluation"
+guarantee = "Division by zero in an enumerator constant expression is rejected."
+smoke = ["02_values/enumerations/enum_constant_divide_zero"]
+
+[claims.enum-initializer-explicit-cast]
+anchor = "prov:enum-constant-evaluation"
+guarantee = "An explicit unsigned integer cast in an enumerator initializer applies ordinary modular conversion before final representability checking."
+smoke = ["02_values/enumerations/enum_explicit_wrapping"]
+
+[claims.enum-unscoped-bitwise]
+anchor = "prov:integer-bitwise-types"
+guarantee = "An unscoped enumeration participates in built-in bitwise operations through its integer representation."
+smoke = ["02_values/enumerations/unscoped_enum"]
+
+[claims.enum-scoped-bitwise-reject]
+anchor = "prov:integer-bitwise-types"
+guarantee = "Scoped enumeration operands without an applicable overload do not participate in built-in bitwise operations."
+smoke = ["02_values/enumerations/enum_bitwise_reject"]
+
+[claims.concept-fixed-specialization-visibility]
+anchor = "prov:concept-evaluation-environment"
+guarantee = "A caller-only specialization does not satisfy a nondependent type requirement merely because the substituted template parameter equals that requirement’s fixed type."
+smoke = ["02_values/enumerations/nondependent_specialization_not_visible"]
+
+[claims.list-context-incompatible-element]
+anchor = "prov:initializer-list-elements"
+guarantee = "A string literal cannot initialize an i32 element of a contextually typed braced list."
+smoke = ["02_values/initializer_lists/wrong_element"]
+
+[claims.list-no-bare-class-construction]
+anchor = "prov:class-list-argument-initialization"
+guarantee = "Bare equals-brace initialization cannot select a class constructor accepting an initializer_list."
+smoke = ["02_values/initializer_lists/bare_class_init"]
+
+[claims.list-receiver-discard-cleanup]
+anchor = "prov:initializer-list-elements"
+guarantee = "Discarded receiving objects can inspect backing elements during destruction, then backing temporaries are cleaned up in reverse completion order."
+smoke = ["02_values/initializer_lists/discard_order"]
+
+[claims.list-pack-expansion]
+anchor = "prov:template-pack-contexts"
+guarantee = "A function parameter pack expands into the elements of a braced list argument, including an empty expansion."
+smoke = ["02_values/initializer_lists/pack_elements"]
+
+[claims.list-reference-expression]
+anchor = "prov:initializer-list-elements"
+guarantee = "An element initialized from a reference-returning expression supplies the designated value to the materialized list."
+smoke = ["02_values/initializer_lists/reference_elements"]
+
+[claims.list-member-init-cleanup]
+anchor = "prov:initializer-list-elements"
+guarantee = "A class member copy initialization can read a list backing element through a returned reference before its backing cleanup."
+smoke = ["02_values/initializer_lists/member_init_lifetime"]
+
+[claims.list-for-init-cleanup]
+anchor = "prov:initializer-list-elements"
+guarantee = "A for initializer can finish copying a referenced backing element before cleanup, and the backing element is destroyed before the loop body."
+smoke = ["02_values/initializer_lists/for_init_lifetime"]
+
+[claims.narrow-string-escape-values]
+anchor = "prov:literal-escape-values"
+guarantee = "A narrow string ordinary hexadecimal escape and prefixed octal escape yield the corresponding ASCII code unit; embedded zero does not remove subsequent contents."
+smoke = ["02_values/literals/narrow_string_escapes"]
+
+[claims.raw-string-no-escape]
+anchor = "prov:raw-string-literal"
+guarantee = "A raw string retains an escape-like backslash and following character literally."
+smoke = ["02_values/literals/narrow_string_escapes"]
+
+[claims.multiline-string-no-escape]
+anchor = "prov:multiline-string-token"
+guarantee = "A multiline string preserves escape-like contents literally away from the opening backslash-line-break rule."
+smoke = ["02_values/literals/narrow_string_escapes"]
+
+[claims.recursive-template-ordinary-call]
+anchor = "prov:concept-result-reuse"
+guarantee = "Ordinary recursion to the same resolved function specialization does not constitute nonterminating template instantiation."
+smoke = ["12_generics/templates/template_recursive_specialization"]
+
+[claims.template-definition-imported-operation]
+anchor = "prov:concept-function-definition-lookup"
+guarantee = "An imported generic function body can use a qualified operation made visible by its own definition-file import."
+smoke = ["12_generics/templates/template_usage_site_lookup"]
+
+[claims.member-template-assigned-indirect-call]
+anchor = "prov:indirect-call-signature"
+guarantee = "A function pointer written through a mutable reference by a selected member operation can later be invoked with its designated function signature."
+smoke = ["12_generics/templates/member_template_pointer_lookup"]
+
+[claims.substituted-member-alias]
+anchor = "prov:nested-type-declaration"
+guarantee = "A nested alias can name the template parameter type, and its ordinary use in constructor signatures and member bodies denotes the substituted semantic type."
+smoke = ["12_generics/templates/template_member_alias_union"]
+
+[claims.private-member-alias-and-template-hidden]
+anchor = "prov:identifier-member-lookup"
+guarantee = "An external member lookup without explicit private access cannot select a private alias or function template."
+smoke = ["12_generics/templates/member_alias_private", "12_generics/templates/explicit_member_template_private"]
+
+[claims.member-template-explicit-prefix]
+anchor = "prov:explicit-template-argument-binding"
+guarantee = "Explicit member-template arguments bind leading parameters before deduction, trailing pack deduction and defaults; ordinary calls still match the resulting parameter types."
+smoke = ["12_generics/templates/explicit_member_template"]
+
+[claims.member-template-explicit-target]
+anchor = "prov:explicit-template-specialization"
+guarantee = "An explicit template argument list names a template, not an ordinary nontemplate member or function-pointer field."
+smoke = ["12_generics/templates/explicit_member_template_non_template", "12_generics/templates/explicit_member_template_pointer_field"]
+
+[claims.member-template-excess-argument]
+anchor = "prov:template-argument-kind"
+guarantee = "An explicit template argument list must correspond to the parameters of the named template; excess arguments without a pack are rejected."
+smoke = ["12_generics/templates/explicit_member_template_excess"]
+
+[claims.member-template-wrong-argument-kind]
+anchor = "prov:template-argument-kind"
+guarantee = "A type template argument cannot supply a value parameter of a member function template."
+smoke = ["12_generics/templates/explicit_member_template_wrong_kind"]
+
+[claims.dependent-qualified-static-call]
+anchor = "prov:type-qualified-member-expression"
+guarantee = "A type-qualified static member call, including an explicit member template argument list, uses the substituted class type."
+smoke = ["12_generics/templates/dependent_static_call"]
+
+[claims.value-parameter-substituted-value]
+anchor = "prov:template-value-parameter"
+guarantee = "When accepted, scalar value parameters denote their substituted compile-time values; selecting a value pack element retains that value."
+smoke = ["12_generics/templates/value_argument_representation"]
+
+[claims.meta-iteration-no-runtime-loop]
+anchor = "prov:meta-type-iteration"
+guarantee = "A meta iteration is compile-time expansion rather than a runtime loop, and does not provide a target for break."
+smoke = ["12_generics/templates/meta_iteration_break"]
+
+[claims.value-template-boolean-conversion]
+anchor = "prov:no-implicit-bool"
+guarantee = "An integer literal cannot implicitly convert to a bool value template argument, including in its default argument."
+smoke = ["12_generics/templates/bool_value_numeric_reject", "12_generics/templates/bool_default_numeric_reject"]
+
+[claims.concept-forward-lookup]
+anchor = "prov:namespace-forward-lookup"
+guarantee = "A namespace-scope concept may be named before its declaration within the same applicable source-file lookup environment."
+smoke = ["12_generics/concepts/forward_concept"]
+
+[claims.concept-unknown-signature-type]
+anchor = "prov:type-name-declared"
+guarantee = "A named type in the return form of a concept requirement shall denote a declared type."
+smoke = ["12_generics/concepts/concept_named_unknown_type"]
+
+[claims.dependent-new-construction-failure]
+anchor = "prov:new-construction-result"
+guarantee = "Construction of the substituted class in supplied storage can expose its typed failure to a local handler rather than yield a constructed-object reference."
+smoke = ["12_generics/dependent_constructor_result/dependent_constructor_result"]
+
+[claims.attribute-for-binding-scope]
+anchor = "prov:loop-execution"
+guarantee = "At the end of a for loop the initializer variable leaves scope; a later attribute expression can refer to an outer compile-time constant of that spelling."
+smoke = ["13_compile_time/attribute_followup/attribute_for_scope_ends"]
+
+[claims.constructor-inferred-subobject-failure]
+anchor = "prov:effective-failure-inference"
+guarantee = "A failure in a subobject constructor propagates through the owner constructor and caller inferred raised interfaces, with cleanup of the initialized subobject before handling."
+smoke = ["09_failures/inference/constructors"]
+
+[claims.move-constructor-inferred-failure]
+anchor = "prov:effective-failure-inference"
+guarantee = "A user-defined move constructor can infer a propagated typed failure; the construction-site handler receives that exact failure after cleanup discharges the source."
+smoke = ["09_failures/inference/move_failure"]
+
+[claims.nested-shorthand-inherits-placement]
+anchor = "prov:module-namespace-placement"
+guarantee = "Nested modules inherit shorthand namespace placement; a nested namespace shorthand extends that placement."
+smoke = ["11_modules/imports/qualified_scopes/nested_shorthand"]
+
+[claims.nested-shorthand-isolated-import]
+anchor = "prov:module-namespace-placement"
+guarantee = "Importing a nested module exposes its own declarations but does not expose parent-module declarations."
+smoke = ["11_modules/imports/qualified_scopes/nested_shorthand_hidden"]
+
+[claims.qualified-definition-named-namespace-lookup]
+anchor = "prov:qualified-function-identity"
+guarantee = "A qualified namespace function uses the named namespace for signature and body lookup."
+smoke = ["11_modules/imports/qualified_scopes/qualified_definition_lookup"]
+
+[claims.member-subscript-temporary-lifetime]
+anchor = "prov:full-expression-temporary-cleanup"
+guarantee = "An owned temporary produced by a subscript or call remains live through an enclosing subscript/member access, and is destroyed once at the full expression boundary."
+smoke = ["15_library/containers/member_subscript"]
+
+[claims.literal-bitwise-arithmetic]
+anchor = "prov:meta-numeric-context"
+guarantee = "Literal-only AND, OR, XOR and complement operate on mathematical integer values before contextual conversion."
+smoke = ["03_expressions/bitwise/bitwise_operators"]
+
+[claims.literal-bitwise-shifts]
+anchor = "prov:meta-integer-shift"
+guarantee = "Literal-only shifts produce the mathematical shifted values."
+smoke = ["03_expressions/bitwise/bitwise_operators"]
+
+[claims.discard-does-not-consume-raised-failure]
+anchor = "prov:raised-failure-propagation"
+guarantee = "Discard-marked operations discard successful owned results, but typed raised failures propagate unchanged."
+smoke = ["03_expressions/discard/raised_operations"]
+
+[claims.duplicate-function-type-failure]
+anchor = "prov:function-type-identity"
+guarantee = "A function pointer type cannot repeat a failure alternative under the same interface rules as function declarations."
+smoke = ["09_failures/dispatch/shared_payload_duplicate_pointer"]
+
+[claims.stdlib-optional-value-or-reference]
+anchor = "prov:stdlib-optional-operations"
+guarantee = "value_or borrows the actual fallback when disengaged and actual payload when engaged; subsequent mutations are observed through the returned read-only reference."
+smoke = ["15_library/views/optional"]

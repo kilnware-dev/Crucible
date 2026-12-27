@@ -18,8 +18,9 @@ source = "class_conversion.cb"
 run = { exit = 0 }
 
 [deleted_conversion]
+proofs = ["selected-deleted-conversion-rejected"]
 source = "deleted_conversion.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "selected conversion function is deleted or unavailable" }
 
 [implicit_pointer_overloads]
 proofs = ["conversion-overload-best-rank"]
@@ -47,6 +48,7 @@ source = "implicit_truth_promotion.cb"
 reject = { code = "CAT1006", message = "no visible overload of 'truth' matches these arguments" }
 
 [wide_integer_literal]
+proofs = ["wide-integer-context-exactness"]
 source = "wide_integer_literal.cb"
 run = { exit = 0 }
 
@@ -81,8 +83,9 @@ source = "implicit_constructor_not_cast.cb"
 reject = { code = "CAT1006", message = "no matching conversion function" }
 
 [conversion_not_constructor]
+proofs = ["construction-expression-not-explicit-conversion"]
 source = "conversion_not_constructor.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "constructor argument has the wrong type" }
 
 [readonly_pointer_cast]
 proofs = ["pointer-cast-preserves-const"]
@@ -100,6 +103,7 @@ source = "readonly_pointer_roundtrip_cast.cb"
 reject = { code = "CAT1006", message = "pointer cast cannot remove readonly qualification" }
 
 [cast_precedence]
+proofs = ["cast-precedence-and-parentheses"]
 source = "cast_precedence.cb"
 run = { exit = 0 }
 
@@ -134,8 +138,9 @@ source = "implicit_constructor_chain.cb"
 reject = { code = "CAT1006", message = "no visible overload of 'consume' matches these arguments" }
 
 [implicit_constructor_ambiguous]
+proofs = ["equally-ranked-user-conversions-ambiguous"]
 source = "implicit_constructor_ambiguous.cb"
-reject = "CAT1008"
+reject = { code = "CAT1008", message = "ambiguous user-defined conversion" }
 
 [implicit_constructor_private]
 source = "implicit_constructor_private.cb"
@@ -153,4 +158,9 @@ run = { exit = 0 }
 [proof_smoke]
 proofs = ["conversion-overload-best-rank", "class-conversion-operator", "implicit-constructor-single-conversion", "explicit-class-bool-conversion", "bool-direct-construction", "implicit-constructor-failure"]
 source = "proof_smoke.cb"
+run = { exit = 0 }
+
+[proof_casts]
+proofs = ["wide-integer-context-exactness", "cast-precedence-and-parentheses"]
+source = "proof_casts.cb"
 run = { exit = 0 }

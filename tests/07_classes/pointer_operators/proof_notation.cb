@@ -1,0 +1,36 @@
+// Fixed operand-count overload selection and mutable operator notation.
+class target {
+    i32 number;
+    fn get(this) -> i32 { return this.number; }
+}
+
+class scalar {
+    fn operator *(this) -> i32 { return 7; }
+    fn operator *(this, i32 factor) -> i32 { return 7 * factor; }
+}
+
+class multiplier {
+    i32 number;
+    fn operator *(mut this, i32 factor) -> mut i32& {
+        this.number *= factor;
+        return @this.number;
+    }
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    scalar value;
+    if (*value != 7 || value * 3 != 21 || 3 * 4 != 12) return 1;
+
+    multiplier product;
+    product.number = 2;
+    discard product * 3;
+    if (product.number != 6) return 2;
+    (product * 3) = 10;
+    if (product.number != 10) return 2;
+
+    target object;
+    mut target* pointer = &object;
+    pointer->number = 42;
+    if ((*pointer).get() != 42 || pointer->get() != 42) return 3;
+    return 0;
+}

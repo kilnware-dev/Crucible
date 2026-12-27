@@ -1,4 +1,5 @@
 [stdlib_window_api]
+platforms = ["win32"]
 basis = "implementation"
 source = "window.cb"
 run = { exit = 0 }

@@ -1,7 +1,9 @@
 [qualified_primitive_receiver]
+proofs = ["primitive-associated-instance-and-static"]
 source = "qualified_primitive_receiver.cb"
 run = { exit = 0 }
 
 [qualified_primitive_virtual]
+proofs = ["primitive-associated-virtual-rejected"]
 source = "qualified_primitive_virtual.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "virtual member must be declared in its class body" }

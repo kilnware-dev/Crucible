@@ -1,14 +1,17 @@
 [stop]
+platforms = ["win32"]
 proofs = ["stdlib-cancellation-state", "stdlib-cancellation-callback"]
 source = "stop.cb"
 run = { exit = 0 }
 
 [join]
+platforms = ["win32"]
 proofs = ["stdlib-thread-join-destruction"]
 source = "join.cb"
 run = { exit = 0 }
 
 [token_lifetime]
+platforms = ["win32"]
 proofs = ["stdlib-cancellation-state"]
 source = "token_lifetime.cb"
 run = { exit = 0 }

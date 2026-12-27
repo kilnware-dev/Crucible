@@ -1,23 +1,29 @@
 [dynamic_function_binding]
 source = "dynamic/main.cb"
 run = { exit = 0 }
+proofs = ["dynamic-binding-abi-selection", "dynamic-binding-current-pointer"]
 
 [dynamic_function_wrong_abi]
 source = "dynamic/wrong_abi.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "no compatible visible function for address" }
+proofs = ["dynamic-binding-abi-selection"]
 
 [dynamic_function_wrong_signature]
 source = "dynamic/wrong_signature.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "no compatible visible function for address" }
+proofs = ["dynamic-binding-compatible-signature"]
 
 [dynamic_function_module]
 source = "dynamic/module.cb"
 run = { exit = 0 }
+proofs = ["dynamic-binding-module-export"]
 
 [dynamic_function_body_rejected]
 source = "dynamic/body.cb"
-reject = "CAT1003"
+reject = { code = "CAT1003", message = "unexpected token '{'; expected ';' while parsing dynamic function declaration" }
+proofs = ["dynamic-binding-no-function-body"]
 
 [dynamic_function_unknown_abi]
 source = "dynamic/wrong_abi_spelling.cb"
-reject = "CAT1007"
+reject = { code = "CAT1007", message = "unknown foreign ABI" }
+proofs = ["dynamic-binding-unsupported-abi"]

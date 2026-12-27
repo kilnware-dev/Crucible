@@ -85,42 +85,56 @@ source = "unmarked_result_reference.cb"
 reject = { code = "CAT1006", message = "returned value does not select an alternative of the function result type" }
 
 [marked_subobject_arguments]
+proofs = ["marked-subobject-designation-once", "marked-subobject-reference-mutation"]
 source = "marked_subobject_arguments.cb"
 run = { exit = 0 }
 
 [marked_subobject_readonly]
+proofs = ["marked-readonly-subscript-rejected"]
 source = "marked_subobject_readonly.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "mutable argument requires a mutable designation" }
 
 [marked_subobject_value]
+proofs = ["marked-value-argument-rejected"]
 source = "marked_subobject_value.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "no visible overload of 'set' matches these arguments" }
 
 [marked_pointer_slot_local]
+proofs = ["marked-pointer-slot-preserves-pointee-qualification"]
 source = "marked_pointer_slot_local.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "reference initializer has the wrong designated type" }
 
 [marked_pointer_slot_temporary]
+proofs = ["marked-pointer-slot-preserves-pointee-qualification"]
 source = "marked_pointer_slot_temporary.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "reference initializer has the wrong designated type" }
 
 [marked_pointer_slot_indirect]
+proofs = ["marked-pointer-slot-preserves-pointee-qualification"]
 source = "marked_pointer_slot_indirect.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "reference initializer has the wrong designated type" }
 
 [marked_pointer_slot_default]
+proofs = ["marked-pointer-slot-preserves-pointee-qualification"]
 source = "marked_pointer_slot_default.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "reference initializer has the wrong designated type" }
 
 [marked_default_value]
+proofs = ["marked-default-value-rejected"]
 source = "marked_default_value.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "unexpected mutable marker on default value argument" }
 
 [marked_subobject_defaults]
+proofs = ["marked-default-subobject-argument"]
 source = "marked_subobject_defaults.cb"
 run = { exit = 0 }
 
 [proof_smoke]
 proofs = ["dependent-reference-mutability", "deduced-mutable-body", "reference-return-marker", "receiver-markers", "postfix-receiver-marker", "owned-temporary-receiver"]
 source = "proof_smoke.cb"
+run = { exit = 0 }
+
+[proof_marked_calls]
+proofs = ["marked-subobject-designation-once", "marked-subobject-reference-mutation", "marked-default-subobject-argument"]
+source = "proof_marked_calls.cb"
 run = { exit = 0 }

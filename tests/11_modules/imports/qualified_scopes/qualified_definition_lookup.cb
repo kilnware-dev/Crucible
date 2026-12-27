@@ -1,0 +1,10 @@
+fn seed() -> i32 { return 1; }
+namespace outer {
+    fn seed() -> i32 { return 42; }
+    class Token {}
+}
+fn outer::read(Token value) -> i32 { return seed(); }
+fn main(i32 argc, char** argv) -> i32 {
+    outer::Token token;
+    return outer::read(token) - 42;
+}

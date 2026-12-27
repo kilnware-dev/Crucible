@@ -1,4 +1,5 @@
 [optional]
+proofs = ["stdlib-optional-value-or-reference"]
 source = "optional.cb"
 run = { exit = 0 }
 

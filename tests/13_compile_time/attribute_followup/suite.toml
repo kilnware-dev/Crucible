@@ -6,6 +6,7 @@ reject = { code = "CAT1007", message = "attribute expression depends on a lexica
 [attribute_for_scope_ends]
 source = "for_scope_ends.cb"
 run = { exit = 0 }
+proofs = ["attribute-for-binding-scope"]
 
 [attribute_alpha_duplicate]
 proofs = ["attribute-redeclaration-duplicate"]

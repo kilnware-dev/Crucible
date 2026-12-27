@@ -265,7 +265,7 @@ for (;;) {
                 attribute_scope());
         }
         declaration_stack.push_back({parsed_namespace.at(shorthand ? 4 : 3).id, std::move(child_prefix),
-            declaration_stack.back().inside_namespace || !is_module || shorthand,
+            declaration_stack.back().inside_namespace || !is_module,
             declaration_stack.back().inside_module || is_module, 0, exported_declaration, abi});
         continue;
     }

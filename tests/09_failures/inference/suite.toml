@@ -16,6 +16,7 @@ run = { exit = 0 }
 [constructors]
 source = "constructors.cb"
 run = { exit = 0, stdout = "cleanup\nhandler\n" }
+proofs = ["constructor-inferred-subobject-failure", "typed-construction-failure-propagation"]
 
 [ordinary_propagation]
 proofs = ["inferred-ordinary-propagation"]
@@ -30,6 +31,7 @@ reject = { code = "CAT1006", message = "unhandled raised failure requires compou
 [move_failure]
 source = "move_failure.cb"
 run = { exit = 0 }
+proofs = ["failed-user-move-cleanup", "move-constructor-inferred-failure"]
 
 [recursive]
 proofs = ["recursive-failure-inference"]
