@@ -6,7 +6,7 @@
 
 namespace driver {
 
-// Tool convention, not a language attribute: string key "test", Boolean true.
+// Tool convention, not a language attribute: presence of the string key "test".
 // Only directly compiled free functions with signature fn() -> bool qualify.
 // The environment selector is reserved to the Crucible executable launcher.
 inline constexpr char test_launch_environment[] = "CRUCIBLE_CHECK";

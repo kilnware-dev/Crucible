@@ -3,11 +3,11 @@
 ## Native project tests
 
 A Cinnabar executable target can include ordinary test functions next to
-application code. The current Crucible tool convention is a string attribute
-key with a Boolean value:
+application code. The current Crucible tool convention is the presence of
+the string attribute key `"test"`; no metadata value is required:
 
 ```cb
-#["test": true]
+#["test"]
 fn arithmetic() -> bool {
     return 2 + 2 == 4;
 }

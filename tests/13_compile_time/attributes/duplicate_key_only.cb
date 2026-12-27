@@ -1,0 +1,5 @@
+#["same"]
+fn f() -> i32;
+#["same": 7]
+fn f() -> i32 { return 7; }
+fn main(i32 argc, char** argv) -> i32 { return 0; }

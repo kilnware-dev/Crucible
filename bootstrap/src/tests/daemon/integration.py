@@ -118,16 +118,16 @@ if native:
         )
         (root / "main.cb").write_text('''
 extern "C" fn getenv(char* name) -> char*;
-#["test": true]
+#["test"]
 fn passes() -> bool;
 fn passes() -> bool { return getenv("CRUCIBLE_CHECK") == nullptr; }
 namespace sample {
-    #["test": true]
+    #["test": false]
     fn fails() -> bool { return false; }
 }
-#["test": true]
+#["test": "metadata"]
 fn runs_after_failure() -> bool { return true; }
-#["test": false]
+#["ordinary"]
 fn excluded() -> bool { return false; }
 namespace helper { fn main() -> i32 { return 7; } }
 fn main(i32 argc, char** argv) -> i32;

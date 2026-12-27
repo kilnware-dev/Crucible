@@ -124,17 +124,22 @@ class descent {
             auto hash = take(K::punc_hash);
             auto open = take(K::punc_lbracket);
             auto key = expression();
-            auto separator = take(K::punc_colon);
-            auto value = expression();
-            auto close = take(K::punc_rbracket);
-            attributes.push_back(make(L::attribute, {hash, open, key, separator, value, close}));
+            if (peek() == K::punc_colon) {
+                auto separator = take(K::punc_colon);
+                auto value = expression();
+                auto close = take(K::punc_rbracket);
+                attributes.push_back(make(L::attribute, {hash, open, key, separator, value, close}));
+            } else {
+                auto close = take(K::punc_rbracket);
+                attributes.push_back(make(L::attribute, {hash, open, key, close}));
+            }
         }
         return attributes;
     }
     void attach_attributes(std::span<const ID> attributes, ID target) {
         for (auto attribute : attributes) {
             auto parts = result.tree.child_ids(attribute);
-            result.tree.attributes.push_back({target, attribute, parts[2], parts[4]});
+            result.tree.attributes.push_back({target, attribute, parts[2], parts.size() == 6 ? parts[4] : ID{}});
         }
     }
     ID declaration_target(ID target) {

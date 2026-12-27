@@ -178,9 +178,13 @@ core::Result<void> ast_lowerer::validate_attributes() {
     for (const auto& occurrence : context.attributes) {
         auto key = evaluate(occurrence.key, occurrence, true);
         if (!key) return std::unexpected(key.error());
-        auto value = evaluate(occurrence.value, occurrence, false);
-        if (!value) return std::unexpected(value.error());
-        auto registered = register_entity_attribute(occurrence.target, *key, *value, occurrence.span);
+        AttributeValue::ID value;
+        if (occurrence.value.kind) {
+            auto evaluated = evaluate(occurrence.value, occurrence, false);
+            if (!evaluated) return std::unexpected(evaluated.error());
+            value = *evaluated;
+        }
+        auto registered = register_entity_attribute(occurrence.target, *key, value, occurrence.span);
         if (!registered) return registered;
     }
     return {};

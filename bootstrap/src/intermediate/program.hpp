@@ -46,6 +46,8 @@ struct EntityIdentity {
 struct EntityAttribute {
     EntityIdentity entity;
     AttributeValue::ID key;
+    // Invalid ID means a present attribute with no metadata value. An
+    // explicit null-valued expression still has a valid AttributeValue ID.
     AttributeValue::ID value;
     SourceSpan span;
 };

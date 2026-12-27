@@ -1341,6 +1341,16 @@ anchor = "prov:namespace-meta-constant"
 guarantee = "Compile-time constant declarations obey ordinary scope collision rules."
 smoke = ["13_compile_time/meta/namespace_constant_duplicate"]
 
+[claims.attribute-omitted-value-notation]
+anchor = "prov:attribute-leading-placement"
+guarantee = "A key-only leading attribute is accepted on namespace, meta constant, class, field, function and forward declarations, and coexists with explicit-valued attributes on the same entity."
+smoke = ["13_compile_time/attributes/key_only"]
+
+[claims.attribute-omitted-value-duplicate]
+anchor = "prov:attribute-semantic-identity"
+guarantee = "Equal keys on a declaration and its definition are rejected even when one omits its value and the other supplies one."
+smoke = ["13_compile_time/attributes/duplicate_key_only"]
+
 [claims.attribute-leading-declarations]
 anchor = "prov:attribute-leading-placement"
 guarantee = "Leading attributes may annotate diverse declarations, including class, function, constant, alias, concept and namespace entities."

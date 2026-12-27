@@ -79,7 +79,7 @@ struct syntax_tree {
         syntax_node::ID target;
         syntax_node::ID syntax;
         syntax_node::ID key;
-        syntax_node::ID value;
+        syntax_node::ID value; // Invalid for an attribute with no value expression.
     };
     std::vector<Attribute> attributes;
 

@@ -32,7 +32,7 @@ struct EntitySite {
 struct AttributeOccurrence {
     EntitySite target;
     Expression::ID key;
-    Expression::ID value;
+    Expression::ID value; // No expression (invalid ID) for an omitted value.
     IdentifierTable::Symbol enclosing;
     SourceSpan span;
     TemplateParameterList::ID parameters;

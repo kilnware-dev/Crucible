@@ -48,20 +48,23 @@ void ast_builder::build_state::attach_attributes(EntitySite target,
                 return false;
             }
         };
-        if (!supported(supported, attribute.key) || !supported(supported, attribute.value)) {
+        if (!supported(supported, attribute.key) || (attribute.value && !supported(supported, attribute.value))) {
             attribute_error = core::Error {core::ErrorCode::UnsupportedFeature, span_of(attribute.syntax),
                 "attribute compile-time object or expression form is not implemented"};
             return;
         }
         auto key = validate_expression(attribute.key);
         if (!key) { attribute_error = key.error(); return; }
-        auto value = validate_expression(attribute.value);
-        if (!value) { attribute_error = value.error(); return; }
+        if (attribute.value) {
+            auto value = validate_expression(attribute.value);
+            if (!value) { attribute_error = value.error(); return; }
+        }
         std::vector<IdentifierTable::Symbol> dependent_names;
         for (const auto& parameter : active_type_parameters)
             dependent_names.push_back(parameter.name);
         context.attributes.push_back({target, build_expression(attribute.key),
-            build_expression(attribute.value), enclosing, span_of(attribute.syntax), parameters,
+            attribute.value ? build_expression(attribute.value) : Expression::ID{},
+            enclosing, span_of(attribute.syntax), parameters,
             attribute_runtime_names, std::move(dependent_names)});
     }
 }

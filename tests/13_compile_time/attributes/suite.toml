@@ -41,3 +41,13 @@ reject = { code = "CAT1006", message = "duplicate attribute key" }
 proofs = ["attribute-leading-declarations", "attribute-distinct-key-values", "attribute-different-keys-compose", "attribute-same-key-distinct-identity"]
 source = "proof_smoke.cb"
 run = { exit = 0 }
+
+[key_only]
+proofs = ["attribute-omitted-value-notation"]
+source = "key_only.cb"
+run = { exit = 0 }
+
+[duplicate_key_only]
+proofs = ["attribute-omitted-value-duplicate", "attribute-redeclaration-duplicate"]
+source = "duplicate_key_only.cb"
+reject = { code = "CAT1006", message = "duplicate attribute key" }

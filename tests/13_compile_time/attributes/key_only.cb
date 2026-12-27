@@ -1,0 +1,17 @@
+#["namespace"] namespace settings {
+    #["constant"] meta const i32 number = 7;
+    #["forward"] class item;
+    #["definition"] #["null": nullptr] class item {
+        #["field"] i32 value;
+    }
+    #["prototype"] fn make(i32 number) -> i32;
+    #["body"] fn make(i32 number) -> i32 { return number; }
+}
+#[1 + 2]
+#["entry"]
+fn main(i32 argc, char** argv) -> i32 {
+    settings::item value;
+    value.value = settings::make(7);
+    if (value.value != 7) return 1;
+    return 0;
+}

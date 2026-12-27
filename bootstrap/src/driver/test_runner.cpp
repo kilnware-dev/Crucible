@@ -19,9 +19,7 @@ bool is_test_root(const intermediate::Program& program,
         if (attribute.entity.kind != frontend::ast::EntitySite::Kind::Function ||
             attribute.entity.declaration != root.declaration) return false;
         const auto& key = program.attribute_values.at(attribute.key.index());
-        const auto& value = program.attribute_values.at(attribute.value.index());
-        return key.kind == intermediate::AttributeValue::Kind::String && key.content == "test" &&
-            value.kind == intermediate::AttributeValue::Kind::Boolean && value.content == "1";
+        return key.kind == intermediate::AttributeValue::Kind::String && key.content == "test";
     });
 }
 
@@ -63,10 +61,6 @@ core::Result<void> install_test_entry(intermediate::Program& program,
         const auto& key = program.attribute_values.at(attribute.key.index());
         if (key.kind != AttributeValue::Kind::String || key.content != "test" ||
             !directly_compiled(attribute.span)) continue;
-        const auto& value = program.attribute_values.at(attribute.value.index());
-        if (value.kind != AttributeValue::Kind::Boolean)
-            return error(attribute.span, "test runner expects a Boolean test attribute");
-        if (value.content != "1") continue;
         if (attribute.entity.kind != Kind::Function || attribute.entity.declaration.kind != function_kind ||
             !attribute.entity.declaration.index)
             return error(attribute.span, "test runner expects a free function");

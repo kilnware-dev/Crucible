@@ -545,7 +545,7 @@ TEST_CASE("Layout intrinsics at the beginning of a line are not directives") {
 }
 
 TEST_CASE("Leading attributes are language tokens, not preprocessor directives") {
-    const std::string source = "#[\"key\": 2]\r\nclass C {}\n    #[\"member\": 3]\n";
+    const std::string source = "#[\"key\"]\r\nclass C {}\n    #[\"member\": 3]\n";
     REQUIRE(frontend::preprocess(source, {}) == source);
     REQUIRE_THROWS(frontend::preprocess("#include <foo>\n", {}));
 }
@@ -616,16 +616,18 @@ TEST_CASE("Attribute metadata preserves canonical entity and value-reference ide
     fixture.write("main.cb", R"(
 meta const char* text = "a\0b";
 #["declaration": text]
+#["marker"]
 class item;
 #["definition": text]
 #["inline": "a\0b"]
+#["null": nullptr]
 class item {}
 #[1+2: true]
 fn main(i32 argc, char** argv) -> i32 { return 0; }
 )");
     const auto observe = +[](const intermediate::Program& program, const std::filesystem::path&,
         backend::ArtifactKind, const IdentifierTable&, backend::CompilationTimings&, std::stop_token) -> core::Result<void> {
-        REQUIRE(program.entity_attributes.size() == 4);
+        REQUIRE(program.entity_attributes.size() == 6);
         const auto find = [&](std::string_view key) -> const intermediate::EntityAttribute& {
             auto found = std::find_if(program.entity_attributes.begin(), program.entity_attributes.end(), [&](const auto& attribute) {
                 const auto& value = program.attribute_values.at(attribute.key.index());
@@ -639,6 +641,13 @@ fn main(i32 argc, char** argv) -> i32 { return 0; }
         const auto& inline_value = find("inline");
         REQUIRE(declaration.entity == definition.entity);
         REQUIRE(declaration.entity == inline_value.entity);
+        const auto& marker = find("marker");
+        const auto& explicit_null = find("null");
+        REQUIRE(marker.entity == declaration.entity);
+        REQUIRE(explicit_null.entity == declaration.entity);
+        REQUIRE_FALSE(marker.value);
+        REQUIRE(explicit_null.value);
+        REQUIRE(program.attribute_values.at(explicit_null.value.index()).kind == Kind::Null);
         REQUIRE(declaration.value == definition.value);
         REQUIRE(declaration.value != inline_value.value);
         const auto& first = program.attribute_values.at(declaration.value.index());
@@ -660,12 +669,16 @@ TEST_CASE("Native test metadata creates an alternate entry only in an enabled pr
     TempProject fixture;
     const auto entry = fixture.dir / "main.cb";
     fixture.write("main.cb", R"(
-#["test": true]
+#["test"]
 fn positive() -> bool;
 fn positive() -> bool { return true; }
-#["test": true]
-fn negative() -> bool { return false; }
 #["test": false]
+fn negative() -> bool { return false; }
+#["test": "metadata"]
+fn annotated() -> bool { return true; }
+#["test": nullptr]
+fn null_annotation() -> bool { return true; }
+#["ordinary"]
 fn disabled() -> bool { return false; }
 namespace helper { fn main() -> i32 { return 7; } }
 fn main(i32 argc, char** argv) -> i32;
@@ -704,6 +717,8 @@ fn main(i32 argc, char** argv) -> i32 { return helper::main(); }
     REQUIRE(debug_ir.find("helper::main $crucible.application.entry") == std::string::npos);
     REQUIRE(debug_ir.find("PASS positive") != std::string::npos);
     REQUIRE(debug_ir.find("FAIL negative") != std::string::npos);
+    REQUIRE(debug_ir.find("PASS annotated") != std::string::npos);
+    REQUIRE(debug_ir.find("PASS null_annotation") != std::string::npos);
     REQUIRE(debug_ir.find("FAIL disabled") == std::string::npos);
     settings.tests = false;
     session.open_project(settings);
@@ -714,15 +729,17 @@ fn main(i32 argc, char** argv) -> i32 { return helper::main(); }
     REQUIRE(release_ir.find("$crucible.application.entry") == std::string::npos);
     REQUIRE(release_ir.find("positive ") == std::string::npos);
     REQUIRE(release_ir.find("negative ") == std::string::npos);
+    REQUIRE(release_ir.find("annotated ") == std::string::npos);
+    REQUIRE(release_ir.find("null_annotation ") == std::string::npos);
     REQUIRE(release_ir.find("disabled ") != std::string::npos);
     session.update_document(entry, R"(
-#["test": true]
+#["test"]
 fn inferred_only() -> var { return true; }
-#["test": true]
+#["test": false]
 fn ordinarily_referenced() -> var { return true; }
-#["test": true]
+#["test"]
 export fn exported_test() -> bool { return true; }
-#["test": true]
+#["test"]
 extern "C" fn native_test() -> bool { return true; }
 fn main(i32 argc, char** argv) -> i32 {
     if (ordinarily_referenced()) return 0;
@@ -741,7 +758,7 @@ TEST_CASE("A malformed native test is diagnosed without writing an executable") 
     using namespace driver;
     TempProject fixture;
     fixture.write("main.cb", R"(
-#["test": true]
+#["test"]
 fn wrong(i32 value) -> bool { return true; }
 fn main(i32 argc, char** argv) -> i32 { return 0; }
 )");
@@ -765,4 +782,63 @@ fn main(i32 argc, char** argv) -> i32 { return 0; }
     REQUIRE(result.status == CompilationStatus::diagnostics_error);
     REQUIRE(result.diagnostics.find("test runner requires a defined fn() -> bool") != std::string::npos);
     REQUIRE_FALSE(std::filesystem::exists(output));
+}
+
+TEST_CASE("Omitted attribute values survive source-backed library interfaces") {
+    using namespace driver;
+    TempProject fixture;
+    fixture.write("library.cb", "module metadata { include \"api.cb\"; import \"api.cb\"; }");
+    fixture.write("api.cb", "#[\"marker\"] export fn answer() -> i32 { return 7; }");
+    fixture.write("app.cb", "include <metadata>; import <metadata>; fn main(i32 argc, char** argv) -> i32 { return answer(); }");
+    const auto emit_archive = +[](const intermediate::Program&, const std::filesystem::path& output,
+        backend::ArtifactKind, const IdentifierTable&, backend::CompilationTimings&, std::stop_token) -> core::Result<void> {
+        std::ofstream out(output, std::ios::binary);
+        out << "test archive contents";
+        return {};
+    };
+    CompilationSession producer(emit_archive);
+    ProjectSettings library {.entry = fixture.dir / "library.cb"};
+    library.library_name = "metadata";
+    producer.open_project(library);
+#ifdef _WIN32
+    const auto archive = fixture.dir / "metadata.lib";
+#else
+    const auto archive = fixture.dir / "metadata.a";
+#endif
+    REQUIRE(producer.request_artifact(backend::ArtifactKind::static_library, archive).status == CompilationStatus::success);
+    const auto observe = +[](const intermediate::Program& program, const std::filesystem::path&,
+        backend::ArtifactKind, const IdentifierTable&, backend::CompilationTimings&, std::stop_token) -> core::Result<void> {
+        auto marker = std::find_if(program.entity_attributes.begin(), program.entity_attributes.end(), [&](const auto& attribute) {
+            const auto& key = program.attribute_values.at(attribute.key.index());
+            return key.kind == intermediate::AttributeValue::Kind::String && key.content == "marker";
+        });
+        REQUIRE(marker != program.entity_attributes.end());
+        REQUIRE_FALSE(marker->value);
+        return std::unexpected(core::Error(core::ErrorCode::UnsupportedFeature, {}, "omitted metadata observed after import"));
+    };
+    CompilationSession consumer(observe);
+    ProjectSettings app {.entry = fixture.dir / "app.cb"};
+    app.project_libraries.emplace("metadata", fixture.dir);
+    consumer.open_project(app);
+    const auto imported = consumer.request_artifact(backend::ArtifactKind::object, fixture.dir / "app.obj");
+    REQUIRE(imported.status == CompilationStatus::diagnostics_error);
+    REQUIRE(imported.diagnostics.find("omitted metadata observed after import") != std::string::npos);
+    consumer.update_document(app.entry, "include <metadata>; import <metadata>; #[\"marker\": 9] fn answer() -> i32; fn main(i32 argc, char** argv) -> i32 { return answer(); }");
+    const auto duplicate = consumer.validate();
+    REQUIRE(duplicate.status == CompilationStatus::diagnostics_error);
+    REQUIRE(duplicate.diagnostics.find("duplicate attribute key") != std::string::npos);
+}
+
+TEST_CASE("Key-only attributes preserve parser and editor semantic snapshots") {
+    using namespace driver;
+    TempProject fixture;
+    fixture.write("main.cb", "#[\"marker\"] fn main(i32 argc, char** argv) -> i32 { return 0; }");
+    CompilationSession session;
+    session.open_project(ProjectSettings{.entry = fixture.dir / "main.cb"});
+    const auto valid = session.compile(CompileRequest{.validate_intermediate = true, .semantic_highlighting = true});
+    REQUIRE(valid.status == CompilationStatus::success);
+    REQUIRE(valid.semantic.contains(std::filesystem::weakly_canonical(fixture.dir / "main.cb")));
+    session.update_document(fixture.dir / "main.cb", "#[\"marker\":] fn main(i32 argc, char** argv) -> i32 { return 0; }");
+    REQUIRE(session.compile(CompileRequest{.validate_intermediate = true, .semantic_highlighting = true}).status ==
+        CompilationStatus::diagnostics_error);
 }
