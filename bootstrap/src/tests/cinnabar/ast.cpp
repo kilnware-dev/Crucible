@@ -1,4 +1,5 @@
 #include "frontend/ast/builder.hpp"
+#include "frontend/ast/context.hpp"
 #include "frontend/ast/expr/reference.hpp"
 #include "frontend/parser/parser.hpp"
 #include <catch2/catch_test_macros.hpp>
@@ -197,4 +198,16 @@ TEST_CASE("entry failure declarations are semantic errors, even when no failure 
         REQUIRE_FALSE(declarations);
         REQUIRE(declarations.error().code() == core::make_error_code(core::ErrorCode::SemanticError));
     }
+}
+
+TEST_CASE("AST context and builder setup") {
+    IdentifierTable identifiers{};
+    frontend::SourceFileTable sources{identifiers};
+    frontend::ast::ast_context context{};
+    core::Diagnostics diagnostics{};
+    frontend::ast::ast_builder builder{context, sources, diagnostics};
+
+    REQUIRE(context.declarations.pool<frontend::ast::decl::Function>().empty());
+    REQUIRE(context.declarations.pool<frontend::ast::decl::Class>().empty());
+    REQUIRE(diagnostics.errors.empty());
 }

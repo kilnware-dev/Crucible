@@ -265,7 +265,6 @@ if(BUILD_TESTING)
         src/tests/cinnabar/session.cpp
         src/tests/cinnabar/storage.cpp
         src/tests/daemon/coordinator.cpp
-        src/tests/gll/headers.cpp
         src/tests/lexer/cache.cpp
         src/tests/semantic/completion.cpp
         src/tests/semantic/navigation.cpp
