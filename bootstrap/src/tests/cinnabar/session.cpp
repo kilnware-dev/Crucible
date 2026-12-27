@@ -391,13 +391,13 @@ meta if (Windows) {
 )cb";
     IdentifierTable identifiers;
     auto windows = frontend::select_meta_dependencies(source, identifiers, {"std::platform::Windows"});
-    auto linux = frontend::select_meta_dependencies(source, identifiers, {});
+    auto linux_selection = frontend::select_meta_dependencies(source, identifiers, {});
     CHECK(windows.find("Match<T>::type") == source.find("Match<T>::type"));
-    CHECK(linux.find("Match<T>::type") == source.find("Match<T>::type"));
+    CHECK(linux_selection.find("Match<T>::type") == source.find("Match<T>::type"));
     CHECK(windows.find("std_win32") == source.find("std_win32"));
     CHECK(windows.find("std_linux") == std::string::npos);
-    CHECK(linux.find("std_win32") == std::string::npos);
-    CHECK(linux.find("std_linux") == source.find("std_linux"));
+    CHECK(linux_selection.find("std_win32") == std::string::npos);
+    CHECK(linux_selection.find("std_linux") == source.find("std_linux"));
 }
 
 TEST_CASE("Inline type concepts select bootstrap dependencies") {
@@ -419,10 +419,10 @@ meta if (!concept { typename std::platform::Windows; }) {
     CHECK(windows.find("std_win32") == source.find("std_win32"));
     CHECK(windows.find("std_linux") == std::string::npos);
     CHECK(windows.find("fallback") == std::string::npos);
-    auto linux = frontend::select_meta_dependencies(source, identifiers, {}, &cache);
-    CHECK(linux.find("std_win32") == std::string::npos);
-    CHECK(linux.find("std_linux") == source.find("std_linux"));
-    CHECK(linux.find("fallback") == source.find("fallback"));
+    auto linux_selection = frontend::select_meta_dependencies(source, identifiers, {}, &cache);
+    CHECK(linux_selection.find("std_win32") == std::string::npos);
+    CHECK(linux_selection.find("std_linux") == source.find("std_linux"));
+    CHECK(linux_selection.find("fallback") == source.find("fallback"));
     auto partial = frontend::select_meta_dependencies(source, identifiers,
         {"std::platform::Windows"});
     CHECK(partial.find("std_win32") == std::string::npos);

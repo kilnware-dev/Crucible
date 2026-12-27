@@ -116,9 +116,13 @@ set(CRUCIBLE_COMPILER_SOURCES
     src/frontend/library/native.cpp
 )
 
+# Compile the compiler implementation once per build configuration. Both entry
+# points retain their own sources, link settings and output names.
+add_library(CrucibleCompiler OBJECT ${CRUCIBLE_COMPILER_SOURCES})
+
 add_executable(Crucible
     src/main.cpp
-    ${CRUCIBLE_COMPILER_SOURCES}
+    $<TARGET_OBJECTS:CrucibleCompiler>
 )
 
 set_target_properties(Crucible PROPERTIES
@@ -145,6 +149,7 @@ endfunction()
 
 function(crucible_configure_compiler target)
     crucible_configure_target(${target})
+    get_target_property(target_type ${target} TYPE)
 
     target_link_libraries(${target} PRIVATE
         nlohmann_json::nlohmann_json
@@ -204,21 +209,24 @@ function(crucible_configure_compiler target)
 
         if(MSVC)
             target_compile_options(${target} PRIVATE /fsanitize=address)
-            target_link_options(${target} PRIVATE /INCREMENTAL:NO)
-            set_target_properties(${target} PROPERTIES
-                COMPILE_PDB_NAME ${target}_asan
-                PDB_NAME ${target}_asan
-            )
+            set_target_properties(${target} PROPERTIES COMPILE_PDB_NAME ${target}_asan)
+            if(NOT target_type STREQUAL "OBJECT_LIBRARY")
+                target_link_options(${target} PRIVATE /INCREMENTAL:NO)
+                set_target_properties(${target} PROPERTIES PDB_NAME ${target}_asan)
+            endif()
         else()
             target_compile_options(${target} PRIVATE
                 -fsanitize=address
                 -fno-omit-frame-pointer
             )
-            target_link_options(${target} PRIVATE -fsanitize=address)
+            if(NOT target_type STREQUAL "OBJECT_LIBRARY")
+                target_link_options(${target} PRIVATE -fsanitize=address)
+            endif()
         endif()
     endif()
 endfunction()
 
+crucible_configure_compiler(CrucibleCompiler)
 crucible_configure_compiler(Crucible)
 if(CRUCIBLE_ENABLE_ASAN)
     set_target_properties(Crucible PROPERTIES OUTPUT_NAME crucible_asan)
@@ -261,7 +269,7 @@ if(BUILD_TESTING)
         src/tests/lexer/cache.cpp
         src/tests/semantic/completion.cpp
         src/tests/semantic/navigation.cpp
-        ${CRUCIBLE_COMPILER_SOURCES}
+        $<TARGET_OBJECTS:CrucibleCompiler>
     )
     set_target_properties(CrucibleTest PROPERTIES OUTPUT_NAME crucible_test)
     crucible_configure_compiler(CrucibleTest)
