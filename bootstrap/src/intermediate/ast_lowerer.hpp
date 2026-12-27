@@ -159,6 +159,10 @@ private:
     const ClassSelection* selected_class(frontend::ast::decl::Class::ID declaration,
         std::span<const TemplateArgument> bindings) const;
     core::Result<void> index_class_identities();
+    core::Result<EntityIdentity> canonical_attribute_entity(const frontend::ast::EntitySite& site);
+    core::Result<void> register_entity_attribute(const frontend::ast::EntitySite& site,
+        AttributeValue::ID key, AttributeValue::ID value, SourceSpan span);
+    bool same_function_signature(const CandidateMatch& lhs, const CandidateMatch& rhs);
     core::Result<frontend::ast::decl::Class::ID> lookup_class(IdentifierTable::Symbol name,
         SourceSpan span, bool require_definition) const;
     std::string diagnostic_type(Type type) const;
@@ -214,10 +218,12 @@ private:
         TypeSubstitution substitution, SourceSpan span) const;
     core::Result<EvaluatedConstant> evaluate_constant_expression(frontend::ast::Expression::ID expression,
         Type target, IdentifierTable::Symbol enclosing, TypeSubstitution substitution, SourceSpan span, SourceSpan dependent_lookup = {},
-        std::span<const std::pair<IdentifierTable::Symbol, EvaluatedConstant>> locals = {});
+        std::span<const std::pair<IdentifierTable::Symbol, EvaluatedConstant>> locals = {},
+        const frontend::ast::AttributeOccurrence* attribute = nullptr);
     core::Result<IdentifierTable::Symbol> evaluate_identifier(frontend::ast::Expression::ID expression,
         IdentifierTable::Symbol enclosing, TypeSubstitution substitution, SourceSpan span);
     core::Result<void> validate_constants();
+    core::Result<void> validate_attributes();
     // Program/thread storage belongs to the semantic specialization, not to
     // a separately lowered implementation of its body at a lookup use site.
     struct SharedStorage {

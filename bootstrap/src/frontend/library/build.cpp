@@ -65,6 +65,11 @@ core::Result<Interface> build(std::string name, backend::ArtifactKind kind, cons
         }
     }
     if (is_library(kind) && !has_module)return value;
+    // The compact interface cannot carry attributed declarations; retain the
+    // producer's source-backed interface and its original import visibility.
+    if (has_module && std::any_of(context.attributes.begin(), context.attributes.end(), [&](const auto& attribute) {
+            return attribute.span.file && !sources.get(attribute.span.file).imported_library_source;
+        })) rich = true;
     for (const auto& file:sources.all())if (!file->imported_library_source)for (const auto& module:file->modules) {
         const auto exposed = [&](SourceSpan span, bool exported) { return module_exposes(sources, module.name, span, exported); };
         for (const auto& cls:context.declarations.pool<ast::decl::Class>())if (exposed(cls.span, cls.exported))rich = true;

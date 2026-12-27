@@ -22,7 +22,10 @@ core::Result<std::vector<Declaration::ID>> ast_builder::build(const syntax_tree&
     if (!planned) {
         return std::unexpected(planned.error());
     }
-    return state.materialize();
+    auto declarations = state.materialize();
+    if (auto attributes = state.check_attributes(); !attributes)
+        return std::unexpected(attributes.error());
+    return declarations;
 }
 
 } // namespace frontend::ast

@@ -1,0 +1,9 @@
+using alias = i32;
+
+#["same": 1]
+fn value(alias number) -> i32;
+
+#["same": 2]
+fn value(i32 number) -> i32 { return number; }
+
+fn main(i32 argc, char** argv) -> i32 { return 0; }

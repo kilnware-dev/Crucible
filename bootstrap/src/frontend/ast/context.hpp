@@ -1,6 +1,7 @@
 #pragma once
 
 #include "frontend/ast/storage.hpp"
+#include "frontend/ast/attribute.hpp"
 #include "frontend/ast/type/type.hpp"
 #include "frontend/ast/decl/function_instance.hpp"
 #include "core/identifier_table.hpp"
@@ -51,6 +52,7 @@ struct ast_context {
     std::vector<ResolvedCall> resolved_calls;
     std::vector<TypeAlias> type_aliases;
     std::vector<NamedConcept> concepts;
+    std::vector<AttributeOccurrence> attributes;
     struct Global {
         Declaration::ID declaration;
         Statement::ID initializer;

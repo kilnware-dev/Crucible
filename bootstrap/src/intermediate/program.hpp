@@ -1,6 +1,8 @@
 #pragma once
 
 #include "core/diagnostic.hpp"
+#include "frontend/ast/attribute.hpp"
+#include "intermediate/attribute_value.hpp"
 #include "intermediate/class.hpp"
 #include "intermediate/function.hpp"
 #include "intermediate/instantiation/instantiator.hpp"
@@ -24,12 +26,38 @@ struct ClassInstance {
                                     instantiation::InstanceRequest::ID request);
 };
 
+// Semantic identity for a metadata-bearing entity, independent of the source
+// span where an attribute was written. Declaration IDs have been canonicalized
+// by the semantic lowerer. Structural children use owner identity + ordinal.
+struct EntityIdentity {
+    frontend::ast::EntitySite::Kind kind{};
+    instantiation::DeclarationIdentity declaration;
+    usize index{};
+    IdentifierTable::Symbol scope;
+    frontend::ast::Expression::Kind expression_kind;
+    frontend::ast::Expression::Index expression_index;
+    frontend::ast::Statement::Kind statement_kind;
+    frontend::ast::Statement::Index statement_index;
+    frontend::ast::EntitySite::Kind owner_kind{};
+    usize owner_index{};
+    bool operator==(const EntityIdentity&) const = default;
+};
+
+struct EntityAttribute {
+    EntityIdentity entity;
+    AttributeValue::ID key;
+    AttributeValue::ID value;
+    SourceSpan span;
+};
+
 struct Program {
     explicit Program(IdentifierTable& identifiers);
 
     std::deque<ClassDefinition> classes;
     std::vector<Function> functions;
     std::vector<Type> globals;
+    std::vector<AttributeValue> attribute_values;
+    std::vector<EntityAttribute> entity_attributes;
     std::unordered_set<usize> thread_local_slots;
     // Named TLS is accessed through its producer's per-thread initialization function.
     std::unordered_map<usize, Function::ID> thread_local_accessors;

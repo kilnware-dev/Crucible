@@ -233,6 +233,7 @@ core::Result<planned_function> ast_builder::build_state::parse_function(syntax_n
                     if (special_receiver) return unsupported(item, "constructors and destructors have an implicit receiver");
                     if (plan.has_receiver || !plan.parameters.empty()) return unsupported(item, "receiver must be the first parameter and occur once");
                     plan.has_receiver = true;
+                    plan.receiver_span = span_of(item);
                     return {};
                 }
                 if ((tokens[first_token].kind == Token::Kind::kw_mut || tokens[first_token].kind == Token::Kind::kw_auto) && parsed_item.size() > 1 &&
@@ -240,6 +241,7 @@ core::Result<planned_function> ast_builder::build_state::parse_function(syntax_n
                     if (special_receiver) return unsupported(item, "constructors and destructors have an implicit receiver");
                     if (plan.has_receiver || !plan.parameters.empty()) return unsupported(item, "receiver must be the first parameter and occur once");
                     plan.has_receiver = true;
+                    plan.receiver_span = span_of(item);
                     plan.receiver_mutable = tokens[first_token].kind == Token::Kind::kw_mut;
                     plan.receiver_deduced = tokens[first_token].kind == Token::Kind::kw_auto;
                     return {};
@@ -269,7 +271,7 @@ core::Result<planned_function> ast_builder::build_state::parse_function(syntax_n
                 return unsupported(item, "multiple function parameter expansions are not yet lowered");
             plan.parameters.push_back({tokens[name_token_index].text,
                                        qualify_type(*parameter_type, namespace_prefix, plan.type_parameters),
-                                       parsed_item.size() == 4 ? parsed_item.at(3).id : syntax_node::ID{}});
+                                       parsed_item.size() == 4 ? parsed_item.at(3).id : syntax_node::ID{}, span_of(item)});
             return {};
         };
 

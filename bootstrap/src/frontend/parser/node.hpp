@@ -125,6 +125,7 @@ enum class syntax_kind : u08 {
     associated_block,
     meta_iteration,
     initializer_list,
+    attribute,
 };
 
 struct syntax_node {

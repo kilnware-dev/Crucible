@@ -308,6 +308,7 @@ core::Result<std::vector<planned_statement>> ast_builder::build_state::plan_sequ
             auto loop = tree.children(item);
             auto initializer = tree.children(loop.at(2).id);
             planned.kind = planned_statement::Kind::For;
+            planned.for_initializer_span = span_of(loop.at(2).id);
             if (initializer.size() == 1) {
                 planned.expression = initializer.at(0).id;
             } else if (!initializer.empty()) {
@@ -362,6 +363,7 @@ core::Result<std::vector<planned_statement>> ast_builder::build_state::plan_sequ
 
 Statement::ID ast_builder::build_state::build_block(SourceSpan block_span, const std::vector<planned_statement>& children) {
     std::vector<Statement::ID> statements;
+    const auto initial_runtime_count = attribute_runtime_names.size();
     for (const planned_statement& statement : children) {
         if (statement.kind == planned_statement::Kind::Return || statement.kind == planned_statement::Kind::Raise ||
             statement.kind == planned_statement::Kind::Yield) {
@@ -400,11 +402,20 @@ Statement::ID ast_builder::build_state::build_block(SourceSpan block_span, const
             const Type::ID variable_type = statement.name
                 ? materialize_type(qualify_type(statement.declared_type, active_type_scope, active_type_parameters), active_type_parameters) : Type::ID{};
             const Expression::ID initializer = statement.expression ? build_expression(statement.expression) : Expression::ID{};
+            // The initializer's declared name is visible throughout the
+            // condition, increment and body, but not its own initializer or
+            // leading attribute, and it does not outlive the for statement.
+            const auto loop_runtime_count = attribute_runtime_names.size();
+            if (statement.name && !tree.attributes.empty()) attribute_runtime_names.push_back(statement.name);
             const Expression::ID condition = statement.condition ? build_expression(statement.condition) : Expression::ID{};
             const Expression::ID increment = statement.increment ? build_expression(statement.increment) : Expression::ID{};
             const Statement::ID body = build_block(statement.span, statement.children);
-            statements.push_back(context.statements.emplace<stmt::For>(statement.span,
-                stmt::For{variable_type, statement.name, initializer, condition, increment, body}));
+            auto loop = context.statements.emplace<stmt::For>(statement.span,
+                stmt::For{variable_type, statement.name, initializer, condition, increment, body});
+            attribute_runtime_names.resize(loop_runtime_count);
+            if (statement.name) attach_attributes(EntitySite{.kind = EntitySite::Kind::ForVariable,
+                .name = statement.name, .span = statement.for_initializer_span, .statement = loop}, attribute_scope());
+            statements.push_back(loop);
         } else if (statement.kind == planned_statement::Kind::Discard) {
             const Expression::ID expression = build_expression(statement.expression);
             statements.push_back(context.statements.emplace<stmt::Discard>(statement.span,
@@ -446,9 +457,13 @@ Statement::ID ast_builder::build_state::build_block(SourceSpan block_span, const
             const auto variable = context.declarations.emplace<decl::Variable>(statement.span,
                 decl::Variable{statement.name, type, initializer, std::move(constructor_arguments),
                                statement.has_constructor_initializer, statement.shared, dispatch, statement.thread_local_storage});
+            attach_attributes(EntitySite{.kind = EntitySite::Kind::Variable, .declaration = variable,
+                .name = statement.name, .span = statement.span}, attribute_scope());
+            if (!tree.attributes.empty()) attribute_runtime_names.push_back(statement.name);
             statements.push_back(context.statements.emplace<stmt::Declaration>(statement.span, stmt::Declaration{variable}));
         }
     }
+    attribute_runtime_names.resize(initial_runtime_count);
     return context.statements.emplace<stmt::Block>(block_span, stmt::Block{std::move(statements)});
 }
 

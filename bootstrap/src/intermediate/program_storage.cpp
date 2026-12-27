@@ -1,4 +1,5 @@
 #include "intermediate/ast_lowerer.hpp"
+#include "intermediate/attribute_value.hpp"
 #include "frontend/ast/decl/variable.hpp"
 #include "frontend/ast/expr/binary.hpp"
 #include "frontend/ast/expr/unary.hpp"
@@ -8,6 +9,7 @@
 #include "frontend/ast/expr/boolean.hpp"
 #include "frontend/ast/expr/string.hpp"
 #include "frontend/ast/expr/nullptr.hpp"
+#include "frontend/ast/expr/numeric.hpp"
 #include "frontend/ast/expr/size.hpp"
 #include "frontend/narrow_string.hpp"
 #include "frontend/ast/stmt/block.hpp"
@@ -77,6 +79,109 @@ core::Result<void> ast_lowerer::validate_constants() {
         }
         auto evaluated = evaluate_constant(index);
         if (!evaluated) return std::unexpected(evaluated.error());
+    }
+    return {};
+}
+
+core::Result<void> ast_lowerer::validate_attributes() {
+    using Kind = AttributeValue::Kind;
+    using K = frontend::Token::Kind;
+    // The existing scalar evaluator is value-oriented. Metadata additionally
+    // preserves the identity of a qualified constant named directly by an
+    // attribute, even when two separate constants have equal contents.
+    std::vector<AttributeValue::ID> constant_references(context.qualified_constants.size());
+    const auto evaluate = [&](frontend::ast::Expression::ID expression,
+                              const frontend::ast::AttributeOccurrence& occurrence, bool key)
+        -> core::Result<AttributeValue::ID> {
+        std::optional<usize> referenced;
+        if (expression.kind == context.expressions.kind<frontend::ast::expr::Reference>()) {
+            const auto name = context.expressions.get<frontend::ast::expr::Reference>(expression).name;
+            if (std::find(occurrence.runtime_names.begin(), occurrence.runtime_names.end(), name) != occurrence.runtime_names.end() ||
+                std::find(occurrence.dependent_names.begin(), occurrence.dependent_names.end(), name) != occurrence.dependent_names.end())
+                return std::unexpected(core::Error {core::ErrorCode::UnsupportedFeature, expression.span,
+                    "attribute expression depends on a lexical runtime or template binding"});
+            auto constant = lookup_constant(name, occurrence.enclosing, expression.span);
+            if (!constant) return std::unexpected(constant.error());
+            referenced = *constant;
+            if (referenced && constant_references[*referenced]) {
+                const auto reference = constant_references[*referenced];
+                if (key && program.attribute_values.at(reference.index()).kind == Kind::Null)
+                    return std::unexpected(core::Error {core::ErrorCode::UnsupportedFeature, expression.span,
+                        "null attribute key semantics are not specified"});
+                return reference;
+            }
+        }
+        AttributeValue value{};
+        if (frontend::ast::is_meta_numeric(context, expression)) {
+            try {
+                auto numeric = frontend::ast::evaluate_meta_numeric(context, sources.identifier_table(), expression);
+                if (numeric.boolean) {
+                    value.kind = Kind::Boolean;
+                    value.type = builtin_type(K::kw_bool);
+                    value.content = numeric.numerator.isZero() ? "0" : "1";
+                } else {
+                    // Preserve exact meta numeric semantics, including fractions.
+                    // Canonical reduced rational content makes 2.0 and 2, or
+                    // 1/2 and 0.5, equal without choosing a runtime float type.
+                    auto n = numeric.numerator, d = numeric.denominator;
+                    auto a = n.isNegative() ? -n : n;
+                    auto b = d;
+                    while (!b.isZero()) {
+                        auto remainder = a.urem(b);
+                        a = b;
+                        b = remainder;
+                    }
+                    n = n.sdiv(a);
+                    d = d.udiv(a);
+                    llvm::SmallString<48> numerator, denominator;
+                    n.toString(numerator, 10, true);
+                    value.kind = Kind::Number;
+                    value.content = numerator.str().str();
+                    if (!d.isOne()) {
+                        d.toString(denominator, 10, false);
+                        value.content += "/" + denominator.str().str();
+                    }
+                }
+            } catch (const std::exception& error) {
+                return std::unexpected(core::Error {core::ErrorCode::SemanticError, expression.span,
+                    "invalid meta numeric attribute value: " + std::string(error.what())});
+            }
+        } else {
+            auto evaluated = evaluate_constant_expression(expression, {}, occurrence.enclosing, {}, expression.span, {}, {}, &occurrence);
+            if (!evaluated) return std::unexpected(evaluated.error());
+            value.type = evaluated->type;
+            if (evaluated->pointer) {
+                if (evaluated->pointer->null) {
+                    if (key) return std::unexpected(core::Error {core::ErrorCode::UnsupportedFeature, expression.span,
+                        "null attribute key semantics are not specified"});
+                    value.kind = Kind::Null;
+                } else {
+                    value.kind = Kind::String;
+                    value.content = evaluated->pointer->code_units;
+                }
+            } else {
+                const auto kind = builtin_kind(evaluated->type);
+                const auto* cls = program.find(evaluated->type.class_type);
+                value.kind = kind == K::kw_bool ? Kind::Boolean :
+                    cls && cls->scoped_enum ? Kind::Enumeration : Kind::Number;
+                value.content = evaluated->integer;
+            }
+        }
+        if (program.attribute_values.size() >= std::numeric_limits<u32>::max())
+            return std::unexpected(core::Error {core::ErrorCode::UnsupportedFeature, expression.span,
+                "attribute value capacity exceeded"});
+        program.attribute_values.push_back(std::move(value));
+        const AttributeValue::ID reference{static_cast<u32>(program.attribute_values.size())};
+        if (referenced) constant_references[*referenced] = reference;
+        return reference;
+    };
+    for (const auto& occurrence : context.attributes) {
+        auto key = evaluate(occurrence.key, occurrence, true);
+        if (!key) return std::unexpected(key.error());
+        auto value = evaluate(occurrence.value, occurrence, false);
+        if (!value) return std::unexpected(value.error());
+        auto registered = register_entity_attribute(occurrence.target, *key, *value, occurrence.span);
+        if (!registered) return registered;
     }
     return {};
 }
@@ -202,7 +307,8 @@ core::Result<usize> ast_lowerer::pack_cardinality(IdentifierTable::Symbol name,
 core::Result<ast_lowerer::EvaluatedConstant> ast_lowerer::evaluate_constant_expression(
     frontend::ast::Expression::ID expression, Type target, IdentifierTable::Symbol enclosing,
     TypeSubstitution substitution, SourceSpan span, SourceSpan dependent_lookup,
-    std::span<const std::pair<IdentifierTable::Symbol, EvaluatedConstant>> locals) {
+    std::span<const std::pair<IdentifierTable::Symbol, EvaluatedConstant>> locals,
+    const frontend::ast::AttributeOccurrence* attribute) {
     using K = frontend::Token::Kind;
     using frontend::ast::Expression;
     constexpr unsigned width = 258;
@@ -318,6 +424,22 @@ core::Result<ast_lowerer::EvaluatedConstant> ast_lowerer::evaluate_constant_expr
             return Number {llvm::APInt(width, context.expressions.get<frontend::ast::expr::Boolean>(id).value), builtin_type(K::kw_bool)};
         if (id.kind == context.expressions.kind<frontend::ast::expr::Reference>()) {
             const auto name = context.expressions.get<frontend::ast::expr::Reference>(id).name;
+            if (attribute) {
+                const auto spelling = sources.identifier_table().find(name);
+                const auto qualified = spelling.find("::");
+                const auto depends = std::any_of(attribute->dependent_names.begin(), attribute->dependent_names.end(),
+                    [&](auto binding) {
+                        return binding == name || (qualified != std::string_view::npos &&
+                            spelling.substr(0, qualified) == sources.identifier_table().find(binding));
+                    });
+                // A qualified namespace reference is not rejected merely
+                // because its final component equals a local variable name.
+                const auto runtime = std::find(attribute->runtime_names.begin(),
+                    attribute->runtime_names.end(), name) != attribute->runtime_names.end();
+                if (depends || runtime)
+                    return std::unexpected(core::Error {core::ErrorCode::UnsupportedFeature, id.span,
+                        "attribute expression depends on a lexical runtime or template binding"});
+            }
             for (const auto& [local_name, value] : locals)
                 if (name == local_name) return from_constant(value);
             for (usize n = 0; n < substitution.parameters.size() && n < substitution.arguments.size(); ++n) {

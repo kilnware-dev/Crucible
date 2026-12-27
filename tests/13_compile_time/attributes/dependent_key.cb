@@ -1,0 +1,7 @@
+meta const i32 number = 7;
+template<i32 number>
+class record {
+    #[number: 1]
+    i32 member;
+}
+fn main(i32 argc, char** argv) -> i32 { return 0; }

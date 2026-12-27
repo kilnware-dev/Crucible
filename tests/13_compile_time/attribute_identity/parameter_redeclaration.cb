@@ -1,0 +1,5 @@
+fn value(#["same": 1] i32 number) -> i32;
+
+fn value(#["same": 2] i32 other) -> i32 { return other; }
+
+fn main(i32 argc, char** argv) -> i32 { return 0; }

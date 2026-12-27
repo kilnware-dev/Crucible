@@ -50,6 +50,7 @@ core::Result<void> ast_builder::build_state::parse_enum(syntax_node::ID declarat
 
         auto previous = NumericLiteral::parse("0");
         for (auto enumerator : tree.children(parsed.at(name_capture + 4).id)) {
+            plan.enumerator_spans.push_back(span_of(enumerator.id));
             auto item = tree.children(enumerator.id);
             mark_child(item.at(0), SK::enum_member, true);
             const auto name = tokens[tree.position(item.at(0).begin()).token_index].text;
@@ -245,6 +246,24 @@ for (;;) {
             child_prefix += std::string(sources.identifier_table().find(
                 shorthand ? tokens[tree.position(parsed_namespace.at(2).begin()).token_index].text : qualified_symbol(parsed_namespace.at(1).id))) + "::";
         }
+        const auto declaration_span = span_of(declaration_node);
+        if (!tree.attributes.empty()) {
+            auto entity_name = child_prefix;
+            if (is_module) {
+                const auto registered = std::find_if(source.modules.begin(), source.modules.end(), [&](const auto& module) {
+                    return module.offset == declaration_span.offset;
+                });
+                if (registered != source.modules.end()) entity_name = registered->name;
+                else entity_name = namespace_prefix + std::string(sources.identifier_table().find(
+                    tokens[tree.position(parsed_namespace.at(shorthand ? 2 : 1).begin()).token_index].text));
+            } else if (entity_name.ends_with("::")) entity_name.resize(entity_name.size() - 2);
+            active_namespace_prefix = namespace_prefix;
+            active_type_scope = namespace_prefix;
+            active_type_parameters.clear();
+            attach_attributes(EntitySite{.kind = is_module ? EntitySite::Kind::Module : EntitySite::Kind::Namespace,
+                .name = sources.identifier_table().intern(entity_name), .span = declaration_span},
+                attribute_scope());
+        }
         declaration_stack.push_back({parsed_namespace.at(shorthand ? 4 : 3).id, std::move(child_prefix),
             declaration_stack.back().inside_namespace || !is_module || shorthand,
             declaration_stack.back().inside_module || is_module, 0, exported_declaration, abi});
@@ -383,7 +402,7 @@ for (;;) {
         };
         auto enabled = evaluate(guard.at(1).id);
         if (!enabled) return std::unexpected(enabled.error());
-        if (!*enabled) continue;
+        if (!*enabled) { discard_attributes_in(span_of(guard.at(2).id)); continue; }
         function_node = guard.at(2).id;
         function_rule = tree.get(function_node).kind;
     }

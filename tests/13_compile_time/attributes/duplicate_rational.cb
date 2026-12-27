@@ -1,0 +1,4 @@
+#[1/2: true]
+#[0.5: false]
+fn f() {}
+fn main(i32 argc, char** argv) -> i32 { return 0; }

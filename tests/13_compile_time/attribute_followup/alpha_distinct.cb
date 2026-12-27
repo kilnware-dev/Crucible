@@ -1,0 +1,9 @@
+#["same": 1]
+template<typename T, typename U>
+fn choose(T value, U other) -> T;
+
+#["same": 2]
+template<typename A, typename B>
+fn choose(B value, A other) -> B { return value; }
+
+fn main(i32 argc, char** argv) -> i32 { return 0; }

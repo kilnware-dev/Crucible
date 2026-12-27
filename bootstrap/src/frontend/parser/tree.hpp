@@ -73,6 +73,15 @@ struct syntax_tree {
         usize end_token;
     };
     std::vector<WarningSuppression> warning_suppressions;
+    // The target stays the existing declaration syntax node; attributes are
+    // parsed expression subtrees, not an extra layer around that declaration.
+    struct Attribute {
+        syntax_node::ID target;
+        syntax_node::ID syntax;
+        syntax_node::ID key;
+        syntax_node::ID value;
+    };
+    std::vector<Attribute> attributes;
 
     const syntax_node& get(syntax_node::ID id) const { return nodes.at(id.index()); }
 

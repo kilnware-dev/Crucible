@@ -1,0 +1,48 @@
+#["namespace": 1]
+namespace settings {
+    #["constant": 1]
+    meta const i32 number = 7;
+
+    #["alias": number]
+    using item = i32;
+
+    #["concept": true]
+    concept present { typename item; }
+
+    #["class": "record"]
+    template<#[1: 2] typename T>
+    class record {
+        #["field": true]
+        T value;
+
+        #["method": 1]
+        fn get(#["receiver": true] this) -> T& { return this.value; }
+    }
+
+    #["enum": 1]
+    enum class color : u08 {
+        #["enumerator": "one"]
+        one,
+        #["enumerator": "two"]
+        two
+    }
+
+    #["global": "value"]
+    i32 value = number;
+}
+
+#["function": settings::number]
+fn identity(#["parameter": true] i32 number) -> i32 {
+    #["variable": settings::number]
+    i32 local = number;
+    for (#["loop": 1] usize index = 0; index < 1; ++index) {}
+    var lambda = #["lambda": true] [#["capture": 1] copied = local](#["parameter": true] i32 arg) -> i32 {
+        #["local": true]
+        i32 result = copied + arg;
+        return result;
+    };
+    return lambda((i32)0);
+}
+fn main(i32 argc, char** argv) -> i32 {
+    return identity((i32)0);
+}

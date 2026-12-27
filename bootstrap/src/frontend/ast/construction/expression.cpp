@@ -79,10 +79,12 @@ Expression::ID ast_builder::build_state::build_expression(syntax_node::ID node_i
             lambda.captures.push_back(capture);
         }
         const auto saved_parameters = active_type_parameters;
+        std::vector<planned_template_parameter> lambda_template_parameters;
         const auto templ = tree.children(match.at(3).id);
         if (!templ.empty()) {
             auto parsed = parse_template_parameters(templ.front().id);
             if (!parsed) throw std::logic_error("validated lambda template became invalid");
+            lambda_template_parameters = *parsed;
             active_type_parameters.insert(active_type_parameters.end(), parsed->begin(), parsed->end());
             lambda.template_parameters = materialize_template_parameters(*parsed, active_type_parameters);
         }
@@ -107,9 +109,37 @@ Expression::ID ast_builder::build_state::build_expression(syntax_node::ID node_i
         }
         auto body = plan_block(match.back().id);
         if (!body) throw std::logic_error("validated lambda body became invalid");
+        const auto prior_names = attribute_runtime_names.size();
+        if (!tree.attributes.empty()) {
+            for (const auto& capture : lambda.captures)
+                if (capture.name) attribute_runtime_names.push_back(capture.name);
+            for (const auto& parameter : lambda.parameters)
+                attribute_runtime_names.push_back(parameter.name);
+        }
         lambda.body = build_block(span_of(match.back().id), *body);
+        attribute_runtime_names.resize(prior_names);
+        const auto expression = context.expressions.emplace<expr::Lambda>(span_of(node_id), std::move(lambda));
+        const auto entity = EntitySite{.kind = EntitySite::Kind::Lambda, .span = span_of(node_id), .expression = expression};
+        const auto& stored = context.expressions.get<expr::Lambda>(expression);
+        const auto parameters = stored.template_parameters;
+        attach_attributes(entity, attribute_scope(), parameters);
+        attach_template_attributes(entity, lambda_template_parameters, 0, attribute_scope(), parameters);
+        // Reacquire the stored AST value after every attachment: expressions
+        // may allocate more lambda AST nodes during materialization.
+        const auto capture_count = context.expressions.get<expr::Lambda>(expression).captures.size();
+        for (usize i = 0; i < capture_count; ++i) {
+            const auto capture = context.expressions.get<expr::Lambda>(expression).captures[i];
+            attach_attributes(EntitySite{.kind = EntitySite::Kind::LambdaCapture, .index = i,
+                .name = capture.name, .span = capture.span, .expression = expression}, attribute_scope(), parameters);
+        }
+        const auto parameter_count = context.expressions.get<expr::Lambda>(expression).parameters.size();
+        for (usize i = 0; i < parameter_count; ++i) {
+            const auto parameter = context.expressions.get<expr::Lambda>(expression).parameters[i];
+            attach_attributes(EntitySite{.kind = EntitySite::Kind::Parameter, .index = i,
+                .name = parameter.name, .span = parameter.span, .expression = expression}, attribute_scope(), parameters);
+        }
         active_type_parameters = saved_parameters;
-        return context.expressions.emplace<expr::Lambda>(span_of(node_id), std::move(lambda));
+        return expression;
     }
     if (expression_rule == syntax_kind::mutable_call) {
         auto call = context.expressions.get<expr::Call>(build_expression(match.at(1).id));
@@ -400,6 +430,9 @@ expr::ResultDispatch ast_builder::build_state::build_dispatch_branches(syntax_no
             mark_token(name_index, SK::variable, true);
             result_branch.name = tokens[name_index].text;
         }
+        const auto previous_names = attribute_runtime_names.size();
+        if (result_branch.name && !tree.attributes.empty())
+            attribute_runtime_names.push_back(result_branch.name);
         const syntax_node::ID statement_node = statement.front().id;
         const auto statement_rule = tree.get(statement_node).kind;
         auto action = tree.children(statement_node);
@@ -423,6 +456,7 @@ expr::ResultDispatch ast_builder::build_state::build_dispatch_branches(syntax_no
         } else {
             throw std::logic_error("result dispatch branch must yield, raise or return");
         }
+        attribute_runtime_names.resize(previous_names);
         dispatch.branches.push_back(std::move(result_branch));
 
         if (list.size() != 2) {

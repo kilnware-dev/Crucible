@@ -1,0 +1,27 @@
+[attribute_identity_compose]
+source = "compose.cb"
+run = { exit = 0 }
+
+[attribute_class_redeclaration]
+source = "class_redeclaration.cb"
+reject = "CAT1006"
+
+[attribute_function_redeclaration]
+source = "function_redeclaration.cb"
+reject = "CAT1006"
+
+[attribute_template_redeclaration]
+source = "template_redeclaration.cb"
+reject = "CAT1006"
+
+[attribute_namespace_reopening]
+source = "namespace_reopening.cb"
+reject = "CAT1006"
+
+[attribute_parameter_redeclaration]
+source = "parameter_redeclaration.cb"
+reject = "CAT1006"
+
+[attribute_associated_redeclaration]
+source = "associated_redeclaration.cb"
+reject = "CAT1006"

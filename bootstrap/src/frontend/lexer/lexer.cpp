@@ -131,6 +131,7 @@ namespace frontend {
         {"<-", Token::Kind::punc_left_arrow},
         {"::", Token::Kind::punc_coloncolon},
         {"...", Token::Kind::punc_ellipsis},
+        {"#", Token::Kind::punc_hash},
         {"+", Token::Kind::punc_plus},
         {"-", Token::Kind::punc_minus},
         {"*", Token::Kind::punc_star},

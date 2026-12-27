@@ -94,6 +94,70 @@ bool ast_lowerer::constraint_implies(const frontend::ast::decl::Function& left, 
     return search(search, 0);
 }
 
+bool ast_lowerer::same_function_signature(const CandidateMatch& lhs, const CandidateMatch& rhs) {
+    const auto& a = function(lhs.declaration);
+    const auto& b = function(rhs.declaration);
+    const auto& ap = context.template_parameter_lists.at(a.template_parameters.index()).parameters;
+    const auto& bp = context.template_parameter_lists.at(b.template_parameters.index()).parameters;
+    if (ap.size() != bp.size() || a.name != b.name || a.owner_class != b.owner_class ||
+        a.function_abi != b.function_abi || a.native_extern != b.native_extern ||
+        a.discardable != b.discardable ||
+        (!a.native_symbol.empty() && !b.native_symbol.empty() && a.native_symbol != b.native_symbol)) return false;
+    // Equal argument positions do not make unlike template parameter
+    // kinds or value types into redeclarations of one template.
+    for (usize i = 0; i < ap.size(); ++i) {
+        if (ap[i].kind != bp[i].kind || ap[i].pack != bp[i].pack) return false;
+        if (ap[i].kind == frontend::ast::TemplateParameterList::Parameter::Kind::Value) {
+            auto av = resolve_type(ap[i].value_type, {lhs.arguments, ap, {}, lhs.mutabilities}, a.span);
+            auto bv = resolve_type(bp[i].value_type, {rhs.arguments, bp, {}, rhs.mutabilities}, b.span);
+            if (!av || !bv || *av != *bv) return false;
+        }
+    }
+    const auto& at = context.parameter_lists.at(a.parameters.index()).types;
+    const auto& bt = context.parameter_lists.at(b.parameters.index()).types;
+    if (at.size() != bt.size()) return false;
+    for (usize i = 0; i < at.size(); ++i) {
+        const auto* a_syntax = type_syntax(at[i]);
+        const auto* b_syntax = type_syntax(bt[i]);
+        const auto qualifier = [](const auto* syntax) { return syntax ? syntax->qualifier : frontend::Token::Kind::none; };
+        if (qualifier(a_syntax) != qualifier(b_syntax)) return false;
+        if (!ap.empty()) {
+            if (bool(a_syntax) != bool(b_syntax)) return false;
+            if (a_syntax) {
+                using S = frontend::ast::TypeSyntax;
+                if (a_syntax->kind != b_syntax->kind ||
+                    a_syntax->member_type != b_syntax->member_type ||
+                    a_syntax->pack_expansion != b_syntax->pack_expansion ||
+                    a_syntax->pointer_depth != b_syntax->pointer_depth ||
+                    a_syntax->reference_kind != b_syntax->reference_kind) return false;
+                if (a_syntax->kind == S::Kind::TemplateParameter || a_syntax->kind == S::Kind::ValueParameter) {
+                    const auto ordinal = [](const auto& parameters, IdentifierTable::Symbol name) {
+                        auto found = std::find_if(parameters.begin(), parameters.end(), [&](const auto& parameter) {
+                            return parameter.name == name;
+                        });
+                        return found == parameters.end() ? parameters.size() : static_cast<usize>(found - parameters.begin());
+                    };
+                    const auto left = ordinal(ap, a_syntax->name);
+                    const auto right = ordinal(bp, b_syntax->name);
+                    if (left == ap.size() || right == bp.size() || left != right) return false;
+                } else if (a_syntax->name != b_syntax->name) return false;
+            }
+        }
+        auto a_type = resolve_type(at[i], {lhs.arguments, ap, {}, lhs.mutabilities}, a.span);
+        auto b_type = resolve_type(bt[i], {rhs.arguments, bp, {}, rhs.mutabilities}, b.span);
+        if (!a_type || !b_type || *a_type != *b_type) return false;
+    }
+    auto ar = resolve_function_result(a, {lhs.arguments, ap, {}, lhs.mutabilities}, a.span);
+    auto br = resolve_function_result(b, {rhs.arguments, bp, {}, rhs.mutabilities}, b.span);
+    if (!ar || !br || *ar != *br || a.failure_types.size() != b.failure_types.size()) return false;
+    for (usize i = 0; i < a.failure_types.size(); ++i) {
+        auto af = resolve_type(a.failure_types[i], {lhs.arguments, ap, {}, lhs.mutabilities}, a.span);
+        auto bf = resolve_type(b.failure_types[i], {rhs.arguments, bp, {}, rhs.mutabilities}, b.span);
+        if (!af || !bf || *af != *bf) return false;
+    }
+    return true;
+}
+
 bool ast_lowerer::requires_explicit_argument_transfer(Type target, const CallArgument& argument) {
     if (argument.consuming || argument.location.type != target || target.pointer_depth || target.reference_access ||
         builtin_kind(target) != frontend::Token::Kind::none) return false;
@@ -549,44 +613,6 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
     }
     // Redeclarations are one overload. Prefer a definition to a prototype;
     // do not collapse two definitions or differently constrained templates.
-    const auto same_signature = [&](const CandidateMatch& lhs, const CandidateMatch& rhs) {
-        const auto& a = function(lhs.declaration);
-        const auto& b = function(rhs.declaration);
-        const auto& ap = context.template_parameter_lists.at(a.template_parameters.index()).parameters;
-        const auto& bp = context.template_parameter_lists.at(b.template_parameters.index()).parameters;
-        if (ap.size() != bp.size() || a.name != b.name || a.owner_class != b.owner_class ||
-            a.function_abi != b.function_abi || a.native_extern != b.native_extern ||
-            a.discardable != b.discardable ||
-            (!a.native_symbol.empty() && !b.native_symbol.empty() && a.native_symbol != b.native_symbol)) return false;
-        const auto& at = context.parameter_lists.at(a.parameters.index()).types;
-        const auto& bt = context.parameter_lists.at(b.parameters.index()).types;
-        if (at.size() != bt.size()) return false;
-        for (usize i = 0; i < at.size(); ++i) {
-            const auto* a_syntax = type_syntax(at[i]);
-            const auto* b_syntax = type_syntax(bt[i]);
-            const auto qualifier = [](const auto* syntax) { return syntax ? syntax->qualifier : frontend::Token::Kind::none; };
-            if (qualifier(a_syntax) != qualifier(b_syntax)) return false;
-            if (!ap.empty()) {
-                if (bool(a_syntax) != bool(b_syntax)) return false;
-                if (a_syntax && (a_syntax->kind != b_syntax->kind || a_syntax->name != b_syntax->name ||
-                    a_syntax->member_type != b_syntax->member_type ||
-                    a_syntax->pack_expansion != b_syntax->pack_expansion ||
-                    a_syntax->pointer_depth != b_syntax->pointer_depth || a_syntax->reference_kind != b_syntax->reference_kind)) return false;
-            }
-            auto a_type = resolve_type(at[i], {lhs.arguments, ap, {}, lhs.mutabilities}, a.span);
-            auto b_type = resolve_type(bt[i], {rhs.arguments, bp, {}, rhs.mutabilities}, b.span);
-            if (!a_type || !b_type || *a_type != *b_type) return false;
-        }
-        auto ar = resolve_function_result(a, {lhs.arguments, ap, {}, lhs.mutabilities}, a.span);
-        auto br = resolve_function_result(b, {rhs.arguments, bp, {}, rhs.mutabilities}, b.span);
-        if (!ar || !br || *ar != *br || a.failure_types.size() != b.failure_types.size()) return false;
-        for (usize i = 0; i < a.failure_types.size(); ++i) {
-            auto af = resolve_type(a.failure_types[i], {lhs.arguments, ap, {}, lhs.mutabilities}, a.span);
-            auto bf = resolve_type(b.failure_types[i], {rhs.arguments, bp, {}, rhs.mutabilities}, b.span);
-            if (!af || !bf || *af != *bf) return false;
-        }
-        return true;
-    };
     // The approved tie-break covers a single dependent pointer pattern
     // versus an otherwise equivalent bare type-parameter pattern. Do not
     // impose an ordering on unrelated specializations or constraints.
@@ -637,7 +663,7 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
                 const bool candidate_declaration = candidate.forward_declaration || candidate.external;
                 const bool other_declaration = other.forward_declaration || other.external;
                 if (((candidate_declaration && (!other_declaration || j < i)) ||
-                    (candidate.deleted && other.deleted && j < i)) && same_signature(matches[i], matches[j])) {
+                    (candidate.deleted && other.deleted && j < i)) && same_function_signature(matches[i], matches[j])) {
                     dominated = true;
                 } else if (!context.template_parameter_lists.at(candidate.template_parameters.index()).parameters.empty() &&
                     context.template_parameter_lists.at(other.template_parameters.index()).parameters.empty()) {
@@ -662,7 +688,7 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
             if (!declaration_is_visible(id, use_file, use_offset)) continue;
             auto candidate = selected;
             candidate.declaration = frontend::ast::decl::Function::ID{static_cast<u32>(index + 1)};
-            if (same_signature(selected, candidate)) {
+            if (same_function_signature(selected, candidate)) {
                 selected.default_declaration = prototype;
                 selected.declaration = candidate.declaration;
                 break;

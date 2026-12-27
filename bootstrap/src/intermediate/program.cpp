@@ -347,6 +347,282 @@ core::Result<void> ast_lowerer::index_class_identities() {
     return {};
 }
 
+core::Result<EntityIdentity> ast_lowerer::canonical_attribute_entity(const frontend::ast::EntitySite& site) {
+    using Site = frontend::ast::EntitySite;
+    using K = Site::Kind;
+    using FD = frontend::ast::decl::Function;
+    using CD = frontend::ast::decl::Class;
+    using DI = frontend::ast::Declaration::Index;
+    EntityIdentity identity{};
+    identity.kind = site.kind;
+    identity.index = site.index;
+    identity.owner_kind = site.owner_kind;
+    identity.owner_index = site.owner_index;
+    const auto invalid = [&]() -> core::Result<EntityIdentity> {
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, site.span,
+            "attribute has no semantic target"});
+    };
+    if (site.kind == K::None) return invalid();
+
+    if (site.kind == K::Namespace || site.kind == K::Module) {
+        if (!site.name) return invalid();
+        identity.scope = site.name;
+        identity.index = 0;
+        return identity;
+    }
+    if (site.expression.kind) {
+        identity.expression_kind = site.expression.kind;
+        identity.expression_index = site.expression.index;
+        return identity;
+    }
+    if (site.statement.kind) {
+        identity.statement_kind = site.statement.kind;
+        identity.statement_index = site.statement.index;
+        return identity;
+    }
+    if (!site.declaration.index) {
+        // Aliases/concepts/constants are non-redeclarable entities with their
+        // own AST vector identities. Their template parameters use parent +
+        // ordinal, just as ordinary declaration children do.
+        switch (site.kind) {
+        case K::TypeAlias:
+            return site.index < context.type_aliases.size() ? core::Result<EntityIdentity>{identity} : invalid();
+        case K::Concept:
+            return site.index < context.concepts.size() ? core::Result<EntityIdentity>{identity} : invalid();
+        case K::Constant:
+            return site.index < context.qualified_constants.size() ? core::Result<EntityIdentity>{identity} : invalid();
+        case K::TemplateParameter:
+            if (site.owner_kind == K::TypeAlias && site.owner_index < context.type_aliases.size()) return identity;
+            if (site.owner_kind == K::Concept && site.owner_index < context.concepts.size()) return identity;
+            return invalid();
+        default: return invalid();
+        }
+    }
+
+    identity.declaration = {site.declaration.kind, site.declaration.index};
+    if (site.declaration.kind == context.declarations.kind<CD>()) {
+        const auto id = canonical_classes.at(site.declaration.index.index());
+        identity.declaration.index = DI{static_cast<u32>(id.index() + 1)};
+        return identity;
+    }
+    if (site.declaration.kind == context.declarations.kind<FD>()) {
+        const auto& declarations = context.declarations.pool<FD>();
+        const auto& target = declarations.at(site.declaration.index.index());
+        const auto& target_parameters = context.template_parameter_lists.at(target.template_parameters.index()).parameters;
+        const auto canonical_owner = [&](CD::ID owner) {
+            return owner ? canonical_classes.at(owner.index()) : CD::ID{};
+        };
+        // Specializations are distinct declared entities. Ordinary declarations
+        // and definitions of the same overload share one identity.
+        if (!target.specialization_arguments.empty()) return identity;
+        const auto is_declaration = [](const FD& fn) { return fn.forward_declaration || fn.external; };
+        const auto preference = [&](const FD& fn) {
+            return std::pair{is_declaration(fn), fn.id.index()};
+        };
+        const FD* canonical = &target;
+
+        // A bare dependent parameter is a provably identical type pattern when
+        // the declared parameter and all qualifiers match. Named dependent
+        // aliases/expressions need the compiler's missing declaration-level
+        // template equivalence; do not identify those through name alone.
+        std::vector<TemplateArgument> dependent_parameters(target_parameters.size());
+        const TypeSubstitution dependency{dependent_parameters, target_parameters, target.owner_class};
+        const auto same_pattern = [&](auto&& self, frontend::ast::Type::ID left,
+                                      frontend::ast::Type::ID right, const FD& right_decl) -> bool {
+            if (!left || !right) return !left && !right;
+            const auto lspan = target.span;
+            const auto rspan = right_decl.span;
+            const auto& right_parameters = context.template_parameter_lists.at(right_decl.template_parameters.index()).parameters;
+            const TypeSubstitution right_dependency{dependent_parameters, right_parameters, right_decl.owner_class};
+            const auto template_ordinal = [](const auto& parameters, IdentifierTable::Symbol name) -> std::optional<usize> {
+                auto found = std::find_if(parameters.begin(), parameters.end(), [&](const auto& p) { return p.name == name; });
+                if (found == parameters.end()) return std::nullopt;
+                return static_cast<usize>(found - parameters.begin());
+            };
+            const auto same_parameter = [&](IdentifierTable::Symbol l, IdentifierTable::Symbol r) {
+                const auto li = template_ordinal(target_parameters, l);
+                const auto ri = template_ordinal(right_parameters, r);
+                return li && ri ? li == ri : !li && !ri && l == r;
+            };
+            const auto qualifier_source = [&](const FD& decl, IdentifierTable::Symbol symbol)
+                -> std::optional<std::pair<usize, bool>> {
+                if (!symbol) return std::nullopt;
+                auto spelling = sources.identifier_table().find(symbol);
+                const bool pointee = spelling.starts_with("*");
+                if (pointee) spelling.remove_prefix(1);
+                const auto& names = context.parameter_lists.at(decl.parameters.index()).names;
+                auto found = std::find_if(names.begin(), names.end(), [&](auto name) {
+                    return sources.identifier_table().find(name) == spelling;
+                });
+                if (found == names.end()) return std::nullopt;
+                return std::pair{static_cast<usize>(found - names.begin()), pointee};
+            };
+            const auto same_qualifier_source = [&](IdentifierTable::Symbol l, IdentifierTable::Symbol r) {
+                const auto li = qualifier_source(target, l);
+                const auto ri = qualifier_source(right_decl, r);
+                return li && ri ? li == ri : !li && !ri && l == r;
+            };
+            const auto* ls = type_syntax(left);
+            const auto* rs = type_syntax(right);
+            const auto left_syntax = ls ? std::optional<frontend::ast::TypeSyntax>(*ls) : std::nullopt;
+            const auto right_syntax = rs ? std::optional<frontend::ast::TypeSyntax>(*rs) : std::nullopt;
+            const auto* l = left_syntax ? &*left_syntax : nullptr;
+            const auto* r = right_syntax ? &*right_syntax : nullptr;
+            using S = frontend::ast::TypeSyntax;
+            using T = frontend::Token::Kind;
+            if (l && r && (l->kind == S::Kind::TemplateParameter || l->kind == S::Kind::ValueParameter ||
+                           r->kind == S::Kind::TemplateParameter || r->kind == S::Kind::ValueParameter)) {
+                if (l->kind != r->kind || !same_parameter(l->name, r->name) || l->pointer_depth != r->pointer_depth ||
+                    l->reference_kind != r->reference_kind || l->qualifier != r->qualifier ||
+                    !same_qualifier_source(l->qualifier_source, r->qualifier_source) || l->pack_expansion != r->pack_expansion ||
+                    l->member_type != r->member_type || l->value_pattern.kind || r->value_pattern.kind ||
+                    !l->template_arguments.empty() || !r->template_arguments.empty() ||
+                    l->suffixes.size() != r->suffixes.size()) return false;
+                for (usize n = 0; n < l->suffixes.size(); ++n)
+                    if (l->suffixes[n].kind != T::punc_star || r->suffixes[n].kind != T::punc_star) return false;
+                return true;
+            }
+            // Named primary class templates are safe only if their lexical
+            // lookup selects the same primary and their argument patterns match.
+            if (l && r && l->kind == S::Kind::Named && r->kind == S::Kind::Named &&
+                !l->template_arguments.empty() && l->template_arguments.size() == r->template_arguments.size()) {
+                auto lc = lookup_class(l->name, lspan, false);
+                auto rc = lookup_class(r->name, rspan, false);
+                if (lc && rc && canonical_owner(*lc) == canonical_owner(*rc) &&
+                    l->pointer_depth == r->pointer_depth && l->reference_kind == r->reference_kind &&
+                    l->qualifier == r->qualifier && same_qualifier_source(l->qualifier_source, r->qualifier_source) &&
+                    l->member_type == r->member_type && l->pack_expansion == r->pack_expansion &&
+                    l->suffixes.size() == r->suffixes.size() && !l->member_type &&
+                    !l->value_pattern.kind && !r->value_pattern.kind) {
+                    for (usize n = 0; n < l->suffixes.size(); ++n)
+                        if (l->suffixes[n].kind != T::punc_star || r->suffixes[n].kind != T::punc_star) return false;
+                    for (usize n = 0; n < l->template_arguments.size(); ++n)
+                        if (!self(self, l->template_arguments[n], r->template_arguments[n], right_decl)) return false;
+                    return true;
+                }
+            }
+            // Do not probe a dependent alias/expression with missing bindings.
+            if (type_syntax_depends_on_parameters(left, dependency) ||
+                type_syntax_depends_on_parameters(right, right_dependency) ||
+                (l && (l->qualifier == T::kw_auto || l->pack_expansion)) ||
+                (r && (r->qualifier == T::kw_auto || r->pack_expansion))) return false;
+            auto lt = resolve_type(left, {}, lspan);
+            auto rt = resolve_type(right, {}, rspan);
+            return lt && rt && *lt == *rt;
+        };
+
+        for (const auto& candidate : declarations) {
+            if (candidate.id == target.id || candidate.name != target.name ||
+                canonical_owner(candidate.owner_class) != canonical_owner(target.owner_class) ||
+                candidate.kind != target.kind || candidate.has_receiver != target.has_receiver ||
+                candidate.receiver_mutable != target.receiver_mutable ||
+                candidate.receiver_deduced != target.receiver_deduced ||
+                candidate.function_abi != target.function_abi || candidate.native_extern != target.native_extern ||
+                candidate.discardable != target.discardable || !candidate.specialization_arguments.empty() ||
+                (!candidate.native_symbol.empty() && !target.native_symbol.empty() &&
+                 candidate.native_symbol != target.native_symbol) ||
+                (!is_declaration(target) && !is_declaration(candidate) && !(target.deleted && candidate.deleted)) ||
+                preference(candidate) >= preference(*canonical)) continue;
+            const auto& cp = context.template_parameter_lists.at(candidate.template_parameters.index()).parameters;
+            if (cp.size() != target_parameters.size()) continue;
+            if (!constraint_implies(candidate, target) || !constraint_implies(target, candidate)) continue;
+
+            bool same = false;
+            if (target_parameters.empty()) {
+                // Use the ordinary overload matcher's exact signature rule.
+                std::vector<std::pair<IdentifierTable::Symbol, bool>> receiver;
+                if (target.receiver_deduced)
+                    receiver.emplace_back(sources.identifier_table().intern("this"), false);
+                auto tm = signature_mutabilities(target, receiver);
+                auto cm = signature_mutabilities(candidate, receiver);
+                if (tm && cm) same = same_function_signature(
+                    CandidateMatch{.declaration = target.id, .mutabilities = *tm},
+                    CandidateMatch{.declaration = candidate.id, .mutabilities = *cm});
+                if (same && target.receiver_deduced) {
+                    receiver.front().second = true;
+                    tm = signature_mutabilities(target, receiver);
+                    cm = signature_mutabilities(candidate, receiver);
+                    same = tm && cm && same_function_signature(
+                        CandidateMatch{.declaration = target.id, .mutabilities = *tm},
+                        CandidateMatch{.declaration = candidate.id, .mutabilities = *cm});
+                }
+            } else {
+                same = target.infer_results == candidate.infer_results &&
+                    target.infer_failures == candidate.infer_failures;
+                const auto pattern = [&](auto l, auto r) {
+                    return same_pattern(same_pattern, l, r, candidate);
+                };
+                for (usize n = 0; same && n < cp.size(); ++n) {
+                    const auto& a = target_parameters[n];
+                    const auto& b = cp[n];
+                    same = a.kind == b.kind && a.pack == b.pack &&
+                        pattern(a.value_type, b.value_type);
+                }
+                const auto same_types = [&](const auto& l, const auto& r) {
+                    return l.size() == r.size() && std::equal(l.begin(), l.end(), r.begin(), pattern);
+                };
+                same = same && same_types(context.parameter_lists.at(target.parameters.index()).types,
+                    context.parameter_lists.at(candidate.parameters.index()).types) &&
+                    same_types(target.return_alternatives, candidate.return_alternatives) &&
+                    same_types(target.failure_types, candidate.failure_types);
+            }
+            if (same) canonical = &candidate;
+        }
+        identity.declaration.index = DI{static_cast<u32>(canonical->id.index() + 1)};
+        return identity;
+    }
+    if (site.declaration.kind == context.declarations.kind<frontend::ast::decl::Variable>()) {
+        // Ordinary globals cannot be redeclared; foreign storage declarations
+        // may share a native symbol, with compatible type and ABI (as checked by
+        // lower_global_variables). Locals retain their individual AST identity.
+        const auto& globals = context.globals;
+        auto found = std::find_if(globals.begin(), globals.end(), [&](const auto& global) {
+            return global.declaration.index == site.declaration.index;
+        });
+        if (found != globals.end() && !found->foreign_abi.empty()) {
+            const auto native_name = [&](IdentifierTable::Symbol symbol) {
+                auto spelling = sources.identifier_table().find(symbol);
+                const auto separator = spelling.rfind("::");
+                return separator == std::string_view::npos ? spelling : spelling.substr(separator + 2);
+            };
+            const auto native = std::string(native_name(found->name));
+            for (const auto& prior : globals) {
+                if (prior.foreign_abi != found->foreign_abi || native_name(prior.name) != native ||
+                    prior.declaration.index.index() >= identity.declaration.index.index()) continue;
+                const auto& left = context.declarations.get<frontend::ast::decl::Variable>(prior.declaration);
+                const auto& right = context.declarations.get<frontend::ast::decl::Variable>(found->declaration);
+                const auto* ls = type_syntax(left.type);
+                const auto* rs = type_syntax(right.type);
+                const auto readonly = [](const auto* syntax) {
+                    return syntax && syntax->qualifier == frontend::Token::Kind::kw_const;
+                };
+                if (readonly(ls) != readonly(rs)) continue;
+                auto lt = resolve_type(left.type, {}, prior.declaration.span);
+                auto rt = resolve_type(right.type, {}, found->declaration.span);
+                if (lt && rt && *lt == *rt) identity.declaration.index = prior.declaration.index;
+            }
+        }
+        return identity;
+    }
+    return identity;
+}
+
+core::Result<void> ast_lowerer::register_entity_attribute(const frontend::ast::EntitySite& site,
+    AttributeValue::ID key, AttributeValue::ID value, SourceSpan span) {
+    auto identity = canonical_attribute_entity(site);
+    if (!identity) return std::unexpected(identity.error());
+    const auto& current_key = program.attribute_values.at(key.index());
+    for (const auto& prior : program.entity_attributes) {
+        if (prior.entity != *identity ||
+            !attribute_keys_equal(program.attribute_values.at(prior.key.index()), current_key)) continue;
+        core::Error error{core::ErrorCode::SemanticError, span, "duplicate attribute key on the same semantic entity"};
+        error.add_label(prior.span, "previous attribute with this key");
+        return std::unexpected(std::move(error));
+    }
+    program.entity_attributes.push_back({*identity, key, value, span});
+    return {};
+}
+
 core::Result<Program> ast_lowerer::lower(std::stop_token stop) {
     cancellation = stop;
     const auto cancelled = [] {
@@ -597,6 +873,7 @@ core::Result<Program> ast_lowerer::lower(std::stop_token stop) {
     }
 
     if (auto constants = validate_constants(); !constants) return std::unexpected(constants.error());
+    if (auto attributes = validate_attributes(); !attributes) return std::unexpected(attributes.error());
     if (auto globals = lower_global_variables(); !globals) return std::unexpected(globals.error());
     const auto process = [this, stop, &cancelled](Instantiator&, InstanceRequest::ID request) -> core::Result<void> {
         if (stop.stop_requested()) return cancelled();

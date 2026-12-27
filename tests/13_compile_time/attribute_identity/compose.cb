@@ -1,0 +1,44 @@
+#["decl": 1]
+class record;
+
+#["definition": 2]
+class record {
+    #["field": 1]
+    i32 number;
+}
+
+#["prototype": 1]
+fn read(i32 number) -> i32;
+
+#["body": 2]
+fn read(i32 number) -> i32 { return number; }
+
+// Same key on a different overload is not a duplicate.
+#["prototype": 1]
+fn read(bool value) -> i32 {
+    if (value) return 7;
+    return 0;
+}
+
+#["scope": 1]
+namespace settings {
+    #["member": 1]
+    fn one() -> i32 { return 1; }
+}
+
+#["other": 2]
+namespace settings {
+    #["member": 2]
+    fn two() -> i32 { return 2; }
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    #["local": 1]
+    i32 value = read((i32)2);
+    {
+        #["local": 1]
+        i32 other = read(true);
+        if (other != 7) return 1;
+    }
+    return value - 2;
+}

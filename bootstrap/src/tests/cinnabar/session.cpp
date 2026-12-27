@@ -544,6 +544,12 @@ TEST_CASE("Layout intrinsics at the beginning of a line are not directives") {
     REQUIRE(frontend::preprocess(source, {}) == source);
 }
 
+TEST_CASE("Leading attributes are language tokens, not preprocessor directives") {
+    const std::string source = "#[\"key\": 2]\r\nclass C {}\n    #[\"member\": 3]\n";
+    REQUIRE(frontend::preprocess(source, {}) == source);
+    REQUIRE_THROWS(frontend::preprocess("#include <foo>\n", {}));
+}
+
 TEST_CASE("Syntax diagnostics recover at independent semicolon boundaries") {
     using namespace driver;
     TempProject fixture;
@@ -599,4 +605,52 @@ TEST_CASE("Checking an executable validates its entry without emitting an artifa
     const auto valid = session.compile(request);
     REQUIRE(valid.status == CompilationStatus::success);
     REQUIRE_FALSE(valid.artifact.has_value());
+}
+
+
+TEST_CASE("Attribute metadata preserves canonical entity and value-reference identity") {
+    using namespace driver;
+    using Kind = intermediate::AttributeValue::Kind;
+    TempProject fixture;
+    auto entry = fixture.dir / "main.cb";
+    fixture.write("main.cb", R"(
+meta const char* text = "a\0b";
+#["declaration": text]
+class item;
+#["definition": text]
+#["inline": "a\0b"]
+class item {}
+#[1+2: true]
+fn main(i32 argc, char** argv) -> i32 { return 0; }
+)");
+    const auto observe = +[](const intermediate::Program& program, const std::filesystem::path&,
+        backend::ArtifactKind, const IdentifierTable&, backend::CompilationTimings&, std::stop_token) -> core::Result<void> {
+        REQUIRE(program.entity_attributes.size() == 4);
+        const auto find = [&](std::string_view key) -> const intermediate::EntityAttribute& {
+            auto found = std::find_if(program.entity_attributes.begin(), program.entity_attributes.end(), [&](const auto& attribute) {
+                const auto& value = program.attribute_values.at(attribute.key.index());
+                return value.kind == Kind::String && value.content == key;
+            });
+            REQUIRE(found != program.entity_attributes.end());
+            return *found;
+        };
+        const auto& declaration = find("declaration");
+        const auto& definition = find("definition");
+        const auto& inline_value = find("inline");
+        REQUIRE(declaration.entity == definition.entity);
+        REQUIRE(declaration.entity == inline_value.entity);
+        REQUIRE(declaration.value == definition.value);
+        REQUIRE(declaration.value != inline_value.value);
+        const auto& first = program.attribute_values.at(declaration.value.index());
+        const auto& second = program.attribute_values.at(inline_value.value.index());
+        REQUIRE(first.kind == Kind::String);
+        REQUIRE(first.content == std::string("a\0b", 3));
+        REQUIRE(intermediate::attribute_keys_equal(first, second));
+        return std::unexpected(core::Error(core::ErrorCode::UnsupportedFeature, {}, "attribute observation complete"));
+    };
+    CompilationSession session{observe};
+    session.open_project(ProjectSettings{.entry = entry});
+    auto result = session.request_artifact(backend::ArtifactKind::object, fixture.dir / "main.obj");
+    REQUIRE(result.status == CompilationStatus::diagnostics_error);
+    REQUIRE(result.diagnostics.find("attribute observation complete") != std::string::npos);
 }

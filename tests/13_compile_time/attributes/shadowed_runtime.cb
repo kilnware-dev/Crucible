@@ -1,0 +1,6 @@
+meta const i32 number = 7;
+fn f(i32 number) {
+    #["test": number + 1]
+    i32 value = 2;
+}
+fn main(i32 argc, char** argv) -> i32 { return 0; }

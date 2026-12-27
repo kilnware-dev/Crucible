@@ -11,6 +11,95 @@ SourceSpan ast_builder::build_state::span_of(syntax_node::ID node_id) {
     return SourceSpan{first, last >= first ? last - first : 0, source_id};
 }
 
+IdentifierTable::Symbol ast_builder::build_state::attribute_scope() const {
+    // The evaluator strips the terminal declaration component when looking
+    // up an unqualified name. A synthetic final component retains this scope.
+    return tree.attributes.empty() ? IdentifierTable::Symbol{} : sources.identifier_table().intern(active_type_scope + "$attribute");
+}
+
+void ast_builder::build_state::attach_attributes(EntitySite target,
+    IdentifierTable::Symbol enclosing, TemplateParameterList::ID parameters) {
+    if (tree.attributes.empty() || attribute_error) return;
+    if (attribute_consumed.empty()) attribute_consumed.resize(tree.attributes.size());
+    for (usize index = 0; index < tree.attributes.size(); ++index) {
+        const auto& attribute = tree.attributes[index];
+        const auto target_span = span_of(attribute.target);
+        if (attribute_consumed[index] || target_span.offset != target.span.offset ||
+            target_span.length != target.span.length || target_span.file != target.span.file) continue;
+        // An inline opaque class declaration synthesized from an alias
+        // shares its source span. It is not the alias's annotated entity.
+        if (target.kind == EntitySite::Kind::Class &&
+            tree.get(attribute.target).kind == syntax_kind::type_alias) continue;
+        attribute_consumed[index] = true;
+        const auto supported = [&](auto&& self, syntax_node::ID id) -> bool {
+            using R = syntax_kind;
+            const auto children = tree.children(id);
+            switch (tree.get(id).kind) {
+            case R::integer: case R::string_literal: case R::boolean_literal:
+            case R::null_literal: case R::reference: case R::countof_expression:
+                return true;
+            case R::parenthesized_expression: case R::prefix_expression:
+                return self(self, children.at(1).id);
+            case R::cast_expression:
+                return self(self, children.at(3).id);
+            case R::binary_expression:
+                return self(self, children.at(0).id) && self(self, children.at(2).id);
+            default:
+                return false;
+            }
+        };
+        if (!supported(supported, attribute.key) || !supported(supported, attribute.value)) {
+            attribute_error = core::Error {core::ErrorCode::UnsupportedFeature, span_of(attribute.syntax),
+                "attribute compile-time object or expression form is not implemented"};
+            return;
+        }
+        auto key = validate_expression(attribute.key);
+        if (!key) { attribute_error = key.error(); return; }
+        auto value = validate_expression(attribute.value);
+        if (!value) { attribute_error = value.error(); return; }
+        std::vector<IdentifierTable::Symbol> dependent_names;
+        for (const auto& parameter : active_type_parameters)
+            dependent_names.push_back(parameter.name);
+        context.attributes.push_back({target, build_expression(attribute.key),
+            build_expression(attribute.value), enclosing, span_of(attribute.syntax), parameters,
+            attribute_runtime_names, std::move(dependent_names)});
+    }
+}
+
+void ast_builder::build_state::attach_template_attributes(EntitySite owner,
+    const std::vector<planned_template_parameter>& parameters, usize first,
+    IdentifierTable::Symbol enclosing, TemplateParameterList::ID list) {
+    for (usize i = first; i < parameters.size(); ++i) {
+        auto site = owner;
+        site.owner_kind = owner.kind;
+        site.owner_index = owner.index;
+        site.kind = EntitySite::Kind::TemplateParameter;
+        site.index = i - first;
+        site.name = parameters[i].name;
+        site.span = parameters[i].span;
+        attach_attributes(site, enclosing, list);
+    }
+}
+
+void ast_builder::build_state::discard_attributes_in(SourceSpan span) {
+    if (tree.attributes.empty()) return;
+    if (attribute_consumed.empty()) attribute_consumed.resize(tree.attributes.size());
+    for (usize index = 0; index < tree.attributes.size(); ++index) {
+        const auto site = span_of(tree.attributes[index].target);
+        if (site.file == span.file && site.offset >= span.offset &&
+            site.offset + site.length <= span.offset + span.length)
+            attribute_consumed[index] = true;
+    }
+}
+
+core::Result<void> ast_builder::build_state::check_attributes() {
+    if (attribute_error) return std::unexpected(*attribute_error);
+    for (usize i = 0; i < tree.attributes.size(); ++i)
+        if (attribute_consumed.empty() || !attribute_consumed[i])
+            return unsupported(tree.attributes[i].syntax, "attribute attachment on this entity is not implemented");
+    return {};
+}
+
 void ast_builder::build_state::mark_token(usize index, SK kind, bool declaration) {
     if (!sources.collect_semantic || index >= tokens.size()) return;
     const auto& token = tokens[index];

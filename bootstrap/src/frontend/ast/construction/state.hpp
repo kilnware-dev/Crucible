@@ -67,6 +67,7 @@ struct planned_parameter {
     IdentifierTable::Symbol name;
     planned_type type;
     syntax_node::ID default_expression;
+    SourceSpan span;
 };
 
 struct planned_constructor_initializer {
@@ -88,6 +89,7 @@ struct planned_statement {
     enum class Kind : u08 { Return, Raise, Yield, Block, Variable, Expression, Conditional, For, Discard, Break, Continue, While, Switch, SwitchLabel, MetaIteration, MetaLocalType };
     Kind kind;
     SourceSpan span;
+    SourceSpan for_initializer_span;
     syntax_node::ID expression;
     syntax_node::ID syntax;
     Token::Kind type{Token::Kind::none};
@@ -157,6 +159,7 @@ struct planned_function {
     bool has_receiver{};
     bool receiver_mutable{};
     bool receiver_deduced{};
+    SourceSpan receiver_span;
 };
 
 struct planned_class {
@@ -175,6 +178,7 @@ struct planned_class {
     bool untagged_union{};
     SourceSpan private_owner;
     std::vector<std::pair<IdentifierTable::Symbol, std::string>> enumerators;
+    std::vector<SourceSpan> enumerator_spans;
 };
 
 struct planned_alias {
@@ -245,6 +249,17 @@ struct ast_builder::build_state {
     IdentifierTable::Symbol local_type_name(IdentifierTable::Symbol name, SourceSpan use);
 
 
+    std::vector<IdentifierTable::Symbol> attribute_runtime_names;
+    std::vector<bool> attribute_consumed;
+    std::optional<core::Error> attribute_error;
+    void attach_attributes(EntitySite target, IdentifierTable::Symbol enclosing,
+                           TemplateParameterList::ID parameters = {});
+    void attach_template_attributes(EntitySite owner,
+                           const std::vector<planned_template_parameter>& parameters,
+                           usize first, IdentifierTable::Symbol enclosing, TemplateParameterList::ID list);
+    IdentifierTable::Symbol attribute_scope() const;
+    core::Result<void> check_attributes();
+    void discard_attributes_in(SourceSpan span);
     SourceSpan span_of(syntax_node::ID node_id);
     void mark_token(usize index, SK kind, bool declaration = false);
     void mark_child(const syntax_child& cap, SK kind, bool declaration = false);

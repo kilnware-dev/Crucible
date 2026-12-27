@@ -26,12 +26,12 @@ class descent {
     // Only local syntax ambiguities (type/expression and template/call)
     // speculate. A failed lookahead rolls back every allocation it made.
     struct checkpoint {
-        usize cursor, nodes, children, splits, suppressions;
+        usize cursor, nodes, children, splits, suppressions, attributes;
         bool half;
     };
 
     checkpoint save() const {
-        return {cursor, result.tree.nodes.size(), result.tree.edges.size(), result.tree.split_positions.size(), result.tree.warning_suppressions.size(), half};
+        return {cursor, result.tree.nodes.size(), result.tree.edges.size(), result.tree.split_positions.size(), result.tree.warning_suppressions.size(), result.tree.attributes.size(), half};
     }
 
     void restore(checkpoint c) {
@@ -41,6 +41,7 @@ class descent {
         result.tree.edges.resize(c.children);
         result.tree.split_positions.resize(c.splits);
         result.tree.warning_suppressions.resize(c.suppressions);
+        result.tree.attributes.resize(c.attributes);
         result.failure.reset();
     }
 
@@ -115,6 +116,45 @@ class descent {
         return node(n);
     }
     ID make(Rule rule, std::initializer_list<ID> children) { return make(rule, std::span<const ID>(children.begin(), children.size())); }
+
+    std::vector<ID> attribute_prefix() {
+        std::vector<ID> attributes;
+        while (peek() == K::punc_hash) {
+            context_scope where(*this, "attribute");
+            auto hash = take(K::punc_hash);
+            auto open = take(K::punc_lbracket);
+            auto key = expression();
+            auto separator = take(K::punc_colon);
+            auto value = expression();
+            auto close = take(K::punc_rbracket);
+            attributes.push_back(make(L::attribute, {hash, open, key, separator, value, close}));
+        }
+        return attributes;
+    }
+    void attach_attributes(std::span<const ID> attributes, ID target) {
+        for (auto attribute : attributes) {
+            auto parts = result.tree.child_ids(attribute);
+            result.tree.attributes.push_back({target, attribute, parts[2], parts[4]});
+        }
+    }
+    ID declaration_target(ID target) {
+        // Unwrap only syntactic modifiers, never a nested named entity.
+        for (;;) {
+            auto kind = result.tree.get(target).kind;
+            auto parts = result.tree.children(target);
+            if (kind == L::extern_context || kind == L::guarded_function)
+                target = parts.back().id;
+            else if (kind == L::statement && !parts.empty())
+                target = parts.back().id;
+            else return target;
+        }
+    }
+    bool attribute_declaration_target(ID target) {
+        return result.tree.get(target).kind != L::expression_statement &&
+            result.tree.get(target).kind != L::source_registration &&
+            result.tree.get(target).kind != L::file_import &&
+            result.tree.get(target).kind != L::declaration_block;
+    }
 
     // Build right-recursive lists backwards, without recursive calls
     // proportional to the number of declarations, fields or parameters.
@@ -257,6 +297,7 @@ class descent {
         if (peek() != K::punc_rbracket) {
             do {
                 if (!captures.empty()) skip_comma();
+                auto attributes = attribute_prefix();
                 std::vector<ID> capture;
                 if (is(peek(), {K::punc_ampersand, K::punc_dollar, K::punc_equal}))
                     capture.push_back(take(peek()));
@@ -268,7 +309,13 @@ class descent {
                     }
                 }
                 if (capture.empty()) fail({}, "expected a lambda capture");
-                captures.push_back(make(L::lambda_capture, capture));
+                auto target = make(L::lambda_capture, capture);
+                // A default capture mode is not itself a named capture entity.
+                if (!attributes.empty() && std::none_of(capture.begin(), capture.end(), [&](ID id) {
+                        return result.tree.get(id).terminal == K::identifier;
+                    })) fail({}, "attribute requires a named lambda capture");
+                attach_attributes(attributes, target);
+                captures.push_back(target);
             } while (peek() == K::punc_comma);
         }
         auto capture_list = make(L::lambda_captures, captures);
@@ -302,7 +349,12 @@ class descent {
             return make(L::prefix_expression, {take(k), primary()});
         if (is(k, {K::punc_dollar, K::punc_star, K::punc_ampersand, K::punc_minus, K::punc_plus, K::punc_plusplus, K::punc_minusminus, K::punc_exclamation, K::punc_tilde}))
             return make(L::prefix_expression, {take(k), primary()});
-        if (k == K::punc_lbracket) value = lambda_expression();
+        if (k == K::punc_hash) {
+            auto attributes = attribute_prefix();
+            if (peek() != K::punc_lbracket) fail({}, "attribute requires an entity");
+            value = lambda_expression();
+            attach_attributes(attributes, value);
+        } else if (k == K::punc_lbracket) value = lambda_expression();
         else if (k == K::number_literal || k == K::character_literal) value = make(L::integer, {take(k)});
         else if (k == K::kw_true || k == K::kw_false) value = make(L::boolean_literal, {take(k)});
         else if (k == K::kw_nullptr) value = make(L::null_literal, {take(k)});
@@ -407,7 +459,7 @@ class descent {
             kind == L::parenthesized_expression || kind == L::member_access || kind == L::subscript_expression;
     }
     bool starts_expression(K k) const {
-        return builtin(k) || is(k, {K::identifier, K::number_literal, K::character_literal, K::string_literal, K::kw_true, K::kw_false, K::kw_nullptr, K::kw_this, K::kw_new, K::kw_sizeof, K::kw_alignof, K::kw_countof, K::punc_lparen, K::punc_lbracket, K::punc_at, K::punc_star, K::punc_ampersand, K::punc_dollar, K::punc_minus, K::punc_plus, K::punc_exclamation, K::punc_tilde, K::punc_plusplus, K::punc_minusminus});
+        return builtin(k) || is(k, {K::identifier, K::number_literal, K::character_literal, K::string_literal, K::kw_true, K::kw_false, K::kw_nullptr, K::kw_this, K::kw_new, K::kw_sizeof, K::kw_alignof, K::kw_countof, K::punc_hash, K::punc_lparen, K::punc_lbracket, K::punc_at, K::punc_star, K::punc_ampersand, K::punc_dollar, K::punc_minus, K::punc_plus, K::punc_exclamation, K::punc_tilde, K::punc_plusplus, K::punc_minusminus});
     }
     ID dispatch(ID lhs) {
         auto op = take(K::punc_questionquestion);
@@ -562,6 +614,12 @@ class descent {
         return list(rule, parts);
     }
     ID parameter() {
+        auto attributes = attribute_prefix();
+        auto target = parameter_body();
+        attach_attributes(attributes, target);
+        return target;
+    }
+    ID parameter_body() {
         if (peek() == K::kw_this) return make(L::parameter, {take(K::kw_this)});
         if ((peek() == K::kw_mut || peek() == K::kw_auto) && ahead() == K::kw_this) return make(L::parameter, {take(peek()), take(K::kw_this)});
         auto t = declaration_type();
@@ -709,6 +767,21 @@ class descent {
         return tail;
     }
     ID statement() {
+        auto attributes = attribute_prefix();
+        auto statement = statement_body();
+        if (!attributes.empty()) {
+            auto target = declaration_target(statement);
+            if (!is_entity_statement(result.tree.get(target).kind))
+                fail({}, "attribute requires a declaration");
+            attach_attributes(attributes, target);
+        }
+        return statement;
+    }
+    bool is_entity_statement(L kind) const {
+        return kind == L::variable || kind == L::class_declaration ||
+            kind == L::scoped_enum || kind == L::type_alias;
+    }
+    ID statement_body() {
         nesting guard(*this); context_scope where(*this, "statement");
         ID value; auto k = peek();
         switch (k) {
@@ -747,8 +820,12 @@ class descent {
         }
         case K::kw_for: {
             auto kw = take(k), open = take(K::punc_lparen);
+            auto attributes = attribute_prefix();
+            const bool declares_variable = declaration_ahead();
+            if (!attributes.empty() && !declares_variable) fail({}, "attribute requires a declaration");
             auto init = peek() == K::punc_semicolon ? make(L::for_initializer, {}) :
-                declaration_ahead() ? make(L::for_initializer, {declaration_type(), take(K::identifier), take(K::punc_equal), expression()}) : make(L::for_initializer, {expression()});
+                declares_variable ? make(L::for_initializer, {declaration_type(), take(K::identifier), take(K::punc_equal), expression()}) : make(L::for_initializer, {expression()});
+            attach_attributes(attributes, init);
             auto first = take(K::punc_semicolon);
             auto condition = peek() == K::punc_semicolon ? make(L::for_initializer, {}) : expression();
             auto second = take(K::punc_semicolon);
@@ -922,6 +999,7 @@ class descent {
             std::vector<ID> args, commas;
             do {
                 if (!args.empty()) commas.push_back(take(K::punc_comma));
+                auto attributes = attribute_prefix();
                 std::vector<ID> a;
                 if (peek() == K::kw_typename) {
                     a.push_back(take(K::kw_typename)); if (peek() == K::punc_ellipsis) a.push_back(take(K::punc_ellipsis));
@@ -937,7 +1015,9 @@ class descent {
                         a.push_back(expression(false));
                     }
                 }
-                args.push_back(make(L::template_parameter, a));
+                auto target = make(L::template_parameter, a);
+                attach_attributes(attributes, target);
+                args.push_back(target);
             } while (peek() == K::punc_comma);
             auto tail = make(L::template_parameters, {args.back()});
             for (usize i = args.size()-1; i>0; --i) tail = make(L::template_parameters, {args[i-1], commas[i-1], tail});
@@ -957,6 +1037,20 @@ class descent {
         return make(L::dynamic_function, p);
     }
     ID class_field() {
+        auto attributes = attribute_prefix();
+        auto field = class_field_body();
+        if (!attributes.empty()) {
+            auto parts = result.tree.children(field);
+            if (parts.front().value.terminal == K::kw_public ||
+                parts.front().value.terminal == K::kw_private ||
+                result.tree.get(parts.back().id).kind == L::expression_statement)
+                fail({}, "attribute requires a class member declaration");
+            auto target = parts.back().is_token() ? field : declaration_target(parts.back().id);
+            attach_attributes(attributes, target);
+        }
+        return field;
+    }
+    ID class_field_body() {
         context_scope where(*this, "class field declaration");
         if (peek() == K::punc_semicolon) return make(L::class_field, {expression_statement()});
         if (peek() == K::kw_public || peek() == K::kw_private)
@@ -1004,11 +1098,14 @@ class descent {
             take(K::punc_colon);
             do {
                 if (!fields.empty()) take(K::punc_comma);
+                auto attributes = attribute_prefix();
                 std::vector<ID> base;
                 if (is(peek(), {K::kw_public, K::kw_protected, K::kw_private})) base.push_back(take(peek()));
                 if (peek() == K::kw_virtual) fail({}, "virtual base layout is not implemented");
                 base.push_back(type());
-                fields.push_back(make(L::class_base, base));
+                auto target = make(L::class_base, base);
+                attach_attributes(attributes, target);
+                fields.push_back(target);
             } while (peek() == K::punc_comma);
         }
         parts.push_back(take(K::punc_lbrace));
@@ -1020,10 +1117,13 @@ class descent {
         std::vector<ID> entries;
         while (peek() != K::punc_rbrace) {
             context_scope where(*this, "enumerator");
+            auto attributes = attribute_prefix();
             auto name = take(K::identifier);
-            entries.push_back(peek() == K::punc_equal
+            auto target = peek() == K::punc_equal
                 ? make(L::enumerator, {name, take(K::punc_equal), expression()})
-                : make(L::enumerator, {name}));
+                : make(L::enumerator, {name});
+            attach_attributes(attributes, target);
+            entries.push_back(target);
             if (peek() != K::punc_comma) break;
             take(K::punc_comma);
         }
@@ -1087,6 +1187,7 @@ class descent {
         std::vector<ID> items;
         while (peek() != K::punc_rbrace && peek() != K::end_of_file) {
             context_scope where(*this, "declaration");
+            auto attributes = attribute_prefix();
             ID exported;
             if (peek() == K::kw_export) exported = take(K::kw_export);
             std::vector<ID> item;
@@ -1167,6 +1268,12 @@ class descent {
                 }
                 default: item.push_back(variable()); break;
                 }
+            }
+            if (!attributes.empty()) {
+                auto target = declaration_target(item.back());
+                if (!attribute_declaration_target(target))
+                    fail({}, "attribute requires a declaration");
+                attach_attributes(attributes, target);
             }
             items.push_back(make(L::declaration_entry, item));
         }

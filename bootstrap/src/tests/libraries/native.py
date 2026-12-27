@@ -219,3 +219,19 @@ for mode in ("success", "constructor", "rethrow"):
             abnormal = (result.returncode & 0xC0000000) == 0xC0000000 if os.name == "nt" else result.returncode < 0
             assert abnormal and result.stdout == b"", (mode, result.returncode, result.stdout, result.stderr)
         print("PASS global initialization", mode)
+
+# An attributed ordinary function must not be reduced to the metadata-free
+# compact interface. The source-backed import participates in entity metadata.
+with tempfile.TemporaryDirectory(prefix="crucible-attributed-cbi-") as name:
+    root = pathlib.Path(name)
+    (root / "library.cb").write_text('module metadata { include "api.cb"; import "api.cb"; }')
+    (root / "api.cb").write_text('#["producer-key": 7] export fn answer() -> i32 { return 7; }')
+    (root / "app.cb").write_text('include <metadata>; import <metadata>; fn main(i32 argc, char** argv) -> i32 { return answer(); }')
+    (root / "cinnabar.yaml").write_text('version: "2026.12"\ndefault_target: app\ntargets:\n  metadata:\n    type: static\n    entry: library.cb\n  app:\n    entry: app.cb\n')
+    result = run_shell([str(exe)], cwd=root, input="build app\nrun --inline app\nexit\n", capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0 and "Process exited with code 7\n" in result.stdout, (result.stdout, result.stderr)
+    assert b'producer-key' in (root / ".build/debug/metadata.cbi").read_bytes()
+    (root / "app.cb").write_text('include <metadata>; import <metadata>; #["producer-key": 8] fn answer() -> i32; fn main(i32 argc, char** argv) -> i32 { return answer(); }')
+    result = run_shell([str(exe)], cwd=root, input="build app\nexit\n", capture_output=True, text=True, timeout=30)
+    assert "duplicate attribute key on the same semantic entity" in result.stdout + result.stderr, (result.stdout, result.stderr)
+    print("PASS attributed ordinary function through source-backed CBI")

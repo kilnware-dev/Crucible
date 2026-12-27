@@ -1,0 +1,5 @@
+meta const char* name = "prefix\0suffix";
+#[name: 1]
+#["prefix\x00suffix": 2]
+fn f() {}
+fn main(i32 argc, char** argv) -> i32 { return 0; }

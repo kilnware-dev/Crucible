@@ -1,0 +1,4 @@
+#[(u08)7: "a"]
+#[(i32)7: "b"]
+fn f() {}
+fn main(i32 argc, char** argv) -> i32 { return 0; }

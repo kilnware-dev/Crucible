@@ -1,0 +1,7 @@
+#["same": 1]
+class record;
+
+#["same": 2]
+class record {}
+
+fn main(i32 argc, char** argv) -> i32 { return 0; }

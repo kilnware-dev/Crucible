@@ -1,0 +1,19 @@
+[attribute_for_runtime_shadow]
+source = "for_runtime_shadow.cb"
+reject = { code = "CAT1007", message = "attribute expression depends on a lexical runtime or template binding" }
+
+[attribute_for_scope_ends]
+source = "for_scope_ends.cb"
+run = { exit = 0 }
+
+[attribute_alpha_duplicate]
+source = "alpha_duplicate.cb"
+reject = "CAT1006"
+
+[attribute_alpha_call]
+source = "alpha_call.cb"
+run = { exit = 0 }
+
+[attribute_alpha_distinct_positions]
+source = "alpha_distinct.cb"
+run = { exit = 0 }

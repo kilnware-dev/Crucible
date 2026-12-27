@@ -1,0 +1,7 @@
+#["same": 1]
+namespace test {}
+
+#["same": 2]
+namespace test {}
+
+fn main(i32 argc, char** argv) -> i32 { return 0; }

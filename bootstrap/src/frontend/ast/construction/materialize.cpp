@@ -52,11 +52,30 @@ void ast_builder::build_state::materialize_requirements(const std::vector<planne
 
 std::vector<Declaration::ID> ast_builder::build_state::materialize() {
 for (const auto& plan : concepts) {
+    if (!tree.attributes.empty()) {
+        const auto name = std::string(sources.identifier_table().find(plan.name));
+        const auto separator = name.rfind("::");
+        active_namespace_prefix = active_type_scope =
+            separator == std::string::npos ? std::string{} : name.substr(0, separator + 2);
+    }
     NamedConcept entry{plan.name, plan.span, plan.exported, materialize_template_parameters(plan.type_parameters, plan.type_parameters), {}};
     materialize_requirements(plan.requirements, plan.type_parameters, entry.requirements);
     context.concepts.push_back(std::move(entry));
+    active_type_parameters = plan.type_parameters;
+    const auto enclosing = sources.identifier_table().intern(
+        std::string(sources.identifier_table().find(plan.name)));
+    const auto site = EntitySite{.kind = EntitySite::Kind::Concept, .index = context.concepts.size() - 1,
+        .name = plan.name, .span = plan.span};
+    attach_attributes(site, enclosing, context.concepts.back().parameters);
+    attach_template_attributes(site, plan.type_parameters, 0, enclosing, context.concepts.back().parameters);
 }
 for (const planned_alias& alias : aliases) {
+    if (!tree.attributes.empty()) {
+        const auto name = std::string(sources.identifier_table().find(alias.name));
+        const auto separator = name.rfind("::");
+        active_namespace_prefix = active_type_scope =
+            separator == std::string::npos ? std::string{} : name.substr(0, separator + 2);
+    }
     context.type_aliases.push_back({alias.name, materialize_type(alias.target, alias.template_parameters), alias.span, alias.exported});
     context.type_aliases.back().template_parameters = materialize_template_parameters(alias.template_parameters, alias.template_parameters);
     context.type_aliases.back().enclosing_parameter_count = alias.enclosing_parameter_count;
@@ -64,6 +83,12 @@ for (const planned_alias& alias : aliases) {
     context.type_aliases.back().enclosing_class = alias.enclosing_class;
     for (const auto& part : alias.alternatives)
         context.type_aliases.back().alternatives.push_back(materialize_type(part, alias.template_parameters));
+    active_type_parameters = alias.template_parameters;
+    const auto site = EntitySite{.kind = EntitySite::Kind::TypeAlias, .index = context.type_aliases.size() - 1,
+        .name = alias.name, .span = alias.span};
+    attach_attributes(site, alias.name, context.type_aliases.back().template_parameters);
+    attach_template_attributes(site, alias.template_parameters, alias.enclosing_parameter_count,
+        alias.name, context.type_aliases.back().template_parameters);
 }
 
 std::vector<Declaration::ID> declarations_out;
@@ -73,6 +98,8 @@ for (const auto& constant : constants) {
     active_type_parameters.clear();
     context.qualified_constants.push_back({constant.name, materialize_type(constant.type, {}),
         build_expression(constant.initializer), constant.span, constant.exported});
+    attach_attributes(EntitySite{.kind = EntitySite::Kind::Constant, .index = context.qualified_constants.size() - 1,
+        .name = constant.name, .span = constant.span}, constant.name);
 }
 for (auto& global : globals) {
     active_namespace_prefix = global.scope;
@@ -115,7 +142,15 @@ for (const planned_function& function : functions) {
     const TemplateParameterList::ID template_id = materialize_template_parameters(
         function.template_parameters, function.type_parameters);
 
+    if (!tree.attributes.empty()) {
+        attribute_runtime_names.clear();
+        for (const auto& parameter : function.parameters)
+            attribute_runtime_names.push_back(parameter.name);
+        if (function.has_receiver)
+            attribute_runtime_names.push_back(sources.identifier_table().intern("this"));
+    }
     const auto body = function.deleted ? Statement::ID{} : build_block(function.body_span, function.statements);
+    attribute_runtime_names.clear();
     std::vector<Type::ID> result_types;
     result_types.reserve(function.result_types.size());
     for (const planned_type& result_type : function.result_types) {
@@ -168,7 +203,22 @@ for (const planned_function& function : functions) {
     payload.native_extern = function.native_extern;
     payload.discardable = function.discardable;
     payload.span = function.span;
-    declarations_out.push_back(context.declarations.emplace<decl::Function>(function.span, std::move(payload)));
+    auto declaration = context.declarations.emplace<decl::Function>(function.span, std::move(payload));
+    declarations_out.push_back(declaration);
+    const auto site = EntitySite{.kind = EntitySite::Kind::Function, .declaration = declaration,
+        .name = function.name, .span = function.span};
+    attach_attributes(site, function.name, template_id);
+    attach_template_attributes(site, function.template_parameters, 0, function.name, template_id);
+    for (usize i = 0; i < function.parameters.size(); ++i) {
+        attach_attributes(EntitySite{.kind = EntitySite::Kind::Parameter, .declaration = declaration,
+            .index = i, .name = function.parameters[i].name, .span = function.parameters[i].span},
+            function.name, template_id);
+        if (!tree.attributes.empty()) attribute_runtime_names.push_back(function.parameters[i].name);
+    }
+    attribute_runtime_names.clear();
+    if (function.receiver_span.file)
+        attach_attributes(EntitySite{.kind = EntitySite::Kind::Receiver, .declaration = declaration,
+            .span = function.receiver_span}, function.name, template_id);
     function_ids.push_back(function_id);
 }
 for (const planned_class& parsed_class : classes) {
@@ -222,7 +272,22 @@ for (const planned_class& parsed_class : classes) {
     payload.untagged_union = parsed_class.untagged_union;
     payload.enumerators = parsed_class.enumerators;
     payload.span = parsed_class.span;
-    declarations_out.push_back(context.declarations.emplace<decl::Class>(parsed_class.span, std::move(payload)));
+    auto declaration = context.declarations.emplace<decl::Class>(parsed_class.span, std::move(payload));
+    declarations_out.push_back(declaration);
+    const auto site = EntitySite{.kind = EntitySite::Kind::Class, .declaration = declaration,
+        .name = parsed_class.name, .span = parsed_class.span};
+    attach_attributes(site, parsed_class.name, template_id);
+    attach_template_attributes(site, parsed_class.template_parameters, 0, parsed_class.name, template_id);
+    for (usize i = 0; i < parsed_class.fields.size(); ++i) {
+        const auto& field = parsed_class.fields[i];
+        attach_attributes(EntitySite{.kind = field.base ? EntitySite::Kind::Base : EntitySite::Kind::Field,
+            .declaration = declaration, .index = i, .name = field.name, .span = field.span},
+            attribute_scope(), template_id);
+    }
+    for (usize i = 0; i < parsed_class.enumerator_spans.size(); ++i)
+        attach_attributes(EntitySite{.kind = EntitySite::Kind::Enumerator, .declaration = declaration,
+            .index = i, .name = parsed_class.enumerators[i].first, .span = parsed_class.enumerator_spans[i]},
+            attribute_scope(), template_id);
 }
 return declarations_out;
 }

@@ -155,6 +155,7 @@ constexpr std::string_view token_name(Token::Kind kind) noexcept {
     case Token::Kind::punc_left_arrow: return "punc_left_arrow";
     case Token::Kind::punc_coloncolon: return "punc_coloncolon";
     case Token::Kind::punc_ellipsis: return "punc_ellipsis";
+    case Token::Kind::punc_hash: return "punc_hash";
     }
     return {};
 }
