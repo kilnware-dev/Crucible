@@ -710,3 +710,173 @@ smoke = ["09_failures/inference/recursive_result_seed"]
 anchor = "prov:return-inference-cycle"
 guarantee = "An unresolved recursive return inference cycle requires explicit type information."
 smoke = ["09_failures/inference/recursive_result_no_seed"]
+
+[claims.integer-arithmetic-retains-type]
+anchor = "prov:integer-binary-same-type"
+guarantee = "The same-type u08 addition and explicitly converted i32 addition select their respective overloads."
+smoke = ["03_expressions/arithmetic/same_type_arithmetic"]
+
+[claims.integer-arithmetic-mixed-rejected]
+anchor = "prov:integer-binary-same-type"
+guarantee = "Addition and subtraction of differing concrete integer types are ill-formed."
+smoke = ["03_expressions/arithmetic/mixed_integer_add", "03_expressions/arithmetic/mixed_integer_subtract"]
+
+[claims.unsigned-arithmetic-wrap]
+anchor = "prov:unsigned-arithmetic-wrap"
+guarantee = "u08 addition and increment/decrement wrap across the unsigned width boundary."
+smoke = ["03_expressions/arithmetic/same_type_arithmetic", "03_expressions/arithmetic/increment_decrement"]
+
+[claims.signed-div-remainder]
+anchor = "prov:explicit-integer-conversion"
+guarantee = "Signed integer division truncates toward zero and remainder follows the truncated quotient in the tested cases."
+smoke = ["03_expressions/arithmetic/same_type_arithmetic", "03_expressions/arithmetic/wide_integer_division"]
+
+[claims.explicit-integer-value-preservation]
+anchor = "prov:explicit-integer-conversion"
+guarantee = "Explicit i64 and u32 casts preserve representable i32 values in argument, return and initialization contexts."
+smoke = ["03_expressions/arithmetic/explicit_integer_conversion_control"]
+
+[claims.mixed-integer-comparison-rejected]
+anchor = "prov:integer-comparison-types"
+guarantee = "Mixed concrete integer comparisons and equality are rejected."
+smoke = ["03_expressions/arithmetic/mixed_integer_comparison", "03_expressions/arithmetic/mixed_integer_equality"]
+
+[claims.mixed-integer-bitwise-rejected]
+anchor = "prov:integer-bitwise-types"
+guarantee = "A binary bitwise expression on differing integer types is rejected."
+smoke = ["03_expressions/arithmetic/mixed_integer_bitwise"]
+
+[claims.typed-integer-shift-count]
+anchor = "prov:typed-integer-shift"
+guarantee = "A u32 count shifts u08 and i16 operands without establishing a common type; u08 left shift wraps, unsigned right shift is logical, and signed right shift is arithmetic."
+smoke = ["03_expressions/bitwise/typed_shift_counts"]
+
+[claims.compound-assignment-match]
+anchor = "prov:compound-assignment-types"
+guarantee = "A sequence of matching-type arithmetic, shift and bitwise compound assignments updates the object; a mixed integer compound assignment is rejected."
+smoke = ["03_expressions/assignment/compound_operators", "03_expressions/arithmetic/mixed_integer_compound_assignment"]
+
+[claims.integer-inc-dec-result]
+anchor = "prov:integer-inc-dec"
+guarantee = "Prefix increment/decrement designates the updated object and postfix produces its preceding value."
+smoke = ["03_expressions/arithmetic/increment_decrement", "03_expressions/arithmetic/prefix_designation"]
+
+[claims.integer-inc-dec-readonly]
+anchor = "prov:integer-inc-dec"
+guarantee = "Increment of an immutable designation is rejected."
+smoke = ["03_expressions/arithmetic/increment_readonly_rejected"]
+
+[claims.same-float-operators]
+anchor = "prov:concrete-numeric-conversion"
+guarantee = "Same-type f32 and f64 arithmetic and comparisons produce the tested numeric and Boolean values."
+smoke = ["03_expressions/arithmetic/floating_same_type_arithmetic"]
+
+[claims.mixed-float-operators-rejected]
+anchor = "prov:concrete-numeric-conversion"
+guarantee = "Mixed concrete floating-point arithmetic and mixed integer/floating arithmetic are rejected."
+smoke = ["03_expressions/arithmetic/mixed_float_arithmetic_rejected", "03_expressions/arithmetic/mixed_integer_float_arithmetic_rejected"]
+
+[claims.nonboolean-logical-operand]
+anchor = "prov:boolean-logic"
+guarantee = "Integer operands of logical negation, AND and OR are rejected."
+smoke = ["03_expressions/logical/integer_logical_not", "03_expressions/logical/integer_logical_and", "03_expressions/logical/integer_logical_or"]
+
+[claims.logical-short-circuit]
+anchor = "prov:boolean-logic"
+guarantee = "Logical AND and OR evaluate the right operand only when required; negation reverses Boolean values."
+smoke = ["03_expressions/logical/logical_operators"]
+
+[claims.bool-conversion-contexts-rejected]
+anchor = "prov:no-implicit-bool"
+guarantee = "Implicit conversion between bool and integer is rejected in tested initialization, return and argument contexts."
+smoke = ["03_expressions/logical/integer_to_bool", "03_expressions/logical/bool_to_integer", "04_declarations/functions/bool_argument_to_integer", "04_declarations/functions/boolean_literal_argument", "04_declarations/functions/integer_boolean_return", "04_declarations/functions/boolean_integer_return"]
+
+[claims.explicit-boolean-to-integer]
+anchor = "prov:no-implicit-bool"
+guarantee = "Explicit casts of true and false to i32 produce one and zero."
+smoke = ["03_expressions/arithmetic/same_type_arithmetic"]
+
+[claims.null-pointer-explicit-boolean]
+anchor = "prov:null-pointer-literal"
+guarantee = "Explicit conversion of nullptr to bool produces false."
+smoke = ["03_expressions/logical/nullptr_explicit_bool"]
+
+[claims.arithmetic-grouping]
+anchor = "prov:operator-grouping"
+guarantee = "Multiplication precedes addition, parentheses override precedence, and subtraction and equal-precedence division/multiplication group left to right."
+smoke = ["03_expressions/precedence/expression_precedence"]
+
+[claims.deleted-selected-rejected]
+anchor = "prov:call-candidate-viability"
+guarantee = "Selecting a deleted function is rejected."
+smoke = ["04_declarations/functions/deleted_free_function"]
+
+[claims.deleted-redeclaration]
+anchor = "prov:deleted-redeclaration"
+guarantee = "A redeclaration disagreeing with a prior deleted status is rejected."
+smoke = ["04_declarations/functions/deleted_redeclaration"]
+
+[claims.default-argument-omission-context]
+anchor = "prov:ordinary-default-arguments"
+guarantee = "Trailing defaults may be omitted or overridden, use declaration lookup rather than the caller shadow, and persist across redeclaration."
+smoke = ["04_declarations/functions/default_arguments"]
+
+[claims.default-arguments-trailing]
+anchor = "prov:ordinary-default-arguments"
+guarantee = "A non-default parameter following a defaulted ordinary parameter is rejected."
+smoke = ["04_declarations/functions/default_arguments_non_trailing"]
+
+[claims.call-literal-context]
+anchor = "prov:meta-numeric-context"
+guarantee = "An independently typed usize parameter contextually converts an integral literal."
+smoke = ["04_declarations/functions/contextual_integer_argument"]
+
+[claims.ordinary-forward-definition]
+anchor = "prov:target-local-definition-required"
+guarantee = "An unused target-local bodyless declaration is accepted and a call resolves its matching definition."
+smoke = ["04_declarations/functions/native_forward_declaration"]
+
+[claims.ordinary-forward-definition-missing]
+anchor = "prov:target-local-definition-required"
+guarantee = "Calling or taking the address of a bodyless target-local declaration without a visible definition is rejected at compilation."
+smoke = ["04_declarations/functions/native_forward_declaration_missing_definition", "04_declarations/functions/native_forward_declaration_missing_address"]
+
+[claims.call-receiver-argument-order]
+anchor = "prov:call-evaluation-order"
+guarantee = "Free-call arguments evaluate once in lexical order; a method call evaluates its receiver before arguments."
+smoke = ["04_declarations/functions/call_argument_tail"]
+
+[claims.grouped-linkage-default]
+anchor = "prov:grouped-linkage-default"
+guarantee = "Nested C and system linkage groups provide the indicated default linkage for their enclosed declarations."
+smoke = ["04_declarations/scope/declaration_scopes"]
+
+[claims.dynamic-rebindable-call]
+anchor = "prov:dynamic-function-bindings"
+guarantee = "Dynamic function bindings accept matching function addresses and call through the assigned pointer."
+smoke = ["04_declarations/scope/declaration_scopes"]
+
+[claims.discard-marked-direct]
+anchor = "prov:expression-statement-results"
+guarantee = "Direct discard-marked calls and overloaded operators discard owned results at full-expression completion without destroying a borrowed referent."
+smoke = ["03_expressions/discard/marked_operations"]
+
+[claims.discard-marked-indirect-rejected]
+anchor = "prov:expression-statement-results"
+guarantee = "A function pointer calling a discard-marked declaration does not inherit implicit discard permission."
+smoke = ["03_expressions/discard/indirect_marked_call"]
+
+[claims.discard-marked-nested-rejected]
+anchor = "prov:expression-statement-results"
+guarantee = "A nested discard-marked call or arrow operation does not authorize discarding the containing expression."
+smoke = ["03_expressions/discard/nested_marked_call", "03_expressions/discard/marked_arrow_receiver"]
+
+[claims.discard-unmarked-operator-rejected]
+anchor = "prov:expression-statement-results"
+guarantee = "A non-void unmarked overloaded addition is rejected as a statement."
+smoke = ["03_expressions/discard/unmarked_operator"]
+
+[claims.discard-owned-expression]
+anchor = "prov:expression-statement-results"
+guarantee = "Explicit discard and statement assignment destroy owned expression results; discarding a placement-new result preserves the constructed object until explicit relocation discard."
+smoke = ["03_expressions/discard/owned_results"]

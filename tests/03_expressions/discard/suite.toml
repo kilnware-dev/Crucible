@@ -1,4 +1,5 @@
 [marked_operations]
+proofs = ["discard-marked-direct"]
 source = "marked_operations.cb"
 run = { exit = 0 }
 
@@ -7,21 +8,26 @@ source = "raised_operations.cb"
 run = { exit = 0 }
 
 [nested_marked_call]
+proofs = ["discard-marked-nested-rejected"]
 source = "nested_marked_call.cb"
 reject = { code = "CAT1006", message = "unused non-void result" }
 
 [indirect_marked_call]
+proofs = ["discard-marked-indirect-rejected"]
 source = "indirect_marked_call.cb"
 reject = { code = "CAT1006", message = "unused non-void result" }
 
 [marked_arrow_receiver]
+proofs = ["discard-marked-nested-rejected"]
 source = "marked_arrow_receiver.cb"
 reject = { code = "CAT1006", message = "unused non-void result" }
 
 [unmarked_operator]
+proofs = ["discard-unmarked-operator-rejected"]
 source = "unmarked_operator.cb"
 reject = { code = "CAT1006", message = "unused non-void result" }
 
 [owned_results]
+proofs = ["discard-owned-expression"]
 source = "owned_results.cb"
 run = { exit = 0 }

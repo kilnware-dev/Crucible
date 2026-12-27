@@ -1,59 +1,74 @@
 [mixed_integer_add]
+proofs = ["integer-arithmetic-mixed-rejected"]
 source = "mixed_integer_add.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "binary operator operands must have the same scalar type" }
 
 [mixed_integer_bitwise]
+proofs = ["mixed-integer-bitwise-rejected"]
 source = "mixed_integer_bitwise.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "binary operator operands must have the same scalar type" }
 
 [same_type_arithmetic]
+proofs = ["integer-arithmetic-retains-type", "unsigned-arithmetic-wrap", "signed-div-remainder", "explicit-boolean-to-integer"]
 source = "same_type_arithmetic.cb"
 run = { exit = 0 }
 
 [mixed_integer_subtract]
+proofs = ["integer-arithmetic-mixed-rejected"]
 source = "mixed_integer_subtract.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "binary operator operands must have the same scalar type" }
 
 [mixed_integer_compound_assignment]
+proofs = ["compound-assignment-match"]
 source = "mixed_integer_compound_assignment.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "compound assignment operand has the wrong type" }
 
 [explicit_integer_conversion_control]
+proofs = ["explicit-integer-value-preservation"]
 source = "explicit_integer_conversion_control.cb"
 run = { exit = 0 }
 
 [wide_integer_division]
+proofs = ["signed-div-remainder"]
 source = "wide_integer_division/main.cb"
 run = { exit = 0 }
 
 [mixed_integer_comparison]
+proofs = ["mixed-integer-comparison-rejected"]
 source = "mixed_integer_comparison.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "binary operator operands must have the same scalar type" }
 
 [mixed_integer_equality]
+proofs = ["mixed-integer-comparison-rejected"]
 source = "mixed_integer_equality.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "binary operator operands must have the same scalar type" }
 
 [increment_decrement]
+proofs = ["unsigned-arithmetic-wrap", "integer-inc-dec-result"]
 source = "increment_decrement.cb"
 run = { exit = 0 }
 
 [increment_readonly_rejected]
+proofs = ["integer-inc-dec-readonly"]
 source = "increment_readonly_rejected.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "increment through immutable designation" }
 
 [floating_same_type_arithmetic]
+proofs = ["same-float-operators"]
 source = "floating_same_type_arithmetic.cb"
 run = { exit = 0 }
 
 [prefix_designation]
+proofs = ["integer-inc-dec-result"]
 source = "prefix_designation.cb"
 run = { exit = 0 }
 
 [mixed_float_arithmetic_rejected]
+proofs = ["mixed-float-operators-rejected"]
 source = "mixed_float_arithmetic_rejected.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "binary operator operands must have the same scalar type" }
 
 [mixed_integer_float_arithmetic_rejected]
+proofs = ["mixed-float-operators-rejected"]
 source = "mixed_integer_float_arithmetic_rejected.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "binary operator operands must have the same scalar type" }

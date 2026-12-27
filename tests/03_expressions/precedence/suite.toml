@@ -1,3 +1,4 @@
 [expression_precedence]
+proofs = ["arithmetic-grouping"]
 source = "precedence/main.cb"
 run = { exit = 0 }

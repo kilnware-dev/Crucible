@@ -1,27 +1,34 @@
 [integer_to_bool]
+proofs = ["bool-conversion-contexts-rejected"]
 source = "integer_to_bool.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "operand cannot implicitly convert to bool" }
 
 [bool_to_integer]
+proofs = ["bool-conversion-contexts-rejected"]
 source = "bool_to_integer.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "initializer has the wrong type: expected i32, got bool" }
 
 [integer_logical_not]
+proofs = ["nonboolean-logical-operand"]
 source = "integer_logical_not.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "operand cannot implicitly convert to bool" }
 
 [integer_logical_and]
+proofs = ["nonboolean-logical-operand"]
 source = "integer_logical_and.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "operand cannot implicitly convert to bool" }
 
 [integer_logical_or]
+proofs = ["nonboolean-logical-operand"]
 source = "integer_logical_or.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "operand cannot implicitly convert to bool" }
 
 [nullptr_explicit_bool]
+proofs = ["null-pointer-explicit-boolean"]
 source = "nullptr_explicit_bool.cb"
 run = { exit = 0 }
 
 [logical_operators]
+proofs = ["logical-short-circuit"]
 source = "logical_operators/main.cb"
 run = { exit = 0 }

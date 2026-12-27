@@ -1,28 +1,35 @@
 [bool_argument_to_integer]
+proofs = ["bool-conversion-contexts-rejected"]
 source = "bool_argument_to_integer.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "no visible overload of 'accept' matches these arguments" }
 
 [boolean_literal_argument]
+proofs = ["bool-conversion-contexts-rejected"]
 source = "boolean_literal_argument.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "no visible overload of 'truth' matches these arguments" }
 
 [integer_boolean_return]
+proofs = ["bool-conversion-contexts-rejected"]
 source = "integer_boolean_return.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "operand cannot implicitly convert to bool" }
 
 [boolean_integer_return]
+proofs = ["bool-conversion-contexts-rejected"]
 source = "boolean_integer_return.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "returned value has the wrong type: expected i32, got bool" }
 
 [deleted_free_function]
+proofs = ["deleted-selected-rejected"]
 source = "deleted_free_function.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "selected function is deleted" }
 
 [deleted_redeclaration]
+proofs = ["deleted-redeclaration"]
 source = "deleted_redeclaration.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "redeclaration disagrees on deleted status" }
 
 [contextual_integer_argument]
+proofs = ["call-literal-context"]
 source = "contextual_integer_argument/main.cb"
 run = { exit = 0 }
 
@@ -31,25 +38,31 @@ source = "core_calls/main.cb"
 run = { exit = 0 }
 
 [native_forward_declaration]
+proofs = ["ordinary-forward-definition"]
 source = "native_forward_declaration/main.cb"
 run = { exit = 0 }
 
 [native_forward_declaration_missing_definition]
+proofs = ["ordinary-forward-definition-missing"]
 source = "native_forward_declaration/missing.cb"
 reject = { code = "CAT1006", message = "selected declaration has no visible definition" }
 
 [native_forward_declaration_missing_address]
+proofs = ["ordinary-forward-definition-missing"]
 source = "native_forward_declaration/address.cb"
 reject = { code = "CAT1006", message = "selected declaration has no visible definition" }
 
 [default_arguments]
+proofs = ["default-argument-omission-context"]
 source = "default_arguments/main.cb"
 run = { exit = 0 }
 
 [default_arguments_non_trailing]
+proofs = ["default-arguments-trailing"]
 source = "default_arguments/non_trailing.cb"
-reject = "CAT1007"
+reject = { code = "CAT1007", message = "parameters following a default argument must have defaults" }
 
 [call_argument_tail]
+proofs = ["call-receiver-argument-order"]
 source = "arguments.cb"
 run = { exit = 0 }

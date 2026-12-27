@@ -1,3 +1,4 @@
 [compound_operators]
+proofs = ["compound-assignment-match"]
 source = "compound_operators/main.cb"
 run = { exit = 0 }

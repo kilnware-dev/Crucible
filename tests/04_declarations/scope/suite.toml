@@ -1,4 +1,5 @@
 [declaration_scopes]
+proofs = ["grouped-linkage-default", "dynamic-rebindable-call"]
 source = "declaration_scopes/main.cb"
 run = { exit = 0 }
 

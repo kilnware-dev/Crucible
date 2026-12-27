@@ -3,5 +3,6 @@ source = "bitwise_operators/main.cb"
 run = { exit = 0 }
 
 [typed_shift_counts]
+proofs = ["typed-integer-shift-count"]
 source = "typed_shift_counts.cb"
 run = { exit = 0 }
