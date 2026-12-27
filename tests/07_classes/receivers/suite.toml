@@ -1,39 +1,49 @@
 [special_receivers]
+proofs = ["destructor-mutable-receiver"]
 source = "special_receivers.cb"
 run = { exit = 0 }
 
 [ordinary_receiver]
+proofs = ["receiver-markers"]
 source = "ordinary_receiver.cb"
 run = { exit = 0 }
 
 [receiver_missing_marker]
+proofs = ["receiver-missing-marker"]
 source = "receiver_missing_marker.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "no visible member function 'Cell::write' accepts 1 argument(s)" }
 
 [receiver_extra_marker]
+proofs = ["receiver-extra-marker"]
 source = "receiver_extra_marker.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "no visible member function 'Cell::read' accepts 0 argument(s)" }
 
 [receiver_const]
+proofs = ["receiver-const-rejected"]
 source = "receiver_const.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "mutable call on immutable receiver" }
 
 [deduced_mutable_body]
+proofs = ["deduced-mutable-body"]
 source = "deduced_mutable_body.cb"
 run = { exit = 0 }
 
 [dependent_extra_marker]
+proofs = ["receiver-extra-marker"]
 source = "dependent_extra_marker.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "no visible overload of 'select' matches these arguments" }
 
 [readonly_receiver_body]
+proofs = ["readonly-receiver-mutation"]
 source = "readonly_receiver_body.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "assignment through immutable designation" }
 
 [postfix_mutable_receiver]
+proofs = ["postfix-receiver-marker"]
 source = "postfix_mutable_receiver.cb"
 run = { exit = 0 }
 
 [temporary_mutable_receiver]
+proofs = ["owned-temporary-receiver"]
 source = "temporary_mutable_receiver.cb"
 run = { exit = 0 }

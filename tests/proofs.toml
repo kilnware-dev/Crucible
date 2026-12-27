@@ -340,3 +340,373 @@ smoke = ["05_control_flow/switch/proof_smoke"]
 anchor = "prov:jump-targets"
 guarantee = "An explicit fallthrough is rejected when no following label belongs to its switch."
 smoke = ["05_control_flow/switch/switch_final_fallthrough"]
+
+[claims.array-zero-elements]
+anchor = "prov:array-size-and-zero"
+guarantee = "Zero-element arrays have size zero and do not construct or destroy element objects."
+smoke = ["06_memory/pointers/proof_smoke"]
+
+[claims.negative-array-bound]
+anchor = "prov:array-bound-context"
+guarantee = "Array bounds must be nonnegative; negative literal and negative meta constant extents are rejected."
+smoke = ["06_memory/arrays/negative_array_bound", "06_memory/arrays/negative_constant_array_bound"]
+
+[claims.constant-array-bound]
+anchor = "prov:array-bound-context"
+guarantee = "Nonnegative compile-time expressions determine array extents."
+smoke = ["06_memory/pointers/proof_smoke"]
+
+[claims.null-pointer-comparison]
+anchor = "prov:null-pointer-literal"
+guarantee = "Object pointers compare against nullptr as null/non-null comparisons of their pointer type."
+smoke = ["06_memory/pointers/proof_smoke"]
+
+[claims.null-pointer-subtraction]
+anchor = "prov:pointer-difference-null"
+guarantee = "Subtracting two null same-type pointers yields zero."
+smoke = ["06_memory/pointers/proof_smoke"]
+
+[claims.array-pointer-subtraction]
+anchor = "prov:pointer-difference-array"
+guarantee = "Pointer difference within an array is the difference of element indices; a sole object has zero self-difference."
+smoke = ["06_memory/pointers/proof_smoke"]
+
+[claims.pointer-storage-reuse]
+anchor = "prov:pointer-lifetime-provenance"
+guarantee = "Pointer values to ended objects can be copied and compared; construction in available storage returns a valid new designation."
+smoke = ["06_memory/pointers_and_references/pointer_storage_reuse"]
+
+[claims.pointer-designation-mutability]
+anchor = "prov:object-qualification"
+guarantee = "Mutable pointee accesses allow writing; read-only pointer designation preserves value, and pointer objects themselves can be rebound."
+smoke = ["06_memory/pointers/proof_smoke"]
+
+[claims.readonly-pointer-write-rejected]
+anchor = "prov:object-qualification"
+guarantee = "Writing through the default read-only pointer designation is rejected."
+smoke = ["06_memory/pointers_and_references/pointer_write_const_designation"]
+
+[claims.pointer-const-upgrade-rejected]
+anchor = "prov:object-qualification"
+guarantee = "A pointer to a const object cannot initialize a mutable-pointee pointer."
+smoke = ["06_memory/pointers_and_references/pointer_const_upgrade"]
+
+[claims.nullptr-bool-rejected]
+anchor = "prov:null-pointer-literal"
+guarantee = "nullptr cannot implicitly initialize bool."
+smoke = ["06_memory/pointers_and_references/nullptr_to_bool"]
+
+[claims.pointer-logical-rejected]
+anchor = "prov:boolean-logic"
+guarantee = "A pointer is not a Boolean operand of &&."
+smoke = ["06_memory/pointers_and_references/pointer_logical_operand"]
+
+[claims.mutability-pointer-vs-pointee]
+anchor = "prov:deduced-dependent-mutability"
+guarantee = "auto(ptr) derives pointer-object mutability; auto(*ptr) derives the pointee qualification."
+smoke = ["06_memory/pointers/proof_smoke"]
+
+[claims.marker-preserves-const]
+anchor = "prov:mutable-receiver-prefix"
+guarantee = "Requesting mutable access with @ does not remove a read-only reference qualification."
+smoke = ["06_memory/pointers/proof_smoke"]
+
+[claims.marker-cannot-upgrade-const]
+anchor = "prov:mutable-receiver-prefix"
+guarantee = "A mutable reference cannot be bound from a read-only source even if marked @."
+smoke = ["06_memory/pointers_and_references/const_reference_marker_cannot_upgrade"]
+
+[claims.inferred-value-not-reference]
+anchor = "prov:inferred-value-initialization"
+guarantee = "var initialized from an ordinary scalar reference infers an independent value object, not another reference."
+smoke = ["06_memory/pointers/proof_smoke"]
+
+[claims.dependent-reference-mutability]
+anchor = "prov:deduced-dependent-mutability"
+guarantee = "Dependent reference mutability follows the designated source and read-only or mutable specializations preserve the appropriate designation."
+smoke = ["06_memory/mutability/proof_smoke"]
+
+[claims.dependent-const-source-rejected]
+anchor = "prov:deduced-dependent-mutability"
+guarantee = "A dependent mutable parameter cannot accept a read-only second argument."
+smoke = ["06_memory/mutability/mutability_reject_dependent"]
+
+[claims.dependent-readonly-write]
+anchor = "prov:object-qualification"
+guarantee = "An explicitly derived read-only qualification does not permit assignment."
+smoke = ["06_memory/mutability/mutability_reject_assignment", "06_memory/mutability/auto_explicit_mutability_source_readonly"]
+
+[claims.dependent-readonly-upgrade]
+anchor = "prov:deduced-dependent-mutability"
+guarantee = "A read-only dependent result or receiver cannot be upgraded to a mutable reference."
+smoke = ["06_memory/mutability/mutability_reject_upgrade", "06_memory/mutability/mutability_reject_receiver_upgrade"]
+
+[claims.dependent-qualifier-source]
+anchor = "prov:mutability-specialization"
+guarantee = "A dependent mutability qualifier must name an accessible object designator."
+smoke = ["06_memory/mutability/mutability_unknown_source"]
+
+[claims.deduced-body-check]
+anchor = "prov:mutability-specialization"
+guarantee = "Body checking uses substituted mutability: a read-only specialization cannot mutate its parameter."
+smoke = ["06_memory/mutability/mutability_body_checked_after_deduction"]
+
+[claims.deduced-mutable-body]
+anchor = "prov:mutability-specialization"
+guarantee = "An independently deduced mutable specialization can modify the argument."
+smoke = ["06_memory/mutability/proof_smoke"]
+
+[claims.reference-return-marker]
+anchor = "prov:reference-return-marker"
+guarantee = "A mutable reference return requires an explicit access marker and retains the original designation."
+smoke = ["06_memory/mutability/proof_smoke"]
+
+[claims.missing-return-marker]
+anchor = "prov:reference-return-marker"
+guarantee = "A mutable reference return without an explicit marker is rejected."
+smoke = ["06_memory/mutability/mutable_reference_return_missing_marker", "06_memory/mutability/unmarked_result_reference"]
+
+[claims.readonly-source-return-marker]
+anchor = "prov:reference-return-marker"
+guarantee = "An access marker cannot turn a read-only source into a mutable reference result."
+smoke = ["06_memory/mutability/mutable_reference_return_readonly_source", "06_memory/mutability/marked_result_reference_readonly_source"]
+
+[claims.receiver-markers]
+anchor = "prov:call-candidate-viability"
+guarantee = "Ordinary mutable member invocation on an existing object requires @; immutable invocation uses no marker."
+smoke = ["06_memory/mutability/proof_smoke"]
+
+[claims.receiver-missing-marker]
+anchor = "prov:call-candidate-viability"
+guarantee = "An unmarked mutable receiver call cannot select a mutable-only operation."
+smoke = ["07_classes/receivers/receiver_missing_marker"]
+
+[claims.receiver-extra-marker]
+anchor = "prov:call-candidate-viability"
+guarantee = "An extra marker cannot select a read-only-only receiver or read-only dependent parameter."
+smoke = ["07_classes/receivers/receiver_extra_marker", "07_classes/receivers/dependent_extra_marker"]
+
+[claims.receiver-const-rejected]
+anchor = "prov:call-candidate-viability"
+guarantee = "Explicit @ does not permit a mutable member call through a const receiver."
+smoke = ["07_classes/receivers/receiver_const"]
+
+[claims.readonly-receiver-mutation]
+anchor = "prov:object-qualification"
+guarantee = "A read-only ordinary receiver cannot modify a member."
+smoke = ["07_classes/receivers/readonly_receiver_body"]
+
+[claims.postfix-receiver-marker]
+anchor = "prov:mutable-receiver-prefix"
+guarantee = "A postfix receiver marker evaluates the receiver once and applies to the first member invocation only."
+smoke = ["06_memory/mutability/proof_smoke"]
+
+[claims.owned-temporary-receiver]
+anchor = "prov:temporary-mutable-receiver"
+guarantee = "Owned temporary receivers may select mutable methods without an explicit marker and prefer mutable overload when both are eligible."
+smoke = ["06_memory/mutability/proof_smoke"]
+
+[claims.dependent-missing-marker]
+anchor = "prov:call-candidate-viability"
+guarantee = "A mutable dependent parameter still requires an explicit marker."
+smoke = ["06_memory/mutability/mutability_reject_missing_marker"]
+
+[claims.default-suppressed-by-other-constructor]
+anchor = "prov:default-constructor-selection"
+guarantee = "A user-declared nondefault constructor suppresses generated default construction in both a local definition and an empty type call."
+smoke = ["07_classes/constructors/default_constructor_type_call_missing", "07_classes/constructors/user_constructor_suppresses_default"]
+
+[claims.default-with-copy-move]
+anchor = "prov:default-constructor-selection"
+guarantee = "Copy and move declarations alone preserve implicit zero-initializing default construction."
+smoke = ["07_classes/constructors/proof_smoke"]
+
+[claims.default-subobject-construction]
+anchor = "prov:default-constructor-selection"
+guarantee = "An explicitly defaulted default constructor remains selectable and default-initializes member subobjects."
+smoke = ["07_classes/constructors/proof_smoke"]
+
+[claims.default-argument-construction]
+anchor = "prov:default-constructor-selection"
+guarantee = "A constructor with a defaulted parameter is selectable with no supplied argument or an explicit value."
+smoke = ["07_classes/constructors/proof_smoke"]
+
+[claims.constructor-initializes-destination]
+anchor = "prov:constructor-implied-this"
+guarantee = "Ordinary constructor bodies initialize their implicit mutable destination through this."
+smoke = ["07_classes/constructors/proof_smoke"]
+
+[claims.generated-copy-value]
+anchor = "prov:generated-copy"
+guarantee = "A generated copy constructor copies the primitive member value."
+smoke = ["07_classes/constructors/proof_smoke"]
+
+[claims.generated-move-value]
+anchor = "prov:generated-move"
+guarantee = "A generated move constructor transfers the primitive member value to the destination."
+smoke = ["07_classes/constructors/proof_smoke"]
+
+[claims.constructor-readonly-argument]
+anchor = "prov:constructor-argument-marker"
+guarantee = "A marked constructor parameter requiring mutable access cannot bind to a member of a const object."
+smoke = ["07_classes/constructors/reference_subobject_const"]
+
+[claims.destructor-mutable-receiver]
+anchor = "prov:destructor-mutable-this"
+guarantee = "A destructor receives mutable this even when its complete object was declared const."
+smoke = ["07_classes/constructors/proof_smoke"]
+
+[claims.void-pointer-roundtrip]
+anchor = "prov:void-pointer-conversion"
+guarantee = "Implicit object-pointer erasure and explicit recovery preserve address and designation; null round-trips."
+smoke = ["06_memory/pointers/proof_smoke"]
+
+[claims.void-pointer-implicit-reverse]
+anchor = "prov:void-pointer-conversion"
+guarantee = "A void pointer cannot implicitly bind a concrete object pointer parameter."
+smoke = ["07_classes/conversions/implicit_pointer_reverse_rejected"]
+
+[claims.integer-pointer-explicit]
+anchor = "prov:integer-pointer-conversion"
+guarantee = "An integer cannot implicitly initialize an object pointer."
+smoke = ["07_classes/conversions/implicit_integer_pointer_rejected"]
+
+[claims.pointer-cast-preserves-const]
+anchor = "prov:pointer-cast-qualification"
+guarantee = "Explicit pointer casts, including void erasure and recovery, cannot remove read-only qualification."
+smoke = ["07_classes/conversions/readonly_pointer_cast", "07_classes/conversions/readonly_pointer_erasure_cast", "07_classes/conversions/readonly_pointer_roundtrip_cast"]
+
+[claims.conversion-overload-best-rank]
+anchor = "prov:conversion-rank"
+guarantee = "Exact pointer parameter matches beat pointer erasure or qualification conversions, including constructor overloads."
+smoke = ["07_classes/conversions/proof_smoke"]
+
+[claims.incomparable-overloads]
+anchor = "prov:call-candidate-viability"
+guarantee = "An overload set with incomparable per-argument rankings has no unique best candidate and is ambiguous."
+smoke = ["07_classes/conversions/implicit_pointer_incomparable"]
+
+[claims.class-conversion-operator]
+anchor = "prov:user-defined-conversion-sequence"
+guarantee = "Explicit casts can select conversion operators; marked implicit conversions can initialize a different type."
+smoke = ["07_classes/conversions/proof_smoke"]
+
+[claims.constructor-not-cast]
+anchor = "prov:user-defined-conversion-sequence"
+guarantee = "Neither an ordinary nor an implicit converting constructor is selected by explicit cast syntax."
+smoke = ["07_classes/conversions/constructor_not_cast", "07_classes/conversions/implicit_constructor_not_cast"]
+
+[claims.implicit-constructor-single-conversion]
+anchor = "prov:user-defined-conversion-sequence"
+guarantee = "An implicit constructor can convert another semantic type in argument or result initialization, using one user-defined conversion."
+smoke = ["07_classes/conversions/proof_smoke"]
+
+[claims.implicit-constructor-unmarked]
+anchor = "prov:user-defined-conversion-sequence"
+guarantee = "An unmarked single-argument constructor is not an implicit conversion candidate."
+smoke = ["07_classes/conversions/implicit_constructor_unmarked"]
+
+[claims.implicit-constructor-chain-rejected]
+anchor = "prov:user-defined-conversion-sequence"
+guarantee = "An implicit conversion sequence cannot chain two user-defined constructors."
+smoke = ["07_classes/conversions/implicit_constructor_chain"]
+
+[claims.no-boolean-implicit-conversion]
+anchor = "prov:no-implicit-bool"
+guarantee = "Implicit conversion to or from bool is forbidden, including class conversion operators and constructors."
+smoke = ["07_classes/conversions/implicit_truth_promotion", "07_classes/conversions/explicit_bool_implicit_assignment", "07_classes/conversions/explicit_bool_implicit_condition", "07_classes/conversions/implicit_bool_conversion_function", "07_classes/conversions/implicit_bool_class_conversion"]
+
+[claims.explicit-class-bool-conversion]
+anchor = "prov:no-implicit-bool"
+guarantee = "A class conversion function may be selected by an explicit cast to bool."
+smoke = ["07_classes/conversions/proof_smoke"]
+
+[claims.bool-direct-construction]
+anchor = "prov:user-defined-conversion-sequence"
+guarantee = "Direct construction from bool is distinct from an implicit conversion."
+smoke = ["07_classes/conversions/proof_smoke"]
+
+[claims.implicit-constructor-failure]
+anchor = "prov:raised-failure-propagation"
+guarantee = "A failed implicit construction of an argument prevents target invocation and propagates the typed failure."
+smoke = ["07_classes/conversions/proof_smoke"]
+
+[claims.function-pointer-exact-type]
+anchor = "prov:indirect-call-signature"
+guarantee = "An indirect function-pointer call uses its declared ordinary and raised interfaces."
+smoke = ["09_failures/inference/proof_smoke"]
+
+[claims.function-pointer-interface-mismatch]
+anchor = "prov:function-pointer-identity"
+guarantee = "Implicit pointer conversions cannot widen or drop ordinary or raised interfaces."
+smoke = ["09_failures/function_types/function_pointer_failure_widen", "09_failures/function_types/function_pointer_failure_drop", "09_failures/function_types/function_pointer_ordinary_widen"]
+
+[claims.failure-only-overload-rejected]
+anchor = "prov:failure-declaration-form"
+guarantee = "Distinct raised interfaces alone cannot distinguish overloads."
+smoke = ["09_failures/inference/failure_only_overload"]
+
+[claims.inferred-failure-position]
+anchor = "prov:failure-declaration-form"
+guarantee = "The position of var in a raised interface has no semantic effect; explicit types and inferred types combine."
+smoke = ["09_failures/inference/positions"]
+
+[claims.inferred-handled-failure]
+anchor = "prov:effective-failure-inference"
+guarantee = "A fully locally handled failure and consumption of ordinary alternatives do not contribute to the inferred failure interface."
+smoke = ["09_failures/inference/proof_smoke"]
+
+[claims.handler-outgoing-failure]
+anchor = "prov:effective-failure-inference"
+guarantee = "A raised outcome produced by a handler contributes to its enclosing inferred failure interface."
+smoke = ["09_failures/inference/proof_smoke"]
+
+[claims.inferred-ordinary-propagation]
+anchor = "prov:inferred-return-alternatives"
+guarantee = "Ordinary unmatched abbreviated dispatch alternatives contribute to inferred ordinary result types."
+smoke = ["09_failures/inference/proof_smoke"]
+
+[claims.inferred-return-singleton]
+anchor = "prov:inferred-single-result"
+guarantee = "One distinct semantic ordinary return type remains a concrete single result type, even with repeated explicit/inferred occurrences."
+smoke = ["09_failures/inference/proof_smoke"]
+
+[claims.inferred-return-void]
+anchor = "prov:inferred-return-alternatives"
+guarantee = "Operandless return and reachable normal completion contribute void to inferred ordinary result."
+smoke = ["09_failures/inference/proof_smoke"]
+
+[claims.independent-inferred-channels]
+anchor = "prov:inferred-single-result"
+guarantee = "Ordinary and raised interfaces infer independently."
+smoke = ["09_failures/inference/proof_smoke"]
+
+[claims.inferred-unhandled-failure]
+anchor = "prov:raised-failure-propagation"
+guarantee = "An inferred raised failure requires handling or a compatible declared or inferred interface at its caller."
+smoke = ["09_failures/inference/missing_failure"]
+
+[claims.recursive-failure-inference]
+anchor = "prov:failure-inference-fixed-point"
+guarantee = "Mutually recursive failure inference includes existing concrete failure seeds without introducing new types."
+smoke = ["09_failures/inference/recursive"]
+
+[claims.unreachable-raise-inference]
+anchor = "prov:failure-inference-fixed-point"
+guarantee = "Ordinary unreachable raise statements participate in failure inference."
+smoke = ["09_failures/inference/unreachable_raise_inference"]
+
+[claims.unreachable-return-inference]
+anchor = "prov:return-inference-cycle"
+guarantee = "Ordinary unreachable return statements still participate in return inference."
+smoke = ["09_failures/inference/unreachable_return_inference"]
+
+[claims.recursive-return-seed]
+anchor = "prov:return-inference-cycle"
+guarantee = "Recursive return inference can use an independently determined concrete seed."
+smoke = ["09_failures/inference/recursive_result_seed"]
+
+[claims.recursive-return-unseeded]
+anchor = "prov:return-inference-cycle"
+guarantee = "An unresolved recursive return inference cycle requires explicit type information."
+smoke = ["09_failures/inference/recursive_result_no_seed"]

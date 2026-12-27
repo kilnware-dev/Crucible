@@ -1,0 +1,53 @@
+fn select(auto i32& a, auto(a) i32& b) -> auto(a) i32& { return @b; }
+fn change(auto i32& value) { value = 2; }
+fn borrow(mut i32& value) -> auto(value) i32& { return @value; }
+const i32 global = 6;
+fn read_global() -> auto(global) i32& { return global; }
+class absent {}
+class cell {
+    i32 number;
+    fn get(auto this) -> auto(this) i32& { return @this.number; }
+    fn tagged(auto this) -> auto(this) i32& | absent { return @this.number; }
+    fn write(mut this, i32 number) { this.number = number; }
+    fn check(mut this) -> i32 { return 7; }
+    fn check(this) -> i32 { return 3; }
+}
+class readonly_cell { fn check(this) -> i32 { return 9; } }
+class chain {
+    fn first(mut this) -> chain& { return this; }
+    fn second(this) -> i32 { return 73; }
+}
+fn index(mut i32& calls) -> usize { ++calls; return 0; }
+fn main(i32 argc, char** argv) -> i32 {
+    i32 a = 1;
+    i32 b = 2;
+    const i32 fixed = 1;
+    i32& read = select(fixed, b);
+    mut i32& write = select(@a, @b);
+    write = 8;
+    change(@a);
+    auto(a) i32& alias = borrow(@a);
+    alias = 3;
+    i32& global_alias = read_global();
+    if (read != 8 || a != 3 || global_alias != 6) return 1;
+    cell object;
+    cell& readonly = object;
+    i32& view = readonly.get();
+    mut i32& result = @object.get();
+    result = 5;
+    if (view != 5) return 2;
+    mut i32& tagged = @object.tagged() ?? {
+        case mut i32& value: yield @value;
+        case absent: return 3;
+    };
+    tagged = 11;
+    if (view != 11) return 4;
+    cell[1] cells;
+    i32 calls = 0;
+    @cells[index(@calls)].write(17);
+    if (calls != 1 || cells[0].number != 17) return 5;
+    chain link;
+    if (@link.first().second() != 73) return 6;
+    if (cell().check() != 7 || readonly_cell().check() != 9) return 7;
+    return 0;
+}

@@ -1,71 +1,88 @@
 [mutability_dependent_reference]
+proofs = ["dependent-reference-mutability"]
 source = "dependent.cb"
 run = { exit = 0 }
 
 [mutability_reject_dependent]
+proofs = ["dependent-const-source-rejected"]
 source = "reject_dependent.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "mutable argument requires a mutable designation" }
 
 [mutability_reject_assignment]
+proofs = ["dependent-readonly-write"]
 source = "reject_assignment.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "assignment through immutable designation" }
 
 [mutability_reject_upgrade]
+proofs = ["dependent-readonly-upgrade"]
 source = "reject_upgrade.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "reference qualification would grant mutable access or change its type" }
 
 [mutability_unknown_source]
+proofs = ["dependent-qualifier-source"]
 source = "unknown_source.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "auto mutability source is not visible" }
 
 [mutability_body_checked_after_deduction]
+proofs = ["deduced-body-check"]
 source = "reject_body.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "assignment through immutable designation" }
 
 [mutability_receiver_specializations]
+proofs = ["dependent-reference-mutability"]
 source = "receiver.cb"
 run = { exit = 0 }
 
 [mutability_reject_receiver_upgrade]
+proofs = ["dependent-readonly-upgrade"]
 source = "reject_receiver.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "reference qualification would grant mutable access or change its type" }
 
 [mutability_reject_missing_marker]
+proofs = ["dependent-missing-marker"]
 source = "reject_missing_marker.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "no visible overload of 'select' matches these arguments" }
 
 [auto_explicit_mutability_source]
+proofs = ["dependent-reference-mutability"]
 source = "explicit_source.cb"
 run = { exit = 0 }
 
 [auto_explicit_mutability_source_readonly]
+proofs = ["dependent-readonly-write"]
 source = "explicit_source_readonly.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "assignment through immutable designation" }
 
 [mutable_reference_return_missing_marker]
+proofs = ["missing-return-marker"]
 source = "mutable_reference_return_missing_marker.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "mutable reference return requires an explicit @ marker" }
 
 [mutable_reference_return_readonly_source]
+proofs = ["readonly-source-return-marker"]
 source = "mutable_reference_return_readonly_source.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "cannot bind mutable reference to immutable designation" }
 
 [mutable_reference_return_explicit_marker]
+proofs = ["reference-return-marker"]
 source = "mutable_reference_return_explicit_marker.cb"
 run = { exit = 0 }
 
 
 [marked_result_reference]
+proofs = ["reference-return-marker"]
 source = "marked_result_reference.cb"
 run = { exit = 0 }
 
 [marked_result_reference_readonly_source]
+proofs = ["readonly-source-return-marker"]
 source = "marked_result_reference_readonly_source.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "no matching mutable reference result alternative" }
 
 [unmarked_result_reference]
+proofs = ["missing-return-marker"]
 source = "unmarked_result_reference.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "returned value does not select an alternative of the function result type" }
 
 [marked_subobject_arguments]
 source = "marked_subobject_arguments.cb"
@@ -101,4 +118,9 @@ reject = "CAT1006"
 
 [marked_subobject_defaults]
 source = "marked_subobject_defaults.cb"
+run = { exit = 0 }
+
+[proof_smoke]
+proofs = ["dependent-reference-mutability", "deduced-mutable-body", "reference-return-marker", "receiver-markers", "postfix-receiver-marker", "owned-temporary-receiver"]
+source = "proof_smoke.cb"
 run = { exit = 0 }

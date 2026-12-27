@@ -1,39 +1,49 @@
 [pointer_storage_reuse]
+proofs = ["pointer-storage-reuse"]
 source = "pointer_storage_reuse.cb"
 run = { exit = 0 }
 
 [mutable_pointer_designation]
+proofs = ["pointer-designation-mutability"]
 source = "mutable_pointer_designation.cb"
 run = { exit = 0 }
 
 [pointer_write_const_designation]
+proofs = ["readonly-pointer-write-rejected"]
 source = "pointer_write_const_designation.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "assignment through immutable designation" }
 
 [pointer_const_upgrade]
+proofs = ["pointer-const-upgrade-rejected"]
 source = "pointer_const_upgrade.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "initializer has the wrong type: expected mut i32*, got i32*" }
 
 [nullptr_to_bool]
+proofs = ["nullptr-bool-rejected"]
 source = "nullptr_to_bool.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "operand cannot implicitly convert to bool" }
 
 [pointer_logical_operand]
+proofs = ["pointer-logical-rejected"]
 source = "pointer_logical_operand.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "operand cannot implicitly convert to bool" }
 
 [mutability_pointer_source]
+proofs = ["mutability-pointer-vs-pointee"]
 source = "mutability_pointer_source.cb"
 run = { exit = 0 }
 
 [const_reference_marker_preserves_access]
+proofs = ["marker-preserves-const"]
 source = "const_reference_marker_preserves_access.cb"
 run = { exit = 0 }
 
 [const_reference_marker_cannot_upgrade]
+proofs = ["marker-cannot-upgrade-const"]
 source = "const_reference_marker_cannot_upgrade.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "cannot bind mutable reference to immutable designation" }
 
 [inferred_value_from_reference]
+proofs = ["inferred-value-not-reference"]
 source = "inferred_value_from_reference.cb"
 run = { exit = 0 }

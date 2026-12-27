@@ -1,7 +1,14 @@
 [logical_pointer]
+proofs = ["null-pointer-comparison"]
 source = "logical_pointer/main.cb"
 run = { exit = 0 }
 
 [pointer_difference]
+proofs = ["null-pointer-subtraction", "array-pointer-subtraction"]
 source = "pointer_difference.cb"
+run = { exit = 0 }
+
+[proof_smoke]
+proofs = ["array-zero-elements", "constant-array-bound", "null-pointer-comparison", "null-pointer-subtraction", "array-pointer-subtraction", "pointer-designation-mutability", "mutability-pointer-vs-pointee", "marker-preserves-const", "inferred-value-not-reference", "void-pointer-roundtrip"]
+source = "proof_smoke.cb"
 run = { exit = 0 }

@@ -1,15 +1,19 @@
 [function_pointer_failure_match]
+proofs = ["function-pointer-exact-type"]
 source = "function_pointer_failure_match.cb"
 run = { exit = 0 }
 
 [function_pointer_failure_widen]
+proofs = ["function-pointer-interface-mismatch"]
 source = "function_pointer_failure_widen.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "no compatible visible function for address" }
 
 [function_pointer_failure_drop]
+proofs = ["function-pointer-interface-mismatch"]
 source = "function_pointer_failure_drop.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "no compatible visible function for address" }
 
 [function_pointer_ordinary_widen]
+proofs = ["function-pointer-interface-mismatch"]
 source = "function_pointer_ordinary_widen.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "no compatible visible function for address" }

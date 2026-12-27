@@ -1,36 +1,45 @@
 [default_constructor_type_call_missing]
+proofs = ["default-suppressed-by-other-constructor"]
 source = "default_constructor_type_call_missing.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "class has no default constructor" }
 
 [nondefault_constructor_available]
+proofs = ["constructor-initializes-destination"]
 source = "nondefault_constructor_available.cb"
 run = { exit = 0 }
 
 [default_with_copy_constructor]
+proofs = ["default-with-copy-move", "generated-copy-value"]
 source = "default_with_copy_constructor.cb"
 run = { exit = 0 }
 
 [default_with_move_constructor]
+proofs = ["default-with-copy-move", "generated-move-value"]
 source = "default_with_move_constructor.cb"
 run = { exit = 0 }
 
 [member_explicit_default_available]
+proofs = ["default-subobject-construction"]
 source = "member_explicit_default_available.cb"
 run = { exit = 0 }
 
 [default_with_copy_and_move]
+proofs = ["default-with-copy-move", "generated-copy-value", "generated-move-value"]
 source = "default_with_copy_and_move.cb"
 run = { exit = 0 }
 
 [default_argument_constructor]
+proofs = ["default-argument-construction"]
 source = "default_argument_constructor.cb"
 run = { exit = 0 }
 
 [user_constructor_suppresses_default]
+proofs = ["default-suppressed-by-other-constructor"]
 source = "user_constructor_suppresses_default.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "class has no default constructor" }
 
 [copy_move_only_default]
+proofs = ["default-with-copy-move"]
 source = "copy_move_only_default.cb"
 run = { exit = 0 }
 
@@ -39,5 +48,11 @@ source = "reference_subobject_constructors.cb"
 run = { exit = 0 }
 
 [reference_subobject_const]
+proofs = ["constructor-readonly-argument"]
 source = "reference_subobject_const.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "mutable argument requires a mutable designation" }
+
+[proof_smoke]
+proofs = ["default-with-copy-move", "default-subobject-construction", "default-argument-construction", "constructor-initializes-destination", "generated-copy-value", "generated-move-value", "destructor-mutable-receiver"]
+source = "proof_smoke.cb"
+run = { exit = 0 }

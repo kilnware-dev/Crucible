@@ -1,4 +1,5 @@
 [void_pointer_roundtrip]
+proofs = ["void-pointer-roundtrip"]
 source = "void_pointer_roundtrip.cb"
 run = { exit = 0 }
 
@@ -7,10 +8,12 @@ source = "pointer_float_rejected.cb"
 reject = "CAT1006"
 
 [implicit_integer_pointer_rejected]
+proofs = ["integer-pointer-explicit"]
 source = "implicit_integer_pointer_rejected.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "initializer has the wrong type: expected Handle*, got usize" }
 
 [class_conversion]
+proofs = ["class-conversion-operator"]
 source = "class_conversion.cb"
 run = { exit = 0 }
 
@@ -19,96 +22,116 @@ source = "deleted_conversion.cb"
 reject = "CAT1006"
 
 [implicit_pointer_overloads]
+proofs = ["conversion-overload-best-rank"]
 source = "implicit_pointer_overloads.cb"
 run = { exit = 0 }
 
 [implicit_pointer_reverse_rejected]
+proofs = ["void-pointer-implicit-reverse"]
 source = "implicit_pointer_reverse_rejected.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "no visible overload of 'accept' matches these arguments" }
 
 [implicit_pointer_incomparable]
+proofs = ["incomparable-overloads"]
 source = "implicit_pointer_incomparable.cb"
-reject = "CAT1008"
+reject = { code = "CAT1008", message = "call is ambiguous between visible overloads" }
 
 [constructor_overloads]
+proofs = ["conversion-overload-best-rank"]
 source = "constructor_overloads.cb"
 run = { exit = 0 }
 
 [implicit_truth_promotion]
+proofs = ["no-boolean-implicit-conversion"]
 source = "implicit_truth_promotion.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "no visible overload of 'truth' matches these arguments" }
 
 [wide_integer_literal]
 source = "wide_integer_literal.cb"
 run = { exit = 0 }
 
 [explicit_bool_conversion]
+proofs = ["explicit-class-bool-conversion"]
 source = "explicit_bool_conversion.cb"
 run = { exit = 0 }
 
 [explicit_bool_implicit_assignment]
+proofs = ["no-boolean-implicit-conversion"]
 source = "explicit_bool_implicit_assignment.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "operand cannot implicitly convert to bool" }
 
 [explicit_bool_implicit_condition]
+proofs = ["no-boolean-implicit-conversion"]
 source = "explicit_bool_implicit_condition.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "operand cannot implicitly convert to bool" }
 
 [implicit_bool_conversion_function]
+proofs = ["no-boolean-implicit-conversion"]
 source = "implicit_bool_conversion_function.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "implicit conversion to bool is prohibited" }
 
 [constructor_not_cast]
+proofs = ["constructor-not-cast"]
 source = "constructor_not_cast.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "no matching conversion function" }
 
 [implicit_constructor_not_cast]
+proofs = ["constructor-not-cast"]
 source = "implicit_constructor_not_cast.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "no matching conversion function" }
 
 [conversion_not_constructor]
 source = "conversion_not_constructor.cb"
 reject = "CAT1006"
 
 [readonly_pointer_cast]
+proofs = ["pointer-cast-preserves-const"]
 source = "readonly_pointer_cast.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "pointer cast cannot remove readonly qualification" }
 
 [readonly_pointer_erasure_cast]
+proofs = ["pointer-cast-preserves-const"]
 source = "readonly_pointer_erasure_cast.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "pointer cast cannot remove readonly qualification" }
 
 [readonly_pointer_roundtrip_cast]
+proofs = ["pointer-cast-preserves-const"]
 source = "readonly_pointer_roundtrip_cast.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "pointer cast cannot remove readonly qualification" }
 
 [cast_precedence]
 source = "cast_precedence.cb"
 run = { exit = 0 }
 
 [explicit_bool_class_construction]
+proofs = ["bool-direct-construction"]
 source = "explicit_bool_class_construction.cb"
 run = { exit = 0 }
 
 [implicit_bool_class_conversion]
+proofs = ["no-boolean-implicit-conversion"]
 source = "implicit_bool_class_conversion.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "boolean literal has the wrong type" }
 
 [implicit_constructor]
+proofs = ["implicit-constructor-single-conversion"]
 source = "implicit_constructor.cb"
 run = { exit = 0 }
 
 [implicit_constructor_numeric]
+proofs = ["implicit-constructor-single-conversion"]
 source = "implicit_constructor_numeric.cb"
 run = { exit = 0 }
 
 [implicit_constructor_unmarked]
+proofs = ["implicit-constructor-unmarked"]
 source = "implicit_constructor_unmarked.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "no visible overload of 'consume' matches these arguments" }
 
 [implicit_constructor_chain]
+proofs = ["implicit-constructor-chain-rejected"]
 source = "implicit_constructor_chain.cb"
-reject = "CAT1006"
+reject = { code = "CAT1006", message = "no visible overload of 'consume' matches these arguments" }
 
 [implicit_constructor_ambiguous]
 source = "implicit_constructor_ambiguous.cb"
@@ -123,5 +146,11 @@ source = "implicit_constructor_mut_ref.cb"
 reject = "CAT1006"
 
 [implicit_constructor_failure]
+proofs = ["implicit-constructor-failure"]
 source = "implicit_constructor_failure.cb"
+run = { exit = 0 }
+
+[proof_smoke]
+proofs = ["conversion-overload-best-rank", "class-conversion-operator", "implicit-constructor-single-conversion", "explicit-class-bool-conversion", "bool-direct-construction", "implicit-constructor-failure"]
+source = "proof_smoke.cb"
 run = { exit = 0 }
