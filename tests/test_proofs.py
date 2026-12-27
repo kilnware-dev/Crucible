@@ -110,7 +110,8 @@ class ProofTests(unittest.TestCase):
         compiler.touch()
         observed = []
 
-        def worker(_compiler, cases, root, _timeout, _jobs, failed_ids=None):
+        def worker(_compiler, cases, root, _timeout, _jobs, failed_ids=None, shared_libraries=None):
+            self.assertIsNone(shared_libraries)
             observed.append([c[0] for c in cases])
             if failed_ids is not None:
                 failed_ids.add("smoke")

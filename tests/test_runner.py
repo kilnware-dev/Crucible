@@ -151,6 +151,110 @@ class RunnerTests(unittest.TestCase):
                 if "clib" in expected:
                     self.assertIn("  clib:\n    type: interface\n", manifest)
 
+    def shared_library_fixture(self):
+        compiler = self.root / "compiler"
+        compiler.write_bytes(b"compiler fixture")
+        repo = self.root / "repository"
+        for name in ("clib", "std", "windows"):
+            library = repo / "libs" / name
+            library.mkdir(parents=True)
+            (library / "main.cb").write_text(f"source for {name}", encoding="utf-8")
+        return compiler, repo, run.SharedLibraries(compiler, self.root / "shared", 1, repo)
+
+    def test_shared_library_cache_builds_once_without_sharing_case_files(self):
+        compiler, repo, cache = self.shared_library_fixture()
+        builds = []
+        lock = Lock()
+        def execute(command, cwd, timeout, commands):
+            with lock:
+                builds.append(commands)
+            # Delay enough to have another worker waiting for this closure.
+            time.sleep(.025)
+            output = cwd / ".build/debug"
+            output.mkdir(parents=True)
+            names = [line.split()[1] for line in commands.decode().splitlines() if line.startswith("build ")]
+            extension = ".lib" if run.os.name == "nt" else ".a"
+            for name in names:
+                (output / (name + ".cbi")).write_bytes(name.encode())
+                if name != "clib":
+                    (output / (name + extension)).write_bytes(name.encode())
+            result = subprocess.CompletedProcess(command, 0, b"Build succeeded\n", b"")
+            result.command_results = [b"Build succeeded\n"] * len(names)
+            return result
+        cases = [self.root / f"case{i}" for i in range(8)]
+        for work in cases:
+            work.mkdir()
+        libraries = {"clib", "std"}
+        from concurrent.futures import ThreadPoolExecutor
+        with patch.object(run, "execute", side_effect=execute):
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                copies = list(pool.map(lambda work: cache.materialize(libraries, work), cases))
+            self.assertEqual(len(builds), 1)
+            self.assertEqual(len(set(copies)), 8)
+            (copies[0] / "std.cbi").write_bytes(b"case-private change")
+            self.assertEqual((copies[1] / "std.cbi").read_bytes(), b"std")
+            # A different exact library set cannot see unrelated descriptors.
+            other = self.root / "other"
+            other.mkdir()
+            library_copy = cache.materialize({"windows"}, other)
+            self.assertEqual(len(builds), 2)
+            self.assertFalse((library_copy / "std.cbi").exists())
+            self.assertTrue((library_copy / "windows.cbi").is_file())
+            (repo / "libs/std/main.cb").write_text("changed source", encoding="utf-8")
+            changed = self.root / "changed"
+            changed.mkdir()
+            with self.assertRaisesRegex(run.TestError, "changed during this test invocation"):
+                cache.materialize(libraries, changed)
+
+    def test_shared_library_failure_is_not_an_expected_program_rejection(self):
+        compiler, repo, cache = self.shared_library_fixture()
+        self.source.write_text("include <std>;", encoding="utf-8")
+        work = self.root / "case"
+        work.mkdir()
+        failed = subprocess.CompletedProcess([], 0, b"[std] Build failed\nerror CAT1006: library failure", b"")
+        failed.command_results = [b"Build succeeded\n", b"Build failed\nerror CAT1006: library failure"]
+        with patch.object(run, "execute", return_value=failed) as execute:
+            for index in range(2):
+                with self.assertRaisesRegex(run.TestError, "shared library preparation failed"):
+                    run.run_case(compiler, ("test", self.source, "reject", "CAT1006"), work, 1, cache)
+            self.assertEqual(execute.call_count, 1, "failed preparation must not retry or compile a case")
+
+    def test_cached_manifest_preserves_contract_and_fixture_isolation(self):
+        from unittest.mock import Mock
+        compiler = self.root / "compiler"
+        self.source.write_text("include <std>;", encoding="utf-8")
+        case = ("test", self.source, "reject", "CAT1009")
+        result = subprocess.CompletedProcess([], 0, b"Build failed\nerror CAT1009: constraints", b"")
+        cache = Mock()
+        private = self.root / ".test-libraries"
+        cache.materialize.return_value = private
+        with patch.object(run, "execute", return_value=result):
+            run.run_case(compiler, case, self.root, 1, cache)
+        manifest = (self.root / "cinnabar.yaml").read_text(encoding="utf-8")
+        self.assertIn("    library-paths:", manifest)
+        self.assertIn("  clib:\n    type: interface", manifest)
+        self.assertNotIn("  std:\n    type:", manifest)
+        cache.materialize.assert_called_once()
+        (self.root / "libraries.json").write_text('{"custom":{"entry":"main.cb","type":"static"}}', encoding="utf-8")
+        with patch.object(run, "execute", return_value=result):
+            run.run_case(compiler, case, self.root, 1, cache)
+        manifest = (self.root / "cinnabar.yaml").read_text(encoding="utf-8")
+        self.assertNotIn("    library-paths:", manifest)
+        self.assertIn("  std:\n    type: static", manifest)
+        self.assertIn("  custom:\n    type: static", manifest)
+        cache.materialize.assert_called_once()
+
+    def test_library_cache_is_opt_in_and_default_workers_are_eight(self):
+        compiler = self.root / "compiler"
+        compiler.write_bytes(b"compiler fixture")
+        (self.root / "suite.toml").write_text('[example]\nsource = "main.cb"\ncompile = true\n', encoding="utf-8")
+        with patch.object(run, "ROOT", self.root), patch.object(run, "run_cases", return_value=0) as cases, redirect_stdout(StringIO()):
+            self.assertEqual(run.main(["--compiler", str(compiler)]), 0)
+            self.assertEqual(cases.call_args.args[4], 8)
+            self.assertIsNone(cases.call_args.kwargs["shared_libraries"])
+            self.assertEqual(run.main(["--compiler", str(compiler), "--library-cache"]), 0)
+            self.assertIsInstance(cases.call_args.kwargs["shared_libraries"], run.SharedLibraries)
+
     def test_manifest_semantic_platform_types(self):
         result = subprocess.CompletedProcess([], 0, b"Build failed\nerror CAT1009: constraints", b"")
         with patch.object(run, "execute", return_value=result):

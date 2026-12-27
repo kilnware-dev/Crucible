@@ -2,7 +2,9 @@
 """Run Cinnabar executable tests described by suite.toml files."""
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
+from threading import Lock
+import hashlib
 import json
 import os
 import re
@@ -110,10 +112,10 @@ def normalized_output(value):
     return value.replace(b"\r\n", b"\n")
 
 
-def run_case(compiler, case, work, timeout):
-    label, source, kind, expected = case[:4]
-    output = work / ".build" / "debug" / ("program.exe" if os.name == "nt" else "program")
-    manifest = work / "cinnabar.yaml"
+LIBRARY_TARGETS = (("clib", "interface"), ("windows", "static"), ("std", "static"), ("amalgam", "static"))
+
+
+def manifest_header(compiler, default_target):
     # Match the root manifest's semantic platform environment. Keep host
     # selection native; the compiler resolves the matching target types.
     platforms = (
@@ -124,37 +126,33 @@ def run_case(compiler, case, work, timeout):
         "  linux:\n    triple: x86_64-unknown-linux-gnu\n"
         "    types:\n      - std::platform::Linux\n"
     )
-    manifest.write_text('version: "2026.12"\ncompiler: ' + json.dumps(compiler.resolve().as_posix(), ensure_ascii=False) + '\ndefault_target: program\n' + platforms + 'targets:\n  program:\n    type: executable\n    entry: ' + json.dumps(source.resolve().as_posix(), ensure_ascii=False) + '\n', encoding="utf-8")
-    if len(case) > 6 and case[6]:
-        with manifest.open("a", encoding="utf-8") as out:
-            out.write("    source-paths:\n")
-            for path in case[6]:
-                out.write("      - " + json.dumps(path.as_posix(), ensure_ascii=False) + "\n")
-    # Register the same project libraries as the root manifest. clib is an
-    # interface contract backed by the platform CRT, not a provider package.
-    source_text = source.read_text(encoding="utf-8")
-    libraries = set(re.findall(r"\binclude\s*<\s*(std|clib|windows|amalgam)\s*>\s*;", source_text))
+    return ('version: "2026.12"\ncompiler: ' + json.dumps(compiler.resolve().as_posix(), ensure_ascii=False)
+            + '\ndefault_target: ' + default_target + '\n' + platforms + 'targets:\n')
+
+
+def library_targets(libraries, repo):
+    text = ""
+    for name, kind in LIBRARY_TARGETS:
+        if name in libraries:
+            entry = json.dumps((repo / "libs" / name / "main.cb").as_posix())
+            text += f"  {name}:\n    type: {kind}\n    entry: {entry}\n"
+    return text
+
+
+def library_requirements(source):
+    # Preserve the existing runner's registration policy and exact closure.
+    libraries = set(re.findall(r"\binclude\s*<\s*(std|clib|windows|amalgam)\s*>\s*;",
+                               source.read_text(encoding="utf-8")))
     if "amalgam" in libraries:
         libraries.add("std")
     if "std" in libraries:
         libraries.add("clib")
         if os.name == "nt":
             libraries.add("windows")
-    repo = ROOT.parent
-    with manifest.open("a", encoding="utf-8") as out:
-        for name, library_kind in (("clib", "interface"), ("windows", "static"), ("std", "static"), ("amalgam", "static")):
-            if name in libraries:
-                entry = json.dumps((repo / "libs" / name / "main.cb").as_posix())
-                out.write(f"  {name}:\n    type: {library_kind}\n    entry: {entry}\n")
-    # A fixture may declare its own project libraries, independently of STD.
-    fixture = source.parent / "libraries.json"
-    if fixture.is_file():
-        with manifest.open("a", encoding="utf-8") as out:
-            for name, definition in json.loads(fixture.read_text(encoding="utf-8")).items():
-                entry = json.dumps((source.parent / definition["entry"]).resolve().as_posix())
-                out.write(f"  {name}:\n    type: {definition['type']}\n    entry: {entry}\n")
-    # Native package providers must be resolved from the repository, not
-    # from the temporary test directory. Match the root manifest.
+    return libraries
+
+
+def append_providers(manifest, repo):
     if os.name == "nt":
         providers = (
             repo / "libraries",
@@ -166,8 +164,163 @@ def run_case(compiler, case, work, timeout):
                 path = json.dumps(provider.resolve().as_posix(), ensure_ascii=False)
                 out.write(f"  - type: directory\n    path: {path}\n")
 
+
+def file_identity(path):
+    stat = path.stat()
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+class SharedLibraries:
+    """A private build-once cache for the exact common library closure.
+
+    The cache belongs to one invocation, including any proof drill-down.
+    Every consumer gets its own artifact copies and its own compiler shell.
+    A failed preparation is a test infrastructure failure, never an expected
+    program rejection or a retry against another provider.
+    """
+    def __init__(self, compiler, root, timeout, repo):
+        self.compiler = compiler.resolve()
+        self.compiler_identity = file_identity(self.compiler)
+        self.root = root
+        self.root.mkdir()
+        self.timeout = timeout
+        self.repo = repo
+        self.lock = Lock()
+        self.entries = {}
+
+    def source_identity(self, libraries):
+        # The checkout must not change under a shared artifact. Include all
+        # files of the registered project library roots, not just entry files.
+        checksum = hashlib.sha256()
+        for name in sorted(libraries):
+            directory = self.repo / "libs" / name
+            if not directory.is_dir():
+                raise TestError(f"library source directory does not exist: {directory}")
+            for path in sorted(directory.rglob("*")):
+                if path.is_file():
+                    checksum.update(path.relative_to(self.repo).as_posix().encode("utf-8") + b"\0")
+                    with path.open("rb") as source:
+                        checksum.update(hashlib.file_digest(source, "sha256").digest())
+        # User-defined provider files can also influence the built library.
+        # Record their file identities without repeatedly reading native archives.
+        providers = self.repo / "libraries"
+        if os.name == "nt" and providers.is_dir():
+            for path in sorted(providers.rglob("*")):
+                if path.is_file():
+                    checksum.update(path.relative_to(self.repo).as_posix().encode("utf-8") + b"\0")
+                    checksum.update(repr(file_identity(path)).encode("ascii") + b"\0")
+                    if path.suffix.lower() in (".cb", ".cbi", ".h", ".hpp"):
+                        with path.open("rb") as source:
+                            checksum.update(hashlib.file_digest(source, "sha256").digest())
+        return checksum.digest()
+
+    def prepare(self, libraries):
+        key = tuple(name for name, _ in LIBRARY_TARGETS if name in libraries)
+        with self.lock:
+            future = self.entries.get(key)
+            builder = future is None
+            if builder:
+                future = Future()
+                self.entries[key] = future
+        if builder:
+            try:
+                before = self.source_identity(libraries)
+                if file_identity(self.compiler) != self.compiler_identity:
+                    raise TestError("compiler changed during this test invocation; rerun the tests")
+                work = self.root / "+".join(key)
+                work.mkdir()
+                manifest = work / "cinnabar.yaml"
+                manifest.write_text(manifest_header(self.compiler, key[-1]) + library_targets(libraries, self.repo),
+                                    encoding="utf-8")
+                append_providers(manifest, self.repo)
+                command = [str(self.compiler), str(manifest)]
+                commands = "".join(f"build {name}\n" for name in key) + "exit\n"
+                result = execute(command, work, self.timeout, commands.encode("utf-8"))
+                completed = getattr(result, "command_results", [])
+                terminals = [STATUS.findall(item) for item in completed]
+                failed = (result.returncode != 0 or len(terminals) != len(key) or
+                          any(not item or item[-1] != b"Build succeeded" for item in terminals) or
+                          b"Build failed" in result.stdout or b"dependency cycle" in result.stderr)
+                if failed:
+                    raise TestError(f"shared library preparation failed for {', '.join(key)}\n{details(result)}")
+                output = work / ".build" / "debug"
+                extension = ".lib" if os.name == "nt" else ".a"
+                for name, kind in LIBRARY_TARGETS:
+                    if name not in libraries:
+                        continue
+                    required = [output / (name + ".cbi")]
+                    if kind == "static":
+                        required.append(output / (name + extension))
+                    if any(not path.is_file() or path.stat().st_size == 0 for path in required):
+                        raise TestError(f"shared library preparation produced no complete artifact for {name}\n{details(result)}")
+                if before != self.source_identity(libraries) or file_identity(self.compiler) != self.compiler_identity:
+                    raise TestError("compiler or project libraries changed during preparation; rerun the tests")
+                future.set_result((output, before, None))
+            except (TestError, OSError) as exc:
+                # The same failed preparation applies to every case in this
+                # closure; preserve its diagnostics, do not build repeatedly.
+                future.set_result((None, None, str(exc)))
+            except BaseException as exc:
+                future.set_exception(exc)
+                raise
+        output, identity, error = future.result()
+        if error is not None:
+            raise TestError(error)
+        if file_identity(self.compiler) != self.compiler_identity or self.source_identity(libraries) != identity:
+            raise TestError("compiler or project libraries changed during this test invocation; rerun the tests")
+        return output
+
+    def materialize(self, libraries, work):
+        # Source-only contracts retain their original per-case project
+        # registration. Only common native libraries justify this cache.
+        if not (libraries - {"clib"}):
+            return None
+        output = self.prepare(libraries)
+        private = work / ".test-libraries"
+        shutil.copytree(output, private)
+        return private
+
+
+def run_case(compiler, case, work, timeout, shared_libraries=None):
+    label, source, kind, expected = case[:4]
+    output = work / ".build" / "debug" / ("program.exe" if os.name == "nt" else "program")
+    manifest = work / "cinnabar.yaml"
+    repo = ROOT.parent
+    libraries = library_requirements(source)
+    fixture = source.parent / "libraries.json"
+    private_libraries = None
+    if shared_libraries is not None and not fixture.is_file():
+        private_libraries = shared_libraries.materialize(libraries, work)
+    manifest.write_text(manifest_header(compiler, "program") +
+        '  program:\n    type: executable\n    entry: ' + json.dumps(source.resolve().as_posix(), ensure_ascii=False) + '\n',
+        encoding="utf-8")
+    if len(case) > 6 and case[6]:
+        with manifest.open("a", encoding="utf-8") as out:
+            out.write("    source-paths:\n")
+            for path in case[6]:
+                out.write("      - " + json.dumps(path.as_posix(), ensure_ascii=False) + "\n")
+    with manifest.open("a", encoding="utf-8") as out:
+        if private_libraries is not None:
+            out.write("    library-paths:\n      - " + json.dumps(private_libraries.as_posix(), ensure_ascii=False) + "\n")
+        # A source-only clib target remains a source contract, exactly as
+        # before. Common native targets instead use the verified CBI copies.
+        registered = libraries if private_libraries is None else libraries & {"clib"}
+        out.write(library_targets(registered, repo))
+    # A fixture may declare its own project libraries. It remains fully
+    # isolated and never sees the common cache's provider directory.
+    if fixture.is_file():
+        with manifest.open("a", encoding="utf-8") as out:
+            for name, definition in json.loads(fixture.read_text(encoding="utf-8")).items():
+                entry = json.dumps((source.parent / definition["entry"]).resolve().as_posix())
+                out.write(f"  {name}:\n    type: {definition['type']}\n    entry: {entry}\n")
+    append_providers(manifest, repo)
+
     command = [str(compiler), str(manifest)]
     result = execute(command, work, timeout, b"check program\nexit\n" if kind == "reject" else b"build program\nexit\n")
+    # Reject results if the shared source/compiler changed while this case
+    # was compiling. The private copy may otherwise represent a stale build.
+    if private_libraries is not None:
+        shared_libraries.prepare(libraries)
     context = f"command: {command!r}\n{details(result)}"
     # Do not let a dependency diagnostic satisfy a negative program test.
     startup, marker, _ = result.stdout.partition(b"[startup] Opening selected target")
@@ -181,7 +334,10 @@ def run_case(compiler, case, work, timeout):
         raise TestError(f"library startup failed\n{context}")
     completed = getattr(result, "command_results", None)
     if completed:
-        terminal = STATUS.findall(completed[-1])[-1]
+        statuses = STATUS.findall(completed[-1])
+        if not statuses:
+            raise TestError(f"missing terminal compilation status\n{context}")
+        terminal = statuses[-1]
         if terminal != (b"Build failed" if kind == "reject" else b"Build succeeded"):
             raise TestError(f"unexpected terminal compilation status {terminal!r}\n{context}")
     if kind == "reject":
@@ -210,16 +366,19 @@ def run_case(compiler, case, work, timeout):
                 raise TestError(f"unexpected {stream}; expected {expected[stream]!r}\n{context}")
 
 
-def run_worker(compiler, case, work, timeout):
+def run_worker(compiler, case, work, timeout, shared_libraries=None):
     try:
         work.mkdir()
-        run_case(compiler, case, work, timeout)
+        if shared_libraries is None:
+            run_case(compiler, case, work, timeout)
+        else:
+            run_case(compiler, case, work, timeout, shared_libraries)
         return None
     except (TestError, OSError) as exc:
         return str(exc)
 
 
-def run_cases(compiler, cases, root, timeout, jobs, failed_ids=None):
+def run_cases(compiler, cases, root, timeout, jobs, failed_ids=None, shared_libraries=None):
     failures = 0
     # Numbered top-level groups form execution stages. Finish a stage before
     # scheduling the next one, while keeping independent cases parallel.
@@ -230,7 +389,7 @@ def run_cases(compiler, cases, root, timeout, jobs, failed_ids=None):
         stages.setdefault(stage, []).append((index, case))
     with ThreadPoolExecutor(max_workers=min(jobs, len(cases))) as pool:
         for stage in sorted(stages):
-            pending = {pool.submit(run_worker, compiler, case, root / str(index), timeout): case[0]
+            pending = {pool.submit(run_worker, compiler, case, root / str(index), timeout, shared_libraries): case[0]
                        for index, case in stages[stage]}
             for future in as_completed(pending):
                 label = pending[future]
@@ -259,8 +418,10 @@ def main(argv=None):
     parser.add_argument("--suite", help="suite or stage path relative to tests (use . for all stages)")
     parser.add_argument("--test", help="full test ID, relative to tests")
     parser.add_argument("--timeout", type=float, default=30, help="seconds per compiler or program invocation")
-    parser.add_argument("-j", "--jobs", type=int, default=min(4, os.cpu_count() or 1),
-                        help="concurrent tests (default: up to 4; 1 for serial execution)")
+    parser.add_argument("-j", "--jobs", type=int, default=8,
+                        help="concurrent tests (default: 8; 1 for serial execution)")
+    parser.add_argument("--library-cache", action="store_true",
+                        help="opt in to a private per-invocation cache of common native project libraries")
     args = parser.parse_args(argv)
     if args.jobs < 1:
         parser.error("--jobs must be positive")
@@ -352,11 +513,12 @@ def main(argv=None):
         if not compiler.is_file():
             raise TestError(f"compiler does not exist: {compiler}")
         with tempfile.TemporaryDirectory(prefix="crucible-tests-") as temp:
+            cache = SharedLibraries(compiler, Path(temp) / "libraries", args.timeout, ROOT.parent) if args.library_cache else None
             if args.quick:
                 failed_ids = set()
                 smoke_root = Path(temp) / "smoke"
                 smoke_root.mkdir()
-                failures = run_cases(compiler, cases, smoke_root, args.timeout, args.jobs, failed_ids)
+                failures = run_cases(compiler, cases, smoke_root, args.timeout, args.jobs, failed_ids, cache)
                 if failed_ids:
                     failed_claims, finer = proofs.drill_down(eligible, cases, failed_ids)
                     for key in sorted(failed_claims):
@@ -365,13 +527,13 @@ def main(argv=None):
                     if finer:
                         detail_root = Path(temp) / "detail"
                         detail_root.mkdir()
-                        failures += run_cases(compiler, finer, detail_root, args.timeout, args.jobs)
+                        failures += run_cases(compiler, finer, detail_root, args.timeout, args.jobs, shared_libraries=cache)
                         cases = cases + finer
                 skipped += len(eligible) - len(cases)
                 if missing:
                     print("Quick evidence incomplete; run a full suite or --proof selection.")
             else:
-                failures = run_cases(compiler, cases, Path(temp), args.timeout, args.jobs)
+                failures = run_cases(compiler, cases, Path(temp), args.timeout, args.jobs, shared_libraries=cache)
         print(f"{len(cases) - failures} passed, {failures} failed, {skipped} skipped")
         return 1 if failures or (args.quick and missing) else 0
     except (TestError, proofs.ProofError) as exc:
