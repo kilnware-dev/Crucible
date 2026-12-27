@@ -83,7 +83,9 @@ if sys.platform.startswith("linux") or os.name == "nt":
         assert any(p.suffix in (".lib", ".a") for p in output.iterdir())
         print("PASS unified std interface and archive")
 
-# A linked implementation supplies the layout of an exported forward declaration.
+# Native link-targets do not complete a class declaration. Import the
+# implementation's semantic interface before requiring its layout
+# (prov:class-completeness-visibility, prov:build-variant-class-definition).
 with tempfile.TemporaryDirectory(prefix="crucible-type-completion-") as name:
     root = pathlib.Path(name)
     (root / "api.cb").write_text('module api { include "decl.cb"; import "decl.cb"; }')
@@ -92,15 +94,22 @@ with tempfile.TemporaryDirectory(prefix="crucible-type-completion-") as name:
     (root / "impl.cb").write_text('import <api>; export class Handle { i32 value; }')
     (root / "app.cb").write_text('include <api>; import <api>; fn main(i32 argc, char** argv) -> i32 { return (i32)#sizeof(Handle); }')
     (root / "cinnabar.yaml").write_text('version: "2026.12"\ndefault_target: app\ntargets:\n  api:\n    type: library-interface\n    entry: api.cb\n  runtime:\n    type: static\n    entry: runtime.cb\n  app:\n    entry: app.cb\n    link-targets:\n      - runtime\n')
+    rejected = run_process([str(exe), "--batch", "check", str(root / "cinnabar.yaml"), "app"],
+                           cwd=root, capture_output=True, timeout=30)
+    assert rejected.returncode == 1 and b"error CAT1006: class definition is not visible" in rejected.stdout, rejected
+    output = root / ".build/debug"
+    assert (output / "runtime.cbi").is_file(), "native dependency must have built successfully"
+    assert not (output / ("app.exe" if os.name == "nt" else "app")).exists()
+    (root / "app.cb").write_text('include <api>; include <runtime>; import <api>; import <runtime>; fn main(i32 argc, char** argv) -> i32 { return (i32)#sizeof(Handle); }')
     result = run_shell([str(exe)], cwd=root, input="build app\nrun --inline app\nexit\n", capture_output=True, text=True, timeout=30)
     assert result.returncode == 0 and "Process exited with code 4\n" in result.stdout, (result.stdout, result.stderr)
-    print("PASS linked runtime type completion")
+    print("PASS linked runtime layout requires an explicit semantic import")
 
 # A named concept is preserved even in an interface exporting no functions.
 with tempfile.TemporaryDirectory(prefix="crucible-named-concept-") as name:
     root = pathlib.Path(name)
     (root / "library.cb").write_text('module constraints { include "api.cb"; import "api.cb"; }')
-    (root / "api.cb").write_text('export template<T> concept readable { fn T::read(this) -> i32; }')
+    (root / "api.cb").write_text('export template<typename T> concept readable { fn T::read(this) -> i32; }')
     (root / "app.cb").write_text('include <constraints>; import <constraints>; class Value { fn read(this) -> i32 { return 7; } } template<typename T> requires readable<T> fn apply(T& value) -> i32 { return value.read(); } fn main(i32 argc, char** argv) -> i32 { Value value; return apply(value); }')
     (root / "cinnabar.yaml").write_text('version: "2026.12"\ndefault_target: app\ntargets:\n  constraints:\n    type: library-interface\n    entry: library.cb\n  app:\n    entry: app.cb\n')
     result = run_shell([str(exe)], cwd=root, input="build constraints\nbuild app\nrun --inline app\nexit\n", capture_output=True, text=True, timeout=30)
@@ -168,8 +177,10 @@ if os.name == "nt":
             assert result.returncode == 42, (consumer, result.returncode, result.stdout, result.stderr)
         print("PASS Windows DLL exports, implicit linking, explicit typed address lookup and flat publication")
 
-# A static library supplies the CRT's main and calls an application callback.
-# Test both native-only archives and archives with rich module interfaces.
+# The executable target itself must define main (prov:executable-main-signature).
+# An archive can still supply an ordinary native helper that calls an
+# application-defined callback. Test both native-only archives and archives
+# with rich module interfaces.
 for rich in (False, True):
     with tempfile.TemporaryDirectory(prefix="crucible-library-main-") as name:
         root = pathlib.Path(name)
@@ -185,10 +196,23 @@ for rich in (False, True):
         (root / "cinnabar.yaml").write_text(
             'version: "2026.12"\ndefault_target: app\ntargets:\n  startup:\n    type: static\n    entry: startup.cb\n'
             '  app:\n    entry: app.cb\n    link-targets:\n      - startup\n')
+        rejected = run_process([str(exe), "--batch", "check", str(root / "cinnabar.yaml"), "app"],
+                               cwd=root, capture_output=True, timeout=30)
+        assert rejected.returncode == 1 and b"error CAT1006: executable target must define main" in rejected.stdout, rejected
+        output = root / ".build/debug"
+        archive = output / ("startup.lib" if os.name == "nt" else "startup.a")
+        assert archive.is_file(), "native dependency must have built successfully"
+        assert not (output / ("app.exe" if os.name == "nt" else "app")).exists()
+        # Replace the archive's main with a regular native entry helper. The
+        # executable-owned main calls it; it resolves the callback in the app.
+        entry = entry.replace('fn main(i32 argc, char** argv) -> i32', 'extern "C" fn startup_dispatch() -> i32')
+        (root / "startup.cb").write_text(entry)
+        app += ' extern "C" fn startup_dispatch() -> i32; fn main(i32 argc, char** argv) -> i32 { return startup_dispatch(); }'
+        (root / "app.cb").write_text(app)
         result = run_shell([str(exe)], cwd=root, input="build app\nrun --inline app\nexit\n",
                                 capture_output=True, text=True, timeout=30)
         assert result.returncode == 0 and "Process exited with code 37\n" in result.stdout, (result.stdout, result.stderr)
-        print("PASS static library main with application callback", rich)
+        print("PASS executable-owned main and static library callback", rich)
 
 
 # A raised failure escaping global initialization terminates before main.
