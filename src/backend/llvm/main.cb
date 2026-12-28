@@ -11,12 +11,13 @@ export fn emit_run(mut llvm_emitter& state) -> llvm_status {
     @state.text("; Native Crucible closed executable slice\n") ?? void;
     usize binding = 1;
     for (usize index = 1; index <= state.source->function_count(); ++index) {
+        frontend::semantic_function_id function(index);
         usize first = binding;
         while (binding <= state.source->binding_count()
-            && state.source->binding_data()[binding - 1].function.value() == index) {
+            && state.source->binding_data()[binding - 1].function == function) {
             ++binding;
         }
-        emit_function(@state, frontend::semantic_function_id(index), first, binding) ?? void;
+        emit_function(@state, function, first, binding) ?? void;
     }
     if (binding != state.source->binding_count() + 1) {
         return state.problem(llvm_emission_error_kind::internal_state, frontend::syntax_node_id());

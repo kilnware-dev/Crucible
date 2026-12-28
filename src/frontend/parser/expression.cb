@@ -11,7 +11,7 @@ namespace frontend {
         if (state.kind_of(id) != syntax_kind::call) {
             return false;
         }
-        syntax_node_id callee(state.tree->data()[id.value() - 1].first_child.value());
+        syntax_node_id callee = state.tree->data()[id.value() - 1].first_child;
         return state.kind_of(callee) == syntax_kind::member_access;
     }
     export fn parse_expression_callee(syntax_parser& state, syntax_node_id& id) -> bool {
@@ -23,7 +23,7 @@ namespace frontend {
     export fn parse_subscript_receiver(syntax_parser& state, syntax_node_id& id) -> bool {
         syntax_kind kind = state.kind_of(id);
         if (kind == syntax_kind::marked_call) {
-            syntax_node_id call(state.tree->data()[id.value() - 1].first_child.value());
+            syntax_node_id call = state.tree->data()[id.value() - 1].first_child;
             return parse_member_call(state, call);
         }
         return kind == syntax_kind::qualified_name || kind == syntax_kind::member_access
@@ -112,7 +112,7 @@ namespace frontend {
                 }
                 @state.expect(token_kind::punc_rparen) ?? void;
                 @state.complete(call);
-                value = syntax_node_id(call.value());
+                value = call;
                 // The marker denotes the first member invocation. The
                 // bootstrap also recognizes a directly marked name call
                 // (e.g. an implicit receiver), except before designators.
@@ -122,7 +122,7 @@ namespace frontend {
                     && next != token_kind::punc_lbracket;
                 if (marker != 0 && (callee == syntax_kind::member_access || direct)) {
                     syntax_node_id wrapped = parse_marked(@state, syntax_kind::marked_call, marker, value) ?? syntax_node_id;
-                    value = syntax_node_id(wrapped.value());
+                    value = wrapped;
                     marker = 0;
                 }
             } else if (current == token_kind::punc_dot || current == token_kind::punc_arrow) {
@@ -144,7 +144,7 @@ namespace frontend {
                     return state.omitted();
                 }
                 @state.complete(access);
-                value = syntax_node_id(access.value());
+                value = access;
             } else if (current == token_kind::punc_lbracket) {
                 if (!parse_subscript_receiver(state, value)) {
                     return state.omitted();
@@ -161,13 +161,13 @@ namespace frontend {
                 @state.adopt(subscript, index);
                 @state.expect(token_kind::punc_rbracket) ?? void;
                 @state.complete(subscript);
-                value = syntax_node_id(subscript.value());
+                value = subscript;
             } else if (current == token_kind::punc_plusplus || current == token_kind::punc_minusminus) {
                 syntax_node_id postfix = @state.start(syntax_kind::postfix, state.begin_of(value), state.cursor + 1, false) ?? syntax_node_id;
                 @state.adopt(postfix, value);
                 @state.advance();
                 @state.complete(postfix);
-                value = syntax_node_id(postfix.value());
+                value = postfix;
             } else if (current == token_kind::punc_lbrace) {
                 return state.omitted();
             } else {
@@ -186,7 +186,7 @@ namespace frontend {
     ) -> node_result {
         if (level == 0) {
             if (initial.valid()) {
-                return syntax_node_id(initial.value());
+                return initial;
             }
             return parse_primary(@state, depth);
         }
@@ -199,7 +199,7 @@ namespace frontend {
             syntax_node_id right = parse_binary(@state, level - 1, absent, depth) ?? syntax_node_id;
             @state.adopt(expression, right);
             @state.complete(expression);
-            left = syntax_node_id(expression.value());
+            left = expression;
             if (level == 4 || level == 5) {
                 break;
             }

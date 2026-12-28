@@ -151,11 +151,11 @@ namespace frontend {
             usize parent_index = parent.value() - 1;
             if (nodes[parent_index].last_child.valid()) {
                 usize last = nodes[parent_index].last_child.value() - 1;
-                nodes[last].next_sibling = syntax_node_id(child.value());
+                nodes[last].next_sibling = child;
             } else {
-                nodes[parent_index].first_child = syntax_node_id(child.value());
+                nodes[parent_index].first_child = child;
             }
-            nodes[parent_index].last_child = syntax_node_id(child.value());
+            nodes[parent_index].last_child = child;
         }
 
         fn finish(mut this, syntax_node_id& id, usize end) {

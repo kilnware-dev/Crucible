@@ -1,20 +1,45 @@
-Native source layout and identity refactor (unverified checkpoint)
+Native source layout and identity refactor (verified Linux x86_64)
 
 Shared token/spelling/source-position types, lexer tables and scanning,
 parser arena/cursor/expression/statement/declaration, and semantic
-program/context/types/signatures/expression/statement now have distinct
+program/context/types/signatures/expression/statement have distinct
 folders. LLVM operation/types, emitter context, function, expression,
 and statement code are independent files. Includes and imports follow
 the actual source dependencies; no new public library/provider interface.
+The largest handwritten native source file is lexer/main.cb (368 lines).
+The tracked source layout gate enforces a 500-line maximum and the
+moved generated lexer tables still pass the generator's --check.
 
 The checker and LLVM implementation retain the same nominal one-word
 syntax, binding and function IDs as the owning arena, rather than passing
-raw usize through every operation. Register and basic block identities
-are separate from semantic IDs. Numeric indexes, counts, offsets and
-formatting numbers remain numeric at actual storage/output boundaries.
+raw usize through each operation. Explicit copyable scalar identities
+permit typed by-value comparison, including temporaries, while preventing
+conversion from raw integers or unrelated ID domains. Register and basic
+block identities are separate from semantic IDs. Numeric indexes, counts,
+offsets and formatting numbers stay numeric at storage/output boundaries.
 Context and owner state are not copied. Numeric bounds use type limits
-and keep the exact existing bounded meta-integer subset.
+and keep the exact existing bounded meta-integer subset (+/- u64::max).
 
-The source is staged for build validation; no claim that it compiles yet.
-Actual lexer, parser, checker, process and LLVM/object CLI regressions,
-typed ID misuse rejection and exact boundary proofs still pending.
+Verified source-only using the previously native-tested Linux C ABI
+bootstrap eb0ccdce, SHA256
+c9f7ea446cb9b8de58de5d8c991fa99abb8e91acb8dd7c1b500150efaee7948a.
+Native parser 10/10 and checker 6/6 typed proofs passed (including exact
+positive/negative magnitude and one-beyond limit cases). Both nominal ID
+negative cases were rejected at the intended call with CAT1006: raw usize
+and semantic_binding_id cannot be passed as syntax_node_id.
+All six legacy lexer fixture witnesses passed, including exact diagnostic
+bytes and prior identifier type rejection. Native process proof and actual
+argv/exit/signal/failure/streams integration passed. Default and optional
+LLVM provider builds passed, and check/LLVM IR/lex CLI proofs ran on
+both variants. LLVM object ownership/parse/verify proof and real object
+link/run exit 42/43 CLI proof passed.
+
+Exact baseline 508399e versus final refactor produced byte-identical
+IR and object for llvm_native.cb:
+IR SHA256 3a0836d4bafb1febb1f33efbbf95af29f3e1632420134c2270172b4db316a9a3
+object SHA256 57575dc63918a291589c46b4ff8050879e9340516a6fb4e5ddab60d0064e7512
+Final native default binary SHA256
+491654cf6c956cc24d12bdb45ffec6d232bcbf614efd496220781016b7491a90
+and optional object binary SHA256
+3e89b4edb4dffcde95353cd9f50ebb4b8b3323e047cf011518db71441b73ee3b.
+No native Windows proof or C++ bootstrap rebuild in this milestone.
