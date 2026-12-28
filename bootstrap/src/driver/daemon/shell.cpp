@@ -4,6 +4,7 @@
 #include "driver/daemon/lsp/session.hpp"
 #include "driver/daemon/shell_batch.hpp"
 #include "driver/daemon/shell_graph.hpp"
+#include "driver/daemon/shell_speculation.hpp"
 #include "driver/daemon/mcp/workspace.hpp"
 #include "driver/daemon/editor_inspection.hpp"
 
@@ -38,12 +39,7 @@ struct PrivateCheckImage {
 void publish_artifact(const std::filesystem::path& source, const std::filesystem::path& destination) {
     std::filesystem::create_directories(destination.parent_path());
     // Publishing an unchanged interface must not invalidate its consumers.
-    if (std::filesystem::is_regular_file(destination) &&
-        std::filesystem::file_size(source) == std::filesystem::file_size(destination)) {
-        std::ifstream a(source, std::ios::binary), b(destination, std::ios::binary);
-        if (a && b && std::equal(std::istreambuf_iterator<char>(a), std::istreambuf_iterator<char>(),
-                                std::istreambuf_iterator<char>(b), std::istreambuf_iterator<char>())) return;
-    }
+    if (same_artifact(source, destination)) return;
     auto temp = destination;
     temp += ".tmp-"+std::to_string(random_id());
     try {
@@ -107,9 +103,12 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
     std::function<void()> configuration_changed;
     std::function<void()> build_progress;
     const auto announce_configuration = [&] { if (configuration_changed) configuration_changed(); };
+    SpeculativeBuild speculation;
     const auto request = [&](std::vector<std::string> fields) {
         const auto command = fields.front();
+        const auto closing = command == "close" && fields.size() > 1 ? fields[1] : std::string{};
         auto reply = coordinator.handle({random_id(), std::move(fields)});
+        if (!closing.empty() && reply.fields[0] == "0") speculation.forget(closing);
         if (command == "update" || command == "delete" || command == "close-document" ||
             command == "open" || command == "open-target" || command == "config" || command == "cancel")
             wake_background();
@@ -194,6 +193,12 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         if (result.fields[0] != "0" || result.fields[5].empty())return {};
         auto source = from_utf8(result.fields[5]);
         auto destination = artifact_destination(target);
+        speculation.forget(target);
+        SpeculativeBuild::Publication receipt {result.fields[1], profile, platform, {}};
+        const auto publish_file = [&](const std::filesystem::path& input, const std::filesystem::path& output) {
+            publish_artifact(input, output);
+            if (!automatic_builds) receipt.files.emplace_back(input, output);
+        };
         const auto kind = manifest.targets.at(target).kind;
         const auto triple = core::resolve_target_triple(manifest.platforms.at(platform).triple);
         if (manifest.profile_debug.contains(profile) && manifest.profile_debug.at(profile) &&
@@ -203,9 +208,9 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
             auto published_pdb = destination; published_pdb += ".pdb";
             if (!std::filesystem::is_regular_file(pdb) || pdb.filename() != published_pdb.filename())
                 throw std::runtime_error("missing or mismatched debug PDB for artifact");
-            publish_artifact(pdb, safe_output(published_pdb));
+            publish_file(pdb, safe_output(published_pdb));
         }
-        publish_artifact(source, destination);
+        publish_file(source, destination);
         std::vector<std::filesystem::path> companions;
         for (const auto& entry:std::filesystem::directory_iterator(source.parent_path()))
             if (entry.is_regular_file() && entry.path() != source) {
@@ -217,7 +222,8 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         std::stable_sort(companions.begin(), companions.end(), [](const auto& a, const auto& b) {
             return (a.extension() == ".cbi")<(b.extension() == ".cbi");
         });
-        for (const auto& companion:companions)publish_artifact(companion, safe_output(destination.parent_path() / companion.filename()));
+        for (const auto& companion:companions)publish_file(companion, safe_output(destination.parent_path() / companion.filename()));
+        if (!automatic_builds) speculation.record(target, std::move(receipt));
         return destination;
     };
     const auto help = []{
@@ -231,6 +237,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
     const auto source_contract = [&](const std::string& name) { return graph.source_contract(name); };
     const auto invalidate_foreign = [&](const std::string& name) {
         if (!library_target(name))return;
+        speculation.forget(name);
         auto destination = build_root() / (target_name(name) + ".cbi");
         if (std::filesystem::weakly_canonical(destination) == manifest.targets.at(name).entry)throw std::runtime_error("interface output would overwrite target entry");
         std::filesystem::remove(safe_output(destination));
@@ -246,6 +253,11 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         if (rediscover) editor_build_graph.invalidate_revisions();
         editor_build_graph.refresh();
         return editor_build_graph.dependency_order(target);
+    };
+    const auto consider_speculation = [&] {
+        if (!automatic_builds && emitter && !inline_running && active.contains(selected))
+            speculation.consider(manifest, manifest_snapshot, selected, profile, platform,
+                coordinator, pending_editor_inputs, editor_build_graph, request);
     };
     const auto start_profile = [&]{
         // Local library targets establish their interfaces before consumers.
@@ -289,7 +301,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                     run_language_server(file, manifest, selected, profile, platform,
                         core::DiagnosticOptions{core::DiagnosticFormat::json}, *connection, stop, mutex, pending_editor_inputs, enable_mcp ? &inspection : nullptr, manifest_snapshot,
                         versions, target_opened, configuration_changed, build_progress, coordinator, active,
-                        request, open, publish, artifact_destination, library_target, refresh_order, lsp_dependency_order, !automatic_builds);
+                        request, open, publish, artifact_destination, library_target, refresh_order, lsp_dependency_order, !automatic_builds, consider_speculation);
                 }
             } catch (const std::exception& e) {
                 std::lock_guard lock(mutex);
@@ -342,12 +354,12 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                                 if (state.fields[2] != "ready") continue;
                                 if (pending_editor_inputs.load(std::memory_order_acquire) != 0) break;
                                 if (automatic_builds && library_target(name) && state.fields[0] != "0") invalidate_foreign(name);
-                                if (state.fields[0] == "0"&&!state.fields[5].empty())publish(name, state);
+                                if (automatic_builds && state.fields[0] == "0"&&!state.fields[5].empty())publish(name, state);
                                 announced = state.fields[1];
                                 if (explicit_waits.contains(name)) continue;
                                 auto& out = inline_running ? static_cast<std::ostream&>(deferred):std::cout;
                                 out<<"\n["<<name<<"] "
-                                   <<(state.fields[0] == "0" ? (state.fields[5].empty() ? "Check succeeded":"Build succeeded"):"Build failed") << "\n";
+                                   <<(state.fields[0] == "0" ? (state.fields[5].empty() ? "Check succeeded" : automatic_builds ? "Build succeeded" : "Private build ready"):"Build failed") << "\n";
                                 if (!state.fields[4].empty())out<<state.fields[4] << '\n';
                                 if (!state.fields[3].empty())out<<state.fields[3] << '\n';
                                 if (!inline_running)out<<"crucible> "<<std::flush;

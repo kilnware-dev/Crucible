@@ -604,6 +604,9 @@ targets:
                     assert packet["data"], packet
                     break
             assert time.monotonic() < deadline, "latest incremental edit was not analyzed"
+        if editor_mode:
+            from speculation import verify_speculation
+            verify_speculation(root, manifest, process, console, send, response, opened)
         send("shutdown", request_id=61)
         response(61)
         send("exit")

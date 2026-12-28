@@ -1,0 +1,29 @@
+Speculative editor build and F5 (source checkpoint)
+===================================================
+Editor mode never automatically publishes or launches native output. The
+selected native executable may be built privately after its semantic
+analysis is idle and the selected revision has been stable for 300 ms.
+This reuses the coordinator's current snapshot, cancellation, single
+worker and exact-artifact rules. Ordinary shell behavior is unchanged.
+Only explicit build/check/run operations publish. The paired VSIX Run
+and F5 request the current build, then launch only the successful result.
+
+Speculation is eligible only when explicit publication receipts prove
+the native local prerequisites' current revision and exact public files
+match their private product. Any missing, changed or invalid prerequisite
+falls back to the existing strict explicit dependency preparation. This
+does not yet stage an entire private dependency closure, and it does not
+speculate explicit external Linux linker targets. No stale fallback.
+
+Native acceptance remains pending. The added focused LSP test observes
+actual private preparation, unchanged public executable bytes/time, exact
+artifact_requests reuse on explicit current build, actual app output and
+invalid edit rejection. Its measured interval is harness RPC-to-process
+marker/exit, not the live Visual Studio F5 event. Existing full LSP linked
+and transitive invalid-local dependency tests remain required. Real IDE
+F5-to-first-marker, in-flight coalescing and configuration/edit cancellation
+must be tested before promotion. No claims of actual acceleration yet.
+
+New handwritten files are below 500 lines. Existing oversized shell,
+coordinator and LSP implementation/harness files receive only small hooks;
+their broader coherent decomposition is separate.

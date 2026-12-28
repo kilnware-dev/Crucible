@@ -12,6 +12,7 @@ public:
                 std::function<void()> wake = {}, bool automatic_builds = true);
     ~Coordinator();
     bool shutdown() const;
+    bool idle() const;
     void tick(std::string_view target = {});
     void defer(std::string_view target);
     void collect();

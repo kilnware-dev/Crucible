@@ -37,7 +37,7 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
     const std::function<std::filesystem::path(const std::string&)>& artifact_destination,
     const std::function<bool(const std::string&)>& library_target,
     const std::function<void()>& refresh_order, const std::function<std::vector<std::string>(const std::string&, bool)>& dependency_order,
-    bool strict_build_dependencies) {
+    bool strict_build_dependencies, const std::function<void()>& consider_speculation) {
     using lsp::Json;
     const auto inspection_epoch = inspection ? inspection->begin() : 0;
     struct InspectionGuard {
@@ -746,7 +746,17 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
         target_opened = [&](const std::string& name) {
             for (const auto& [uri, doc] : documents) update_target(name, uri, doc, false);
         };
-        build_progress = [&] { advance_build(); publish_builds(); };
+        build_progress = [&] {
+            advance_build();
+            publish_builds();
+            if (!strict_build_dependencies || !initialized || shutdown || pending_build) return;
+            bool analysis_idle = workspace_only;
+            if (!analysis_idle) {
+                std::lock_guard lock(analysis_mutex);
+                analysis_idle = !pending && cached && current && current->revision == generation && editor_requests.empty();
+            }
+            if (analysis_idle) consider_speculation();
+        };
         configuration_changed = [&] {
             cancel_build("Build configuration changed");
             schedule();

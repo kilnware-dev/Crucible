@@ -308,6 +308,7 @@ class Coordinator::Impl {
 public:
     Impl(ArtifactEmitter emitter, std::filesystem::path root, std::filesystem::path installed, core::DiagnosticOptions options, std::function<void()> wake, bool automatic_builds):emitter(emitter), root(std::move(root)), installed_provider(std::move(installed)), automatic_builds(automatic_builds), diagnostic_options(options), wake(std::move(wake)) {}
     bool shutdown()const{return stopped;}
+    bool idle() const { return !job; }
     void interrupt_active_build() {
         std::lock_guard lock(interrupt_mutex);
         active_build_stop.request_stop();
@@ -659,6 +660,7 @@ Coordinator::Coordinator(ArtifactEmitter emitter, std::filesystem::path artifact
     :impl(std::make_unique<Impl>(emitter, std::move(artifact_directory), std::move(installed_provider), options, std::move(wake), automatic_builds)) {}
 Coordinator::~Coordinator() = default;
 bool Coordinator::shutdown()const{return impl->shutdown();}
+bool Coordinator::idle() const { return impl->idle(); }
 void Coordinator::tick(std::string_view target) { impl->tick(target); }
 void Coordinator::defer(std::string_view target) { impl->defer(target); }
 void Coordinator::collect() { impl->collect(); }

@@ -324,6 +324,10 @@ TEST_CASE("Daemon queues explicit builds without blocking and reuses a completed
         std::this_thread::sleep_for(1ms);
     REQUIRE(emission_entered.load());
     REQUIRE(request(coordinator, {"status", "p"}).fields[2] == "pending");
+    // An explicit request arriving during the private build joins its revision.
+    auto joined = request(coordinator, {"queue-build", "p"});
+    REQUIRE(joined.fields[2] == "pending");
+    REQUIRE(joined.fields[1] == pending.fields[1]);
     release_emission = true;
     settle(coordinator);
     auto built = request(coordinator, {"queue-build", "p"});
