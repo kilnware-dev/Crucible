@@ -1438,7 +1438,7 @@ smoke = ["14_concurrency/thread_local/nontrivial", "14_concurrency/thread_local/
 
 [claims.stdlib-output-exact]
 anchor = "prov:stdlib-output-bytes"
-guarantee = "The output operations write exactly the supplied bytes including embedded zero and no automatic newline, empty view adds no bytes, and print_error writes stderr."
+guarantee = "Explicit-destination print writes exactly the supplied string-view bytes including embedded zero without a newline; an empty print adds no bytes. println appends one line feed after the text even when empty, and std::err selects standard error."
 smoke = ["15_library/io/print"]
 
 [claims.stdlib-cli-members]
