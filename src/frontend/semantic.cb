@@ -1,0 +1,244 @@
+import <std::vector>;
+import <std::error>;
+import "frontend/syntax.cb";
+
+namespace frontend {
+    // The width and signedness are semantic identity, not promotion ranks.
+    // The only pointer admitted by this closed executable slice is char**
+    // in the entry signature; its value cannot be used by checked code.
+    export enum class semantic_type : u08 {
+        unknown, void_value, boolean,
+        signed_8, signed_16, signed_32, signed_64,
+        unsigned_8, unsigned_16, unsigned_32, unsigned_64,
+        argument_vector
+    }
+
+    export enum class semantic_role : u08 {
+        unset, type, value, designation, meta_integer, folded,
+        function_name, discarded_effect, statement
+    }
+
+    export class semantic_function_id {
+      public:
+        fn semantic_function_id() : this.index = 0 {}
+        fn semantic_function_id(usize index) : this.index = index {}
+        fn valid(this) -> bool { return this.index != 0; }
+        fn value(this) -> usize { return this.index; }
+      private:
+        usize index;
+    }
+
+    export class semantic_binding_id {
+      public:
+        fn semantic_binding_id() : this.index = 0 {}
+        fn semantic_binding_id(usize index) : this.index = index {}
+        fn valid(this) -> bool { return this.index != 0; }
+        fn value(this) -> usize { return this.index; }
+      private:
+        usize index;
+    }
+
+    // Indexed by syntax_node_id - 1. A folded typed expression can be lowered
+    // directly as a constant; its meta-only children are not runtime operands.
+    export class node_semantics {
+        semantic_type type;
+        semantic_role role;
+        i128 constant;
+        semantic_binding_id binding;
+        semantic_function_id callee;
+        bool completes;
+
+        fn node_semantics()
+            : this.type = semantic_type::unknown, this.role = semantic_role::unset {}
+
+        fn node_semantics(
+            semantic_type type,
+            semantic_role role,
+            i128 constant,
+            usize binding,
+            usize callee,
+            bool completes
+        ) : this.type = type, this.role = role, this.constant = constant,
+            this.binding = semantic_binding_id(binding),
+            this.callee = semantic_function_id(callee), this.completes = completes {}
+    }
+
+    export class parameter_semantics {
+        semantic_type type;
+        bool readonly;
+        usize name_symbol;
+        syntax_node_id declaration;
+
+        fn parameter_semantics(
+            semantic_type type,
+            bool readonly,
+            usize name_symbol,
+            usize declaration
+        ) : this.type = type, this.readonly = readonly,
+            this.name_symbol = name_symbol, this.declaration = syntax_node_id(declaration) {}
+    }
+
+    export class function_semantics {
+        // Name symbols belong to the owning parsed source, independently of
+        // the one-based function IDs.
+        usize name_symbol;
+        syntax_node_id declaration;
+        syntax_node_id body;
+        usize first_parameter;
+        usize parameter_count;
+        semantic_type result;
+        bool exported;
+
+        fn function_semantics(
+            usize name_symbol,
+            usize declaration,
+            usize body,
+            usize first_parameter,
+            usize parameter_count,
+            semantic_type result,
+            bool exported
+        ) : this.name_symbol = name_symbol, this.declaration = syntax_node_id(declaration),
+            this.body = syntax_node_id(body), this.first_parameter = first_parameter,
+            this.parameter_count = parameter_count, this.result = result, this.exported = exported {}
+    }
+
+    export class binding_semantics {
+        usize name_symbol;
+        syntax_node_id declaration;
+        syntax_node_id scope;
+        semantic_function_id function;
+        semantic_type type;
+        bool readonly;
+        // One-based parameter ordinal, zero for a local.
+        usize parameter;
+        bool default_initialization;
+
+        fn binding_semantics(
+            usize name_symbol,
+            usize declaration,
+            usize scope,
+            usize function,
+            semantic_type type,
+            bool readonly,
+            usize parameter,
+            bool default_initialization
+        ) : this.name_symbol = name_symbol, this.declaration = syntax_node_id(declaration),
+            this.scope = syntax_node_id(scope), this.function = semantic_function_id(function),
+            this.type = type, this.readonly = readonly, this.parameter = parameter,
+            this.default_initialization = default_initialization {}
+    }
+
+    export enum class semantic_error_kind : u08 {
+        unknown_name, not_callable, wrong_argument_count, type_mismatch,
+        literal_out_of_range, untyped_initializer, immutable_assignment,
+        not_designation, invalid_condition, unused_value, missing_return_operand,
+        reachable_end, invalid_entry, duplicate_definition, invalid_type,
+        meta_division_by_zero
+    }
+
+    export enum class unsupported_semantics_kind : u08 {
+        dependency, namespace_scope, qualified_name, prototype, overload_set,
+        type_shape, qualifier, pointer_use, expression_form, meta_numeric_form,
+        meta_range, meta_fractional, ambiguous_binding, assignment_value,
+        nesting_limit
+    }
+
+    export class semantic_error {
+        semantic_error_kind reason;
+        syntax_node_id node;
+        syntax_node_id related;
+        source_extent extent;
+        semantic_type expected;
+        semantic_type actual;
+
+        fn semantic_error(
+            semantic_error_kind reason,
+            usize node,
+            usize related,
+            usize offset,
+            usize length,
+            semantic_type expected,
+            semantic_type actual
+        ) : this.reason = reason, this.node = syntax_node_id(node),
+            this.related = syntax_node_id(related), this.extent = source_extent(offset, length),
+            this.expected = expected, this.actual = actual {}
+    }
+
+    export class unsupported_semantics {
+        unsupported_semantics_kind reason;
+        syntax_node_id node;
+        source_extent extent;
+
+        fn unsupported_semantics(
+            unsupported_semantics_kind reason,
+            usize node,
+            usize offset,
+            usize length
+        ) : this.reason = reason, this.node = syntax_node_id(node),
+            this.extent = source_extent(offset, length) {}
+    }
+
+    // Whole owner from parse through checking and later IR. There is no
+    // member extraction, custom move, or borrowed source text in the result.
+    export class checked_program {
+      public:
+        fn checked_program(parsed_source source) : this.source = $source {}
+        delete fn checked_program(checked_program& source);
+
+        fn syntax(this) -> parsed_source& { return this.source; }
+        fn annotation_data(this) -> node_semantics* { return this.annotations.data(); }
+        fn function_data(this) -> function_semantics* { return this.functions.data(); }
+        fn function_count(this) -> usize { return this.functions.size(); }
+        fn parameter_data(this) -> parameter_semantics* { return this.parameters.data(); }
+        fn parameter_count(this) -> usize { return this.parameters.size(); }
+        fn binding_data(this) -> binding_semantics* { return this.bindings.data(); }
+        fn binding_count(this) -> usize { return this.bindings.size(); }
+        fn entry(this) -> semantic_function_id { return semantic_function_id(this.entry_index); }
+
+        // Construction operations for the native checker. Annotations are
+        // allocated once to the exact syntax arena size.
+        fn prepare(mut this) -> void | std::allocation_failure | std::overflow {
+            return @this.annotations.resize(this.source.size());
+        }
+
+        fn annotate(
+            mut this,
+            usize node,
+            semantic_type type,
+            semantic_role role,
+            i128 constant,
+            usize binding,
+            usize callee,
+            bool completes
+        ) {
+            @this.annotations.data()[node - 1] = node_semantics(type, role, constant, binding, callee, completes);
+        }
+
+        fn add_parameter(mut this, parameter_semantics parameter)
+            -> void | std::allocation_failure | std::overflow {
+            return @this.parameters.push_back($parameter);
+        }
+
+        fn add_function(mut this, function_semantics function)
+            -> semantic_function_id | std::allocation_failure | std::overflow {
+            @this.functions.push_back($function) ?? void;
+            return semantic_function_id(this.functions.size());
+        }
+
+        fn add_binding(mut this, binding_semantics binding)
+            -> semantic_binding_id | std::allocation_failure | std::overflow {
+            @this.bindings.push_back($binding) ?? void;
+            return semantic_binding_id(this.bindings.size());
+        }
+
+        fn set_entry(mut this, usize function) { this.entry_index = function; }
+
+      private:
+        parsed_source source;
+        std::vector<node_semantics> annotations;
+        std::vector<function_semantics> functions;
+        std::vector<parameter_semantics> parameters;
+        std::vector<binding_semantics> bindings;
+        usize entry_index;
+    }
+}

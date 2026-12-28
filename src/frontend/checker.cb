@@ -1,0 +1,998 @@
+import <std::vector>;
+import <std::error>;
+import <std::string_view>;
+import "frontend/identifier.cb";
+import "frontend/token.cb";
+import "frontend/syntax.cb";
+import "frontend/parser.cb";
+import "frontend/semantic.cb";
+
+namespace frontend {
+    meta const usize checker_nesting_limit = 128;
+    meta const u64 meta_magnitude_limit = 18446744073709551615;
+
+    using check_status = void
+        | semantic_error
+        | unsupported_semantics
+        | std::allocation_failure
+        | std::overflow;
+
+    enum class type_context : u08 { parameter, variable, result }
+
+    class resolved_type {
+        semantic_type type;
+        bool readonly;
+
+        fn resolved_type(semantic_type type, bool readonly)
+            : this.type = type, this.readonly = readonly {}
+    }
+
+    using type_result = resolved_type | semantic_error | unsupported_semantics;
+
+    fn primitive_type(token_kind kind) -> semantic_type {
+        if (kind == token_kind::kw_void) { return semantic_type::void_value; }
+        if (kind == token_kind::kw_bool) { return semantic_type::boolean; }
+        if (kind == token_kind::kw_i08) { return semantic_type::signed_8; }
+        if (kind == token_kind::kw_i16) { return semantic_type::signed_16; }
+        if (kind == token_kind::kw_i32) { return semantic_type::signed_32; }
+        if (kind == token_kind::kw_i64) { return semantic_type::signed_64; }
+        if (kind == token_kind::kw_u08) { return semantic_type::unsigned_8; }
+        if (kind == token_kind::kw_u16) { return semantic_type::unsigned_16; }
+        if (kind == token_kind::kw_u32) { return semantic_type::unsigned_32; }
+        if (kind == token_kind::kw_u64) { return semantic_type::unsigned_64; }
+        return semantic_type::unknown;
+    }
+
+    fn integer_type(semantic_type type) -> bool {
+        return type == semantic_type::signed_8 || type == semantic_type::signed_16
+            || type == semantic_type::signed_32 || type == semantic_type::signed_64
+            || type == semantic_type::unsigned_8 || type == semantic_type::unsigned_16
+            || type == semantic_type::unsigned_32 || type == semantic_type::unsigned_64;
+    }
+
+    fn representable(semantic_type type, i128 value) -> bool {
+        if (type == semantic_type::signed_8) { return value >= -128 && value <= 127; }
+        if (type == semantic_type::signed_16) { return value >= -32768 && value <= 32767; }
+        if (type == semantic_type::signed_32) { return value >= -2147483648 && value <= 2147483647; }
+        if (type == semantic_type::signed_64) { return value >= -9223372036854775808 && value <= 9223372036854775807; }
+        if (type == semantic_type::unsigned_8) { return value >= 0 && value <= 255; }
+        if (type == semantic_type::unsigned_16) { return value >= 0 && value <= 65535; }
+        if (type == semantic_type::unsigned_32) { return value >= 0 && value <= 4294967295; }
+        if (type == semantic_type::unsigned_64) { return value >= 0 && value <= 18446744073709551615; }
+        return false;
+    }
+
+    fn magnitude(i128 value) -> u64 {
+        // All callers have already enforced the bounded meta magnitude.
+        if (value < 0) { return (u64)(-value); }
+        return (u64)value;
+    }
+
+    fn mathematical_sign(u64 value, bool negative) -> i128 {
+        i128 wide = (i128)value;
+        if (negative) { return -wide; }
+        return wide;
+    }
+
+    fn digit_value(char unit) -> u64 {
+        if (unit >= '0' && unit <= '9') { return (u64)(u08)(unit - '0'); }
+        if (unit >= 'a' && unit <= 'f') { return (u64)(u08)(unit - 'a') + 10; }
+        if (unit >= 'A' && unit <= 'F') { return (u64)(u08)(unit - 'A') + 10; }
+        return 255;
+    }
+
+    fn arithmetic(token_kind op) -> bool {
+        return op == token_kind::punc_plus || op == token_kind::punc_minus || op == token_kind::punc_star
+            || op == token_kind::punc_slash || op == token_kind::punc_percent;
+    }
+
+    fn bitwise(token_kind op) -> bool {
+        return op == token_kind::punc_ampersand || op == token_kind::punc_pipe || op == token_kind::punc_caret;
+    }
+
+    fn shift(token_kind op) -> bool {
+        return op == token_kind::punc_lchevron_lchevron || op == token_kind::punc_rchevron_rchevron;
+    }
+
+    fn equality(token_kind op) -> bool {
+        return op == token_kind::punc_equalequal || op == token_kind::punc_exclamationequal;
+    }
+
+    fn comparison(token_kind op) -> bool {
+        return equality(op) || op == token_kind::punc_lchevron || op == token_kind::punc_rchevron
+            || op == token_kind::punc_lchevron_equal || op == token_kind::punc_rchevron_equal;
+    }
+
+    fn logical(token_kind op) -> bool {
+        return op == token_kind::punc_ampersandampersand || op == token_kind::punc_pipepipe;
+    }
+
+    fn assignment(token_kind op) -> bool {
+        return op == token_kind::punc_equal || op == token_kind::punc_plusequal || op == token_kind::punc_minusequal
+            || op == token_kind::punc_starequal || op == token_kind::punc_slashequal || op == token_kind::punc_percentequal
+            || op == token_kind::punc_ampersandequal || op == token_kind::punc_pipeequal || op == token_kind::punc_caretequal
+            || op == token_kind::punc_lchevron_lchevron_equal || op == token_kind::punc_rchevron_rchevron_equal;
+    }
+
+    fn increment(token_kind op) -> bool {
+        return op == token_kind::punc_plusplus || op == token_kind::punc_minusminus;
+    }
+
+    // Only the active lexical binding IDs are temporary state. Persistent
+    // declaration identities, signatures, and annotations belong to the result.
+    class semantic_checker {
+      public:
+        fn semantic_checker(mut checked_program* program) : this.program = program {}
+
+        fn run(mut this) -> check_status {
+            @this.program->prepare() ?? void;
+            usize root = this.program->syntax().root().value();
+            usize current = this.child(root, 0);
+            while (current != 0) {
+                syntax_kind kind = this.node(current).kind;
+                if (kind == syntax_kind::function) {
+                    @this.signature(current) ?? void;
+                } else if (kind == syntax_kind::source_registration || kind == syntax_kind::symbol_import) {
+                    return this.omit(unsupported_semantics_kind::dependency, current);
+                } else if (kind == syntax_kind::namespace_declaration) {
+                    return this.omit(unsupported_semantics_kind::namespace_scope, current);
+                } else if (kind != syntax_kind::empty_statement) {
+                    return this.omit(unsupported_semantics_kind::expression_form, current);
+                }
+                current = this.next(current);
+            }
+
+            this.entry(root) ?? void;
+            for (usize index = 0; index < this.program->function_count(); ++index) {
+                @this.check_function(index + 1) ?? void;
+            }
+        }
+
+      private:
+        mut checked_program* program;
+        std::vector<usize> active;
+
+        fn node(this, usize id) -> syntax_node& {
+            return this.program->syntax().data()[id - 1];
+        }
+
+        fn info(this, usize id) -> node_semantics& {
+            return this.program->annotation_data()[id - 1];
+        }
+
+        fn next(this, usize id) -> usize {
+            if (id == 0) { return 0; }
+            return this.node(id).next_sibling.value();
+        }
+
+        fn child(this, usize id, usize index) -> usize {
+            usize result = this.node(id).first_child.value();
+            while (result != 0 && index != 0) {
+                result = this.next(result);
+                --index;
+            }
+            return result;
+        }
+
+        fn payload(this, usize id) -> token& {
+            return this.program->syntax().token_data()[this.node(id).payload - 1];
+        }
+
+        fn op(this, usize id) -> token_kind { return this.payload(id).kind; }
+
+        fn simple_name(this, usize id) -> bool {
+            usize part = this.child(id, 0);
+            return part != 0 && this.next(part) == 0;
+        }
+
+        fn symbol(this, usize id) -> usize {
+            return this.payload(id).symbol.value();
+        }
+
+        fn symbol_is(this, usize id, std::string_view name) -> bool {
+            return this.program->syntax().spelling(this.payload(id).symbol).equals(name);
+        }
+
+        fn extent(this, usize id) -> source_extent {
+            syntax_node& item = this.node(id);
+            token* tokens = this.program->syntax().token_data();
+            usize begin = tokens[item.begin].offset;
+            if (item.begin == item.end) {
+                return source_extent(begin, 0);
+            }
+            usize end = tokens[item.end - 1].offset + tokens[item.end - 1].length;
+            return source_extent(begin, end - begin);
+        }
+
+        fn fail(
+            this,
+            semantic_error_kind reason,
+            usize id,
+            semantic_type expected = semantic_type::unknown,
+            semantic_type actual = semantic_type::unknown,
+            usize related = 0
+        ) -> semantic_error {
+            source_extent range = this.extent(id);
+            return semantic_error(reason, id, related, range.offset, range.length, expected, actual);
+        }
+
+        fn omit(this, unsupported_semantics_kind reason, usize id) -> unsupported_semantics {
+            source_extent range = this.extent(id);
+            return unsupported_semantics(reason, id, range.offset, range.length);
+        }
+
+        fn depth_check(this, usize id, usize depth) -> void | unsupported_semantics {
+            if (depth >= checker_nesting_limit) {
+                return this.omit(unsupported_semantics_kind::nesting_limit, id);
+            }
+        }
+
+        fn record(
+            mut this,
+            usize id,
+            semantic_type type,
+            semantic_role role,
+            i128 constant = 0,
+            usize binding = 0,
+            usize callee = 0,
+            bool completes = false
+        ) {
+            @this.program->annotate(id, type, role, constant, binding, callee, completes);
+        }
+
+        fn statement_record(mut this, usize id, bool completes) {
+            @this.record(id, semantic_type::void_value, semantic_role::statement, 0, 0, 0, completes);
+        }
+
+        fn copy_info(mut this, usize id, usize source) {
+            // Read primitive fields before recording another node. The
+            // annotation vector is already fixed-size.
+            semantic_type type = this.info(source).type;
+            semantic_role role = this.info(source).role;
+            i128 constant = this.info(source).constant;
+            usize binding = this.info(source).binding.value();
+            usize callee = this.info(source).callee.value();
+            bool completes = this.info(source).completes;
+            @this.record(id, type, role, constant, binding, callee, completes);
+        }
+
+        fn resolve_type(
+            this,
+            usize id,
+            type_context context,
+            bool allow_argument_vector
+        ) -> type_result {
+            usize part = this.child(id, 0);
+            bool readonly = false;
+            bool explicit_mutable = false;
+            while (part != 0 && (this.op(part) == token_kind::kw_const || this.op(part) == token_kind::kw_mut)) {
+                if (this.op(part) == token_kind::kw_const) {
+                    if (explicit_mutable) { return this.fail(semantic_error_kind::invalid_type, part); }
+                    if (readonly) { return this.omit(unsupported_semantics_kind::qualifier, part); }
+                    readonly = true;
+                } else {
+                    if (readonly) { return this.fail(semantic_error_kind::invalid_type, part); }
+                    if (explicit_mutable) { return this.omit(unsupported_semantics_kind::qualifier, part); }
+                    explicit_mutable = true;
+                }
+                part = this.next(part);
+            }
+            if (part == 0) {
+                return this.omit(unsupported_semantics_kind::type_shape, id);
+            }
+
+            token_kind atom = this.op(part);
+            usize suffix = this.next(part);
+            if (allow_argument_vector && atom == token_kind::kw_char && !readonly && !explicit_mutable
+                && suffix != 0 && this.op(suffix) == token_kind::punc_star) {
+                usize second = this.next(suffix);
+                if (second != 0 && this.op(second) == token_kind::punc_star && this.next(second) == 0) {
+                    return resolved_type(semantic_type::argument_vector, false);
+                }
+            }
+            if (suffix != 0) {
+                return this.omit(unsupported_semantics_kind::type_shape, suffix);
+            }
+            if ((context == type_context::result && (readonly || explicit_mutable))
+                || (context == type_context::parameter && explicit_mutable)) {
+                return this.omit(unsupported_semantics_kind::qualifier, id);
+            }
+            semantic_type type = primitive_type(atom);
+            if (type == semantic_type::unknown) {
+                return this.omit(unsupported_semantics_kind::type_shape, part);
+            }
+            if (type == semantic_type::void_value && context != type_context::result) {
+                return this.fail(semantic_error_kind::invalid_type, id);
+            }
+            return resolved_type(type, readonly);
+        }
+
+        fn lookup_function(this, usize name_symbol) -> usize {
+            for (usize index = 0; index < this.program->function_count(); ++index) {
+                if (this.program->function_data()[index].name_symbol == name_symbol) {
+                    return index + 1;
+                }
+            }
+            return 0;
+        }
+
+        fn lookup_binding(this, usize name_symbol) -> usize {
+            for (usize index = this.active.size(); index > 0; --index) {
+                usize id = this.active.data()[index - 1];
+                if (this.program->binding_data()[id - 1].name_symbol == name_symbol) {
+                    return id;
+                }
+            }
+            return 0;
+        }
+
+        fn signature(mut this, usize declaration) -> check_status {
+            usize name = this.child(declaration, 0);
+            if (!this.simple_name(name)) {
+                return this.omit(unsupported_semantics_kind::qualified_name, name);
+            }
+            usize name_part = this.child(name, 0);
+            usize name_symbol = this.symbol(name_part);
+            bool main_function = this.symbol_is(name_part, "main");
+            usize parameters = this.child(declaration, 1);
+            usize body = this.child(declaration, 2);
+            semantic_type result = semantic_type::void_value;
+            if (body != 0 && this.node(body).kind == syntax_kind::type) {
+                resolved_type returned = this.resolve_type(body, type_context::result, false) ?? resolved_type;
+                result = returned.type;
+                @this.record(body, result, semantic_role::type);
+                body = this.next(body);
+            }
+            if (body == 0) {
+                return this.omit(unsupported_semantics_kind::prototype, declaration);
+            }
+
+            usize first = this.program->parameter_count();
+            usize count = 0;
+            usize parameter = this.child(parameters, 0);
+            while (parameter != 0) {
+                usize type_node = this.child(parameter, 0);
+                resolved_type declared = this.resolve_type(type_node, type_context::parameter, main_function && count == 1) ?? resolved_type;
+                @this.record(type_node, declared.type, semantic_role::type);
+                usize parameter_name = this.child(parameter, 1);
+                usize parameter_symbol = 0;
+                if (parameter_name != 0) {
+                    parameter_symbol = this.symbol(parameter_name);
+                }
+                @this.program->add_parameter(parameter_semantics(declared.type, declared.readonly, parameter_symbol, parameter)) ?? void;
+                ++count;
+                parameter = this.next(parameter);
+            }
+
+            usize previous = this.lookup_function(name_symbol);
+            if (previous != 0) {
+                function_semantics& earlier = this.program->function_data()[previous - 1];
+                bool same = earlier.parameter_count == count;
+                if (same) {
+                    for (usize index = 0; index < count; ++index) {
+                        if (this.program->parameter_data()[earlier.first_parameter + index].type
+                            != this.program->parameter_data()[first + index].type) {
+                            same = false;
+                            break;
+                        }
+                    }
+                }
+                if (same) {
+                    return this.fail(semantic_error_kind::duplicate_definition, declaration,
+                        semantic_type::unknown, semantic_type::unknown, earlier.declaration.value());
+                }
+                return this.omit(unsupported_semantics_kind::overload_set, declaration);
+            }
+            semantic_function_id id = @this.program->add_function(function_semantics(name_symbol, declaration,
+                body, first, count, result, this.node(declaration).exported)) ?? semantic_function_id;
+            @this.record(declaration, result, semantic_role::function_name, 0, 0, id.value());
+            @this.record(name, result, semantic_role::function_name, 0, 0, id.value());
+            if (main_function) {
+                @this.program->set_entry(id.value());
+            }
+        }
+
+        fn entry(this, usize root) -> void | semantic_error {
+            usize id = this.program->entry().value();
+            if (id == 0) {
+                return this.fail(semantic_error_kind::invalid_entry, root);
+            }
+            function_semantics& main = this.program->function_data()[id - 1];
+            if (main.result != semantic_type::signed_32 || main.parameter_count != 2
+                || this.program->parameter_data()[main.first_parameter].type != semantic_type::signed_32
+                || this.program->parameter_data()[main.first_parameter + 1].type != semantic_type::argument_vector) {
+                return this.fail(semantic_error_kind::invalid_entry, main.declaration.value());
+            }
+        }
+
+        fn establish(
+            mut this,
+            usize function,
+            usize scope,
+            usize declaration,
+            usize name_symbol,
+            semantic_type type,
+            bool readonly,
+            usize parameter,
+            bool default_initialization
+        ) -> check_status {
+            if (name_symbol != 0) {
+                usize previous = this.lookup_binding(name_symbol);
+                if (previous != 0 && this.program->binding_data()[previous - 1].scope.value() == scope) {
+                    // Same-block/parameter collision rules are not decided by
+                    // this subset. Distinct block scopes may shadow normally.
+                    return this.omit(unsupported_semantics_kind::ambiguous_binding, declaration);
+                }
+            }
+            semantic_binding_id id = @this.program->add_binding(binding_semantics(name_symbol, declaration,
+                scope, function, type, readonly, parameter, default_initialization)) ?? semantic_binding_id;
+            if (name_symbol != 0) {
+                @this.active.push_back(id.value()) ?? void;
+            }
+            @this.record(declaration, type, semantic_role::designation, 0, id.value());
+        }
+
+        fn check_function(mut this, usize function) -> check_status {
+            usize first = this.program->function_data()[function - 1].first_parameter;
+            usize count = this.program->function_data()[function - 1].parameter_count;
+            usize body = this.program->function_data()[function - 1].body.value();
+            semantic_type result = this.program->function_data()[function - 1].result;
+            @this.active.clear();
+            for (usize index = 0; index < count; ++index) {
+                usize ordinal = first + index;
+                usize declaration = this.program->parameter_data()[ordinal].declaration.value();
+                usize name_symbol = this.program->parameter_data()[ordinal].name_symbol;
+                semantic_type type = this.program->parameter_data()[ordinal].type;
+                bool readonly = this.program->parameter_data()[ordinal].readonly;
+                @this.establish(function, body, declaration, name_symbol, type, readonly, index + 1, false) ?? void;
+            }
+            @this.block(body, function, result, 0, true) ?? void;
+            if (result != semantic_type::void_value && this.info(body).completes) {
+                return this.fail(semantic_error_kind::reachable_end, body, result, semantic_type::void_value);
+            }
+            @this.active.clear();
+        }
+
+        fn require_type(
+            mut this,
+            usize id,
+            semantic_type expected,
+            semantic_error_kind mismatch = semantic_error_kind::type_mismatch
+        ) -> check_status {
+            semantic_type actual = this.info(id).type;
+            if (this.info(id).role == semantic_role::meta_integer) {
+                if (!integer_type(expected)) {
+                    return this.fail(mismatch, id, expected, semantic_type::unknown);
+                }
+                i128 value = this.info(id).constant;
+                if (!representable(expected, value)) {
+                    return this.fail(semantic_error_kind::literal_out_of_range, id, expected, semantic_type::unknown);
+                }
+                @this.record(id, expected, semantic_role::folded, value);
+                return;
+            }
+            if (actual != expected) {
+                return this.fail(mismatch, id, expected, actual);
+            }
+        }
+
+        fn variable(
+            mut this,
+            usize id,
+            usize function,
+            usize scope,
+            usize depth
+        ) -> check_status {
+            usize type_node = this.child(id, 0);
+            usize name = this.child(id, 1);
+            usize initializer = this.child(id, 2);
+            usize name_symbol = this.symbol(name);
+            bool inferred = this.node(type_node).payload != 0 && this.op(type_node) == token_kind::kw_var;
+            semantic_type type = semantic_type::unknown;
+            bool readonly = false;
+            if (!inferred) {
+                resolved_type declared = this.resolve_type(type_node, type_context::variable, false) ?? resolved_type;
+                type = declared.type;
+                readonly = declared.readonly;
+            }
+
+            // Initializers see the previously established lexical bindings.
+            // The new object is published only on successful initialization.
+            if (initializer != 0) {
+                @this.expression(initializer, depth + 1) ?? void;
+                if (inferred) {
+                    if (this.info(initializer).role == semantic_role::meta_integer) {
+                        return this.fail(semantic_error_kind::untyped_initializer, initializer);
+                    }
+                    type = this.info(initializer).type;
+                    if (type == semantic_type::void_value) {
+                        return this.fail(semantic_error_kind::invalid_type, initializer);
+                    }
+                } else {
+                    @this.require_type(initializer, type) ?? void;
+                }
+            }
+            @this.record(type_node, type, semantic_role::type);
+            @this.establish(function, scope, id, name_symbol, type, readonly, 0, initializer == 0) ?? void;
+            usize binding = this.info(id).binding.value();
+            @this.record(name, type, semantic_role::designation, 0, binding);
+            // Retain the declaration binding ID on its statement annotation.
+            @this.record(id, type, semantic_role::statement, 0, binding, 0, true);
+        }
+
+        fn unwrap(this, usize id) -> usize {
+            usize value = id;
+            while (this.node(value).kind == syntax_kind::group) {
+                value = this.child(value, 0);
+            }
+            return value;
+        }
+
+        // Static reachability recognizes syntactic true/false, optionally
+        // parenthesized, not arbitrary constant-folded expressions.
+        fn known_condition(this, usize id) -> i32 {
+            usize value = this.unwrap(id);
+            if (this.node(value).kind == syntax_kind::literal) {
+                if (this.op(value) == token_kind::kw_true) { return 1; }
+                if (this.op(value) == token_kind::kw_false) { return 0; }
+            }
+            return -1;
+        }
+
+        fn effect_root(this, usize id) -> bool {
+            syntax_kind kind = this.node(id).kind;
+            return (kind == syntax_kind::binary && assignment(this.op(id)))
+                || ((kind == syntax_kind::prefix || kind == syntax_kind::postfix) && increment(this.op(id)));
+        }
+
+        fn check_effect(mut this, usize id, usize depth) -> check_status {
+            usize left = this.child(id, 0);
+            @this.expression(left, depth + 1) ?? void;
+            if (this.info(left).role != semantic_role::designation) {
+                return this.fail(semantic_error_kind::not_designation, left);
+            }
+            usize binding = this.info(left).binding.value();
+            semantic_type type = this.info(left).type;
+            if (this.program->binding_data()[binding - 1].readonly) {
+                return this.fail(semantic_error_kind::immutable_assignment, left, type, type,
+                    this.program->binding_data()[binding - 1].declaration.value());
+            }
+            token_kind operation = this.op(id);
+            if (operation != token_kind::punc_equal && !integer_type(type)) {
+                return this.fail(semantic_error_kind::type_mismatch, left, semantic_type::unknown, type);
+            }
+            if (operation == token_kind::punc_lchevron_lchevron_equal
+                || operation == token_kind::punc_rchevron_rchevron_equal) {
+                return this.omit(unsupported_semantics_kind::expression_form, id);
+            }
+            if (!increment(operation)) {
+                usize right = this.child(id, 1);
+                @this.expression(right, depth + 1) ?? void;
+                @this.require_type(right, type) ?? void;
+            }
+            // Only the discarded effect is covered here, not the result
+            // interface of an assignment used as a consuming expression.
+            @this.record(id, type, semantic_role::discarded_effect, 0, binding);
+        }
+
+        fn unused_expression(mut this, usize expression, bool discarded, usize depth) -> check_status {
+            usize outer = this.unwrap(expression);
+            if (this.effect_root(outer)) {
+                @this.check_effect(outer, depth + 1) ?? void;
+                usize group = expression;
+                while (group != outer) {
+                    @this.copy_info(group, outer);
+                    group = this.child(group, 0);
+                }
+                return;
+            }
+            @this.expression(expression, depth + 1) ?? void;
+            if (this.info(expression).role == semantic_role::meta_integer) {
+                return this.omit(unsupported_semantics_kind::meta_numeric_form, expression);
+            }
+            semantic_type type = this.info(expression).type;
+            if (!discarded && type != semantic_type::void_value) {
+                return this.fail(semantic_error_kind::unused_value, expression, semantic_type::void_value, type);
+            }
+        }
+
+        fn block(
+            mut this,
+            usize id,
+            usize function,
+            semantic_type result,
+            usize depth,
+            bool root
+        ) -> check_status {
+            this.depth_check(id, depth) ?? void;
+            usize mark = this.active.size();
+            bool completes = true;
+            usize statement = this.child(id, 0);
+            while (statement != 0) {
+                // Check even statements that cannot be reached at runtime.
+                @this.statement(statement, function, id, result, depth + 1) ?? void;
+                completes = completes && this.info(statement).completes;
+                statement = this.next(statement);
+            }
+            if (!root) {
+                while (this.active.size() > mark) { @this.active.pop_back(); }
+            }
+            @this.statement_record(id, completes);
+        }
+
+        fn statement(
+            mut this,
+            usize id,
+            usize function,
+            usize scope,
+            semantic_type result,
+            usize depth
+        ) -> check_status {
+            this.depth_check(id, depth) ?? void;
+            syntax_kind kind = this.node(id).kind;
+            if (kind == syntax_kind::variable) {
+                @this.variable(id, function, scope, depth + 1) ?? void;
+                return;
+            }
+            if (kind == syntax_kind::block) {
+                @this.block(id, function, result, depth + 1, false) ?? void;
+                return;
+            }
+            if (kind == syntax_kind::return_statement) {
+                usize expression = this.child(id, 0);
+                if (expression == 0) {
+                    if (result != semantic_type::void_value) {
+                        return this.fail(semantic_error_kind::missing_return_operand, id, result, semantic_type::void_value);
+                    }
+                } else {
+                    if (result == semantic_type::void_value) {
+                        // This operand form is not covered yet; bootstrap and
+                        // the specification differ for a void-valued operand.
+                        return this.omit(unsupported_semantics_kind::expression_form, id);
+                    }
+                    @this.expression(expression, depth + 1) ?? void;
+                    @this.require_type(expression, result) ?? void;
+                }
+                @this.statement_record(id, false);
+                return;
+            }
+            if (kind == syntax_kind::conditional_statement) {
+                usize condition = this.child(id, 0);
+                usize then_body = this.child(id, 1);
+                usize else_body = this.child(id, 2);
+                @this.expression(condition, depth + 1) ?? void;
+                @this.require_type(condition, semantic_type::boolean, semantic_error_kind::invalid_condition) ?? void;
+                // Both branches are always checked; reachability is separate.
+                @this.statement(then_body, function, scope, result, depth + 1) ?? void;
+                bool else_completes = true;
+                if (else_body != 0) {
+                    @this.statement(else_body, function, scope, result, depth + 1) ?? void;
+                    else_completes = this.info(else_body).completes;
+                }
+                bool then_completes = this.info(then_body).completes;
+                i32 known = this.known_condition(condition);
+                bool completes = then_completes || else_completes;
+                if (known == 1) { completes = then_completes; }
+                else if (known == 0) { completes = else_completes; }
+                @this.statement_record(id, completes);
+                return;
+            }
+            if (kind == syntax_kind::while_statement) {
+                usize condition = this.child(id, 0);
+                usize body = this.child(id, 1);
+                @this.expression(condition, depth + 1) ?? void;
+                @this.require_type(condition, semantic_type::boolean, semantic_error_kind::invalid_condition) ?? void;
+                @this.block(body, function, result, depth + 1, false) ?? void;
+                // Break is outside the parser/checker slice. Known true while
+                // therefore cannot complete normally, regardless of its body.
+                @this.statement_record(id, this.known_condition(condition) != 1);
+                return;
+            }
+            if (kind == syntax_kind::expression_statement || kind == syntax_kind::discard_statement) {
+                @this.unused_expression(this.child(id, 0), kind == syntax_kind::discard_statement, depth + 1) ?? void;
+                @this.statement_record(id, true);
+                return;
+            }
+            if (kind == syntax_kind::empty_statement) {
+                @this.statement_record(id, true);
+                return;
+            }
+            return this.omit(unsupported_semantics_kind::expression_form, id);
+        }
+
+        fn meta_record(mut this, usize id, i128 value) -> check_status {
+            if (value < -18446744073709551615 || value > 18446744073709551615) {
+                return this.omit(unsupported_semantics_kind::meta_range, id);
+            }
+            @this.record(id, semantic_type::unknown, semantic_role::meta_integer, value);
+        }
+
+        fn boolean_constant(mut this, usize id, bool value) {
+            i128 number = 0;
+            if (value) { number = 1; }
+            @this.record(id, semantic_type::boolean, semantic_role::folded, number);
+        }
+
+        fn integer_literal(mut this, usize id) -> check_status {
+            std::string_view text = this.program->syntax().spelling(this.payload(id).symbol);
+            u64 radix = 10;
+            usize index = 0;
+            if (text.size() >= 2 && text.data()[0] == '0') {
+                char prefix = text.data()[1];
+                if (prefix == 'b') { radix = 2; index = 2; }
+                else if (prefix == 'o') { radix = 8; index = 2; }
+                else if (prefix == 'x') { radix = 16; index = 2; }
+                else { return this.omit(unsupported_semantics_kind::meta_numeric_form, id); }
+            }
+            u64 value = 0;
+            bool any_digit = false;
+            while (index < text.size()) {
+                char unit = text.data()[index];
+                ++index;
+                if (unit == '\'') { continue; }
+                u64 digit = digit_value(unit);
+                if (digit >= radix) {
+                    return this.omit(unsupported_semantics_kind::meta_numeric_form, id);
+                }
+                if (value > (meta_magnitude_limit - digit) / radix) {
+                    return this.omit(unsupported_semantics_kind::meta_range, id);
+                }
+                value = value * radix + digit;
+                any_digit = true;
+            }
+            if (!any_digit) {
+                return this.omit(unsupported_semantics_kind::meta_numeric_form, id);
+            }
+            return @this.meta_record(id, (i128)value);
+        }
+
+        fn literal(mut this, usize id) -> check_status {
+            token_kind kind = this.op(id);
+            if (kind == token_kind::kw_true || kind == token_kind::kw_false) {
+                @this.boolean_constant(id, kind == token_kind::kw_true);
+                return;
+            }
+            if (kind == token_kind::number_literal) {
+                return @this.integer_literal(id);
+            }
+            return this.omit(unsupported_semantics_kind::expression_form, id);
+        }
+
+        fn name_value(mut this, usize id) -> check_status {
+            if (!this.simple_name(id)) {
+                return this.omit(unsupported_semantics_kind::qualified_name, id);
+            }
+            usize part = this.child(id, 0);
+            usize name = this.symbol(part);
+            usize binding = this.lookup_binding(name);
+            if (binding == 0) {
+                if (this.lookup_function(name) != 0) {
+                    return this.omit(unsupported_semantics_kind::expression_form, id);
+                }
+                return this.fail(semantic_error_kind::unknown_name, id);
+            }
+            semantic_type type = this.program->binding_data()[binding - 1].type;
+            if (type == semantic_type::argument_vector) {
+                return this.omit(unsupported_semantics_kind::pointer_use, id);
+            }
+            @this.record(part, type, semantic_role::designation, 0, binding);
+            @this.record(id, type, semantic_role::designation, 0, binding);
+        }
+
+        fn call(mut this, usize id, usize depth) -> check_status {
+            usize callee = this.child(id, 0);
+            if (this.node(callee).kind != syntax_kind::qualified_name) {
+                return this.omit(unsupported_semantics_kind::expression_form, callee);
+            }
+            if (!this.simple_name(callee)) {
+                return this.omit(unsupported_semantics_kind::qualified_name, callee);
+            }
+            usize part = this.child(callee, 0);
+            usize name = this.symbol(part);
+            usize binding = this.lookup_binding(name);
+            if (binding != 0) {
+                if (this.program->binding_data()[binding - 1].type == semantic_type::argument_vector) {
+                    return this.omit(unsupported_semantics_kind::pointer_use, callee);
+                }
+                return this.fail(semantic_error_kind::not_callable, callee);
+            }
+            usize function = this.lookup_function(name);
+            if (function == 0) {
+                return this.fail(semantic_error_kind::unknown_name, callee);
+            }
+            usize first = this.program->function_data()[function - 1].first_parameter;
+            usize count = this.program->function_data()[function - 1].parameter_count;
+            semantic_type result = this.program->function_data()[function - 1].result;
+            usize argument = this.next(callee);
+            usize index = 0;
+            while (argument != 0 && index < count) {
+                semantic_type expected = this.program->parameter_data()[first + index].type;
+                if (expected == semantic_type::argument_vector) {
+                    return this.omit(unsupported_semantics_kind::pointer_use, argument);
+                }
+                @this.expression(argument, depth + 1) ?? void;
+                @this.require_type(argument, expected) ?? void;
+                argument = this.next(argument);
+                ++index;
+            }
+            if (argument != 0 || index != count) {
+                return this.fail(semantic_error_kind::wrong_argument_count, id);
+            }
+            @this.record(part, result, semantic_role::function_name, 0, 0, function);
+            @this.record(callee, result, semantic_role::function_name, 0, 0, function);
+            @this.record(id, result, semantic_role::value, 0, 0, function);
+        }
+
+        fn prefix(mut this, usize id, usize depth) -> check_status {
+            token_kind operation = this.op(id);
+            if (increment(operation)) {
+                return this.omit(unsupported_semantics_kind::assignment_value, id);
+            }
+            if (operation != token_kind::punc_plus && operation != token_kind::punc_minus
+                && operation != token_kind::punc_exclamation && operation != token_kind::punc_tilde) {
+                return this.omit(unsupported_semantics_kind::expression_form, id);
+            }
+            usize operand = this.child(id, 0);
+            @this.expression(operand, depth + 1) ?? void;
+            if (operation == token_kind::punc_exclamation) {
+                @this.require_type(operand, semantic_type::boolean) ?? void;
+                @this.record(id, semantic_type::boolean, semantic_role::value);
+                return;
+            }
+            if (this.info(operand).role == semantic_role::meta_integer) {
+                i128 value = this.info(operand).constant;
+                if (operation == token_kind::punc_minus) { return @this.meta_record(id, -value); }
+                if (operation == token_kind::punc_plus) { return @this.meta_record(id, value); }
+                return this.omit(unsupported_semantics_kind::meta_numeric_form, id);
+            }
+            semantic_type type = this.info(operand).type;
+            if (!integer_type(type)) {
+                return this.fail(semantic_error_kind::type_mismatch, operand);
+            }
+            @this.record(id, type, semantic_role::value);
+        }
+
+
+        fn meta_binary(
+            mut this,
+            usize id,
+            token_kind operation,
+            i128 left,
+            i128 right
+        ) -> check_status {
+            if (operation == token_kind::punc_plus) { return @this.meta_record(id, left + right); }
+            if (operation == token_kind::punc_minus) { return @this.meta_record(id, left - right); }
+            if (comparison(operation)) {
+                bool result = false;
+                if (operation == token_kind::punc_equalequal) { result = left == right; }
+                else if (operation == token_kind::punc_exclamationequal) { result = left != right; }
+                else if (operation == token_kind::punc_lchevron) { result = left < right; }
+                else if (operation == token_kind::punc_rchevron) { result = left > right; }
+                else if (operation == token_kind::punc_lchevron_equal) { result = left <= right; }
+                else if (operation == token_kind::punc_rchevron_equal) { result = left >= right; }
+                @this.boolean_constant(id, result);
+                return;
+            }
+            if (operation != token_kind::punc_star && operation != token_kind::punc_slash
+                && operation != token_kind::punc_percent) {
+                return this.omit(unsupported_semantics_kind::meta_numeric_form, id);
+            }
+            u64 a = magnitude(left);
+            u64 b = magnitude(right);
+            bool sign = (left < 0) != (right < 0);
+            if (operation == token_kind::punc_star) {
+                if (b != 0 && a > meta_magnitude_limit / b) {
+                    return this.omit(unsupported_semantics_kind::meta_range, id);
+                }
+                return @this.meta_record(id, mathematical_sign(a * b, sign));
+            }
+            if (b == 0) {
+                return this.fail(semantic_error_kind::meta_division_by_zero, this.child(id, 1));
+            }
+            if (operation == token_kind::punc_percent) {
+                return @this.meta_record(id, mathematical_sign(a % b, left < 0));
+            }
+            if (a % b != 0) {
+                return this.omit(unsupported_semantics_kind::meta_fractional, id);
+            }
+            return @this.meta_record(id, mathematical_sign(a / b, sign));
+        }
+
+        fn binary(mut this, usize id, usize depth) -> check_status {
+            token_kind operation = this.op(id);
+            if (assignment(operation)) {
+                return this.omit(unsupported_semantics_kind::assignment_value, id);
+            }
+            usize left = this.child(id, 0);
+            usize right = this.child(id, 1);
+            @this.expression(left, depth + 1) ?? void;
+            @this.expression(right, depth + 1) ?? void;
+            if (logical(operation)) {
+                @this.require_type(left, semantic_type::boolean) ?? void;
+                @this.require_type(right, semantic_type::boolean) ?? void;
+                @this.record(id, semantic_type::boolean, semantic_role::value);
+                return;
+            }
+            bool left_meta = this.info(left).role == semantic_role::meta_integer;
+            bool right_meta = this.info(right).role == semantic_role::meta_integer;
+            if (shift(operation)) {
+                if (left_meta || right_meta) {
+                    return this.omit(unsupported_semantics_kind::meta_numeric_form, id);
+                }
+                semantic_type left_type = this.info(left).type;
+                semantic_type right_type = this.info(right).type;
+                if (!integer_type(left_type) || !integer_type(right_type)) {
+                    return this.fail(semantic_error_kind::type_mismatch, id);
+                }
+                @this.record(id, left_type, semantic_role::value);
+                return;
+            }
+            if (left_meta && right_meta) {
+                return @this.meta_binary(id, operation, this.info(left).constant, this.info(right).constant);
+            }
+            if (left_meta) {
+                @this.require_type(left, this.info(right).type) ?? void;
+            } else if (right_meta) {
+                @this.require_type(right, this.info(left).type) ?? void;
+            }
+            semantic_type type = this.info(left).type;
+            @this.require_type(right, type) ?? void;
+            if (type == semantic_type::boolean) {
+                if (equality(operation)) {
+                    @this.record(id, type, semantic_role::value);
+                    return;
+                }
+                if (comparison(operation)) {
+                    return this.omit(unsupported_semantics_kind::expression_form, id);
+                }
+                return this.fail(semantic_error_kind::type_mismatch, id);
+            }
+            if (!integer_type(type)) {
+                return this.fail(semantic_error_kind::type_mismatch, id);
+            }
+            if (comparison(operation)) {
+                @this.record(id, semantic_type::boolean, semantic_role::value);
+                return;
+            }
+            if (arithmetic(operation) || bitwise(operation)) {
+                @this.record(id, type, semantic_role::value);
+                return;
+            }
+            return this.omit(unsupported_semantics_kind::expression_form, id);
+        }
+
+        fn expression(mut this, usize id, usize depth) -> check_status {
+            this.depth_check(id, depth) ?? void;
+            syntax_kind kind = this.node(id).kind;
+            if (kind == syntax_kind::literal) { return @this.literal(id); }
+            if (kind == syntax_kind::qualified_name) { return @this.name_value(id); }
+            if (kind == syntax_kind::call) { return @this.call(id, depth); }
+            if (kind == syntax_kind::prefix) { return @this.prefix(id, depth); }
+            if (kind == syntax_kind::binary) { return @this.binary(id, depth); }
+            if (kind == syntax_kind::postfix && increment(this.op(id))) {
+                return this.omit(unsupported_semantics_kind::assignment_value, id);
+            }
+            if (kind == syntax_kind::group) {
+                usize inner = this.child(id, 0);
+                @this.expression(inner, depth + 1) ?? void;
+                @this.copy_info(id, inner);
+                return;
+            }
+            return this.omit(unsupported_semantics_kind::expression_form, id);
+        }
+    }
+
+    export fn check_executable(std::string_view source) -> checked_program
+        | parse_error
+        | unsupported_syntax
+        | semantic_error
+        | unsupported_semantics
+        | std::allocation_failure
+        | std::overflow {
+        parsed_source parsed = parse(source) ?? parsed_source;
+        checked_program result = checked_program($parsed);
+        semantic_checker checker(&result);
+        @checker.run() ?? void;
+        return $result;
+    }
+}

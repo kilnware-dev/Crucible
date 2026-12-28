@@ -1,0 +1,32 @@
+Native closed executable checker
+
+The native parser owns tokens and syntax; checked_program relocates that whole
+owner and keeps permanent function, lexical binding and per-node type records
+for later native lowering. Function signatures are collected before bodies;
+only global single-source ordinary function definitions, fixed-width 8–64 bit
+integers, bool, void, and the unused char** entry argument are in scope. Names
+resolve to stable binding/function IDs; lexical scopes retire active bindings
+without removing typed records. Initializers establish new names after checking.
+Meta integer computation is bounded to +/- u64::max, with u64 magnitude
+multiply/divide/remainder, and exact contextual representability. Inferred
+locals require concrete types. Unsupported semantics and parse errors remain
+separate from invalid programs. No implicit promotions, no general pointer or
+class handling, no cross-unit imports/overloads, and no runtime safety claim.
+Flow checking visits both branches and unreachable ordinary statements;
+completion recognizes only literal true/false (possibly parenthesized).
+
+The separate selfhost_checker manifest groups native proofs with the actual
+check runner and separate bootstrap fixture targets. This checkpoint has the
+initial full implementation, integrated on postfix parser revision edacff4. The exact 66f56fe Linux bootstrap built
+it successfully after an explicit identifier import and correcting a const
+receiver call. CRUCIBLE_CHECK=1 passed all six grouped proofs: reusable_typed_owner,
+exact_integer_context, identities_and_mutation, completion, omitted_and_invalid,
+and bounded_left_deep_expression. The ordinary executable launch exits zero
+without invoking tests. Independent bootstrap batch checking accepted the same
+ordinary.cb fixture and rejected type_mismatch.cb (CAT1006, line 3 column 12,
+expected i32, got i16). The integrated native proof reads the same fixture bytes and independently
+locates the return token span, asserting expected signed_32, actual signed_16
+and the precise five-byte designation extent. New parser forms this_expression,
+member_access, subscript and marked_call are explicitly unsupported by the
+checker and are covered by the existing omitted-and-invalid proof group. No C++ compiler rebuild was needed. Windows execution is unverified.
+The checker is not wired into the default driver or compiler.

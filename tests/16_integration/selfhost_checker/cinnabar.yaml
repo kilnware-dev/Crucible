@@ -1,0 +1,40 @@
+version: "2026.12"
+project:
+  name: NativeCheckerProof
+defaults:
+  platform: host
+  profile: checks
+platforms:
+  host:
+    triple: host
+    inherit-target-types: true
+  linux:
+    triple: x86_64-unknown-linux-gnu
+    types:
+      - std::platform::Linux
+  windows:
+    triple: x86_64-pc-windows-msvc
+    types:
+      - std::platform::Windows
+profiles:
+  checks:
+    optimization: O0
+    tests: true
+targets:
+  clib:
+    type: interface
+    entry: ../../../libs/clib/main.cb
+  std:
+    type: static
+    entry: ../../../libs/std/main.cb
+  checker_proof:
+    type: executable
+    entry: main.cb
+    source-paths:
+      - ../../../src
+  ordinary:
+    type: executable
+    entry: fixtures/ordinary.cb
+  type_mismatch:
+    type: executable
+    entry: fixtures/type_mismatch.cb

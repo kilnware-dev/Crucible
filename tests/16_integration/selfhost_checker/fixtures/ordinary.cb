@@ -1,0 +1,18 @@
+fn main(i32 argc, char** argv) -> i32 {
+    i32 default_value;
+    i32 value = recurse(argc);
+    {
+        var value = default_value;
+        discard value;
+    }
+    u08 folded = 200 + 100 - 100;
+    discard folded;
+    return recurse(value);
+}
+
+fn recurse(i32 value) -> i32 {
+    if (value == 0) {
+        return 0;
+    }
+    return recurse(value - 1);
+}
