@@ -27,3 +27,32 @@ must be tested before promotion. No claims of actual acceleration yet.
 New handwritten files are below 500 lines. Existing oversized shell,
 coordinator and LSP implementation/harness files receive only small hooks;
 their broader coherent decomposition is separate.
+
+Linux source verification of exact combined source 53f0286 (f3cadd77):
+One 83-action compiler build on LLVM 22.1.8/GCC14.2 host Debug -O0 -g0
+linked successfully. Compiler SHA256
+4488104cfeaaf82755f75537ce45d836d46e9654fce1724a710a71337f6f4350.
+Only test sources and test registration differ in this follow-up.
+
+Actual native 62-file in-process private preparation test: 93 assertions,
+generated native app exit 0 then edited app exit 2. Cold build+execution
+171.530ms wall (169.208ms compiler; lex 62.016ms, preprocessing 59.160ms
+overlapping, native codegen 12.968ms, link 24.406ms). One-line edited
+semantic pass 11.363ms wall (8.555ms compiler; lex/parse one file,
+61 final token and syntax hits, 62 AST files built). After the intentional
+300ms idle delay, private native emission 57.561ms wall (45.928ms compiler;
+lex 0.227ms, preprocessing 0.540ms overlapping, parse zero, 62 syntax hits,
+AST 1.276ms, codegen 12.767ms, linking 25.450ms). Exact same-revision cached
+request 0.580ms wall, request plus real process exit 1.554ms. No extra
+emission: artifact_requests stayed 2, artifact_cache_hits incremented 1.
+No public executable generated; invalid edit rejected, no stale result.
+The separate observer-only 62-file test verifies counters with a marker
+emitter; its timings do not measure LLVM or native linking.
+
+Full Catch2: 88/88 test cases, 131590 assertions. All nine manifest batch
+groups passed, and the exact native direct f-string, C variadic promotions,
+and portable-file witnesses each passed. The one actual --editor launch
+was blocked at socket creation (Operation not permitted, exit 2).
+Native in-process proof is not the Windows named-pipe or Visual Studio
+F5-to-first-marker result, and the 62-file synthetic timing is not a
+general production speedup. The full actual LSP/VSIX gate remains pending.

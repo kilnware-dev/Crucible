@@ -6,6 +6,7 @@
 #include <chrono>
 #include <atomic>
 #include <fstream>
+#include <iostream>
 #include <random>
 #include <thread>
 
@@ -430,6 +431,9 @@ TEST_CASE("Daemon statistics distinguish a 62-file build, one-line edit, and cac
     REQUIRE(pass != std::string::npos);
     REQUIRE(cached.fields[7].substr(cached.fields[7].find("Last completed pass")) == edited.fields[7].substr(pass));
     REQUIRE(test_emissions == 2);
+    std::cout << "62-file observer (no native LLVM/link) cold:\n" << cold.fields[7]
+              << "62-file observer edited:\n" << edited.fields[7]
+              << "62-file observer cached:\n" << cached.fields[7];
 }
 
 TEST_CASE("Closed editor buffers do not exhaust the active document limit") {
