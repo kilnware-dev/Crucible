@@ -9,7 +9,11 @@ export namespace clib {
     meta const i32 CLOCK_MONOTONIC = 1;
 
     extern "C" {
+        fn open(char* path, i32 flags, ...) -> i32;
+        fn read(i32 fd, mut void* buffer, usize count) -> i64;
         fn write(i32 fd, void* buffer, usize count) -> i64;
+        fn lseek(i32 fd, i64 offset, i32 origin) -> i64;
+        fn close(i32 fd) -> discard i32;
         fn __errno_location() -> mut i32*;
         fn aligned_alloc(usize alignment, usize size) -> mut void*;
         fn clock_gettime(i32 clock, mut timespec* result) -> i32;

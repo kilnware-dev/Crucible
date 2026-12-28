@@ -14,32 +14,26 @@ run = { exit = 0 }
 
 [readonly]
 source = "readonly.cb"
-platforms = ["win32"]
 reject = "CAT1006"
 
 [writeonly]
 source = "writeonly.cb"
-platforms = ["win32"]
 reject = "CAT1006"
 
 [readonly_sink]
 source = "readonly_sink.cb"
-platforms = ["win32"]
 reject = "CAT1009"
 
 [writeonly_source]
 source = "writeonly_source.cb"
-platforms = ["win32"]
 reject = "CAT1009"
 
 [no_access]
 source = "no_access.cb"
-platforms = ["win32"]
 reject = "CAT1006"
 
 [truncate_readonly]
 source = "truncate_readonly.cb"
-platforms = ["win32"]
 reject = "CAT1006"
 
 [arguments_missing_descriptor]
@@ -65,13 +59,11 @@ run = { exit = 0 }
 [print_file]
 basis = "implementation"
 source = "print_file.cb"
-platforms = ["win32"]
 run = { exit = 0 }
 
 [file_text_reject]
 basis = "implementation"
 source = "file_text_reject.cb"
-platforms = ["win32"]
 reject = "CAT1006"
 
 [print_destination_reject]
@@ -96,3 +88,8 @@ reject = "CAT1006"
 basis = "implementation"
 source = "writer_sinks.cb"
 run = { exit = 0, stdout = "direct:ok!\n", stderr = "error:ok\n" }
+
+[portable_file]
+basis = "implementation"
+source = "portable_file.cb"
+run = { exit = 0 }

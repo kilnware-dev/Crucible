@@ -55,12 +55,15 @@ namespace std::fs {
     class file {
       public:
         // A path is a length-bounded UTF-8 string; invalid sequences are rejected.
-        fn file(string_view path) ! invalid_path | not_found | permission_denied | interrupted | resource_exhausted | error | allocation_failure | overflow {
+        fn file(string_view path) !
+            invalid_path | not_found | permission_denied | interrupted | resource_exhausted | error | allocation_failure | overflow
+            : this.handle = closed_native_file() {
             // Native paths are terminated, so an embedded zero would open a
             // different resource from the one the caller supplied.
             for (usize index = 0; index < path.size(); ++index) {
-                if (path.data()[index] == '\0')
+                if (path.data()[index] == '\0') {
                     raise invalid_path(path, "embedded zero");
+                }
             }
             mut string& destination = this.resource;
             @destination.assign(path.data(), path.size()) ?? {
@@ -80,14 +83,14 @@ namespace std::fs {
         requires readable<flags>
         fn read(mut this, mut std::byte* buffer, usize count) -> usize ! not_found | permission_denied | interrupted | resource_exhausted | error | allocation_failure | overflow {
             if (count == 0) { return 0; }
-            if (this.handle == nullptr) { raise closed_file_error("Read", string_view(this.resource)); }
+            if (!native_file_is_open(this.handle)) { raise closed_file_error("Read", string_view(this.resource)); }
             return read_native_file(this.handle, (mut void*)buffer, count, string_view(this.resource));
         }
 
         requires writable<flags>
         fn write(mut this, std::byte* buffer, usize count) -> usize ! not_found | permission_denied | interrupted | resource_exhausted | error | allocation_failure | overflow {
             if (count == 0) { return 0; }
-            if (this.handle == nullptr) { raise closed_file_error("Write", string_view(this.resource)); }
+            if (!native_file_is_open(this.handle)) { raise closed_file_error("Write", string_view(this.resource)); }
             return write_native_file(this.handle, (void*)buffer, count, string_view(this.resource));
         }
 
@@ -96,26 +99,26 @@ namespace std::fs {
         requires writable<flags>
         fn write_bytes(mut this, void* buffer, usize count) -> usize | std::io::write_failure {
             if (count == 0) { return (usize)0; }
-            if (this.handle == nullptr) { return std::io::write_failure(std::io::write_failure_kind::closed, 0, 0); }
+            if (!native_file_is_open(this.handle)) { return std::io::write_failure(std::io::write_failure_kind::closed, 0, 0); }
             return transfer_native_write(this.handle, buffer, count) ?? usize;
         }
 
         // Absolute offset, in bytes from the beginning of the file.
         fn seek(mut this, usize offset) ! not_found | permission_denied | interrupted | resource_exhausted | error | allocation_failure | overflow {
-            if (this.handle == nullptr) { raise closed_file_error("Seek", string_view(this.resource)); }
+            if (!native_file_is_open(this.handle)) { raise closed_file_error("Seek", string_view(this.resource)); }
             seek_native_file(this.handle, offset, string_view(this.resource));
         }
 
         // The owned handle is released at most once. Explicit close is idempotent.
         fn close(mut this) {
-            if (this.handle == nullptr) { return; }
-            mut void* handle = this.handle;
-            this.handle = nullptr;
+            if (!native_file_is_open(this.handle)) { return; }
+            native_file_handle handle = this.handle;
+            this.handle = closed_native_file();
             close_native_file(handle);
         }
 
       private:
-        mut void* handle;
+        native_file_handle handle;
         // Metadata, owned because a borrowed caller view may expire before an I/O failure.
         string resource;
     }

@@ -1,0 +1,20 @@
+Portable std::fs::file source checkpoint (unverified).
+
+Linux now uses an owned native descriptor, with -1 as the closed sentinel
+and descriptor zero explicitly valid. The C ABI open declaration is truly
+variadic; its mode argument is a typed u32 with permissions 0666 filtered
+by the process umask. O_CLOEXEC avoids accidental inheritance. Open mode
+selection preserves existing files unless truncate is explicitly requested.
+Read and seek are single POSIX operations. Typed byte writes use the same
+checked transfer as console output. Errno is captured before other calls.
+Close clears the owner first and does not retry EINTR on Linux.
+
+The existing Windows HANDLE implementation remains behind the same private
+platform API. The common file class owns its resource name and its native
+handle; there is no OS-specific wrapper in the compiler. The single native
+driver source reader uses std::fs::file on both targets, with the original
+source byte and diagnostic semantics.
+
+New portable fixture and existing file concept/sink/print rejection cases
+cover the common API. Native Linux file, driver and Windows regression
+acceptance are pending at this source checkpoint.
