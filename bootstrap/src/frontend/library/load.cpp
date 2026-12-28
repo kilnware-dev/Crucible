@@ -61,9 +61,12 @@ core::Result<void> load(const Search& search, const Read& read, SourceFileTable&
         std::map<std::string, std::map<std::string, SourceFile::EditorLocation>> contract_modules;
         auto contract_interface = [&](const std::string& name, const std::filesystem::path& entry,
                                     const ProjectSource* project, const Search& scope) {
+            auto defines = project ? project->defines : scope.defines;
+            // Source-only contracts/providers have no test-enabled artifact of
+            // their own. Never inherit a consumer's private test sources.
+            if (!project) select_test_build(defines, false);
             SourceFileTable files{sources.identifier_table(), read,
-                project ? project->frontends : std::map<std::string, std::string>{},
-                project ? project->defines : scope.defines};
+                project ? project->frontends : std::map<std::string, std::string>{}, std::move(defines)};
             core::Diagnostics diagnostics;
             files.collect_semantic = sources.collect_semantic;
             files.lexical_caches = sources.lexical_caches;

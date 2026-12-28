@@ -479,6 +479,7 @@ public:
                 if (!frontend::library::valid_library_name(target_name(id)))throw std::runtime_error("library target name must be a Cinnabar identifier");
                 settings.library_name = target_name(id);
             }
+            frontend::select_test_build(settings.defines, settings.tests == true);
             auto p = std::make_unique<Project>(std::move(settings), emitter, next(), kind);
             auto& inserted = *projects.emplace(id, std::move(p)).first->second;
             auto reply = describe(m.id, inserted); reply.fields[0] = "0"; return reply;

@@ -8,6 +8,15 @@
 
 namespace frontend {
 using GlobalDefines = std::set<std::string>;
+
+// Tool-owned build marker in the existing type-only dependency environment.
+// A manifest type cannot override the effective test profile.
+inline constexpr char test_build_type[] = "std::build::Tests";
+inline void select_test_build(GlobalDefines& defines, bool enabled) {
+    defines.erase(test_build_type);
+    if (enabled) defines.emplace(test_build_type);
+}
+
 inline bool valid_define(std::string_view s) {
     auto alpha = [](char c) { return (c >= 'a'&&c <= 'z') || (c >= 'A'&&c <= 'Z') || c == '_'; };
     return !s.empty() && alpha(s.front()) && std::all_of(s.begin() + 1, s.end(), [&](char c) { return alpha(c) || (c >= '0'&&c <= '9'); });

@@ -177,16 +177,25 @@ if native:
         (root / "cinnabar.yaml").write_text(
             'version: "2026.12"\nprofiles:\n  debug:\n    optimization: O0\n    tests: true\n'
             '  release:\n    optimization: O2\n    tests: false\n'
+            '  optimized_checks:\n    optimization: O2\n    tests: true\n'
+            'platforms:\n  host:\n    triple: host\n    types:\n      - std::build::Tests\n'
             'targets:\n  lib:\n    type: shared\n    entry: library.cb\n'
         )
         source = root / "library.cb"
         good_library = '''
 export extern "C" fn answer() -> i32 { return 7; }
-#["test"] fn passes() -> bool { return answer() == 7; }
+meta if (concept { typename std::build::Tests; }) { include "checks.cb"; }
+'''
+        checks = root / "checks.cb"
+        good_checks = '''
+export extern "C" fn test_only_mock() -> i32 { return 7; }
+fn private_helper() -> i32 { return test_only_mock(); }
+#["test"] fn passes() -> bool { return private_helper() == 7; }
 #["test"] fn fails() -> bool { return false; }
 #["test"] fn after_failure() -> bool { return true; }
 '''
         source.write_text(good_library)
+        checks.write_text(good_checks)
         extension = ".dll" if os.name == "nt" else ".so"
         with Shell([str(exe)], root, 30) as shell:
             assert STATUS.findall(shell.complete("build", "lib"))[-1] == b"Build succeeded"
@@ -202,24 +211,31 @@ export extern "C" fn answer() -> i32 { return 7; }
                 rb"artifact_requests=(\d+)", after).group(1), (before, after)
             import subprocess
             query = ('import ctypes,sys; lib=ctypes.CDLL(sys.argv[1]); '
-                     'assert lib.answer()==7; assert hasattr(lib,"__crucible_library_tests_v1")')
+                     'assert lib.answer()==7; assert hasattr(lib,"__crucible_library_tests_v1"); assert lib.test_only_mock()==7')
             ordinary = subprocess.run([sys.executable, "-c", query, str(binary)], capture_output=True, timeout=30)
             assert ordinary.returncode == 0 and b"PASS passes" not in ordinary.stdout, ordinary
             # A native process failure is confined to the child; the shell
             # remains usable and can build/run a repaired library afterwards.
-            source.write_text(good_library + '\nextern "C" fn abort();\n#["test"] fn crashes() -> bool { abort(); return true; }\n')
+            checks.write_text(good_checks + '\nextern "C" fn abort();\n#["test"] fn crashes() -> bool { abort(); return true; }\n')
             assert STATUS.findall(shell.complete("build", "lib"))[-1] == b"Build succeeded"
             crashed = shell.command("run --tests lib")
             assert b"Process exited with code" in crashed and b"Process exited with code 0" not in crashed, crashed
             assert b"PASS crashes" not in crashed, crashed
             # Current diagnostics must not cause previously built tests to run.
-            source.write_text(good_library + '\nfn incompatible( -> void {}\n')
+            checks.write_text(good_checks + '\nfn incompatible( -> void {}\n')
             assert STATUS.findall(shell.complete("build", "lib"))[-1] == b"Build failed"
             error_offset = len(shell.error())
             stale = shell.command("run --tests lib")
             assert b"PASS passes" not in stale and b"Process exited with code" not in stale, stale
             assert b"shared test artifact is not ready" in shell.error()[error_offset:]
-            source.write_text(good_library)
+            checks.write_text(good_checks)
+            shell.command("profile optimized_checks")
+            assert STATUS.findall(shell.complete("build", "lib"))[-1] == b"Build succeeded"
+            checked = shell.command("run --tests lib")
+            assert b"PASS passes" in checked and b"FAIL fails" in checked and b"Process exited with code 1" in checked, checked
+            # Even a manually provided target marker cannot enable test sources
+            # in a disabled profile; the missing module is never registered.
+            checks.unlink()
             shell.command("profile release")
             assert STATUS.findall(shell.complete("build", "lib"))[-1] == b"Build succeeded"
             disabled = shell.command("run --tests lib")
@@ -229,6 +245,31 @@ export extern "C" fn answer() -> i32 { return 7; }
             # Windows DLL and interfere with cleanup of the work directory.
             import subprocess
             query = ('import ctypes,sys; lib=ctypes.CDLL(sys.argv[1]); '
-                     'assert lib.answer()==7; assert not hasattr(lib,"__crucible_library_tests_v1")')
+                     'assert lib.answer()==7; assert not hasattr(lib,"__crucible_library_tests_v1"); assert not hasattr(lib,"test_only_mock")')
             assert subprocess.run([sys.executable, "-c", query, str(release)], timeout=30).returncode == 0
+            assert shell.finish().returncode == 0
+
+# A source-only imported contract must not inherit the consumer's tool-owned
+# test marker. This deliberately leaves its private test source nonexistent.
+if native:
+    with tempfile.TemporaryDirectory(prefix="crucible-test-marker-import-") as directory:
+        root = pathlib.Path(directory)
+        (root / "cinnabar.yaml").write_text(
+            'version: "2026.12"\nprofiles:\n  debug:\n    optimization: O0\n    tests: true\n'
+            'targets:\n  app:\n    type: executable\n    entry: app.cb\n'
+            '  dependency:\n    type: library-interface\n    entry: dependency.cb\n'
+        )
+        (root / "dependency.cb").write_text(
+            'module dependency { export fn answer() -> i32 { return 7; } }\n'
+            'meta if (concept { typename std::build::Tests; }) { include "missing_test_source.cb"; }\n'
+        )
+        (root / "app.cb").write_text(
+            'include <dependency>; import <dependency>;\n'
+            '#["test"] fn passes() -> bool { return answer() == 7; }\n'
+            'fn main(i32 argc, char** argv) -> i32 { return answer(); }\n'
+        )
+        with Shell([str(exe)], root, 30) as shell:
+            success(shell, "build")
+            checked = shell.command("run --tests app")
+            assert b"PASS passes" in checked and b"Process exited with code 0" in checked, checked
             assert shell.finish().returncode == 0

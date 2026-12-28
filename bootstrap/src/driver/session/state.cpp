@@ -49,6 +49,7 @@ RevisionID CompilationSession::open_project(ProjectSettings settings) {
         const auto os = core::target_os_define(triple);
         if (!os.empty()) settings.defines.emplace(os);
     }
+    frontend::select_test_build(settings.defines, settings.tests == true);
     if (settings.target.triple != "host") settings.target.triple = triple.str();
     settings.entry = frontend::SourceFileTable::canonicalize(settings.entry);
     for (auto& directory : settings.source_paths)

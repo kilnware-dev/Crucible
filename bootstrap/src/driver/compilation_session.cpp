@@ -37,6 +37,11 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     const auto triple = core::resolve_target_triple(project->target.triple);
     const bool foreign_target = !core::native_target_matches(triple);
     const auto requested_target = request.artifact ? request.artifact : request.validation_target;
+    if (project->tests == true && requested_target && *requested_target != backend::ArtifactKind::executable &&
+        *requested_target != backend::ArtifactKind::shared_library) {
+        result.message = "embedded tests require an executable or shared library target";
+        return result;
+    }
     const bool explicit_linux_link = project->linux_link && requested_target == backend::ArtifactKind::executable;
     if (foreign_target || project->linux_link) {
         if (requested_target && *requested_target != backend::ArtifactKind::object &&

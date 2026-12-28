@@ -92,6 +92,10 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
     std::function<void()> configuration_changed;
     std::function<void()> build_progress;
     const auto announce_configuration = [&] { if (configuration_changed) configuration_changed(); };
+    const auto tests_enabled = [&](backend::ArtifactKind kind) {
+        return (kind == backend::ArtifactKind::executable || kind == backend::ArtifactKind::shared_library) &&
+            manifest.profile_tests.contains(profile) && manifest.profile_tests.at(profile);
+    };
     const auto request = [&](std::vector<std::string> fields) {
         const auto command = fields.front();
         auto reply = coordinator.handle({random_id(), std::move(fields)});
@@ -241,6 +245,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                 auto defines = frontend::native_defines();
                 const auto& extra = manifest.platforms.at(platform).defines; defines.insert(extra.begin(), extra.end());
                 const auto& types = manifest.platforms.at(platform).types; defines.insert(types.begin(), types.end());
+                frontend::select_test_build(defines, tests_enabled(target.kind));
                 search.defines = defines;
                 search.current_library = library_target(name) ? target_name(name) : std::string{};
                 frontend::SourceFileTable files{identifiers, read, manifest.frontends, std::move(defines)}; core::Diagnostics diagnostics;
