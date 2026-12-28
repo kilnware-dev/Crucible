@@ -1,0 +1,10 @@
+cmake_minimum_required(VERSION 3.25)
+project(CrucibleWindowsAbiSmoke LANGUAGES C CXX)
+
+find_package(LLVM 22.1.8 EXACT CONFIG REQUIRED)
+find_package(LLD CONFIG REQUIRED)
+find_package(Threads REQUIRED)
+add_executable(abi-smoke smoke.cpp)
+target_compile_features(abi-smoke PRIVATE cxx_std_23)
+target_include_directories(abi-smoke SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
+target_link_libraries(abi-smoke PRIVATE LLVMCore LLVMSupport lldCOFF lldCommon Threads::Threads)

@@ -1,0 +1,124 @@
+Windows cross-build WIP (Linux x86_64 -> Windows x86_64)
+
+This is a pinned Windows cross-build setup and an experimental ABI route.
+The scripts do not alter the regular Windows toolchain, run Windows binaries,
+or install anything on a Windows machine. The preparation script and fresh
+CMake ABI smoke build succeeded with
+these input versions; re-running preparation verified the cached hashes
+and left the prepared directory intact. Wine could not execute a program
+in the cloud sandbox because local IPC was unavailable. Native runtime
+validation was subsequently completed separately on Windows (below).
+
+Inputs: official llvm-mingw 20260616 UCRT Ubuntu 22.04 x86_64 release, clang
+22.1.8; official MSYS2 clang64 LLVM/LLD 22.1.8-4, libc++/libunwind 22.1.8-3,
+zlib 1.4-3, zstd 1.6.0-1. Exact download URLs and SHA256 pins are in
+bootstrap/cross/windows/prepare.sh. The script downloads only to a caller-
+owned directory, verifies hashes before extraction, and never invokes
+system installation or Wine. Keep about 7 GiB free before preparing.
+The distributions contain license texts; preserve their notices in any
+redistribution (LLVM Apache-2.0 with LLVM exception, MinGW-w64 runtime and
+headers with their respective notices, zlib and zstd licenses). Do not
+redistribute MSVC or Windows SDK files.
+
+From the repo root, with bash, curl, GNU tar, xz, zstd, CMake >= 3.25,
+Ninja and coreutils installed on the Linux host:
+
+  cross_root="$(realpath -m ./windows-cross-inputs)"
+  bootstrap/cross/windows/prepare.sh "$cross_root"
+  cmake -S bootstrap/cross/windows/abi-smoke -B "$cross_root/smoke-build" \
+      -G Ninja -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_TOOLCHAIN_FILE="$PWD/bootstrap/cross/windows/toolchain.cmake" \
+      -DCRUCIBLE_WINDOWS_CROSS_ROOT="$cross_root"
+  cmake --build "$cross_root/smoke-build" --parallel 2
+  "$cross_root/toolchain/bin/llvm-readobj" --file-headers --coff-imports \
+      "$cross_root/smoke-build/abi-smoke.exe"
+  sha256sum "$cross_root/smoke-build/abi-smoke.exe"
+
+Use a build directory outside the checkout if preferred; do not commit
+downloaded packages, extracted toolchains or binary output. The wrapper
+reuses the existing Windows toolchain and adds the versioned clang64 target
+prefix. It forces the matching MSYS2 libc++ headers and static runtimes;
+do not allow the llvm-mingw driver's default C++ runtime to mix with these
+libraries. The MSYS2 LLVM and LLD archives are Windows-target code, not
+Linux libraries. LLVM22's Windows clang64 exported LLD COFF target links
+many LLVM target libraries, so even this smoke can exceed 150 MB.
+
+Link-only verification: the clang 22.1.8 driver linked the executable
+against target-prefix LLVM/LLD, static libc++/libc++abi/libunwind, zlib and
+zstd. The smoke was PE32+ AMD64 (153570816 bytes), importing only system
+Windows and UCRT DLLs; no Linux libraries appeared in the link command.
+The observed SHA256 was
+9538df6749066e8fb747be1d30e980dbc1900f864f046e3478bb7feb030458e2
+(the hash of one build, not a reproducibility guarantee across paths).
+
+Acceptance: inspect PE32+ AMD64 and imports only expected system/UCRT DLLs.
+Native Windows ABI smoke PASSED. The exact wrapper-default executable
+from checkpoint 48c6ddcf19a905364c51f205b34650260f01416a, size 153570816
+bytes, and SHA256
+77523a8d535932f4cecc6022294cfc3023becc5edd0e5453df21d585dcb730b4
+was transferred and hash-checked on Windows x64, then executed in an isolated
+temporary folder with a 60-second timeout. It returned 0, stdout was
+"abi-smoke: passed", stderr contained nothing. This exercises LLVM C++
+strings, module APIs, threading, C++ exceptions and the in-process LLD COFF
+API; it does not prove all compiler APIs or generated application linking.
+The temporary files were removed. The scripts do not run this test automatically.
+
+Full compiler build: the header-only CLI11, nlohmann_json and magic_enum
+inputs are supplied as Architecture: all packages from the signed Debian
+trixie snapshot (2026-12-21), exact paths and hashes in prepare-headers.sh.
+They expose INTERFACE CMake targets only; no native Linux libraries are
+linked. The following commands use an explicit pristine source checkout,
+source revision, prepared inputs and independent build/cache directories.
+Use host CMake and Ninja, not a Linux LLVM installation. The compiler build
+scripts cap parallelism at two and leave source unchanged.
+
+  header_root="$(realpath -m ./windows-header-inputs)"
+  bootstrap/cross/windows/prepare-headers.sh "$header_root"
+  bootstrap/cross/windows/build.sh \
+      ec4a137ea35f4fb11baf4003dd316d80e8112d10 \
+      /absolute/path/to/clean/crucible-checkout "$cross_root" \
+      "$header_root/prefix" /absolute/path/to/isolated/build
+
+The source revision can be replaced with another exact reviewed commit.
+The compiler is built Release (-O2 -DNDEBUG), without C++ Catch2 tests or
+ASAN. The native integration test is a separate gate.
+Generated Windows applications currently target MSVC and require the user's
+legitimately installed Windows SDK and MSVC runtime libraries; a MinGW
+host executable does not eliminate that requirement. A deployed compiler
+needs all three provider trees relative to the compiler executable
+(libraries/std, libraries/clib, libraries/windows; std uses windows on the
+Win32 platform), plus Windows llvm-lib.exe available on PATH. Do not copy SDK contents into an installation. Native --version,
+manifest and hello-world compile/link/run remain unverified.
+
+Full compiler cross-build PASSED for pristine
+ec4a137ea35f4fb11baf4003dd316d80e8112d10: all 80 compile/link steps completed.
+The build script reused the same cache and performed no unnecessary work,
+preserving the executable hash. The header preparation script verified and
+extracted cached pinned packages; an idempotent rerun and content comparison
+with the isolated build prefix passed. Wrong source revision and build
+directory within a source tree are rejected.
+
+The compiler executable was PE32+ AMD64, 158922240 bytes, SHA256
+41045f0e2e0dfd7e4e72753adcd9c5aff453af463f014898d561ed5a98fa8d32
+The link command used 186 Windows-target static archives, including static
+zlib and zstd, and the pinned libc++/libc++abi/libunwind; no Linux archives.
+Imports are only Windows/UCRT system libraries.
+
+The private candidate transfer bundle contains:
+  bin/crucible.exe
+  bin/llvm-lib.exe (44911104 bytes, SHA256
+      b24d08225351ae3f9fbcbf9418f884dff51b96b25c7ef0953d284af98e43e275)
+  bin/libraries/{std,clib,windows}/ from the same source revision
+  bin/licenses/ (15 dependency and runtime notices)
+  BUILD-INFO.txt, MANIFEST.sha256 (70 file hashes)
+The bundle was independently extracted, every listed file hash verified,
+and contents compared to the original. Its size was 56107943 bytes and
+SHA256 1428b474954251c6bfdb3a83b2fa71c239bdda78d2a9f99849677359ed1bc258.
+No MSVC/Windows SDK files are bundled. These are hashes of this particular
+build, not guarantees of identical hashes across all build paths.
+
+Next: verify this or the selected updated compiler in isolated Windows
+scratch: --version, real generated application compile/link/run, local
+static dependency and provider resolution, and a debug profile PDB with the
+installed SDK. Do not install or update PATH until the exact integrated
+compiler revision and managed artifacts are reviewed.
