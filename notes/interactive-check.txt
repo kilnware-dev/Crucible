@@ -1,0 +1,31 @@
+Interactive check target (Stage A, unverified source checkpoint)
+===============================================================
+
+Interactive check builds and runs the selected native executable/shared
+library's registered tests in a test-enabled profile. Batch check, internal
+await-check and semantic editor/MCP requests remain compilation-only.
+Disabled/nonrunnable targets explicitly retain semantic checking, without
+claiming execution. Existing run --tests remains the ready-artifact launch.
+
+Extracted ordered target preparation from the batch driver: native
+prerequisite publication, newly discovered CBI dependency refresh, source
+contract validation and existing manifest/dependency revision fences remain
+shared. A selected artifact is rechecked immediately before test launch.
+The workspace mutex is retained through OS process creation via a narrow
+start callback and released before waiting for the child; existing runtime
+test selection and process exit codes are unchanged. Shared-library child
+loads its selected library after spawn, as before; no claim that live
+dependency updates during execution are hermetic. Failed or cancelled
+preparation never launches a previously published executable/library.
+
+Integration fixture additions exercise first check without manual build,
+selected-target check without an argument, repeated cached executable/shared
+checks, source changes and stale rejection, zero discovered tests, disabled
+profile and cross-target rejection, plus imported source contract. Existing
+Boolean test fixture is retained pending Stage B, which changes the
+registered function contract to void completion/typed raised failure and
+requires coordinated source migration.
+
+UNVERIFIED: no native compiler build/test is claimed for this checkpoint.
+The staged A+B implementation will be verified together to avoid unnecessary
+full bootstrap rebuilds. No production main or installed compiler change.

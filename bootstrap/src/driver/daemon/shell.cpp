@@ -350,14 +350,17 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         if (command.empty())continue;
         if (command == "exit" || command == "quit")break;
         std::filesystem::path run_path;
-        bool inline_run = false, test_run = false, library_test_run = false;
+        bool inline_run = false, test_run = false, library_test_run = false, check_run = false;
+        // Hold the workspace revision/publication fence through successful
+        // process creation, not while waiting for the test process.
+        std::unique_lock<std::mutex> check_launch_lock;
         if (command == "run" && target == "--tests") { inline_run = true; test_run = true; target = extra; extra.clear(); }
         if (command == "run"&&target == "--inline") { inline_run = true; target = extra; extra.clear(); }
 #ifndef _WIN32
         inline_run = true;
 #endif
         {
-            std::lock_guard lock(mutex);
+            std::unique_lock lock(mutex);
             try {
                 if (!extra.empty())throw std::runtime_error("expected a command and optional target name");
                 if (command == "help") { help(); continue; }
@@ -419,42 +422,68 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                     continue;
                 }
                 open(target);
-                if (command == "run") {
+                if (command == "check" && tests_enabled(manifest, profile, manifest.targets.at(target).kind)) {
                     if (!core::native_target_matches(core::resolve_target_triple(manifest.platforms.at(platform).triple)))
                         throw std::runtime_error("cross-target execution is not supported");
-                    library_test_run = test_run && manifest.targets.at(target).kind == backend::ArtifactKind::shared_library;
-                    if (test_run && ((!library_test_run && manifest.targets.at(target).kind != backend::ArtifactKind::executable) ||
-                        !manifest.profile_tests.contains(profile) || !manifest.profile_tests.at(profile)))
-                        throw std::runtime_error("test execution requires an executable or shared library target and tests: true in the profile");
-                    refresh_order();
-                    for (const auto& dependency : dependency_order(target)) {
-                        if (dependency == target || source_contract(dependency)) continue;
-                        auto state = request({"artifact", dependency});
-                        if (state.fields[2] != "ready" || state.fields[0] != "0")
-                            throw std::runtime_error("dependency is not ready: " + dependency);
+                    check_run = test_run = inline_run = true;
+                    library_test_run = manifest.targets.at(target).kind == backend::ArtifactKind::shared_library;
+                    auto prepared = prepare_shell_target(manifest, manifest_snapshot, target, "build", graph,
+                        request, publish, invalidate_foreign);
+                    if (prepared.status != 0) {
+                        std::cout << "[crucible] Tests not run: target preparation failed\n";
+                        continue;
                     }
-                }
-                // The automated runner owns reporting for explicitly awaited targets.
-                // Background validation still publishes artifacts and reports dependencies.
-                if (command == "await-build" || command == "await-check") {
-                    explicit_waits.insert(target);
-                    command = command == "await-build" ? "build" : "check";
-                }
-                const auto operation = command == "build" ? "queue-build" : command == "check" ? "queue-check" : command;
-                auto result = request({library_test_run ? "artifact" : operation, target});
-                if (library_test_run && (result.fields[2] != "ready" || result.fields[0] != "0"))
-                    throw std::runtime_error("shared test artifact is not ready; build the target first");
-                if (explicit_waits.contains(target) && result.fields[2] == "cancelled") explicit_waits.erase(target);
-                if (explicit_waits.contains(target) && result.fields[2] == "ready") {
-                    if (result.fields[0] == "0" && !result.fields[5].empty()) publish(target, result);
-                    active.at(target) = result.fields[1];
-                    explicit_waits.erase(target);
-                }
-                if (command != "run" || result.fields[0] != "0")print(result, command == "stats");
-                if (command == "build" || command == "run") {
-                    auto published = publish(target, result);
-                    if (result.fields[2] == "ready")active.at(target) = result.fields[1];
-                    if (command == "run")run_path = std::move(published);
+                    // Refresh the selected artifact after the prerequisite
+                    // revision fence and before allowing the test process to
+                    // acquire the published image.
+                    auto current = request({"artifact", target});
+                    if (current.fields[2] != "ready" || current.fields[0] != "0" ||
+                        current.fields[1] != prepared.revision || current.fields[5].empty() ||
+                        prepared.artifact.empty())
+                        throw std::runtime_error("target inputs changed during check preparation");
+                    active.at(target) = current.fields[1];
+                    run_path = std::move(prepared.artifact);
+                    check_launch_lock = std::move(lock);
+                } else {
+                    if (command == "check")
+                        std::cout << "[crucible] Tests not enabled for this target and profile; semantic check only\n";
+                    if (command == "run") {
+                        if (!core::native_target_matches(core::resolve_target_triple(manifest.platforms.at(platform).triple)))
+                            throw std::runtime_error("cross-target execution is not supported");
+                        library_test_run = test_run && manifest.targets.at(target).kind == backend::ArtifactKind::shared_library;
+                        if (test_run && ((!library_test_run && manifest.targets.at(target).kind != backend::ArtifactKind::executable) ||
+                            !manifest.profile_tests.contains(profile) || !manifest.profile_tests.at(profile)))
+                            throw std::runtime_error("test execution requires an executable or shared library target and tests: true in the profile");
+                        refresh_order();
+                        for (const auto& dependency : dependency_order(target)) {
+                            if (dependency == target || source_contract(dependency)) continue;
+                            auto state = request({"artifact", dependency});
+                            if (state.fields[2] != "ready" || state.fields[0] != "0")
+                                throw std::runtime_error("dependency is not ready: " + dependency);
+                        }
+                    }
+                    // The automated runner owns reporting for explicitly awaited targets.
+                    // Background validation still publishes artifacts and reports dependencies.
+                    if (command == "await-build" || command == "await-check") {
+                        explicit_waits.insert(target);
+                        command = command == "await-build" ? "build" : "check";
+                    }
+                    const auto operation = command == "build" ? "queue-build" : command == "check" ? "queue-check" : command;
+                    auto result = request({library_test_run ? "artifact" : operation, target});
+                    if (library_test_run && (result.fields[2] != "ready" || result.fields[0] != "0"))
+                        throw std::runtime_error("shared test artifact is not ready; build the target first");
+                    if (explicit_waits.contains(target) && result.fields[2] == "cancelled") explicit_waits.erase(target);
+                    if (explicit_waits.contains(target) && result.fields[2] == "ready") {
+                        if (result.fields[0] == "0" && !result.fields[5].empty()) publish(target, result);
+                        active.at(target) = result.fields[1];
+                        explicit_waits.erase(target);
+                    }
+                    if (command != "run" || result.fields[0] != "0")print(result, command == "stats");
+                    if (command == "build" || command == "run") {
+                        auto published = publish(target, result);
+                        if (result.fields[2] == "ready")active.at(target) = result.fields[1];
+                        if (command == "run")run_path = std::move(published);
+                    }
                 }
             } catch (const std::exception& e) { std::cerr<<"Crucible: "<<e.what() << '\n'; }
         }
@@ -466,10 +495,30 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                 continue;
             }
 #endif
-            {std::lock_guard lock(mutex); inline_running = true; std::cout<<"\n--- Running "<<target<<" ---\n"<<std::flush;}
-            try { auto code = library_test_run ? execute_library_tests(run_path, std::filesystem::absolute(file).parent_path()) : test_run ? execute_tests(run_path) : execute(run_path); std::lock_guard lock(mutex); std::cout<<"\n\n----------------------------------------\n[crucible] Process exited with code "<<code<<"\n\n"; }
-            catch (const std::exception& e) { std::lock_guard lock(mutex); std::cerr<<"\n[crucible] "<<e.what() << '\n'; }
-            {std::lock_guard lock(mutex); inline_running = false; std::cout<<deferred.str(); deferred.str(""); deferred.clear();}
+            std::unique_lock<std::mutex> run_lock(mutex, std::defer_lock);
+            if (check_launch_lock.owns_lock()) run_lock = std::move(check_launch_lock);
+            else run_lock.lock();
+            inline_running = true;
+            std::cout << "\n--- " << (check_run ? "Testing " : "Running ") << target << " ---\n" << std::flush;
+            std::function<void()> started;
+            if (check_run) started = [&] { run_lock.unlock(); };
+            else run_lock.unlock();
+            const auto finish = [&] { if (!run_lock.owns_lock()) run_lock.lock(); };
+            try {
+                auto code = library_test_run ? execute_library_tests(run_path, std::filesystem::absolute(file).parent_path(), started) :
+                    test_run ? execute_tests(run_path, started) : execute(run_path);
+                finish();
+                std::cout << "\n\n----------------------------------------\n[crucible] Process exited with code " << code << "\n";
+                if (check_run) std::cout << "[crucible] " << (code == 0 ? "Check passed" : "Check failed") << "\n";
+                std::cout << '\n';
+            } catch (const std::exception& e) {
+                finish();
+                std::cerr << "\n[crucible] " << e.what() << '\n';
+            }
+            inline_running = false;
+            std::cout << deferred.str();
+            deferred.str("");
+            deferred.clear();
         }
     }
     mcp_thread.request_stop();

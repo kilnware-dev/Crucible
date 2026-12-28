@@ -114,8 +114,11 @@ if native:
         (root / "cinnabar.yaml").write_text(
             'version: "2026.12"\nprofiles:\n  debug:\n    optimization: O0\n    tests: true\n'
             '  release:\n    optimization: O2\n    tests: false\n'
-            'targets:\n  app:\n    entry: main.cb\n'
+            'platforms:\n  host:\n    triple: host\n  foreign:\n    triple: ' +
+            ('x86_64-pc-linux-gnu' if sys.platform == 'win32' else 'x86_64-pc-windows-msvc') + '\n'
+            'targets:\n  app:\n    entry: main.cb\n  empty:\n    entry: empty.cb\n'
         )
+        (root / "empty.cb").write_text('fn main(i32 argc, char** argv) -> i32 { return 91; }')
         (root / "main.cb").write_text('''
 extern "C" fn getenv(char* name) -> char*;
 #["test"]
@@ -134,8 +137,14 @@ fn main(i32 argc, char** argv) -> i32;
 fn main(i32 argc, char** argv) -> i32 { return helper::main(); }
 ''')
         with Shell([str(exe)], root, 30) as shell:
-            success(shell, "build")
+            # check itself prepares the target, with no preceding build.
+            first = shell.command("check app")
+            assert b"PASS passes" in first and b"FAIL sample::fails" in first, first
+            assert b"PASS runs_after_failure" in first and b"Process exited with code 1" in first, first
+            assert b"[crucible] Check failed" in first, first
             before = shell.command("stats app")
+            repeat = shell.command("check")  # selected target works without an argument
+            assert b"PASS passes" in repeat and b"Process exited with code 1" in repeat, repeat
             ordinary = shell.command("run --inline app")
             assert b"Process exited with code 7" in ordinary and b"PASS passes" not in ordinary, ordinary
             checked = shell.command("run --tests app")
@@ -155,7 +164,30 @@ fn main(i32 argc, char** argv) -> i32 { return helper::main(); }
             after = shell.command("stats app")
             assert re.search(rb"artifact_requests=(\d+)", before).group(1) == re.search(
                 rb"artifact_requests=(\d+)", after).group(1), (before, after)
+            # Current source failures must never launch previously published tests.
+            entry = root / "main.cb"
+            original = entry.read_text()
+            entry.write_text(original + '\nfn incompatible( -> void {}\n')
+            invalid = shell.command("check app")
+            assert b"Build failed" in invalid and b"Tests not run" in invalid, invalid
+            assert b"PASS passes" not in invalid and b"Process exited with code" not in invalid, invalid
+            entry.write_text(original.replace("fn runs_after_failure() -> bool { return true; }",
+                                             "fn runs_after_failure() -> bool { return false; }"))
+            changed = shell.command("check app")
+            assert b"FAIL runs_after_failure" in changed and b"PASS runs_after_failure" not in changed, changed
+            entry.write_text(original)
+            empty = shell.command("check empty")
+            assert b"No tests discovered" in empty and b"Process exited with code 0" in empty, empty
+            assert b"[crucible] Check passed" in empty and b"Process exited with code 91" not in empty, empty
+            shell.command("platform foreign")
+            error_offset = len(shell.error())
+            foreign = shell.command("check app")
+            assert b"cross-target execution is not supported" in shell.error()[error_offset:], foreign
+            assert b"Process exited with code" not in foreign, foreign
+            shell.command("platform host")
             shell.command("profile release")
+            semantic = shell.command("check app")
+            assert b"semantic check only" in semantic and b"Process exited with code" not in semantic, semantic
             success(shell, "build")
             error_offset = len(shell.error())
             disabled = shell.command("run --tests app")
@@ -198,8 +230,12 @@ fn private_helper() -> i32 { return test_only_mock(); }
         checks.write_text(good_checks)
         extension = ".dll" if os.name == "nt" else ".so"
         with Shell([str(exe)], root, 30) as shell:
-            assert STATUS.findall(shell.complete("build", "lib"))[-1] == b"Build succeeded"
+            first = shell.command("check lib")
+            assert b"PASS passes" in first and b"FAIL fails" in first and b"PASS after_failure" in first, first
+            assert b"Process exited with code 1" in first and b"[crucible] Check failed" in first, first
             before = shell.command("stats lib")
+            repeat = shell.command("check lib")
+            assert b"PASS passes" in repeat and b"Process exited with code 1" in repeat, repeat
             binary = root / ".build" / "debug" / ("lib" + extension)
             digest = hashlib.sha256(binary.read_bytes()).digest()
             checked = shell.command("run --tests lib")
@@ -228,6 +264,9 @@ fn private_helper() -> i32 { return test_only_mock(); }
             stale = shell.command("run --tests lib")
             assert b"PASS passes" not in stale and b"Process exited with code" not in stale, stale
             assert b"shared test artifact is not ready" in shell.error()[error_offset:]
+            stale_check = shell.command("check lib")
+            assert b"Build failed" in stale_check and b"Tests not run" in stale_check, stale_check
+            assert b"PASS passes" not in stale_check and b"Process exited with code" not in stale_check, stale_check
             checks.write_text(good_checks)
             shell.command("profile optimized_checks")
             assert STATUS.findall(shell.complete("build", "lib"))[-1] == b"Build succeeded"
@@ -269,7 +308,7 @@ if native:
             'fn main(i32 argc, char** argv) -> i32 { return answer(); }\n'
         )
         with Shell([str(exe)], root, 30) as shell:
-            success(shell, "build")
-            checked = shell.command("run --tests app")
+            checked = shell.command("check app")
             assert b"PASS passes" in checked and b"Process exited with code 0" in checked, checked
+            assert b"[crucible] Check passed" in checked, checked
             assert shell.finish().returncode == 0

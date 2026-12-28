@@ -4,9 +4,8 @@
 
 namespace driver::daemon {
 
-int run_shell_batch(const Manifest& manifest, const std::optional<std::string>& manifest_snapshot,
+ShellPreparedTarget prepare_shell_target(const Manifest& manifest, const std::optional<std::string>& manifest_snapshot,
     const std::string& selected, std::string_view operation, ShellDependencyGraph& graph,
-    const std::function<void()>& start_profile,
     const std::function<Message(std::vector<std::string>)>& request,
     const std::function<std::filesystem::path(const std::string&, const Message&)>& publish,
     const std::function<void(const std::string&)>& invalidate_foreign) {
@@ -15,7 +14,6 @@ int run_shell_batch(const Manifest& manifest, const std::optional<std::string>& 
             throw std::runtime_error("manifest changed during batch compilation");
     };
     ensure_manifest();
-    start_profile();
     std::map<std::string, std::string> built;
     for (;;) {
         graph.refresh();
@@ -36,7 +34,7 @@ int run_shell_batch(const Manifest& manifest, const std::optional<std::string>& 
                 invalidate_foreign(name);
                 std::cerr << "dependency build failed: " << name << '\n';
                 print(result);
-                return 2;
+                return {2};
             }
             ensure_manifest();
             if (publish(name, result).empty())
@@ -67,7 +65,7 @@ int run_shell_batch(const Manifest& manifest, const std::optional<std::string>& 
         if (result.fields[2] != "ready" || result.fields[0] != "0") {
             std::cerr << "dependency check failed: " << name << '\n';
             print(result);
-            return 2;
+            return {2};
         }
         checked_contracts.emplace(name, result.fields[1]);
     }
@@ -91,11 +89,27 @@ int run_shell_batch(const Manifest& manifest, const std::optional<std::string>& 
         if (state.fields[2] != "ready" || state.fields[0] != "0" || state.fields[1] != revision)
             throw std::runtime_error("dependency inputs changed during batch compilation: " + name);
     }
-    if (result.fields[2] != "ready") { print(result); return 3; }
+    if (result.fields[2] != "ready") { print(result); return {3}; }
     if (building && result.fields[0] != "0") invalidate_foreign(selected);
-    if (building && result.fields[0] == "0" && publish(selected, result).empty())
-        throw std::runtime_error("batch build produced no artifact");
-    return print(result);
+    std::filesystem::path artifact;
+    if (building && result.fields[0] == "0") {
+        artifact = publish(selected, result);
+        if (artifact.empty()) throw std::runtime_error("batch build produced no artifact");
+    }
+    return {print(result), std::move(artifact), result.fields[1]};
+}
+
+int run_shell_batch(const Manifest& manifest, const std::optional<std::string>& manifest_snapshot,
+    const std::string& selected, std::string_view operation, ShellDependencyGraph& graph,
+    const std::function<void()>& start_profile,
+    const std::function<Message(std::vector<std::string>)>& request,
+    const std::function<std::filesystem::path(const std::string&, const Message&)>& publish,
+    const std::function<void(const std::string&)>& invalidate_foreign) {
+    if (!manifest_snapshot || capture_manifest(manifest) != manifest_snapshot)
+        throw std::runtime_error("manifest changed during batch compilation");
+    start_profile();
+    return prepare_shell_target(manifest, manifest_snapshot, selected, operation, graph,
+        request, publish, invalidate_foreign).status;
 }
 
 } // namespace driver::daemon

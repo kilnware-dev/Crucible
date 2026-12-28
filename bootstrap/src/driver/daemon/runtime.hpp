@@ -1,6 +1,7 @@
 #pragma once
 
 #include "driver/daemon/coordinator.hpp"
+#include <functional>
 
 namespace driver::daemon {
 
@@ -10,8 +11,9 @@ int execute(const std::filesystem::path& path
     , std::wstring_view arguments = {}
 #endif
 );
-int execute_tests(const std::filesystem::path& path);
-int execute_library_tests(const std::filesystem::path& path, const std::filesystem::path& working_directory);
+int execute_tests(const std::filesystem::path& path, const std::function<void()>& started = {});
+int execute_library_tests(const std::filesystem::path& path, const std::filesystem::path& working_directory,
+    const std::function<void()>& started = {});
 #ifdef _WIN32
 void launch_console(const std::filesystem::path& path);
 #endif

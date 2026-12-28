@@ -91,7 +91,7 @@ int print(const Message& reply, bool detailed) {
     std::cout<<std::flush;
     return static_cast<int>(number(f[0]));
 }
-static int execute_with_mode(const std::filesystem::path& path, bool tests
+static int execute_with_mode(const std::filesystem::path& path, bool tests, const std::function<void()>& started
 #ifdef _WIN32
             , std::wstring_view arguments
 #endif
@@ -123,7 +123,9 @@ static int execute_with_mode(const std::filesystem::path& path, bool tests
     if (!CreateProcessW(path.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_UNICODE_ENVIRONMENT,
                         child_environment.data(), nullptr, &startup, &process))
         throw std::runtime_error("could not launch requested executable");
-    CloseHandle(process.hThread); WaitForSingleObject(process.hProcess, INFINITE);
+    CloseHandle(process.hThread);
+    if (started) started();
+    WaitForSingleObject(process.hProcess, INFINITE);
     DWORD code{}; GetExitCodeProcess(process.hProcess, &code); CloseHandle(process.hProcess);
     return static_cast<int>(code);
 #else
@@ -139,6 +141,7 @@ static int execute_with_mode(const std::filesystem::path& path, bool tests
     child_environment.push_back(nullptr);
     if (const int error = posix_spawn(&pid, str.c_str(), nullptr, nullptr, args, child_environment.data()); error != 0)
         throw std::system_error(error, std::generic_category(), "could not launch requested executable");
+    if (started) started();
     int status{}; while (waitpid(pid, &status, 0)<0) { if (errno != EINTR)throw std::runtime_error("waitpid failed"); }
     return WIFEXITED(status) ? WEXITSTATUS(status):128 + WTERMSIG(status);
 #endif
@@ -149,15 +152,15 @@ int execute(const std::filesystem::path& path
             , std::wstring_view arguments
 #endif
 ) {
-    return execute_with_mode(path, false
+    return execute_with_mode(path, false, {}
 #ifdef _WIN32
         , arguments
 #endif
     );
 }
 
-int execute_tests(const std::filesystem::path& path) {
-    return execute_with_mode(path, true
+int execute_tests(const std::filesystem::path& path, const std::function<void()>& started) {
+    return execute_with_mode(path, true, started
 #ifdef _WIN32
         , {}
 #endif
@@ -193,7 +196,8 @@ int library_test_child(const std::filesystem::path& path) {
 }
 }
 
-int execute_library_tests(const std::filesystem::path& path, const std::filesystem::path& working_directory) {
+int execute_library_tests(const std::filesystem::path& path, const std::filesystem::path& working_directory,
+    const std::function<void()>& started) {
     const auto library = std::filesystem::absolute(path);
 #ifdef _WIN32
     std::wstring self(32768, L'\0');
@@ -208,6 +212,7 @@ int execute_library_tests(const std::filesystem::path& path, const std::filesyst
             working_directory.c_str(), &startup, &process))
         throw std::runtime_error("could not launch library test child");
     CloseHandle(process.hThread);
+    if (started) started();
     const auto waited = WaitForSingleObject(process.hProcess, INFINITE);
     DWORD code{};
     const bool success = waited == WAIT_OBJECT_0 && GetExitCodeProcess(process.hProcess, &code);
@@ -223,6 +228,7 @@ int execute_library_tests(const std::filesystem::path& path, const std::filesyst
     pid_t pid{};
     if (const int error = posix_spawn(&pid, self.c_str(), nullptr, nullptr, args, environ); error != 0)
         throw std::system_error(error, std::generic_category(), "could not launch library test child");
+    if (started) started();
     int status{};
     while (waitpid(pid, &status, 0) < 0) if (errno != EINTR) throw std::runtime_error("waitpid failed");
     return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
