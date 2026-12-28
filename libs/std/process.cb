@@ -1,0 +1,8 @@
+import <clib>;
+
+namespace std {
+    // Terminate through the C runtime. Local Cinnabar identities are not unwound.
+    export fn exit(i32 status) {
+        clib::exit(status);
+    }
+}

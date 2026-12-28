@@ -1,0 +1,4 @@
+[exit]
+basis = "implementation"
+source = "exit.cb"
+run = { exit = 37 }

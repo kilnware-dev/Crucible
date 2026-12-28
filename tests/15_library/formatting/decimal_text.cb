@@ -4,37 +4,44 @@ import <std::string_view>;
 import <std::limits>;
 
 fn matches(std::decimal_text& text, std::string_view expected) -> bool {
-    std::string_view view = text.view();
-    return view.size() == expected.size() && view.equals(expected);
+    return text.view() == expected;
+}
+
+class custom_value {}
+
+namespace std {
+    fn format(custom_value& value) -> string_view {
+        return "custom";
+    }
 }
 
 fn main(i32 argc, char** argv) -> i32 {
-    std::decimal_text zero = std::format_decimal((u128)0);
-    std::decimal_text one = std::format_decimal((i128)1);
-    std::decimal_text negative = std::format_decimal((i128)-1);
-    std::decimal_text nine = std::format_decimal((u128)9);
-    std::decimal_text ten = std::format_decimal((u128)10);
+    std::decimal_text zero = std::format((u128)0);
+    std::decimal_text one = std::format((i128)1);
+    std::decimal_text negative = std::format((i128)-1);
+    std::decimal_text nine = std::format((u128)9);
+    std::decimal_text ten = std::format((u128)10);
     if (!matches(zero, "0") || !matches(one, "1") || !matches(negative, "-1") ||
         !matches(nine, "9") || !matches(ten, "10")) { return 1; }
 
-    std::decimal_text maximum = std::format_decimal(u128::max);
-    std::decimal_text smallest = std::format_decimal(i128::min);
-    std::decimal_text largest = std::format_decimal(i128::max);
+    std::decimal_text maximum = std::format(u128::max);
+    std::decimal_text smallest = std::format(i128::min);
+    std::decimal_text largest = std::format(i128::max);
     if (!matches(maximum, "340282366920938463463374607431768211455") ||
         !matches(smallest, "-170141183460469231731687303715884105728") ||
         !matches(largest, "170141183460469231731687303715884105727")) { return 2; }
     if (maximum.view().size() != 39 || smallest.view().size() != 40) { return 3; }
 
-    std::decimal_text signed_byte = std::format_decimal(i08::min);
-    std::decimal_text unsigned_byte = std::format_decimal(u08::max);
-    std::decimal_text signed_short = std::format_decimal(i16::min);
-    std::decimal_text unsigned_short = std::format_decimal(u16::max);
-    std::decimal_text signed_word = std::format_decimal(i32::min);
-    std::decimal_text unsigned_word = std::format_decimal(u32::max);
-    std::decimal_text signed_long = std::format_decimal(i64::min);
-    std::decimal_text unsigned_long = std::format_decimal(u64::max);
-    std::decimal_text offset = std::format_decimal((ptrdiff)-123);
-    std::decimal_text size = std::format_decimal((usize)123);
+    std::decimal_text signed_byte = std::format(i08::min);
+    std::decimal_text unsigned_byte = std::format(u08::max);
+    std::decimal_text signed_short = std::format(i16::min);
+    std::decimal_text unsigned_short = std::format(u16::max);
+    std::decimal_text signed_word = std::format(i32::min);
+    std::decimal_text unsigned_word = std::format(u32::max);
+    std::decimal_text signed_long = std::format(i64::min);
+    std::decimal_text unsigned_long = std::format(u64::max);
+    std::decimal_text offset = std::format((ptrdiff)-123);
+    std::decimal_text size = std::format((usize)123);
     if (!matches(signed_byte, "-128") || !matches(unsigned_byte, "255") ||
         !matches(signed_short, "-32768") || !matches(unsigned_short, "65535") ||
         !matches(signed_word, "-2147483648") || !matches(unsigned_word, "4294967295") ||
@@ -44,11 +51,15 @@ fn main(i32 argc, char** argv) -> i32 {
     // Moving the owner creates an independent inline buffer; a new view
     // refers to that buffer. Other live owners retain their own contents.
     std::decimal_text moved = $smallest;
-    std::decimal_text again = std::format_decimal((u128)27);
+    std::decimal_text again = std::format((u128)27);
     if (!matches(moved, "-170141183460469231731687303715884105728") ||
         !matches(maximum, "340282366920938463463374607431768211455") ||
         !matches(again, "27") || !matches(zero, "0")) { return 5; }
     if (moved.view().data() == maximum.view().data()) { return 6; }
     if (#sizeof(usize) == 8 && #sizeof(std::decimal_text) != 48) { return 7; }
+    std::decimal_text literal = std::format((i32)-422);
+    if (!(literal.view() == "-422")) { return 8; }
+    custom_value custom;
+    if (!(std::format(custom) == "custom")) { return 9; }
     return 0;
 }

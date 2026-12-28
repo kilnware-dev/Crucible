@@ -17,6 +17,7 @@ include "chrono.cb";
 include "cli.cb";
 include "io.cb";
 include "print.cb";
+include "process.cb";
 include "concepts.cb";
 include "error.cb";
 include "deque.cb";
@@ -39,6 +40,9 @@ module std {
     }
     module cli {
         import "cli.cb";
+    }
+    module process {
+        import "process.cb";
     }
     module io {
         import "io.cb";

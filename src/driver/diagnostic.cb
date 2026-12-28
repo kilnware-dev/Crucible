@@ -64,7 +64,7 @@ fn write_escaped(std::output_destination destination, std::string_view text) ->
 
 template<typename number_t>
 fn write_number(std::output_destination destination, number_t value) -> void | std::io::write_failure {
-    std::decimal_text text = std::format_decimal(value);
+    std::decimal_text text = std::format(value);
     std::print(destination, text.view()) ?? void;
 }
 

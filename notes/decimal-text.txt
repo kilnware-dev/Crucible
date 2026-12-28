@@ -3,7 +3,7 @@ Allocation-free decimal text
 The standard integer conversion already writes decimal code units into a
 40-byte stack buffer before allocating an owned string. This checkpoint
 exposes that representation as std::decimal_text, an owning inline
-char[40] and length. format_decimal has exact integer-width overloads and
+char[40] and length. std::format has exact integer-width overloads and
 explicit casts to the signed or unsigned 128-bit implementation. It reuses
 the existing conversion algorithm and signed-minimum handling, with no
 heap allocation, no custom relocation, and no new syntax.
@@ -46,3 +46,28 @@ installed bootstrap 02f05f6 and the modified local std provider:
 No bootstrap C++ rebuild or installed compiler modification. The
 concurrent self-host parser checkpoint adds independent source/tests;
 it changes none of the decimal/lexer dependency inputs above.
+
+Public API follow-up (Linux verified; native Windows verification pending): integer format_decimal was
+renamed to the ordinary overloadable std::format function, without an
+alias or a new format parser. The existing decimal owner and conversion
+algorithm are unchanged. The decimal fixture now compares views with
+operator== directly and checks one ordinary user-defined overload
+returning string_view. The existing std::print string_view overloads
+remain transitional until the actual compile-time formatter exists.
+
+Portable std::exit(i32) is exported through std::process and std::exit
+terminates using the C runtime. The call does not unwind local Cinnabar
+identities; the C runtime implements its ordinary exit/flush and
+termination semantics. No noreturn qualifier is invented. A standalone
+test expects process exit status 37, not the subsequent return 99.
+
+Linux verification of the follow-up with unchanged compiler 66f56fe
+and modified local std/clib providers:
+- 11/11 formatting cases, including exact operator== literal comparison,
+  all integer widths, and an ordinary user-defined std::format overload.
+- Existing string-view equality case and process exit case passed; exit
+  returned exactly 37 from the native test process.
+- Exact lexical diagnostic fixture and actual self-host lexer build/CLI
+  Unicode, chunk boundaries, NUL, errno and flags checks passed.
+No C++ rebuild; the concurrent checker checkpoint adds independent
+source/test files and changes no input to these formatting/process tests.

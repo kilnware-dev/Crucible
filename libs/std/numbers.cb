@@ -64,40 +64,40 @@ namespace std {
         usize count;
     }
 
-    export fn format_decimal(i08 value) -> decimal_text {
+    export fn format(i08 value) -> decimal_text {
         return decimal_text((i128)value);
     }
-    export fn format_decimal(i16 value) -> decimal_text {
+    export fn format(i16 value) -> decimal_text {
         return decimal_text((i128)value);
     }
-    export fn format_decimal(i32 value) -> decimal_text {
+    export fn format(i32 value) -> decimal_text {
         return decimal_text((i128)value);
     }
-    export fn format_decimal(i64 value) -> decimal_text {
+    export fn format(i64 value) -> decimal_text {
         return decimal_text((i128)value);
     }
-    export fn format_decimal(i128 value) -> decimal_text {
+    export fn format(i128 value) -> decimal_text {
         return decimal_text(value);
     }
-    export fn format_decimal(ptrdiff value) -> decimal_text {
+    export fn format(ptrdiff value) -> decimal_text {
         return decimal_text((i128)value);
     }
-    export fn format_decimal(u08 value) -> decimal_text {
+    export fn format(u08 value) -> decimal_text {
         return decimal_text((u128)value);
     }
-    export fn format_decimal(u16 value) -> decimal_text {
+    export fn format(u16 value) -> decimal_text {
         return decimal_text((u128)value);
     }
-    export fn format_decimal(u32 value) -> decimal_text {
+    export fn format(u32 value) -> decimal_text {
         return decimal_text((u128)value);
     }
-    export fn format_decimal(u64 value) -> decimal_text {
+    export fn format(u64 value) -> decimal_text {
         return decimal_text((u128)value);
     }
-    export fn format_decimal(u128 value) -> decimal_text {
+    export fn format(u128 value) -> decimal_text {
         return decimal_text(value);
     }
-    export fn format_decimal(usize value) -> decimal_text {
+    export fn format(usize value) -> decimal_text {
         return decimal_text((u128)value);
     }
 
