@@ -4,6 +4,7 @@ import <std::error>;
 import <std::string>;
 import <std::numbers>;
 import <std::vector>;
+import "../../../io.cb";
 
 // Native declarations stay behind the standard-library platform selector.
 namespace win32 {
@@ -33,6 +34,7 @@ namespace std {
     meta const u32 native_error_path_not_found = 3;
     meta const u32 native_error_too_many_open_files = 4;
     meta const u32 native_error_access_denied = 5;
+    meta const u32 native_error_invalid_handle = 6;
     meta const u32 native_error_not_enough_memory = 8;
     meta const u32 native_error_out_of_memory = 14;
     meta const u32 native_error_handle_eof = 38;
@@ -183,14 +185,53 @@ namespace std {
         };
     }
 
-    export fn write_native_file(mut void* handle, void* buffer, usize count, string_view resource) -> usize ! not_found | permission_denied | interrupted | resource_exhausted | error | allocation_failure | overflow {
+    fn native_output_failure_kind(u32 code) -> std::io::write_failure_kind {
+        switch (code) {
+            case native_error_file_not_found: fallthrough;
+            case native_error_path_not_found: fallthrough;
+            case native_error_invalid_handle: return std::io::write_failure_kind::unavailable;
+            case native_error_access_denied: return std::io::write_failure_kind::permission_denied;
+            case native_error_operation_aborted: return std::io::write_failure_kind::interrupted;
+            case native_error_broken_pipe: return std::io::write_failure_kind::closed;
+            case native_error_too_many_open_files: fallthrough;
+            case native_error_not_enough_memory: fallthrough;
+            case native_error_out_of_memory: fallthrough;
+            case native_error_handle_disk_full: fallthrough;
+            case native_error_disk_full: return std::io::write_failure_kind::resource_exhausted;
+        }
+        return std::io::write_failure_kind::native_error;
+    }
+
+    // All native output (console, typed file sink, and legacy file writer)
+    // passes through this single WriteFile transfer.
+    export fn transfer_native_write(mut void* handle, void* buffer, usize count) -> usize | std::io::write_failure {
+        if (count == 0) { return (usize)0; }
         mut u32 requested = u32::max;
         if (count < (usize)requested) { requested = (u32)count; }
         mut u32 transferred = 0;
-        if (win32::WriteFile(handle, buffer, requested, &transferred, nullptr) != win32::BOOL::FALSE) { return (usize)transferred; }
-        u32 status = (u32)win32::GetLastError();
-        native_file_failure(status, "Write", resource) ?? {
-            default failure: raise $failure;
+        win32::BOOL status = win32::WriteFile(handle, buffer, requested, &transferred, nullptr);
+        u32 code = 0;
+        if (status == win32::BOOL::FALSE) { code = (u32)win32::GetLastError(); }
+        if (transferred > requested) {
+            return std::io::write_failure(std::io::write_failure_kind::invalid_count, code, 0);
+        }
+        if (status == win32::BOOL::FALSE) {
+            return std::io::write_failure(native_output_failure_kind(code), code, (usize)transferred);
+        }
+        return (usize)transferred;
+    }
+
+    export fn write_native_file(mut void* handle, void* buffer, usize count, string_view resource) -> usize !
+        not_found | permission_denied | interrupted | resource_exhausted | error | allocation_failure | overflow {
+        return transfer_native_write(handle, buffer, count) ?? {
+            case usize transferred: yield transferred;
+            case std::io::write_failure failure:
+                if (failure.reason == std::io::write_failure_kind::invalid_count) {
+                    raise error("Native write returned more bytes than requested");
+                }
+                native_file_failure(failure.native_code, "Write", resource) ?? {
+                    default detail: raise $detail;
+                };
         };
     }
 
@@ -199,37 +240,30 @@ namespace std {
     // remains dependent on its active output code page.
     export class native_console_sink {
       public:
-        fn native_console_sink(bool diagnostic) ! not_found | permission_denied | interrupted | resource_exhausted | error | allocation_failure | overflow {
+        fn native_console_sink(bool diagnostic) : this.code = 0 {
             u32 designation = native_standard_output_handle;
-            this.resource = string_view("standard output");
-            if (diagnostic) {
-                designation = native_standard_error_handle;
-                this.resource = string_view("standard error");
-            }
+            if (diagnostic) { designation = native_standard_error_handle; }
             this.handle = win32::GetStdHandle(designation);
             if ((usize)this.handle == usize::max) {
-                u32 status = (u32)win32::GetLastError();
-                native_file_failure(status, "Get standard handle", this.resource) ?? {
-                    default failure: raise $failure;
-                };
+                this.code = (u32)win32::GetLastError();
+                this.handle = nullptr;
             }
-            if (this.handle == nullptr) { raise not_found(this.resource); }
         }
 
-        fn write(mut this, byte* buffer, usize count) -> usize ! not_found | permission_denied | interrupted | resource_exhausted | error | allocation_failure | overflow {
-            return this.write_bytes((void*)buffer, count);
-        }
-
-        // Native byte transfer accepts untyped memory, so text may be
-        // written directly without treating char objects as byte objects.
-        fn write_bytes(this, void* buffer, usize count) -> usize ! not_found | permission_denied | interrupted | resource_exhausted | error | allocation_failure | overflow {
-            if (count == 0) { return 0; }
-            return write_native_file(this.handle, buffer, count, this.resource);
+        fn write_bytes(mut this, void* buffer, usize count) -> usize | std::io::write_failure {
+            if (count == 0) { return (usize)0; }
+            if (this.handle == nullptr) {
+                if (this.code != 0) {
+                    return std::io::write_failure(native_output_failure_kind(this.code), this.code, 0);
+                }
+                return std::io::write_failure(std::io::write_failure_kind::unavailable, 0, 0);
+            }
+            return transfer_native_write(this.handle, buffer, count) ?? usize;
         }
 
       private:
         mut void* handle;
-        string_view resource;
+        u32 code;
     }
 
     export fn seek_native_file(mut void* handle, usize offset, string_view resource) ! not_found | permission_denied | interrupted | resource_exhausted | error | allocation_failure | overflow {

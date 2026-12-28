@@ -1,33 +1,76 @@
 import <std::string_view>;
-import <std::error>;
+import <std::limits>;
+import "io.cb";
 import "platform/main.cb";
 
 namespace std {
-    // Short writes are ordinary progress; zero bytes for nonempty input
-    // cannot make progress. Use the native untyped transfer for character data.
-    fn write_text(native_console_sink& output, string_view text) ! not_found | permission_denied | interrupted | resource_exhausted | error | allocation_failure | overflow {
+    export enum class output_destination : u08 {
+        standard_output,
+        standard_error
+    };
+
+    export meta const output_destination out = output_destination::standard_output;
+    export meta const output_destination err = output_destination::standard_error;
+
+    // Text is a length-bounded UTF-8 code-unit range. The only access here
+    // is a byte transfer of its representation to the sink.
+    template<typename sink_t> requires std::io::byte_sink<sink_t>
+    fn write_text(mut sink_t& output, string_view text, usize prefix) -> void | std::io::write_failure {
         usize offset = 0;
         while (offset < text.size()) {
             usize remaining = text.size() - offset;
-            usize written = output.write_bytes((void*)(text.data() + offset), remaining);
-            if (written == 0)
-                raise error("Standard stream made no write progress");
-            if (written > remaining)
-                raise error("Native write returned more bytes than requested");
+            usize written = @output.write_bytes((void*)(text.data() + offset), remaining) ?? {
+                case usize count: yield count;
+                case std::io::write_failure failure:
+                    if (failure.written > remaining) {
+                        return std::io::write_failure(std::io::write_failure_kind::invalid_count, failure.native_code, prefix + offset);
+                    }
+                    return std::io::write_failure(failure.reason, failure.native_code, prefix + offset + failure.written);
+            };
+            if (written == 0) {
+                return std::io::write_failure(std::io::write_failure_kind::no_progress, 0, prefix + offset);
+            }
+            if (written > remaining) {
+                return std::io::write_failure(std::io::write_failure_kind::invalid_count, 0, prefix + offset);
+            }
             offset += written;
         }
     }
 
-    // Write the supplied bytes exactly; no allocation or newline is required.
-    export fn print(string_view text) ! not_found | permission_denied | interrupted | resource_exhausted | error | allocation_failure | overflow {
-        if (text.empty()) { return; }
-        native_console_sink output(false);
-        write_text(output, text);
+    export template<typename sink_t> requires std::io::byte_sink<sink_t>
+    fn print(mut sink_t& output, string_view text) -> void | std::io::write_failure {
+        write_text(@output, text, 0) ?? void;
     }
 
-    export fn print_error(string_view text) ! not_found | permission_denied | interrupted | resource_exhausted | error | allocation_failure | overflow {
+    export template<typename sink_t> requires std::io::byte_sink<sink_t>
+    fn println(mut sink_t& output, string_view text) -> void | std::io::write_failure {
+        // The text and the line feed must fit in the reported prefix count.
+        if (text.size() == usize::max) {
+            return std::io::write_failure(std::io::write_failure_kind::invalid_count, 0, 0);
+        }
+        write_text(@output, text, 0) ?? void;
+        write_text(@output, "\n", text.size()) ?? void;
+    }
+
+    // A standard destination is a process capability, not a mutable object
+    // owned by the caller. Obtain its borrowed native stream once per call.
+    export fn print(output_destination destination, string_view text) -> void | std::io::write_failure {
+        if (destination != out && destination != err) {
+            return std::io::write_failure(std::io::write_failure_kind::invalid_destination, 0, 0);
+        }
         if (text.empty()) { return; }
-        native_console_sink output(true);
-        write_text(output, text);
+        native_console_sink output(destination == err);
+        print(@output, text) ?? void;
+    }
+
+    export fn println(output_destination destination, string_view text) -> void | std::io::write_failure {
+        if (destination != out && destination != err) {
+            return std::io::write_failure(std::io::write_failure_kind::invalid_destination, 0, 0);
+        }
+        if (text.size() == usize::max) {
+            return std::io::write_failure(std::io::write_failure_kind::invalid_count, 0, 0);
+        }
+        native_console_sink output(destination == err);
+        println(@output, text) ?? void;
     }
 }

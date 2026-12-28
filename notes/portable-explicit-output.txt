@@ -1,0 +1,38 @@
+Portable explicit-destination output (WIP)
+=========================================
+
+This slice provides std::print/std::println with an explicit destination,
+std::out or std::err by value, or a mutable byte sink by explicit @ access.
+The ordinary return is void | std::io::write_failure, never an implicit
+discard or raised output error. No default stdout overload is retained.
+The writer sends UTF-8 text representation bytes via one checked partial
+transfer loop without allocating an owned intermediate string. Failure
+records retain reason, native status and the accepted byte prefix.
+println uses the same destination for text and a single LF, does not send
+LF after a failed text transfer, and reports accumulated progress.
+
+The typed byte_sink protocol accepts untyped storage and a byte count,
+not text objects; file.write remains its existing bytes-only operation.
+Windows console and typed file writes share one native WriteFile primitive,
+while the legacy file source/sink/read/write/seek interfaces are retained.
+Linux process stdout/stderr use the existing CLib write and errno
+bindings. Process signal behavior (including SIGPIPE) is not changed.
+The built-in Linux std::fs::file backend is not part of this milestone.
+No f-string/metafunction/compiler grammar/format-specifier implementation
+is included; eventual specialized formatting produces text and can use
+the same explicit output boundary.
+
+Migrated all actual Crucible legacy print callers and self-hosted lexer
+diagnostics; removed its duplicate platform_output writer. The driver
+handles returned reporting failures without recursively writing another
+diagnostic to the failed stream. Read-only grep of known Cinnabar, Rutile,
+RTSL and Amalgam main/current checkpoint code found no old print callers.
+
+Tests staged: portable exact bytes/newline/stderr/embedded NUL/UTF-8,
+deterministic short/zero/invalid/partial/newline sink outcomes, explicit
+destination and unhandled-failure negative cases, Windows byte-only file
+negative and print-to-file positive, migrated lexer diagnostic witness.
+All are UNVERIFIED until a suitable compiler is available. Preserve this
+isolated WIP before building; do not merge or publish to main. Existing
+print proof guarantee/spec text still names prior API and raised outcomes;
+coordinate the narrow specification/proof clarification after API tests.

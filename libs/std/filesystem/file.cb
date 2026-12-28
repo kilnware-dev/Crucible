@@ -3,6 +3,7 @@ import <std::error>;
 import <std::string>;
 import <std::bitfield>;
 import "../platform/main.cb";
+import "../io.cb";
 
 namespace std::fs {
     export enum class mode : u08 {
@@ -88,6 +89,15 @@ namespace std::fs {
             if (count == 0) { return 0; }
             if (this.handle == nullptr) { raise closed_file_error("Write", string_view(this.resource)); }
             return write_native_file(this.handle, (void*)buffer, count, string_view(this.resource));
+        }
+
+        // A transfer of untyped storage, counted in bytes. This is the
+        // typed-failure sink protocol, not an overload accepting text.
+        requires writable<flags>
+        fn write_bytes(mut this, void* buffer, usize count) -> usize | std::io::write_failure {
+            if (count == 0) { return (usize)0; }
+            if (this.handle == nullptr) { return std::io::write_failure(std::io::write_failure_kind::closed, 0, 0); }
+            return transfer_native_write(this.handle, buffer, count) ?? usize;
         }
 
         // Absolute offset, in bytes from the beginning of the file.

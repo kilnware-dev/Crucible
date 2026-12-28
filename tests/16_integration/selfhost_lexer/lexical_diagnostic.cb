@@ -10,22 +10,16 @@ include "../../../src/driver/diagnostic.cb";
 import <std>;
 import "../../../src/driver/diagnostic.cb";
 
-fn verify() -> i32 ! std::out_of_range | std::not_found | std::permission_denied | std::interrupted |
-    std::resource_exhausted | std::error | std::allocation_failure | std::overflow {
+fn main(i32 argc, char** argv) -> i32 {
     // The original source storage does not escape dump_tokens. Embedded NUL
     // must be retained by the failure rather than ending its spelling early.
     dump_tokens(std::string_view(" \r\n\t\0", 5)) ?? {
         case lexical_error failure:
-            if (failure.offset != 4 || failure.length != 1)
-                return 2;
-            report_lexical_error("input.cb", failure);
+            if (failure.offset != 4 || failure.length != 1) { return 2; }
+            report_lexical_error("input.cb", failure) ?? { case void: yield; default: return 100; };
             return 0;
-        default failure:
-            raise $failure;
+        case void: return 1;
+        default: return 100;
     };
     return 1;
-}
-
-fn main(i32 argc, char** argv) -> i32 {
-    return verify() ?? { default: return 100; };
 }

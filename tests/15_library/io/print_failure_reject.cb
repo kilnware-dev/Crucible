@@ -1,0 +1,7 @@
+include <std>;
+import <std::io>;
+
+fn main(i32 argc, char** argv) -> i32 {
+    std::print(std::out, "text");
+    return 0;
+}

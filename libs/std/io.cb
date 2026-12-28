@@ -1,6 +1,37 @@
 import <std::numbers>;
 
 export namespace std::io {
+    export enum class write_failure_kind : u08 {
+        unavailable,
+        closed,
+        permission_denied,
+        interrupted,
+        would_block,
+        resource_exhausted,
+        invalid_destination,
+        native_error,
+        no_progress,
+        invalid_count
+    };
+
+    // No owned diagnostic string: reporting an output failure must not
+    // require another allocation. written counts the accepted byte prefix.
+    export class write_failure {
+        write_failure_kind reason;
+        u32 native_code;
+        usize written;
+
+        fn write_failure(write_failure_kind reason, u32 native_code, usize written)
+            : this.reason = reason, this.native_code = native_code, this.written = written {}
+    }
+
+    // Untyped storage is transferred as bytes, not accessed as live byte
+    // objects. This protocol returns failure rather than raising it.
+    export template<typename sink_t>
+    concept byte_sink {
+        fn sink_t::write_bytes(mut this, void*, usize) -> usize | write_failure;
+    }
+
     // A zero-size operation returns zero. A nonzero read returns zero at EOF;
     // a short transfer is ordinary progress, not an error.
     export template<typename source_t>

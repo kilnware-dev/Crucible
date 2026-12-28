@@ -1,22 +1,24 @@
 include <std>;
 import <std::io>;
 import <std::string_view>;
-import <std::error>;
 
-fn run() ! std::not_found | std::permission_denied | std::interrupted | std::resource_exhausted | std::error | std::allocation_failure | std::overflow {
-    std::print("start:");
+fn run() -> void | std::io::write_failure {
+    std::print(std::out, "start:") ?? void;
     mut char[4] bytes;
     bytes[0] = 'a';
     bytes[1] = '\0';
     bytes[2] = 'b';
     bytes[3] = 'x';
-    std::print(std::string_view(&bytes[0], 3));
-    std::print(std::string_view());
-    std::print(":end");
-    std::print_error("diagnostic");
+    std::print(std::out, std::string_view(&bytes[0], 3)) ?? void;
+    std::print(std::out, std::string_view()) ?? void;
+    std::print(std::out, ":end") ?? void;
+    std::println(std::out, "é") ?? void;
+    std::println(std::out, std::string_view()) ?? void;
+    std::print(std::err, "diagnostic") ?? void;
+    std::println(std::err, "!") ?? void;
 }
 
 fn main(i32 argc, char** argv) -> i32 {
-    run() ?? { raise default: return 1; };
-    return 0;
+    run() ?? { case void: return 0; default: return 1; };
+    return 2;
 }

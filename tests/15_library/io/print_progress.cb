@@ -1,0 +1,95 @@
+include <std>;
+import <std::io>;
+import <std::bytes>;
+import <std::numbers>;
+
+enum class transfer_mode : u08 {
+    short_write,
+    zero_progress,
+    excessive_count,
+    partial_failure,
+    excessive_failure,
+    newline_failure
+}
+
+class scripted_sink {
+    transfer_mode mode;
+    usize calls;
+    usize count;
+    std::byte[16] captured;
+
+    fn scripted_sink(transfer_mode mode) : this.mode = mode {}
+
+    fn write_bytes(mut this, void* buffer, usize length) -> usize | std::io::write_failure {
+        ++this.calls;
+        if (this.mode == transfer_mode::newline_failure && this.calls == 3) {
+            return std::io::write_failure(std::io::write_failure_kind::native_error, 91, 0);
+        }
+        if (this.calls == 2) {
+            if (this.mode == transfer_mode::zero_progress) { return (usize)0; }
+            if (this.mode == transfer_mode::excessive_count) { return length + 1; }
+            if (this.mode == transfer_mode::excessive_failure) {
+                return std::io::write_failure(std::io::write_failure_kind::native_error, 77, length + 1);
+            }
+            if (this.mode == transfer_mode::partial_failure) {
+                std::bytes::copy((mut void*)&this.captured[this.count], buffer, 1);
+                ++this.count;
+                return std::io::write_failure(std::io::write_failure_kind::native_error, 77, 1);
+            }
+        }
+        usize transferred = length < 2 ? length : 2;
+        std::bytes::copy((mut void*)&this.captured[this.count], buffer, transferred);
+        this.count += transferred;
+        return transferred;
+    }
+}
+
+fn verify_failure(
+    transfer_mode mode,
+    std::io::write_failure_kind reason,
+    u32 native_code,
+    usize expected_prefix)
+-> bool {
+    scripted_sink output(mode);
+    std::println(@output, "abcd") ?? {
+        case void: return false;
+        case std::io::write_failure failure:
+            return failure.reason == reason && failure.native_code == native_code &&
+                failure.written == expected_prefix && output.count == expected_prefix && output.calls == 2;
+    };
+    return false;
+}
+
+fn verify() -> i32 | std::io::write_failure {
+    scripted_sink output(transfer_mode::short_write);
+    std::print(@output, "") ?? void;
+    if (output.calls != 0) { return 1; }
+    std::println(@output, "abc") ?? void;
+    if (output.calls != 3 || output.count != 4 ||
+        (u08)output.captured[0] != 97 || (u08)output.captured[1] != 98 ||
+        (u08)output.captured[2] != 99 || (u08)output.captured[3] != 10) { return 2; }
+
+    scripted_sink empty(transfer_mode::short_write);
+    std::println(@empty, "") ?? void;
+    if (empty.calls != 1 || empty.count != 1 || (u08)empty.captured[0] != 10) { return 3; }
+
+    if (!verify_failure(transfer_mode::zero_progress, std::io::write_failure_kind::no_progress, 0, 2)) { return 4; }
+    if (!verify_failure(transfer_mode::excessive_count, std::io::write_failure_kind::invalid_count, 0, 2)) { return 5; }
+    if (!verify_failure(transfer_mode::partial_failure, std::io::write_failure_kind::native_error, 77, 3)) { return 6; }
+    if (!verify_failure(transfer_mode::excessive_failure, std::io::write_failure_kind::invalid_count, 77, 2)) { return 7; }
+
+    scripted_sink newline(transfer_mode::newline_failure);
+    std::println(@newline, "abc") ?? {
+        case void: return 8;
+        case std::io::write_failure failure:
+            if (failure.reason != std::io::write_failure_kind::native_error || failure.native_code != 91 ||
+                failure.written != 3 || newline.count != 3 || newline.calls != 3) { return 9; }
+            yield;
+    };
+    return 0;
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    verify() ?? { case i32 status: return status; default: return 100; };
+    return 101;
+}

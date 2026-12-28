@@ -9,7 +9,6 @@ meta if (Windows) {
     include "lib.cb";
     include "platform/desktop.cb";
     include "filesystem/main.cb";
-    include "print.cb";
 }
 
 include "bitfield.cb";
@@ -17,6 +16,7 @@ include "bytes.cb";
 include "chrono.cb";
 include "cli.cb";
 include "io.cb";
+include "print.cb";
 include "concepts.cb";
 include "error.cb";
 include "deque.cb";
@@ -42,7 +42,7 @@ module std {
     }
     module io {
         import "io.cb";
-        meta if (Windows) { import "print.cb"; }
+        import "print.cb";
     }
     meta if (Windows) {
         module fs {

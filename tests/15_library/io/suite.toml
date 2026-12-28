@@ -55,8 +55,34 @@ reject = { code = "CAT1006", message = "no matching conversion function" }
 [print]
 proofs = ["stdlib-output-exact"]
 source = "print.cb"
+run = { exit = 0, stdout = "start:a\u0000b:endé\n\n", stderr = "diagnostic!\n" }
+
+[print_progress]
+basis = "implementation"
+source = "print_progress.cb"
+run = { exit = 0 }
+
+[print_file]
+basis = "implementation"
+source = "print_file.cb"
 platforms = ["win32"]
-run = { exit = 0, stdout = "start:a\u0000b:end", stderr = "diagnostic" }
+run = { exit = 0 }
+
+[file_text_reject]
+basis = "implementation"
+source = "file_text_reject.cb"
+platforms = ["win32"]
+reject = "CAT1006"
+
+[print_destination_reject]
+basis = "implementation"
+source = "print_destination_reject.cb"
+reject = "CAT1006"
+
+[print_failure_reject]
+basis = "implementation"
+source = "print_failure_reject.cb"
+reject = "CAT1006"
 
 [arguments_duplicate_type]
 source = "arguments_duplicate_type.cb"
