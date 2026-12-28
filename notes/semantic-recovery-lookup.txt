@@ -1,0 +1,28 @@
+Semantic recovery: lexical lookup preparation (WIP)
+
+This is a behavior-preserving extraction only. It does not report additional
+same-function semantic diagnostics yet. Read and existence lookup include
+addressless bindings; addressable mode retains the existing fallback to
+an outer addressable binding. The lookup scope floor remains in force.
+The shared helper is used by expression references, lvalue references,
+argument inspection and call-designator detection. No poisoned bindings,
+recovery policy, compiler output, or runtime semantics are changed.
+
+The extracted compiler and Catch2 test executable were rebuilt after a
+cloud reset using LLVM 22.1.8. The direct lookup test, navigation and
+completion, root diagnostic regressions, and MCP revision test passed.
+
+Verification:
+- C++ CTest: 81 of 82 passed; only the existing operator& parser failure.
+- Proof harness: 11 of 11 passed.
+- Quick proof conformance: 523 passed, 4 failed, 342 skipped; drilldown
+  found zero additional mapped tests. All four failures also reproduce on
+  independently built 69aad2c without this extraction: imported alias
+  payload library requires a daemon socket prohibited in this cloud;
+  nontrivial, shared_destruction and fallible_shared thread-local cases
+  fail Linux linking with missing __tlregdtor. No new failure detected;
+  the suite is not entirely green.
+
+This note records the isolated behavior-preserving lookup milestone.
+See notes/semantic-statement-recovery.txt for the reviewed bounded
+statement-recovery slice and integrated verification.

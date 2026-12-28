@@ -4,6 +4,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <filesystem>
 #include <iostream>
+#include <nlohmann/json.hpp>
 
 TEST_CASE("Semantic navigation and definition locations") {
     TempProject fixture;
@@ -404,4 +405,141 @@ TEST_CASE("Independent root diagnostics are bounded and disclose unchecked roots
         REQUIRE(valid.status == driver::CompilationStatus::success);
         REQUIRE(valid.diagnostics.empty());
     }
+}
+
+
+TEST_CASE("Independent straight-line semantic diagnostics preserve poisoned lexical identities") {
+    using Json = nlohmann::json;
+    TempProject fixture;
+    const auto root = std::filesystem::weakly_canonical(fixture.dir);
+    const auto main = root / "main.cb";
+    driver::CompilationSession session(&backend::compile);
+    session.open_project(driver::ProjectSettings{.entry = main});
+    const std::string source =
+        "fn hidden() -> i32 { return 1; }\n"
+        "fn accept(i32 n) -> void {}\n"
+        "fn main(i32 argc, char** argv) -> i32 {\n"
+        "    i32 hidden = true;\n"
+        "    discard hidden();\n"
+        "    i32 dependent = hidden;\n"
+        "    mut i32 n = 1;\n"
+        "    n = false;\n"
+        "    discard n;\n"
+        "    accept(true);\n"
+        "    missing_call();\n"
+        "    i32 independent = false;\n"
+        "    return 0;\n"
+        "}\n";
+    const auto errors = [](const driver::CompilationResult& result) {
+        auto json = Json::parse(result.structured_diagnostics);
+        std::vector<Json> found;
+        for (auto& entry : json.at("diagnostics")) {
+            if (entry.at("severity") == "error") { found.push_back(entry); }
+        }
+        return found;
+    };
+    for (bool editor : {false, true}) {
+        const std::string prefix = editor ? "// revision change\n" : "";
+        session.update_document(main, prefix + source);
+        const auto result = session.compile(driver::CompileRequest{
+            .diagnostics = {.format = core::DiagnosticFormat::json},
+            .validate_intermediate = true, .semantic_highlighting = editor});
+        INFO(result.structured_diagnostics);
+        REQUIRE(result.revision == session.revision());
+        REQUIRE(result.status == driver::CompilationStatus::diagnostics_error);
+        const auto found = errors(result);
+        REQUIRE(found.size() == 5);
+        for (std::string_view statement : {"i32 hidden = true;", "n = false;", "accept(true);",
+            "missing_call();", "i32 independent = false;"}) {
+            const auto start = prefix.size() + source.find(statement);
+            REQUIRE(std::ranges::any_of(found, [&](const Json& error) {
+                const auto& location = error.at("location");
+                const auto offset = location.at("start_byte").get<usize>();
+                return offset >= start && offset < start + statement.size();
+            }));
+        }
+        REQUIRE(result.structured_diagnostics.find("diagnostic recovery reached") == std::string::npos);
+        REQUIRE_FALSE(result.artifact);
+    }
+
+    const auto output = root / "invalid";
+    const auto build = session.compile(driver::CompileRequest{
+        .artifact = backend::ArtifactKind::executable, .output = output,
+        .validate_intermediate = true});
+    REQUIRE(build.status == driver::CompilationStatus::diagnostics_error);
+    REQUIRE_FALSE(std::filesystem::exists(output));
+
+    for (const std::string boundary : {
+        "if (true) { i32 nested = false; }",
+        "discard &bad;",
+        "return 0;",
+        "discard argv;",
+        "i32* pointer;",
+        "discard bad.member;",
+        "discard Scope::function();",
+        "i32 bad = 1;"}) {
+        session.update_document(main, "fn main(i32 argc, char** argv) -> i32 { i32 bad = true; " +
+            boundary + " i32 later = false; return 0; }");
+        const auto result = session.compile(driver::CompileRequest{.validate_intermediate = true});
+        INFO(boundary << ": " << result.structured_diagnostics);
+        REQUIRE(result.status == driver::CompilationStatus::diagnostics_error);
+        REQUIRE(errors(result).size() == 1);
+        REQUIRE(result.structured_diagnostics.find("diagnostic recovery reached") != std::string::npos);
+    }
+
+    // Valid scalar calls and references in the prefix are checked normally.
+    session.update_document(main,
+        "fn copy(i32 n) -> i32 { return n; }\n"
+        "fn main(i32 argc, char** argv) -> i32 { mut i32 n = copy(1); n = 2; "
+        "i32 bad = false; discard copy(n); i32 later = true; return n; }");
+    const auto prefix_result = session.compile(driver::CompileRequest{.validate_intermediate = true});
+    INFO(prefix_result.structured_diagnostics);
+    REQUIRE(errors(prefix_result).size() == 2);
+    REQUIRE(prefix_result.structured_diagnostics.find("diagnostic recovery reached") == std::string::npos);
+
+    // A reference-parameter call (even if its argument is poison) is a frontier.
+    session.update_document(main,
+        "fn inspect(i32& value) -> void {}\n"
+        "fn main(i32 argc, char** argv) -> i32 { i32 bad = false; inspect(bad); i32 later = true; return 0; }");
+    const auto reference_call = session.compile(driver::CompileRequest{.validate_intermediate = true});
+    INFO(reference_call.structured_diagnostics);
+    REQUIRE(errors(reference_call).size() == 1);
+    REQUIRE(reference_call.structured_diagnostics.find("diagnostic recovery reached") != std::string::npos);
+
+    // A nested branch *before* the first failure is also a replay frontier.
+    session.update_document(main,
+        "fn main(i32 argc, char** argv) -> i32 { if (true) { discard argc; } i32 bad = false; i32 later = true; return 0; }");
+    const auto branch_prefix = session.compile(driver::CompileRequest{.validate_intermediate = true});
+    REQUIRE(errors(branch_prefix).size() == 1);
+    REQUIRE(branch_prefix.structured_diagnostics.find("diagnostic recovery reached") != std::string::npos);
+
+    // Mixed root/statement work shares one cap; neither queue can monopolize it.
+    const auto other = root / "other.cb";
+    std::string mixed = "include \"other.cb\";\nfn main(i32 argc, char** argv) -> i32 {\n";
+    std::string roots;
+    for (usize index = 0; index < 40; ++index) {
+        mixed += "i32 invalid_" + std::to_string(index) + " = false;\n";
+        roots += "fn problem_" + std::to_string(index) + "() -> i32 { return unknown_" +
+            std::to_string(index) + "; }\n";
+    }
+    mixed += "return 0; }\n";
+    session.update_document(main, mixed);
+    session.update_document(other, roots);
+    const auto many = session.compile(driver::CompileRequest{.validate_intermediate = true});
+    INFO(many.structured_diagnostics);
+    const auto mixed_errors = errors(many);
+    REQUIRE(mixed_errors.size() == 32);
+    REQUIRE(std::ranges::any_of(mixed_errors, [&](const Json& error) {
+        return error.at("location").at("path").get<std::string>().ends_with("main.cb") &&
+            error.at("location").at("start_byte").get<usize>() >= mixed.find("invalid_1");
+    }));
+    REQUIRE(std::ranges::any_of(mixed_errors, [](const Json& error) {
+        return error.at("location").at("path").get<std::string>().ends_with("other.cb");
+    }));
+    REQUIRE(many.structured_diagnostics.find("semantic diagnostic limit reached") != std::string::npos);
+    const auto repeated = session.compile(driver::CompileRequest{.validate_intermediate = true});
+    REQUIRE(repeated.structured_diagnostics == many.structured_diagnostics);
+
+    session.update_document(main, "fn main(i32 argc, char** argv) -> i32 { i32 good = 1; return good; }");
+    REQUIRE(session.validate().status == driver::CompilationStatus::success);
 }

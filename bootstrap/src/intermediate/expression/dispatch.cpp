@@ -410,33 +410,29 @@ core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, 
     }
     if (expression.kind == reference_kind) {
         const auto& reference = context.expressions.get<frontend::ast::expr::Reference>(expression);
-        for (auto scope = build.scopes.rbegin(); scope != build.scopes.rend() - build.lookup_scope_floor; ++scope) {
-            for (auto binding = scope->rbegin(); binding != scope->rend(); ++binding) {
-                if (binding->name == reference.name) {
-                    sources.mark(expression.span, reference.name, binding->parameter ? core::SemanticKind::parameter : core::SemanticKind::variable, false, binding->declaration, type_definition(binding->type));
-                    if (binding->relocated)
-                        return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "use of relocated binding"});
-                    if (!binding->address) {
-                        if (binding->borrowed) build.designated_values.try_emplace(binding->value);
-                        return binding->value;
-                    }
-
-                    const Value::ID result = make_value(build, binding->type, expression.span);
-                    Function::Instruction load{};
-                    load.kind = Function::Instruction::Kind::Load;
-                    load.result = result;
-                    load.type = binding->type;
-                    load.span = expression.span;
-                    load.arguments.push_back(binding->address);
-                    append_instruction(build, std::move(load));
-                    build.designated_values.emplace(result, binding->address);
-                    if (binding->readonly) build.readonly_designations.insert(result);
-                    const auto* def = program.find(binding->type.class_type);
-                    if (expected != Type{} && expected != binding->type && !binding->type.pointer_depth && def && def->unscoped_enum)
-                        return convert_implicit(build, result, expected, expression.span);
-                    return result;
-                }
+        if (const auto* binding = lookup_local(build.scopes, build.lookup_scope_floor, reference.name, LocalLookupMode::read)) {
+            sources.mark(expression.span, reference.name, binding->parameter ? core::SemanticKind::parameter : core::SemanticKind::variable, false, binding->declaration, type_definition(binding->type));
+            if (binding->relocated)
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "use of relocated binding"});
+            if (!binding->address) {
+                if (binding->borrowed) build.designated_values.try_emplace(binding->value);
+                return binding->value;
             }
+
+            const Value::ID result = make_value(build, binding->type, expression.span);
+            Function::Instruction load{};
+            load.kind = Function::Instruction::Kind::Load;
+            load.result = result;
+            load.type = binding->type;
+            load.span = expression.span;
+            load.arguments.push_back(binding->address);
+            append_instruction(build, std::move(load));
+            build.designated_values.emplace(result, binding->address);
+            if (binding->readonly) build.readonly_designations.insert(result);
+            const auto* def = program.find(binding->type.class_type);
+            if (expected != Type{} && expected != binding->type && !binding->type.pointer_depth && def && def->unscoped_enum)
+                return convert_implicit(build, result, expected, expression.span);
+            return result;
         }
 
         for (usize n = build.template_parameters.size(); n > 0; --n) {

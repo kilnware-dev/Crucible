@@ -33,6 +33,19 @@ public:
                 core::Diagnostics& diagnostics, intermediate::instantiation::Instantiator& instantiator,
                 Program& program);
 
+    // A replay belongs to one failed ordinary root. Its partial IR is never
+    // a compilation result; only the out-of-band outcome is inspected.
+    struct DiagnosticReplay {
+        enum class Outcome { unavailable, error, frontier, complete, cancelled };
+        InstanceKey root;
+        std::vector<frontend::ast::Statement::ID> failed;
+        const core::Error& original;
+        Outcome outcome{Outcome::unavailable};
+        frontend::ast::Statement::ID statement{};
+        std::optional<core::Error> error;
+    };
+    void set_diagnostic_replay(DiagnosticReplay& replay) { diagnostic_replay = &replay; }
+
     using RootFilter = std::function<bool(const Program&, const instantiation::InstanceKey&)>;
     core::Result<Program> lower(std::stop_token stop = {}, const RootFilter& retain_root = {});
 
@@ -46,6 +59,9 @@ private:
     intermediate::instantiation::Instantiator& instantiator;
     Program& program;
     std::stop_token cancellation;
+    DiagnosticReplay* diagnostic_replay{};
+    core::Result<void> lower_recovery_body(FunctionBuild& build,
+        const frontend::ast::decl::Function& declaration, DiagnosticReplay& replay);
     SourceSpan instantiation_lookup{};
     std::span<const SourceSpan> dependent_formation_context{};
     std::span<const TemplateArgument> active_dependent_arguments{};

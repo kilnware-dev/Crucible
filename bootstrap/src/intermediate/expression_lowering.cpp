@@ -163,13 +163,11 @@ core::Result<ast_lowerer::CallArgument> ast_lowerer::inspect_argument(FunctionBu
     }
     if (info.expression.kind == context.expressions.kind<frontend::ast::expr::Reference>()) {
         const auto name = context.expressions.get<frontend::ast::expr::Reference>(info.expression).name;
-        for (auto scope = build.scopes.rbegin(); scope != build.scopes.rend() - build.lookup_scope_floor; ++scope)
-            for (auto binding = scope->rbegin(); binding != scope->rend(); ++binding)
-                if (binding->name == name) {
-                    if (binding->relocated) return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "use of relocated argument"});
-                    info.location = {binding->address, binding->type, binding->readonly};
-                    return info;
-                }
+        if (const auto* binding = lookup_local(build.scopes, build.lookup_scope_floor, name, LocalLookupMode::all)) {
+            if (binding->relocated) return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "use of relocated argument"});
+            info.location = {binding->address, binding->type, binding->readonly};
+            return info;
+        }
         auto global = lookup_global(build, name, expression.span);
         if (!global) return std::unexpected(global.error());
         if (*global) {

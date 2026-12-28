@@ -220,16 +220,13 @@ core::Result<LValue> ast_lowerer::lower_lvalue(FunctionBuild& build,
 
     if (expression.kind == reference_kind) {
         const auto& reference = context.expressions.get<frontend::ast::expr::Reference>(expression);
-        for (auto scope = build.scopes.rbegin(); scope != build.scopes.rend() - build.lookup_scope_floor; ++scope) {
-            for (auto binding = scope->rbegin(); binding != scope->rend(); ++binding) {
-                if (binding->name == reference.name && binding->address) {
-                    sources.mark(expression.span, reference.name, binding->parameter ? core::SemanticKind::parameter : core::SemanticKind::variable, false, binding->declaration, type_definition(binding->type));
-                    if (binding->relocated)
-                        return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "use of relocated binding"});
-                    return LValue{binding->address, binding->type, binding->readonly};
-                }
-            }
+        if (const auto* binding = lookup_local(build.scopes, build.lookup_scope_floor, reference.name, LocalLookupMode::addressable)) {
+            sources.mark(expression.span, reference.name, binding->parameter ? core::SemanticKind::parameter : core::SemanticKind::variable, false, binding->declaration, type_definition(binding->type));
+            if (binding->relocated)
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "use of relocated binding"});
+            return LValue{binding->address, binding->type, binding->readonly};
         }
+
         auto global = lookup_global(build, reference.name, expression.span);
         if (!global) return std::unexpected(global.error());
         if (*global) return **global;

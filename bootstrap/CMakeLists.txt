@@ -109,6 +109,7 @@ set(CRUCIBLE_COMPILER_SOURCES
     src/intermediate/program_storage.cpp
     src/intermediate/result_dispatch_lowering.cpp
     src/intermediate/statement_lowering.cpp
+    src/intermediate/diagnostic_replay.cpp
     src/intermediate/statement/expression.cpp
     src/frontend/library/load.cpp
     src/frontend/library/build.cpp

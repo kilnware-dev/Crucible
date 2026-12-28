@@ -1,0 +1,66 @@
+Semantic diagnostics: bounded root straight-line statement replay (WIP)
+======================================================================
+
+A failed ordinary function may have more independent statement errors.
+Recovery never continues its partially lowered FunctionBuild. It retries
+a fresh AST/Program/Instantiator with the exact failed root key and a
+diagnostic-only policy. Original Statement IDs identify failed siblings;
+local declaration IDs/parameter ordinals identify lexical bindings.
+Missing or dependent declarations and assignments poison their identity
+in a separate lexical side table, not a synthetic runtime binding.
+Dependent later uses are skipped, never resolved as a different symbol.
+
+The first slice admits straight-line root statements with explicit
+builtin scalar declarations, value reads, scalar operators/conversions,
+local assignments, ordinary by-value scalar calls, and a final ordinary
+return. The preflight whitelist rejects unsupported lookup, control-flow,
+alias/ownership, native/indirect calls, qualified/type-dependent syntax,
+duplicate names, and non-scalar operands. The same normal lowerer checks
+each admitted independent statement. Replay stops at an unsupported
+boundary with an explicit incomplete-checking note.
+
+Only direct primary diagnostics whose range is inside the original
+statement are collected. Target replay exits before function
+finalization; the driver discards any unexpected probe Program.
+No partial IR, editor marks or artifacts are published.
+A shared 32-pass/32-error budget bounds both root and statement work;
+when both queues have work, they alternate. This remains a conservative
+subset, not generalized recovery inside branches or ownership scopes.
+
+Verification of isolated WIP 73fc7c7:
+- LLVM 22.1.8 Debug build of compiler and Catch2 test executable succeeded.
+- Same-function regression passed 58 assertions: five real independent
+  diagnostics, poison shadow/assignment/dependent propagation, exact
+  original source offsets across revisions and highlighting modes,
+  safe scalar call prefix, conservative unsupported branch/reference/
+  callee/qualified/duplicate/early-return boundaries, no artifact,
+  successful subsequent valid edit, and deterministic shared cap across
+  files and statements.
+- Existing independent-root budget regression passed 48 assertions.
+- Full C++ suite: 82 of 83 passed; the sole failure is the existing
+  operator& rejection expectation. Proof harness: 11 of 11.
+- Quick proof conformance: 523 passed, 4 failed, 342 skipped; zero
+  additional mapped drilldown tests. Same four failures as the baseline:
+  imported alias payload library needs a daemon socket prohibited here;
+  three thread-local lifetime tests hit Linux linker __tlregdtor.
+- CLI timings (median of 3 runs, 1000 valid function roots plus a main
+  with 0, 7 or 40 invalid declarations), compared with baseline 69aad2c:
+  valid check 0.1355s vs 0.1123s (timing noise; replay is not invoked);
+  7 errors 0.0986s vs 0.1452s, 1 vs 7 diagnostics; 40 errors 0.1108s
+  vs 0.3119s, 1 vs 32 diagnostics with an explicit cap notice.
+  New rich output 2555 and 11832 bytes respectively.
+
+Integrated verification:
+- Applied the WIP without conflict to 3c6c584 (native debug local
+  metadata and MCP editor snapshot), then advanced base to 7921e51
+  (Python-only proof cache). Compiled bootstrap files had identical
+  index hash before/after advancing that base.
+- Combined C++: 83 of 84 passed; sole pre-existing operator& failure.
+  Both MCP protocol and manifest batch integration tests passed.
+- Current Python runner/proof/cache: 49 of 49 passed; cached 15_library
+  conformance witness subset 29 passed, 0 failed, 15 skipped.
+- Combined quick proof conformance: 523 passed, 4 failed, 342 skipped;
+  same four baseline infrastructure/linker failures, zero mapped
+  drilldown tests. No new failure detected; not an all-green suite.
+- Live daemon IPC and Visual Studio stepping remain unverified here.
+  General nested/control-flow or ownership recovery remains future work.

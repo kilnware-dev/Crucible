@@ -351,6 +351,11 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
         if (!slots) return slots;
     }
 
+    if (diagnostic_replay && queued.key == diagnostic_replay->root && !queued.parent &&
+        !failure_probe && !result_probe) {
+        return lower_recovery_body(build, declaration, *diagnostic_replay);
+    }
+
     auto body = lower_statement(build, declaration.body);
     if (!body) {
         return body;

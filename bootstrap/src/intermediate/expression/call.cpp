@@ -141,11 +141,8 @@ core::Result<Value::ID> ast_lowerer::lower_call_expression(FunctionBuild& build,
         }
     }
     if (!call.receiver.index) {
-        bool local = false;
         const auto local_name = call.unqualified_name ? call.unqualified_name : call.source_name;
-        for (const auto& scope : std::span(build.scopes).subspan(build.lookup_scope_floor))
-            for (const auto& binding : scope)
-                if (binding.name == local_name) local = true;
+        const bool local = lookup_local(build.scopes, build.lookup_scope_floor, local_name, LocalLookupMode::all) != nullptr;
         if (!local) {
             auto global = lookup_global(build, local_name, expression.span);
             if (!global) return std::unexpected(global.error());
@@ -417,9 +414,7 @@ core::Result<Value::ID> ast_lowerer::lower_call_expression(FunctionBuild& build,
         }
         if (designator.kind == reference_kind && !info->location.address) {
             const auto name = context.expressions.get<frontend::ast::expr::Reference>(designator).name;
-            bool local = false;
-            for (const auto& scope : std::span(build.scopes).subspan(build.lookup_scope_floor))
-                for (const auto& binding : scope) if (binding.name == name) local = true;
+            const bool local = lookup_local(build.scopes, build.lookup_scope_floor, name, LocalLookupMode::all) != nullptr;
             if (!local) {
                 const auto& functions = context.declarations.pool<frontend::ast::decl::Function>();
                 for (usize i = 0; i < functions.size(); ++i) {
