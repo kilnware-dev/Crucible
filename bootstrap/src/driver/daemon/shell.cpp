@@ -4,6 +4,7 @@
 #include "driver/daemon/lsp/session.hpp"
 #include "driver/daemon/shell_batch.hpp"
 #include "driver/daemon/shell_graph.hpp"
+#include "driver/daemon/mcp/workspace.hpp"
 
 namespace driver::daemon {
 namespace {
@@ -47,7 +48,7 @@ void publish_artifact(const std::filesystem::path& source, const std::filesystem
 } // namespace
 
 int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std::filesystem::path& installed_provider,
-          std::string_view batch_operation, std::string_view batch_target) {
+          std::string_view batch_operation, std::string_view batch_target, bool enable_mcp) {
     auto manifest = read_manifest(file);
     auto manifest_snapshot = capture_manifest(manifest);
     std::string selected = manifest.default_target, profile = manifest.default_profile, platform = manifest.default_platform;
@@ -248,6 +249,16 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
     Listener endpoint(true);
     std::cout << "LSP endpoint: " << endpoint.endpoint() << std::endl;
     std::unique_lock startup_lock(mutex);
+    const auto mcp_id = enable_mcp ? std::to_string(random_id()) : std::string{};
+    std::optional<Listener> mcp_listener;
+    std::jthread mcp_thread;
+    if (enable_mcp) {
+        mcp_listener.emplace(true, mcp_id);
+        std::cout << "MCP workspace: " << mcp_id << std::endl;
+        mcp_thread = std::jthread([&](std::stop_token stop) {
+            serve_mcp_workspace(*mcp_listener, stop, mutex, pending_editor_inputs, mcp_id, manifest, selected, profile, platform, active, coordinator);
+        });
+    }
     std::jthread language([&](std::stop_token stop) {
         while (!stop.stop_requested()) {
             try {
@@ -459,6 +470,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
             {std::lock_guard lock(mutex); inline_running = false; std::cout<<deferred.str(); deferred.str(""); deferred.clear();}
         }
     }
+    mcp_thread.request_stop();
     language.request_stop();
     background.request_stop(); wake_background(); background.join();
     language.join();

@@ -1,0 +1,48 @@
+Live MCP workspace inspection
+=============================
+Run crucible --enable-mcp path/to/cinnabar.yaml. The normal shell still
+owns the workspace, its coordinator, and its LSP endpoint. The shell
+prints "MCP workspace: <identity>". Configure an MCP client to launch
+crucible --mcp --workspace <identity> over stdio. This identity belongs
+to that shell instance; it is not a persistent project identifier.
+The proxy never starts another compiler or falls back to another workspace.
+
+The additional IPC endpoint is opt-in and local-only; it uses the owner-only
+runtime directory and peer credentials on Linux and same-user named-pipe
+security on Windows. The identity is a bounded numeric selector, not a path.
+The workspace side accepts only workspace, status, and diagnostics queries.
+It does not accept arbitrary daemon commands or permit builds, program
+launch, file reads, external frontend approval, or debugger operations.
+MCP stdout contains newline-delimited UTF-8 JSON-RPC only.
+
+Status and diagnostics identify the current coordinator revision. Pending or
+stale data is explicitly marked. Diagnostics concern completed build/check
+results, not the editor-private asynchronous semantic analysis cache; only
+locations within the workspace root are exposed, with external diagnostics
+omitted and counted. No source buffers are returned. The editor analysis
+snapshot and actual debug-session controls are future reviewed work.
+
+Tests: bootstrap/src/tests/daemon/mcp_integration.py supports --protocol-only.
+The Linux native build, raw protocol and official Python MCP SDK 1.29.0
+handshake, discovery, and unavailable-workspace error were verified.
+The complete live workspace/LSP coexistence test requires a local IPC
+listener; the cloud rejected socket creation, so that test and native
+Windows named-pipe integration remain unverified. No debugger capability
+is advertised.
+
+Manual validation on a Windows or Linux host supporting local IPC:
+  python bootstrap/src/tests/daemon/mcp_integration.py path/to/crucible
+The test launches its own temporary workspace, opens an LSP client, changes
+an unsaved source buffer, and checks the corresponding MCP revision while
+both connections coexist. With the official Python MCP SDK installed it
+also queries the real workspace using that SDK. No live editor configuration
+is required for this fixture.
+
+The in-process Coordinator test directly invokes the same restricted query
+handler as IPC. On the combined diagnostic-cap and native-debug checkpoint,
+it passed 59 assertions including actual malformed-source diagnostics after
+an unsaved overlay, revised status, pending and stale responses, and denied
+target, identity, and mutation requests. Existing daemon tests (277
+assertions), manifest_batch, compiler_version, mcp_protocol, and the official
+SDK protocol test passed. The full C++ suite passed 80 of 81 test cases;
+the known recursive-descent operator& failure remains unresolved.

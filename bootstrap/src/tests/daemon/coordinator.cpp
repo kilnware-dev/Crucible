@@ -1,5 +1,7 @@
 #include "driver/daemon/coordinator.hpp"
 #include "driver/daemon/manifest.hpp"
+#include "driver/daemon/mcp/workspace.hpp"
+#include <nlohmann/json.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
 #include <atomic>
@@ -389,4 +391,48 @@ TEST_CASE("Closed editor buffers do not exhaust the active document limit") {
     coordinator.update_editor_document("p", fixture.root / "main.cb", 1, std::string(bad));
     settle(coordinator);
     REQUIRE(request(coordinator, {"status", "p"}).fields[0] == "1");
+}
+
+TEST_CASE("MCP workspace inspector queries the actual coordinator revision") {
+    using Json = nlohmann::json;
+    Fixture fixture;
+    fixture.write("main.cb", good);
+    fixture.write("cinnabar.yaml", "version: \"12-2026\"\ntargets:\n  app:\n    entry: main.cb\n");
+    auto manifest = read_manifest(fixture.root / "cinnabar.yaml");
+    Coordinator coordinator(nullptr, fixture.root, {}, core::DiagnosticOptions{core::DiagnosticFormat::json});
+    request(coordinator, {"open", "app", fixture.path("main.cb")});
+    const std::map<std::string, std::string> active{{"app", ""}};
+    std::atomic_uint pending{};
+    const auto inspect = [&](std::initializer_list<std::string> fields, bool success = true) {
+        const auto reply = inspect_mcp_workspace({42, fields}, pending, "123", manifest, "app", "debug", "host", active, coordinator);
+        REQUIRE(reply.id == 42);
+        REQUIRE(reply.fields.size() == 2);
+        REQUIRE(reply.fields[0] == (success ? "0" : "1"));
+        return Json::parse(reply.fields[1]);
+    };
+    REQUIRE(inspect({"123", "workspace"}).at("target") == "app");
+    REQUIRE(inspect({"123", "status", "app", ""}).at("state") == "pending");
+    settle(coordinator, "app");
+    const auto current = inspect({"123", "status", "app", ""});
+    REQUIRE(current.at("state") == "ready");
+    REQUIRE(current.at("exitCode") == 0);
+    const auto revision = current.at("revision").get<std::string>();
+    coordinator.update_editor_document("app", fixture.root / "main.cb", 1, std::string(bad));
+    const auto stale = inspect({"123", "diagnostics", "app", revision});
+    REQUIRE(stale.at("state") == "stale");
+    REQUIRE_FALSE(stale.contains("diagnostics"));
+    settle(coordinator, "app");
+    const auto invalid = inspect({"123", "diagnostics", "app", ""});
+    REQUIRE(invalid.at("state") == "ready");
+    REQUIRE(invalid.at("revision") != revision);
+    REQUIRE(invalid.at("exitCode") == 1);
+    REQUIRE(invalid.at("editorAnalysis") == "unavailable");
+    REQUIRE_FALSE(invalid.at("diagnostics").empty());
+    REQUIRE(invalid.at("diagnostics").at(0).at("location").at("path") == "main.cb");
+    REQUIRE_FALSE(invalid.at("diagnostics").at(0).contains("source"));
+    pending.store(1);
+    REQUIRE(inspect({"123", "status", "app", ""}).at("state") == "pending");
+    inspect({"123", "run", "app", ""}, false);
+    inspect({"123", "status", "other", ""}, false);
+    inspect({"999", "workspace"}, false);
 }

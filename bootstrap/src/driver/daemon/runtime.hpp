@@ -17,6 +17,6 @@ void launch_console(const std::filesystem::path& path);
 #endif
 int shell(const std::filesystem::path& file, ArtifactEmitter emitter,
     const std::filesystem::path& installed_provider, std::string_view batch_operation = {},
-    std::string_view batch_target = {});
+    std::string_view batch_target = {}, bool enable_mcp = false);
 
 } // namespace driver::daemon

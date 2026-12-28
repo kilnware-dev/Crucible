@@ -1,5 +1,6 @@
 #include "driver/daemon/detail.hpp"
 #include "driver/daemon/runtime.hpp"
+#include "driver/daemon/mcp/server.hpp"
 #include "driver/test_runner.hpp"
 #include <cwchar>
 #include <nlohmann/json.hpp>
@@ -343,13 +344,18 @@ int dispatch(int argc, char** argv, ArtifactEmitter emitter) {
         _getch(); return code;
     }
 #endif
+    if (argc == 4 && std::string_view(argv[1]) == "--mcp" && std::string_view(argv[2]) == "--workspace")
+        return run_mcp_proxy(argv[3]);
+    const bool enable_mcp = argc == 3 && std::string_view(argv[1]) == "--enable-mcp";
     const bool batch = argc == 5 && std::string_view(argv[1]) == "--batch";
     const bool worker = argc == 2 && std::string_view(argv[1]) == "--batch-worker";
     const auto usage = [] {
         std::cerr << "Usage: crucible [cinnabar.yaml | --version]\n"
-                     "       crucible --batch build|check <manifest> <target>\n";
+                     "       crucible --batch build|check <manifest> <target>\n"
+                     "       crucible --enable-mcp <manifest>\n"
+                     "       crucible --mcp --workspace <identity>\n";
     };
-    if (!batch && !worker && (argc > 2 || (argc == 2 && argv[1][0] == '-'))) {
+    if (!batch && !worker && !enable_mcp && (argc > 2 || (argc == 2 && argv[1][0] == '-'))) {
         usage(); return 2;
     }
     const std::string_view operation = batch ? std::string_view(argv[2]) : std::string_view{};
@@ -368,8 +374,8 @@ int dispatch(int argc, char** argv, ArtifactEmitter emitter) {
         if (worker) return batch_worker(emitter, installed);
         auto manifest_path = std::filesystem::current_path() / "cinnabar.yaml";
         std::string target;
-        if (argc == 2 || batch) {
-            const int manifest_index = batch ? 3 : 1;
+        if (argc == 2 || batch || enable_mcp) {
+            const int manifest_index = batch ? 3 : enable_mcp ? 2 : 1;
 #ifdef _WIN32
             int count{};
             auto args = CommandLineToArgvW(GetCommandLineW(), &count);
@@ -386,7 +392,7 @@ int dispatch(int argc, char** argv, ArtifactEmitter emitter) {
             }
         }
         if (batch && target.empty()) { usage(); return 2; }
-        return shell(manifest_path, emitter, installed, operation, target);
+        return shell(manifest_path, emitter, installed, operation, target, enable_mcp);
     } catch (const std::exception& e) { std::cerr << "Crucible manifest: " << e.what() << '\n'; return 2; }
 
 }

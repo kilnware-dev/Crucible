@@ -53,6 +53,8 @@ set(CRUCIBLE_COMPILER_SOURCES
     src/driver/daemon/daemon.cpp
     src/driver/daemon/coordinator.cpp
     src/driver/daemon/lsp/session.cpp
+    src/driver/daemon/mcp/server.cpp
+    src/driver/daemon/mcp/workspace.cpp
     src/driver/daemon/shell.cpp
     src/driver/daemon/shell_batch.cpp
     src/driver/daemon/shell_graph.cpp
@@ -302,6 +304,11 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/integration.py" $<TARGET_FILE:Crucible> --native)
     add_test(NAME lsp_editor COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/lsp.py" $<TARGET_FILE:Crucible>)
+    add_test(NAME mcp_protocol COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/mcp_integration.py" $<TARGET_FILE:Crucible> --protocol-only)
+    add_test(NAME mcp_workspace COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/mcp_integration.py" $<TARGET_FILE:Crucible>)
+    set_tests_properties(mcp_protocol mcp_workspace PROPERTIES LABELS integration TIMEOUT 90)
     add_test(NAME manifest_batch COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/manifest/batch.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(manifest_batch PROPERTIES LABELS integration TIMEOUT 180)

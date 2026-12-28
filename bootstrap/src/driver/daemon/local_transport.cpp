@@ -26,6 +26,9 @@ namespace driver::daemon {
 namespace {
 using Milliseconds = std::chrono::milliseconds;
 using Clock = std::chrono::steady_clock;
+bool valid_mcp_workspace(std::string_view id) {
+    return !id.empty() && id.size() <= 20 && id.find_first_not_of("0123456789") == std::string_view::npos;
+}
 int remaining(Clock::time_point deadline) {
     auto t = std::chrono::duration_cast<Milliseconds>(deadline - Clock::now()).count();
     return static_cast<int>(std::clamp<std::int64_t>(t, 0, std::numeric_limits<int>::max()));
@@ -246,8 +249,10 @@ public:
     Handle mutex;
     std::filesystem::path root;
     std::wstring name;
-    explicit Impl(bool workspace) {
-        name = workspace ? L"\\\\.\\pipe\\Crucible.Lsp." + std::to_wstring(GetCurrentProcessId()) : pipe_name();
+    explicit Impl(bool workspace, std::string_view mcp_workspace) {
+        if (!mcp_workspace.empty() && (!workspace || !valid_mcp_workspace(mcp_workspace)))
+            throw std::runtime_error("invalid MCP workspace identity");
+        name = !mcp_workspace.empty() ? L"\\\\.\\pipe\\Crucible.Mcp." + std::wstring(mcp_workspace.begin(), mcp_workspace.end()) : workspace ? L"\\\\.\\pipe\\Crucible.Lsp." + std::to_wstring(GetCurrentProcessId()) : pipe_name();
         if (workspace) return;
         mutex.value = CreateMutexW(&security.attributes, FALSE, (L"Local\\Crucible."+token_sid(GetCurrentProcess())).c_str());
         if (!mutex.value)win_error("create daemon mutex");
@@ -256,7 +261,7 @@ public:
     }
     ~Impl() { if (!root.empty()) { std::error_code e; std::filesystem::remove(root, e); } }
 };
-Listener::Listener(bool workspace):impl(std::make_unique<Impl>(workspace)) {}
+Listener::Listener(bool workspace, std::string_view mcp_workspace):impl(std::make_unique<Impl>(workspace, mcp_workspace)) {}
 Listener::~Listener() = default;
 std::optional<Connection> Listener::accept(Milliseconds timeout) {
     Handle pipe(CreateNamedPipeW(impl->name.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
@@ -286,8 +291,9 @@ std::optional<Connection> Listener::accept(Milliseconds timeout) {
     }
     return Connection(std::make_unique<Connection::Impl>(pipe.release()));
 }
-Connection Connection::connect() {
-    auto name = pipe_name();
+Connection Connection::connect(std::string_view mcp_workspace) {
+    if (!mcp_workspace.empty() && !valid_mcp_workspace(mcp_workspace)) throw std::runtime_error("invalid MCP workspace identity");
+    auto name = mcp_workspace.empty() ? pipe_name() : L"\\\\.\\pipe\\Crucible.Mcp." + std::wstring(mcp_workspace.begin(), mcp_workspace.end());
     const auto deadline = Clock::now() + Milliseconds(5000);
     for (;;) {
         Handle pipe(CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
@@ -313,8 +319,10 @@ public:
     Handle socket;
     std::string filename;
     bool workspace;
-    explicit Impl(bool workspace):root(runtime_directory()), workspace(workspace) {
-        filename = workspace ? "lsp-" + std::to_string(getpid()) + ".sock" : "daemon.sock";
+    explicit Impl(bool workspace, std::string_view mcp_workspace):root(runtime_directory()), workspace(workspace) {
+        if (!mcp_workspace.empty() && (!workspace || !valid_mcp_workspace(mcp_workspace)))
+            throw std::runtime_error("invalid MCP workspace identity");
+        filename = !mcp_workspace.empty() ? "mcp-" + std::string(mcp_workspace) + ".sock" : workspace ? "lsp-" + std::to_string(getpid()) + ".sock" : "daemon.sock";
         const auto lock_path = root / (workspace ? "lsp-" + std::to_string(getpid()) + ".lock" : "lock");
         if (!workspace) {
             lock.value = ::open(lock_path.c_str(), O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
@@ -324,6 +332,7 @@ public:
         const auto path = root / filename;
         struct stat st{};
         if (lstat(path.c_str(), &st) == 0) {
+            if (!mcp_workspace.empty()) throw std::runtime_error("MCP workspace identity already in use");
             if (!S_ISSOCK(st.st_mode) || st.st_uid != geteuid())throw std::runtime_error("unsafe existing daemon socket");
             if (unlink(path.c_str()) != 0)unix_error("remove stale daemon socket");
         }
@@ -344,7 +353,7 @@ public:
     }
     ~Impl() { std::error_code e; std::filesystem::remove(root / filename, e); if (!workspace) std::filesystem::remove_all(artifacts, e); }
 };
-Listener::Listener(bool workspace):impl(std::make_unique<Impl>(workspace)) {}
+Listener::Listener(bool workspace, std::string_view mcp_workspace):impl(std::make_unique<Impl>(workspace, mcp_workspace)) {}
 Listener::~Listener() = default;
 std::optional<Connection> Listener::accept(Milliseconds timeout) {
     pollfd p{impl->socket.value, POLLIN, 0};
@@ -361,12 +370,19 @@ std::optional<Connection> Listener::accept(Milliseconds timeout) {
     same_user(fd.value);
     return Connection(std::make_unique<Connection::Impl>(fd.release()));
 }
-Connection Connection::connect() {
+Connection Connection::connect(std::string_view mcp_workspace) {
+    if (!mcp_workspace.empty() && !valid_mcp_workspace(mcp_workspace)) throw std::runtime_error("invalid MCP workspace identity");
     auto root = runtime_directory();
     Handle fd(::socket(AF_UNIX, SOCK_STREAM, 0));
     if (fd.value<0)unix_error("create client socket");
     fcntl(fd.value, F_SETFD, FD_CLOEXEC);
-    auto endpoint = address(root);
+    const auto filename = mcp_workspace.empty() ? std::string("daemon.sock") : "mcp-" + std::string(mcp_workspace) + ".sock";
+    if (!mcp_workspace.empty()) {
+        struct stat st{};
+        if (lstat((root / filename).c_str(), &st) != 0 || !S_ISSOCK(st.st_mode) || st.st_uid != geteuid())
+            throw std::runtime_error("MCP workspace endpoint unavailable or unsafe");
+    }
+    auto endpoint = address(root, filename);
     const int flags = fcntl(fd.value, F_GETFL);
     if (flags<0 || fcntl(fd.value, F_SETFL, flags | O_NONBLOCK)<0)unix_error("configure daemon socket");
     if (::connect(fd.value, reinterpret_cast<const sockaddr*>(&endpoint), sizeof(endpoint)) != 0) {
