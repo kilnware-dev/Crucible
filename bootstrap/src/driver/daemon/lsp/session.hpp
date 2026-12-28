@@ -22,6 +22,7 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
     const std::function<Message(std::vector<std::string>)>& request,
     const std::function<void(const std::string&)>& open,
     const std::function<std::filesystem::path(const std::string&, const Message&)>& publish,
+    const std::function<std::filesystem::path(const std::string&)>& artifact_destination,
     const std::function<bool(const std::string&)>& library_target,
     const std::function<void()>& refresh_order, const std::function<std::vector<std::string>(const std::string&)>& dependency_order);
 

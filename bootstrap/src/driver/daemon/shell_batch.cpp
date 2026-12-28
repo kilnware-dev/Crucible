@@ -1,0 +1,101 @@
+#include "driver/daemon/detail.hpp"
+#include "driver/daemon/runtime.hpp"
+#include "driver/daemon/shell_batch.hpp"
+
+namespace driver::daemon {
+
+int run_shell_batch(const Manifest& manifest, const std::optional<std::string>& manifest_snapshot,
+    const std::string& selected, std::string_view operation, ShellDependencyGraph& graph,
+    const std::function<void()>& start_profile,
+    const std::function<Message(std::vector<std::string>)>& request,
+    const std::function<std::filesystem::path(const std::string&, const Message&)>& publish,
+    const std::function<void(const std::string&)>& invalidate_foreign) {
+    const auto ensure_manifest = [&] {
+        if (!manifest_snapshot || capture_manifest(manifest) != manifest_snapshot)
+            throw std::runtime_error("manifest changed during batch compilation");
+    };
+    ensure_manifest();
+    start_profile();
+    std::map<std::string, std::string> built;
+    for (;;) {
+        graph.refresh();
+        const auto prerequisites = graph.dependency_order(selected);
+        bool published = false;
+        for (const auto& name : prerequisites) {
+            if (name == selected || graph.source_contract(name)) continue;
+            if (auto existing = built.find(name); existing != built.end()) {
+                auto state = request({"artifact", name});
+                if (state.fields[2] != "ready" || state.fields[0] != "0" || state.fields[1] != existing->second)
+                    throw std::runtime_error("dependency inputs changed during batch compilation: " + name);
+                continue;
+            }
+            auto result = request({"build", name});
+            if (result.fields[2] == "ready" && result.fields[0] == "0")
+                result = request({"artifact", name});
+            if (result.fields[2] != "ready" || result.fields[0] != "0") {
+                invalidate_foreign(name);
+                std::cerr << "dependency build failed: " << name << '\n';
+                print(result);
+                return 2;
+            }
+            ensure_manifest();
+            if (publish(name, result).empty())
+                throw std::runtime_error("dependency produced no artifact: " + name);
+            built.emplace(name, result.fields[1]);
+            // A new CBI may reveal further prerequisites. Never depend on
+            // stale discovery results from before it was published.
+            graph.invalidate_revisions();
+            published = true;
+            break;
+        }
+        if (!published) break;
+        if (built.size() > max_projects)
+            throw std::runtime_error("batch dependency limit exceeded");
+    }
+    // Source-only contracts need no published CBI. Validate them after
+    // their native prerequisites so failure cannot satisfy a rejected
+    // consumer. A contract depending on the selected native target is
+    // part of that target's source cycle and is validated in its build.
+    std::map<std::string, std::string> checked_contracts;
+    for (const auto& name : graph.dependency_order(selected)) {
+        if (name == selected || !graph.source_contract(name)) continue;
+        const auto contract_dependencies = graph.dependency_order(name);
+        if (std::find(contract_dependencies.begin(), contract_dependencies.end(), selected) != contract_dependencies.end())
+            continue;
+        auto result = request({"check", name});
+        if (result.fields[2] == "ready") result = request({"check-result", name});
+        if (result.fields[2] != "ready" || result.fields[0] != "0") {
+            std::cerr << "dependency check failed: " << name << '\n';
+            print(result);
+            return 2;
+        }
+        checked_contracts.emplace(name, result.fields[1]);
+    }
+    ensure_manifest();
+    const bool building = operation == "build";
+    auto result = request({std::string(operation), selected});
+    if (result.fields[2] == "ready")
+        result = request({building ? "artifact" : "check-result", selected});
+    ensure_manifest();
+    // Compilation snapshots include imported artifacts, but not the
+    // source files that produced those artifacts. Recheck prerequisite
+    // revisions before accepting even a diagnostic result; an edit to
+    // a dependency cannot masquerade as a selected-target rejection.
+    for (const auto& [name, revision] : built) {
+        auto state = request({"artifact", name});
+        if (state.fields[2] != "ready" || state.fields[0] != "0" || state.fields[1] != revision)
+            throw std::runtime_error("dependency inputs changed during batch compilation: " + name);
+    }
+    for (const auto& [name, revision] : checked_contracts) {
+        auto state = request({"check-result", name});
+        if (state.fields[2] != "ready" || state.fields[0] != "0" || state.fields[1] != revision)
+            throw std::runtime_error("dependency inputs changed during batch compilation: " + name);
+    }
+    if (result.fields[2] != "ready") { print(result); return 3; }
+    if (building && result.fields[0] != "0") invalidate_foreign(selected);
+    if (building && result.fields[0] == "0" && publish(selected, result).empty())
+        throw std::runtime_error("batch build produced no artifact");
+    return print(result);
+}
+
+} // namespace driver::daemon

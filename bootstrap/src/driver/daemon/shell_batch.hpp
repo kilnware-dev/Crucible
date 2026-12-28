@@ -1,0 +1,15 @@
+#pragma once
+
+#include "driver/daemon/shell_graph.hpp"
+#include <functional>
+
+namespace driver::daemon {
+
+int run_shell_batch(const Manifest& manifest, const std::optional<std::string>& manifest_snapshot,
+    const std::string& selected, std::string_view operation, ShellDependencyGraph& graph,
+    const std::function<void()>& start_profile,
+    const std::function<Message(std::vector<std::string>)>& request,
+    const std::function<std::filesystem::path(const std::string&, const Message&)>& publish,
+    const std::function<void(const std::string&)>& invalidate_foreign);
+
+} // namespace driver::daemon

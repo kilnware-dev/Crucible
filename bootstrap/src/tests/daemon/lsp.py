@@ -186,6 +186,9 @@ targets:
         assert response(41)["target"] == "app"
         send("cinnabar/configure", {"target": "dep"}, 42)
         assert response(42)["target"] == "dep"
+        send("cinnabar/launchArtifact", {}, 101)
+        library_launch = response(101)
+        assert not library_launch["success"] and not library_launch["runnable"], library_launch
         send("shutdown", request_id=43)
         response(43)
         send("exit")
@@ -217,6 +220,15 @@ targets:
                 raise message
             if message.get("method") == "cinnabar/configurationsChanged" and message["params"]["target"] == "app":
                 break
+        send("cinnabar/build", {}, 102)
+        built = response(102)
+        assert built["success"] and built["runnable"], built
+        artifact = pathlib.Path(built["executable"])
+        assert artifact.is_file()
+        send("cinnabar/launchArtifact", {}, 103)
+        launch = response(103)
+        assert launch["success"] and pathlib.Path(launch["executable"]) == artifact, launch
+        assert launch["workingDirectory"] == built["workingDirectory"], launch
         opened(main, text)
         # Navigation must point to the source even with CLI-built libraries.
         for request_id, line, column, expected, start in (
@@ -410,6 +422,14 @@ targets:
                        "unit.cb" in report["diagnostics"] for report in reports):
                     break
             assert time.monotonic() < deadline, "automatic build diagnostics not received"
+        # Run/Debug must keep the last published executable even with broken
+        # source/dependencies. This request must not publish replacement bytes.
+        original_bytes = artifact.read_bytes()
+        original_time = artifact.stat().st_mtime_ns
+        send("cinnabar/launchArtifact", {}, 104)
+        launch = response(104)
+        assert launch["success"] and pathlib.Path(launch["executable"]) == artifact, launch
+        assert artifact.read_bytes() == original_bytes and artifact.stat().st_mtime_ns == original_time
         send("cinnabar/build", {}, 45)
         failed = response(45)
         assert not failed["success"] and failed["target"] == "dep", failed
@@ -418,13 +438,24 @@ targets:
                    and "unit.cb" in item["location"]["path"] for item in items), items
         send("textDocument/didClose", {"textDocument": {"uri": unit.as_uri()}})
         # Configuration is read again on a saved manifest notification, not IDE restart.
-        manifest.write_text(manifest.read_text() + "  second:\n    type: executable\n    entry: main.cb\n")
+        next_manifest = manifest.read_text() + "  second:\n    type: executable\n    entry: main.cb\n"
+        manifest.write_text(next_manifest + "  missing:\n    type: executable\n    entry: broken.cb\n")
+        (root / "broken.cb").write_text("fn main() -> i32 { return +; }")
         send("workspace/didChangeWatchedFiles", {"changes": [{"uri": manifest.as_uri(), "type": 2}]})
         send("cinnabar/configurations", {}, 21)
         config = response(21)
         assert "second" in config["targets"], config
         send("cinnabar/configure", {"target": "second"}, 22)
         assert response(22)["target"] == "second"
+        send("cinnabar/configure", {"target": "missing"}, 105)
+        assert response(105)["target"] == "missing"
+        send("cinnabar/launchArtifact", {}, 106)
+        missing = response(106)
+        assert not missing["success"] and missing["runnable"] and "Build it first" in missing["message"], missing
+        manifest.write_text(next_manifest)
+        send("workspace/didChangeWatchedFiles", {"changes": [{"uri": manifest.as_uri(), "type": 2}]})
+        send("cinnabar/configure", {"target": "second"}, 107)
+        assert response(107)["target"] == "second"
         send("shutdown", request_id=7)
         response(7)
         send("exit")

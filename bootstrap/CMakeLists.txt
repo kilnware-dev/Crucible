@@ -52,6 +52,8 @@ set(CRUCIBLE_COMPILER_SOURCES
     src/driver/daemon/coordinator.cpp
     src/driver/daemon/lsp/session.cpp
     src/driver/daemon/shell.cpp
+    src/driver/daemon/shell_batch.cpp
+    src/driver/daemon/shell_graph.cpp
     src/driver/daemon/local_transport.cpp
     src/driver/daemon/manifest.cpp
     src/frontend/ast/build.cpp
