@@ -1,0 +1,34 @@
+Batch proof library cache checkpoint
+
+Scope: an explicitly enabled --library-cache now prepares the common exact
+library closure in dependency order using batch builds when --batch or
+--resident is selected, avoiding a manifest daemon. No change to default
+runner modes, custom fixture isolation, or proof witness selection. No
+program output, diagnostic or proof results are cached.
+
+The cache remains private to one invocation. One builder per ordered closure;
+consumers copy verified artifacts to private directories and compile their
+actual test sources. Batch mode records the compiler SHA256 once, guards
+compiler file identity, validates source closure content and manifest digest,
+and rejects missing descriptors/archives. Failed preparation is not retried.
+Detected cache mutation or artifact loss invalidates that closure for the
+invocation. Failed prerequisites cannot satisfy an expected negative test.
+
+Validation: 49 Python runner/proof/resident unit tests pass. Same 29 reviewed
+15_library witnesses passed with zero failures and 54 skips in all four
+modes; exact witness ID sets equal. GNU/Linux, two workers, same executable
+and fixture revision, two runs per mode (seconds; median):
+  --batch                     4.136 / 3.815 = 3.975
+  --resident                  2.764 / 2.949 = 2.857
+  --batch --library-cache     1.690 / 2.035 = 1.862
+  --resident --library-cache  1.829 / 1.613 = 1.721
+Includes initial compiler hashing and integrity checks. Prior batch cache
+preparation required a daemon socket and failed rather than proving tests
+in this environment. Timings are local measurements, not general guarantees.
+
+Verifier/claim survey: proof catalog plus selection took about 0.167s for
+949 registered cases; native RTSL verifier test executable median 1.32ms
+including process startup. No evidence yet that changing verifier guards
+or proof mapping would improve meaningful wall time. Neither is changed.
+Infrastructure failures remain failures (not false passes); separating
+blocked prerequisites from ordinary failed tests is a distinct follow-up.

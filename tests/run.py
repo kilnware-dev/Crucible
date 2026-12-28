@@ -180,15 +180,23 @@ class SharedLibraries:
     A failed preparation is a test infrastructure failure, never an expected
     program rejection or a retry against another provider.
     """
-    def __init__(self, compiler, root, timeout, repo):
+    def __init__(self, compiler, root, timeout, repo, batch=False):
         self.compiler = compiler.resolve()
         self.compiler_identity = file_identity(self.compiler)
+        self.batch = batch
+        self.compiler_digest = None
+        if batch:
+            with self.compiler.open("rb") as source:
+                self.compiler_digest = hashlib.file_digest(source, "sha256").digest()
+            if file_identity(self.compiler) != self.compiler_identity:
+                raise TestError("compiler changed during this test invocation; rerun the tests")
         self.root = root
         self.root.mkdir()
         self.timeout = timeout
         self.repo = repo
         self.lock = Lock()
         self.entries = {}
+        self.invalid = {}
 
     def source_identity(self, libraries):
         # The checkout must not change under a shared artifact. Include all
@@ -216,14 +224,28 @@ class SharedLibraries:
                             checksum.update(hashlib.file_digest(source, "sha256").digest())
         return checksum.digest()
 
+    def require_artifacts(self, output, libraries):
+        extension = ".lib" if os.name == "nt" else ".a"
+        for name, kind in LIBRARY_TARGETS:
+            if name not in libraries:
+                continue
+            required = [output / (name + ".cbi")]
+            if kind == "static":
+                required.append(output / (name + extension))
+            if any(not path.is_file() or path.stat().st_size == 0 for path in required):
+                raise TestError(f"shared library preparation produced no complete artifact for {name}")
+
     def prepare(self, libraries):
         key = tuple(name for name, _ in LIBRARY_TARGETS if name in libraries)
+        cache_key = (key, self.batch, self.compiler_digest)
         with self.lock:
-            future = self.entries.get(key)
+            if cache_key in self.invalid:
+                raise TestError(self.invalid[cache_key])
+            future = self.entries.get(cache_key)
             builder = future is None
             if builder:
                 future = Future()
-                self.entries[key] = future
+                self.entries[cache_key] = future
         if builder:
             try:
                 before = self.source_identity(libraries)
@@ -235,29 +257,37 @@ class SharedLibraries:
                 manifest.write_text(manifest_header(self.compiler, key[-1]) + library_targets(libraries, self.repo),
                                     encoding="utf-8")
                 append_providers(manifest, self.repo)
-                command = [str(self.compiler), str(manifest)]
-                commands = "".join(f"build {name}\n" for name in key) + "exit\n"
-                result = execute(command, work, self.timeout, commands.encode("utf-8"))
-                completed = getattr(result, "command_results", [])
-                terminals = [STATUS.findall(item) for item in completed]
-                failed = (result.returncode != 0 or len(terminals) != len(key) or
-                          any(not item or item[-1] != b"Build succeeded" for item in terminals) or
-                          b"Build failed" in result.stdout or b"dependency cycle" in result.stderr)
-                if failed:
-                    raise TestError(f"shared library preparation failed for {', '.join(key)}\n{details(result)}")
+                manifest_digest = hashlib.sha256(manifest.read_bytes()).digest()
+                if self.batch:
+                    # Batch preparation has the same exact ordered closure as
+                    # the shell path, but never requires a daemon socket.
+                    for name in key:
+                        result = execute([str(self.compiler), "--batch", "build", str(manifest), name],
+                                         work, self.timeout)
+                        statuses = STATUS.findall(result.stdout)
+                        if (result.returncode != 0 or not statuses or statuses[-1] != b"Build succeeded" or
+                                b"Build failed" in result.stdout or b"dependency cycle" in result.stderr or
+                                b"dependency build failed" in result.stderr):
+                            raise TestError(f"shared library preparation failed for {', '.join(key)}\n{details(result)}")
+                else:
+                    command = [str(self.compiler), str(manifest)]
+                    commands = "".join(f"build {name}\n" for name in key) + "exit\n"
+                    result = execute(command, work, self.timeout, commands.encode("utf-8"))
+                    completed = getattr(result, "command_results", [])
+                    terminals = [STATUS.findall(item) for item in completed]
+                    if (result.returncode != 0 or len(terminals) != len(key) or
+                            any(not item or item[-1] != b"Build succeeded" for item in terminals) or
+                            b"Build failed" in result.stdout or b"dependency cycle" in result.stderr):
+                        raise TestError(f"shared library preparation failed for {', '.join(key)}\n{details(result)}")
                 output = work / ".build" / "debug"
-                extension = ".lib" if os.name == "nt" else ".a"
-                for name, kind in LIBRARY_TARGETS:
-                    if name not in libraries:
-                        continue
-                    required = [output / (name + ".cbi")]
-                    if kind == "static":
-                        required.append(output / (name + extension))
-                    if any(not path.is_file() or path.stat().st_size == 0 for path in required):
-                        raise TestError(f"shared library preparation produced no complete artifact for {name}\n{details(result)}")
-                if before != self.source_identity(libraries) or file_identity(self.compiler) != self.compiler_identity:
+                try:
+                    self.require_artifacts(output, libraries)
+                except TestError as exc:
+                    raise TestError(f"{exc}\n{details(result)}") from exc
+                if (before != self.source_identity(libraries) or file_identity(self.compiler) != self.compiler_identity or
+                        hashlib.sha256(manifest.read_bytes()).digest() != manifest_digest):
                     raise TestError("compiler or project libraries changed during preparation; rerun the tests")
-                future.set_result((output, before, None))
+                future.set_result((output, (before, manifest_digest), None))
             except (TestError, OSError) as exc:
                 # The same failed preparation applies to every case in this
                 # closure; preserve its diagnostics, do not build repeatedly.
@@ -268,8 +298,18 @@ class SharedLibraries:
         output, identity, error = future.result()
         if error is not None:
             raise TestError(error)
-        if file_identity(self.compiler) != self.compiler_identity or self.source_identity(libraries) != identity:
-            raise TestError("compiler or project libraries changed during this test invocation; rerun the tests")
+        try:
+            if (file_identity(self.compiler) != self.compiler_identity or self.source_identity(libraries) != identity[0] or
+                    hashlib.sha256((output.parent.parent / "cinnabar.yaml").read_bytes()).digest() != identity[1]):
+                raise TestError("compiler or project libraries changed during this test invocation; rerun the tests")
+            self.require_artifacts(output, libraries)
+        except (TestError, OSError) as exc:
+            with self.lock:
+                self.invalid.setdefault(cache_key, str(exc))
+            raise TestError(str(exc)) from exc
+        with self.lock:
+            if cache_key in self.invalid:
+                raise TestError(self.invalid[cache_key])
         return output
 
     def materialize(self, libraries, work):
@@ -554,7 +594,7 @@ def main(argv=None):
         if not compiler.is_file():
             raise TestError(f"compiler does not exist: {compiler}")
         with tempfile.TemporaryDirectory(prefix="crucible-tests-") as temp:
-            cache = SharedLibraries(compiler, Path(temp) / "libraries", args.timeout, ROOT.parent) if args.library_cache else None
+            cache = SharedLibraries(compiler, Path(temp) / "libraries", args.timeout, ROOT.parent, batch=args.batch) if args.library_cache else None
             if args.quick:
                 failed_ids = set()
                 smoke_root = Path(temp) / "smoke"

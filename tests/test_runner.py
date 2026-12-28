@@ -151,7 +151,7 @@ class RunnerTests(unittest.TestCase):
                 if "clib" in expected:
                     self.assertIn("  clib:\n    type: interface\n", manifest)
 
-    def shared_library_fixture(self):
+    def shared_library_fixture(self, batch=False):
         compiler = self.root / "compiler"
         compiler.write_bytes(b"compiler fixture")
         repo = self.root / "repository"
@@ -159,7 +159,7 @@ class RunnerTests(unittest.TestCase):
             library = repo / "libs" / name
             library.mkdir(parents=True)
             (library / "main.cb").write_text(f"source for {name}", encoding="utf-8")
-        return compiler, repo, run.SharedLibraries(compiler, self.root / "shared", 1, repo)
+        return compiler, repo, run.SharedLibraries(compiler, self.root / "shared", 1, repo, batch=batch)
 
     def test_shared_library_cache_builds_once_without_sharing_case_files(self):
         compiler, repo, cache = self.shared_library_fixture()
@@ -205,6 +205,94 @@ class RunnerTests(unittest.TestCase):
             changed.mkdir()
             with self.assertRaisesRegex(run.TestError, "changed during this test invocation"):
                 cache.materialize(libraries, changed)
+
+    def test_shared_batch_library_cache_builds_ordered_closure_once(self):
+        compiler, repo, cache = self.shared_library_fixture(batch=True)
+        builds = []
+        def execute(command, cwd, timeout):
+            self.assertEqual(command[1:3], ["--batch", "build"])
+            name = command[-1]
+            builds.append(name)
+            output = cwd / ".build/debug"
+            output.mkdir(parents=True, exist_ok=True)
+            (output / (name + ".cbi")).write_bytes(name.encode())
+            if name != "clib":
+                extension = ".lib" if run.os.name == "nt" else ".a"
+                (output / (name + extension)).write_bytes(name.encode())
+            return subprocess.CompletedProcess(command, 0, b"Build succeeded\n", b"")
+        libraries = {"clib", "std"}
+        cases = [self.root / f"case{i}" for i in range(8)]
+        for work in cases:
+            work.mkdir()
+        from concurrent.futures import ThreadPoolExecutor
+        with patch.object(run, "execute", side_effect=execute):
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                copies = list(pool.map(lambda work: cache.materialize(libraries, work), cases))
+            self.assertEqual(builds, ["clib", "std"])
+            (copies[0] / "std.cbi").write_bytes(b"private mutation")
+            self.assertEqual((copies[1] / "std.cbi").read_bytes(), b"std")
+            manifest = cache.root / "clib+std" / "cinnabar.yaml"
+            original = manifest.read_bytes()
+            manifest.write_text("changed settings", encoding="utf-8")
+            with self.assertRaisesRegex(run.TestError, "changed during this test invocation"):
+                cache.prepare(libraries)
+            manifest.write_bytes(original)
+            with self.assertRaisesRegex(run.TestError, "changed during this test invocation"):
+                cache.prepare(libraries)
+            self.assertEqual(builds, ["clib", "std"])
+
+    def test_shared_batch_completed_artifact_loss_poisons_cache(self):
+        compiler, repo, cache = self.shared_library_fixture(batch=True)
+        def execute(command, cwd, timeout):
+            name = command[-1]
+            output = cwd / ".build/debug"
+            output.mkdir(parents=True, exist_ok=True)
+            (output / (name + ".cbi")).write_bytes(name.encode())
+            if name != "clib":
+                extension = ".lib" if run.os.name == "nt" else ".a"
+                (output / (name + extension)).write_bytes(name.encode())
+            return subprocess.CompletedProcess(command, 0, b"Build succeeded\n", b"")
+        with patch.object(run, "execute", side_effect=execute) as build:
+            output = cache.prepare({"clib", "std"})
+            artifact = output / "std.cbi"
+            original = artifact.read_bytes()
+            artifact.unlink()
+            with self.assertRaisesRegex(run.TestError, "no complete artifact"):
+                cache.prepare({"clib", "std"})
+            artifact.write_bytes(original)
+            with self.assertRaisesRegex(run.TestError, "no complete artifact"):
+                cache.prepare({"clib", "std"})
+            self.assertEqual(build.call_count, 2)
+
+    def test_shared_batch_failure_is_not_an_expected_program_rejection(self):
+        compiler, repo, cache = self.shared_library_fixture(batch=True)
+        self.source.write_text("include <std>;", encoding="utf-8")
+        work = self.root / "case"
+        work.mkdir()
+        failed = subprocess.CompletedProcess([], 2, b"Build failed\nerror CAT1006: library failure", b"dependency build failed")
+        with patch.object(run, "execute", return_value=failed) as execute:
+            for index in range(2):
+                with self.assertRaisesRegex(run.TestError, "shared library preparation failed"):
+                    run.run_case(compiler, ("test", self.source, "reject", "CAT1006"),
+                                 work, 1, cache, batch=True)
+            self.assertEqual(execute.call_count, 1)
+
+    def test_shared_batch_missing_artifact_is_cached_failure(self):
+        compiler, repo, cache = self.shared_library_fixture(batch=True)
+        result = subprocess.CompletedProcess([], 0, b"Build succeeded\n", b"")
+        with patch.object(run, "execute", return_value=result) as execute:
+            for index in range(2):
+                with self.assertRaisesRegex(run.TestError, "no complete artifact"):
+                    cache.prepare({"clib", "std"})
+            self.assertEqual(execute.call_count, 2)
+
+    def test_shared_batch_compiler_mutation_is_rejected(self):
+        compiler, repo, cache = self.shared_library_fixture(batch=True)
+        compiler.write_bytes(b"changed")
+        with patch.object(run, "execute") as execute:
+            with self.assertRaisesRegex(run.TestError, "compiler changed"):
+                cache.prepare({"clib", "std"})
+            execute.assert_not_called()
 
     def test_shared_library_failure_is_not_an_expected_program_rejection(self):
         compiler, repo, cache = self.shared_library_fixture()
