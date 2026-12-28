@@ -1,0 +1,38 @@
+import <std::error>;
+import <std::string_view>;
+import "frontend/shared/token.cb";
+import "frontend/lexer/main.cb";
+import "frontend/parser/syntax.cb";
+
+import "frontend/parser/cursor.cb";
+import "frontend/parser/declaration.cb";
+
+namespace frontend {
+    export fn parse_run(mut syntax_parser& state) -> parse_status {
+        syntax_node_id root = @state.start(syntax_kind::translation_unit, 0, 0, false) ?? syntax_node_id;
+        parse_declarations(@state, root, 0) ?? void;
+        @state.expect(token_kind::end_of_file) ?? void;
+        @state.complete(root);
+        @state.tree->set_root(root);
+    }
+
+    export fn parse(std::string_view source) -> parsed_source
+        | parse_error
+        | unsupported_syntax
+        | std::allocation_failure
+        | std::overflow {
+        token_buffer tokens = lex(source) ?? token_buffer;
+        for (usize index = 0; index < tokens.size(); ++index) {
+            token& current = tokens.data()[index];
+            if (current.kind == token_kind::illegal) {
+                return parse_error(parse_error_kind::lexical, current.kind, false,
+                    token_kind::end_of_file, current.offset, current.length);
+            }
+        }
+
+        parsed_source result = parsed_source($tokens);
+        syntax_parser parser(&result);
+        parse_run(@parser) ?? void;
+        return $result;
+    }
+}

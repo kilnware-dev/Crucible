@@ -1,18 +1,22 @@
 include <std>;
-include "../../../src/frontend/identifier.cb";
-include "../../../src/frontend/token.cb";
-include "../../../src/frontend/operator_trie.cb";
-include "../../../src/frontend/keywords.cb";
-include "../../../src/frontend/string_interner.cb";
-include "../../../src/frontend/lexer.cb";
-include "../../../src/frontend/syntax.cb";
-include "../../../src/frontend/parser.cb";
+include "../../../src/frontend/shared/identifier.cb";
+include "../../../src/frontend/shared/token.cb";
+include "../../../src/frontend/lexer/operator_trie.cb";
+include "../../../src/frontend/lexer/keywords.cb";
+include "../../../src/frontend/shared/string_interner.cb";
+include "../../../src/frontend/lexer/main.cb";
+include "../../../src/frontend/parser/syntax.cb";
+include "../../../src/frontend/parser/cursor.cb";
+include "../../../src/frontend/parser/expression.cb";
+include "../../../src/frontend/parser/statement.cb";
+include "../../../src/frontend/parser/declaration.cb";
+include "../../../src/frontend/parser/main.cb";
 include "../../../src/driver/source.cb";
 
 import <std>;
-import "frontend/token.cb";
-import "frontend/syntax.cb";
-import "frontend/parser.cb";
+import "frontend/shared/token.cb";
+import "frontend/parser/syntax.cb";
+import "frontend/parser/main.cb";
 import "driver/source.cb";
 
 using node_id = frontend::syntax_node_id;

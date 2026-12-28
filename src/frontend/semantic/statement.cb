@@ -1,0 +1,247 @@
+import <std::vector>;
+import <std::error>;
+import <std::string_view>;
+import "frontend/shared/identifier.cb";
+import "frontend/shared/token.cb";
+import "frontend/parser/syntax.cb";
+import "frontend/parser/main.cb";
+import "frontend/semantic/program.cb";
+
+import "frontend/semantic/types.cb";
+import "frontend/semantic/context.cb";
+import "frontend/semantic/expression.cb";
+
+namespace frontend {
+    export fn check_function(mut semantic_checker& state, semantic_function_id function) -> check_status {
+        usize first = state.program->function_data()[function.value() - 1].first_parameter;
+        usize count = state.program->function_data()[function.value() - 1].parameter_count;
+        syntax_node_id body = state.program->function_data()[function.value() - 1].body;
+        semantic_type result = state.program->function_data()[function.value() - 1].result;
+        @state.active.clear();
+        for (usize index = 0; index < count; ++index) {
+            usize ordinal = first + index;
+            syntax_node_id declaration = state.program->parameter_data()[ordinal].declaration;
+            identifier<usize> name_symbol = state.program->parameter_data()[ordinal].name_symbol;
+            semantic_type type = state.program->parameter_data()[ordinal].type;
+            bool readonly = state.program->parameter_data()[ordinal].readonly;
+            @state.establish(function, body, declaration, name_symbol, type, readonly, index + 1, false) ?? void;
+        }
+        check_block(@state, body, function, result, 0, true) ?? void;
+        if (result != semantic_type::void_value && state.info(body).completes) {
+            return state.fail(semantic_error_kind::reachable_end, body, result, semantic_type::void_value);
+        }
+        @state.active.clear();
+    }
+    export fn check_variable(mut semantic_checker& state, syntax_node_id id,
+        semantic_function_id function,
+        syntax_node_id scope,
+        usize depth
+    ) -> check_status {
+        syntax_node_id type_node = state.child(id, 0);
+        syntax_node_id name = state.child(id, 1);
+        syntax_node_id initializer = state.child(id, 2);
+        identifier<usize> name_symbol = state.symbol(name);
+        bool inferred = state.node(type_node).payload != 0 && state.op(type_node) == token_kind::kw_var;
+        semantic_type type = semantic_type::unknown;
+        bool readonly = false;
+        if (!inferred) {
+            resolved_type declared = state.resolve_type(type_node, type_context::variable, false) ?? resolved_type;
+            type = declared.type;
+            readonly = declared.readonly;
+        }
+
+        // Initializers see the previously established lexical bindings.
+        // The new object is published only on successful initialization.
+        if (initializer.valid()) {
+            check_expression(@state, initializer, depth + 1) ?? void;
+            if (inferred) {
+                if (state.info(initializer).role == semantic_role::meta_integer) {
+                    return state.fail(semantic_error_kind::untyped_initializer, initializer);
+                }
+                type = state.info(initializer).type;
+                if (type == semantic_type::void_value) {
+                    return state.fail(semantic_error_kind::invalid_type, initializer);
+                }
+            } else {
+                @state.require_type(initializer, type) ?? void;
+            }
+        }
+        @state.record(type_node, type, semantic_role::type);
+        @state.establish(function, scope, id, name_symbol, type, readonly, 0, !initializer.valid()) ?? void;
+        semantic_binding_id binding = state.info(id).binding;
+        @state.record(name, type, semantic_role::designation, 0, binding);
+        // Retain the declaration binding ID on its statement annotation.
+        @state.record(id, type, semantic_role::statement, 0, binding, semantic_function_id(), true);
+    }
+    export fn check_unwrap(semantic_checker& state, syntax_node_id id) -> syntax_node_id {
+        syntax_node_id value = id;
+        while (state.node(value).kind == syntax_kind::group) {
+            value = state.child(value, 0);
+        }
+        return value;
+    }
+
+    // Static reachability recognizes syntactic true/false, optionally
+    // parenthesized, not arbitrary constant-folded expressions.
+    export fn check_known_condition(semantic_checker& state, syntax_node_id id) -> i32 {
+        syntax_node_id value = check_unwrap(state, id);
+        if (state.node(value).kind == syntax_kind::literal) {
+            if (state.op(value) == token_kind::kw_true) { return 1; }
+            if (state.op(value) == token_kind::kw_false) { return 0; }
+        }
+        return -1;
+    }
+    export fn check_effect_root(semantic_checker& state, syntax_node_id id) -> bool {
+        syntax_kind kind = state.node(id).kind;
+        return (kind == syntax_kind::binary && assignment(state.op(id)))
+            || ((kind == syntax_kind::prefix || kind == syntax_kind::postfix) && increment(state.op(id)));
+    }
+    export fn check_effect(mut semantic_checker& state, syntax_node_id id, usize depth) -> check_status {
+        syntax_node_id left = state.child(id, 0);
+        check_expression(@state, left, depth + 1) ?? void;
+        if (state.info(left).role != semantic_role::designation) {
+            return state.fail(semantic_error_kind::not_designation, left);
+        }
+        semantic_binding_id binding = state.info(left).binding;
+        semantic_type type = state.info(left).type;
+        if (state.program->binding_data()[binding.value() - 1].readonly) {
+            return state.fail(semantic_error_kind::immutable_assignment, left, type, type,
+                state.program->binding_data()[binding.value() - 1].declaration);
+        }
+        token_kind operation = state.op(id);
+        if (operation != token_kind::punc_equal && !integer_type(type)) {
+            return state.fail(semantic_error_kind::type_mismatch, left, semantic_type::unknown, type);
+        }
+        if (operation == token_kind::punc_lchevron_lchevron_equal
+            || operation == token_kind::punc_rchevron_rchevron_equal) {
+            return state.omit(unsupported_semantics_kind::expression_form, id);
+        }
+        if (!increment(operation)) {
+            syntax_node_id right = state.child(id, 1);
+            check_expression(@state, right, depth + 1) ?? void;
+            @state.require_type(right, type) ?? void;
+        }
+        // Only the discarded effect is covered here, not the result
+        // interface of an assignment used as a consuming expression.
+        @state.record(id, type, semantic_role::discarded_effect, 0, binding);
+    }
+    export fn check_unused_expression(mut semantic_checker& state, syntax_node_id expression, bool discarded, usize depth) -> check_status {
+        syntax_node_id outer = check_unwrap(state, expression);
+        if (check_effect_root(state, outer)) {
+            check_effect(@state, outer, depth + 1) ?? void;
+            syntax_node_id group = expression;
+            while (group != outer) {
+                @state.copy_info(group, outer);
+                group = state.child(group, 0);
+            }
+            return;
+        }
+        check_expression(@state, expression, depth + 1) ?? void;
+        if (state.info(expression).role == semantic_role::meta_integer) {
+            return state.omit(unsupported_semantics_kind::meta_numeric_form, expression);
+        }
+        semantic_type type = state.info(expression).type;
+        if (!discarded && type != semantic_type::void_value) {
+            return state.fail(semantic_error_kind::unused_value, expression, semantic_type::void_value, type);
+        }
+    }
+    export fn check_block(mut semantic_checker& state, syntax_node_id id,
+        semantic_function_id function,
+        semantic_type result,
+        usize depth,
+        bool root
+    ) -> check_status {
+        state.depth_check(id, depth) ?? void;
+        usize mark = state.active.size();
+        bool completes = true;
+        syntax_node_id statement = state.child(id, 0);
+        while (statement.valid()) {
+            // Check even statements that cannot be reached at runtime.
+            check_statement(@state, statement, function, id, result, depth + 1) ?? void;
+            completes = completes && state.info(statement).completes;
+            statement = state.next(statement);
+        }
+        if (!root) {
+            while (state.active.size() > mark) { @state.active.pop_back(); }
+        }
+        @state.statement_record(id, completes);
+    }
+    export fn check_statement(mut semantic_checker& state, syntax_node_id id,
+        semantic_function_id function,
+        syntax_node_id scope,
+        semantic_type result,
+        usize depth
+    ) -> check_status {
+        state.depth_check(id, depth) ?? void;
+        syntax_kind kind = state.node(id).kind;
+        if (kind == syntax_kind::variable) {
+            check_variable(@state, id, function, scope, depth + 1) ?? void;
+            return;
+        }
+        if (kind == syntax_kind::block) {
+            check_block(@state, id, function, result, depth + 1, false) ?? void;
+            return;
+        }
+        if (kind == syntax_kind::return_statement) {
+            syntax_node_id expression = state.child(id, 0);
+            if (!expression.valid()) {
+                if (result != semantic_type::void_value) {
+                    return state.fail(semantic_error_kind::missing_return_operand, id, result, semantic_type::void_value);
+                }
+            } else {
+                if (result == semantic_type::void_value) {
+                    // This operand form is not covered yet; bootstrap and
+                    // the specification differ for a void-valued operand.
+                    return state.omit(unsupported_semantics_kind::expression_form, id);
+                }
+                check_expression(@state, expression, depth + 1) ?? void;
+                @state.require_type(expression, result) ?? void;
+            }
+            @state.statement_record(id, false);
+            return;
+        }
+        if (kind == syntax_kind::conditional_statement) {
+            syntax_node_id condition = state.child(id, 0);
+            syntax_node_id then_body = state.child(id, 1);
+            syntax_node_id else_body = state.child(id, 2);
+            check_expression(@state, condition, depth + 1) ?? void;
+            @state.require_type(condition, semantic_type::boolean, semantic_error_kind::invalid_condition) ?? void;
+            // Both branches are always checked; reachability is separate.
+            check_statement(@state, then_body, function, scope, result, depth + 1) ?? void;
+            bool else_completes = true;
+            if (else_body.valid()) {
+                check_statement(@state, else_body, function, scope, result, depth + 1) ?? void;
+                else_completes = state.info(else_body).completes;
+            }
+            bool then_completes = state.info(then_body).completes;
+            i32 known = check_known_condition(state, condition);
+            bool completes = then_completes || else_completes;
+            if (known == 1) { completes = then_completes; }
+            else if (known == 0) { completes = else_completes; }
+            @state.statement_record(id, completes);
+            return;
+        }
+        if (kind == syntax_kind::while_statement) {
+            syntax_node_id condition = state.child(id, 0);
+            syntax_node_id body = state.child(id, 1);
+            check_expression(@state, condition, depth + 1) ?? void;
+            @state.require_type(condition, semantic_type::boolean, semantic_error_kind::invalid_condition) ?? void;
+            check_block(@state, body, function, result, depth + 1, false) ?? void;
+            // Break is outside the parser/checker slice. Known true while
+            // therefore cannot complete normally, regardless of its body.
+            @state.statement_record(id, check_known_condition(state, condition) != 1);
+            return;
+        }
+        if (kind == syntax_kind::expression_statement || kind == syntax_kind::discard_statement) {
+            check_unused_expression(@state, state.child(id, 0), kind == syntax_kind::discard_statement, depth + 1) ?? void;
+            @state.statement_record(id, true);
+            return;
+        }
+        if (kind == syntax_kind::empty_statement) {
+            @state.statement_record(id, true);
+            return;
+        }
+        return state.omit(unsupported_semantics_kind::expression_form, id);
+    }
+
+}

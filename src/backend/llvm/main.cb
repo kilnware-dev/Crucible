@@ -1,0 +1,34 @@
+import <std>;
+import "frontend/shared/token.cb";
+import "frontend/parser/syntax.cb";
+import "frontend/semantic/program.cb";
+
+import "backend/llvm/operation.cb";
+import "backend/llvm/context.cb";
+import "backend/llvm/function.cb";
+export fn emit_run(mut llvm_emitter& state) -> llvm_status {
+    state.preflight() ?? void;
+    @state.text("; Native Crucible closed executable slice\n") ?? void;
+    usize binding = 1;
+    for (usize index = 1; index <= state.source->function_count(); ++index) {
+        usize first = binding;
+        while (binding <= state.source->binding_count()
+            && state.source->binding_data()[binding - 1].function.value() == index) {
+            ++binding;
+        }
+        emit_function(@state, frontend::semantic_function_id(index), first, binding) ?? void;
+    }
+    if (binding != state.source->binding_count() + 1) {
+        return state.problem(llvm_emission_error_kind::internal_state, frontend::syntax_node_id());
+    }
+}
+
+export fn emit_llvm(frontend::checked_program& source) -> std::string
+    | llvm_emission_error
+    | std::allocation_failure
+    | std::overflow {
+    std::string output;
+    llvm_emitter emitter(&source, &output);
+    emit_run(@emitter) ?? void;
+    return $output;
+}

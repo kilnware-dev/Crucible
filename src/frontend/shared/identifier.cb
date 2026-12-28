@@ -4,6 +4,7 @@ namespace frontend {
       public:
         fn identifier() : this.index = 0 {}
         fn identifier(storage_t index) : this.index = index {}
+        implicit fn identifier(identifier<storage_t>& other) : this.index = other.index {}
 
         fn valid(this) -> bool { return this.index != 0; }
         fn value(this) -> storage_t { return this.index; }

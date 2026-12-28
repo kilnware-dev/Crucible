@@ -1,0 +1,282 @@
+import <std::vector>;
+import <std::error>;
+import <std::string_view>;
+import "frontend/shared/identifier.cb";
+import "frontend/shared/token.cb";
+import "frontend/parser/syntax.cb";
+import "frontend/parser/main.cb";
+import "frontend/semantic/program.cb";
+
+import "frontend/semantic/types.cb";
+import "frontend/semantic/context.cb";
+
+namespace frontend {
+    export fn check_meta_record(mut semantic_checker& state, syntax_node_id id, i128 value) -> check_status {
+        if (!meta_magnitude_representable(value)) {
+            return state.omit(unsupported_semantics_kind::meta_range, id);
+        }
+        @state.record(id, semantic_type::unknown, semantic_role::meta_integer, value);
+    }
+    export fn check_boolean_constant(mut semantic_checker& state, syntax_node_id id, bool value) {
+        i128 number = 0;
+        if (value) { number = 1; }
+        @state.record(id, semantic_type::boolean, semantic_role::folded, number);
+    }
+    export fn check_integer_literal(mut semantic_checker& state, syntax_node_id id) -> check_status {
+        std::string_view text = state.program->syntax().spelling(state.payload(id).symbol);
+        u64 radix = 10;
+        usize index = 0;
+        if (text.size() >= 2 && text.data()[0] == '0') {
+            char prefix = text.data()[1];
+            if (prefix == 'b') { radix = 2; index = 2; }
+            else if (prefix == 'o') { radix = 8; index = 2; }
+            else if (prefix == 'x') { radix = 16; index = 2; }
+            else { return state.omit(unsupported_semantics_kind::meta_numeric_form, id); }
+        }
+        u64 value = 0;
+        bool any_digit = false;
+        while (index < text.size()) {
+            char unit = text.data()[index];
+            ++index;
+            if (unit == '\'') { continue; }
+            u64 digit = digit_value(unit);
+            if (digit >= radix) {
+                return state.omit(unsupported_semantics_kind::meta_numeric_form, id);
+            }
+            if (value > (meta_magnitude_limit - digit) / radix) {
+                return state.omit(unsupported_semantics_kind::meta_range, id);
+            }
+            value = value * radix + digit;
+            any_digit = true;
+        }
+        if (!any_digit) {
+            return state.omit(unsupported_semantics_kind::meta_numeric_form, id);
+        }
+        return check_meta_record(@state, id, (i128)value);
+    }
+    export fn check_literal(mut semantic_checker& state, syntax_node_id id) -> check_status {
+        token_kind kind = state.op(id);
+        if (kind == token_kind::kw_true || kind == token_kind::kw_false) {
+            check_boolean_constant(@state, id, kind == token_kind::kw_true);
+            return;
+        }
+        if (kind == token_kind::number_literal) {
+            return check_integer_literal(@state, id);
+        }
+        return state.omit(unsupported_semantics_kind::expression_form, id);
+    }
+    export fn check_name_value(mut semantic_checker& state, syntax_node_id id) -> check_status {
+        if (!state.simple_name(id)) {
+            return state.omit(unsupported_semantics_kind::qualified_name, id);
+        }
+        syntax_node_id part = state.child(id, 0);
+        identifier<usize> name = state.symbol(part);
+        semantic_binding_id binding = state.lookup_binding(name);
+        if (!binding.valid()) {
+            if (state.lookup_function(name).valid()) {
+                return state.omit(unsupported_semantics_kind::expression_form, id);
+            }
+            return state.fail(semantic_error_kind::unknown_name, id);
+        }
+        semantic_type type = state.program->binding_data()[binding.value() - 1].type;
+        if (type == semantic_type::argument_vector) {
+            return state.omit(unsupported_semantics_kind::pointer_use, id);
+        }
+        @state.record(part, type, semantic_role::designation, 0, binding);
+        @state.record(id, type, semantic_role::designation, 0, binding);
+    }
+    export fn check_call(mut semantic_checker& state, syntax_node_id id, usize depth) -> check_status {
+        syntax_node_id callee = state.child(id, 0);
+        if (state.node(callee).kind != syntax_kind::qualified_name) {
+            return state.omit(unsupported_semantics_kind::expression_form, callee);
+        }
+        if (!state.simple_name(callee)) {
+            return state.omit(unsupported_semantics_kind::qualified_name, callee);
+        }
+        syntax_node_id part = state.child(callee, 0);
+        identifier<usize> name = state.symbol(part);
+        semantic_binding_id binding = state.lookup_binding(name);
+        if (binding.valid()) {
+            if (state.program->binding_data()[binding.value() - 1].type == semantic_type::argument_vector) {
+                return state.omit(unsupported_semantics_kind::pointer_use, callee);
+            }
+            return state.fail(semantic_error_kind::not_callable, callee);
+        }
+        semantic_function_id function = state.lookup_function(name);
+        if (!function.valid()) {
+            return state.fail(semantic_error_kind::unknown_name, callee);
+        }
+        usize first = state.program->function_data()[function.value() - 1].first_parameter;
+        usize count = state.program->function_data()[function.value() - 1].parameter_count;
+        semantic_type result = state.program->function_data()[function.value() - 1].result;
+        syntax_node_id argument = state.next(callee);
+        usize index = 0;
+        while (argument.valid() && index < count) {
+            semantic_type expected = state.program->parameter_data()[first + index].type;
+            if (expected == semantic_type::argument_vector) {
+                return state.omit(unsupported_semantics_kind::pointer_use, argument);
+            }
+            check_expression(@state, argument, depth + 1) ?? void;
+            @state.require_type(argument, expected) ?? void;
+            argument = state.next(argument);
+            ++index;
+        }
+        if (argument.valid() || index != count) {
+            return state.fail(semantic_error_kind::wrong_argument_count, id);
+        }
+        @state.record(part, result, semantic_role::function_name, 0, semantic_binding_id(), function);
+        @state.record(callee, result, semantic_role::function_name, 0, semantic_binding_id(), function);
+        @state.record(id, result, semantic_role::value, 0, semantic_binding_id(), function);
+    }
+    export fn check_prefix(mut semantic_checker& state, syntax_node_id id, usize depth) -> check_status {
+        token_kind operation = state.op(id);
+        if (increment(operation)) {
+            return state.omit(unsupported_semantics_kind::assignment_value, id);
+        }
+        if (operation != token_kind::punc_plus && operation != token_kind::punc_minus
+            && operation != token_kind::punc_exclamation && operation != token_kind::punc_tilde) {
+            return state.omit(unsupported_semantics_kind::expression_form, id);
+        }
+        syntax_node_id operand = state.child(id, 0);
+        check_expression(@state, operand, depth + 1) ?? void;
+        if (operation == token_kind::punc_exclamation) {
+            @state.require_type(operand, semantic_type::boolean) ?? void;
+            @state.record(id, semantic_type::boolean, semantic_role::value);
+            return;
+        }
+        if (state.info(operand).role == semantic_role::meta_integer) {
+            i128 value = state.info(operand).constant;
+            if (operation == token_kind::punc_minus) { return check_meta_record(@state, id, -value); }
+            if (operation == token_kind::punc_plus) { return check_meta_record(@state, id, value); }
+            return state.omit(unsupported_semantics_kind::meta_numeric_form, id);
+        }
+        semantic_type type = state.info(operand).type;
+        if (!integer_type(type)) {
+            return state.fail(semantic_error_kind::type_mismatch, operand);
+        }
+        @state.record(id, type, semantic_role::value);
+    }
+    export fn check_meta_binary(mut semantic_checker& state, syntax_node_id id,
+        token_kind operation,
+        i128 left,
+        i128 right
+    ) -> check_status {
+        if (operation == token_kind::punc_plus) { return check_meta_record(@state, id, left + right); }
+        if (operation == token_kind::punc_minus) { return check_meta_record(@state, id, left - right); }
+        if (comparison(operation)) {
+            bool result = false;
+            if (operation == token_kind::punc_equalequal) { result = left == right; }
+            else if (operation == token_kind::punc_exclamationequal) { result = left != right; }
+            else if (operation == token_kind::punc_lchevron) { result = left < right; }
+            else if (operation == token_kind::punc_rchevron) { result = left > right; }
+            else if (operation == token_kind::punc_lchevron_equal) { result = left <= right; }
+            else if (operation == token_kind::punc_rchevron_equal) { result = left >= right; }
+            check_boolean_constant(@state, id, result);
+            return;
+        }
+        if (operation != token_kind::punc_star && operation != token_kind::punc_slash
+            && operation != token_kind::punc_percent) {
+            return state.omit(unsupported_semantics_kind::meta_numeric_form, id);
+        }
+        u64 a = magnitude(left);
+        u64 b = magnitude(right);
+        bool sign = (left < 0) != (right < 0);
+        if (operation == token_kind::punc_star) {
+            if (b != 0 && a > meta_magnitude_limit / b) {
+                return state.omit(unsupported_semantics_kind::meta_range, id);
+            }
+            return check_meta_record(@state, id, mathematical_sign(a * b, sign));
+        }
+        if (b == 0) {
+            return state.fail(semantic_error_kind::meta_division_by_zero, state.child(id, 1));
+        }
+        if (operation == token_kind::punc_percent) {
+            return check_meta_record(@state, id, mathematical_sign(a % b, left < 0));
+        }
+        if (a % b != 0) {
+            return state.omit(unsupported_semantics_kind::meta_fractional, id);
+        }
+        return check_meta_record(@state, id, mathematical_sign(a / b, sign));
+    }
+    export fn check_binary(mut semantic_checker& state, syntax_node_id id, usize depth) -> check_status {
+        token_kind operation = state.op(id);
+        if (assignment(operation)) {
+            return state.omit(unsupported_semantics_kind::assignment_value, id);
+        }
+        syntax_node_id left = state.child(id, 0);
+        syntax_node_id right = state.child(id, 1);
+        check_expression(@state, left, depth + 1) ?? void;
+        check_expression(@state, right, depth + 1) ?? void;
+        if (logical(operation)) {
+            @state.require_type(left, semantic_type::boolean) ?? void;
+            @state.require_type(right, semantic_type::boolean) ?? void;
+            @state.record(id, semantic_type::boolean, semantic_role::value);
+            return;
+        }
+        bool left_meta = state.info(left).role == semantic_role::meta_integer;
+        bool right_meta = state.info(right).role == semantic_role::meta_integer;
+        if (shift(operation)) {
+            if (left_meta || right_meta) {
+                return state.omit(unsupported_semantics_kind::meta_numeric_form, id);
+            }
+            semantic_type left_type = state.info(left).type;
+            semantic_type right_type = state.info(right).type;
+            if (!integer_type(left_type) || !integer_type(right_type)) {
+                return state.fail(semantic_error_kind::type_mismatch, id);
+            }
+            @state.record(id, left_type, semantic_role::value);
+            return;
+        }
+        if (left_meta && right_meta) {
+            return check_meta_binary(@state, id, operation, state.info(left).constant, state.info(right).constant);
+        }
+        if (left_meta) {
+            @state.require_type(left, state.info(right).type) ?? void;
+        } else if (right_meta) {
+            @state.require_type(right, state.info(left).type) ?? void;
+        }
+        semantic_type type = state.info(left).type;
+        @state.require_type(right, type) ?? void;
+        if (type == semantic_type::boolean) {
+            if (equality(operation)) {
+                @state.record(id, type, semantic_role::value);
+                return;
+            }
+            if (comparison(operation)) {
+                return state.omit(unsupported_semantics_kind::expression_form, id);
+            }
+            return state.fail(semantic_error_kind::type_mismatch, id);
+        }
+        if (!integer_type(type)) {
+            return state.fail(semantic_error_kind::type_mismatch, id);
+        }
+        if (comparison(operation)) {
+            @state.record(id, semantic_type::boolean, semantic_role::value);
+            return;
+        }
+        if (arithmetic(operation) || bitwise(operation)) {
+            @state.record(id, type, semantic_role::value);
+            return;
+        }
+        return state.omit(unsupported_semantics_kind::expression_form, id);
+    }
+    export fn check_expression(mut semantic_checker& state, syntax_node_id id, usize depth) -> check_status {
+        state.depth_check(id, depth) ?? void;
+        syntax_kind kind = state.node(id).kind;
+        if (kind == syntax_kind::literal) { return check_literal(@state, id); }
+        if (kind == syntax_kind::qualified_name) { return check_name_value(@state, id); }
+        if (kind == syntax_kind::call) { return check_call(@state, id, depth); }
+        if (kind == syntax_kind::prefix) { return check_prefix(@state, id, depth); }
+        if (kind == syntax_kind::binary) { return check_binary(@state, id, depth); }
+        if (kind == syntax_kind::postfix && increment(state.op(id))) {
+            return state.omit(unsupported_semantics_kind::assignment_value, id);
+        }
+        if (kind == syntax_kind::group) {
+            syntax_node_id inner = state.child(id, 0);
+            check_expression(@state, inner, depth + 1) ?? void;
+            @state.copy_info(id, inner);
+            return;
+        }
+        return state.omit(unsupported_semantics_kind::expression_form, id);
+    }
+}

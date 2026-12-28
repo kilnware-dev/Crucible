@@ -1,0 +1,53 @@
+import <std::vector>;
+import <std::error>;
+import <std::string_view>;
+import "frontend/shared/identifier.cb";
+import "frontend/shared/token.cb";
+import "frontend/parser/syntax.cb";
+import "frontend/parser/main.cb";
+import "frontend/semantic/program.cb";
+
+import "frontend/semantic/types.cb";
+import "frontend/semantic/context.cb";
+import "frontend/semantic/signature.cb";
+import "frontend/semantic/statement.cb";
+
+namespace frontend {
+    export fn check_run(mut semantic_checker& state) -> check_status {
+        @state.program->prepare() ?? void;
+        syntax_node_id root = state.program->syntax().root();
+        syntax_node_id current = state.child(root, 0);
+        while (current.valid()) {
+            syntax_kind kind = state.node(current).kind;
+            if (kind == syntax_kind::function) {
+                check_signature(@state, current) ?? void;
+            } else if (kind == syntax_kind::source_registration || kind == syntax_kind::symbol_import) {
+                return state.omit(unsupported_semantics_kind::dependency, current);
+            } else if (kind == syntax_kind::namespace_declaration) {
+                return state.omit(unsupported_semantics_kind::namespace_scope, current);
+            } else if (kind != syntax_kind::empty_statement) {
+                return state.omit(unsupported_semantics_kind::expression_form, current);
+            }
+            current = state.next(current);
+        }
+
+        check_entry(state, root) ?? void;
+        for (usize index = 0; index < state.program->function_count(); ++index) {
+            check_function(@state, semantic_function_id(index + 1)) ?? void;
+        }
+    }
+
+    export fn check_executable(std::string_view source) -> checked_program
+        | parse_error
+        | unsupported_syntax
+        | semantic_error
+        | unsupported_semantics
+        | std::allocation_failure
+        | std::overflow {
+        parsed_source parsed = parse(source) ?? parsed_source;
+        checked_program result = checked_program($parsed);
+        semantic_checker checker(&result);
+        check_run(@checker) ?? void;
+        return $result;
+    }
+}

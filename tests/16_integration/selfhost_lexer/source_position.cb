@@ -1,7 +1,7 @@
 include <std>;
-include "../../../src/frontend/source_position.cb";
+include "../../../src/frontend/shared/source_position.cb";
 import <std>;
-import "../../../src/frontend/source_position.cb";
+import "../../../src/frontend/shared/source_position.cb";
 
 fn at(std::string_view source, usize offset, usize line, usize column) -> bool ! std::out_of_range {
     frontend::source_position position = frontend::locate_source(source, offset);

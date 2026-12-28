@@ -1,0 +1,342 @@
+import <std::error>;
+import <std::string_view>;
+import "frontend/shared/token.cb";
+import "frontend/lexer/main.cb";
+import "frontend/parser/syntax.cb";
+
+
+namespace frontend {
+    export meta const usize parser_nesting_limit = 128;
+
+    export using node_result = syntax_node_id
+        | parse_error
+        | unsupported_syntax
+        | std::allocation_failure
+        | std::overflow;
+
+    export using parse_status = void
+        | parse_error
+        | unsupported_syntax
+        | std::allocation_failure
+        | std::overflow;
+
+    export fn builtin_type(token_kind kind) -> bool {
+        return kind == token_kind::kw_void || kind == token_kind::kw_bool
+            || kind == token_kind::kw_i08 || kind == token_kind::kw_i16
+            || kind == token_kind::kw_i32 || kind == token_kind::kw_i64 || kind == token_kind::kw_i128
+            || kind == token_kind::kw_u08 || kind == token_kind::kw_u16
+            || kind == token_kind::kw_u32 || kind == token_kind::kw_u64 || kind == token_kind::kw_u128
+            || kind == token_kind::kw_ptrdiff || kind == token_kind::kw_usize
+            || kind == token_kind::kw_f32 || kind == token_kind::kw_f64
+            || kind == token_kind::kw_char || kind == token_kind::kw_wchar || kind == token_kind::kw_dchar;
+    }
+
+    export fn qualifier(token_kind kind) -> bool {
+        return kind == token_kind::kw_const || kind == token_kind::kw_mut;
+    }
+
+    export fn type_suffix(token_kind kind) -> bool {
+        return kind == token_kind::punc_star || kind == token_kind::punc_ampersand || kind == token_kind::punc_dollar;
+    }
+
+    export fn prefix_operator(token_kind kind) -> bool {
+        return kind == token_kind::punc_dollar || kind == token_kind::punc_star || kind == token_kind::punc_ampersand
+            || kind == token_kind::punc_plus || kind == token_kind::punc_minus
+            || kind == token_kind::punc_plusplus || kind == token_kind::punc_minusminus
+            || kind == token_kind::punc_exclamation || kind == token_kind::punc_tilde;
+    }
+
+    export fn assignment_operator(token_kind kind) -> bool {
+        return kind == token_kind::punc_equal || kind == token_kind::punc_plusequal || kind == token_kind::punc_minusequal
+            || kind == token_kind::punc_starequal || kind == token_kind::punc_slashequal || kind == token_kind::punc_percentequal
+            || kind == token_kind::punc_ampersandequal || kind == token_kind::punc_pipeequal || kind == token_kind::punc_caretequal
+            || kind == token_kind::punc_lchevron_lchevron_equal || kind == token_kind::punc_rchevron_rchevron_equal;
+    }
+
+    // Exact bootstrap binary levels; 0 means non-binary. Relational and
+    // equality levels do not chain.
+    export fn binary_level(token_kind kind) -> usize {
+        if (kind == token_kind::punc_star || kind == token_kind::punc_slash || kind == token_kind::punc_percent) {
+            return 1;
+        }
+        if (kind == token_kind::punc_plus || kind == token_kind::punc_minus) {
+            return 2;
+        }
+        if (kind == token_kind::punc_lchevron_lchevron || kind == token_kind::punc_rchevron_rchevron) {
+            return 3;
+        }
+        if (kind == token_kind::punc_lchevron || kind == token_kind::punc_rchevron
+            || kind == token_kind::punc_lchevron_equal || kind == token_kind::punc_rchevron_equal) {
+            return 4;
+        }
+        if (kind == token_kind::punc_equalequal || kind == token_kind::punc_exclamationequal) {
+            return 5;
+        }
+        if (kind == token_kind::punc_ampersand) { return 6; }
+        if (kind == token_kind::punc_caret) { return 7; }
+        if (kind == token_kind::punc_pipe) { return 8; }
+        if (kind == token_kind::punc_ampersandampersand) { return 9; }
+        if (kind == token_kind::punc_pipepipe) { return 10; }
+        return 0;
+    }
+
+    export fn literal_token(token_kind kind) -> bool {
+        return kind == token_kind::number_literal || kind == token_kind::character_literal
+            || kind == token_kind::string_literal || kind == token_kind::kw_true
+            || kind == token_kind::kw_false || kind == token_kind::kw_nullptr;
+    }
+
+    export fn expression_start(token_kind kind) -> bool {
+        return literal_token(kind) || builtin_type(kind) || kind == token_kind::identifier
+            || kind == token_kind::punc_lparen || prefix_operator(kind) || kind == token_kind::punc_at
+            || kind == token_kind::kw_new || kind == token_kind::kw_this
+            || kind == token_kind::punc_hash || kind == token_kind::punc_lbracket;
+    }
+
+    export fn omitted_declaration(token_kind kind) -> bool {
+        return kind == token_kind::kw_class || kind == token_kind::kw_union || kind == token_kind::kw_enum
+            || kind == token_kind::kw_template || kind == token_kind::kw_meta || kind == token_kind::kw_using
+            || kind == token_kind::kw_extern || kind == token_kind::kw_dynamic || kind == token_kind::kw_delete
+            || kind == token_kind::kw_requires || kind == token_kind::kw_concept || kind == token_kind::kw_module
+            || kind == token_kind::kw_virtual || kind == token_kind::kw_shared || kind == token_kind::kw_thread_local
+            || kind == token_kind::punc_hash;
+    }
+
+    // Nonowning parse state only. The result local in parse() owns everything.
+    // The cursor always identifies a physical token, including final EOF.
+    export class syntax_parser {
+      public:
+        fn syntax_parser(mut parsed_source* tree) : this.tree = tree, this.cursor = 0 {}
+
+      public:
+        mut parsed_source* tree;
+        usize cursor;
+
+        fn at(this, usize index) -> token_kind {
+            if (index >= this.tree->token_count()) {
+                return token_kind::end_of_file;
+            }
+            return this.tree->token_data()[index].kind;
+        }
+
+        fn peek(this) -> token_kind { return this.at(this.cursor); }
+
+        fn advance(mut this) {
+            // Call only after identifying a non-EOF token.
+            ++this.cursor;
+        }
+
+        fn fail(this, token_kind expected, bool has_expected) -> parse_error {
+            token& current = this.tree->token_data()[this.cursor];
+            parse_error_kind reason = parse_error_kind::unexpected_token;
+            if (current.kind == token_kind::end_of_file) {
+                reason = parse_error_kind::unexpected_eof;
+            }
+            return parse_error(reason, current.kind, has_expected, expected, current.offset, current.length);
+        }
+
+        fn unexpected(this) -> parse_error { return this.fail(token_kind::end_of_file, false); }
+
+        fn omitted(this) -> unsupported_syntax {
+            token& current = this.tree->token_data()[this.cursor];
+            return unsupported_syntax(current.kind, current.offset, current.length);
+        }
+
+        fn depth_check(this, usize depth) -> void | parse_error {
+            if (depth < parser_nesting_limit) {
+                return;
+            }
+            token& current = this.tree->token_data()[this.cursor];
+            return parse_error(parse_error_kind::nesting_limit, current.kind, false,
+                token_kind::end_of_file, current.offset, current.length);
+        }
+
+        fn expect(mut this, token_kind kind) -> void | parse_error {
+            if (this.peek() != kind) {
+                return this.fail(kind, true);
+            }
+            if (kind != token_kind::end_of_file) {
+                @this.advance();
+            }
+        }
+
+        fn start(
+            mut this,
+            syntax_kind kind,
+            usize begin,
+            usize payload,
+            bool exported
+        ) -> syntax_node_id
+            | std::allocation_failure
+            | std::overflow {
+            return @this.tree->append(kind, begin, payload, exported);
+        }
+
+        fn complete(mut this, syntax_node_id& id) {
+            @this.tree->finish(id, this.cursor);
+        }
+
+        fn adopt(mut this, syntax_node_id& parent, syntax_node_id& child) {
+            @this.tree->adopt(parent, child);
+        }
+
+        fn begin_of(this, syntax_node_id& id) -> usize {
+            return this.tree->data()[id.value() - 1].begin;
+        }
+
+        fn kind_of(this, syntax_node_id& id) -> syntax_kind {
+            return this.tree->data()[id.value() - 1].kind;
+        }
+
+        fn leaf(mut this, syntax_kind kind) -> syntax_node_id
+            | std::allocation_failure
+            | std::overflow {
+            syntax_node_id id = @this.start(kind, this.cursor, this.cursor + 1, false) ?? syntax_node_id;
+            @this.advance();
+            @this.complete(id);
+            return $id;
+        }
+
+        fn name(mut this, bool allow_builtin) -> node_result {
+            if (this.peek() != token_kind::identifier && !(allow_builtin && builtin_type(this.peek()))) {
+                return this.fail(token_kind::identifier, true);
+            }
+            syntax_node_id id = @this.start(syntax_kind::qualified_name, this.cursor, 0, false) ?? syntax_node_id;
+            syntax_node_id first = @this.leaf(syntax_kind::name_part) ?? syntax_node_id;
+            @this.adopt(id, first);
+            while (this.peek() == token_kind::punc_coloncolon) {
+                @this.advance();
+                syntax_node_id part = @this.name_leaf() ?? syntax_node_id;
+                @this.adopt(id, part);
+            }
+            @this.complete(id);
+            return $id;
+        }
+
+        fn name_leaf(mut this) -> node_result {
+            if (this.peek() != token_kind::identifier) {
+                return this.fail(token_kind::identifier, true);
+            }
+            syntax_node_id value = @this.leaf(syntax_kind::name_part) ?? syntax_node_id;
+            return $value;
+        }
+
+        fn type(mut this) -> node_result {
+            syntax_node_id id = @this.start(syntax_kind::type, this.cursor, 0, false) ?? syntax_node_id;
+            while (qualifier(this.peek())) {
+                syntax_node_id part = @this.leaf(syntax_kind::type_part) ?? syntax_node_id;
+                @this.adopt(id, part);
+            }
+            if (!builtin_type(this.peek())) {
+                if (this.peek() == token_kind::identifier || this.peek() == token_kind::kw_auto
+                    || this.peek() == token_kind::kw_class || this.peek() == token_kind::kw_fn
+                    || this.peek() == token_kind::kw_extern || this.peek() == token_kind::kw_initializer_list
+                    || this.peek() == token_kind::kw_var || this.peek() == token_kind::punc_lparen) {
+                    return this.omitted();
+                }
+                return this.unexpected();
+            }
+            syntax_node_id atom = @this.leaf(syntax_kind::type_part) ?? syntax_node_id;
+            @this.adopt(id, atom);
+            while (type_suffix(this.peek())) {
+                syntax_node_id suffix = @this.leaf(syntax_kind::type_part) ?? syntax_node_id;
+                @this.adopt(id, suffix);
+            }
+            if (this.peek() == token_kind::punc_lbracket || this.peek() == token_kind::punc_ellipsis
+                || this.peek() == token_kind::punc_pipe) {
+                return this.omitted();
+            }
+            @this.complete(id);
+            return $id;
+        }
+
+        fn builtin_declaration(this) -> bool {
+            usize look = this.cursor;
+            if (this.at(look) == token_kind::kw_var || qualifier(this.at(look))) {
+                return true;
+            }
+            if (!builtin_type(this.at(look))) {
+                return false;
+            }
+            ++look;
+            while (type_suffix(this.at(look))) {
+                ++look;
+            }
+            return this.at(look) == token_kind::identifier
+                || this.at(look) == token_kind::punc_lbracket || this.at(look) == token_kind::punc_pipe;
+        }
+
+        // Named types and declaration/expression ambiguity are not interpreted
+        // without the corresponding type grammar and symbol environment.
+        fn named_declaration(this) -> bool {
+            if (this.peek() != token_kind::identifier) {
+                return false;
+            }
+            usize look = this.cursor + 1;
+            while (this.at(look) == token_kind::punc_coloncolon && this.at(look + 1) == token_kind::identifier) {
+                look += 2;
+            }
+            while (type_suffix(this.at(look))) {
+                ++look;
+            }
+            return this.at(look) == token_kind::identifier;
+        }
+
+        // Nonallocating lookahead to recognize omitted template call/qualified
+        // name syntax without excluding normal relational expressions.
+        fn template_call_ahead(this) -> bool {
+            if (this.peek() != token_kind::punc_lchevron) {
+                return false;
+            }
+            usize nesting = 1;
+            for (usize look = this.cursor + 1; look < this.tree->token_count(); ++look) {
+                token_kind current = this.at(look);
+                if (current == token_kind::punc_lchevron) {
+                    ++nesting;
+                } else if (current == token_kind::punc_rchevron || current == token_kind::punc_rchevron_rchevron) {
+                    usize count = 1;
+                    if (current == token_kind::punc_rchevron_rchevron) {
+                        count = 2;
+                    }
+                    if (count > nesting) {
+                        return false;
+                    }
+                    nesting -= count;
+                    if (nesting == 0) {
+                        return this.at(look + 1) == token_kind::punc_lparen || this.at(look + 1) == token_kind::punc_coloncolon;
+                    }
+                } else if (current == token_kind::end_of_file || current == token_kind::punc_semicolon
+                    || current == token_kind::punc_rbrace || current == token_kind::punc_rparen) {
+                    return false;
+                }
+            }
+            return false;
+        }
+
+        fn cast_ahead(this) -> bool {
+            usize look = this.cursor + 1;
+            bool definite = qualifier(this.at(look)) || builtin_type(this.at(look));
+            while (qualifier(this.at(look))) {
+                ++look;
+            }
+            if (!builtin_type(this.at(look)) && this.at(look) != token_kind::identifier) {
+                return false;
+            }
+            ++look;
+            while (type_suffix(this.at(look))) {
+                ++look;
+                definite = true;
+            }
+            if (this.at(look) != token_kind::punc_rparen) {
+                return false;
+            }
+            token_kind next = this.at(look + 1);
+            // Without a known type, (name) + value is an ordinary group.
+            if (definite) {
+                return expression_start(next);
+            }
+            return next == token_kind::identifier || literal_token(next) || next == token_kind::kw_this;
+        }
+
+    }
+}

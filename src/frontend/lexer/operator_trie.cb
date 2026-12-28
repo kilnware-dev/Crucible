@@ -1,5 +1,5 @@
 import <std::string_view>;
-import "frontend/token.cb";
+import "frontend/shared/token.cb";
 
 namespace frontend {
     // Fixed operator trie. Node i owns edges [edge_begin[i], edge_begin[i + 1]).

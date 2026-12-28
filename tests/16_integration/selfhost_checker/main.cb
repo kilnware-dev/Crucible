@@ -1,23 +1,32 @@
 include <std>;
-include "../../../src/frontend/identifier.cb";
-include "../../../src/frontend/token.cb";
-include "../../../src/frontend/operator_trie.cb";
-include "../../../src/frontend/keywords.cb";
-include "../../../src/frontend/string_interner.cb";
-include "../../../src/frontend/lexer.cb";
-include "../../../src/frontend/syntax.cb";
-include "../../../src/frontend/parser.cb";
-include "../../../src/frontend/semantic.cb";
-include "../../../src/frontend/checker.cb";
+include "../../../src/frontend/shared/identifier.cb";
+include "../../../src/frontend/shared/token.cb";
+include "../../../src/frontend/lexer/operator_trie.cb";
+include "../../../src/frontend/lexer/keywords.cb";
+include "../../../src/frontend/shared/string_interner.cb";
+include "../../../src/frontend/lexer/main.cb";
+include "../../../src/frontend/parser/syntax.cb";
+include "../../../src/frontend/parser/cursor.cb";
+include "../../../src/frontend/parser/expression.cb";
+include "../../../src/frontend/parser/statement.cb";
+include "../../../src/frontend/parser/declaration.cb";
+include "../../../src/frontend/parser/main.cb";
+include "../../../src/frontend/semantic/program.cb";
+include "../../../src/frontend/semantic/types.cb";
+include "../../../src/frontend/semantic/context.cb";
+include "../../../src/frontend/semantic/signature.cb";
+include "../../../src/frontend/semantic/expression.cb";
+include "../../../src/frontend/semantic/statement.cb";
+include "../../../src/frontend/semantic/main.cb";
 include "../../../src/driver/source.cb";
 
 import <std>;
-import "frontend/identifier.cb";
-import "frontend/token.cb";
-import "frontend/syntax.cb";
-import "frontend/parser.cb";
-import "frontend/semantic.cb";
-import "frontend/checker.cb";
+import "frontend/shared/identifier.cb";
+import "frontend/shared/token.cb";
+import "frontend/parser/syntax.cb";
+import "frontend/parser/main.cb";
+import "frontend/semantic/program.cb";
+import "frontend/semantic/main.cb";
 import "driver/source.cb";
 
 using error_kind = frontend::semantic_error_kind;
@@ -120,6 +129,9 @@ fn exact_integer_context() -> void ! checker_test_failure {
         && rejected("fn main(i32 argc, char** argv) -> i32 { var x = 1; return 0; }", frontend::semantic_error_kind::untyped_initializer)
         && rejected("fn main(i32 argc, char** argv) -> i32 { i32 x = 1 / 0; return 0; }", frontend::semantic_error_kind::meta_division_by_zero)
         && omitted("fn main(i32 argc, char** argv) -> i32 { u64 x = 18446744073709551615 * 2; return 0; }", frontend::unsupported_semantics_kind::meta_range)
+        && accepted("fn main(i32 argc, char** argv) -> i32 { i32 x = -18446744073709551615 + 18446744073709551615; return x; }")
+        && omitted("fn main(i32 argc, char** argv) -> i32 { u64 x = 18446744073709551615 + 1; return 0; }", frontend::unsupported_semantics_kind::meta_range)
+        && omitted("fn main(i32 argc, char** argv) -> i32 { i64 x = -18446744073709551615 - 1; return 0; }", frontend::unsupported_semantics_kind::meta_range)
         && omitted("fn main(i32 argc, char** argv) -> i32 { i32 x = 3 / 2; return 0; }", frontend::unsupported_semantics_kind::meta_fractional))) {
         raise checker_test_failure();
     }

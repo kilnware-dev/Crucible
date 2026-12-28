@@ -1,6 +1,7 @@
 import <std::vector>;
 import <std::error>;
-import "frontend/syntax.cb";
+import "frontend/parser/syntax.cb";
+import "frontend/shared/identifier.cb";
 
 namespace frontend {
     // The width and signedness are semantic identity, not promotion ranks.
@@ -22,6 +23,9 @@ namespace frontend {
       public:
         fn semantic_function_id() : this.index = 0 {}
         fn semantic_function_id(usize index) : this.index = index {}
+        implicit fn semantic_function_id(semantic_function_id& other) : this.index = other.index {}
+        fn operator==(this, semantic_function_id& other) -> bool { return this.index == other.index; }
+        fn operator!=(this, semantic_function_id& other) -> bool { return this.index != other.index; }
         fn valid(this) -> bool { return this.index != 0; }
         fn value(this) -> usize { return this.index; }
       private:
@@ -32,6 +36,9 @@ namespace frontend {
       public:
         fn semantic_binding_id() : this.index = 0 {}
         fn semantic_binding_id(usize index) : this.index = index {}
+        implicit fn semantic_binding_id(semantic_binding_id& other) : this.index = other.index {}
+        fn operator==(this, semantic_binding_id& other) -> bool { return this.index == other.index; }
+        fn operator!=(this, semantic_binding_id& other) -> bool { return this.index != other.index; }
         fn valid(this) -> bool { return this.index != 0; }
         fn value(this) -> usize { return this.index; }
       private:
@@ -55,33 +62,33 @@ namespace frontend {
             semantic_type type,
             semantic_role role,
             i128 constant,
-            usize binding,
-            usize callee,
+            semantic_binding_id binding,
+            semantic_function_id callee,
             bool completes
         ) : this.type = type, this.role = role, this.constant = constant,
-            this.binding = semantic_binding_id(binding),
-            this.callee = semantic_function_id(callee), this.completes = completes {}
+            this.binding = binding,
+            this.callee = callee, this.completes = completes {}
     }
 
     export class parameter_semantics {
         semantic_type type;
         bool readonly;
-        usize name_symbol;
+        identifier<usize> name_symbol;
         syntax_node_id declaration;
 
         fn parameter_semantics(
             semantic_type type,
             bool readonly,
-            usize name_symbol,
-            usize declaration
+            identifier<usize> name_symbol,
+            syntax_node_id declaration
         ) : this.type = type, this.readonly = readonly,
-            this.name_symbol = name_symbol, this.declaration = syntax_node_id(declaration) {}
+            this.name_symbol = name_symbol, this.declaration = declaration {}
     }
 
     export class function_semantics {
         // Name symbols belong to the owning parsed source, independently of
         // the one-based function IDs.
-        usize name_symbol;
+        identifier<usize> name_symbol;
         syntax_node_id declaration;
         syntax_node_id body;
         usize first_parameter;
@@ -90,20 +97,20 @@ namespace frontend {
         bool exported;
 
         fn function_semantics(
-            usize name_symbol,
-            usize declaration,
-            usize body,
+            identifier<usize> name_symbol,
+            syntax_node_id declaration,
+            syntax_node_id body,
             usize first_parameter,
             usize parameter_count,
             semantic_type result,
             bool exported
-        ) : this.name_symbol = name_symbol, this.declaration = syntax_node_id(declaration),
-            this.body = syntax_node_id(body), this.first_parameter = first_parameter,
+        ) : this.name_symbol = name_symbol, this.declaration = declaration,
+            this.body = body, this.first_parameter = first_parameter,
             this.parameter_count = parameter_count, this.result = result, this.exported = exported {}
     }
 
     export class binding_semantics {
-        usize name_symbol;
+        identifier<usize> name_symbol;
         syntax_node_id declaration;
         syntax_node_id scope;
         semantic_function_id function;
@@ -114,16 +121,16 @@ namespace frontend {
         bool default_initialization;
 
         fn binding_semantics(
-            usize name_symbol,
-            usize declaration,
-            usize scope,
-            usize function,
+            identifier<usize> name_symbol,
+            syntax_node_id declaration,
+            syntax_node_id scope,
+            semantic_function_id function,
             semantic_type type,
             bool readonly,
             usize parameter,
             bool default_initialization
-        ) : this.name_symbol = name_symbol, this.declaration = syntax_node_id(declaration),
-            this.scope = syntax_node_id(scope), this.function = semantic_function_id(function),
+        ) : this.name_symbol = name_symbol, this.declaration = declaration,
+            this.scope = scope, this.function = function,
             this.type = type, this.readonly = readonly, this.parameter = parameter,
             this.default_initialization = default_initialization {}
     }
@@ -153,14 +160,14 @@ namespace frontend {
 
         fn semantic_error(
             semantic_error_kind reason,
-            usize node,
-            usize related,
+            syntax_node_id node,
+            syntax_node_id related,
             usize offset,
             usize length,
             semantic_type expected,
             semantic_type actual
-        ) : this.reason = reason, this.node = syntax_node_id(node),
-            this.related = syntax_node_id(related), this.extent = source_extent(offset, length),
+        ) : this.reason = reason, this.node = node,
+            this.related = related, this.extent = source_extent(offset, length),
             this.expected = expected, this.actual = actual {}
     }
 
@@ -171,10 +178,10 @@ namespace frontend {
 
         fn unsupported_semantics(
             unsupported_semantics_kind reason,
-            usize node,
+            syntax_node_id node,
             usize offset,
             usize length
-        ) : this.reason = reason, this.node = syntax_node_id(node),
+        ) : this.reason = reason, this.node = node,
             this.extent = source_extent(offset, length) {}
     }
 
@@ -193,7 +200,7 @@ namespace frontend {
         fn parameter_count(this) -> usize { return this.parameters.size(); }
         fn binding_data(this) -> binding_semantics* { return this.bindings.data(); }
         fn binding_count(this) -> usize { return this.bindings.size(); }
-        fn entry(this) -> semantic_function_id { return semantic_function_id(this.entry_index); }
+        fn entry(this) -> semantic_function_id { return this.entry_index; }
 
         // Construction operations for the native checker. Annotations are
         // allocated once to the exact syntax arena size.
@@ -203,15 +210,15 @@ namespace frontend {
 
         fn annotate(
             mut this,
-            usize node,
+            syntax_node_id node,
             semantic_type type,
             semantic_role role,
             i128 constant,
-            usize binding,
-            usize callee,
+            semantic_binding_id binding,
+            semantic_function_id callee,
             bool completes
         ) {
-            @this.annotations.data()[node - 1] = node_semantics(type, role, constant, binding, callee, completes);
+            @this.annotations.data()[node.value() - 1] = node_semantics(type, role, constant, binding, callee, completes);
         }
 
         fn add_parameter(mut this, parameter_semantics parameter)
@@ -231,7 +238,7 @@ namespace frontend {
             return semantic_binding_id(this.bindings.size());
         }
 
-        fn set_entry(mut this, usize function) { this.entry_index = function; }
+        fn set_entry(mut this, semantic_function_id function) { this.entry_index = function; }
 
       private:
         parsed_source source;
@@ -239,6 +246,6 @@ namespace frontend {
         std::vector<function_semantics> functions;
         std::vector<parameter_semantics> parameters;
         std::vector<binding_semantics> bindings;
-        usize entry_index;
+        semantic_function_id entry_index;
     }
 }

@@ -1,0 +1,20 @@
+Native source layout and identity refactor (unverified checkpoint)
+
+Shared token/spelling/source-position types, lexer tables and scanning,
+parser arena/cursor/expression/statement/declaration, and semantic
+program/context/types/signatures/expression/statement now have distinct
+folders. LLVM operation/types, emitter context, function, expression,
+and statement code are independent files. Includes and imports follow
+the actual source dependencies; no new public library/provider interface.
+
+The checker and LLVM implementation retain the same nominal one-word
+syntax, binding and function IDs as the owning arena, rather than passing
+raw usize through every operation. Register and basic block identities
+are separate from semantic IDs. Numeric indexes, counts, offsets and
+formatting numbers remain numeric at actual storage/output boundaries.
+Context and owner state are not copied. Numeric bounds use type limits
+and keep the exact existing bounded meta-integer subset.
+
+The source is staged for build validation; no claim that it compiles yet.
+Actual lexer, parser, checker, process and LLVM/object CLI regressions,
+typed ID misuse rejection and exact boundary proofs still pending.

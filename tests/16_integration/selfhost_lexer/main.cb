@@ -1,14 +1,14 @@
 include <std>;
-include "../../../src/frontend/identifier.cb";
-include "../../../src/frontend/token.cb";
-include "../../../src/frontend/operator_trie.cb";
-include "../../../src/frontend/keywords.cb";
-include "../../../src/frontend/string_interner.cb";
-include "../../../src/frontend/lexer.cb";
+include "../../../src/frontend/shared/identifier.cb";
+include "../../../src/frontend/shared/token.cb";
+include "../../../src/frontend/lexer/operator_trie.cb";
+include "../../../src/frontend/lexer/keywords.cb";
+include "../../../src/frontend/shared/string_interner.cb";
+include "../../../src/frontend/lexer/main.cb";
 import <std>;
-import "../../../src/frontend/identifier.cb";
-import "../../../src/frontend/token.cb";
-import "../../../src/frontend/lexer.cb";
+import "../../../src/frontend/shared/identifier.cb";
+import "../../../src/frontend/shared/token.cb";
+import "../../../src/frontend/lexer/main.cb";
 
 fn verify() -> i32 | std::allocation_failure | std::overflow {
     // Includes keyword boundaries, longest punctuators and byte offsets.

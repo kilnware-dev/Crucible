@@ -1,8 +1,8 @@
 import <std>;
-import "frontend/identifier.cb";
-import "frontend/token.cb";
-import "frontend/lexer.cb";
-import "frontend/source_position.cb";
+import "frontend/shared/identifier.cb";
+import "frontend/shared/token.cb";
+import "frontend/lexer/main.cb";
+import "frontend/shared/source_position.cb";
 
 export class lexical_error {
     usize offset;

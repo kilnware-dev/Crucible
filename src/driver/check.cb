@@ -1,10 +1,11 @@
 import <std>;
-import "frontend/token.cb";
-import "frontend/syntax.cb";
-import "frontend/parser.cb";
-import "frontend/semantic.cb";
-import "frontend/checker.cb";
-import "backend/llvm.cb";
+import "frontend/shared/token.cb";
+import "frontend/parser/syntax.cb";
+import "frontend/parser/main.cb";
+import "frontend/semantic/program.cb";
+import "frontend/semantic/main.cb";
+import "backend/llvm/main.cb";
+import "backend/llvm/operation.cb";
 import "driver/diagnostic.cb";
 
 fn expected_token(frontend::token_kind value) -> std::string_view {

@@ -1,0 +1,204 @@
+import <std>;
+import "frontend/shared/token.cb";
+import "frontend/parser/syntax.cb";
+import "frontend/semantic/program.cb";
+
+import "backend/llvm/operation.cb";
+export class llvm_emitter {
+  public:
+    fn llvm_emitter(frontend::checked_program* source, mut std::string* output)
+        : this.source = source, this.output = output {}
+
+  public:
+    frontend::checked_program* source;
+    mut std::string* output;
+    frontend::semantic_function_id function_id;
+    usize register_index;
+    usize block_index;
+    llvm_block_id current_block;
+    frontend::syntax_node_id current_node;
+    bool open;
+
+    fn node(this, frontend::syntax_node_id id) -> frontend::syntax_node& {
+        return this.source->syntax().data()[id.value() - 1];
+    }
+
+    fn info(this, frontend::syntax_node_id id) -> frontend::node_semantics& {
+        return this.source->annotation_data()[id.value() - 1];
+    }
+
+    fn child(this, frontend::syntax_node_id id, usize index) -> frontend::syntax_node_id {
+        frontend::syntax_node_id value = this.node(id).first_child;
+        while (value.valid() && index != 0) {
+            value = this.next(value);
+            --index;
+        }
+        return value;
+    }
+
+    fn next(this, frontend::syntax_node_id id) -> frontend::syntax_node_id {
+        if (!id.valid()) { return frontend::syntax_node_id(); }
+        return this.node(id).next_sibling;
+    }
+
+    fn operation(this, frontend::syntax_node_id id) -> frontend::token_kind {
+        return this.source->syntax().token_data()[this.node(id).payload - 1].kind;
+    }
+
+    fn problem(this, llvm_emission_error_kind reason, frontend::syntax_node_id id) -> llvm_emission_error {
+        if (!id.valid() || id.value() > this.source->syntax().size()) {
+            return llvm_emission_error(reason, 0, 0);
+        }
+        frontend::syntax_node& node = this.node(id);
+        frontend::token* tokens = this.source->syntax().token_data();
+        usize begin = tokens[node.begin].offset;
+        if (node.begin == node.end) { return llvm_emission_error(reason, begin, 0); }
+        usize end = tokens[node.end - 1].offset + tokens[node.end - 1].length;
+        return llvm_emission_error(reason, begin, end - begin);
+    }
+
+    // Reject omitted runtime forms even when the checker knows a containing
+    // branch is unreachable. Folded meta expressions are already constants;
+    // their meta-only descendants never reach runtime lowering.
+    fn preflight(this) -> void | llvm_emission_error {
+        for (usize index = 0; index < this.source->function_count(); ++index) {
+            frontend::function_semantics& function = this.source->function_data()[index];
+            if (function.exported) {
+                return this.problem(llvm_emission_error_kind::unsupported_export, function.declaration);
+            }
+        }
+        for (usize index = 1; index <= this.source->syntax().size(); ++index) {
+            frontend::syntax_node_id id(index);
+            frontend::syntax_kind kind = this.node(id).kind;
+            frontend::semantic_role role = this.info(id).role;
+            if (kind == frontend::syntax_kind::binary && role == frontend::semantic_role::value) {
+                frontend::token_kind op = this.operation(id);
+                std::string_view instruction = llvm_binary(op, this.info(this.child(id, 0)).type);
+                if (instruction.empty() && !llvm_logical(op)) {
+                    return this.problem(llvm_emission_error_kind::unsupported_operation, id);
+                }
+            }
+            if (kind == frontend::syntax_kind::binary && role == frontend::semantic_role::discarded_effect) {
+                frontend::token_kind op = this.operation(id);
+                if (op != frontend::token_kind::punc_equal && llvm_compound(op) == frontend::token_kind::end_of_file) {
+                    return this.problem(llvm_emission_error_kind::unsupported_operation, id);
+                }
+            }
+        }
+    }
+
+    fn text(mut this, std::string_view text) -> llvm_status {
+        if (text.size() > llvm_output_limit - this.output->size()) {
+            return this.problem(llvm_emission_error_kind::output_limit, this.current_node);
+        }
+        @this.output->append(text.data(), text.size()) ?? void;
+    }
+
+    fn number(mut this, usize value) -> llvm_status {
+        std::decimal_text formatted = std::format(value);
+        return @this.text(formatted.view());
+    }
+
+    fn name(mut this, std::string_view prefix, usize id) -> llvm_status {
+        @this.text(prefix) ?? void;
+        @this.number(id) ?? void;
+    }
+
+    fn type(mut this, frontend::semantic_type type) -> llvm_status {
+        std::string_view spelling = llvm_type(type);
+        if (spelling.empty()) {
+            return this.problem(llvm_emission_error_kind::internal_state, this.current_node);
+        }
+        return @this.text(spelling);
+    }
+
+    fn function_name(mut this, frontend::semantic_function_id id) -> llvm_status {
+        if (id == this.source->entry()) {
+            return @this.text("@main");
+        }
+        return @this.name("@__crucible_f", id.value());
+    }
+
+    fn reg(mut this, llvm_register_id id) -> llvm_status {
+        return @this.name("%v", id.value());
+    }
+
+    fn binding(mut this, frontend::semantic_binding_id id) -> llvm_status {
+        return @this.name("%b", id.value());
+    }
+
+    fn parameter(mut this, usize id) -> llvm_status {
+        return @this.name("%p", id);
+    }
+
+    fn operand(mut this, llvm_operand& value) -> llvm_status {
+        if (value.register.valid()) { return @this.reg(value.register); }
+        if (value.type == frontend::semantic_type::argument_vector) {
+            return this.problem(llvm_emission_error_kind::internal_state, this.current_node);
+        }
+        std::decimal_text formatted = std::format(value.constant);
+        return @this.text(formatted.view());
+    }
+
+    fn value(mut this, frontend::semantic_type type) -> llvm_operand {
+        ++this.register_index;
+        return llvm_operand(type, llvm_register_id(this.register_index), 0);
+    }
+
+    fn new_block(mut this) -> llvm_block_id {
+        ++this.block_index;
+        return llvm_block_id(this.block_index);
+    }
+
+    fn label(mut this, llvm_block_id id) -> llvm_status {
+        if (id.value() == 0) { return @this.text("entry"); }
+        return @this.name("bb", id.value());
+    }
+
+    fn begin_block(mut this, llvm_block_id id) -> llvm_status {
+        if (this.open) { return this.problem(llvm_emission_error_kind::internal_state, this.current_node); }
+        @this.label(id) ?? void;
+        @this.text(":\n") ?? void;
+        this.current_block = id;
+        this.open = true;
+    }
+
+    fn branch(mut this, llvm_block_id target) -> llvm_status {
+        if (!this.open) { return this.problem(llvm_emission_error_kind::internal_state, this.current_node); }
+        @this.text("  br label %") ?? void;
+        @this.label(target) ?? void;
+        @this.text("\n") ?? void;
+        this.open = false;
+    }
+
+    fn condition(mut this, llvm_operand& value, llvm_block_id yes, llvm_block_id no) -> llvm_status {
+        if (!this.open) { return this.problem(llvm_emission_error_kind::internal_state, this.current_node); }
+        @this.text("  br i1 ") ?? void;
+        @this.operand(value) ?? void;
+        @this.text(", label %") ?? void;
+        @this.label(yes) ?? void;
+        @this.text(", label %") ?? void;
+        @this.label(no) ?? void;
+        @this.text("\n") ?? void;
+        this.open = false;
+    }
+
+    fn unreachable(mut this) -> llvm_status {
+        if (!this.open) { return this.problem(llvm_emission_error_kind::internal_state, this.current_node); }
+        @this.text("  unreachable\n") ?? void;
+        this.open = false;
+    }
+
+    fn returned(mut this, llvm_operand& value) -> llvm_status {
+        if (!this.open) { return this.problem(llvm_emission_error_kind::internal_state, this.current_node); }
+        @this.text("  ret ") ?? void;
+        @this.type(value.type) ?? void;
+        if (value.type != frontend::semantic_type::void_value) {
+            @this.text(" ") ?? void;
+            @this.operand(value) ?? void;
+        }
+        @this.text("\n") ?? void;
+        this.open = false;
+    }
+
+}
