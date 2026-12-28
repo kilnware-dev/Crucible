@@ -1,0 +1,171 @@
+import "native.cb";
+import "input.cb";
+import "state.cb";
+
+import <windows>;
+import <std::math>;
+
+namespace std::desktop {
+    export fn state_for(win32::HWND window) -> mut window_state* {
+        return (mut window_state*)win32::GetWindowLongPtrW(window, user_data_index);
+    }
+
+    fn modifiers() -> i32 {
+        i32 result = 0;
+        if (win32::GetKeyState(0x10) < 0) result = result | 1;
+        if (win32::GetKeyState(0x11) < 0) result = result | 2;
+        if (win32::GetKeyState(0x12) < 0) result = result | 4;
+        if (win32::GetKeyState(0x5b) < 0 || win32::GetKeyState(0x5c) < 0) result = result | 8;
+        return result;
+    }
+
+    fn low_signed(win32::LPARAM value) -> i32 {
+        return (i32)(i16)(u16)((u64)value & 0xffff);
+    }
+
+    fn high_signed(win32::LPARAM value) -> i32 {
+        return (i32)(i16)(u16)(((u64)value >> 16) & 0xffff);
+    }
+
+    fn mouse_position(win32::LPARAM value) -> std::math::pos2 {
+        std::math::pos2 position;
+        position.x = (f32)low_signed(value);
+        position.y = (f32)high_signed(value);
+        return position;
+    }
+
+    export fn update_framebuffer(win32::HWND window, mut window_state& state) -> bool {
+        win32::desktop_rect bounds;
+        if (win32::GetClientRect(window, &bounds) == win32::BOOL::FALSE) return false;
+        @state.set_framebuffer((u32)(bounds.right - bounds.left), (u32)(bounds.bottom - bounds.top));
+        return true;
+    }
+
+    fn mouse_button(win32::HWND window, mut window_state& state, u32 message,
+            win32::WPARAM w_param, win32::LPARAM l_param) {
+        i32 button = 0;
+        if (message == message_right_down || message == message_right_up) button = 1;
+        else if (message == message_middle_down || message == message_middle_up) button = 2;
+        else if (message == message_x_down || message == message_x_up) {
+            button = 4;
+            if (((w_param >> 16) & 0xffff) == 1) button = 3;
+        }
+
+        bool pressed = message == message_left_down || message == message_right_down ||
+            message == message_middle_down || message == message_x_down;
+        @state.button(mouse_position(l_param), button, pressed, modifiers());
+        if (pressed) discard win32::SetCapture(window);
+        else if (!state.buttons_pressed() && win32::GetCapture() == window) discard win32::ReleaseCapture();
+    }
+
+    fn mouse_wheel(win32::HWND window, mut window_state& state, u32 message,
+            win32::WPARAM w_param, win32::LPARAM l_param) {
+        win32::POINT point;
+        point.x = low_signed(l_param);
+        point.y = high_signed(l_param);
+        if (win32::ScreenToClient(window, &point) == win32::BOOL::FALSE) return;
+        std::math::pos2 position;
+        position.x = (f32)point.x;
+        position.y = (f32)point.y;
+        std::math::vec2 offset;
+        f32 delta = (f32)high_signed((win32::LPARAM)w_param) / 120.0;
+        if (message == message_horizontal_wheel) offset.x = delta;
+        else offset.y = delta;
+        @state.scroll(position, offset);
+    }
+
+    fn keyboard(mut window_state& state, u32 message, win32::WPARAM key, win32::LPARAM bits) {
+        i32 scancode = (i32)(((u64)bits >> 16) & 0x1ff);
+        input_action action = input_action::press;
+        if (message == message_key_up || message == message_sys_key_up) action = input_action::release;
+        else if (((u64)bits & 0x40000000) != 0) action = input_action::repeat;
+        @state.key((i32)key, scancode, action, modifiers());
+    }
+
+    export extern "system" fn desktop_window_proc(win32::HWND window, win32::WindowMessage raw_message,
+            win32::WPARAM w_param, win32::LPARAM l_param) -> win32::LRESULT {
+        u32 message = (u32)raw_message;
+        if (message == message_nc_create) {
+            win32::desktop_create_struct* creation = (win32::desktop_create_struct*)l_param;
+            if (creation == nullptr || creation->parameter == nullptr) return 0;
+            win32::SetLastError((win32::DWORD)0);
+            ptrdiff previous = win32::SetWindowLongPtrW(window, user_data_index, (ptrdiff)creation->parameter);
+            if (previous == 0 && (u32)win32::GetLastError() != 0) return 0;
+        }
+
+        mut window_state* state = state_for(window);
+        if (state == nullptr) return win32::DefWindowProcW(window, raw_message, w_param, l_param);
+
+        switch (message) {
+            case message_nc_destroy:
+                @state->close();
+                @state->set_framebuffer(0, 0);
+                discard win32::SetWindowLongPtrW(window, user_data_index, 0);
+                break;
+            case message_destroy:
+                @state->close();
+                @state->set_framebuffer(0, 0);
+                return 0;
+            case message_close:
+                // The application retires GPU resources before destroying HWND.
+                @state->close();
+                return 0;
+            case message_erase_background:
+                // The renderer owns the client-area image; do not erase it
+                // during resize and introduce a flash of unrendered background.
+                return 1;
+            case message_size:
+                if (w_param == 1 || !update_framebuffer(window, @*state)) @state->set_framebuffer(0, 0);
+                return 0;
+            case message_dpi_changed: {
+                win32::desktop_rect* suggested = (win32::desktop_rect*)l_param;
+                if (suggested != nullptr) discard win32::SetWindowPos(window, nullptr, suggested->left, suggested->top,
+                    suggested->right - suggested->left, suggested->bottom - suggested->top, no_z_order | no_activate);
+                return 0;
+            }
+            case message_kill_focus:
+                @state->release_keys();
+                @state->release_buttons(0);
+                if (win32::GetCapture() == window) discard win32::ReleaseCapture();
+                break;
+            case message_capture_changed:
+                @state->release_buttons(modifiers());
+                return 0;
+            case message_mouse_move:
+                @state->move_pointer(mouse_position(l_param));
+                return 0;
+            case message_left_down: fallthrough;
+            case message_left_up: fallthrough;
+            case message_right_down: fallthrough;
+            case message_right_up: fallthrough;
+            case message_middle_down: fallthrough;
+            case message_middle_up: fallthrough;
+            case message_x_down: fallthrough;
+            case message_x_up:
+                mouse_button(window, @*state, message, w_param, l_param);
+                if (message == message_x_down || message == message_x_up) return 1;
+                return 0;
+            case message_wheel: fallthrough;
+            case message_horizontal_wheel:
+                mouse_wheel(window, @*state, message, w_param, l_param);
+                return 0;
+            case message_key_down: fallthrough;
+            case message_key_up:
+                keyboard(@*state, message, w_param, l_param);
+                return 0;
+            case message_sys_key_down: fallthrough;
+            case message_sys_key_up:
+                keyboard(@*state, message, w_param, l_param);
+                // Let Windows handle its system shortcuts such as Alt+F4.
+                break;
+            case message_char:
+                @state->utf16((u32)w_param);
+                return 0;
+            case message_unichar:
+                if (w_param == 0xffff) return 1;
+                @state->text((u32)w_param);
+                return 0;
+        }
+        return win32::DefWindowProcW(window, raw_message, w_param, l_param);
+    }
+}

@@ -1,0 +1,41 @@
+import <std::math>;
+
+namespace std::desktop {
+    export enum class input_action : i32 {
+        release = 0,
+        press = 1,
+        repeat = 2
+    }
+
+    // Positions are in client-area framebuffer pixels, not screen space.
+    export class pointer_move {
+        std::math::pos2 position;
+    }
+
+    // Left, right, middle, and the two extended buttons use 0 through 4.
+    // Modifiers are Shift=1, Control=2, Alt=4 and Super=8.
+    export class pointer_button {
+        std::math::pos2 position;
+        i32 button;
+        input_action action;
+        i32 modifiers;
+    }
+
+    export class pointer_scroll {
+        std::math::pos2 position;
+        std::math::vec2 offset;
+    }
+
+    // On Windows, key is a virtual-key code. Scancode preserves the scan
+    // code with bit 8 indicating an extended key; text is delivered separately.
+    export class key_event {
+        i32 key;
+        i32 scancode;
+        input_action action;
+        i32 modifiers;
+    }
+
+    export class text_event {
+        u32 codepoint;
+    }
+}
