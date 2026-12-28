@@ -7,6 +7,9 @@ export extern "C" namespace clib {
     fn puts(char* text) -> discard i32;
     fn fopen(char* path, char* mode) -> mut void*;
     fn fclose(mut void* stream) -> discard i32;
+    fn fread(mut void* buffer, usize size, usize count, mut void* stream) -> usize;
+    fn ferror(mut void* stream) -> i32;
+    fn feof(mut void* stream) -> i32;
     fn malloc(usize size) -> mut void*;
     fn free(mut void* ptr);
     fn getchar() -> i32;

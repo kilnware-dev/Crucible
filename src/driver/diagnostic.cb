@@ -1,4 +1,6 @@
 import <std>;
+include "platform_output.cb";
+import "platform_output.cb";
 import "frontend/identifier.cb";
 import "frontend/token.cb";
 import "frontend/lexer.cb";
@@ -23,9 +25,9 @@ export class lexical_error {
 fn write_text(std::string_view text, bool diagnostic) ! std::not_found | std::permission_denied | std::interrupted |
     std::resource_exhausted | std::error | std::allocation_failure | std::overflow {
     if (diagnostic)
-        std::print_error(text);
+        driver_print_error(text);
     else
-        std::print(text);
+        driver_print(text);
 }
 
 fn write_escaped(std::string_view text, bool diagnostic) ! std::out_of_range | std::not_found | std::permission_denied | std::interrupted |
@@ -87,33 +89,33 @@ fn write_number(number_t value, bool diagnostic) ! std::not_found | std::permiss
 
 export fn report_detail(std::string_view label, std::string_view detail) ! std::out_of_range | std::not_found | std::permission_denied | std::interrupted |
     std::resource_exhausted | std::error | std::allocation_failure | std::overflow {
-    std::print_error(label);
+    driver_print_error(label);
     write_escaped(detail, true);
-    std::print_error("\n");
+    driver_print_error("\n");
 }
 
 export template<typename number_t>
 fn report_number(std::string_view label, number_t value) ! std::not_found | std::permission_denied | std::interrupted |
     std::resource_exhausted | std::error | std::allocation_failure | std::overflow {
-    std::print_error(label);
+    driver_print_error(label);
     write_number(value, true);
-    std::print_error("\n");
+    driver_print_error("\n");
 }
 
 export fn report_lexical_error(std::string_view path, lexical_error& failure) ! std::out_of_range | std::not_found | std::permission_denied | std::interrupted |
     std::resource_exhausted | std::error | std::allocation_failure | std::overflow {
     write_escaped(path, true);
-    std::print_error("(");
+    driver_print_error("(");
     write_number(failure.position.line, true);
-    std::print_error(",");
+    driver_print_error(",");
     write_number(failure.position.column, true);
-    std::print_error("): lexical error (byte offset ");
+    driver_print_error("): lexical error (byte offset ");
     write_number(failure.offset, true);
-    std::print_error(", length ");
+    driver_print_error(", length ");
     write_number(failure.length, true);
-    std::print_error("): ");
+    driver_print_error("): ");
     write_escaped(std::string_view(failure.spelling), true);
-    std::print_error("\n");
+    driver_print_error("\n");
 }
 
 export fn dump_tokens(std::string_view source) !
@@ -138,14 +140,14 @@ export fn dump_tokens(std::string_view source) !
 
         // Debug output until enum-name reflection is designed.
         write_number((u16)current.kind, false);
-        std::print(" ");
+        driver_print(" ");
         write_number(current.offset, false);
-        std::print(" ");
+        driver_print(" ");
         write_number(current.length, false);
-        std::print(" ");
+        driver_print(" ");
         write_number(current.symbol.value(), false);
-        std::print(" ");
+        driver_print(" ");
         write_escaped(spelling, false);
-        std::print("\n");
+        driver_print("\n");
     }
 }

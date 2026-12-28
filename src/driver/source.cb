@@ -1,8 +1,24 @@
 import <std>;
+include "source_linux.cb";
+import "source_linux.cb";
+
+concept SelfhostLinux { typename std::platform::Linux; }
 
 meta const usize source_chunk_size = 4096;
 
 export fn read_source(std::string_view path) -> std::string !
+    std::invalid_path | std::not_found | std::permission_denied |
+    std::resource_exhausted | std::interrupted | std::error |
+    std::allocation_failure | std::overflow {
+    meta if (SelfhostLinux) {
+        return read_linux_source(path);
+    } else {
+        return read_windows_source(path);
+    }
+}
+
+meta if (!SelfhostLinux) {
+fn read_windows_source(std::string_view path) -> std::string !
     std::invalid_path | std::not_found | std::permission_denied |
     std::resource_exhausted | std::interrupted | std::error |
     std::allocation_failure | std::overflow {
@@ -27,4 +43,6 @@ export fn read_source(std::string_view path) -> std::string !
     }
 
     return $source;
+}
+
 }

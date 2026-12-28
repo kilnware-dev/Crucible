@@ -12,14 +12,12 @@ source-paths = ["../../../src"]
 
 [lexical_diagnostic]
 source = "lexical_diagnostic.cb"
-platforms = ["win32"]
 run = { exit = 0, stdout = "", stderr = "input.cb(2,2): lexical error (byte offset 4, length 1): \\0\n" }
 basis = "implementation"
 source-paths = ["../../../src"]
 
 [driver]
 source = "driver.cb"
-platforms = ["win32"]
 run = { exit = 2, stdout = "", stderr = "missing argument: --lex\n" }
 basis = "implementation"
 source-paths = ["../../../src"]

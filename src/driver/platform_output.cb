@@ -1,0 +1,29 @@
+include <clib>;
+import <std>;
+import <clib>;
+
+concept DriverLinux { typename std::platform::Linux; }
+
+meta if (DriverLinux) {
+    fn driver_write(std::string_view text, i32 descriptor) ! std::not_found | std::permission_denied | std::interrupted | std::resource_exhausted | std::error | std::allocation_failure | std::overflow {
+        usize offset = 0;
+        while (offset < text.size()) {
+            i64 written = clib::write(descriptor, (void*)(text.data() + offset), text.size() - offset);
+            if (written < 0) {
+                i32 code = *clib::__errno_location();
+                if (code == 4) { raise std::interrupted("standard stream", "write"); }
+                if (code == 13) { raise std::permission_denied("standard stream"); }
+                if (code == 12 || code == 28) { raise std::resource_exhausted("standard stream", "write failed"); }
+                raise std::error("standard stream write failed");
+            }
+            if (written == 0) { raise std::error("standard stream made no write progress"); }
+            if ((usize)written > text.size() - offset) { raise std::error("standard stream returned an invalid byte count"); }
+            offset += (usize)written;
+        }
+    }
+    export fn driver_print(std::string_view text) ! std::not_found | std::permission_denied | std::interrupted | std::resource_exhausted | std::error | std::allocation_failure | std::overflow { driver_write(text, 1); }
+    export fn driver_print_error(std::string_view text) ! std::not_found | std::permission_denied | std::interrupted | std::resource_exhausted | std::error | std::allocation_failure | std::overflow { driver_write(text, 2); }
+} else {
+    export fn driver_print(std::string_view text) ! std::not_found | std::permission_denied | std::interrupted | std::resource_exhausted | std::error | std::allocation_failure | std::overflow { std::print(text); }
+    export fn driver_print_error(std::string_view text) ! std::not_found | std::permission_denied | std::interrupted | std::resource_exhausted | std::error | std::allocation_failure | std::overflow { std::print_error(text); }
+}

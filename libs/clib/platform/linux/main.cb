@@ -5,10 +5,12 @@ export namespace clib {
         i64 tv_nsec;
     }
 
-    const i32 CLOCK_REALTIME = 0;
-    const i32 CLOCK_MONOTONIC = 1;
+    meta const i32 CLOCK_REALTIME = 0;
+    meta const i32 CLOCK_MONOTONIC = 1;
 
     extern "C" {
+        fn write(i32 fd, void* buffer, usize count) -> i64;
+        fn __errno_location() -> mut i32*;
         fn aligned_alloc(usize alignment, usize size) -> mut void*;
         fn clock_gettime(i32 clock, mut timespec* result) -> i32;
     }
