@@ -1,4 +1,4 @@
-Native scalar debugger locations (work in progress)
+Native scalar debugger locations
 
 The existing debug: true profile with optimization: O0 enables source variable
 records for a deliberately narrow class of functions. O2 remains line-table-only.
@@ -22,16 +22,25 @@ are introduced.
 
 SSA dbg.value experiments lost the location of mutable values across calls;
 actual ELF and PDB inspection motivated stack-backed locations instead.
-Before the cloud environment reset, the stack-backed implementation's actual
-ELF loclists and linked Windows COFF/PDB frame-relative ranges agreed with the
-initial store, assignment and lexical exit instructions, including separate
-outer/inner shadowed locals. LLVM DWARF verification passed. The Windows
-artifact was cross-linked and symbol-checked, not executed on Windows.
+The reconstructed implementation was rebuilt from its saved WIP checkpoint.
+The manifest batch suite passes, including native ELF location lists and linked
+Windows COFF/PDB frame-relative ranges checked against initial store, later
+assignment and lexical exit instructions for distinct outer/inner shadowed
+locals. Source checksum, CRLF/Unicode preprocessing and opt-in O0/O2 line
+metadata checks also pass. LLVM DWARF verification passes.
 
-This checkpoint reconstructs the implementation and adds regression tests after
-the environment reset. It is not yet rebuilt or retested, and must remain off
-the active tested branch until both native symbol tests and combined regression
-tests pass.
+An additional grouped regression witness verifies all 13 supported scalar
+type encodings and native widths in ELF and linked COFF/PDB; pointer escape and multi-block
+function variables were omitted, and same-line sibling scopes retained distinct
+identities. The ELF witness executed with the expected return value. Windows
+images were cross-linked and symbol-checked, not executed on Windows.
+
+Combined C++ suite: 80/81 passed. The existing failure is the recursive-descent
+expectation for operator& overloading. Integration suite: 4/9 passed (version,
+runner, MCP protocol and manifest batch); five daemon-dependent suites could
+not start because cloud socket creation is forbidden (daemon integration, LSP
+editor, MCP workspace, manifest shell and native libraries). These environment
+limits are not evidence of debugger behavior on Windows.
 
 Cloud ptrace is restricted; actual debugger stepping/evaluation and Visual
 Studio Locals/watch UI are not yet verified. Function type signatures, storage

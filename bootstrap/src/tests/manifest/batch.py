@@ -293,3 +293,112 @@ fn main(i32 argc, char** argv) -> i32 {
         verify_ranges(ranges, rows, rows[0][0])
         print("PASS native COFF/PDB lexical variable stack ranges")
     print("PASS scalar source identities, exclusion, lexical scope and opt-in debug")
+
+    # Type encodings must describe the actual native storage width, including
+    # pointer-sized integers and bool's allocated byte, not an arbitrary i32.
+    # A pointer escape and a CFG local remain unsupported, rather than stale.
+    import struct
+    scalar_source = """fn scalar(i32 seed) -> i32 {
+    i08 s8 = (i08)seed;
+    i16 s16 = (i16)seed;
+    i32 s32 = seed;
+    i64 s64 = (i64)seed;
+    u08 u8 = (u08)seed;
+    u16 w16 = (u16)seed;
+    u32 w32 = (u32)seed;
+    u64 w64 = (u64)seed;
+    ptrdiff delta = (ptrdiff)seed;
+    usize size = (usize)seed;
+    f32 single = (f32)seed;
+    f64 wide = (f64)seed;
+    bool truth = seed > 0;
+    discard s8;
+    discard s16;
+    discard s32;
+    discard s64;
+    discard u8;
+    discard w16;
+    discard w32;
+    discard w64;
+    discard delta;
+    discard size;
+    discard single;
+    discard wide;
+    discard truth;
+    return seed;
+}
+fn escaping(i32 incoming) -> i32 {
+    i32 escaped = incoming;
+    i32* address = &escaped;
+    return *address;
+}
+fn branching(i32 brancharg) -> i32 {
+    i32 branched = brancharg;
+    if (branched > 0) { return branched; }
+    return 0;
+}
+fn siblings(i32 sibling_arg) -> i32 {
+    { i32 same = sibling_arg; discard same; } { i32 same = sibling_arg + 1; discard same; }
+    return sibling_arg;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    discard scalar(argc);
+    discard siblings(argc);
+    return branching(escaping(argc));
+}
+"""
+    (root / "main.cb").write_text(scalar_source, encoding="utf-8")
+    (root / "cinnabar.yaml").write_text(profile("O0", True) + targets, encoding="utf-8")
+    batch(root, "build", "ir", 0)
+    batch(root, "build", "app", 0)
+    assert run_process([str(output(root, "app"))], cwd=root, timeout=30).returncode == 1
+    ir = (root / ".build/debug/ir.ll").read_text(encoding="utf-8")
+    pointer_bits = struct.calcsize("P") * 8
+    types = [
+        ("s8", "i08", 8, "signed", "0010"), ("s16", "i16", 16, "signed", "0011"),
+        ("s32", "i32", 32, "signed", "0074"), ("s64", "i64", 64, "signed", "0013"),
+        ("u8", "u08", 8, "unsigned", "0020"), ("w16", "u16", 16, "unsigned", "0021"),
+        ("w32", "u32", 32, "unsigned", "0075"), ("w64", "u64", 64, "unsigned", "0023"),
+        ("delta", "ptrdiff", pointer_bits, "signed", "0013"), ("size", "usize", pointer_bits, "unsigned", "0023"),
+        ("single", "f32", 32, "float", "0040"), ("wide", "f64", 64, "float", "0041"),
+        ("truth", "bool", 8, "boolean", "0030"),
+    ]
+    for name, type_name, bits, encoding, _ in types:
+        match = re.search(r'DILocalVariable\(name: "' + name + r'",[^\n]*type: !(\d+)\)', ir)
+        assert match, ir
+        assert (f'!{match.group(1)} = !DIBasicType(name: "{type_name}", size: {bits}, '
+                f'encoding: DW_ATE_{encoding})') in ir, ir
+    same = re.findall(r'!(\d+) = distinct !DILocalVariable\(name: "same", scope: !(\d+), [^\n]*', ir)
+    assert len(same) == 2 and same[0][1] != same[1][1], ir
+    for name in ("escaped", "address", "brancharg", "branched"):
+        assert f'DILocalVariable(name: "{name}"' not in ir, ir
+    if dwarfdump and sys.platform.startswith("linux"):
+        artifact = output(root, "app")
+        inspect([dwarfdump, "--verify", str(artifact)])
+        dwarf = inspect([dwarfdump, "--debug-info", str(artifact)])
+        for _, name, bits, encoding, _ in types:
+            assert re.search(r'DW_TAG_base_type\n[^\n]*DW_AT_name\s+\("' + name +
+                             r'"\)\n[^\n]*DW_AT_encoding\s+\(DW_ATE_' + encoding +
+                             r'\)\n[^\n]*DW_AT_byte_size\s+\(0x' + f'{bits // 8:02x}' + r'\)', dwarf), dwarf
+        print("PASS native ELF scalar signedness and widths")
+
+    clang = shutil.which("clang")
+    if pdbutil and lld_link and clang:
+        (root / "cinnabar.yaml").write_text(profile("O0", True) +
+            "defaults:\n  platform: win\nplatforms:\n  win:\n    triple: x86_64-pc-windows-msvc\n"
+            "targets:\n  obj:\n    type: object\n    entry: main.cb\n", encoding="utf-8")
+        batch(root, "build", "obj", 0)
+        # COFF floating-point code references the CRT marker. Supply just the
+        # marker to inspect a real cross-linked PDB; the image is not executed.
+        (root / "fltused.c").write_text("int _fltused = 0;\n", encoding="utf-8")
+        inspect([clang, "--target=x86_64-pc-windows-msvc", "-c", "fltused.c", "-o", "fltused.obj"])
+        inspect([lld_link, "/debug:full", "/pdb:types.exe.pdb", "/pdbaltpath:%_PDB%", "/entry:main",
+                 "/nodefaultlib", "/subsystem:console", "/out:types.exe",
+                 str(root / ".build/debug/win/obj.obj"), "fltused.obj"])
+        pdb = inspect([pdbutil, "dump", "-symbols", str(root / "types.exe.pdb")])
+        for name, _, _, _, code in types:
+            assert re.search(r'S_LOCAL[^\n]*`' + name + r'`\n\s*type=0x' + code +
+                             r'[^\n]*\n[^\n]*S_DEFRANGE_FRAMEPOINTER_REL', pdb), pdb
+        for name in ("escaped", "address", "brancharg", "branched"):
+            assert not re.search(r'S_LOCAL[^\n]*`' + name + r'`', pdb), pdb
+        print("PASS native COFF/PDB scalar primitive types and conservative omissions")
