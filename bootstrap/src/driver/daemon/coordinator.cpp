@@ -52,6 +52,7 @@ struct Project {
     std::uint64_t validation_count{};
     std::uint64_t artifact_requests{};
     std::uint64_t artifact_cache_hits{};
+    std::uint64_t lexical_cache_clears{};
     ~Project() { std::error_code error; if (!last_good.empty())std::filesystem::remove_all(last_good.parent_path(), error); }
 };
 
@@ -114,6 +115,7 @@ class Coordinator::Impl {
         auto result = p.session.compile(CompileRequest{.diagnostics = diagnostic_options, .cancellation = stop,
             .validate_intermediate = true, .lexical_caches = &p.cache->lexical, .parse_cache = &p.cache->syntax,
             .validation_target = p.kind});
+        if (result.timings.lexical_cache_cleared) ++p.lexical_cache_clears;
         if (stop.stop_requested() || result.status == CompilationStatus::cancelled) return false;
         p.watched = result.inputs;
         if (!current_inputs(p.watched)) {
@@ -144,6 +146,7 @@ class Coordinator::Impl {
             .cancellation = stop, .validate_intermediate = true, .lexical_caches = &p.cache->lexical, .parse_cache = &p.cache->syntax});
         // Count requests that passed semantic validation, even if emission failed.
         if (result.validated || result.timings.backend_passes) ++p.artifact_requests;
+        if (result.timings.lexical_cache_cleared) ++p.lexical_cache_clears;
         if (stop.stop_requested() || result.status == CompilationStatus::cancelled) return false;
         // A single captured input graph drives validation and emission.
         // Never publish if it changed while the compiler was running.
@@ -247,6 +250,7 @@ class Coordinator::Impl {
         auto& snapshot = *work->snapshot;
         p.validation_count += snapshot.validation_count;
         p.artifact_requests += snapshot.artifact_requests;
+        p.lexical_cache_clears += snapshot.lexical_cache_clears;
         if (p.revision != snapshot.revision || p.cancelled) return;
         if (work->worker.get_stop_token().stop_requested() || !work->complete_pass || !current_inputs(snapshot.watched) || !overlays_match(p, snapshot)) {
             dirty(p); return;
@@ -293,9 +297,12 @@ class Coordinator::Impl {
         std::ostringstream stats;
         stats << "validation_count=" << p.validation_count
               << " artifact_requests=" << p.artifact_requests
-              << " artifact_cache_hits=" << p.artifact_cache_hits << '\n';
+              << " artifact_cache_hits=" << p.artifact_cache_hits
+              << " lexical_cache_clears=" << p.lexical_cache_clears << '\n';
+        stats << "Current revision: " << p.revision << " (" << state << ")\n";
         if (p.last_timings) {
             stats << "Last completed pass" << (p.timings_revision != p.revision || p.pending || p.cancelled ? " (stale)" : "") << ":\n";
+            stats << "  completed revision: " << p.timings_revision << '\n';
             p.last_timings->print(stats);
         } else stats << "No compilation performed\n";
         return {id, {std::to_string(code), std::to_string(p.revision), state,

@@ -383,6 +383,51 @@ TEST_CASE("Daemon retains syntax trees for unchanged source files across revisio
     REQUIRE(latest.fields[7].find("AST files built: 2") != std::string::npos);
 }
 
+TEST_CASE("Daemon statistics distinguish a 62-file build, one-line edit, and cached request") {
+    Fixture fixture;
+    std::string source;
+    for (unsigned index = 0; index < 61; ++index) {
+        const auto name = "helper" + std::to_string(index);
+        fixture.write(name + ".cb", "fn " + name + "() -> i32 { return 1; }");
+        source += "include \"" + name + ".cb\";\n";
+    }
+    fixture.write("main.cb", source + good);
+    test_emissions = 0;
+    Coordinator coordinator(&observer, fixture.root);
+    request(coordinator, {"open", "p", fixture.path("main.cb")});
+    const auto cold = request(coordinator, {"build", "p"});
+    REQUIRE(cold.fields[0] == "0");
+    REQUIRE(cold.fields[7].find("files lexed: 62\n") != std::string::npos);
+    REQUIRE(cold.fields[7].find("files parsed: 62\n") != std::string::npos);
+    REQUIRE(cold.fields[7].find("raw cached relex passes: 62\n") != std::string::npos);
+    REQUIRE(cold.fields[7].find("lexical cache entries before/after: 0/62\n") != std::string::npos);
+    REQUIRE(cold.fields[7].find("artifact_cache_hits=0") != std::string::npos);
+    fixture.write("main.cb", source + "fn main(i32 argc, char** argv) -> i32 { return 2; }");
+    const auto queued = request(coordinator, {"queue-build", "p"});
+    REQUIRE(queued.fields[2] == "pending");
+    REQUIRE(queued.fields[7].find("Last completed pass (stale)") != std::string::npos);
+    settle(coordinator);
+    const auto edited = request(coordinator, {"status", "p"});
+    REQUIRE(edited.fields[0] == "0");
+    REQUIRE(edited.fields[1] != cold.fields[1]);
+    REQUIRE(edited.fields[7].find("validation_count=2 artifact_requests=2 artifact_cache_hits=0 lexical_cache_clears=0") != std::string::npos);
+    REQUIRE(edited.fields[7].find("files lexed: 1\n") != std::string::npos);
+    REQUIRE(edited.fields[7].find("files parsed: 1\n") != std::string::npos);
+    REQUIRE(edited.fields[7].find("raw cached relex passes: 1\n") != std::string::npos);
+    REQUIRE(edited.fields[7].find("final token cache hits: 61\n") != std::string::npos);
+    REQUIRE(edited.fields[7].find("syntax trees reused: 61\n") != std::string::npos);
+    REQUIRE(edited.fields[7].find("AST files built: 62\n") != std::string::npos);
+    REQUIRE(edited.fields[7].find("lexical cache entries before/after: 62/62\n") != std::string::npos);
+    const auto cached = request(coordinator, {"queue-build", "p"});
+    REQUIRE(cached.fields[0] == "0");
+    REQUIRE(cached.fields[1] == edited.fields[1]);
+    REQUIRE(cached.fields[7].find("validation_count=2 artifact_requests=2 artifact_cache_hits=1 lexical_cache_clears=0") != std::string::npos);
+    const auto pass = edited.fields[7].find("Last completed pass");
+    REQUIRE(pass != std::string::npos);
+    REQUIRE(cached.fields[7].substr(cached.fields[7].find("Last completed pass")) == edited.fields[7].substr(pass));
+    REQUIRE(test_emissions == 2);
+}
+
 TEST_CASE("Closed editor buffers do not exhaust the active document limit") {
     Fixture fixture; fixture.write("main.cb", good);
     Coordinator coordinator(nullptr, fixture.root);

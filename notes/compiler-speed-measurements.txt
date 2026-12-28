@@ -29,3 +29,20 @@ batch phase results and defer interactive wall timings. Compare candidate
 and baseline with equal build inputs, profile and native toolchain. Do not
 claim speedup before comparing. The next optimization choice depends on
 measured cost; O0 uses LLVM CodeGenOptLevel::None and skips the O2 IR pipeline.
+
+Lexical stats followup (unverified)
+
+The raw dependency token stage and final postprocessed lexical stage have
+separate caches. Raw cached relex passes/tokens describe actual raw scanner
+work only on cached paths; uncached passes are counted separately (do not
+pretend expanded tokens equal raw scanner tokens). A cached final stream
+with zero scanned tokens counts as a final cache hit. Existing files lexed
+count remains the final postprocessed stage; legacy lexing duration includes
+remapping cached tokens. Preprocessing time separately overlaps other phases.
+Cache before/after entries and retained bytes and clear reason reflect actual
+32MiB policy, and cumulative full-cache clears are tracked per open target.
+Current revision/state and completed timing revision make stale and cached
+stats distinguishable. An added 62-file fixture tests cold build, one-line
+edit via background build, 61 untouched streams and unchanged build reuse.
+No eviction, lexical or parser behavior is changed. LSP's editor analysis
+has its own cache; these stats concern the active coordinator build pass.

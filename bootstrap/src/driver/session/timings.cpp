@@ -28,6 +28,7 @@ void CompilationPhaseTimings::print(std::ostream& output) const {
     print_phase(output, "input read", input_read);
     print_phase(output, "built-in registration", builtin_registration);
     print_phase(output, "lexing", lexing);
+    print_phase(output, "preprocessing and dependency token preparation (overlaps other phases)", preprocessing);
     print_phase(output, "include and import registration", source_registration);
     print_phase(output, "parsing", parsing);
     output << "Parser statistics:\n";
@@ -49,6 +50,16 @@ void CompilationPhaseTimings::print(std::ostream& output) const {
     print_phase(output, "linking", backend.linking);
     print_phase(output, "total", total);
     output << "Session work:\n"
+           << "  raw dependency token passes: " << raw_lexical_passes << "\n"
+           << "  raw cached relex passes: " << raw_cached_relexes << "\n"
+           << "  raw cached scanned tokens: " << raw_cached_scanned_tokens << "\n"
+           << "  raw uncached passes: " << raw_uncached_passes << "\n"
+           << "  final token cache hits: " << final_cached_hits << "\n"
+           << "  final uncached passes: " << final_uncached_passes << "\n"
+           << "  lexical cache enabled: " << (lexical_cache_enabled ? "yes" : "no") << "\n"
+           << "  lexical cache entries before/after: " << lexical_cache_entries_before << "/" << lexical_cache_entries_after << "\n"
+           << "  lexical cache bytes before/after: " << lexical_cache_bytes_before << "/" << lexical_cache_bytes_after << "\n"
+           << "  lexical cache clear: " << (lexical_cache_cleared ? "32 MiB retained limit" : "none") << "\n"
            << "  files lexed: " << files_lexed << "\n"
            << "  tokens lexed: " << tokens_lexed << "\n"
            << "  files parsed: " << files_parsed << "\n"

@@ -134,6 +134,13 @@ namespace frontend {
 
         usize lexed_files() const noexcept { return lexed_file_count; }
         usize lexed_tokens() const noexcept { return lexed_token_count; }
+        usize raw_lexical_passes() const noexcept { return raw_pass_count; }
+        usize raw_cached_relexes() const noexcept { return raw_relex_count; }
+        usize raw_cached_scanned_tokens() const noexcept { return raw_scanned_count; }
+        usize raw_uncached_passes() const noexcept { return raw_uncached_count; }
+        usize final_cached_hits() const noexcept { return final_cached_count; }
+        usize final_uncached_passes() const noexcept { return final_uncached_count; }
+        std::chrono::nanoseconds preprocessing_duration() const noexcept { return preprocess_duration; }
         std::chrono::nanoseconds lexing_duration() const noexcept { return lex_duration; }
         SourceFileTable(const SourceFileTable&) = delete;
         SourceFileTable& operator=(const SourceFileTable&) = delete;
@@ -165,8 +172,16 @@ namespace frontend {
                 (lexical_caches->contains(canonical) || lexical_caches->size() < 128) ?
                 &(*lexical_caches)[canonical] : nullptr;
             if (!already_preprocessed && !has_foreign_frontend(canonical)) {
+                const auto started = std::chrono::steady_clock::now();
                 try { contents = select_meta_dependencies(preprocess(contents, defines), interner, defines, cache ? &cache->first : nullptr); }
                 catch (const std::exception& e) { throw std::runtime_error(canonical.string() + ": "+e.what()); }
+                preprocess_duration += std::chrono::steady_clock::now() - started;
+                ++raw_pass_count;
+                if (cache) {
+                    const auto scanned = cache->first.relexed_tokens();
+                    if (scanned) ++raw_relex_count;
+                    raw_scanned_count += scanned;
+                } else ++raw_uncached_count;
             }
             if (const auto found = files_by_path.find(canonical); found != files_by_path.end()) {
                 SourceFile& existing = get(found->second);
@@ -189,6 +204,8 @@ namespace frontend {
                 lex_duration += std::chrono::steady_clock::now() - lex_started;
                 const auto scanned = cache ? cache->second.relexed_tokens() : tokens.size();
                 if (scanned) ++lexed_file_count;
+                if (!cache) ++final_uncached_count;
+                else if (!scanned) ++final_cached_count;
                 lexed_token_count += scanned;
             }
             files.push_back(std::make_unique<SourceFile>(SourceFile{id, canonical, std::move(contents), std::move(tokens), {}, {}, {}}));
@@ -340,6 +357,13 @@ namespace frontend {
         usize lexed_file_count{};
         usize lexed_token_count{};
         std::chrono::nanoseconds lex_duration{};
+        std::chrono::nanoseconds preprocess_duration{};
+        usize raw_pass_count{};
+        usize raw_relex_count{};
+        usize raw_scanned_count{};
+        usize raw_uncached_count{};
+        usize final_cached_count{};
+        usize final_uncached_count{};
         std::deque<std::unique_ptr<SourceFile>> files;
         std::unordered_map<std::filesystem::path, SourceFile::ID> files_by_path;
         std::vector<std::string> native_bindings;
