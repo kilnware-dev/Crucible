@@ -27,3 +27,20 @@ The bc4d3b7 compiler cross-built successfully as AMD64 PE32+ with Windows/UCRT
 imports only. This child changes only providers, test harness, and notes, not
 compiled bootstrap production sources. Native acceptance of the final PE
 and the independent deep-stack limit correction remain pending.
+
+Final native gate (c814d13 provider/test checkpoint)
+
+The initial LSP fixture had no semantic host platform mapping. Add the same
+host inheritance and Windows/Linux target types as the root project so the
+new standard-library print workload selects its genuine native provider.
+All original assertions, including the actual launched executable, remain.
+
+The exact final PE passed both ordinary and editor LSP, workspace console,
+daemon integration, and manifest batch gates on Windows. The native TTT
+fixture printed Value: 42 on the first explicit build and Value: 43 after
+private speculative preparation. First build RPC took 2734 ms and RPC-to-app
+exit 2828 ms; the ready private build RPC took 547 ms and RPC-to-app exit
+641 ms. Artifact request counts confirmed exact reuse, no early public
+publication, and rejection of an invalid edit without stale launch.
+These are observed timings of this local fixture, not a general benchmark.
+The independent adversarial native parser deep-stack issue remains open.

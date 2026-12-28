@@ -26,6 +26,20 @@ with tempfile.TemporaryDirectory() as directory:
 project:
   name: LSPTest
 default_target: app
+defaults:
+  platform: host
+platforms:
+  host:
+    triple: host
+    inherit-target-types: true
+  windows:
+    triple: x86_64-pc-windows-msvc
+    types:
+      - std::platform::Windows
+  linux:
+    triple: x86_64-unknown-linux-gnu
+    types:
+      - std::platform::Linux
 targets:
   app:
     type: executable
