@@ -37,4 +37,6 @@ namespace win32 {
     export extern "system" fn GetModuleFileNameA(HMODULE handle, mut char* filename, DWORD size) -> DWORD;
     export extern "system" fn GetModuleFileNameW(HMODULE handle, mut wchar* filename, DWORD size) -> DWORD;
 
+    export extern "system" fn GetStdHandle(u32 designation) -> HANDLE;
+    export extern "system" fn MultiByteToWideChar(u32 code_page, u32 flags, char* source, i32 source_count, mut wchar* destination, i32 destination_count) -> i32;
 }

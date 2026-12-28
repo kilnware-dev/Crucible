@@ -88,7 +88,7 @@ targets:
         external_base = external / "base.cbi"
         assert external_base.is_file() and (external / "wrapper.cbi").is_file()
         external_before = (external_base.read_bytes(), external_base.stat().st_mtime_ns)
-        (root / "base.cb").write_text('module base { export fn base_value() -> i32 { return true; } }')
+        (root / "base.cb").write_text('module base { export fn base_value() -> i32 { return 6; } }')
         (root / "transitive.cb").write_text(
             'include <wrapper>; import <wrapper>; fn main(i32 argc, char** argv) -> i32 { return wrapped(); }')
         manifest.write_text(manifest.read_text() +
@@ -117,7 +117,8 @@ targets:
                 raise RuntimeError(f"Crucible exited before exposing its endpoint: {exit_description(process.returncode)}")
             try:
                 if os.name == "nt":
-                    stream = open(endpoint, "r+b", buffering=0)
+                    from overlapped_pipe import OverlappedPipe
+                    stream = OverlappedPipe(endpoint)
                     def write_all(data):
                         # A raw named-pipe write can be shorter than the frame.
                         while data:
@@ -154,7 +155,9 @@ targets:
                     assert header.startswith(b"Content-Length:"), header
                     size = int(header.split(b":", 1)[1])
                     assert incoming.readline() in (b"\r\n", b"\n")
-                    messages.put(json.loads(incoming.read(size)))
+                    payload = incoming.read(size)
+                    assert len(payload) == size, "truncated LSP frame"
+                    messages.put(json.loads(payload))
             except Exception as error:
                 messages.put(error)
             finally:
@@ -481,6 +484,7 @@ targets:
                    and "unit.cb" in item["location"]["path"] for item in items), items
         send("textDocument/didClose", {"textDocument": {"uri": unit.as_uri()}})
         if editor_mode:
+            (root / "base.cb").write_text('module base { export fn base_value() -> i32 { return true; } }')
             send("cinnabar/configure", {"target": "transitive"}, 109)
             assert response(109)["target"] == "transitive"
             send("cinnabar/build", {}, 110)

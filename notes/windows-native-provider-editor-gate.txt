@@ -1,0 +1,29 @@
+Windows native gate corrections
+
+The native Windows gate used compiler 508399e. Workspace console startup,
+daemon integration, manifest batch tests, and all 16 C ABI witnesses passed.
+
+The original Python LSP test blocked on a synchronous duplex named pipe
+when concurrent reading prevented the initialization write. Use independent
+overlapped reads and writes with bounded waits. Preserve the existing frame
+and request assertions; reject truncated payloads.
+
+The editor rename fixture originally contained an invalid local base target
+before rename was tested. Since rename deliberately requires a valid workspace,
+initialize that target successfully and inject its invalid revision only before
+the intended transitive dependency rejection. Both ordinary and editor LSP
+gates passed with these test corrections. The speculative editor witness is
+retained; no native speculative result is claimed here.
+
+Move GetStdHandle and MultiByteToWideChar declarations into the existing
+shared Windows type provider so process and file I/O use the same accessible
+ABI bindings. With the corrected providers, portable file, process exit,
+quoting, redirected streams, and failure witnesses passed on Windows. A direct
+UTF-8 literal containing é and Ω reached a wide-argv child with exact UTF-8
+bytes; ASCII arguments were also verified. This does not fix the separately
+observed narrow CRT main argv encoding limitation.
+
+The bc4d3b7 compiler cross-built successfully as AMD64 PE32+ with Windows/UCRT
+imports only. This child changes only providers, test harness, and notes, not
+compiled bootstrap production sources. Native acceptance of the final PE
+and the independent deep-stack limit correction remain pending.

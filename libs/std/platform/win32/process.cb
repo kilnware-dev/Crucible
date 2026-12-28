@@ -6,7 +6,6 @@ import <std::vector>;
 import <std::span>;
 import <std::memory>;
 import "../../process/types.cb";
-import "io/file.cb";
 
 namespace win32 {
     // Native x64 STARTUPINFOW and PROCESS_INFORMATION layouts.
