@@ -623,8 +623,8 @@ targets:
                     break
             assert time.monotonic() < deadline, "latest incremental edit was not analyzed"
         if editor_mode:
-            from speculation import verify_speculation
-            verify_speculation(root, manifest, process, console, send, response, opened)
+            from save_build import verify_save_build
+            verify_save_build(root, manifest, process, console, send, response, opened, next_message)
         send("shutdown", request_id=61)
         response(61)
         send("exit")

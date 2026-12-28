@@ -4,7 +4,7 @@
 #include "driver/daemon/lsp/session.hpp"
 #include "driver/daemon/shell_batch.hpp"
 #include "driver/daemon/shell_graph.hpp"
-#include "driver/daemon/shell_speculation.hpp"
+#include "driver/daemon/shell_publication.hpp"
 #include "driver/daemon/mcp/workspace.hpp"
 #include "driver/daemon/editor_inspection.hpp"
 #include "driver/daemon/private_check_image.hpp"
@@ -95,12 +95,12 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
     std::function<void()> configuration_changed;
     std::function<void()> build_progress;
     const auto announce_configuration = [&] { if (configuration_changed) configuration_changed(); };
-    SpeculativeBuild speculation;
+    PublishedBuilds publications;
     const auto request = [&](std::vector<std::string> fields) {
         const auto command = fields.front();
         const auto closing = command == "close" && fields.size() > 1 ? fields[1] : std::string{};
         auto reply = coordinator.handle({random_id(), std::move(fields)});
-        if (!closing.empty() && reply.fields[0] == "0") speculation.forget(closing);
+        if (!closing.empty() && reply.fields[0] == "0") publications.forget(closing);
         if (command == "update" || command == "delete" || command == "close-document" ||
             command == "open" || command == "open-target" || command == "config" || command == "cancel")
             wake_background();
@@ -185,8 +185,8 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         if (result.fields[0] != "0" || result.fields[5].empty())return {};
         auto source = from_utf8(result.fields[5]);
         auto destination = artifact_destination(target);
-        speculation.forget(target);
-        SpeculativeBuild::Publication receipt {result.fields[1], profile, platform, {}};
+        publications.forget(target);
+        PublishedBuilds::Publication receipt {result.fields[1], profile, platform, {}};
         const auto publish_file = [&](const std::filesystem::path& input, const std::filesystem::path& output) {
             publish_artifact(input, output);
             if (!automatic_builds) receipt.files.emplace_back(input, output);
@@ -215,8 +215,12 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
             return (a.extension() == ".cbi")<(b.extension() == ".cbi");
         });
         for (const auto& companion:companions)publish_file(companion, safe_output(destination.parent_path() / companion.filename()));
-        if (!automatic_builds) speculation.record(target, std::move(receipt));
+        if (!automatic_builds) publications.record(target, std::move(receipt));
         return destination;
+    };
+    const auto publication_current = [&](const std::string& target, const Message& state) {
+        return !automatic_builds && publications.publication_current(target, state.fields[1],
+            profile, platform, from_utf8(state.fields[5]));
     };
     const auto help = []{
         std::cout<<"list | run list | info | status [target] | stats [target] | check [target] | build [target] | run [--inline | --tests] [target]\n"
@@ -229,7 +233,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
     const auto source_contract = [&](const std::string& name) { return graph.source_contract(name); };
     const auto invalidate_foreign = [&](const std::string& name) {
         if (!library_target(name))return;
-        speculation.forget(name);
+        publications.forget(name);
         auto destination = build_root() / (target_name(name) + ".cbi");
         if (std::filesystem::weakly_canonical(destination) == manifest.targets.at(name).entry)throw std::runtime_error("interface output would overwrite target entry");
         std::filesystem::remove(safe_output(destination));
@@ -245,11 +249,6 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         if (rediscover) editor_build_graph.invalidate_revisions();
         editor_build_graph.refresh();
         return editor_build_graph.dependency_order(target);
-    };
-    const auto consider_speculation = [&] {
-        if (!automatic_builds && emitter && !inline_running && active.contains(selected))
-            speculation.consider(manifest, manifest_snapshot, selected, profile, platform,
-                coordinator, pending_editor_inputs, editor_build_graph, request);
     };
     const auto start_profile = [&]{
         // Local library targets establish their interfaces before consumers.
@@ -293,7 +292,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                     run_language_server(file, manifest, selected, profile, platform,
                         core::DiagnosticOptions{core::DiagnosticFormat::json}, *connection, stop, mutex, pending_editor_inputs, enable_mcp ? &inspection : nullptr, manifest_snapshot,
                         versions, target_opened, configuration_changed, build_progress, coordinator, active,
-                        request, open, publish, artifact_destination, library_target, refresh_order, lsp_dependency_order, !automatic_builds, consider_speculation);
+                        request, open, publish, artifact_destination, publication_current, library_target, refresh_order, lsp_dependency_order, !automatic_builds);
                 }
             } catch (const std::exception& e) {
                 std::lock_guard lock(mutex);

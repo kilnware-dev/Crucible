@@ -1,6 +1,6 @@
 #include "driver/daemon/coordinator.hpp"
 #include "driver/daemon/runtime.hpp"
-#include "driver/daemon/shell_speculation.hpp"
+#include "driver/daemon/detail.hpp"
 #include "backend/llvm/backend.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
@@ -10,7 +10,7 @@
 #include <thread>
 
 #ifdef __linux__
-TEST_CASE("Editor private native preparation reuses a 62-file revision without publishing") {
+TEST_CASE("Editor save-triggered native preparation reuses a 62-file revision without implicit builds") {
     using namespace driver::daemon;
     using namespace std::chrono_literals;
     using Clock = std::chrono::steady_clock;
@@ -38,14 +38,8 @@ TEST_CASE("Editor private native preparation reuses a 62-file revision without p
     write("main.cb", program(0));
     write("cinnabar.yaml", "version: \"2026.12\"\ntargets:\n  app:\n    type: executable\n    entry: main.cb\n");
     const auto manifest = read_manifest(root / "cinnabar.yaml");
-    const auto snapshot = capture_manifest(manifest);
-    const auto selected = manifest.default_target, profile = manifest.default_profile, platform = manifest.default_platform;
-    const std::filesystem::path installed_provider;
+    const auto selected = manifest.default_target, profile = manifest.default_profile;
     Coordinator coordinator(&backend::compile, root, {}, {core::DiagnosticFormat::json}, {}, false);
-    std::map<std::string, std::string> active{{selected, ""}};
-    ShellDependencyGraph graph(manifest, coordinator, active, profile, platform, installed_provider, true);
-    std::atomic_uint pending_inputs{};
-    SpeculativeBuild speculation;
     const auto request = [&](std::vector<std::string> fields) {
         return coordinator.handle({42, std::move(fields)});
     };
@@ -83,18 +77,20 @@ TEST_CASE("Editor private native preparation reuses a 62-file revision without p
     REQUIRE(checked.fields[7].find("artifact_requests=1") != std::string::npos);
     std::cout << "62-file real native edited semantic pass: " << elapsed(checked_at) << " us\n" << checked.fields[7];
 
-    speculation.consider(manifest, snapshot, selected, profile, platform, coordinator, pending_inputs, graph, request);
-    REQUIRE(request({"status", selected}).fields[2] == "ready");
+    // A semantic edit does not produce native output merely by going idle.
     std::this_thread::sleep_for(320ms);
+    coordinator.tick(selected);
+    REQUIRE(request({"artifact", selected}).fields[5].empty());
+    REQUIRE(request({"stats", selected}).fields[7].find("artifact_requests=1") != std::string::npos);
     const auto prepared_at = Clock::now();
-    speculation.consider(manifest, snapshot, selected, profile, platform, coordinator, pending_inputs, graph, request);
-    REQUIRE(request({"status", selected}).fields[2] == "pending");
+    const auto queued = request({"queue-build", selected});
+    REQUIRE(queued.fields[2] == "pending");
     settle();
     const auto prepared = request({"artifact", selected});
     REQUIRE(prepared.fields[0] == "0");
     REQUIRE(prepared.fields[7].find("artifact_requests=2") != std::string::npos);
     REQUIRE_FALSE(std::filesystem::exists(public_output));
-    std::cout << "62-file real native speculative emission: " << elapsed(prepared_at) << " us\n" << prepared.fields[7];
+    std::cout << "62-file real native save-triggered emission: " << elapsed(prepared_at) << " us\n" << prepared.fields[7];
 
     const auto cached_at = Clock::now();
     const auto cached = request({"queue-build", selected});
