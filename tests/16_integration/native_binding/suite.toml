@@ -35,7 +35,7 @@ run = { exit = 0, stdout = "plain\n-17 255 1.5 1 text\n42\n" }
 
 [c_variadic_rich_interface]
 basis = "implementation"
-source = "c_variadic/imported.cb"
+source = "c_variadic/interface/imported.cb"
 run = { exit = 0, stdout = "imported -8\n" }
 
 [c_variadic_untyped_argument]
@@ -56,7 +56,7 @@ reject = { code = "CAT1007", message = "C variadic declarations require extern" 
 [c_variadic_empty_fixed_parameters]
 basis = "implementation"
 source = "c_variadic/no_fixed.cb"
-reject = { code = "CAT1003", message = "C variadic declaration requires a named fixed parameter" }
+reject = { code = "CAT1001", message = "C variadic declaration requires a named fixed parameter" }
 
 [c_variadic_address]
 basis = "implementation"

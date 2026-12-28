@@ -17,3 +17,23 @@ This checkpoint contains source and initial conformance fixtures only. Compiler
 compilation, native mixed arguments and CBI consumption have not yet been
 verified; Linux and Windows acceptance gates remain pending. The portable
 filesystem library is a separate subsequent source change.
+
+Linux acceptance (compiler source eb0ccdce, LLVM 22.1.8):
+- Isolated native host C++ compiler linked all 83 build steps, GNU 14.2,
+  Release with host optimization -O1; executable SHA256
+  c9f7ea446cb9b8de58de5d8c991fa99abb8e91acb8dd7c1b500150efaee7948a.
+- Native binding runner: all 6 existing dynamic cases and 9 direct variadic
+  cases passed. The custom CBI fixture needs the workspace shell, which is not
+  available in this cloud's socket policy. Independently built its exact
+  static provider with batch mode (CBI and archive), then built its consumer
+  with only the emitted provider directory, no provider source target.
+  The consumer executed with exit 0 and exact "imported -8" output.
+- Actual generated IR for Linux x64 and Windows x64 targets both declares
+  printf(ptr, ...). Mixed operands are sign-extended i16, zero-extended u08
+  and bool, f32-to-f64 extension, and an unchanged object pointer. The native
+  Linux witness verifies the fixed-only call and a side-effecting operand
+  evaluated once. Native symbol conflict, invalid typed extras, address,
+  non-C ABI, unsupported fixed narrow type and missing fixed parameter all
+  reject as expected.
+- Native Windows executable and full custom workspace-shell integration are
+  still pending; Windows-target IR alone is not native Windows acceptance.

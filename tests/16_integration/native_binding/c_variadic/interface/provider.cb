@@ -1,0 +1,4 @@
+module variadic_provider {
+    include "api.cb";
+    import "api.cb";
+}
