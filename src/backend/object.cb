@@ -1,0 +1,129 @@
+import <std>;
+import <llvm>;
+
+export enum class llvm_object_stage : u08 {
+    version,
+    target,
+    context,
+    input,
+    parse,
+    verify,
+    machine,
+    layout,
+    emission,
+    output_limit
+};
+
+export class llvm_object_failure {
+    llvm_object_stage stage;
+    std::string message;
+
+    fn llvm_object_failure(llvm_object_stage stage, std::string message)
+        : this.stage = stage, this.message = $message {}
+}
+
+export class llvm_object {
+    fn llvm_object(LLVMMemoryBufferRef buffer) : this.buffer = buffer {}
+    fn ~llvm_object() { LLVMDisposeMemoryBuffer(this.buffer); }
+    fn data(this) -> char* { return LLVMGetBufferStart(this.buffer); }
+    fn size(this) -> usize { return LLVMGetBufferSize(this.buffer); }
+
+  private:
+    LLVMMemoryBufferRef buffer;
+}
+
+class llvm_session {
+    LLVMContextRef context = nullptr;
+    LLVMMemoryBufferRef input = nullptr;
+    LLVMModuleRef ir_module = nullptr;
+    LLVMTargetMachineRef machine = nullptr;
+    LLVMTargetDataRef layout = nullptr;
+    mut char* triple = nullptr;
+    mut char* message = nullptr;
+
+    fn ~llvm_session() {
+        if (this.message != nullptr) { LLVMDisposeMessage(this.message); }
+        if (this.ir_module != nullptr) { LLVMDisposeModule(this.ir_module); }
+        if (this.input != nullptr) { LLVMDisposeMemoryBuffer(this.input); }
+        if (this.context != nullptr) { LLVMContextDispose(this.context); }
+        if (this.layout != nullptr) { LLVMDisposeTargetData(this.layout); }
+        if (this.machine != nullptr) { LLVMDisposeTargetMachine(this.machine); }
+        if (this.triple != nullptr) { LLVMDisposeMessage(this.triple); }
+    }
+
+    fn clear_message(mut this) {
+        if (this.message != nullptr) {
+            LLVMDisposeMessage(this.message);
+            this.message = nullptr;
+        }
+    }
+
+    fn failure(this, llvm_object_stage stage) -> llvm_object | llvm_object_failure | std::allocation_failure | std::overflow {
+        std::string message;
+        if (this.message != nullptr) {
+            usize length = 0;
+            while (length < 4096 && this.message[length] != char()) { ++length; }
+            @message.append(this.message, length) ?? void;
+        }
+        return llvm_object_failure(stage, $message);
+    }
+}
+
+export fn compile_llvm_object(std::string_view ir) -> llvm_object | llvm_object_failure | std::allocation_failure | std::overflow {
+    llvm_session session;
+    u32 major = 0;
+    u32 minor = 0;
+    u32 patch = 0;
+    LLVMGetVersion(&major, &minor, &patch);
+    if (major != 22 || minor != 1 || patch != 8) { return session.failure(llvm_object_stage::version); }
+
+    session.context = LLVMContextCreate();
+    if (session.context == nullptr) { return session.failure(llvm_object_stage::context); }
+    session.input = LLVMCreateMemoryBufferWithMemoryRangeCopy(ir.data(), ir.size(), "crucible");
+    if (session.input == nullptr) { return session.failure(llvm_object_stage::input); }
+    // ParseIRInContext2 borrows the memory buffer; unlike the legacy API
+    // it does not consume ownership, including on failure.
+    if (LLVMParseIRInContext2(session.context, session.input, &session.ir_module, &session.message) != 0) {
+        return session.failure(llvm_object_stage::parse);
+    }
+    @session.clear_message();
+    if (LLVMVerifyModule(session.ir_module, 2, &session.message) != 0) {
+        return session.failure(llvm_object_stage::verify);
+    }
+    @session.clear_message();
+
+    session.triple = LLVMGetDefaultTargetTriple();
+    if (session.triple == nullptr) { return session.failure(llvm_object_stage::target); }
+    std::string_view triple(session.triple);
+    std::string_view architecture = triple.substr(0, 7) ?? {
+        case std::string_view value: yield value;
+        default: return session.failure(llvm_object_stage::target);
+    };
+    if (!architecture.equals("x86_64-")) { return session.failure(llvm_object_stage::target); }
+    LLVMInitializeX86TargetInfo();
+    LLVMInitializeX86Target();
+    LLVMInitializeX86TargetMC();
+    LLVMInitializeX86AsmPrinter();
+    LLVMTargetRef target = nullptr;
+    if (LLVMGetTargetFromTriple(session.triple, &target, &session.message) != 0) {
+        return session.failure(llvm_object_stage::target);
+    }
+    @session.clear_message();
+    // Generic host architecture, O0, PIC, default code model.
+    session.machine = LLVMCreateTargetMachine(target, session.triple, "generic", "", 0, 2, 0);
+    if (session.machine == nullptr) { return session.failure(llvm_object_stage::machine); }
+    session.layout = LLVMCreateTargetDataLayout(session.machine);
+    if (session.layout == nullptr) { return session.failure(llvm_object_stage::layout); }
+    LLVMSetTarget(session.ir_module, session.triple);
+    LLVMSetModuleDataLayout(session.ir_module, session.layout);
+
+    LLVMMemoryBufferRef output = nullptr;
+    if (LLVMTargetMachineEmitToMemoryBuffer(session.machine, session.ir_module, 1, &session.message, &output) != 0) {
+        if (output != nullptr) { LLVMDisposeMemoryBuffer(output); }
+        return session.failure(llvm_object_stage::emission);
+    }
+    if (output == nullptr) { return session.failure(llvm_object_stage::emission); }
+    llvm_object object(output);
+    if (object.size() > 64 * 1024 * 1024) { return session.failure(llvm_object_stage::output_limit); }
+    return $object;
+}

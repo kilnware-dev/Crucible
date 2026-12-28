@@ -1,0 +1,13 @@
+Native LLVM object CLI (unverified source checkpoint)
+
+The normal self-host target remains independent of LLVM. Its --emit-object
+mode checks source then reports an unavailable provider (status 3). The
+explicit optional target selects an in-process LLVM 22.1.8 provider and
+writes complete object bytes to stdout without spawning an external compiler.
+
+Prepare using bootstrap/providers/llvm/prepare.py and exact native and
+runtime library paths, with a fresh output directory and the existing bootstrap.
+The source is intended for x86_64 initially. The provider has not yet been
+built or linked; tests and ABI/ownership validation are pending. Windows
+provider artifacts are not verified. No executable linker is integrated;
+--build is reserved for that future milestone.

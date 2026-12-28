@@ -33,5 +33,5 @@ with tempfile.TemporaryDirectory() as directory:
     result = run(b'--bogus')
     assert result.returncode == 2 and result.stderr == b'unknown option: --bogus\n', result
     result = run()
-    assert result.returncode == 2 and result.stderr == b'missing argument: --lex, --check or --emit-llvm\n', result
+    assert result.returncode == 2 and result.stderr == b'missing argument: --lex, --check, --emit-llvm or --emit-object\n', result
 print('PASS Linux self-host lexer CLI (Unicode, chunk boundaries, NUL, errno, flags)')

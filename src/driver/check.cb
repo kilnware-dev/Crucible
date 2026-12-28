@@ -168,13 +168,16 @@ fn report_unsupported_semantics(
     report_detail("outside native checker subset: ", unsupported_message(failure.reason)) ?? void;
 }
 
+export template<typename object_writer_t>
 fn write_llvm(
     std::string_view path,
     std::string_view source,
-    frontend::checked_program& program
+    frontend::checked_program& program,
+    bool object
 ) -> i32 {
     emit_llvm(program) ?? {
         case std::string ir:
+            if (object) { return object_writer_t::emit(path, std::string_view(ir)); }
             std::print_text(std::out, std::string_view(ir)) ?? { case void: yield; default: return 2; };
             return 0;
         case llvm_emission_error failure:
@@ -215,10 +218,12 @@ fn write_llvm(
 // This checks the existing closed single-file executable subset, not the
 // complete language or a target manifest. Unsupported forms do not establish
 // either their validity or invalidity.
-export fn check_source(std::string_view path, std::string_view source, bool llvm = false) -> i32 {
+export template<typename object_writer_t>
+fn check_source(std::string_view path, std::string_view source, bool llvm, bool object) -> i32 {
     frontend::check_executable(source) ?? {
         case frontend::checked_program program:
-            if (llvm) { return write_llvm(path, source, program); }
+            if (object && !object_writer_t::available()) { return object_writer_t::emit(path, ""); }
+            if (llvm || object) { return write_llvm<object_writer_t>(path, source, program, object); }
             return 0;
         case frontend::parse_error failure:
             report_parse_failure(path, source, failure) ?? { case void: yield; default: return 2; };

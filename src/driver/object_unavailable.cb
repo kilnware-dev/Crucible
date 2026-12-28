@@ -1,0 +1,13 @@
+import <std>;
+import "driver/diagnostic.cb";
+
+export class unavailable_object_writer {
+    fn available() -> bool { return false; }
+    fn emit(std::string_view path, std::string_view ir) -> i32 {
+        report_detail("unsupported code generation: ", "native LLVM object provider is not configured") ?? {
+            case void: yield;
+            default: return 2;
+        };
+        return 3;
+    }
+}

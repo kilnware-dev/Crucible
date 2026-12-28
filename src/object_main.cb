@@ -1,0 +1,12 @@
+include "compiler.cb";
+include <llvm>;
+include "backend/object.cb";
+include "driver/object.cb";
+
+import "driver/main.cb";
+import "driver/object.cb";
+
+fn main(i32 argc, char** argv) -> i32 {
+    if (argc < 0) { return 2; }
+    return run<llvm_object_writer>((usize)argc, argv);
+}

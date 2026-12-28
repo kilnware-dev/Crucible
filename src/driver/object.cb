@@ -1,0 +1,53 @@
+import <std>;
+import "backend/object.cb";
+import "driver/diagnostic.cb";
+
+fn stage_message(llvm_object_stage stage) -> std::string_view {
+    if (stage == llvm_object_stage::version) { return "LLVM provider version is not 22.1.8"; }
+    if (stage == llvm_object_stage::target) { return "native x86_64 target unavailable"; }
+    if (stage == llvm_object_stage::context) { return "LLVM context allocation failed"; }
+    if (stage == llvm_object_stage::input) { return "LLVM input buffer allocation failed"; }
+    if (stage == llvm_object_stage::parse) { return "LLVM could not parse generated IR"; }
+    if (stage == llvm_object_stage::verify) { return "LLVM rejected generated IR"; }
+    if (stage == llvm_object_stage::machine) { return "LLVM target machine creation failed"; }
+    if (stage == llvm_object_stage::layout) { return "LLVM target data layout creation failed"; }
+    if (stage == llvm_object_stage::emission) { return "LLVM object emission failed"; }
+    return "native LLVM object exceeds 64 MiB";
+}
+
+export class llvm_object_writer {
+    fn available() -> bool { return true; }
+    fn emit(std::string_view path, std::string_view ir) -> i32 {
+        compile_llvm_object(ir) ?? {
+            case llvm_object object:
+                usize offset = 0;
+                while (offset < object.size()) {
+                    usize remaining = object.size() - offset;
+                    usize count = std::out.write_bytes((void*)(object.data() + offset), remaining) ?? {
+                        case usize result: yield result;
+                        case std::io::write_failure failure:
+                            if (failure.written > remaining) { return 2; }
+                            report_number("output error; accepted bytes: ", offset + failure.written) ?? { case void: yield; default: return 2; };
+                            report_number("native error: ", failure.native_code) ?? { case void: yield; default: return 2; };
+                            return 2;
+                    };
+                    if (count == 0 || count > remaining) { return 2; }
+                    offset += count;
+                }
+                return 0;
+            case llvm_object_failure failure:
+                report_detail("object emission: ", stage_message(failure.stage)) ?? { case void: yield; default: return 2; };
+                if (failure.message.size() != 0) {
+                    report_detail("", failure.message) ?? { case void: yield; default: return 2; };
+                }
+                if (failure.stage == llvm_object_stage::target || failure.stage == llvm_object_stage::version) { return 3; }
+                return 2;
+            case std::allocation_failure failure:
+                report_number("allocation failed, bytes: ", failure.amount) ?? { case void: yield; default: return 2; };
+                return 2;
+            case std::overflow failure:
+                report_number("overflow, attempted amount: ", failure.amount) ?? { case void: yield; default: return 2; };
+                return 2;
+        };
+    }
+}

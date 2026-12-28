@@ -1,0 +1,53 @@
+// LLVM 22.1 C ABI, opaque nominal handles. No object layout is exposed.
+export using LLVMContextRef = mut class LLVMOpaqueContext*;
+export using LLVMMemoryBufferRef = mut class LLVMOpaqueMemoryBuffer*;
+export using LLVMModuleRef = mut class LLVMOpaqueModule*;
+export using LLVMTargetRef = mut class LLVMTarget*;
+export using LLVMTargetMachineRef = mut class LLVMOpaqueTargetMachine*;
+export using LLVMTargetDataRef = mut class LLVMOpaqueTargetData*;
+export using LLVMBool = i32;
+export using LLVMMessage = mut char*;
+
+export extern "C" fn LLVMGetVersion(mut u32* major, mut u32* minor, mut u32* patch);
+export extern "C" fn LLVMContextCreate() -> LLVMContextRef;
+export extern "C" fn LLVMContextDispose(LLVMContextRef context);
+export extern "C" fn LLVMCreateMemoryBufferWithMemoryRangeCopy(char* input, usize length, char* name) -> LLVMMemoryBufferRef;
+export extern "C" fn LLVMDisposeMemoryBuffer(LLVMMemoryBufferRef buffer);
+export extern "C" fn LLVMGetBufferStart(LLVMMemoryBufferRef buffer) -> char*;
+export extern "C" fn LLVMGetBufferSize(LLVMMemoryBufferRef buffer) -> usize;
+export extern "C" fn LLVMParseIRInContext2(
+    LLVMContextRef context,
+    LLVMMemoryBufferRef input,
+    mut LLVMModuleRef* result,
+    mut LLVMMessage* message
+) -> LLVMBool;
+export extern "C" fn LLVMDisposeModule(LLVMModuleRef value);
+export extern "C" fn LLVMDisposeMessage(mut char* value);
+export extern "C" fn LLVMVerifyModule(LLVMModuleRef value, i32 action, mut LLVMMessage* message) -> LLVMBool;
+export extern "C" fn LLVMInitializeX86TargetInfo();
+export extern "C" fn LLVMInitializeX86Target();
+export extern "C" fn LLVMInitializeX86TargetMC();
+export extern "C" fn LLVMInitializeX86AsmPrinter();
+export extern "C" fn LLVMGetDefaultTargetTriple() -> mut char*;
+export extern "C" fn LLVMGetTargetFromTriple(char* triple, mut LLVMTargetRef* result, mut LLVMMessage* message) -> LLVMBool;
+export extern "C" fn LLVMCreateTargetMachine(
+    LLVMTargetRef target,
+    char* triple,
+    char* cpu,
+    char* features,
+    i32 optimization,
+    i32 relocation,
+    i32 code_model
+) -> LLVMTargetMachineRef;
+export extern "C" fn LLVMDisposeTargetMachine(LLVMTargetMachineRef machine);
+export extern "C" fn LLVMSetTarget(LLVMModuleRef value, char* triple);
+export extern "C" fn LLVMCreateTargetDataLayout(LLVMTargetMachineRef machine) -> LLVMTargetDataRef;
+export extern "C" fn LLVMSetModuleDataLayout(LLVMModuleRef value, LLVMTargetDataRef layout);
+export extern "C" fn LLVMDisposeTargetData(LLVMTargetDataRef layout);
+export extern "C" fn LLVMTargetMachineEmitToMemoryBuffer(
+    LLVMTargetMachineRef machine,
+    LLVMModuleRef value,
+    i32 file_type,
+    mut LLVMMessage* message,
+    mut LLVMMemoryBufferRef* result
+) -> LLVMBool;
