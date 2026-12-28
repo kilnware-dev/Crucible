@@ -56,3 +56,8 @@ targets:
   missing_subscript_end:
     type: executable
     entry: fixtures/missing_subscript_end.cb
+  arena:
+    type: executable
+    entry: arena.cb
+    source-paths:
+      - ../../../src

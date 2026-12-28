@@ -1,0 +1,61 @@
+include <std>;
+include "../../../src/frontend/shared/identifier.cb";
+include "../../../src/frontend/shared/token.cb";
+include "../../../src/frontend/lexer/operator_trie.cb";
+include "../../../src/frontend/lexer/keywords.cb";
+include "../../../src/frontend/shared/string_interner.cb";
+include "../../../src/frontend/lexer/main.cb";
+include "../../../src/frontend/parser/syntax.cb";
+include "../../../src/frontend/parser/expression_worklist.cb";
+include "../../../src/frontend/parser/cursor.cb";
+include "../../../src/frontend/parser/postfix.cb";
+include "../../../src/frontend/parser/precedence.cb";
+include "../../../src/frontend/parser/expression.cb";
+include "../../../src/frontend/parser/statement.cb";
+include "../../../src/frontend/parser/declaration.cb";
+include "../../../src/frontend/parser/main.cb";
+
+import <std>;
+import "frontend/shared/token.cb";
+import "frontend/parser/syntax.cb";
+import "frontend/parser/main.cb";
+
+fn write_field(usize number) -> void | std::io::write_failure {
+    std::decimal_text text = std::format((u64)number);
+    std::print_text(std::out, text.view()) ?? void;
+    std::print_text(std::out, " ") ?? void;
+}
+
+fn dump_tree(frontend::parsed_source& tree) -> void | std::io::write_failure {
+    write_field(tree.size()) ?? void;
+    write_field(tree.root().value()) ?? void;
+    std::println_text(std::out, "") ?? void;
+    for (usize index = 0; index < tree.size(); ++index) {
+        frontend::syntax_node& node = tree.data()[index];
+        write_field((usize)(u08)node.kind) ?? void;
+        write_field(node.begin) ?? void;
+        write_field(node.end) ?? void;
+        write_field(node.payload) ?? void;
+        usize exported = 0;
+        if (node.exported) { exported = 1; }
+        write_field(exported) ?? void;
+        write_field(node.first_child.value()) ?? void;
+        write_field(node.last_child.value()) ?? void;
+        write_field(node.next_sibling.value()) ?? void;
+        std::println_text(std::out, "") ?? void;
+    }
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    if (argc != 2) { return 2; }
+    frontend::parse(std::string_view(argv[1])) ?? {
+        case frontend::parsed_source tree:
+            dump_tree(tree) ?? { case void: yield; default: return 2; };
+            return 0;
+        case frontend::parse_error failure:
+            if (failure.reason == frontend::parse_error_kind::nesting_limit) { return 2; }
+            return 1;
+        case frontend::unsupported_syntax: return 3;
+        default: return 2;
+    };
+}

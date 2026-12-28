@@ -1,80 +1,15 @@
 import <std::error>;
-import <std::string_view>;
 import "frontend/shared/token.cb";
-import "frontend/lexer/main.cb";
 import "frontend/parser/syntax.cb";
-
 import "frontend/parser/cursor.cb";
+import "frontend/parser/expression_worklist.cb";
+import "frontend/parser/postfix.cb";
+import "frontend/parser/precedence.cb";
 
 namespace frontend {
-    export fn parse_member_call(syntax_parser& state, syntax_node_id& id) -> bool {
-        if (state.kind_of(id) != syntax_kind::call) {
-            return false;
-        }
-        syntax_node_id callee = state.tree->data()[id.value() - 1].first_child;
-        return state.kind_of(callee) == syntax_kind::member_access;
-    }
-    export fn parse_expression_callee(syntax_parser& state, syntax_node_id& id) -> bool {
-        syntax_kind kind = state.kind_of(id);
-        return kind == syntax_kind::qualified_name || kind == syntax_kind::group
-            || kind == syntax_kind::member_access || kind == syntax_kind::subscript
-            || (kind == syntax_kind::call && !parse_member_call(state, id));
-    }
-    export fn parse_subscript_receiver(syntax_parser& state, syntax_node_id& id) -> bool {
-        syntax_kind kind = state.kind_of(id);
-        if (kind == syntax_kind::marked_call) {
-            syntax_node_id call = state.tree->data()[id.value() - 1].first_child;
-            return parse_member_call(state, call);
-        }
-        return kind == syntax_kind::qualified_name || kind == syntax_kind::member_access
-            || kind == syntax_kind::call || kind == syntax_kind::subscript;
-    }
-
-    // Wrap only the syntactic operation that consumes the marker. In a
-    // marked call, its sole child is the ordinary call, not the later chain.
-    export fn parse_marked(mut syntax_parser& state, syntax_kind kind,
-        usize marker,
-        syntax_node_id& value
-    ) -> syntax_node_id
-        | std::allocation_failure
-        | std::overflow {
-        syntax_node_id wrapper = @state.start(kind, marker - 1, marker, false) ?? syntax_node_id;
-        @state.adopt(wrapper, value);
-        @state.complete(wrapper);
-        return $wrapper;
-    }
-    fn parse_prefix_value(
-        mut syntax_parser& state,
-        usize depth
-    ) -> node_result {
-        syntax_node_id id = @state.start(syntax_kind::prefix, state.cursor, state.cursor + 1, false) ?? syntax_node_id;
-        @state.advance();
-        syntax_node_id child = parse_primary(@state, depth + 1) ?? syntax_node_id;
-        @state.adopt(id, child);
-        @state.complete(id);
-        return $id;
-    }
-
-    fn parse_group(
-        mut syntax_parser& state,
-        usize depth
-    ) -> node_result {
-        if (state.cast_ahead()) {
-            return state.omitted();
-        }
-        syntax_node_id value = @state.start(syntax_kind::group, state.cursor, 0, false) ?? syntax_node_id;
-        @state.advance();
-        syntax_node_id child = parse_expression(@state, depth + 1) ?? syntax_node_id;
-        @state.adopt(value, child);
-        @state.expect(token_kind::punc_rparen) ?? void;
-        @state.complete(value);
-        return $value;
-    }
-
     fn parse_atom(
         mut syntax_parser& state,
-        token_kind current,
-        usize depth
+        token_kind current
     ) -> node_result {
         syntax_node_id value;
         if (literal_token(current)) {
@@ -83,288 +18,134 @@ namespace frontend {
             value = @state.leaf(syntax_kind::this_expression) ?? syntax_node_id;
         } else if (current == token_kind::identifier || builtin_type(current)) {
             value = @state.name(true) ?? syntax_node_id;
-            if (state.template_call_ahead()) {
-                return state.omitted();
-            }
-        } else if (current == token_kind::punc_lparen) {
-            return parse_group(@state, depth);
+            if (state.template_call_ahead()) { return state.omitted(); }
         } else if (current == token_kind::kw_new || current == token_kind::punc_hash || current == token_kind::punc_lbracket) {
             return state.omitted();
         } else {
             return state.unexpected();
         }
-
         return $value;
     }
 
-    fn parse_call_suffix(
-        mut syntax_parser& state,
-        syntax_node_id value,
-        mut usize& marker,
-        usize depth
-    ) -> node_result {
-        if (!parse_expression_callee(state, value)) {
-            return state.omitted();
+    fn step_primary(mut syntax_parser& state, usize slot) -> parse_status {
+        expression_phase phase = state.worklist.frame_data()[slot].phase;
+        usize depth = state.worklist.frame_data()[slot].depth;
+
+        if (phase == expression_phase::prefix_result) {
+            syntax_node_id prefix = state.worklist.frame_data()[slot].pending;
+            syntax_node_id child = state.worklist.completed;
+            @state.adopt(prefix, child);
+            @state.complete(prefix);
+            @state.worklist.complete(prefix);
+            return;
         }
-        syntax_kind callee = state.kind_of(value);
-        syntax_node_id call = @state.start(syntax_kind::call, state.begin_of(value), 0, false) ?? syntax_node_id;
-        @state.adopt(call, value);
-        @state.advance();
-        if (state.peek() != token_kind::punc_rparen) {
-            while (true) {
-                syntax_node_id argument = parse_expression(@state, depth + 1) ?? syntax_node_id;
-                @state.adopt(call, argument);
-                if (state.peek() != token_kind::punc_comma) {
-                    break;
-                }
-                @state.advance();
-            }
+        if (phase == expression_phase::group_result) {
+            syntax_node_id group = state.worklist.frame_data()[slot].pending;
+            syntax_node_id child = state.worklist.completed;
+            @state.adopt(group, child);
+            @state.expect(token_kind::punc_rparen) ?? void;
+            @state.complete(group);
+            @state.worklist.frame_data()[slot].value = group;
+            @state.worklist.frame_data()[slot].phase = expression_phase::suffix;
+            return;
         }
-        @state.expect(token_kind::punc_rparen) ?? void;
-        @state.complete(call);
-        value = call;
-        // The marker denotes the first member invocation. The
-        // bootstrap also recognizes a directly marked name call
-        // (e.g. an implicit receiver), except before designators.
-        token_kind next = state.peek();
-        bool direct = callee == syntax_kind::qualified_name
-            && next != token_kind::punc_dot && next != token_kind::punc_arrow
-            && next != token_kind::punc_lbracket;
-        if (marker != 0 && (callee == syntax_kind::member_access || direct)) {
-            syntax_node_id wrapped = parse_marked(@state, syntax_kind::marked_call, marker, value) ?? syntax_node_id;
-            value = wrapped;
-            marker = 0;
+        if (phase != expression_phase::enter) {
+            return step_postfix(@state, slot);
         }
 
-        return $value;
-    }
-
-    fn parse_member_suffix(
-        mut syntax_parser& state,
-        syntax_node_id value
-    ) -> node_result {
-        syntax_node_id access = @state.start(
-            syntax_kind::member_access,
-            state.begin_of(value),
-            state.cursor + 1,
-            false
-        ) ?? syntax_node_id;
-        @state.adopt(access, value);
-        @state.advance();
-        if (state.peek() == token_kind::kw_operator || state.peek() == token_kind::punc_tilde
-            || state.peek() == token_kind::punc_hash) {
-            return state.omitted();
-        }
-        syntax_node_id name = @state.name_leaf() ?? syntax_node_id;
-        @state.adopt(access, name);
-        if (state.peek() == token_kind::punc_coloncolon || state.template_call_ahead()) {
-            return state.omitted();
-        }
-        @state.complete(access);
-        value = access;
-
-        return $value;
-    }
-
-    fn parse_subscript_suffix(
-        mut syntax_parser& state,
-        syntax_node_id value,
-        usize depth
-    ) -> node_result {
-        if (!parse_subscript_receiver(state, value)) {
-            return state.omitted();
-        }
-        syntax_node_id subscript = @state.start(
-            syntax_kind::subscript,
-            state.begin_of(value),
-            state.cursor + 1,
-            false
-        ) ?? syntax_node_id;
-        @state.adopt(subscript, value);
-        @state.advance();
-        syntax_node_id index = parse_expression(@state, depth + 1) ?? syntax_node_id;
-        @state.adopt(subscript, index);
-        @state.expect(token_kind::punc_rbracket) ?? void;
-        @state.complete(subscript);
-        value = subscript;
-
-        return $value;
-    }
-
-    fn parse_increment_suffix(
-        mut syntax_parser& state,
-        syntax_node_id value
-    ) -> node_result {
-        syntax_node_id postfix = @state.start(syntax_kind::postfix, state.begin_of(value), state.cursor + 1, false) ?? syntax_node_id;
-        @state.adopt(postfix, value);
-        @state.advance();
-        @state.complete(postfix);
-        value = postfix;
-
-        return $value;
-    }
-
-    fn parse_suffix(
-        mut syntax_parser& state,
-        syntax_node_id value,
-        mut usize& marker,
-        usize depth
-    ) -> node_result {
-        token_kind current = state.peek();
-        if (current == token_kind::punc_lparen) {
-            return parse_call_suffix(@state, value, @marker, depth);
-        }
-        if (current == token_kind::punc_dot || current == token_kind::punc_arrow) {
-            return parse_member_suffix(@state, value);
-        }
-        if (current == token_kind::punc_lbracket) {
-            return parse_subscript_suffix(@state, value, depth);
-        }
-        return parse_increment_suffix(@state, value);
-    }
-
-    export fn parse_primary(mut syntax_parser& state, usize depth) -> node_result {
+        // Match the old primary entry depth check exactly, before reading
+        // or consuming another token.
         state.depth_check(depth) ?? void;
         token_kind current = state.peek();
-        usize marker = 0;
         if (current == token_kind::punc_at) {
             token_kind next = state.at(state.cursor + 1);
             if (next == token_kind::identifier || next == token_kind::kw_this || next == token_kind::punc_lparen) {
-                marker = state.cursor + 1;
+                @state.worklist.frame_data()[slot].marker = state.cursor + 1;
                 @state.advance();
                 current = state.peek();
             }
         }
         if (prefix_operator(current) || current == token_kind::punc_at) {
-            return parse_prefix_value(@state, depth);
+            syntax_node_id prefix = @state.start(syntax_kind::prefix, state.cursor, state.cursor + 1, false) ?? syntax_node_id;
+            @state.advance();
+            @state.worklist.frame_data()[slot].pending = prefix;
+            @state.worklist.frame_data()[slot].phase = expression_phase::prefix_result;
+            @state.worklist.push(expression_frame(expression_frame_kind::primary, depth + 1)) ?? void;
+            return;
         }
-        syntax_node_id value = parse_atom(@state, current, depth) ?? syntax_node_id;
-        while (true) {
-            current = state.peek();
-            if (current == token_kind::punc_lparen || current == token_kind::punc_dot
-                || current == token_kind::punc_arrow || current == token_kind::punc_lbracket
-                || current == token_kind::punc_plusplus || current == token_kind::punc_minusminus) {
-                value = parse_suffix(@state, value, @marker, depth) ?? syntax_node_id;
-            } else if (current == token_kind::punc_lbrace) {
-                return state.omitted();
-            } else {
-                break;
-            }
+        if (current == token_kind::punc_lparen) {
+            if (state.cast_ahead()) { return state.omitted(); }
+            syntax_node_id group = @state.start(syntax_kind::group, state.cursor, 0, false) ?? syntax_node_id;
+            @state.advance();
+            @state.worklist.frame_data()[slot].pending = group;
+            @state.worklist.frame_data()[slot].phase = expression_phase::group_result;
+            @state.worklist.push(expression_frame(expression_frame_kind::expression, depth + 1)) ?? void;
+            return;
         }
-        if (marker != 0) {
-            syntax_node_id wrapped = parse_marked(@state, syntax_kind::prefix, marker, value) ?? syntax_node_id;
-            return $wrapped;
-        }
-        return $value;
-    }
-    // The precedence levels are fixed grammar states, not syntax depth.
-    // Keep them in a bounded explicit stack instead of adding ten native
-    // stack frames whenever a nested expression is parsed.
-    meta const usize binary_precedence_levels = 10;
-
-    enum class binary_phase : u08 {
-        enter, await_left, scan, await_right, finish
+        syntax_node_id atom = parse_atom(@state, current) ?? syntax_node_id;
+        @state.worklist.frame_data()[slot].value = atom;
+        @state.worklist.frame_data()[slot].phase = expression_phase::suffix;
     }
 
-    class binary_frame {
-        syntax_node_id initial;
-        syntax_node_id left;
-        syntax_node_id expression;
-        binary_phase phase;
+    fn step_expression(mut syntax_parser& state, usize slot) -> parse_status {
+        expression_phase phase = state.worklist.frame_data()[slot].phase;
+        usize depth = state.worklist.frame_data()[slot].depth;
 
-        fn binary_frame() : this.phase = binary_phase::enter {}
-        fn binary_frame(syntax_node_id initial)
-            : this.initial = initial, this.phase = binary_phase::enter {}
-    }
-
-    fn parse_binary(
-        mut syntax_parser& state,
-        syntax_node_id initial,
-        usize depth
-    ) -> node_result {
-        binary_frame[binary_precedence_levels + 1] frames;
-        usize level = binary_precedence_levels;
-        frames[level] = binary_frame(initial);
-
-        while (true) {
-            syntax_node_id completed;
-            if (level == 0) {
-                if (frames[level].initial.valid()) {
-                    completed = frames[level].initial;
-                } else {
-                    completed = parse_primary(@state, depth) ?? syntax_node_id;
-                }
-            } else if (frames[level].phase == binary_phase::enter) {
-                frames[level].phase = binary_phase::await_left;
-                frames[level - 1] = binary_frame(frames[level].initial);
-                --level;
-                continue;
-            } else if (frames[level].phase == binary_phase::scan && binary_level(state.peek()) == level) {
-                // Allocate the binary parent before parsing the right
-                // operand, preserving the original arena insertion order.
-                syntax_node_id expression = @state.start(
-                    syntax_kind::binary, state.begin_of(frames[level].left), state.cursor + 1, false
+        if (phase == expression_phase::enter) {
+            state.depth_check(depth) ?? void;
+            @state.worklist.frame_data()[slot].phase = expression_phase::primary_result;
+            @state.worklist.push(expression_frame(expression_frame_kind::primary, depth)) ?? void;
+            return;
+        }
+        if (phase == expression_phase::primary_result) {
+            syntax_node_id first = state.worklist.completed;
+            if (assignment_operator(state.peek())) {
+                syntax_node_id assignment = @state.start(
+                    syntax_kind::binary, state.begin_of(first), state.cursor + 1, false
                 ) ?? syntax_node_id;
-                @state.adopt(expression, frames[level].left);
+                @state.adopt(assignment, first);
                 @state.advance();
-                frames[level].expression = expression;
-                frames[level].phase = binary_phase::await_right;
-                frames[level - 1] = binary_frame();
-                --level;
-                continue;
-            } else {
-                completed = frames[level].left;
+                @state.worklist.frame_data()[slot].pending = assignment;
+                @state.worklist.frame_data()[slot].phase = expression_phase::assignment_result;
+                @state.worklist.push(expression_frame(expression_frame_kind::expression, depth + 1)) ?? void;
+                return;
             }
-
-            if (level == binary_precedence_levels) {
-                return $completed;
-            }
-            ++level;
-            if (frames[level].phase == binary_phase::await_left) {
-                frames[level].left = completed;
-                frames[level].phase = binary_phase::scan;
-            } else {
-                @state.adopt(frames[level].expression, completed);
-                @state.complete(frames[level].expression);
-                frames[level].left = frames[level].expression;
-                // The original grammar admits only one comparison at each
-                // of these two precedence levels before returning outward.
-                if (level == 4 || level == 5) {
-                    frames[level].phase = binary_phase::finish;
-                } else {
-                    frames[level].phase = binary_phase::scan;
-                }
-            }
+            @state.worklist.frame_data()[slot].phase = expression_phase::binary_result;
+            @state.worklist.push(expression_frame(binary_precedence_levels, first, depth)) ?? void;
+            return;
         }
-        // The loop always returns upon completing its outermost level.
-        return state.unexpected();
-    }
-
-    fn parse_assignment(
-        mut syntax_parser& state,
-        syntax_node_id first,
-        usize depth
-    ) -> node_result {
-        syntax_node_id assignment = @state.start(syntax_kind::binary, state.begin_of(first), state.cursor + 1, false) ?? syntax_node_id;
-        @state.adopt(assignment, first);
-        @state.advance();
-        syntax_node_id right = parse_expression(@state, depth + 1) ?? syntax_node_id;
-        @state.adopt(assignment, right);
-        @state.complete(assignment);
-        return $assignment;
-    }
-
-    export fn parse_expression(mut syntax_parser& state, usize depth) -> node_result {
-        state.depth_check(depth) ?? void;
-        syntax_node_id first = parse_primary(@state, depth) ?? syntax_node_id;
-        if (assignment_operator(state.peek())) {
-            return parse_assignment(@state, first, depth);
+        if (phase == expression_phase::assignment_result) {
+            syntax_node_id assignment = state.worklist.frame_data()[slot].pending;
+            syntax_node_id right = state.worklist.completed;
+            @state.adopt(assignment, right);
+            @state.complete(assignment);
+            @state.worklist.complete(assignment);
+            return;
         }
-        syntax_node_id value = parse_binary(@state, first, depth) ?? syntax_node_id;
         if (state.peek() == token_kind::punc_questionquestion || state.peek() == token_kind::punc_question) {
             return state.omitted();
         }
-        return $value;
+        @state.worklist.complete(state.worklist.completed);
     }
 
+    // The parser owns the worklist; this entry is reached only from the
+    // statement/declaration parser, never from an expression continuation.
+    // Every step either advances the input, changes phase, pushes a child,
+    // or completes a frame. References are never kept across vector growth.
+    export fn parse_expression(mut syntax_parser& state, usize depth) -> node_result {
+        @state.worklist.reset();
+        @state.worklist.push(expression_frame(expression_frame_kind::expression, depth)) ?? void;
+        while (!state.worklist.empty()) {
+            usize slot = state.worklist.size() - 1;
+            expression_frame_kind kind = state.worklist.frame_data()[slot].kind;
+            if (kind == expression_frame_kind::expression) {
+                step_expression(@state, slot) ?? void;
+            } else if (kind == expression_frame_kind::primary) {
+                step_primary(@state, slot) ?? void;
+            } else {
+                step_binary(@state, slot) ?? void;
+            }
+        }
+        return state.worklist.completed;
+    }
 }

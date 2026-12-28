@@ -1,0 +1,72 @@
+import <std::error>;
+import "frontend/shared/token.cb";
+import "frontend/parser/syntax.cb";
+import "frontend/parser/cursor.cb";
+import "frontend/parser/expression_worklist.cb";
+
+namespace frontend {
+    // One step of the original precedence descent. Frames share the
+    // expression worklist, so even nested right operands cannot consume
+    // native call stack proportional to the syntax depth.
+    export fn step_binary(
+        mut syntax_parser& state,
+        usize slot
+    ) -> parse_status {
+        usize level = state.worklist.frame_data()[slot].level;
+        usize depth = state.worklist.frame_data()[slot].depth;
+        expression_phase phase = state.worklist.frame_data()[slot].phase;
+        syntax_node_id value = state.worklist.frame_data()[slot].value;
+
+        if (phase == expression_phase::enter) {
+            if (level == 0) {
+                if (value.valid()) {
+                    @state.worklist.complete(value);
+                } else {
+                    @state.worklist.frame_data()[slot].phase = expression_phase::binary_primary;
+                    @state.worklist.push(expression_frame(expression_frame_kind::primary, depth)) ?? void;
+                }
+                return;
+            }
+            @state.worklist.frame_data()[slot].phase = expression_phase::binary_left;
+            @state.worklist.push(expression_frame(level - 1, value, depth)) ?? void;
+            return;
+        }
+        if (phase == expression_phase::binary_primary) {
+            @state.worklist.complete(state.worklist.completed);
+            return;
+        }
+        if (phase == expression_phase::binary_left) {
+            @state.worklist.frame_data()[slot].value = state.worklist.completed;
+            @state.worklist.frame_data()[slot].phase = expression_phase::binary_scan;
+            return;
+        }
+        if (phase == expression_phase::binary_right) {
+            syntax_node_id expression = state.worklist.frame_data()[slot].pending;
+            syntax_node_id right = state.worklist.completed;
+            @state.adopt(expression, right);
+            @state.complete(expression);
+            @state.worklist.frame_data()[slot].value = expression;
+            // Each of these nonassociative levels returns after one operator.
+            if (level == 4 || level == 5) {
+                @state.worklist.frame_data()[slot].phase = expression_phase::binary_finish;
+            } else {
+                @state.worklist.frame_data()[slot].phase = expression_phase::binary_scan;
+            }
+            return;
+        }
+        if (phase == expression_phase::binary_scan && binary_level(state.peek()) == level) {
+            // Preserve arena insertion order: create the parent before
+            // parsing the RHS, just as the original recursive descent did.
+            syntax_node_id expression = @state.start(
+                syntax_kind::binary, state.begin_of(value), state.cursor + 1, false
+            ) ?? syntax_node_id;
+            @state.adopt(expression, value);
+            @state.advance();
+            @state.worklist.frame_data()[slot].pending = expression;
+            @state.worklist.frame_data()[slot].phase = expression_phase::binary_right;
+            @state.worklist.push(expression_frame(level - 1, syntax_node_id(), depth)) ?? void;
+            return;
+        }
+        @state.worklist.complete(value);
+    }
+}
