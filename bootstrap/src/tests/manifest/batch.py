@@ -166,6 +166,56 @@ with tempfile.TemporaryDirectory(prefix="crucible-batch-debug-") as directory:
         assert b"Boolean debug" in result.stderr, result.stderr
     print("PASS opt-in line tables, captured raw checksums, CRLF/Unicode/meta offsets and unchanged execution")
 
+# Compiler-generated cleanup spans may refer to a field declaration in a
+# different file. Keep verifier-required locations without false step lines.
+with tempfile.TemporaryDirectory(prefix="crucible-batch-debug-cleanup-") as directory:
+    import re
+    root = Path(directory)
+    (root / "failure.cb").write_text(
+        'mut i32 destructed = 0;\n'
+        'class resource { fn ~resource() { destructed += 1; } }\n'
+        'export class failure { resource member; }\n'
+        'export fn fail() -> void ! failure { raise failure(); }\n'
+        'export fn count() -> i32 { return destructed; }\n', encoding="utf-8")
+    (root / "main.cb").write_text(
+        'include "failure.cb";\nimport "failure.cb";\n'
+        'fn check_failure() -> i32 {\n'
+        '    fail() ?? {\n'
+        '        case failure error: return 0;\n'
+        '        default: return 1;\n'
+        '    };\n    return 2;\n}\n'
+        'fn main(i32 argc, char** argv) -> i32 {\n'
+        '    if (check_failure() != 0 || count() != 1) { return 3; }\n'
+        '    return 0;\n}\n', encoding="utf-8")
+    portable = Path(__file__).resolve().parents[4] / "tests/15_library/io/portable_file.cb"
+    (root / "portable.cb").write_bytes(portable.read_bytes())
+    platform_type = "Windows" if os.name == "nt" else "Linux"
+    targets = ('platforms:\n  host:\n    triple: host\n    types:\n      - std::platform::' + platform_type + '\n'
+               'targets:\n  app:\n    type: executable\n    entry: main.cb\n'
+               '  ir:\n    type: llvm-ir\n    entry: main.cb\n'
+               '  portable:\n    type: executable\n    entry: portable.cb\n')
+    for optimization in ("O0", "O2"):
+        profile = 'profiles:\n  debug:\n    optimization: ' + optimization + '\n    debug: true\n'
+        (root / "cinnabar.yaml").write_text('version: "2026.12"\n' + profile + targets, encoding="utf-8")
+        batch(root, "build", "ir", 0)
+        ir = (root / ".build/debug/ir.ll").read_text(encoding="utf-8")
+        assert "DICompileUnit" in ir, ir
+        if optimization == "O0":
+            implicit = set(re.findall(r'^!(\d+) = !DILocation\(line: 0,.*isImplicitCode: true\)', ir, re.M))
+            calls = re.findall(r'call void @"resource::~resource[^"\n]+"\([^\n]*!dbg !(\d+)', ir)
+            assert implicit.intersection(calls), ir
+            explicit = set(re.findall(r'^!(\d+) = !DILocation\(line: 4,', ir, re.M))
+            failure_calls = re.findall(r'call [^\n]*@"?fail\([^\n]*!dbg !(\d+)', ir)
+            assert explicit.intersection(failure_calls), ir
+        batch(root, "build", "app", 0)
+        assert run_process([str(output(root, "app"))], cwd=root, timeout=30).returncode == 0
+        batch(root, "build", "portable", 0)
+        assert run_process([str(output(root, "portable"))], cwd=root, timeout=30).returncode == 0
+        if os.name == "nt":
+            assert (root / ".build/debug/app.exe.pdb").is_file()
+            assert (root / ".build/debug/portable.exe.pdb").is_file()
+    print("PASS cross-file implicit cleanup locations and portable file debug execution")
+
 # A local's stack location begins only after construction and ends with its identity.
 # The same-spelled nested declaration is a different object, even across calls.
 with tempfile.TemporaryDirectory(prefix="crucible-batch-debug-variables-") as directory:

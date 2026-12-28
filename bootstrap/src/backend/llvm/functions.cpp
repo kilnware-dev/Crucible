@@ -78,7 +78,12 @@ void llvm_lowerer::begin_debug_function(const intermediate::Function& function, 
 
 void llvm_lowerer::debug_location(llvm::IRBuilder<>& builder, SourceSpan span, SourceSpan owner) {
     builder.SetCurrentDebugLocation({});
-    if (!debug_function || !span.file || span.file != owner.file || !span.length) return;
+    if (!debug_function) return;
+    // Synthesized cleanup may have no source span or a member declaration in
+    // another file. LLVM requires locations on calls in a debug subprogram;
+    // line zero marks implicit code without inventing a source line to step to.
+    builder.SetCurrentDebugLocation(llvm::DILocation::get(context, 0, 0, debug_function, nullptr, true));
+    if (!span.file || span.file != owner.file || !span.length) return;
     const auto id = span.file.index();
     const auto& raw = *program.debug_sources.at(id).raw;
     if (span.offset >= raw.size()) return;
@@ -265,8 +270,9 @@ core::Result<void> llvm_lowerer::lower_function(const intermediate::Function& fu
                 for (usize i = lexical_scopes.size(); i-- > 1;) {
                     const auto& scope = function.debug_scopes[i];
                     if (lexical_scopes[i] && scope.begin <= instruction_index && instruction_index < scope.end) {
+                        const auto location = builder.getCurrentDebugLocation();
                         builder.SetCurrentDebugLocation(llvm::DILocation::get(context,
-                            builder.getCurrentDebugLocation().getLine(), 0, lexical_scopes[i]));
+                            location.getLine(), 0, lexical_scopes[i], nullptr, location->isImplicitCode()));
                         break;
                     }
                 }

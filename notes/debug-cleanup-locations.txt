@@ -1,0 +1,29 @@
+Debug cleanup locations (unverified fix; baseline reproduced)
+
+Exact current main 1f94b16 uses debug_location to clear the builder's
+location and only attach a location for valid same-source-file spans.
+Generated class-member destruction recurses with field.span, which can
+be from a foreign source file. In a source-backed function that already
+has a debug subprogram, LLVM requires a location on inlinable calls.
+
+Restored verified Linux compiler 53f0286, SHA256
+4488104cfeaaf82755f75537ce45d836d46e9654fce1724a710a71337f6f4350,
+and providers; host executable dependencies verified. On the exact
+main portable_file fixture, O0 debug:true native Linux build exits 1:
+eight std::basic_string<char> destructor calls have no !dbg; generated
+function rejected, CAT1006 at invalid_paths (line 70). A minimal two-file
+raised class/member destructor fixture also fails O0 debug LLVM IR
+verification (CAT1007), but ordinary debug:false executable builds and
+runs with exit 0 and exactly one destructor. Same-file minimal debug
+IR builds; this isolates the cross-source cleanup span problem.
+
+The fix keeps actual source lines unchanged, uses line zero implicit
+code within the caller debug subprogram for unavailable/foreign spans,
+and preserves implicit status when assigning the active lexical scope.
+Synthetic functions without a debug subprogram still have no location.
+Verifier, intermediate spans, ABI, and ownership paths remain unchanged.
+The regression tests actual cross-file raised cleanup (O0/O2 debug),
+O0 IR's implicit location on a generated destructor call and actual
+source line on a direct fail call, actual executable destructor count,
+real portable_file execution and existing opt-in debug tests. No native
+candidate fix has been compiled yet; Windows gate not claimed.
