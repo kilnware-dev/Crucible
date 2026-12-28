@@ -62,6 +62,7 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
     build.function.function_abi = declaration.function_abi;
     build.function.native_symbol = declaration.native_symbol;
     build.function.native_extern = declaration.native_extern;
+    build.function.c_variadic = declaration.c_variadic;
     build.function.template_arguments = queued.key.template_arguments;
     build.function.owner_arguments = owner_arguments;
     if (declaration.owner_class) {
@@ -113,6 +114,9 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
         TypeSubstitution{build.template_arguments, build.template_parameters, declaration.owner_class, build.mutabilities}, declaration.span, failure_probe);
     if (!transport) return std::unexpected(transport.error());
     build.function.return_type = *transport;
+    if (declaration.c_variadic && !is_void_type(*result_type) && !c_variadic_argument_type(*result_type, false))
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, declaration.span,
+            "unsupported fixed C variadic result type"});
     if (*transport != *result_type) {
         const auto& alternatives = program.find(transport->class_type)->result_alternatives;
         build.failure_types.assign(alternatives.begin() + 1, alternatives.end());
@@ -192,6 +196,9 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
         }
         if (is_void_type(*parameter_type))
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, declaration.span, "parameter cannot have void type"});
+        if (declaration.c_variadic && !c_variadic_argument_type(*parameter_type, false))
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, declaration.span,
+                "unsupported fixed C variadic parameter type"});
         const bool pack_element = pack && index >= pack_position && index < pack_position + pack_count;
         const auto source_index = pack_element ? pack_position :
             pack && index >= pack_position + pack_count ? index - pack_count + 1 : index;

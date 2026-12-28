@@ -1,0 +1,2 @@
+fn ordinary(i32 fixed, ...) -> i32 { return fixed; }
+fn main(i32 argc, char** argv) -> i32 { return 0; }

@@ -13,6 +13,7 @@
 #include "frontend/ast/expr/member_access.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <string>
 #include <utility>
 
@@ -100,7 +101,7 @@ bool ast_lowerer::same_function_signature(const CandidateMatch& lhs, const Candi
     const auto& ap = context.template_parameter_lists.at(a.template_parameters.index()).parameters;
     const auto& bp = context.template_parameter_lists.at(b.template_parameters.index()).parameters;
     if (ap.size() != bp.size() || a.name != b.name || a.owner_class != b.owner_class ||
-        a.function_abi != b.function_abi || a.native_extern != b.native_extern ||
+        a.function_abi != b.function_abi || a.native_extern != b.native_extern || a.c_variadic != b.c_variadic ||
         a.discardable != b.discardable ||
         (!a.native_symbol.empty() && !b.native_symbol.empty() && a.native_symbol != b.native_symbol)) return false;
     // Equal argument positions do not make unlike template parameter
@@ -254,6 +255,33 @@ std::optional<usize> ast_lowerer::argument_conversion_rank(Type source, Type tar
     return std::nullopt;
 }
 
+// Only direct C ABI variadic calls use default argument promotions.
+// Leave all ordinary implicit conversion rules unchanged.
+std::optional<Type> ast_lowerer::c_variadic_argument_type(Type source, bool promote) const {
+    using K = frontend::Token::Kind;
+    if (source == Type{} || source.reference_access) return std::nullopt;
+    const auto* definition = program.find(source.class_type);
+    if (!definition || definition->function_signature) return std::nullopt;
+    if (source.pointer_depth) return source;
+    if (definition->scoped_enum || definition->unscoped_enum) return std::nullopt;
+    switch (builtin_kind(source)) {
+    case K::kw_i32: case K::kw_u32: case K::kw_i64: case K::kw_u64:
+    case K::kw_usize: case K::kw_ptrdiff: case K::kw_f64:
+        return source;
+    case K::kw_f32:
+        return promote ? builtin_type(K::kw_f64) : source;
+    case K::kw_bool: case K::kw_i08: case K::kw_i16:
+    case K::kw_u08: case K::kw_u16: case K::kw_char: case K::kw_wchar:
+        if (promote) return builtin_type(K::kw_i32);
+        return std::nullopt;
+    case K::kw_dchar:
+        if (promote) return builtin_type(K::kw_u32);
+        return std::nullopt;
+    default:
+        return std::nullopt;
+    }
+}
+
 core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
     frontend::ast::Expression::ID expression, const frontend::ast::expr::Call& call,
     std::span<const Type> argument_types, std::span<const CallArgument> designations, FunctionBuild* caller) {
@@ -264,6 +292,7 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
     std::vector<CandidateMatch> matches;
     std::vector<core::SourceLabel> constraint_failures;
     std::optional<core::Error> explicit_argument_error;
+    std::optional<core::Error> variadic_argument_error;
     const auto caller_mutabilities = caller ? lexical_mutabilities(*caller)
         : std::vector<std::pair<IdentifierTable::Symbol, bool>>{};
     const TypeSubstitution caller_substitution = caller ? TypeSubstitution{
@@ -330,6 +359,37 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
         visible_symbol = true;
         const auto& template_parameters = context.template_parameter_lists.at(candidate.template_parameters.index()).parameters;
         const auto& parameter_list = context.parameter_lists.at(candidate.parameters.index());
+        if (candidate.c_variadic) {
+            // Fixed parameters keep ordinary matching. The trailing operands
+            // are not Cinnabar parameter packs and do not change the instance.
+            const usize fixed = parameter_list.types.size();
+            if (call.explicit_template_list || argument_types.size() < fixed) continue;
+            auto mutabilities = deduce_mutabilities(candidate, designations.first(fixed), false);
+            if (!mutabilities) continue;
+            std::vector<usize> ranks(argument_types.size(), std::numeric_limits<usize>::max());
+            bool viable = true;
+            for (usize i = 0; i < fixed; ++i) {
+                auto target = resolve_type(parameter_list.types[i], TypeSubstitution{}, candidate.span);
+                if (!target || !c_variadic_argument_type(*target, false)) { viable = false; break; }
+                auto rank = argument_conversion_rank(argument_types[i], *target, designations[i], true, caller);
+                if (!rank) { viable = false; break; }
+                ranks[i] = *rank;
+            }
+            if (!viable) continue;
+            for (usize i = fixed; i < argument_types.size(); ++i) {
+                if (designations[i].marked || designations[i].consuming ||
+                    !c_variadic_argument_type(argument_types[i], true)) {
+                    variadic_argument_error = core::Error{core::ErrorCode::SemanticError, call.arguments[i].span,
+                        "C variadic argument requires a typed supported scalar or object pointer value"};
+                    viable = false;
+                    break;
+                }
+            }
+            if (viable)
+                matches.push_back({frontend::ast::decl::Function::ID{static_cast<u32>(index + 1)}, {},
+                    std::move(ranks), std::move(*mutabilities)});
+            continue;
+        }
         usize pack_position = 0;
         std::optional<frontend::ast::TypeSyntax> pack_syntax;
         for (; pack_position < parameter_list.types.size(); ++pack_position)
@@ -582,6 +642,7 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
             return std::unexpected(std::move(error));
         }
         if (explicit_argument_error) return std::unexpected(std::move(*explicit_argument_error));
+        if (variadic_argument_error) return std::unexpected(std::move(*variadic_argument_error));
         core::Error error{core::ErrorCode::SemanticError, expression.span,
             visible_symbol ? "no visible overload of '" + name + "' matches these arguments" :
                              "undefined symbol '" + name + "'"};
@@ -653,6 +714,11 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
                 continue;
             }
             const auto& other = function(matches[j].declaration);
+            // Equal fixed-argument ranks prefer a non-variadic overload.
+            if (candidate.c_variadic != other.c_variadic) {
+                if (candidate.c_variadic) dominated = true;
+                continue;
+            }
             const bool other_implies = constraint_implies(other, candidate);
             const bool candidate_implies = constraint_implies(candidate, other);
             if (other_implies && !candidate_implies) dominated = true;

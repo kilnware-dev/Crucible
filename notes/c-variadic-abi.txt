@@ -1,0 +1,19 @@
+C ABI variadic declarations (unverified source checkpoint).
+
+A terminal ... after one or more named fixed parameters is reserved in this
+implementation for direct external C linkage calls. Ordinary Cinnabar functions,
+definitions, dynamic bindings and indirect function pointers are not variadic.
+The fixed parameter and result types must be supported by this limited C ABI.
+Trailing operands need established scalar or object pointer types. The C default
+argument promotions apply only to these operands, not ordinary Cinnabar calls;
+narrow integer, character and Boolean types promote to the corresponding 32-bit
+type, and f32 promotes to f64. Untyped numbers, untyped null, result unions,
+aggregate values and function pointers are not accepted as variadic values.
+The native LLVM declaration retains the actual variadic function type and rich
+CBI source declarations retain the marker. Incompatible native declarations
+must fail semantic checking rather than emitting incompatible native calls.
+
+This checkpoint contains source and initial conformance fixtures only. Compiler
+compilation, native mixed arguments and CBI consumption have not yet been
+verified; Linux and Windows acceptance gates remain pending. The portable
+filesystem library is a separate subsequent source change.

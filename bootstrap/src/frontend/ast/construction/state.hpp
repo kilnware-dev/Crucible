@@ -138,6 +138,7 @@ struct planned_function {
     bool virtual_member{};
     bool override_member{};
     bool native_extern{};
+    bool c_variadic{};
     std::string function_abi;
     bool discardable{};
     bool deleted{};

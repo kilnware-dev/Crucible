@@ -290,6 +290,15 @@ core::Result<planned_function> ast_builder::build_state::parse_function(syntax_n
         };
 
         for (auto parameter : parameters) {
+            if (parameter.value.terminal == Token::Kind::punc_ellipsis) {
+                if (owner_class || operation || special_receiver || templated || plan.parameters.empty() ||
+                    std::any_of(plan.parameters.begin(), plan.parameters.end(), [](const auto& p) {
+                        return p.default_expression || p.type.pack_expansion;
+                    }))
+                    return unsupported(parameter.id, "C variadic declaration requires ordinary fixed parameters without defaults");
+                plan.c_variadic = true;
+                continue;
+            }
             if (auto result = append_parameter(parameter.id); !result) return std::unexpected(result.error());
         }
 

@@ -518,6 +518,7 @@ core::Result<EntityIdentity> ast_lowerer::canonical_attribute_entity(const front
                 candidate.receiver_mutable != target.receiver_mutable ||
                 candidate.receiver_deduced != target.receiver_deduced ||
                 candidate.function_abi != target.function_abi || candidate.native_extern != target.native_extern ||
+                candidate.c_variadic != target.c_variadic ||
                 candidate.discardable != target.discardable || !candidate.specialization_arguments.empty() ||
                 (!candidate.native_symbol.empty() && !target.native_symbol.empty() &&
                  candidate.native_symbol != target.native_symbol) ||
@@ -963,6 +964,35 @@ core::Result<Program> ast_lowerer::lower(std::stop_token stop, const RootFilter&
         auto completed = instantiator.run({}, process);
         if (!completed) return std::unexpected(completed.error());
         if (stop.stop_requested()) return cancelled();
+    }
+
+    // A native symbol cannot be declared with both a fixed and a variadic
+    // ABI, or incompatible fixed signatures. Diagnose this before LLVM even
+    // for a semantic check that never emits the program.
+    const auto native_name = [&](const Function& fn) {
+        if (!fn.native_symbol.empty()) return fn.native_symbol;
+        const std::string name(sources.identifier_table().find(fn.name));
+        const auto separator = name.rfind("::");
+        return separator == std::string::npos ? name : name.substr(separator + 2);
+    };
+    std::unordered_map<std::string, const Function*> variadic_symbols;
+    for (const auto& fn : program.functions)
+        if (fn.c_variadic) variadic_symbols.try_emplace(native_name(fn), &fn);
+    if (!variadic_symbols.empty()) for (const auto& fn : program.functions) {
+        if (!fn.external && !fn.native_extern && fn.function_abi.empty() && fn.native_symbol.empty()) continue;
+        const auto found = variadic_symbols.find(native_name(fn));
+        if (found == variadic_symbols.end() || found->second == &fn) continue;
+        const auto& first = *found->second;
+        const bool compatible = fn.c_variadic && fn.function_abi == first.function_abi &&
+            fn.return_type == first.return_type && fn.parameters.size() == first.parameters.size() &&
+            std::equal(fn.parameters.begin(), fn.parameters.end(), first.parameters.begin(),
+                [](const auto& a, const auto& b) { return a.type == b.type; });
+        if (!compatible) {
+            core::Error error{core::ErrorCode::SemanticError, fn.span,
+                "conflicting C variadic native function declaration: " + found->first};
+            error.add_label(first.span, "variadic declaration");
+            return std::unexpected(std::move(error));
+        }
     }
 
     return std::move(program);

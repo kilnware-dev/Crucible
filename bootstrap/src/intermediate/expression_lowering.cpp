@@ -614,12 +614,14 @@ core::Result<std::pair<frontend::ast::Declaration::ID, Type>> ast_lowerer::selec
     }
     frontend::ast::Declaration::ID selected{};
     Type selected_type{};
+    bool variadic_address = false;
     for (usize index = 0; index < declarations.size(); ++index) {
         const auto& fn = declarations[index];
         const frontend::ast::Declaration::ID id{kind, frontend::ast::Declaration::Index{static_cast<u32>(index + 1)}, fn.span};
         if ((fn.name != name && fn.name != qualified) || fn.owner_class ||
             !context.template_parameter_lists.at(fn.template_parameters.index()).parameters.empty() ||
             !declaration_is_visible(id, span.file, span.offset)) continue;
+        if (fn.c_variadic) { variadic_address = true; continue; }
         auto result = resolve_function_result(fn, {}, fn.span);
         if (!result) return std::unexpected(result.error());
         auto transport = resolve_transport(fn, *result, {}, fn.span);
@@ -647,7 +649,7 @@ core::Result<std::pair<frontend::ast::Declaration::ID, Type>> ast_lowerer::selec
         selected_type = pointer;
     }
     if (!selected.index)
-        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "no compatible visible function for address"});
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, variadic_address ? "cannot take the address of a C variadic declaration" : "no compatible visible function for address"});
     if (context.declarations.get<frontend::ast::decl::Function>(selected).deleted)
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "selected function is deleted"});
     if (context.declarations.get<frontend::ast::decl::Function>(selected).forward_declaration)

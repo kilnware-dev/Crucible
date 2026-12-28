@@ -1,0 +1,8 @@
+include <variadic_provider>;
+import <variadic_provider>;
+
+fn main(i32 argc, char** argv) -> i32 {
+    i08 value = -8;
+    c_variadic_provider::printf("imported %d\n", value);
+    return 0;
+}

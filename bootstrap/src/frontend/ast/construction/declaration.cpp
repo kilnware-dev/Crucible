@@ -437,6 +437,10 @@ for (;;) {
             function->deleted = false;
         }
     }
+    if (function->c_variadic && (!function->external || function->function_abi != "\"C\"" ||
+        function->native_extern || function->has_receiver || function->infer_results ||
+        function->infer_failures || !function->failure_types.empty() || function->result_types.size() != 1))
+        return unsupported(function_node, "C variadic declarations require extern \"C\" linkage, no body and a fixed ordinary result");
     // The global main symbol always uses C linkage, even in a library.
     // It may be pulled from a static archive by the platform CRT; an application
     // can instead supply a separately named extern callback to that library.

@@ -132,6 +132,7 @@ struct Function {
     bool discardable{};
     std::string native_symbol;
     bool native_extern{};
+    bool c_variadic{};
     bool dynamic_import{};
     SourceSpan span;
 

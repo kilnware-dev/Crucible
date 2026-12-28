@@ -331,6 +331,14 @@ class descent {
         if (peek() != K::punc_rparen) {
             do {
                 if (!params.empty()) skip_comma();
+                if (peek() == K::punc_ellipsis) {
+                    if (!allow_c_variadic || params.empty())
+                        fail({}, "C variadic declaration requires a named fixed parameter before ...");
+                    params.push_back(take(K::punc_ellipsis));
+                    if (peek() != K::punc_rparen)
+                        fail({K::punc_rparen}, "C variadic marker must be last");
+                    break;
+                }
                 params.push_back(parameter());
             } while (peek() == K::punc_comma);
         }
@@ -641,7 +649,7 @@ class descent {
         }
         return make(L::parameter, {t});
     }
-    ID parameters() {
+    ID parameters(bool allow_c_variadic = false) {
         context_scope where(*this, "parameter list");
         std::vector<ID> params;
         if (peek() != K::punc_rparen) {
@@ -661,7 +669,7 @@ class descent {
         parts.push_back(take(K::kw_fn));
         parts.push_back(take(K::identifier));
         parts.push_back(take(K::punc_lparen));
-        parts.push_back(parameters());
+        parts.push_back(parameters(true));
         parts.push_back(take(K::punc_rparen));
         std::vector<ID> returned;
         if (peek() == K::punc_arrow) {
@@ -906,7 +914,7 @@ class descent {
             p.push_back(templ && peek() == K::punc_lchevron ? template_name(name) : name);
         }
         p.push_back(take(K::punc_lparen));
-        const auto operands = parameters();
+        const auto operands = parameters(!member && rule == L::function);
         if (operator_spelling == K::punc_ampersand && result.tree.get(operands).child_count != 2) {
             fail({}, "operator & is only overloadable as a binary bitwise operator; unary address-of cannot be overloaded");
         }
