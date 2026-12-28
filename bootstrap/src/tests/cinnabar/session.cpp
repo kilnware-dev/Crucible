@@ -670,15 +670,16 @@ TEST_CASE("Native test metadata creates an alternate entry only in an enabled pr
     TempProject fixture;
     const auto entry = fixture.dir / "main.cb";
     fixture.write("main.cb", R"(
+class test_failure {}
 #["test"]
-fn positive() -> bool;
-fn positive() -> bool { return true; }
+fn positive() -> void;
+fn positive() -> void {}
 #["test": false]
-fn negative() -> bool { return false; }
+fn negative() -> void ! test_failure { raise test_failure(); }
 #["test": "metadata"]
-fn annotated() -> bool { return true; }
+fn annotated() -> void { return; }
 #["test": nullptr]
-fn null_annotation() -> bool { return true; }
+fn null_annotation() -> void {}
 #["ordinary"]
 fn disabled() -> bool { return false; }
 namespace helper { fn main() -> i32 { return 7; } }
@@ -717,7 +718,9 @@ fn main(i32 argc, char** argv) -> i32 { return helper::main(); }
     REQUIRE(debug_ir.find("helper::main \n") != std::string::npos);
     REQUIRE(debug_ir.find("helper::main $crucible.application.entry") == std::string::npos);
     REQUIRE(debug_ir.find("PASS positive") != std::string::npos);
-    REQUIRE(debug_ir.find("FAIL negative") != std::string::npos);
+    REQUIRE(debug_ir.find("FAIL negative: raised test_failure") != std::string::npos);
+    REQUIRE(debug_ir.find("declared at ") != std::string::npos);
+    REQUIRE(debug_ir.find("$crucible.test.outcome.") != std::string::npos);
     REQUIRE(debug_ir.find("PASS annotated") != std::string::npos);
     REQUIRE(debug_ir.find("PASS null_annotation") != std::string::npos);
     REQUIRE(debug_ir.find("FAIL disabled") == std::string::npos);
@@ -728,6 +731,7 @@ fn main(i32 argc, char** argv) -> i32 { return helper::main(); }
     const auto release_ir = read(release);
     REQUIRE(release_ir.find("main ") != std::string::npos);
     REQUIRE(release_ir.find("$crucible.application.entry") == std::string::npos);
+    REQUIRE(release_ir.find("$crucible.test.outcome.") == std::string::npos);
     REQUIRE(release_ir.find("positive ") == std::string::npos);
     REQUIRE(release_ir.find("negative ") == std::string::npos);
     REQUIRE(release_ir.find("annotated ") == std::string::npos);
@@ -760,7 +764,7 @@ TEST_CASE("A malformed native test is diagnosed without writing an executable") 
     TempProject fixture;
     fixture.write("main.cb", R"(
 #["test"]
-fn wrong(i32 value) -> bool { return true; }
+fn wrong(i32 value) -> void {}
 fn main(i32 argc, char** argv) -> i32 { return 0; }
 )");
     const auto emitter = +[](const intermediate::Program&, const std::filesystem::path&,
@@ -773,16 +777,25 @@ fn main(i32 argc, char** argv) -> i32 { return 0; }
     ProjectSettings settings {.entry = fixture.dir / "main.cb"};
     settings.tests = true;
     session.open_project(settings);
-    const auto checked = session.compile(CompileRequest{.validate_intermediate = true,
-        .validation_target = backend::ArtifactKind::executable});
-    REQUIRE(checked.status == CompilationStatus::diagnostics_error);
-    REQUIRE(checked.diagnostics.find("test runner requires a defined fn() -> bool") != std::string::npos);
-    REQUIRE_FALSE(checked.artifact.has_value());
     const auto output = fixture.dir / "wrong.exe";
-    const auto result = session.request_artifact(backend::ArtifactKind::executable, output);
-    REQUIRE(result.status == CompilationStatus::diagnostics_error);
-    REQUIRE(result.diagnostics.find("test runner requires a defined fn() -> bool") != std::string::npos);
-    REQUIRE_FALSE(std::filesystem::exists(output));
+    for (const auto* definition : {
+        "fn wrong(i32 value) -> void {}",
+        "fn wrong() -> bool { return true; }",
+        "fn wrong() -> i32 { return 7; }",
+        "fn wrong() -> void | i32 { return 7; }"
+    }) {
+        session.update_document(fixture.dir / "main.cb", std::string("#[\"test\"]\n") + definition +
+            "\nfn main(i32 argc, char** argv) -> i32 { return 0; }\n");
+        const auto checked = session.compile(CompileRequest{.validate_intermediate = true,
+            .validation_target = backend::ArtifactKind::executable});
+        REQUIRE(checked.status == CompilationStatus::diagnostics_error);
+        REQUIRE(checked.diagnostics.find("test runner requires a defined fn() -> void") != std::string::npos);
+        REQUIRE_FALSE(checked.artifact.has_value());
+        const auto result = session.request_artifact(backend::ArtifactKind::executable, output);
+        REQUIRE(result.status == CompilationStatus::diagnostics_error);
+        REQUIRE(result.diagnostics.find("test runner requires a defined fn() -> void") != std::string::npos);
+        REQUIRE_FALSE(std::filesystem::exists(output));
+    }
 }
 
 TEST_CASE("Omitted attribute values survive source-backed library interfaces") {

@@ -23,35 +23,21 @@ bool is_test_root(const intermediate::Program& program,
     });
 }
 
-core::Result<void> install_test_entry(intermediate::Program& program,
-    intermediate::Function::ID application,
+core::Result<std::vector<NativeTest>> discover_native_tests(const intermediate::Program& program,
     const frontend::ast::ast_context& context, const frontend::SourceFileTable& sources,
-    IdentifierTable& identifiers, bool library) {
+    const IdentifierTable& identifiers) {
     using namespace intermediate;
     using K = frontend::Token::Kind;
     using Kind = frontend::ast::EntitySite::Kind;
     using Decl = frontend::ast::decl::Function;
-    using Instr = Function::Instruction;
-    using Block = Function::BasicBlock;
-    using Term = Block::Terminator;
-
-    const auto error = [](SourceSpan span, std::string message) -> core::Result<void> {
+    const auto error = [](SourceSpan span, std::string message) -> core::Result<std::vector<NativeTest>> {
         return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, std::move(message)});
     };
-    const Type boolean {program.find_builtin(K::kw_bool)->id};
-    const Type integer {program.find_builtin(K::kw_i32)->id};
-    const Type string {program.find_builtin(K::kw_char)->id, 1};
-    const Type argv_type {string.class_type, 2};
-    const Type void_pointer {program.find_builtin(K::kw_void)->id, 1};
+    const Type ordinary {program.find_builtin(K::kw_void)->id};
     const auto& declarations = context.declarations.pool<Decl>();
     const auto function_kind = context.declarations.kind<Decl>();
 
-    struct Test {
-        Function::ID function;
-        std::string name;
-        SourceSpan span;
-    };
-    std::vector<Test> tests;
+    std::vector<NativeTest> tests;
     const auto directly_compiled = [&](SourceSpan span) {
         if (!span.file) return false;
         const auto& source = sources.get(span.file);
@@ -68,10 +54,10 @@ core::Result<void> install_test_entry(intermediate::Program& program,
         const auto& declaration = declarations.at(index);
         if (!directly_compiled(declaration.span) || declaration.owner_class || declaration.has_receiver ||
             declaration.kind != Decl::Kind::Ordinary || declaration.deleted || declaration.external ||
-            !declaration.body.kind || declaration.infer_results || declaration.infer_failures || !declaration.failure_types.empty() ||
+            !declaration.body.kind || declaration.infer_results ||
             !declaration.specialization_arguments.empty() ||
             !context.template_parameter_lists.at(declaration.template_parameters.index()).parameters.empty())
-            return error(attribute.span, "test runner requires a directly defined non-template free function with an explicit result and no raised failures");
+            return error(attribute.span, "test runner requires a directly defined non-template free function with an explicit ordinary void result");
         const Function* instance = nullptr;
         for (const auto& function : program.functions) {
             if (function.declaration.kind != function_kind || function.declaration.index != attribute.entity.declaration.index ||
@@ -79,25 +65,75 @@ core::Result<void> install_test_entry(intermediate::Program& program,
             if (instance) return error(attribute.span, "test runner found multiple instances for a test");
             instance = &function;
         }
-        if (!instance || instance->parameters.size() || instance->return_type != boolean || instance->blocks.empty())
-            return error(attribute.span, "test runner requires a defined fn() -> bool");
+        if (!instance || !instance->parameters.empty() || instance->blocks.empty())
+            return error(attribute.span, "test runner requires a defined fn() -> void with optional typed raised failures");
+        const auto result = instance->return_type;
+        const auto* transport = program.find(result.class_type);
+        if (result != ordinary &&
+            (result.pointer_depth || result.reference_access || !transport || !transport->failure_transport ||
+                !transport->result_type || transport->result_alternatives.size() < 2 ||
+                transport->result_alternatives.front() != ordinary))
+            return error(attribute.span, "test runner requires a defined fn() -> void with optional typed raised failures");
         if (identifiers.find(instance->name) == "main")
-            return error(attribute.span, "the application entry cannot be a Boolean test");
+            return error(attribute.span, "the application entry cannot be a registered test");
         tests.push_back({instance->id, std::string(identifiers.find(instance->name)), declaration.span});
     }
-    std::sort(tests.begin(), tests.end(), [&](const Test& a, const Test& b) {
+    std::sort(tests.begin(), tests.end(), [&](const NativeTest& a, const NativeTest& b) {
         const auto& af = sources.get(a.span.file).canonical_path;
         const auto& bf = sources.get(b.span.file).canonical_path;
         if (af != bf) return af < bf;
         return a.span.offset < b.span.offset;
     });
 
+    return tests;
+}
+
+core::Result<void> install_test_entry(intermediate::Program& program,
+    intermediate::Function::ID application, const std::vector<NativeTest>& tests,
+    const frontend::SourceFileTable& sources, IdentifierTable& identifiers, bool library) {
+    using namespace intermediate;
+    using K = frontend::Token::Kind;
+    using Instr = Function::Instruction;
+    using Block = Function::BasicBlock;
+    using Term = Block::Terminator;
+
+    const auto error = [](SourceSpan span, std::string message) -> core::Result<void> {
+        return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, std::move(message)});
+    };
+    const Type boolean {program.find_builtin(K::kw_bool)->id};
+    const Type integer {program.find_builtin(K::kw_i32)->id};
+    const Type string {program.find_builtin(K::kw_char)->id, 1};
+    const Type argv_type {string.class_type, 2};
+    const Type ordinary {program.find_builtin(K::kw_void)->id};
+    const Type void_pointer {ordinary.class_type, 1};
+
+    const auto declaration_location = [&](SourceSpan span) {
+        const auto& file = sources.get(span.file);
+        const auto offset = std::min(span.offset, file.contents.size());
+        usize line = 1, column = 1;
+        for (usize index = 0; index < offset; ++index) {
+            const auto code = static_cast<unsigned char>(file.contents[index]);
+            if (code == '\n') { ++line; column = 1; }
+            else if ((code & 0xC0) != 0x80) ++column;
+        }
+        return frontend::source_path_to_utf8(file.diagnostic_path()) + ":" +
+            std::to_string(line) + ":" + std::to_string(column);
+    };
     const auto* source_entry = library ? nullptr : program.find(application);
     if (!library && (!source_entry || source_entry->external))
         return error({}, "test runner requires a defined Cinnabar application entry");
-    if (program.functions.size() > std::numeric_limits<u32>::max() - 6 ||
-        tests.size() > (std::numeric_limits<u32>::max() - 48) / 12)
+    if (program.functions.size() > std::numeric_limits<u32>::max() - 6)
         return error({}, "too many test runner functions or instructions");
+    // Reserve conservatively for the fixed launcher, per-test branches,
+    // and the typed-status report chain.
+    u64 instruction_budget = 48;
+    for (const auto& test : tests) {
+        instruction_budget += 16 + 8 * static_cast<u64>(test.raised_types.size());
+        if (instruction_budget > std::numeric_limits<u32>::max())
+            return error({}, "too many test runner functions or instructions");
+        if (static_cast<bool>(test.status_function) != !test.raised_types.empty())
+            return error(test.span, "invalid native test outcome adapter");
+    }
 
     // Existing calls retain their original Function::IDs. Rename exactly the
     // validated entry and compatible global C declarations of its original
@@ -185,8 +221,8 @@ core::Result<void> install_test_entry(intermediate::Program& program,
         const auto all_streams = emit(Instr {.kind = Instr::Kind::NullPointer, .type = void_pointer});
         call(fflush, integer, {all_streams});
     };
-    const auto number = [&](const char* value) {
-        return emit(Instr {.kind = Instr::Kind::Integer, .type = integer, .integer = value});
+    const auto number = [&](std::string value) {
+        return emit(Instr {.kind = Instr::Kind::Integer, .type = integer, .integer = std::move(value)});
     };
     const auto branch = [&](Block::ID target) {
         entry.blocks.at(current.index()).terminator = Term {.kind = Term::Kind::Branch, .target = target};
@@ -240,7 +276,18 @@ core::Result<void> install_test_entry(intermediate::Program& program,
     auto all_passed = emit(Instr {.kind = Instr::Kind::Boolean, .type = boolean, .boolean = true});
     if (tests.empty()) report("No tests discovered");
     for (const auto& test : tests) {
-        const auto passed = call(test.function, boolean);
+        if (!test.status_function) {
+            // Infallible void completion is success; no result value exists.
+            entry.blocks.at(current.index()).instructions.push_back(Instr {
+                .kind = Instr::Kind::Call, .type = ordinary, .callee = test.function});
+            report("PASS " + test.name);
+            continue;
+        }
+        // The adapter converts an actual captured and destroyed raised
+        // alternative into its index. No user-level boolean convention.
+        const auto status = call(test.status_function, integer);
+        const auto passed = emit(Instr {.kind = Instr::Kind::Binary, .type = boolean,
+            .arguments = {status, number("0")}, .operation = K::punc_equalequal, .operand_type = integer});
         all_passed = emit(Instr {.kind = Instr::Kind::Binary, .type = boolean,
             .arguments = {all_passed, passed}, .operation = K::punc_ampersand, .operand_type = boolean});
         const auto pass = block(), fail = block(), next = block();
@@ -249,7 +296,19 @@ core::Result<void> install_test_entry(intermediate::Program& program,
         report("PASS " + test.name);
         branch(next);
         current = fail;
-        report("FAIL " + test.name);
+        const auto location = declaration_location(test.span);
+        for (usize index = 0; index < test.raised_types.size(); ++index) {
+            const auto matched = block(), following = block();
+            const auto selected = emit(Instr {.kind = Instr::Kind::Binary, .type = boolean,
+                .arguments = {status, number(std::to_string(index + 1))},
+                .operation = K::punc_equalequal, .operand_type = integer});
+            condition(selected, matched, following);
+            current = matched;
+            report("FAIL " + test.name + ": raised " + test.raised_types[index] + " (declared at " + location + ")");
+            branch(next);
+            current = following;
+        }
+        report("FAIL " + test.name + ": invalid native test outcome");
         branch(next);
         current = next;
     }

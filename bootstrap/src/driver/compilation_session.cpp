@@ -319,13 +319,40 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         retain_root = [&context](const intermediate::Program& candidate, const auto& root) {
             return !is_test_root(candidate, context, root);
         };
-    auto program = lowerer.lower(request.cancellation, retain_root);
+    const auto validation_target = request.artifact ? request.artifact : request.validation_target;
+    const bool native_test_target =
+        (validation_target == backend::ArtifactKind::executable || validation_target == backend::ArtifactKind::shared_library) &&
+        project->tests == true;
+    std::vector<NativeTest> native_tests;
+    bool test_finalization_started = false;
+    intermediate::ast_lowerer::Finalize finalize;
+    if (native_test_target) {
+        finalize = [&](intermediate::ast_lowerer& semantic, intermediate::Program& candidate) -> core::Result<void> {
+            test_finalization_started = true;
+            auto discovered = discover_native_tests(candidate, context, sources, interner);
+            if (!discovered) return std::unexpected(discovered.error());
+            native_tests = std::move(*discovered);
+            const intermediate::Type ordinary {candidate.find_builtin(frontend::Token::Kind::kw_void)->id};
+            for (auto& test : native_tests) {
+                if (candidate.find(test.function)->return_type == ordinary) continue;
+                auto adapter = semantic.lower_native_test_status(test.function, test.span);
+                if (!adapter) return std::unexpected(adapter.error());
+                test.status_function = adapter->status_function;
+                test.raised_types = std::move(adapter->raised_types);
+            }
+            return {};
+        };
+    }
+    auto program = lowerer.lower(request.cancellation, retain_root, finalize);
     phase_timings.intermediate_lowering = std::chrono::steady_clock::now() - intermediate_started;
     if (request.cancellation.stop_requested()) return finish(CompilationStatus::cancelled);
     if (!program) {
         diagnostics.errors.push_back(program.error());
-        recover_independent_semantic_errors(context, sources, diagnostics, instantiator, intermediate_program,
-            retain_root, request.cancellation);
+        // A test declaration/outcome adapter diagnostic occurs after all
+        // ordinary roots were lowered; it is not a failed replayable root.
+        if (!test_finalization_started)
+            recover_independent_semantic_errors(context, sources, diagnostics, instantiator, intermediate_program,
+                retain_root, request.cancellation);
         return finish(CompilationStatus::diagnostics_error);
     }
 
@@ -398,7 +425,6 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         if (std::find(program->native_links.begin(), program->native_links.end(), link) == program->native_links.end())
             program->native_links.push_back(link);
     }
-    const auto validation_target = request.artifact ? request.artifact : request.validation_target;
     intermediate::Function::ID application_entry;
     if (validation_target && *validation_target == backend::ArtifactKind::executable) {
         using K = frontend::Token::Kind;
@@ -436,8 +462,8 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             return finish(CompilationStatus::diagnostics_error);
         }
     }
-    if ((validation_target == backend::ArtifactKind::executable || validation_target == backend::ArtifactKind::shared_library) && project->tests == true) {
-        auto installed = install_test_entry(*program, application_entry, context, sources, interner,
+    if (native_test_target) {
+        auto installed = install_test_entry(*program, application_entry, native_tests, sources, interner,
             validation_target == backend::ArtifactKind::shared_library);
         if (!installed) {
             diagnostics.errors.push_back(installed.error());

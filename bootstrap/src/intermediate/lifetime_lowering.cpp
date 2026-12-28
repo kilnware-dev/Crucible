@@ -4,6 +4,7 @@
 #include "frontend/ast/expr/reference.hpp"
 #include "frontend/ast/expr/unary.hpp"
 #include "intermediate/ast_lowerer.hpp"
+#include <limits>
 
 namespace intermediate {
 
@@ -161,6 +162,99 @@ void ast_lowerer::free_failure_storage(FunctionBuild& build, Value::ID address, 
     append_instruction(build, std::move(release));
 }
 
+core::Result<void> ast_lowerer::destroy_result_alternative(FunctionBuild& build, Value::ID result, Type type,
+    usize index, Type alternative, SourceSpan span) {
+    auto payload = lower_result_payload(build, result, type, index, span);
+    if (!payload) return std::unexpected(payload.error());
+    if (program.result_storage_type(type, index) != alternative) {
+        auto destroyed = destroy_object(build, alternative, *payload, span);
+        if (!destroyed) return destroyed;
+        free_failure_storage(build, *payload, span);
+    } else {
+        auto destroyed = destroy_unused_value(build, *payload, span);
+        if (!destroyed) return destroyed;
+    }
+    return {};
+}
+
+core::Result<ast_lowerer::TestOutcomeAdapter> ast_lowerer::lower_native_test_status(Function::ID test, SourceSpan span) {
+    using I = Function::Instruction;
+    using Term = Function::BasicBlock::Terminator;
+    using K = frontend::Token::Kind;
+    const auto invalid = [&](std::string message) -> core::Result<TestOutcomeAdapter> {
+        return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, std::move(message)});
+    };
+    const auto* function = program.find(test);
+    if (!function || function->external || !function->parameters.empty() || function->blocks.empty())
+        return invalid("invalid native test outcome adapter target");
+    const auto transport = function->return_type;
+    const auto* definition = program.find(transport.class_type);
+    const auto ordinary = builtin_type(K::kw_void);
+    if (transport.pointer_depth || transport.reference_access || !definition ||
+        !definition->result_type || !definition->failure_transport || definition->result_alternatives.size() < 2 ||
+        definition->result_alternatives.front() != ordinary)
+        return invalid("native test outcome adapter requires concrete raised alternatives and ordinary void");
+    const auto alternatives = definition->result_alternatives;
+    if (alternatives.size() > static_cast<usize>(std::numeric_limits<i32>::max()) ||
+        program.functions.size() >= std::numeric_limits<u32>::max())
+        return invalid("too many native test outcome alternatives or functions");
+
+    // Reserve our slot before payload cleanup can request more functions.
+    const Function::ID id {static_cast<u32>(program.functions.size() + 1)};
+    program.functions.push_back(Function {.id = id});
+    FunctionBuild build {};
+    build.function.id = id;
+    const auto symbol = "$crucible.test.outcome." + std::to_string(id.index() + 1);
+    build.function.name = sources.identifier_table().intern(symbol);
+    build.function.native_symbol = symbol;
+    build.function.function_abi = "\"C\"";
+    build.function.return_type = build.ordinary_return_type = builtin_type(K::kw_i32);
+    build.function.has_return = true;
+    add_block(build);
+    const auto result = make_value(build, transport, span);
+    append_instruction(build, I {.kind = I::Kind::Call, .result = result, .type = transport, .span = span, .callee = test});
+    const auto return_status = [&](usize index) {
+        const auto status = make_value(build, build.ordinary_return_type, span);
+        append_instruction(build, I {.kind = I::Kind::Integer, .result = status,
+            .type = build.ordinary_return_type, .span = span, .integer = std::to_string(index)});
+        build.function.blocks.at(build.current_block.index()).terminator =
+            Term {.kind = Term::Kind::Return, .value = status, .span = span};
+    };
+
+    TestOutcomeAdapter adapter {.status_function = id};
+    for (usize index = 1; index < alternatives.size(); ++index) {
+        if (cancellation.stop_requested())
+            return std::unexpected(core::Error {core::ErrorCode::UnsupportedFeature, span, "compilation cancelled"});
+        adapter.raised_types.push_back(diagnostic_type(alternatives[index]));
+        const auto origin = build.current_block;
+        const auto matched = add_block(build);
+        const auto following = add_block(build);
+        build.current_block = origin;
+        const auto condition = make_value(build, builtin_type(K::kw_bool), span);
+        I check {};
+        check.kind = I::Kind::ResultAlternativeCheck;
+        check.result = condition;
+        check.type = builtin_type(K::kw_bool);
+        check.operand_type = transport;
+        check.result_alternative_index = index;
+        check.arguments = {result};
+        check.span = span;
+        append_instruction(build, std::move(check));
+        build.function.blocks.at(origin.index()).terminator = Term {
+            .kind = Term::Kind::ConditionalBranch, .condition = condition,
+            .target = matched, .alternate_target = following, .span = span};
+        build.current_block = matched;
+        auto destroyed = destroy_result_alternative(build, result, transport, index, alternatives[index], span);
+        if (!destroyed) return std::unexpected(destroyed.error());
+        return_status(index);
+        build.current_block = following;
+    }
+    // Slot zero carries ordinary void and owns no payload.
+    return_status(0);
+    program.functions.at(id.index()) = std::move(build.function);
+    return adapter;
+}
+
 core::Result<void> ast_lowerer::destroy_unused_value(FunctionBuild& build, Value::ID value, SourceSpan span) {
     // Ignoring a borrowed designation does not acquire its destruction
     // responsibility, even if expression lowering has read its object value.
@@ -191,16 +285,8 @@ core::Result<void> ast_lowerer::destroy_unused_value(FunctionBuild& build, Value
                 .kind = Function::BasicBlock::Terminator::Kind::ConditionalBranch, .condition = condition,
                 .target = matched, .alternate_target = next, .span = span};
             build.current_block = matched;
-            auto payload = lower_result_payload(build, value, type, index, span);
-            if (!payload) return std::unexpected(payload.error());
-            if (program.result_storage_type(type, index) != alternatives[index]) {
-                auto destroyed = destroy_object(build, alternatives[index], *payload, span);
-                if (!destroyed) return destroyed;
-                free_failure_storage(build, *payload, span);
-            } else {
-                auto destroyed = destroy_unused_value(build, *payload, span);
-                if (!destroyed) return destroyed;
-            }
+            auto destroyed = destroy_result_alternative(build, value, type, index, alternatives[index], span);
+            if (!destroyed) return destroyed;
             build.function.blocks.at(build.current_block.index()).terminator = Function::BasicBlock::Terminator{
                 .kind = Function::BasicBlock::Terminator::Kind::Branch, .target = continuation, .span = span};
             build.current_block = next;

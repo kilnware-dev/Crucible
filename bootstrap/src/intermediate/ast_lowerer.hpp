@@ -47,7 +47,16 @@ public:
     void set_diagnostic_replay(DiagnosticReplay& replay) { diagnostic_replay = &replay; }
 
     using RootFilter = std::function<bool(const Program&, const instantiation::InstanceKey&)>;
-    core::Result<Program> lower(std::stop_token stop = {}, const RootFilter& retain_root = {});
+    // Finalize already-lowered roots before the Program is moved. A finalizer
+    // may request further instances through ordinary lowering operations.
+    using Finalize = std::function<core::Result<void>(ast_lowerer&, Program&)>;
+    core::Result<Program> lower(std::stop_token stop = {}, const RootFilter& retain_root = {}, const Finalize& finalize = {});
+
+    struct TestOutcomeAdapter {
+        Function::ID status_function;
+        std::vector<std::string> raised_types;
+    };
+    core::Result<TestOutcomeAdapter> lower_native_test_status(Function::ID test, SourceSpan span);
 
 private:
     friend struct ClassInstance;
@@ -293,6 +302,8 @@ private:
     void set_destruction_flag(FunctionBuild& build, Value::ID flag, bool live, SourceSpan span);
     core::Result<Value::ID> lower_explicit_destruction(FunctionBuild& build, const frontend::ast::expr::Call& call, SourceSpan span);
     core::Result<void> destroy_unused_value(FunctionBuild& build, Value::ID value, SourceSpan span);
+    core::Result<void> destroy_result_alternative(FunctionBuild& build, Value::ID result, Type type,
+        usize index, Type alternative, SourceSpan span);
     core::Result<void> destroy_object(FunctionBuild& build, Type type, Value::ID address, SourceSpan span);
     enum class ResultLifetimeOperation { Copy, Move, Destroy };
     core::Result<void> result_lifetime(FunctionBuild& build, Type type, Value::ID destination, Value::ID source,

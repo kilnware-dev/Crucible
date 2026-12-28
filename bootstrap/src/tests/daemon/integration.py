@@ -121,15 +121,33 @@ if native:
         (root / "empty.cb").write_text('fn main(i32 argc, char** argv) -> i32 { return 91; }')
         (root / "main.cb").write_text('''
 extern "C" fn getenv(char* name) -> char*;
+class test_failure {}
+mut i32 destroyed = 0;
+mut i32 member_destroyed = 0;
+template<typename value_t> class failure_member {
+    fn ~failure_member() { member_destroyed += 1; }
+}
+class owned_failure {
+    failure_member<i32> member;
+    fn ~owned_failure() { destroyed += 1; }
+}
 #["test"]
-fn passes() -> bool;
-fn passes() -> bool { return getenv("CRUCIBLE_CHECK") == nullptr; }
+fn passes() -> void ! test_failure;
+fn passes() -> void ! test_failure {
+    if (getenv("CRUCIBLE_CHECK") != nullptr) { raise test_failure(); }
+}
 namespace sample {
     #["test": false]
-    fn fails() -> bool { return false; }
+    fn fails() -> void ! owned_failure | i32 { raise owned_failure(); }
 }
+#["test"]
+fn scalar_failure() -> void ! owned_failure | i32 { raise 7; }
+#["test"]
+fn inferred_failure() -> void ! var { raise test_failure(); }
 #["test": "metadata"]
-fn runs_after_failure() -> bool { return true; }
+fn runs_after_failure() -> void ! test_failure {
+    if (destroyed != 1 || member_destroyed != 1) { raise test_failure(); }
+}
 #["ordinary"]
 fn excluded() -> bool { return false; }
 namespace helper { fn main() -> i32 { return 7; } }
@@ -139,7 +157,9 @@ fn main(i32 argc, char** argv) -> i32 { return helper::main(); }
         with Shell([str(exe)], root, 30) as shell:
             # check itself prepares the target, with no preceding build.
             first = shell.command("check app")
-            assert b"PASS passes" in first and b"FAIL sample::fails" in first, first
+            assert b"PASS passes" in first and b"FAIL sample::fails: raised owned_failure" in first, first
+            assert b"FAIL scalar_failure: raised i32" in first and b"FAIL inferred_failure: raised test_failure" in first, first
+            assert first.count(b"declared at ") == 3, first
             assert b"PASS runs_after_failure" in first and b"Process exited with code 1" in first, first
             assert b"[crucible] Check failed" in first, first
             before = shell.command("stats app")
@@ -149,7 +169,8 @@ fn main(i32 argc, char** argv) -> i32 { return helper::main(); }
             assert b"Process exited with code 7" in ordinary and b"PASS passes" not in ordinary, ordinary
             checked = shell.command("run --tests app")
             assert b"PASS passes" in checked, checked
-            assert b"FAIL sample::fails" in checked, checked
+            assert b"FAIL sample::fails: raised owned_failure" in checked, checked
+            assert b"FAIL scalar_failure: raised i32" in checked and b"FAIL inferred_failure: raised test_failure" in checked, checked
             assert b"PASS runs_after_failure" in checked, checked
             assert b"FAIL excluded" not in checked, checked
             assert checked.count(b"PASS passes") == 1, checked
@@ -171,8 +192,11 @@ fn main(i32 argc, char** argv) -> i32 { return helper::main(); }
             invalid = shell.command("check app")
             assert b"Build failed" in invalid and b"Tests not run" in invalid, invalid
             assert b"PASS passes" not in invalid and b"Process exited with code" not in invalid, invalid
-            entry.write_text(original.replace("fn runs_after_failure() -> bool { return true; }",
-                                             "fn runs_after_failure() -> bool { return false; }"))
+            changed_source = original.replace(
+                "if (destroyed != 1 || member_destroyed != 1) { raise test_failure(); }",
+                "raise test_failure();")
+            assert changed_source != original
+            entry.write_text(changed_source)
             changed = shell.command("check app")
             assert b"FAIL runs_after_failure" in changed and b"PASS runs_after_failure" not in changed, changed
             entry.write_text(original)
@@ -222,9 +246,10 @@ meta if (concept { typename std::build::Tests; }) { include "checks.cb"; }
         good_checks = '''
 export extern "C" fn test_only_mock() -> i32 { return 7; }
 fn private_helper() -> i32 { return test_only_mock(); }
-#["test"] fn passes() -> bool { return private_helper() == 7; }
-#["test"] fn fails() -> bool { return false; }
-#["test"] fn after_failure() -> bool { return true; }
+class test_failure {}
+#["test"] fn passes() -> void ! test_failure { if (private_helper() != 7) { raise test_failure(); } }
+#["test"] fn fails() -> void ! test_failure { raise test_failure(); }
+#["test"] fn after_failure() -> void {}
 '''
         source.write_text(good_library)
         checks.write_text(good_checks)
@@ -252,7 +277,7 @@ fn private_helper() -> i32 { return test_only_mock(); }
             assert ordinary.returncode == 0 and b"PASS passes" not in ordinary.stdout, ordinary
             # A native process failure is confined to the child; the shell
             # remains usable and can build/run a repaired library afterwards.
-            checks.write_text(good_checks + '\nextern "C" fn abort();\n#["test"] fn crashes() -> bool { abort(); return true; }\n')
+            checks.write_text(good_checks + '\nextern "C" fn abort();\n#["test"] fn crashes() -> void { abort(); }\n')
             assert STATUS.findall(shell.complete("build", "lib"))[-1] == b"Build succeeded"
             crashed = shell.command("run --tests lib")
             assert b"Process exited with code" in crashed and b"Process exited with code 0" not in crashed, crashed
@@ -304,7 +329,8 @@ if native:
         )
         (root / "app.cb").write_text(
             'include <dependency>; import <dependency>;\n'
-            '#["test"] fn passes() -> bool { return answer() == 7; }\n'
+            'class test_failure {}\n'
+            '#["test"] fn passes() -> void ! test_failure { if (answer() != 7) { raise test_failure(); } }\n'
             'fn main(i32 argc, char** argv) -> i32 { return answer(); }\n'
         )
         with Shell([str(exe)], root, 30) as shell:

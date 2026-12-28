@@ -623,7 +623,7 @@ core::Result<void> ast_lowerer::register_entity_attribute(const frontend::ast::E
     return {};
 }
 
-core::Result<Program> ast_lowerer::lower(std::stop_token stop, const RootFilter& retain_root) {
+core::Result<Program> ast_lowerer::lower(std::stop_token stop, const RootFilter& retain_root, const Finalize& finalize) {
     cancellation = stop;
     const auto cancelled = [] {
         return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, {}, "compilation cancelled"});
@@ -952,6 +952,17 @@ core::Result<Program> ast_lowerer::lower(std::stop_token stop, const RootFilter&
     auto lowered = instantiator.run(roots, process);
     if (!lowered) {
         return std::unexpected(lowered.error());
+    }
+
+    if (finalize) {
+        if (stop.stop_requested()) return cancelled();
+        auto finalized = finalize(*this, program);
+        if (!finalized) return std::unexpected(finalized.error());
+        // Finalization can request destructors of concrete raised payloads.
+        // Complete those ordinary instances before exposing the Program.
+        auto completed = instantiator.run({}, process);
+        if (!completed) return std::unexpected(completed.error());
+        if (stop.stop_requested()) return cancelled();
     }
 
     return std::move(program);
