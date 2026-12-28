@@ -1,0 +1,74 @@
+import <std::vector>;
+import <std::error>;
+import "frontend/parser/syntax.cb";
+
+namespace frontend {
+    export meta const usize parser_nesting_limit = 128;
+    export meta const usize binary_precedence_levels = 10;
+
+    export enum class expression_frame_kind : u08 {
+        expression, primary, binary
+    }
+
+    export enum class expression_phase : u08 {
+        enter,
+        primary_result, assignment_result, binary_result,
+        prefix_result, group_result, suffix, call_argument, subscript_index,
+        binary_left, binary_scan, binary_right, binary_finish, binary_primary
+    }
+
+    // One suspended grammar operation. No references into the tree or the
+    // worklist are retained across an append; identities remain nominal.
+    export class expression_frame {
+        expression_frame_kind kind;
+        expression_phase phase;
+        usize depth;
+        usize level;
+        usize marker;
+        syntax_node_id value;
+        syntax_node_id pending;
+        syntax_kind callee;
+
+        fn expression_frame(expression_frame_kind kind, usize depth)
+            : this.kind = kind, this.phase = expression_phase::enter,
+              this.depth = depth {}
+
+        fn expression_frame(usize level, syntax_node_id initial, usize depth)
+            : this.kind = expression_frame_kind::binary,
+              this.phase = expression_phase::enter, this.depth = depth,
+              this.level = level, this.value = initial {}
+    }
+
+    // At one syntax depth the longest continuation chain is an expression,
+    // eleven precedence levels (0 through 10), and a primary. Entry at the
+    // depth boundary can have one pending frame before its existing check.
+    meta const usize expression_frame_limit =
+        (binary_precedence_levels + 3) * (parser_nesting_limit + 1);
+
+    export class expression_worklist {
+        std::vector<expression_frame> frames;
+        syntax_node_id completed;
+
+        fn expression_worklist() {}
+
+        fn reset(mut this) {
+            // Clear retains storage for the next expression in this parser.
+            @this.frames.clear();
+            this.completed = syntax_node_id();
+        }
+
+        fn push(mut this, expression_frame frame) -> void | std::allocation_failure | std::overflow {
+            // This bound is derived from the grammar/depth invariant, not
+            // an additional syntax restriction.
+            if (this.frames.size() >= expression_frame_limit) {
+                return std::overflow((i128)this.frames.size() + 1);
+            }
+            return @this.frames.push_back($frame) ?? void;
+        }
+
+        fn complete(mut this, syntax_node_id value) {
+            this.completed = value;
+            @this.frames.pop_back();
+        }
+    }
+}

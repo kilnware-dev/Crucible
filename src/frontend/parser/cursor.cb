@@ -3,11 +3,10 @@ import <std::string_view>;
 import "frontend/shared/token.cb";
 import "frontend/lexer/main.cb";
 import "frontend/parser/syntax.cb";
+import "frontend/parser/expression_worklist.cb";
 
 
 namespace frontend {
-    export meta const usize parser_nesting_limit = 128;
-
     export using node_result = syntax_node_id
         | parse_error
         | unsupported_syntax
@@ -102,7 +101,8 @@ namespace frontend {
             || kind == token_kind::punc_hash;
     }
 
-    // Nonowning parse state only. The result local in parse() owns everything.
+    // The result local in parse() owns the source arena. The parser owns only
+    // temporary continuation storage, reused across expressions.
     // The cursor always identifies a physical token, including final EOF.
     export class syntax_parser {
       public:
@@ -111,6 +111,7 @@ namespace frontend {
       public:
         mut parsed_source* tree;
         usize cursor;
+        expression_worklist worklist;
 
         fn at(this, usize index) -> token_kind {
             if (index >= this.tree->token_count()) {

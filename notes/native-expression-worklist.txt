@@ -1,0 +1,19 @@
+Native expression continuation worklist (unverified source checkpoint)
+
+The existing parser now owns one reusable bounded expression worklist,
+retaining capacity across expressions and holding only nominal syntax IDs,
+token indexes and phase state. Expression, primary and binary precedence
+continuations step without recursive native calls. Group, prefix, call
+arguments, subscript and assignment suspend and resume through typed
+frame phases; parent allocation/adoption order and marker rules remain
+unchanged. Precedence levels are fixed grammar states, not additional
+syntax nesting. The worklist bound is derived from the existing 128 syntax
+depth and maximum same-depth continuation chain; no reduced language
+limit, OS guard, or new public library/provider API.
+
+The previous partial stack fix passed constrained Linux and original
+Windows CLI but expanded Windows right-depth still overflowed. This
+source checkpoint has not yet been built. Parser-only constrained
+worklist/arena cardinality and optional before/after dump comparison,
+native old parser/checker/CLI/process/object parity, and a real Windows
+native gate remain pending. No C++ bootstrap rebuild is intended.
