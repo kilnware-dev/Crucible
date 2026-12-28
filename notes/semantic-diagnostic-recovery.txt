@@ -1,0 +1,30 @@
+Semantic diagnostic recovery checkpoint
+
+Independent ordinary function roots can already be retried after semantic
+failure in fresh isolated AST, IR, and instance registries. Previously only
+four additional retries were permitted, silently hiding later roots. The
+budget is now 32 distinct semantic errors including the original. If the
+budget is reached with roots still unchecked, the compiler reports that
+fact as source-located information. Cancellation and progress guards remain.
+The diagnostic probe never publishes its intermediate program or editor data.
+
+Tests cover seven independent errors, 40 errors with an explicit limit,
+multiple source files, stable deduplication, both normal and editor semantic
+analysis, cancellation, no executable when errors are present, and successful
+subsequent validation. An existing test's native emitter was configured so
+its unchanged failed-build assertion actually reaches semantic validation.
+
+Limitations:
+- This does not recover multiple semantic errors in the same function body.
+  Reusing partial lowering state or dropping declarations would risk incorrect
+  scope, ownership, control flow and dependent error cascades. A separate
+  reviewed diagnostic-only poisoned-value or transaction design is needed.
+- The daemon currently discards its rendered diagnostics if they exceed its
+  response frame size. Bounded complete-record rendering is a separate task;
+  do not truncate JSON or UTF-8 bytes arbitrarily.
+- The actual LSP socket smoke test is blocked by the cloud's socket policy;
+  CompilationSession editor semantic mode was tested, not a live editor.
+- Relative to the pre-change compiler, median wall-clock samples of three
+  isolated debug builds on a 1,000-valid-plus-40-invalid-function fixture
+  were 0.1425s before and 0.2962s after; a 1,000-plus-7 fixture was 0.1363s
+  versus 0.1623s. These are small synthetic workloads, not performance claims.

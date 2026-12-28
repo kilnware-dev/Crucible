@@ -53,8 +53,12 @@ inline void recover_independent_semantic_errors(frontend::ast::ast_context& cont
     // A successful original compilation pays nothing for these probes.
     // AST lowering only appends synthesized nodes to the shared AST; copy it
     // for each diagnostic retry so those nodes and IR cannot leak between retries.
-    constexpr usize max_recovery_passes = 4;
-    for (usize pass = 0; pass < max_recovery_passes && !remaining.empty() && !stop.stop_requested(); ++pass) {
+    // Bound failed-root probes, including the primary diagnostic, so an
+    // invalid project cannot cause unbounded compiler work. Do not silently
+    // imply that the remaining function roots were successfully checked.
+    constexpr usize max_semantic_diagnostics = 32;
+    for (; diagnostics.errors.size() < max_semantic_diagnostics &&
+           !remaining.empty() && !stop.stop_requested();) {
         try {
             auto probe_context = context;
             Program probe_program{sources.identifier_table()};
@@ -92,6 +96,11 @@ inline void recover_independent_semantic_errors(frontend::ast::ast_context& cont
             // compiler diagnostic with an exception from its recovery work.
             return;
         }
+    }
+    if (!stop.stop_requested() && !remaining.empty() &&
+        diagnostics.errors.size() >= max_semantic_diagnostics) {
+        diagnostics.information.push_back({diagnostics.errors.back().span(),
+            "semantic diagnostic limit reached; remaining function roots were not checked"});
     }
 }
 

@@ -269,7 +269,7 @@ TEST_CASE("Semantic navigation and definition locations") {
 TEST_CASE("Independent function body errors are reported in one target") {
     TempProject fixture;
     const auto main = std::filesystem::weakly_canonical(fixture.dir) / "main.cb";
-    driver::CompilationSession session;
+    driver::CompilationSession session(&backend::compile);
     session.open_project(driver::ProjectSettings{.entry = main});
     session.update_document(main,
         "fn first() -> i32 { return unknown_first; }\n"
@@ -299,4 +299,109 @@ TEST_CASE("Independent function body errors are reported in one target") {
         "fn second() -> i32 { return 2; }\n"
         "fn main(i32 argc, char** argv) -> i32 { return first() + second() - 3; }\n");
     REQUIRE(session.validate().status == driver::CompilationStatus::success);
+}
+
+
+TEST_CASE("Independent root diagnostics are bounded and disclose unchecked roots") {
+    TempProject fixture;
+    const auto root = std::filesystem::weakly_canonical(fixture.dir);
+    const auto main = root / "main.cb";
+    driver::CompilationSession session(&backend::compile);
+    session.open_project(driver::ProjectSettings{.entry = main});
+
+    const auto source = [](int count) {
+        std::string text;
+        for (int i = 0; i < count; ++i) {
+            text += "fn problem_" + std::to_string(i) + "() -> i32 { return unknown_"
+                + std::to_string(i) + "; }\n";
+        }
+        text += "fn main(i32 argc, char** argv) -> i32 { return 0; }\n";
+        return text;
+    };
+    const auto occurrences = [](const std::string& value, const std::string& needle) {
+        std::size_t count = 0;
+        for (std::size_t at = 0; (at = value.find(needle, at)) != std::string::npos; at += needle.size()) {
+            ++count;
+        }
+        return count;
+    };
+    for (bool editor : {false, true}) {
+        session.update_document(main, source(7));
+        const auto seven = session.compile(driver::CompileRequest{
+            .diagnostics = {.format = core::DiagnosticFormat::json},
+            .validate_intermediate = true, .semantic_highlighting = editor});
+        REQUIRE(seven.status == driver::CompilationStatus::diagnostics_error);
+        REQUIRE(occurrences(seven.diagnostics, "\"severity\":\"error\"") == 7);
+        REQUIRE(seven.diagnostics.find("unknown_6") != std::string::npos);
+        REQUIRE(seven.diagnostics.find("remaining function roots were not checked") == std::string::npos);
+        const auto repeated = session.compile(driver::CompileRequest{
+            .diagnostics = {.format = core::DiagnosticFormat::json},
+            .validate_intermediate = true, .semantic_highlighting = editor});
+        REQUIRE(repeated.diagnostics == seven.diagnostics);
+
+        const auto other = root / "other.cb";
+        session.update_document(main,
+            "include \"other.cb\";\n"
+            "fn first() -> i32 { return unknown_a; }\n"
+            "fn second() -> i32 { return unknown_b; }\n"
+            "fn main(i32 argc, char** argv) -> i32 { return 0; }\n");
+        session.update_document(other,
+            "fn third() -> i32 { return unknown_c; }\n"
+            "fn fourth() -> i32 { return unknown_d; }\n"
+            "fn fifth() -> i32 { return unknown_e; }\n"
+            "fn sixth() -> i32 { return unknown_f; }\n"
+            "fn seventh() -> i32 { return unknown_g; }\n");
+        const auto across_files = session.compile(driver::CompileRequest{
+            .diagnostics = {.format = core::DiagnosticFormat::json},
+            .validate_intermediate = true, .semantic_highlighting = editor});
+        REQUIRE(across_files.status == driver::CompilationStatus::diagnostics_error);
+        REQUIRE(occurrences(across_files.diagnostics, "\"severity\":\"error\"") == 7);
+        REQUIRE(across_files.diagnostics.find("unknown_a") != std::string::npos);
+        REQUIRE(across_files.diagnostics.find("unknown_g") != std::string::npos);
+        REQUIRE(across_files.diagnostics.find("other.cb") != std::string::npos);
+
+        session.update_document(main,
+            "fn bad() -> i32 { return unknown_dependency; }\n"
+            "fn dependent() -> i32 { return bad(); }\n"
+            "fn independent() -> i32 { return unknown_independent; }\n"
+            "fn main(i32 argc, char** argv) -> i32 { return 0; }\n");
+        const auto dependency = session.compile(driver::CompileRequest{
+            .diagnostics = {.format = core::DiagnosticFormat::json},
+            .validate_intermediate = true, .semantic_highlighting = editor});
+        REQUIRE(dependency.status == driver::CompilationStatus::diagnostics_error);
+        REQUIRE(occurrences(dependency.diagnostics, "\"severity\":\"error\"") == 2);
+        REQUIRE(occurrences(dependency.diagnostics, "unknown_dependency") == 1);
+        REQUIRE(occurrences(dependency.diagnostics, "unknown_independent") == 1);
+
+        std::stop_source cancellation;
+        cancellation.request_stop();
+        const auto cancelled = session.compile(driver::CompileRequest{
+            .cancellation = cancellation.get_token(),
+            .validate_intermediate = true, .semantic_highlighting = editor});
+        REQUIRE(cancelled.status == driver::CompilationStatus::cancelled);
+
+        session.update_document(main, source(40));
+        const auto many = session.compile(driver::CompileRequest{
+            .diagnostics = {.format = core::DiagnosticFormat::json},
+            .validate_intermediate = true, .semantic_highlighting = editor});
+        REQUIRE(many.status == driver::CompilationStatus::diagnostics_error);
+        REQUIRE(occurrences(many.diagnostics, "\"severity\":\"error\"") == 32);
+        REQUIRE(many.diagnostics.find("remaining function roots were not checked") != std::string::npos);
+        REQUIRE(many.diagnostics.find("unknown_32") == std::string::npos);
+        REQUIRE(many.diagnostics.size() < 65536);
+
+        const auto artifact = root / "invalid";
+        const auto build = session.compile(driver::CompileRequest{
+            .artifact = backend::ArtifactKind::executable, .output = artifact,
+            .validate_intermediate = true});
+        INFO("build message: " << build.message << "; diagnostics: " << build.diagnostics);
+        REQUIRE(build.status == driver::CompilationStatus::diagnostics_error);
+        REQUIRE_FALSE(std::filesystem::exists(artifact));
+
+        session.update_document(main, "fn main(i32 argc, char** argv) -> i32 { return 0; }\n");
+        const auto valid = session.compile(driver::CompileRequest{
+            .validate_intermediate = true, .semantic_highlighting = editor});
+        REQUIRE(valid.status == driver::CompilationStatus::success);
+        REQUIRE(valid.diagnostics.empty());
+    }
 }
