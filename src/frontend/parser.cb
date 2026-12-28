@@ -345,10 +345,60 @@ namespace frontend {
             return next == token_kind::identifier || literal_token(next) || next == token_kind::kw_this;
         }
 
+        fn member_call(this, syntax_node_id& id) -> bool {
+            if (this.kind_of(id) != syntax_kind::call) {
+                return false;
+            }
+            syntax_node_id callee(this.tree->data()[id.value() - 1].first_child.value());
+            return this.kind_of(callee) == syntax_kind::member_access;
+        }
+
+        fn expression_callee(this, syntax_node_id& id) -> bool {
+            syntax_kind kind = this.kind_of(id);
+            return kind == syntax_kind::qualified_name || kind == syntax_kind::group
+                || kind == syntax_kind::member_access || kind == syntax_kind::subscript
+                || (kind == syntax_kind::call && !this.member_call(id));
+        }
+
+        fn subscript_receiver(this, syntax_node_id& id) -> bool {
+            syntax_kind kind = this.kind_of(id);
+            if (kind == syntax_kind::marked_call) {
+                syntax_node_id call(this.tree->data()[id.value() - 1].first_child.value());
+                return this.member_call(call);
+            }
+            return kind == syntax_kind::qualified_name || kind == syntax_kind::member_access
+                || kind == syntax_kind::call || kind == syntax_kind::subscript;
+        }
+
+        // Wrap only the syntactic operation that consumes the marker. In a
+        // marked call, its sole child is the ordinary call, not the later chain.
+        fn marked(
+            mut this,
+            syntax_kind kind,
+            usize marker,
+            syntax_node_id& value
+        ) -> syntax_node_id
+            | std::allocation_failure
+            | std::overflow {
+            syntax_node_id wrapper = @this.start(kind, marker - 1, marker, false) ?? syntax_node_id;
+            @this.adopt(wrapper, value);
+            @this.complete(wrapper);
+            return $wrapper;
+        }
+
         fn primary(mut this, usize depth) -> node_result {
             this.depth_check(depth) ?? void;
             token_kind current = this.peek();
-            if (prefix_operator(current)) {
+            usize marker = 0;
+            if (current == token_kind::punc_at) {
+                token_kind next = this.at(this.cursor + 1);
+                if (next == token_kind::identifier || next == token_kind::kw_this || next == token_kind::punc_lparen) {
+                    marker = this.cursor + 1;
+                    @this.advance();
+                    current = this.peek();
+                }
+            }
+            if (prefix_operator(current) || current == token_kind::punc_at) {
                 syntax_node_id id = @this.start(syntax_kind::prefix, this.cursor, this.cursor + 1, false) ?? syntax_node_id;
                 @this.advance();
                 syntax_node_id child = @this.primary(depth + 1) ?? syntax_node_id;
@@ -360,6 +410,8 @@ namespace frontend {
             syntax_node_id value;
             if (literal_token(current)) {
                 value = @this.leaf(syntax_kind::literal) ?? syntax_node_id;
+            } else if (current == token_kind::kw_this) {
+                value = @this.leaf(syntax_kind::this_expression) ?? syntax_node_id;
             } else if (current == token_kind::identifier || builtin_type(current)) {
                 value = @this.name(true) ?? syntax_node_id;
                 if (this.template_call_ahead()) {
@@ -375,8 +427,7 @@ namespace frontend {
                 @this.adopt(value, child);
                 @this.expect(token_kind::punc_rparen) ?? void;
                 @this.complete(value);
-            } else if (current == token_kind::punc_at || current == token_kind::kw_new
-                || current == token_kind::kw_this || current == token_kind::punc_hash || current == token_kind::punc_lbracket) {
+            } else if (current == token_kind::kw_new || current == token_kind::punc_hash || current == token_kind::punc_lbracket) {
                 return this.omitted();
             } else {
                 return this.unexpected();
@@ -385,9 +436,10 @@ namespace frontend {
             while (true) {
                 current = this.peek();
                 if (current == token_kind::punc_lparen) {
-                    if (this.kind_of(value) != syntax_kind::qualified_name) {
+                    if (!this.expression_callee(value)) {
                         return this.omitted();
                     }
+                    syntax_kind callee = this.kind_of(value);
                     syntax_node_id call = @this.start(syntax_kind::call, this.begin_of(value), 0, false) ?? syntax_node_id;
                     @this.adopt(call, value);
                     @this.advance();
@@ -404,18 +456,69 @@ namespace frontend {
                     @this.expect(token_kind::punc_rparen) ?? void;
                     @this.complete(call);
                     value = syntax_node_id(call.value());
+                    // The marker denotes the first member invocation. The
+                    // bootstrap also recognizes a directly marked name call
+                    // (e.g. an implicit receiver), except before designators.
+                    token_kind next = this.peek();
+                    bool direct = callee == syntax_kind::qualified_name
+                        && next != token_kind::punc_dot && next != token_kind::punc_arrow
+                        && next != token_kind::punc_lbracket;
+                    if (marker != 0 && (callee == syntax_kind::member_access || direct)) {
+                        syntax_node_id wrapped = @this.marked(syntax_kind::marked_call, marker, value) ?? syntax_node_id;
+                        value = syntax_node_id(wrapped.value());
+                        marker = 0;
+                    }
+                } else if (current == token_kind::punc_dot || current == token_kind::punc_arrow) {
+                    syntax_node_id access = @this.start(
+                        syntax_kind::member_access,
+                        this.begin_of(value),
+                        this.cursor + 1,
+                        false
+                    ) ?? syntax_node_id;
+                    @this.adopt(access, value);
+                    @this.advance();
+                    if (this.peek() == token_kind::kw_operator || this.peek() == token_kind::punc_tilde
+                        || this.peek() == token_kind::punc_hash) {
+                        return this.omitted();
+                    }
+                    syntax_node_id name = @this.name_leaf() ?? syntax_node_id;
+                    @this.adopt(access, name);
+                    if (this.peek() == token_kind::punc_coloncolon || this.template_call_ahead()) {
+                        return this.omitted();
+                    }
+                    @this.complete(access);
+                    value = syntax_node_id(access.value());
+                } else if (current == token_kind::punc_lbracket) {
+                    if (!this.subscript_receiver(value)) {
+                        return this.omitted();
+                    }
+                    syntax_node_id subscript = @this.start(
+                        syntax_kind::subscript,
+                        this.begin_of(value),
+                        this.cursor + 1,
+                        false
+                    ) ?? syntax_node_id;
+                    @this.adopt(subscript, value);
+                    @this.advance();
+                    syntax_node_id index = @this.expression(depth + 1) ?? syntax_node_id;
+                    @this.adopt(subscript, index);
+                    @this.expect(token_kind::punc_rbracket) ?? void;
+                    @this.complete(subscript);
+                    value = syntax_node_id(subscript.value());
                 } else if (current == token_kind::punc_plusplus || current == token_kind::punc_minusminus) {
                     syntax_node_id postfix = @this.start(syntax_kind::postfix, this.begin_of(value), this.cursor + 1, false) ?? syntax_node_id;
                     @this.adopt(postfix, value);
                     @this.advance();
                     @this.complete(postfix);
                     value = syntax_node_id(postfix.value());
-                } else if (current == token_kind::punc_dot || current == token_kind::punc_arrow
-                    || current == token_kind::punc_lbracket || current == token_kind::punc_lbrace) {
+                } else if (current == token_kind::punc_lbrace) {
                     return this.omitted();
                 } else {
                     break;
                 }
+            }
+            if (marker != 0) {
+                return @this.marked(syntax_kind::prefix, marker, value);
             }
             return $value;
         }

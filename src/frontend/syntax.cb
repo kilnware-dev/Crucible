@@ -11,7 +11,8 @@ namespace frontend {
         namespace_declaration, function, parameters, parameter, type,
         type_part, qualified_name, name_part, block, variable,
         return_statement, discard_statement, expression_statement, empty_statement,
-        conditional_statement, while_statement, literal, group, call, prefix, postfix, binary
+        conditional_statement, while_statement, literal, group, call, prefix, postfix, binary,
+        this_expression, member_access, subscript, marked_call
     }
 
     // One-based arena identity, independent of the lexer's spelling symbols.
