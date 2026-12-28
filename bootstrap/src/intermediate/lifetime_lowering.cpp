@@ -4,6 +4,7 @@
 #include "frontend/ast/expr/reference.hpp"
 #include "frontend/ast/expr/unary.hpp"
 #include "intermediate/ast_lowerer.hpp"
+#include "intermediate/native_symbol.hpp"
 #include <limits>
 
 namespace intermediate {
@@ -225,7 +226,9 @@ core::Result<ast_lowerer::TestOutcomeAdapter> ast_lowerer::lower_native_test_sta
     for (usize index = 1; index < alternatives.size(); ++index) {
         if (cancellation.stop_requested())
             return std::unexpected(core::Error {core::ErrorCode::UnsupportedFeature, span, "compilation cancelled"});
-        adapter.raised_types.push_back(diagnostic_type(alternatives[index]));
+        // The ordinary diagnostic spelling omits non-type and pack values.
+        // Use the canonical semantic identity so distinct failures stay distinct.
+        adapter.raised_types.push_back(NativeMangler(program, sources.identifier_table()).type(alternatives[index]));
         const auto origin = build.current_block;
         const auto matched = add_block(build);
         const auto following = add_block(build);

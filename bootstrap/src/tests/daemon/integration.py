@@ -131,6 +131,7 @@ class owned_failure {
     failure_member<i32> member;
     fn ~owned_failure() { destroyed += 1; }
 }
+template<u08 value> class distinct_failure {}
 #["test"]
 fn passes() -> void ! test_failure;
 fn passes() -> void ! test_failure {
@@ -144,6 +145,10 @@ namespace sample {
 fn scalar_failure() -> void ! owned_failure | i32 { raise 7; }
 #["test"]
 fn inferred_failure() -> void ! var { raise test_failure(); }
+#["test"]
+fn distinct_one() -> void ! distinct_failure<1> { raise distinct_failure<1>(); }
+#["test"]
+fn distinct_two() -> void ! distinct_failure<2> { raise distinct_failure<2>(); }
 #["test": "metadata"]
 fn runs_after_failure() -> void ! test_failure {
     if (destroyed != 1 || member_destroyed != 1) { raise test_failure(); }
@@ -159,7 +164,9 @@ fn main(i32 argc, char** argv) -> i32 { return helper::main(); }
             first = shell.command("check app")
             assert b"PASS passes" in first and b"FAIL sample::fails: raised owned_failure" in first, first
             assert b"FAIL scalar_failure: raised i32" in first and b"FAIL inferred_failure: raised test_failure" in first, first
-            assert first.count(b"declared at ") == 3, first
+            assert b"FAIL distinct_one: raised distinct_failure<u08:0x01>" in first, first
+            assert b"FAIL distinct_two: raised distinct_failure<u08:0x02>" in first, first
+            assert first.count(b"declared at ") == 5, first
             assert b"PASS runs_after_failure" in first and b"Process exited with code 1" in first, first
             assert b"[crucible] Check failed" in first, first
             before = shell.command("stats app")
@@ -250,6 +257,24 @@ class test_failure {}
 #["test"] fn passes() -> void ! test_failure { if (private_helper() != 7) { raise test_failure(); } }
 #["test"] fn fails() -> void ! test_failure { raise test_failure(); }
 #["test"] fn after_failure() -> void {}
+extern "C" fn fopen(char* name, char* mode) -> void*;
+extern "C" fn fclose(void* file) -> i32;
+extern "C" fn puts(char* text) -> i32;
+extern "C" fn fflush(void* file) -> i32;
+#["test"] fn captured_image() -> void {
+    void* trigger = fopen("hold_check", "rb");
+    if (trigger == nullptr) { return; }
+    discard fclose(trigger);
+    discard puts("SNAPSHOT_READY");
+    discard fflush(nullptr);
+    while (true) {
+        void* release = fopen("release_check", "rb");
+        if (release != nullptr) {
+            discard fclose(release);
+            return;
+        }
+    }
+}
 '''
         source.write_text(good_library)
         checks.write_text(good_checks)
@@ -275,6 +300,28 @@ class test_failure {}
                      'assert lib.answer()==7; assert hasattr(lib,"__crucible_library_tests_v1"); assert lib.test_only_mock()==7')
             ordinary = subprocess.run([sys.executable, "-c", query, str(binary)], capture_output=True, timeout=30)
             assert ordinary.returncode == 0 and b"PASS passes" not in ordinary.stdout, ordinary
+            # check loads a private same-directory snapshot, not the public
+            # library. Hold the child to verify the exact snapshot and that
+            # the loaded public image can be replaced without affecting it.
+            (root / "hold_check").touch()
+            start = len(shell.output())
+            shell.send("check lib")
+            try:
+                shell.wait_for(lambda data: b"SNAPSHOT_READY" in data, start)
+                snapshots = list(binary.parent.glob(binary.name + ".check-*" + extension))
+                assert len(snapshots) == 1, snapshots
+                assert hashlib.sha256(snapshots[0].read_bytes()).digest() == digest
+                replacement = binary.with_name(binary.name + ".replacement")
+                replacement.write_bytes(binary.read_bytes())
+                os.replace(replacement, binary)
+            finally:
+                (root / "release_check").touch()
+            held = shell.wait_for(lambda data: b"[crucible] Check failed" in data, start)
+            assert b"PASS captured_image" in held and b"Process exited with code 1" in held, held
+            shell.command("stats lib")
+            assert not list(binary.parent.glob(binary.name + ".check-*" + extension))
+            (root / "hold_check").unlink()
+            (root / "release_check").unlink()
             # A native process failure is confined to the child; the shell
             # remains usable and can build/run a repaired library afterwards.
             checks.write_text(good_checks + '\nextern "C" fn abort();\n#["test"] fn crashes() -> void { abort(); }\n')
@@ -337,4 +384,53 @@ if native:
             checked = shell.command("check app")
             assert b"PASS passes" in checked and b"Process exited with code 0" in checked, checked
             assert b"[crucible] Check passed" in checked, checked
+            assert shell.finish().returncode == 0
+
+# An external CBI can require a local target that the interactive background
+# graph has not discovered yet. check must use the current local source,
+# never a stale external artifact of the same library name.
+if native:
+    import json
+    import subprocess
+    with tempfile.TemporaryDirectory(prefix="crucible-check-transitive-cbi-") as directory:
+        root = pathlib.Path(directory)
+        producer, consumer = root / "producer", root / "consumer"
+        producer.mkdir()
+        consumer.mkdir()
+        (producer / "base.cb").write_text('module base { include "base_api.cb"; import "base_api.cb"; }')
+        base_api = producer / "base_api.cb"
+        base_api.write_text('export fn base_value() -> i32 { return 6; }')
+        (producer / "wrapper.cb").write_text(
+            'include <base>; module wrapper { include "wrapper_api.cb"; import "wrapper_api.cb"; }')
+        (producer / "wrapper_api.cb").write_text(
+            'import <base>; export fn wrapped() -> i32 { return base_value() + 1; }')
+        (producer / "cinnabar.yaml").write_text(
+            'version: "2026.12"\ntargets:\n  wrapper:\n    type: static\n    entry: wrapper.cb\n'
+            '  base:\n    type: static\n    entry: base.cb\n')
+        produced = subprocess.run([str(exe), "--batch", "build", str(producer / "cinnabar.yaml"), "wrapper"],
+                                  cwd=producer, capture_output=True, timeout=30)
+        assert produced.returncode == 0, (produced.stdout, produced.stderr)
+        external = producer / ".build" / "debug"
+        assert (external / "wrapper.cbi").is_file() and (external / "base.cbi").is_file()
+        (consumer / "app.cb").write_text(
+            'include <wrapper>; import <wrapper>; class test_failure {}\n'
+            '#["test"] fn passes() -> void ! test_failure { if (wrapped() != 7) { raise test_failure(); } }\n'
+            'fn main(i32 argc, char** argv) -> i32 { return 0; }\n')
+        (consumer / "cinnabar.yaml").write_text(
+            'version: "2026.12"\nprofiles:\n  debug:\n    optimization: O0\n    tests: true\n'
+            'targets:\n  app:\n    type: executable\n    entry: app.cb\n    library-paths:\n      - ' +
+            json.dumps(external.as_posix()) + '\n  base:\n    type: static\n    entry: ' +
+            json.dumps((producer / "base.cb").as_posix()) + '\n')
+        with Shell([str(exe)], consumer, 30) as shell:
+            first = shell.command("check app")
+            assert b"PASS passes" in first and b"Process exited with code 0" in first, first
+            assert (consumer / ".build" / "debug" / "base.cbi").is_file()
+            base_api.write_text('export fn base_value() -> i32 { return true; }')
+            error_offset = len(shell.error())
+            rejected = shell.command("check app")
+            assert b"dependency build failed: base" in shell.error()[error_offset:], rejected
+            assert b"CAT1006" in rejected and b"Tests not run" in rejected, rejected
+            assert b"PASS passes" not in rejected and b"Process exited with code" not in rejected, rejected
+            assert not (consumer / ".build" / "debug" / "base.cbi").exists()
+            assert (external / "base.cbi").is_file()
             assert shell.finish().returncode == 0

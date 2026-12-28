@@ -125,8 +125,11 @@ static int execute_with_mode(const std::filesystem::path& path, bool tests, cons
         throw std::runtime_error("could not launch requested executable");
     CloseHandle(process.hThread);
     if (started) started();
-    WaitForSingleObject(process.hProcess, INFINITE);
-    DWORD code{}; GetExitCodeProcess(process.hProcess, &code); CloseHandle(process.hProcess);
+    const auto waited = WaitForSingleObject(process.hProcess, INFINITE);
+    DWORD code {};
+    const bool success = waited == WAIT_OBJECT_0 && GetExitCodeProcess(process.hProcess, &code);
+    CloseHandle(process.hProcess);
+    if (!success) throw std::runtime_error("could not wait for requested executable");
     return static_cast<int>(code);
 #else
     pid_t pid{};

@@ -13,17 +13,24 @@ contract validation and existing manifest/dependency revision fences remain
 shared. A selected artifact is rechecked immediately before test launch.
 The workspace mutex is retained through OS process creation via a narrow
 start callback and released before waiting for the child; existing runtime
-test selection and process exit codes are unchanged. Shared-library child
-loads its selected library after spawn, as before; no claim that live
-dependency updates during execution are hermetic. Failed or cancelled
-preparation never launches a previously published executable/library.
+test selection and process exit codes are unchanged. A check-specific graph
+discovers transitive external CBI prerequisites while leaving background
+validation's graph policy unchanged. The final manifest fence follows the
+selected artifact poll. A shared-library check captures the exact image
+under a unique, same-directory private filename, preserving native loader
+search and keeping the byte snapshot alive until the child finishes; failed
+or cancelled preparation never launches stale output. This protects the
+selected shared image, not arbitrary dependencies replaced during a live run.
+Windows process wait
+and exit-code retrieval failure cannot report success.
 
 Registered functions now require an explicit ordinary void result.
 Direct normal completion passes, while any effective concrete raised failure
 fails that test. The internal adapter captures the actual raised alternative,
 uses the normal result-payload destruction and storage-release path, and
 returns its index only after cleanup. The existing runner reports the
-qualified test name, semantic raised type and test declaration location
+qualified test name, canonical semantic raised type (including template
+values and packs) and test declaration location
 (not a runtime raise location), then executes the remaining tests. The
 failure payload is not generically formatted or copied. No user-level bool
 test result, exception mechanism, or standard assertion framework is added.
@@ -38,9 +45,12 @@ pruning are preserved.
 Integration fixture additions exercise first check without manual build,
 selected-target check without an argument, repeated cached executable/shared
 checks, source changes and stale rejection, zero discovered tests, disabled
-profile and cross-target rejection, plus imported source contract. Typed
+profile and cross-target rejection, imported source contract, an external
+CBI's current local transitive prerequisite rejection, and a live shared
+image snapshot/public replacement/cleanup witness. Typed
 tests exercise actual owned class/member cleanup before a following test,
-multiple concrete alternatives, an inferred raised set, strict rejection
+multiple concrete alternatives, distinct value-template failure identities,
+an inferred raised set, strict rejection
 of old bool, other value/union and parameter signatures, and no artifacts
 on invalid tests. Existing isolated shell semantic automation is unchanged.
 

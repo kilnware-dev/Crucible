@@ -25,6 +25,16 @@ struct ShellDirectory {
     }
     ~ShellDirectory() { std::error_code ec; std::filesystem::remove_all(path, ec); }
 };
+struct PrivateCheckImage {
+    std::filesystem::path path;
+    ~PrivateCheckImage() {
+        if (!path.empty()) {
+            std::error_code error;
+            std::filesystem::remove(path, error);
+        }
+    }
+};
+
 void publish_artifact(const std::filesystem::path& source, const std::filesystem::path& destination) {
     std::filesystem::create_directories(destination.parent_path());
     // Publishing an unchanged interface must not invalidate its consumers.
@@ -350,6 +360,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         if (command.empty())continue;
         if (command == "exit" || command == "quit")break;
         std::filesystem::path run_path;
+        PrivateCheckImage check_image;
         bool inline_run = false, test_run = false, library_test_run = false, check_run = false;
         // Hold the workspace revision/publication fence through successful
         // process creation, not while waiting for the test process.
@@ -427,7 +438,12 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                         throw std::runtime_error("cross-target execution is not supported");
                     check_run = test_run = inline_run = true;
                     library_test_run = manifest.targets.at(target).kind == backend::ArtifactKind::shared_library;
-                    auto prepared = prepare_shell_target(manifest, manifest_snapshot, target, "build", graph,
+                    // Explicit test preparation needs the transitive CBI
+                    // dependency discovery of a batch operation, including
+                    // an external descriptor consuming a local target.
+                    ShellDependencyGraph check_graph(manifest, coordinator, active, profile, platform, installed_provider, true);
+                    graph.invalidate_revisions();
+                    auto prepared = prepare_shell_target(manifest, manifest_snapshot, target, "build", check_graph,
                         request, publish, invalidate_foreign);
                     if (prepared.status != 0) {
                         std::cout << "[crucible] Tests not run: target preparation failed\n";
@@ -441,8 +457,30 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                         current.fields[1] != prepared.revision || current.fields[5].empty() ||
                         prepared.artifact.empty())
                         throw std::runtime_error("target inputs changed during check preparation");
+                    if (library_test_run) {
+                        // The child will load the library after process creation.
+                        // Preserve these exact image bytes under a private path
+                        // in the same directory, retaining native dependency search.
+                        const auto selected_image = from_utf8(current.fields[5]);
+                        for (int attempt = 0; attempt < 20; ++attempt) {
+                            auto candidate = prepared.artifact;
+                            candidate += ".check-" + std::to_string(random_id());
+                            candidate += prepared.artifact.extension();
+                            candidate = safe_output(candidate);
+                            std::error_code error;
+                            if (std::filesystem::copy_file(selected_image, candidate, error)) {
+                                check_image.path = std::move(candidate);
+                                break;
+                            }
+                            if (error != std::errc::file_exists)
+                                throw std::filesystem::filesystem_error("could not capture shared test image", selected_image, candidate, error);
+                        }
+                        if (check_image.path.empty()) throw std::runtime_error("could not reserve private shared test image");
+                    }
+                    if (!manifest_snapshot || capture_manifest(manifest) != manifest_snapshot)
+                        throw std::runtime_error("manifest changed during check preparation");
                     active.at(target) = current.fields[1];
-                    run_path = std::move(prepared.artifact);
+                    run_path = library_test_run ? check_image.path : std::move(prepared.artifact);
                     check_launch_lock = std::move(lock);
                 } else {
                     if (command == "check")
