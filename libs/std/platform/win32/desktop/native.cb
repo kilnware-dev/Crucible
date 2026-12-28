@@ -1,0 +1,89 @@
+import <windows>;
+
+// Private Win32 ABI declarations used by the desktop implementation.
+namespace win32 {
+    export class desktop_rect {
+        i32 left;
+        i32 top;
+        i32 right;
+        i32 bottom;
+    }
+
+    export class desktop_create_struct {
+        mut void* parameter;
+        HINSTANCE instance;
+        HMENU menu;
+        HWND parent;
+        i32 height;
+        i32 width;
+        i32 y;
+        i32 x;
+        i32 style;
+        LPCWSTR title;
+        LPCWSTR class_name;
+        u32 extended_style;
+    }
+
+    export using desktop_dpi_context = class desktop_dpi_context_t*;
+
+    export extern "system" fn MultiByteToWideChar(u32 code_page, u32 flags, char* source, i32 source_count, mut wchar* destination, i32 destination_count) -> i32;
+    export extern "system" fn SetThreadDpiAwarenessContext(desktop_dpi_context context) -> desktop_dpi_context;
+    export extern "system" fn GetDpiForWindow(HWND window) -> u32;
+    export extern "system" fn AdjustWindowRectExForDpi(mut desktop_rect* rect, WindowStyle style, BOOL menu, ExtendedWindowStyle ex_style, u32 dpi) -> BOOL;
+    export extern "system" fn GetClientRect(HWND window, mut desktop_rect* rect) -> BOOL;
+    export extern "system" fn LoadCursorW(HINSTANCE instance, LPCWSTR name) -> HCURSOR;
+    export extern "system" fn SetWindowLongPtrW(HWND window, i32 index, ptrdiff value) -> ptrdiff;
+    export extern "system" fn GetWindowLongPtrW(HWND window, i32 index) -> ptrdiff;
+    export extern "system" fn SetLastError(DWORD error);
+    export extern "system" fn MsgWaitForMultipleObjectsEx(u32 count, HANDLE* handles, u32 milliseconds, u32 wake_mask, u32 flags) -> u32;
+    export extern "system" fn PostThreadMessageW(u32 thread, UINT message, WPARAM w_param, LPARAM l_param) -> BOOL;
+    export extern "system" fn GetKeyState(i32 key) -> i16;
+    export extern "system" fn ScreenToClient(HWND window, mut POINT* point) -> BOOL;
+    export extern "system" fn GetCapture() -> HWND;
+    export extern "system" fn SetCapture(HWND window) -> HWND;
+    export extern "system" fn ReleaseCapture() -> BOOL;
+}
+
+namespace std::desktop {
+    export meta const i32 user_data_index = -21;
+    export meta const u32 message_destroy = 0x0002;
+    export meta const u32 message_size = 0x0005;
+    export meta const u32 message_kill_focus = 0x0008;
+    export meta const u32 message_close = 0x0010;
+    export meta const u32 message_quit = 0x0012;
+    export meta const u32 message_erase_background = 0x0014;
+    export meta const u32 message_nc_create = 0x0081;
+    export meta const u32 message_nc_destroy = 0x0082;
+    export meta const u32 message_key_down = 0x0100;
+    export meta const u32 message_key_up = 0x0101;
+    export meta const u32 message_char = 0x0102;
+    export meta const u32 message_sys_key_down = 0x0104;
+    export meta const u32 message_sys_key_up = 0x0105;
+    export meta const u32 message_unichar = 0x0109;
+    export meta const u32 message_mouse_move = 0x0200;
+    export meta const u32 message_left_down = 0x0201;
+    export meta const u32 message_left_up = 0x0202;
+    export meta const u32 message_right_down = 0x0204;
+    export meta const u32 message_right_up = 0x0205;
+    export meta const u32 message_middle_down = 0x0207;
+    export meta const u32 message_middle_up = 0x0208;
+    export meta const u32 message_wheel = 0x020a;
+    export meta const u32 message_x_down = 0x020b;
+    export meta const u32 message_x_up = 0x020c;
+    export meta const u32 message_horizontal_wheel = 0x020e;
+    export meta const u32 message_capture_changed = 0x0215;
+    export meta const u32 message_dpi_changed = 0x02e0;
+    export meta const u32 message_wake = 0x8001;
+
+    export meta const u32 queue_all_input = 0x04ff;
+    export meta const u32 wait_input_available = 4;
+    export meta const u32 no_move = 2;
+    export meta const u32 no_z_order = 4;
+    export meta const u32 no_activate = 16;
+    export meta const u32 error_access_denied = 5;
+    export meta const u32 error_invalid_handle = 6;
+    export meta const u32 error_invalid_parameter = 87;
+    export meta const u32 error_busy = 170;
+    export meta const u32 error_arithmetic_overflow = 534;
+    export meta const u32 error_cancelled = 1223;
+}
