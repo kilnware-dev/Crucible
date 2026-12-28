@@ -41,8 +41,9 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     const bool foreign_target = !core::native_target_matches(triple);
     const auto requested_target = request.artifact ? request.artifact : request.validation_target;
     if (project->tests == true && requested_target && *requested_target != backend::ArtifactKind::executable &&
-        *requested_target != backend::ArtifactKind::shared_library) {
-        result.message = "embedded tests require an executable or shared library target";
+        *requested_target != backend::ArtifactKind::shared_library &&
+        *requested_target != backend::ArtifactKind::static_library) {
+        result.message = "embedded tests require an executable or library target";
         return result;
     }
     const bool explicit_linux_link = project->linux_link && requested_target == backend::ArtifactKind::executable;
@@ -323,7 +324,8 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         };
     const auto validation_target = request.artifact ? request.artifact : request.validation_target;
     const bool native_test_target =
-        (validation_target == backend::ArtifactKind::executable || validation_target == backend::ArtifactKind::shared_library) &&
+        (validation_target == backend::ArtifactKind::executable || validation_target == backend::ArtifactKind::shared_library ||
+         validation_target == backend::ArtifactKind::static_library) &&
         project->tests == true;
     std::vector<NativeTest> native_tests;
     bool test_finalization_started = false;
@@ -392,19 +394,26 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             program->native_links.push_back(link);
     }
     intermediate::Function::ID application_entry;
+    std::string archive_provider;
     if (validation_target == backend::ArtifactKind::executable ||
         validation_target == backend::ArtifactKind::static_library) {
-        auto entry = validate_native_entry(*program, context, sources, interner, reader,
-            validation_target == backend::ArtifactKind::executable, search.editor_only, project->native_links);
+        auto entry = validate_native_entry(*program, context, sources, interner, generated->reader(reader),
+            validation_target == backend::ArtifactKind::executable, search.editor_only, project->native_links, archive_provider);
         if (!entry) {
             diagnostics.errors.push_back(entry.error());
             return finish(CompilationStatus::diagnostics_error);
         }
         application_entry = *entry;
     }
-    if (native_test_target) {
+    if (native_test_target && (!search.editor_only || application_entry || !archive_provider.empty() ||
+        validation_target != backend::ArtifactKind::executable)) {
+        const bool static_library = validation_target == backend::ArtifactKind::static_library;
+        if (!application_entry && !archive_provider.empty() && validation_target == backend::ArtifactKind::executable) {
+            application_entry = register_archive_provider(*program, interner, archive_provider);
+        }
         auto installed = install_test_entry(*program, application_entry, native_tests, sources, interner,
-            validation_target == backend::ArtifactKind::shared_library);
+            static_library || validation_target == backend::ArtifactKind::shared_library,
+            static_library ? core::archive_test_symbol(project->library_name) : library_test_entry);
         if (!installed) {
             diagnostics.errors.push_back(installed.error());
             return finish(CompilationStatus::diagnostics_error);
@@ -476,6 +485,9 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         publish_runtime_libraries(output, kind, program->runtime_libraries, result.companions);
     } catch (const std::exception& e) { diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature, SourceSpan{}, e.what());
         return finish(CompilationStatus::diagnostics_error); }
+    if (native_test_target && kind == backend::ArtifactKind::static_library)
+        result.static_test_plan = StaticTestPlan{program->library_name, program->target_triple,
+            program->native_links, program->runtime_libraries};
     result.artifact = output;
     return finish(CompilationStatus::success);
 }

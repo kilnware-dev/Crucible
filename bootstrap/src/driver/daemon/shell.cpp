@@ -6,6 +6,7 @@
 #include "driver/daemon/shell_graph.hpp"
 #include "driver/daemon/mcp/workspace.hpp"
 #include "driver/daemon/editor_inspection.hpp"
+#include "driver/daemon/private_check_image.hpp"
 
 namespace driver::daemon {
 namespace {
@@ -24,15 +25,6 @@ struct ShellDirectory {
         throw std::runtime_error("cannot create private shell scratch directory");
     }
     ~ShellDirectory() { std::error_code ec; std::filesystem::remove_all(path, ec); }
-};
-struct PrivateCheckImage {
-    std::filesystem::path path;
-    ~PrivateCheckImage() {
-        if (!path.empty()) {
-            std::error_code error;
-            std::filesystem::remove(path, error);
-        }
-    }
 };
 
 void publish_artifact(const std::filesystem::path& source, const std::filesystem::path& destination) {
@@ -152,7 +144,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         if (manifest.profile_debug.contains(profile)) {
             fields.push_back("--debug-info"); fields.push_back(manifest.profile_debug.at(profile) ? "true" : "false");
         }
-        if ((target.kind == backend::ArtifactKind::executable || target.kind == backend::ArtifactKind::shared_library) && manifest.profile_tests.contains(profile)) {
+        if ((target.kind == backend::ArtifactKind::executable || frontend::library::is_library(target.kind)) && manifest.profile_tests.contains(profile)) {
             fields.push_back("--tests");
             fields.push_back(manifest.profile_tests.at(profile) ? "true" : "false");
         }
@@ -362,6 +354,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         std::filesystem::path run_path;
         PrivateCheckImage check_image;
         bool inline_run = false, test_run = false, library_test_run = false, check_run = false;
+        bool static_test_run = false;
         // Hold the workspace revision/publication fence through successful
         // process creation, not while waiting for the test process.
         std::unique_lock<std::mutex> check_launch_lock;
@@ -437,7 +430,8 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                     if (!core::native_target_matches(core::resolve_target_triple(manifest.platforms.at(platform).triple)))
                         throw std::runtime_error("cross-target execution is not supported");
                     check_run = test_run = inline_run = true;
-                    library_test_run = manifest.targets.at(target).kind == backend::ArtifactKind::shared_library;
+                    static_test_run = manifest.targets.at(target).kind == backend::ArtifactKind::static_library;
+                    library_test_run = static_test_run || manifest.targets.at(target).kind == backend::ArtifactKind::shared_library;
                     // Explicit test preparation needs the transitive CBI
                     // dependency discovery of a batch operation, including
                     // an external descriptor consuming a local target.
@@ -457,7 +451,13 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                         current.fields[1] != prepared.revision || current.fields[5].empty() ||
                         prepared.artifact.empty())
                         throw std::runtime_error("target inputs changed during check preparation");
-                    if (library_test_run) {
+                    if (static_test_run) {
+                        auto image = request({"static-test-image", target, current.fields[1]});
+                        if (image.fields[0] != "0" || image.fields[5].empty())
+                            throw std::runtime_error("could not link transient static test image");
+                        check_image.path = from_utf8(image.fields[5]);
+                        check_image.directory = check_image.path.parent_path();
+                    } else if (library_test_run) {
                         // The child will load the library after process creation.
                         // Preserve these exact image bytes under a private path
                         // in the same directory, retaining native dependency search.
@@ -488,10 +488,11 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                     if (command == "run") {
                         if (!core::native_target_matches(core::resolve_target_triple(manifest.platforms.at(platform).triple)))
                             throw std::runtime_error("cross-target execution is not supported");
-                        library_test_run = test_run && manifest.targets.at(target).kind == backend::ArtifactKind::shared_library;
+                        static_test_run = test_run && manifest.targets.at(target).kind == backend::ArtifactKind::static_library;
+                        library_test_run = test_run && frontend::library::is_library(manifest.targets.at(target).kind);
                         if (test_run && ((!library_test_run && manifest.targets.at(target).kind != backend::ArtifactKind::executable) ||
                             !manifest.profile_tests.contains(profile) || !manifest.profile_tests.at(profile)))
-                            throw std::runtime_error("test execution requires an executable or shared library target and tests: true in the profile");
+                            throw std::runtime_error("test execution requires an executable or library target and tests: true in the profile");
                         refresh_order();
                         for (const auto& dependency : dependency_order(target)) {
                             if (dependency == target || source_contract(dependency)) continue;
@@ -509,7 +510,15 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                     const auto operation = command == "build" ? "queue-build" : command == "check" ? "queue-check" : command;
                     auto result = request({library_test_run ? "artifact" : operation, target});
                     if (library_test_run && (result.fields[2] != "ready" || result.fields[0] != "0"))
-                        throw std::runtime_error("shared test artifact is not ready; build the target first");
+                        throw std::runtime_error(static_test_run ? "static test artifact is not ready; build the target first" :
+                            "shared test artifact is not ready; build the target first");
+                    if (static_test_run) {
+                        auto image = request({"static-test-image", target, result.fields[1]});
+                        if (image.fields[0] != "0" || image.fields[5].empty())
+                            throw std::runtime_error("could not link transient static test image");
+                        check_image.path = from_utf8(image.fields[5]);
+                        check_image.directory = check_image.path.parent_path();
+                    }
                     if (explicit_waits.contains(target) && result.fields[2] == "cancelled") explicit_waits.erase(target);
                     if (explicit_waits.contains(target) && result.fields[2] == "ready") {
                         if (result.fields[0] == "0" && !result.fields[5].empty()) publish(target, result);
@@ -520,7 +529,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                     if (command == "build" || command == "run") {
                         auto published = publish(target, result);
                         if (result.fields[2] == "ready")active.at(target) = result.fields[1];
-                        if (command == "run")run_path = std::move(published);
+                        if (command == "run")run_path = static_test_run ? check_image.path : std::move(published);
                     }
                 }
             } catch (const std::exception& e) { std::cerr<<"Crucible: "<<e.what() << '\n'; }

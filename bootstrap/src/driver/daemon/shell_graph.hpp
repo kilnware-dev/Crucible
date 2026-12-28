@@ -17,6 +17,7 @@ public:
 
     bool library_target(const std::string& name) const;
     bool source_contract(const std::string& name) const;
+    bool static_tests_enabled(const std::string& name) const;
     void refresh();
     std::vector<std::string> dependency_order(const std::string& target) const;
     void invalidate_revisions() { graph_revisions.clear(); }

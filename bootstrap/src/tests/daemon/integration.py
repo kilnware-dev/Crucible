@@ -225,7 +225,7 @@ fn main(i32 argc, char** argv) -> i32 { return helper::main(); }
             error_offset = len(shell.error())
             disabled = shell.command("run --tests app")
             errors = shell.error()[error_offset:]
-            assert b"test execution requires an executable or shared library target and tests: true" in errors, (disabled, errors)
+            assert b"test execution requires an executable or library target and tests: true" in errors, (disabled, errors)
             assert b"Process exited with code" not in disabled, disabled
             ordinary = shell.command("run --inline app")
             assert b"Process exited with code 7" in ordinary, ordinary

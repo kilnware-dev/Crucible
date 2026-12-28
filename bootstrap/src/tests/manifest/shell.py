@@ -348,6 +348,35 @@ int main(int argc, char **argv) {
             source.write_text("invalid")
             rejected = shell.complete("check", "app")
             assert STATUS.findall(rejected)[-1] == b"Build failed", rejected
+        # Combine the generated archive with a genuine framework-owned CRT
+        # entry. The entry scan must use the generated snapshot, not register
+        # its temporary archive as a persistent file input (which is removed
+        # before coordinator validation and would rebuild forever).
+        manifest = root / "cinnabar.yaml"
+        manifest.write_text(manifest.read_text().replace(
+            "    entry: main.cb\n", "    entry: main.cb\n    link-targets:\n      - startup\n") +
+            "  startup:\n    type: static\n    entry: startup.cb\n")
+        (root / "startup.cb").write_text(
+            'extern "C" fn app_entry(i32 argc, char** argv) -> i32; '
+            'fn invoke(i32 argc, char** argv) -> i32 { return app_entry(argc, argv); } '
+            'fn main(i32 argc, char** argv) -> i32 { return invoke(argc, argv); }')
+        source.write_text("13")
+        main.write_text('include "payload.blob"; import "payload.blob"; ' +
+            body.replace("fn main(", 'extern "C" fn app_entry('))
+        with Shell([str(exe)], cwd=root, timeout=60) as shell:
+            shell.command("trust frontends")
+            built = shell.complete("build", "app")
+            assert STATUS.findall(built)[-1] == b"Build succeeded", built
+            shutil.copy2(executable, copied)
+            assert run_process([str(copied)], cwd=standalone, timeout=10).returncode == 14
+            import re
+            before = shell.command("stats app")
+            again = shell.complete("build", "app")
+            after = shell.command("stats app")
+            assert STATUS.findall(again)[-1] == b"Build succeeded", again
+            assert re.search(rb"artifact_requests=(\d+)", before).group(1) == re.search(
+                rb"artifact_requests=(\d+)", after).group(1), (before, after)
+        print("PASS generated interface with framework-owned native entry and stable captured snapshot")
         print("PASS generated CBI symbols, embedded payload, trust, linkage and input invalidation")
 
 with tempfile.TemporaryDirectory(prefix="crucible-nested-manifest-") as directory:

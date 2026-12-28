@@ -105,6 +105,11 @@ struct CompileRequest {
     std::optional<backend::ArtifactKind> validation_target;
 };
 
+struct StaticTestPlan {
+    std::string library_name, target_triple;
+    std::vector<std::filesystem::path> native_links, runtime_libraries;
+};
+
 struct CompilationResult {
     RevisionID revision{};
     CompilationStatus status{CompilationStatus::input_error};
@@ -125,6 +130,7 @@ struct CompilationResult {
     std::string message;
     std::optional<std::filesystem::path> artifact;
     std::vector<std::filesystem::path> companions;
+    std::optional<StaticTestPlan> static_test_plan;
     CompilationPhaseTimings timings;
     int exit_code() const noexcept {
         switch (status) {

@@ -32,6 +32,7 @@ core::Result<std::vector<NativeTest>> discover_native_tests(const intermediate::
 
 core::Result<void> install_test_entry(intermediate::Program& program,
     intermediate::Function::ID application, const std::vector<NativeTest>& tests,
-    const frontend::SourceFileTable& sources, IdentifierTable& identifiers, bool library = false);
+    const frontend::SourceFileTable& sources, IdentifierTable& identifiers, bool library = false,
+    std::string_view library_symbol = library_test_entry);
 
 } // namespace driver

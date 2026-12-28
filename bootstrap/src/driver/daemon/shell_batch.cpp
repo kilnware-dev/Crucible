@@ -1,6 +1,7 @@
 #include "driver/daemon/detail.hpp"
 #include "driver/daemon/runtime.hpp"
 #include "driver/daemon/shell_batch.hpp"
+#include "driver/daemon/private_check_image.hpp"
 
 namespace driver::daemon {
 
@@ -108,6 +109,21 @@ int run_shell_batch(const Manifest& manifest, const std::optional<std::string>& 
     if (!manifest_snapshot || capture_manifest(manifest) != manifest_snapshot)
         throw std::runtime_error("manifest changed during batch compilation");
     start_profile();
+    if (operation == "check" && graph.static_tests_enabled(selected)) {
+        auto prepared = prepare_shell_target(manifest, manifest_snapshot, selected, "build", graph,
+            request, publish, invalidate_foreign);
+        if (prepared.status != 0) return prepared.status;
+        auto linked = request({"static-test-image", selected, prepared.revision});
+        if (linked.fields[0] != "0" || linked.fields[5].empty()) return print(linked);
+        PrivateCheckImage image;
+        image.path = from_utf8(linked.fields[5]);
+        image.directory = image.path.parent_path();
+        if (!manifest_snapshot || capture_manifest(manifest) != manifest_snapshot)
+            throw std::runtime_error("manifest changed before static checks");
+        const auto code = execute_library_tests(image.path, std::filesystem::absolute(manifest.file).parent_path());
+        std::cout << "[crucible] " << (code == 0 ? "Check passed" : "Check failed") << '\n';
+        return code;
+    }
     return prepare_shell_target(manifest, manifest_snapshot, selected, operation, graph,
         request, publish, invalidate_foreign).status;
 }

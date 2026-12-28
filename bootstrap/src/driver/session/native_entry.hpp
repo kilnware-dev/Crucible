@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/native_entry.hpp"
 #include "frontend/ast/context.hpp"
 #include "frontend/source.hpp"
 #include "intermediate/program.hpp"
@@ -18,7 +19,8 @@ namespace driver {
 // alone is insufficient: COFF import libraries and data symbols cannot supply
 // the executable's native C entry point.
 inline core::Result<usize> archive_main_count(
-    const std::filesystem::path& path, const frontend::SourceFileTable::Reader& reader) {
+    const std::filesystem::path& path, const frontend::SourceFileTable::Reader& reader,
+    std::string* provider = nullptr) {
     auto bytes = reader(path);
     if (!bytes || llvm::identify_magic(llvm::StringRef(*bytes)) != llvm::file_magic::archive)
         return 0;
@@ -34,8 +36,11 @@ inline core::Result<usize> archive_main_count(
     if ((*archive)->isThin()) return 0;
 
     usize count = 0;
+    const auto provider_name = core::archive_entry_symbol(path.stem().string());
+    bool provider_found = false;
     for (const auto& indexed : (*archive)->symbols()) {
-        if (indexed.getName() != "main") continue;
+        const bool provider_symbol = indexed.getName() == provider_name;
+        if (indexed.getName() != "main" && !provider_symbol) continue;
         auto member = indexed.getMember();
         if (!member) return fail(member.takeError());
         auto binary = member->getAsBinary();
@@ -45,16 +50,20 @@ inline core::Result<usize> archive_main_count(
         for (const auto& symbol : object->symbols()) {
             auto name = symbol.getName();
             if (!name) return fail(name.takeError());
-            if (*name != "main") continue;
+            if (*name != indexed.getName()) continue;
             auto flags = symbol.getFlags();
             if (!flags) return fail(flags.takeError());
             auto type = symbol.getType();
             if (!type) return fail(type.takeError());
             using S = llvm::object::BasicSymbolRef;
             if ((*flags & S::SF_Undefined) == 0 && (*flags & S::SF_Global) != 0 &&
-                *type == llvm::object::SymbolRef::ST_Function) ++count;
+                *type == llvm::object::SymbolRef::ST_Function) {
+                if (provider_symbol) provider_found = true;
+                else ++count;
+            }
         }
     }
+    if (provider && count == 1 && provider_found) *provider = provider_name;
     return count;
 }
 
@@ -62,7 +71,7 @@ inline core::Result<intermediate::Function::ID> validate_native_entry(
     const intermediate::Program& program, const frontend::ast::ast_context& context,
     const frontend::SourceFileTable& sources, const IdentifierTable& identifiers,
     const frontend::SourceFileTable::Reader& reader, bool executable, bool editor_only,
-    std::span<const std::filesystem::path> editor_links) {
+    std::span<const std::filesystem::path> editor_links, std::string& provider) {
     const auto fail = [](SourceSpan span, std::string message) -> core::Result<intermediate::Function::ID> {
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, std::move(message)});
     };
@@ -100,7 +109,7 @@ inline core::Result<intermediate::Function::ID> validate_native_entry(
         std::span<const std::filesystem::path>{program.native_links};
     for (const auto& link : links) {
         if (!visited.insert(frontend::SourceFileTable::canonicalize(link)).second) continue;
-        auto count = archive_main_count(link, reader);
+        auto count = archive_main_count(link, reader, &provider);
         if (!count) return std::unexpected(count.error());
         linked_entries += *count;
         if (linked_entries > 1 || (entry && linked_entries))
@@ -118,6 +127,22 @@ inline core::Result<intermediate::Function::ID> validate_native_entry(
         return fail({}, "executable target must define main");
     }
     return entry;
+}
+
+inline intermediate::Function::ID register_archive_provider(intermediate::Program& program,
+    IdentifierTable& identifiers, const std::string& provider) {
+    intermediate::Function entry{};
+    entry.id = intermediate::Function::ID{static_cast<u32>(program.functions.size() + 1)};
+    entry.name = identifiers.intern(provider);
+    entry.native_symbol = provider;
+    entry.function_abi = "\"C\"";
+    entry.external = true;
+    entry.return_type = {program.find_builtin(frontend::Token::Kind::kw_i32)->id};
+    entry.parameters = {{.type = entry.return_type},
+        {.type = {program.find_builtin(frontend::Token::Kind::kw_char)->id, 2}}};
+    const auto id = entry.id;
+    program.functions.push_back(std::move(entry));
+    return id;
 }
 
 } // namespace driver
