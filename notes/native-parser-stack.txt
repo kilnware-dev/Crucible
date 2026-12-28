@@ -1,4 +1,4 @@
-Native parser/checker stack footprint correction (source checkpoint)
+Native parser/checker stack improvement (Linux verified; Windows incomplete)
 
 Keep the existing named parser and checker nesting policies (128), all
 typed diagnostics, original token spans and AST parent allocation order.
@@ -19,4 +19,33 @@ prefix/left-deep accepted; above-limit parser and semantic errors are
 distinguished; right-deep chain accepts below limit, reports semantic
 limit when appropriate and parser resource error beyond syntax limit;
 nested blocks tested below and above their depth threshold.
-Windows native validation and full regression/parity gates still pending.
+The old actual native Windows PE stack reserve was read independently:
+1,048,576 bytes (1 MiB), stack commit 4096 bytes. Native Windows proof
+of the corrected source c488ebc built successfully on the same PE, and
+the existing full checker CLI proof (including the original deep group
+and left-chain cases) passed. The expanded stack_cli.py still crashed
+with 0xC00000FD on a deeply right-nested binary expression. This is not
+a complete Windows stack-safety fix; further explicit worklist design
+is required before release. No successful full Windows stack gate claim.
+
+Exact native Linux source-only check with C ABI bootstrap eb0ccdce SHA256
+c9f7ea446cb9b8de58de5d8c991fa99abb8e91acb8dd7c1b500150efaee7948a passed
+checker 6/6 and parser 10/10 (including arena well-formed/cardinality,
+offsets/precedence and postfix growth), both negative nominal ID
+diagnostics, actual process typed and argv/exit/signal/failure/streams
+proofs, and default plus optional LLVM-provider native builds. All four
+check/LLVM IR/lex/constrained-stack CLI witnesses passed on both variants.
+LLVM parse/verify/cleanup and actual object/link/run exit 42/43 passed.
+Source line and moved lexer generator gates passed. No C++ rebuild.
+
+Exact before 5e8282d and after IR and object for llvm_native.cb were
+byte-identical:
+IR SHA256 3a0836d4bafb1febb1f33efbbf95af29f3e1632420134c2270172b4db316a9a3
+object SHA256 57575dc63918a291589c46b4ff8050879e9340516a6fb4e5ddab60d0064e7512
+Native default binary SHA256
+ac30b3d3ac5d9b87981a787bed32314739a79b892b64476b3a58e8d5ff7f2c1f
+optional LLVM binary SHA256
+51d344ab3f2e2a3f26b6342e389e67edd0c7aeb7e6f193dee04f691bb138fac9.
+The separate additional full arena serialization experiment was
+interrupted by a cloud reset; no independent full-arena serialization
+comparison is claimed beyond the actual parser proof suite.
