@@ -1,0 +1,170 @@
+import <std::vector>;
+import <std::error>;
+import <std::string_view>;
+import "frontend/identifier.cb";
+import "frontend/token.cb";
+import "frontend/lexer.cb";
+
+namespace frontend {
+    export enum class syntax_kind : u08 {
+        translation_unit, source_registration, symbol_import,
+        namespace_declaration, function, parameters, parameter, type,
+        type_part, qualified_name, name_part, block, variable,
+        return_statement, discard_statement, expression_statement, empty_statement,
+        conditional_statement, while_statement, literal, group, call, prefix, postfix, binary
+    }
+
+    // One-based arena identity, independent of the lexer's spelling symbols.
+    export class syntax_node_id {
+      public:
+        fn syntax_node_id() : this.index = 0 {}
+        fn syntax_node_id(usize index) : this.index = index {}
+        fn valid(this) -> bool { return this.index != 0; }
+        fn value(this) -> usize { return this.index; }
+      private:
+        usize index;
+    }
+
+    export class syntax_node {
+        syntax_kind kind;
+        // Half-open original token interval; payload is a one-based token
+        // index (zero if there is no relevant name, literal, type or operator).
+        usize begin;
+        usize end;
+        usize payload;
+        bool exported;
+        syntax_node_id first_child;
+        syntax_node_id last_child;
+        syntax_node_id next_sibling;
+
+        fn syntax_node(
+            syntax_kind kind,
+            usize begin,
+            usize payload,
+            bool exported
+        ) : this.kind = kind, this.begin = begin, this.end = begin,
+            this.payload = payload, this.exported = exported {}
+    }
+
+    export class source_extent {
+        usize offset;
+        usize length;
+
+        fn source_extent(usize offset, usize length)
+            : this.offset = offset, this.length = length {}
+    }
+
+    export enum class parse_error_kind : u08 {
+        lexical, unexpected_token, unexpected_eof, nesting_limit
+    }
+
+    export class parse_error {
+        parse_error_kind reason;
+        token_kind actual;
+        bool has_expected;
+        token_kind expected;
+        source_extent extent;
+
+        fn parse_error(
+            parse_error_kind reason,
+            token_kind actual,
+            bool has_expected,
+            token_kind expected,
+            usize offset,
+            usize length
+        ) : this.reason = reason, this.actual = actual,
+            this.has_expected = has_expected, this.expected = expected,
+            this.extent = source_extent(offset, length) {}
+    }
+
+    // Valid Cinnabar outside the native parser's current slice is not
+    // diagnosed as invalid source. The token identifies the omitted syntax.
+    export class unsupported_syntax {
+        token_kind actual;
+        source_extent extent;
+
+        fn unsupported_syntax(token_kind actual, usize offset, usize length)
+            : this.actual = actual, this.extent = source_extent(offset, length) {}
+    }
+
+    // One owner for token spelling bytes and the structural node arena.
+    // Arena references never survive append; data() borrows the frozen tree.
+    export class parsed_source {
+      public:
+        fn parsed_source(token_buffer tokens) : this.tokens = $tokens {}
+        delete fn parsed_source(parsed_source& source);
+
+        fn root(this) -> syntax_node_id { return syntax_node_id(this.root_index); }
+        fn size(this) -> usize { return this.nodes.size(); }
+        fn data(this) -> syntax_node* { return this.nodes.data(); }
+
+        fn token_count(this) -> usize { return this.tokens.size(); }
+        fn token_data(this) -> token* { return this.tokens.data(); }
+
+        fn spelling(this, identifier<usize> symbol) -> std::string_view {
+            return this.tokens.spelling(symbol);
+        }
+
+        fn node(this, syntax_node_id& id) -> syntax_node& | std::out_of_range {
+            if (!id.valid() || id.value() > this.nodes.size()) {
+                return std::out_of_range(id.value(), this.nodes.size());
+            }
+            return this.nodes.data()[id.value() - 1];
+        }
+
+        fn extent(this, syntax_node_id& id) -> source_extent | std::out_of_range {
+            syntax_node& item = this.node(id) ?? syntax_node&;
+            usize offset = this.tokens.data()[item.begin].offset;
+            if (item.begin == item.end) {
+                return source_extent(offset, 0);
+            }
+            token& last = this.tokens.data()[item.end - 1];
+            return source_extent(offset, last.offset + last.length - offset);
+        }
+
+        // Construction operations are used only by the native parser.
+        // Children must be unattached roots in the same arena.
+        fn append(
+            mut this,
+            syntax_kind kind,
+            usize begin,
+            usize payload,
+            bool exported
+        ) -> syntax_node_id
+            | std::allocation_failure
+            | std::overflow {
+            syntax_node node(kind, begin, payload, exported);
+            @this.nodes.push_back($node) ?? void;
+            return syntax_node_id(this.nodes.size());
+        }
+
+        fn adopt(
+            mut this,
+            syntax_node_id& parent,
+            syntax_node_id& child
+        ) {
+            mut syntax_node* nodes = @this.nodes.data();
+            usize parent_index = parent.value() - 1;
+            if (nodes[parent_index].last_child.valid()) {
+                usize last = nodes[parent_index].last_child.value() - 1;
+                nodes[last].next_sibling = syntax_node_id(child.value());
+            } else {
+                nodes[parent_index].first_child = syntax_node_id(child.value());
+            }
+            nodes[parent_index].last_child = syntax_node_id(child.value());
+        }
+
+        fn finish(mut this, syntax_node_id& id, usize end) {
+            @this.nodes.data()[id.value() - 1].end = end;
+        }
+
+        fn set_root(mut this, syntax_node_id& id) {
+            this.root_index = id.value();
+        }
+
+      private:
+        token_buffer tokens;
+        std::vector<syntax_node> nodes;
+        usize root_index;
+    }
+}

@@ -1,0 +1,4 @@
+fn main(i32 argc, char** argv) -> i32 {
+    discard 1 < 2 < 3;
+    return 0;
+}

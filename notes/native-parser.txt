@@ -1,0 +1,61 @@
+Native structural parser checkpoint
+
+The Cinnabar frontend now has a first structural syntax parser on top of
+the existing native token buffer. This is intentionally separate from the
+portable output changes and not wired into the lexer CLI yet.
+
+The parsed source owns the original token buffer/interner and one contiguous
+arena of structural nodes. Distinct one-based node IDs and child/sibling
+links survive arena growth; intervals are half-open original token indexes
+and payload indexes identify the original operator, literal or name. Byte
+extents come from token offsets, not reconstructed text. The parser is a
+short-lived borrower, never moves an owning member out of a live object,
+and relocates the whole parsed source on success.
+
+The bounded grammar covers source registration versus symbol import,
+namespaces, ordinary functions and prototypes, builtin types and their
+simple qualifiers/suffixes, locals, braces, braced if/else (including
+else-if), braced while, returns, discard and ordinary expressions. Operator
+levels and right-recursive assignment follow the bootstrap grammar;
+relational/equality operators do not chain. Mandatory if/else braces are
+intentional and stricter than the existing bootstrap parser. The parser
+reports lexical/unexpected token/EOF/nesting failures separately from
+recognized but unsupported syntax. Advanced constructs, including templates,
+classes, attributes, member/associated scopes, casts, result dispatch,
+ternary, and named-type ambiguity, are not interpreted. No semantic lookup,
+type checking, IR or code generation is claimed.
+
+The separate test manifest enables native tests; its inert main does not
+invoke tests. The exact 66f56fe bootstrap compiler built the parser against
+the portable-output/proof checkpoint 27baa5f with fresh standard-library
+artifacts. The compiler-owned CRUCIBLE_CHECK=1 launch passed all six
+grouped proofs: ordinary_tree, diagnostic_distinctions, mandatory_branches,
+fixture_parity, offsets_and_precedence and bounded_growth. Ordinary main
+launch exited zero without test output. The whole owner remains valid
+after source destruction and relocation, through arena growth and
+depth-limit/error cleanup.
+
+Independent bootstrap batch checks accepted ordinary.cb and the valid but
+omitted class fixture, rejected the missing semicolon (CAT1003, line 3
+column 1) and chained relation (CAT1003, line 2 column 19), and accepted
+bare_branch.cb. Native proofs check the exact same fixture bytes: missing
+semicolon at offset 53 (}), chained relation at offset 58 (<), bare branch
+at offset 66 (return), and omitted class at offset 0 on the LF checkout.
+The proof independently locates expected markers in raw bytes, so CRLF
+checkouts remain accurate. Native proofs reject bare if/else intentionally
+because Cinnabar now requires braced branch bodies; the old bootstrap differs.
+A while condition with no body at EOF or closing brace is malformed;
+valid nonbraced while remains outside this parser slice.
+
+Two bootstrap limitations surfaced while compiling the parser: consuming
+reference constructor arguments in both local and expression initialization
+failed at the relocation operand (CAT1006, expression is not an assignable
+location), so the constructor follows the existing by-value whole-owner
+relocation idiom. Returning a narrower result union as a wider union was
+not implicitly accepted; select/propagate each leaf result with ?? instead.
+No bootstrap C++ code or specification was changed.
+
+No native C++ compiler rebuild was needed, and no existing frontend,
+driver, print, specification, or unrelated test file was changed.
+The native lexer CLI remains unchanged; next integrate a parse entry
+after expanding the native grammar and semantic representation.

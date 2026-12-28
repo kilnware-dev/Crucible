@@ -1,0 +1,29 @@
+include <std>;
+import <std::limits>;
+
+namespace helpers {
+    export fn scale(const i32 first, i32 second) -> i32 {
+        return first * second;
+    }
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    i32 value = helpers::scale(2, 3) + 4 * (argc - 1);
+    var result = value;
+    if (result > 1) {
+        result = result - 2;
+    } else if (result == 1) {
+        result = 1;
+    } else {
+        result = 0;
+    }
+    while (result > 0) {
+        result -= 1;
+    }
+    {
+        i32 local = 8;
+        discard local;
+    }
+    ;
+    return result;
+}

@@ -1,0 +1,322 @@
+include <std>;
+include "../../../src/frontend/identifier.cb";
+include "../../../src/frontend/token.cb";
+include "../../../src/frontend/operator_trie.cb";
+include "../../../src/frontend/keywords.cb";
+include "../../../src/frontend/string_interner.cb";
+include "../../../src/frontend/lexer.cb";
+include "../../../src/frontend/syntax.cb";
+include "../../../src/frontend/parser.cb";
+include "../../../src/driver/source.cb";
+
+import <std>;
+import "frontend/token.cb";
+import "frontend/syntax.cb";
+import "frontend/parser.cb";
+import "driver/source.cb";
+
+using node_id = frontend::syntax_node_id;
+
+fn child(frontend::parsed_source& tree, node_id& parent, usize index) -> node_id {
+    if (!parent.valid()) {
+        return node_id();
+    }
+    node_id result(tree.data()[parent.value() - 1].first_child.value());
+    while (index != 0 && result.valid()) {
+        result = node_id(tree.data()[result.value() - 1].next_sibling.value());
+        --index;
+    }
+    return $result;
+}
+
+fn is_kind(frontend::parsed_source& tree, node_id& id, frontend::syntax_kind expected) -> bool {
+    return id.valid() && tree.data()[id.value() - 1].kind == expected;
+}
+
+fn operation(frontend::parsed_source& tree, node_id& id, frontend::token_kind expected) -> bool {
+    if (!is_kind(tree, id, frontend::syntax_kind::binary)) {
+        return false;
+    }
+    usize payload = tree.data()[id.value() - 1].payload;
+    return payload != 0 && tree.token_data()[payload - 1].kind == expected;
+}
+
+fn well_formed(frontend::parsed_source& tree) -> bool {
+    std::vector<usize> incoming;
+    @incoming.resize(tree.size()) ?? { case void: yield; default: return false; };
+    for (usize index = 0; index < tree.size(); ++index) {
+        frontend::syntax_node& node = tree.data()[index];
+        if (node.begin > node.end || node.end >= tree.token_count()
+            || (node.payload != 0 && (node.payload <= node.begin || node.payload > node.end))) {
+            return false;
+        }
+        node_id next(node.first_child.value());
+        usize last = 0;
+        usize count = 0;
+        while (next.valid()) {
+            if (next.value() > tree.size() || ++count > tree.size()) {
+                return false;
+            }
+            frontend::syntax_node& item = tree.data()[next.value() - 1];
+            if (item.begin < node.begin || item.end > node.end) {
+                return false;
+            }
+            @incoming.data()[next.value() - 1] += 1;
+            last = next.value();
+            next = node_id(item.next_sibling.value());
+        }
+        if (last != node.last_child.value()) {
+            return false;
+        }
+    }
+    node_id root = tree.root();
+    if (!is_kind(tree, root, frontend::syntax_kind::translation_unit)) {
+        return false;
+    }
+    for (usize index = 0; index < incoming.size(); ++index) {
+        usize expected = 1;
+        if (index + 1 == root.value()) {
+            expected = 0;
+        }
+        if (incoming.data()[index] != expected) {
+            return false;
+        }
+    }
+    return true;
+}
+
+#["test"]
+fn ordinary_tree() -> bool {
+    std::string source = read_source("fixtures/ordinary.cb") ?? {
+        case std::string value: yield $value;
+        default: return false;
+    };
+    frontend::parsed_source tree = frontend::parse(source) ?? {
+        case frontend::parsed_source result: yield $result;
+        default: return false;
+    };
+    discard $source;
+    frontend::parsed_source moved = $tree;
+    if (!well_formed(moved)) {
+        return false;
+    }
+    node_id root = moved.root();
+    node_id registration = child(moved, root, 0);
+    node_id imported = child(moved, root, 1);
+    node_id space = child(moved, root, 2);
+    node_id entry = child(moved, root, 3);
+    if (!is_kind(moved, registration, frontend::syntax_kind::source_registration)
+        || !is_kind(moved, imported, frontend::syntax_kind::symbol_import)
+        || !is_kind(moved, space, frontend::syntax_kind::namespace_declaration)
+        || !is_kind(moved, entry, frontend::syntax_kind::function)) {
+        return false;
+    }
+    node_id function_name = child(moved, entry, 0);
+    node_id name_part = child(moved, function_name, 0);
+    usize name_token = moved.data()[name_part.value() - 1].payload;
+    if (!moved.spelling(moved.token_data()[name_token - 1].symbol).equals("main")) {
+        return false;
+    }
+
+    node_id body = child(moved, entry, 3);
+    node_id variable = child(moved, body, 0);
+    node_id plus = child(moved, variable, 2);
+    node_id call = child(moved, plus, 0);
+    node_id product = child(moved, plus, 1);
+    node_id group = child(moved, product, 1);
+    if (!operation(moved, plus, frontend::token_kind::punc_plus)
+        || !is_kind(moved, call, frontend::syntax_kind::call)
+        || !operation(moved, product, frontend::token_kind::punc_star)
+        || !is_kind(moved, group, frontend::syntax_kind::group)) {
+        return false;
+    }
+    node_id branch = child(moved, body, 2);
+    node_id alternative = child(moved, branch, 2);
+    node_id then_body = child(moved, branch, 1);
+    node_id loop = child(moved, body, 3);
+    node_id nested = child(moved, body, 4);
+    node_id empty = child(moved, body, 5);
+    node_id returned = child(moved, body, 6);
+    return is_kind(moved, branch, frontend::syntax_kind::conditional_statement)
+        && is_kind(moved, then_body, frontend::syntax_kind::block)
+        && is_kind(moved, alternative, frontend::syntax_kind::conditional_statement)
+        && is_kind(moved, loop, frontend::syntax_kind::while_statement)
+        && is_kind(moved, nested, frontend::syntax_kind::block)
+        && is_kind(moved, empty, frontend::syntax_kind::empty_statement)
+        && is_kind(moved, returned, frontend::syntax_kind::return_statement);
+}
+
+fn expected_error(
+    std::string_view source,
+    frontend::parse_error_kind reason,
+    frontend::token_kind actual,
+    frontend::token_kind expected
+) -> bool {
+    frontend::parse(source) ?? {
+        case frontend::parse_error failure:
+            return failure.reason == reason && failure.actual == actual
+                && failure.has_expected && failure.expected == expected;
+        default: return false;
+    };
+}
+
+fn omitted(std::string_view source, frontend::token_kind actual) -> bool {
+    frontend::parse(source) ?? {
+        case frontend::unsupported_syntax result: return result.actual == actual;
+        default: return false;
+    };
+}
+
+#["test"]
+fn diagnostic_distinctions() -> bool {
+    if (!expected_error("fn f() { return 1 }", frontend::parse_error_kind::unexpected_token,
+        frontend::token_kind::punc_rbrace, frontend::token_kind::punc_semicolon)) {
+        return false;
+    }
+    if (!expected_error("fn f() { return;", frontend::parse_error_kind::unexpected_eof,
+        frontend::token_kind::end_of_file, frontend::token_kind::punc_rbrace)) {
+        return false;
+    }
+    if (!expected_error("fn f() { discard a < b < c; }", frontend::parse_error_kind::unexpected_token,
+        frontend::token_kind::punc_lchevron, frontend::token_kind::punc_semicolon)) {
+        return false;
+    }
+    if (!expected_error("fn f() { while (true)", frontend::parse_error_kind::unexpected_eof,
+            frontend::token_kind::end_of_file, frontend::token_kind::punc_lbrace)
+        || !expected_error("fn f() { while (true) }", frontend::parse_error_kind::unexpected_token,
+            frontend::token_kind::punc_rbrace, frontend::token_kind::punc_lbrace)) {
+        return false;
+    }
+    if (!omitted("class Marker {}", frontend::token_kind::kw_class)
+        || !omitted("template<typename value_t> fn f(value_t x) {}", frontend::token_kind::kw_template)
+        || !omitted("fn f() { return value ?? i32; }", frontend::token_kind::punc_questionquestion)
+        || !omitted("fn f() { return a ? b : c; }", frontend::token_kind::punc_question)
+        || !omitted("fn f() { guard() {} }", frontend::token_kind::punc_lbrace)
+        || !omitted("fn f() { T value; }", frontend::token_kind::identifier)) {
+        return false;
+    }
+    frontend::parse(std::string_view(" \r\n\0", 4)) ?? {
+        case frontend::parse_error failure:
+            return failure.reason == frontend::parse_error_kind::lexical
+                && failure.extent.offset == 3 && failure.extent.length == 1;
+        default: return false;
+    };
+}
+
+#["test"]
+fn mandatory_branches() -> bool {
+    return expected_error("fn f() { if (true) return; }", frontend::parse_error_kind::unexpected_token,
+            frontend::token_kind::kw_return, frontend::token_kind::punc_lbrace)
+        && expected_error("fn f() { if (true) {} else return; }", frontend::parse_error_kind::unexpected_token,
+            frontend::token_kind::kw_return, frontend::token_kind::punc_lbrace);
+}
+
+fn fixture_error(
+    std::string_view path,
+    std::string_view marker,
+    frontend::token_kind actual,
+    frontend::token_kind expected,
+    usize length
+) -> bool {
+    std::string source = read_source(path) ?? {
+        case std::string value: yield $value;
+        default: return false;
+    };
+    // Locate the known token independently in the exact source bytes;
+    // LF/CRLF checkout differences cannot invalidate byte coordinates.
+    std::string_view view = source;
+    usize offset = view.find(marker);
+    if (offset == usize::max) {
+        return false;
+    }
+    frontend::parse(view) ?? {
+        case frontend::parse_error failure:
+            return failure.reason == frontend::parse_error_kind::unexpected_token
+                && failure.actual == actual && failure.has_expected && failure.expected == expected
+                && failure.extent.offset == offset && failure.extent.length == length;
+        default: return false;
+    };
+}
+
+#["test"]
+fn fixture_parity() -> bool {
+    if (!fixture_error("fixtures/missing_semicolon.cb", "}", frontend::token_kind::punc_rbrace,
+            frontend::token_kind::punc_semicolon, 1)
+        || !fixture_error("fixtures/relational_chain.cb", "< 3", frontend::token_kind::punc_lchevron,
+            frontend::token_kind::punc_semicolon, 1)
+        || !fixture_error("fixtures/bare_branch.cb", "return 0", frontend::token_kind::kw_return,
+            frontend::token_kind::punc_lbrace, 6)) {
+        return false;
+    }
+    std::string source = read_source("fixtures/omitted_feature.cb") ?? {
+        case std::string value: yield $value;
+        default: return false;
+    };
+    frontend::parse(source) ?? {
+        case frontend::unsupported_syntax result:
+            return result.actual == frontend::token_kind::kw_class
+                && result.extent.offset == 0 && result.extent.length == 5;
+        default: return false;
+    };
+}
+
+#["test"]
+fn offsets_and_precedence() -> bool {
+    std::string_view source("// ä\r\nfn f() { a = b = 1 + 2 * 3; }");
+    frontend::parsed_source tree = frontend::parse(source) ?? {
+        case frontend::parsed_source result: yield $result;
+        default: return false;
+    };
+    node_id root = tree.root();
+    node_id function = child(tree, root, 0);
+    frontend::source_extent extent = tree.extent(function) ?? { case frontend::source_extent value: yield $value; default: return false; };
+    if (extent.offset != 7 || extent.offset + extent.length != source.size() || !well_formed(tree)) {
+        return false;
+    }
+    node_id block = child(tree, function, 2);
+    node_id statement = child(tree, block, 0);
+    node_id expression = child(tree, statement, 0);
+    node_id right = child(tree, expression, 1);
+    node_id addition = child(tree, right, 1);
+    node_id product = child(tree, addition, 1);
+    return operation(tree, expression, frontend::token_kind::punc_equal)
+        && operation(tree, right, frontend::token_kind::punc_equal)
+        && operation(tree, addition, frontend::token_kind::punc_plus)
+        && operation(tree, product, frontend::token_kind::punc_star);
+}
+
+#["test"]
+fn bounded_growth() -> bool {
+    std::string flat;
+    @flat.append("fn f() {") ?? { case void: yield; default: return false; };
+    for (usize i = 0; i < 400; ++i) {
+        @flat.append(";") ?? { case void: yield; default: return false; };
+    }
+    @flat.append("}") ?? { case void: yield; default: return false; };
+    frontend::parsed_source tree = frontend::parse(flat) ?? {
+        case frontend::parsed_source value: yield $value;
+        default: return false;
+    };
+    if (tree.size() < 400 || !well_formed(tree)) {
+        return false;
+    }
+
+    std::string deep;
+    @deep.append("fn f() { return ") ?? { case void: yield; default: return false; };
+    for (usize i = 0; i < 200; ++i) {
+        @deep.append("(") ?? { case void: yield; default: return false; };
+    }
+    @deep.append("1") ?? { case void: yield; default: return false; };
+    for (usize i = 0; i < 200; ++i) {
+        @deep.append(")") ?? { case void: yield; default: return false; };
+    }
+    @deep.append("; }") ?? { case void: yield; default: return false; };
+    frontend::parse(deep) ?? {
+        case frontend::parse_error failure: return failure.reason == frontend::parse_error_kind::nesting_limit;
+        default: return false;
+    };
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    return 0;
+}

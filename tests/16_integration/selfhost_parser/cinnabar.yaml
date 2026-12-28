@@ -1,0 +1,49 @@
+version: "2026.12"
+project:
+  name: NativeParserProof
+defaults:
+  platform: host
+  profile: checks
+platforms:
+  host:
+    triple: host
+    inherit-target-types: true
+  linux:
+    triple: x86_64-unknown-linux-gnu
+    types:
+      - std::platform::Linux
+  windows:
+    triple: x86_64-pc-windows-msvc
+    types:
+      - std::platform::Windows
+profiles:
+  checks:
+    optimization: O0
+    tests: true
+targets:
+  clib:
+    type: interface
+    entry: ../../../libs/clib/main.cb
+  std:
+    type: static
+    entry: ../../../libs/std/main.cb
+  parser_proof:
+    type: executable
+    entry: main.cb
+    source-paths:
+      - ../../../src
+  ordinary:
+    type: executable
+    entry: fixtures/ordinary.cb
+  missing_semicolon:
+    type: executable
+    entry: fixtures/missing_semicolon.cb
+  omitted_feature:
+    type: executable
+    entry: fixtures/omitted_feature.cb
+  relational_chain:
+    type: executable
+    entry: fixtures/relational_chain.cb
+  bare_branch:
+    type: executable
+    entry: fixtures/bare_branch.cb
