@@ -11,7 +11,7 @@ fn inspect() {
     discard a.b++;
     discard @holder.field.write(42);
     discard foo().field[index].call();
-    discard @implicit();
+    discard @direct_method();
     discard @make().field.update();
     discard (*fnptr)(1);
 }

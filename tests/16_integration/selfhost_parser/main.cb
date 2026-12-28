@@ -317,14 +317,11 @@ fn bounded_growth() -> bool {
     };
 }
 
-using node_kind = frontend::syntax_kind;
-using token_kind = frontend::token_kind;
-
 fn payload(
     frontend::parsed_source& tree,
     node_id& id,
-    node_kind kind,
-    token_kind expected
+    frontend::syntax_kind kind,
+    frontend::token_kind expected
 ) -> bool {
     if (!is_kind(tree, id, kind)) {
         return false;
@@ -355,7 +352,7 @@ fn operand(
     usize index
 ) -> node_id {
     node_id statement = child(tree, block, index);
-    if (!is_kind(tree, statement, node_kind::discard_statement)) {
+    if (!is_kind(tree, statement, frontend::syntax_kind::discard_statement)) {
         return node_id();
     }
     return child(tree, statement, 0);
@@ -385,12 +382,12 @@ fn postfix_shapes() -> bool {
     node_id bar = child(tree, first, 0);
     node_id bar_access = child(tree, bar, 0);
     node_id owner = child(tree, bar_access, 0);
-    if (!is_kind(tree, chain, node_kind::call)
-        || !payload(tree, baz, node_kind::member_access, token_kind::punc_dot)
-        || !payload(tree, first, node_kind::marked_call, token_kind::punc_at)
-        || !is_kind(tree, bar, node_kind::call)
-        || !payload(tree, bar_access, node_kind::member_access, token_kind::punc_dot)
-        || !is_kind(tree, owner, node_kind::qualified_name)
+    if (!is_kind(tree, chain, frontend::syntax_kind::call)
+        || !payload(tree, baz, frontend::syntax_kind::member_access, frontend::token_kind::punc_dot)
+        || !payload(tree, first, frontend::syntax_kind::marked_call, frontend::token_kind::punc_at)
+        || !is_kind(tree, bar, frontend::syntax_kind::call)
+        || !payload(tree, bar_access, frontend::syntax_kind::member_access, frontend::token_kind::punc_dot)
+        || !is_kind(tree, owner, frontend::syntax_kind::qualified_name)
         || !extent_is(tree, first, source, "@foo.bar()")
         || !extent_is(tree, chain, source, "@foo.bar().baz()")) {
         return false;
@@ -402,11 +399,11 @@ fn postfix_shapes() -> bool {
     node_id indexed = child(tree, update_access, 0);
     node_id item = child(tree, indexed, 0);
     node_id index = child(tree, indexed, 1);
-    if (!payload(tree, update, node_kind::marked_call, token_kind::punc_at)
-        || !is_kind(tree, update_call, node_kind::call)
-        || !payload(tree, indexed, node_kind::subscript, token_kind::punc_lbracket)
-        || !is_kind(tree, item, node_kind::qualified_name)
-        || !is_kind(tree, index, node_kind::qualified_name)) {
+    if (!payload(tree, update, frontend::syntax_kind::marked_call, frontend::token_kind::punc_at)
+        || !is_kind(tree, update_call, frontend::syntax_kind::call)
+        || !payload(tree, indexed, frontend::syntax_kind::subscript, frontend::token_kind::punc_lbracket)
+        || !is_kind(tree, item, frontend::syntax_kind::qualified_name)
+        || !is_kind(tree, index, frontend::syntax_kind::qualified_name)) {
         return false;
     }
 
@@ -415,10 +412,10 @@ fn postfix_shapes() -> bool {
     node_id arrow = child(tree, append_call, 0);
     node_id field = child(tree, arrow, 0);
     node_id self = child(tree, field, 0);
-    if (!payload(tree, append, node_kind::marked_call, token_kind::punc_at)
-        || !payload(tree, arrow, node_kind::member_access, token_kind::punc_arrow)
-        || !payload(tree, field, node_kind::member_access, token_kind::punc_dot)
-        || !payload(tree, self, node_kind::this_expression, token_kind::kw_this)) {
+    if (!payload(tree, append, frontend::syntax_kind::marked_call, frontend::token_kind::punc_at)
+        || !payload(tree, arrow, frontend::syntax_kind::member_access, frontend::token_kind::punc_arrow)
+        || !payload(tree, field, frontend::syntax_kind::member_access, frontend::token_kind::punc_dot)
+        || !payload(tree, self, frontend::syntax_kind::this_expression, frontend::token_kind::kw_this)) {
         return false;
     }
 
@@ -426,10 +423,10 @@ fn postfix_shapes() -> bool {
     node_id source_call = child(tree, subscript, 0);
     node_id position = child(tree, subscript, 1);
     node_id position_self = child(tree, position, 0);
-    if (!payload(tree, subscript, node_kind::subscript, token_kind::punc_lbracket)
-        || !is_kind(tree, source_call, node_kind::call)
-        || !payload(tree, position, node_kind::member_access, token_kind::punc_dot)
-        || !payload(tree, position_self, node_kind::this_expression, token_kind::kw_this)) {
+    if (!payload(tree, subscript, frontend::syntax_kind::subscript, frontend::token_kind::punc_lbracket)
+        || !is_kind(tree, source_call, frontend::syntax_kind::call)
+        || !payload(tree, position, frontend::syntax_kind::member_access, frontend::token_kind::punc_dot)
+        || !payload(tree, position_self, frontend::syntax_kind::this_expression, frontend::token_kind::kw_this)) {
         return false;
     }
 
@@ -444,17 +441,17 @@ fn postfix_shapes() -> bool {
     node_id addressed = child(tree, address, 0);
     node_id increment = operand(tree, block, 9);
     node_id incremented = child(tree, increment, 0);
-    if (!is_kind(tree, modify, node_kind::call)
-        || !payload(tree, argument, node_kind::prefix, token_kind::punc_at)
-        || !payload(tree, grouped, node_kind::prefix, token_kind::punc_at)
-        || !is_kind(tree, group, node_kind::group)
-        || !payload(tree, relocation, node_kind::prefix, token_kind::punc_dollar)
-        || !payload(tree, relocated, node_kind::member_access, token_kind::punc_dot)
-        || !payload(tree, dereference, node_kind::prefix, token_kind::punc_star)
-        || !payload(tree, address, node_kind::prefix, token_kind::punc_ampersand)
-        || !payload(tree, addressed, node_kind::subscript, token_kind::punc_lbracket)
-        || !payload(tree, increment, node_kind::postfix, token_kind::punc_plusplus)
-        || !payload(tree, incremented, node_kind::member_access, token_kind::punc_dot)) {
+    if (!is_kind(tree, modify, frontend::syntax_kind::call)
+        || !payload(tree, argument, frontend::syntax_kind::prefix, frontend::token_kind::punc_at)
+        || !payload(tree, grouped, frontend::syntax_kind::prefix, frontend::token_kind::punc_at)
+        || !is_kind(tree, group, frontend::syntax_kind::group)
+        || !payload(tree, relocation, frontend::syntax_kind::prefix, frontend::token_kind::punc_dollar)
+        || !payload(tree, relocated, frontend::syntax_kind::member_access, frontend::token_kind::punc_dot)
+        || !payload(tree, dereference, frontend::syntax_kind::prefix, frontend::token_kind::punc_star)
+        || !payload(tree, address, frontend::syntax_kind::prefix, frontend::token_kind::punc_ampersand)
+        || !payload(tree, addressed, frontend::syntax_kind::subscript, frontend::token_kind::punc_lbracket)
+        || !payload(tree, increment, frontend::syntax_kind::postfix, frontend::token_kind::punc_plusplus)
+        || !payload(tree, incremented, frontend::syntax_kind::member_access, frontend::token_kind::punc_dot)) {
         return false;
     }
 
@@ -464,24 +461,24 @@ fn postfix_shapes() -> bool {
     node_id mixed = operand(tree, block, 11);
     node_id mixed_access = child(tree, mixed, 0);
     node_id mixed_index = child(tree, mixed_access, 0);
-    node_id implicit = operand(tree, block, 12);
-    node_id implicit_call = child(tree, implicit, 0);
+    node_id direct = operand(tree, block, 12);
+    node_id implicit_call = child(tree, direct, 0);
     node_id implicit_name = child(tree, implicit_call, 0);
     node_id pending = operand(tree, block, 13);
     node_id pending_call = child(tree, pending, 0);
     node_id indirect = operand(tree, block, 14);
     node_id indirect_group = child(tree, indirect, 0);
-    return payload(tree, write, node_kind::marked_call, token_kind::punc_at)
-        && payload(tree, write_argument, node_kind::literal, token_kind::number_literal)
-        && is_kind(tree, mixed, node_kind::call)
-        && payload(tree, mixed_index, node_kind::subscript, token_kind::punc_lbracket)
-        && payload(tree, implicit, node_kind::marked_call, token_kind::punc_at)
-        && is_kind(tree, implicit_name, node_kind::qualified_name)
-        && payload(tree, pending, node_kind::marked_call, token_kind::punc_at)
-        && is_kind(tree, pending_call, node_kind::call)
+    return payload(tree, write, frontend::syntax_kind::marked_call, frontend::token_kind::punc_at)
+        && payload(tree, write_argument, frontend::syntax_kind::literal, frontend::token_kind::number_literal)
+        && is_kind(tree, mixed, frontend::syntax_kind::call)
+        && payload(tree, mixed_index, frontend::syntax_kind::subscript, frontend::token_kind::punc_lbracket)
+        && payload(tree, direct, frontend::syntax_kind::marked_call, frontend::token_kind::punc_at)
+        && is_kind(tree, implicit_name, frontend::syntax_kind::qualified_name)
+        && payload(tree, pending, frontend::syntax_kind::marked_call, frontend::token_kind::punc_at)
+        && is_kind(tree, pending_call, frontend::syntax_kind::call)
         && extent_is(tree, pending, source, "@make().field.update()")
-        && is_kind(tree, indirect, node_kind::call)
-        && is_kind(tree, indirect_group, node_kind::group);
+        && is_kind(tree, indirect, frontend::syntax_kind::call)
+        && is_kind(tree, indirect_group, frontend::syntax_kind::group);
 }
 
 #["test"]
@@ -509,27 +506,27 @@ fn postfix_native_slice() -> bool {
 
 #["test"]
 fn postfix_diagnostics() -> bool {
-    if (!fixture_error("fixtures/missing_member.cb", ";", token_kind::punc_semicolon,
-            token_kind::identifier, 1)
-        || !fixture_error("fixtures/missing_subscript_end.cb", ";", token_kind::punc_semicolon,
-            token_kind::punc_rbracket, 1)
+    if (!fixture_error("fixtures/missing_member.cb", ";", frontend::token_kind::punc_semicolon,
+            frontend::token_kind::identifier, 1)
+        || !fixture_error("fixtures/missing_subscript_end.cb", ";", frontend::token_kind::punc_semicolon,
+            frontend::token_kind::punc_rbracket, 1)
         || !expected_error("fn f() { discard a->", frontend::parse_error_kind::unexpected_eof,
-            token_kind::end_of_file, token_kind::identifier)
-        || !omitted("fn f() { discard obj.Base::field; }", token_kind::punc_coloncolon)
-        || !omitted("fn f() { discard obj.operator+(); }", token_kind::kw_operator)
-        || !omitted("fn f() { discard obj.~Type(); }", token_kind::punc_tilde)
-        || !omitted("fn f() { discard obj.method<i32>(); }", token_kind::punc_lchevron)
-        || !omitted("fn f() { discard new Type() @ (ptr); }", token_kind::kw_new)
-        || !omitted("fn f() { discard (i32)value; }", token_kind::punc_lparen)
-        || !omitted("fn f() { discard call() ?? i32; }", token_kind::punc_questionquestion)
-        || !omitted("fn f() { discard obj.method()(); }", token_kind::punc_lparen)) {
+            frontend::token_kind::end_of_file, frontend::token_kind::identifier)
+        || !omitted("fn f() { discard obj.Base::field; }", frontend::token_kind::punc_coloncolon)
+        || !omitted("fn f() { discard obj.operator+(); }", frontend::token_kind::kw_operator)
+        || !omitted("fn f() { discard obj.~Type(); }", frontend::token_kind::punc_tilde)
+        || !omitted("fn f() { discard obj.method<i32>(); }", frontend::token_kind::punc_lchevron)
+        || !omitted("fn f() { discard new Type() @ (ptr); }", frontend::token_kind::kw_new)
+        || !omitted("fn f() { discard (i32)value; }", frontend::token_kind::punc_lparen)
+        || !omitted("fn f() { discard call() ?? i32; }", frontend::token_kind::punc_questionquestion)
+        || !omitted("fn f() { discard obj.method()(); }", frontend::token_kind::punc_lparen)) {
         return false;
     }
     std::string_view empty("fn f() { discard a[]; }");
     frontend::parse(empty) ?? {
         case frontend::parse_error failure:
             return failure.reason == frontend::parse_error_kind::unexpected_token
-                && failure.actual == token_kind::punc_rbracket && !failure.has_expected
+                && failure.actual == frontend::token_kind::punc_rbracket && !failure.has_expected
                 && failure.extent.offset == empty.find("]") && failure.extent.length == 1;
         default: return false;
     };

@@ -1,5 +1,5 @@
-Native postfix parser checkpoint (verification pending)
-========================================================
+Native postfix parser checkpoint
+================================
 
 This is a structural parser slice, not expression semantic checking. Existing
 syntax_kind tags 0..24, one-based arena IDs, source intervals, node layout and
@@ -17,4 +17,40 @@ declarations, templates, casts, new, result dispatch and associated blocks
 remain outside this native syntax slice; unsupported forms are reported as
 such, rather than accepted as an invented grammar. The proof tests use a
 syntax-only fixture and the actual ordinary statement slice of a separately
-bootstrap-compiled typed fixture. Verification is pending.
+bootstrap-compiled typed fixture.
+
+Verification
+------------
+Linux x86_64, exact existing 66f56fe bootstrap compiler (SHA-256
+1e8990ec2561b082dd8f40713f6408d6fc3b324b574f4fc736cf5f2dd5e5a105),
+against d7463c8 project sources and fresh proof artifacts. No C++ rebuild.
+The compiler-owned CRUCIBLE_CHECK=1 launch passed all ten grouped tests:
+ordinary_tree, diagnostic_distinctions, mandatory_branches, fixture_parity,
+offsets_and_precedence, bounded_growth, postfix_shapes, postfix_native_slice,
+postfix_diagnostics, postfix_growth. The inert ordinary parser proof
+application exited zero without calling tests.
+
+The separately bootstrap-compiled postfix_native fixture ran and returned
+zero: the indexed receiver increments its counter once, the pointer accesses
+the written value, the nested field is written, and only the first invocation
+in the chained call is marked. Native structural proof independently parses
+the actual ordinary statement slice of this file. The syntax-only shape test
+asserts tagged nodes, marker placement, source extents and arena ownership
+for the supported chains, including indirect grouped calls, this, @ argument
+and direct markers, dot/arrow, subscripts, relocation and other prefixes.
+Flat 400-suffix-pair growth and nested 200-index depth guard pass.
+
+Independent bootstrap batch checks accepted ordinary, omitted_feature and
+bare_branch (the last remains intentionally rejected by native mandatory
+branches). They rejected missing_semicolon (CAT1003 3:1), relational_chain
+(CAT1003 2:19), missing_member (CAT1001 2:18, expected identifier at ';'),
+and missing_subscript_end (CAT1001 2:19, expected ']' at ';'). Native tests
+check the exact same fixture bytes and expected token ranges; the two new
+semicolon offsets are derived from the source rather than newline assumptions.
+
+Compatibility-only corrections while verifying: use direct qualified enum
+enumerator names (the baseline does not resolve them through a using alias);
+rename a reserved implicit identifier in the proof; explicitly propagate
+the narrower marked-node result before returning the wider node_result.
+No default CLI, lexer, semantic checker, standard library or bootstrap
+changes. This milestone is not Windows verification or full Cinnabar grammar.

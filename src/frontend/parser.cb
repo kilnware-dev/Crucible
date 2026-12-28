@@ -518,7 +518,8 @@ namespace frontend {
                 }
             }
             if (marker != 0) {
-                return @this.marked(syntax_kind::prefix, marker, value);
+                syntax_node_id wrapped = @this.marked(syntax_kind::prefix, marker, value) ?? syntax_node_id;
+                return $wrapped;
             }
             return $value;
         }
