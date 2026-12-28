@@ -569,3 +569,62 @@ TEST_CASE("Editor inspection publishes only accepted exact overlay snapshots") {
     publisher.join();
     REQUIRE_FALSE(wrong.load());
 }
+
+TEST_CASE("Editor coordinator background checks never emit artifacts until explicitly built") {
+    Fixture fixture; fixture.write("main.cb", good);
+    test_emissions = 0;
+    Coordinator coordinator(observer, fixture.root, {}, {core::DiagnosticFormat::json}, {}, false);
+    auto opened = request(coordinator, {"open", "p", fixture.path("main.cb")});
+    REQUIRE(opened.fields[2] == "pending");
+    settle(coordinator);
+    auto checked = request(coordinator, {"check-result", "p"});
+    REQUIRE(checked.fields[0] == "0");
+    REQUIRE(checked.fields[2] == "ready");
+    REQUIRE(checked.fields[5].empty());
+    REQUIRE(checked.fields[7].find("artifact_requests=0") != std::string::npos);
+    REQUIRE(test_emissions == 0);
+
+    auto queued = request(coordinator, {"queue-build", "p"});
+    REQUIRE(queued.fields[2] == "pending");
+    settle(coordinator);
+    auto built = request(coordinator, {"artifact", "p"});
+    REQUIRE(built.fields[0] == "0");
+    REQUIRE_FALSE(built.fields[5].empty());
+    REQUIRE(built.fields[7].find("artifact_requests=1") != std::string::npos);
+    auto original = std::filesystem::u8path(built.fields[5]);
+    REQUIRE(std::filesystem::is_regular_file(original));
+    REQUIRE(test_emissions == 1);
+
+    fixture.write("main.cb", "fn main(i32 argc, char** argv) -> i32 { return 7; }");
+    REQUIRE(request(coordinator, {"artifact", "p"}).fields[2] == "pending");
+    settle(coordinator);
+    checked = request(coordinator, {"check-result", "p"});
+    REQUIRE(checked.fields[0] == "0");
+    REQUIRE(checked.fields[1] != built.fields[1]);
+    REQUIRE(checked.fields[7].find("artifact_requests=1") != std::string::npos);
+    REQUIRE(request(coordinator, {"artifact", "p"}).fields[5].empty());
+    REQUIRE(std::filesystem::is_regular_file(original));
+    REQUIRE(test_emissions == 1);
+
+    fixture.write("main.cb", bad);
+    REQUIRE(request(coordinator, {"artifact", "p"}).fields[2] == "pending");
+    settle(coordinator);
+    checked = request(coordinator, {"check-result", "p"});
+    REQUIRE(checked.fields[0] != "0");
+    REQUIRE(request(coordinator, {"artifact", "p"}).fields[5].empty());
+    REQUIRE(std::filesystem::is_regular_file(original));
+    REQUIRE(test_emissions == 1);
+
+    fixture.write("main.cb", good);
+    REQUIRE(request(coordinator, {"artifact", "p"}).fields[2] == "pending");
+    settle(coordinator);
+    REQUIRE(request(coordinator, {"check-result", "p"}).fields[0] == "0");
+    REQUIRE(test_emissions == 1);
+    REQUIRE(request(coordinator, {"queue-build", "p"}).fields[2] == "pending");
+    settle(coordinator);
+    auto rebuilt = request(coordinator, {"artifact", "p"});
+    REQUIRE(rebuilt.fields[0] == "0");
+    REQUIRE_FALSE(rebuilt.fields[5].empty());
+    REQUIRE(rebuilt.fields[7].find("artifact_requests=2") != std::string::npos);
+    REQUIRE(test_emissions == 2);
+}

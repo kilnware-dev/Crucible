@@ -9,7 +9,7 @@ class Coordinator {
 public:
     Coordinator(ArtifactEmitter emitter, std::filesystem::path artifact_directory, std::filesystem::path installed_provider = {},
                 core::DiagnosticOptions options = {core::DiagnosticFormat::json},
-                std::function<void()> wake = {});
+                std::function<void()> wake = {}, bool automatic_builds = true);
     ~Coordinator();
     bool shutdown() const;
     void tick(std::string_view target = {});
