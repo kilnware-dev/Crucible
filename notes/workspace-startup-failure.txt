@@ -79,3 +79,13 @@ exact executable and CBI bytes/time, the existing LSP flow in editor mode
 including clean explicit dependency build and reconnect, and the actual
 Windows compiler startup console event/failure/dismissal behavior. The
 older helper-only verification is not a full native acceptance result.
+
+Editor explicit LSP builds use a separate strict dependency graph, not the
+background validation graph. Native prerequisite revisions are checked as
+actual current artifacts, the manifest is fenced before publication, and
+a freshly published CBI triggers strict rediscovery. A changed closure
+cancels the asynchronous request instead of continuing incorrectly. The
+editor LSP test includes an external wrapper CBI referencing a stale
+external base archive: a local base source error must reject the build
+rather than link the external base. This does not change ordinary daemon
+build scheduling or existing artifact launch behavior.

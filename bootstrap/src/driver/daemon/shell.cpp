@@ -237,6 +237,16 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
     };
     const auto refresh_order = [&] { graph.refresh(); };
     const auto dependency_order = [&](const std::string& target) { return graph.dependency_order(target); };
+    // Explicit editor builds discover the complete native dependency
+    // closure, including local libraries referenced through external CBIs.
+    // Keep this graph separate from ordinary semantic/background discovery.
+    ShellDependencyGraph editor_build_graph(manifest, coordinator, active, profile, platform, installed_provider, true);
+    const auto lsp_dependency_order = [&](const std::string& target, bool rediscover) {
+        if (automatic_builds) return dependency_order(target);
+        if (rediscover) editor_build_graph.invalidate_revisions();
+        editor_build_graph.refresh();
+        return editor_build_graph.dependency_order(target);
+    };
     const auto start_profile = [&]{
         // Local library targets establish their interfaces before consumers.
         if (core::native_target_matches(core::resolve_target_triple(manifest.platforms.at(platform).triple)) &&
@@ -279,7 +289,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                     run_language_server(file, manifest, selected, profile, platform,
                         core::DiagnosticOptions{core::DiagnosticFormat::json}, *connection, stop, mutex, pending_editor_inputs, enable_mcp ? &inspection : nullptr, manifest_snapshot,
                         versions, target_opened, configuration_changed, build_progress, coordinator, active,
-                        request, open, publish, artifact_destination, library_target, refresh_order, dependency_order);
+                        request, open, publish, artifact_destination, library_target, refresh_order, lsp_dependency_order, !automatic_builds);
                 }
             } catch (const std::exception& e) {
                 std::lock_guard lock(mutex);
