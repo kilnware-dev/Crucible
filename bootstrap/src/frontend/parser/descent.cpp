@@ -331,14 +331,6 @@ class descent {
         if (peek() != K::punc_rparen) {
             do {
                 if (!params.empty()) skip_comma();
-                if (peek() == K::punc_ellipsis) {
-                    if (!allow_c_variadic || params.empty())
-                        fail({}, "C variadic declaration requires a named fixed parameter before ...");
-                    params.push_back(take(K::punc_ellipsis));
-                    if (peek() != K::punc_rparen)
-                        fail({K::punc_rparen}, "C variadic marker must be last");
-                    break;
-                }
                 params.push_back(parameter());
             } while (peek() == K::punc_comma);
         }
@@ -655,6 +647,14 @@ class descent {
         if (peek() != K::punc_rparen) {
             do {
                 if (!params.empty()) skip_comma();
+                if (peek() == K::punc_ellipsis) {
+                    if (!allow_c_variadic || params.empty())
+                        fail({}, "C variadic declaration requires a named fixed parameter before ...");
+                    params.push_back(take(K::punc_ellipsis));
+                    if (peek() != K::punc_rparen)
+                        fail({K::punc_rparen}, "C variadic marker must be last");
+                    break;
+                }
                 params.push_back(parameter());
             } while (peek() == K::punc_comma);
         }
