@@ -6,7 +6,7 @@ import tempfile
 
 executable = Path(sys.argv[1]).resolve()
 fixtures = Path(__file__).resolve().parent / "fixtures"
-missing_mode = b"missing argument: --lex or --check\n"
+missing_mode = b"missing argument: --lex, --check or --emit-llvm\n"
 
 
 def diagnostic(path, source, offset, length, category, detail):

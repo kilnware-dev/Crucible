@@ -1,0 +1,37 @@
+fn main(i32 argc, char** argv) -> i32 {
+    i32 total;
+    i32 n = 0;
+    while (n < 5) {
+        total += twice(n);
+        ++n;
+    }
+    {
+        i32 total = twice(3);
+        total += 4;
+        if (total != 10) { return 95; }
+    }
+    if (total != 20) { return 96; }
+    u08 folded = 200 + 100 - 100;
+    if (!unsigned_order(folded, 1)) { return 97; }
+    if (!signed_order(-1, 1) || narrow_add(-6, 2) != -4) { return 98; }
+    u08 mask = 250;
+    mask ^= 2;
+    if (~mask != 7) { return 99; }
+    if (false && never()) { return 100; }
+    if (!(true || never())) { return 101; }
+    if (!((false || true) && (true || never()))) { return 102; }
+    tidy();
+    return sum_to(6) * 2 + argc - 1;
+}
+
+fn twice(i32 value) -> i32 { return value * 2; }
+fn unsigned_order(u08 high, u08 low) -> bool { return high > low; }
+fn signed_order(i08 low, i08 high) -> bool { return low < high; }
+fn narrow_add(i08 left, i08 right) -> i08 { return left + right; }
+fn tidy() {}
+fn never() -> bool { while (true) {} }
+
+fn sum_to(i32 value) -> i32 {
+    if (value == 0) { return 0; }
+    return sum_to(value - 1) + value;
+}

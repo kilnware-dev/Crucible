@@ -18,7 +18,7 @@ source-paths = ["../../../src"]
 
 [driver]
 source = "driver.cb"
-run = { exit = 2, stdout = "", stderr = "missing argument: --lex or --check\n" }
+run = { exit = 2, stdout = "", stderr = "missing argument: --lex, --check or --emit-llvm\n" }
 basis = "implementation"
 source-paths = ["../../../src"]
 

@@ -4,6 +4,7 @@ import "frontend/syntax.cb";
 import "frontend/parser.cb";
 import "frontend/semantic.cb";
 import "frontend/checker.cb";
+import "backend/llvm.cb";
 import "driver/diagnostic.cb";
 
 fn expected_token(frontend::token_kind value) -> std::string_view {
@@ -167,12 +168,57 @@ fn report_unsupported_semantics(
     report_detail("outside native checker subset: ", unsupported_message(failure.reason)) ?? void;
 }
 
+fn write_llvm(
+    std::string_view path,
+    std::string_view source,
+    frontend::checked_program& program
+) -> i32 {
+    emit_llvm(program) ?? {
+        case std::string module:
+            std::print_text(std::out, std::string_view(module)) ?? { case void: yield; default: return 2; };
+            return 0;
+        case llvm_emission_error failure:
+            std::string_view category = "internal LLVM emission error";
+            std::string_view detail = "inconsistent checked program or unsupported emitter state";
+            i32 status = 2;
+            if (failure.reason == llvm_emission_error_kind::unsupported_operation) {
+                category = "unsupported code generation";
+                detail = "outside native LLVM subset: this runtime operation";
+                status = 3;
+            } else if (failure.reason == llvm_emission_error_kind::unsupported_export) {
+                category = "unsupported code generation";
+                detail = "outside native LLVM subset: exported function";
+                status = 3;
+            } else if (failure.reason == llvm_emission_error_kind::output_limit) {
+                category = "resource limit";
+                detail = "native LLVM output exceeds 16 MiB";
+            }
+            report_source_prefix(path, source, failure.extent.offset, failure.extent.length, category) ?? {
+                case void: yield;
+                default: return 2;
+            };
+            report_detail("", detail) ?? { case void: yield; default: return 2; };
+            return status;
+        case std::allocation_failure failure:
+            report_detail("file: ", path) ?? { case void: yield; default: return 2; };
+            report_number("allocation failed, bytes: ", failure.amount) ?? { case void: yield; default: return 2; };
+            report_number("alignment: ", failure.alignment) ?? { case void: yield; default: return 2; };
+            return 2;
+        case std::overflow failure:
+            report_detail("file: ", path) ?? { case void: yield; default: return 2; };
+            report_number("overflow, attempted amount: ", failure.amount) ?? { case void: yield; default: return 2; };
+            return 2;
+    };
+}
+
+
 // This checks the existing closed single-file executable subset, not the
 // complete language or a target manifest. Unsupported forms do not establish
 // either their validity or invalidity.
-export fn check_source(std::string_view path, std::string_view source) -> i32 {
+export fn check_source(std::string_view path, std::string_view source, bool llvm = false) -> i32 {
     frontend::check_executable(source) ?? {
-        case frontend::checked_program:
+        case frontend::checked_program program:
+            if (llvm) { return write_llvm(path, source, program); }
             return 0;
         case frontend::parse_error failure:
             report_parse_failure(path, source, failure) ?? { case void: yield; default: return 2; };

@@ -1,0 +1,71 @@
+"""Prove native LLVM emission by assembling, verifying, linking and running."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+compiler = Path(sys.argv[1]).resolve()
+fixtures = Path(__file__).resolve().parent / "fixtures"
+
+
+def invoke(path, *args, cwd):
+    return subprocess.run([compiler, *args, path], cwd=cwd,
+                          capture_output=True, timeout=30)
+
+
+with tempfile.TemporaryDirectory() as directory:
+    root = Path(directory)
+    source = (fixtures / "llvm_native.cb").read_bytes()
+    (root / "ordinary.cb").write_bytes(source)
+    checked = invoke("ordinary.cb", "--check", cwd=root)
+    assert (checked.returncode, checked.stdout, checked.stderr) == (0, b"", b""), checked
+    emitted = invoke("ordinary.cb", "--emit-llvm", cwd=root)
+    assert emitted.returncode == 0 and not emitted.stderr and emitted.stdout, emitted
+    again = invoke("ordinary.cb", "--emit-llvm", cwd=root)
+    assert (again.returncode, again.stdout, again.stderr) == (0, emitted.stdout, b""), again
+    assert b"define i32 @main(i32 %p1, ptr %p2)" in emitted.stdout, emitted.stdout
+    assert b"add nsw i8 " in emitted.stdout and b"icmp slt i8 " in emitted.stdout, emitted.stdout
+    assert b"icmp ugt i8 " in emitted.stdout and b"phi i1 " in emitted.stdout, emitted.stdout
+    (root / "ordinary.ll").write_bytes(emitted.stdout)
+    subprocess.run(["llvm-as", "ordinary.ll", "-o", "ordinary.bc"], cwd=root, check=True, timeout=30)
+    subprocess.run(["opt", "-passes=verify", "-disable-output", "ordinary.bc"], cwd=root, check=True, timeout=30)
+    subprocess.run(["llc", "-filetype=obj", "-relocation-model=pic", "ordinary.bc", "-o", "ordinary.o"],
+                   cwd=root, check=True, timeout=30)
+    subprocess.run([os.environ.get("CC", "cc"), "ordinary.o", "-o", "ordinary"], cwd=root, check=True, timeout=30)
+    native = root / "ordinary"
+    for arguments, expected in (([], 42), (["argument"], 43)):
+        actual = subprocess.run([native, *arguments], cwd=root, capture_output=True, timeout=10)
+        assert (actual.returncode, actual.stdout, actual.stderr) == (expected, b"", b""), actual
+
+    # Frontend failure must not emit anything to stdout; preserve the exact
+    # diagnostic from --check instead of passing malformed text to LLVM.
+    (root / "mismatch.cb").write_bytes((fixtures / "type_mismatch.cb").read_bytes())
+    checked = invoke("mismatch.cb", "--check", cwd=root)
+    emitted = invoke("mismatch.cb", "--emit-llvm", cwd=root)
+    assert checked.returncode == 1 and checked.stderr, checked
+    assert (emitted.returncode, emitted.stdout, emitted.stderr) == (1, b"", checked.stderr), emitted
+
+    prefix = b"fn main(i32 argc, char** argv) -> i32 { "
+    cases = (
+        (b"return argc / 2; }", "outside native LLVM subset: this runtime operation"),
+        (b"return 0; discard argc % 2; }", "outside native LLVM subset: this runtime operation"),
+        (b"return 0; } export fn helper() -> i32 { return 1; }",
+         "outside native LLVM subset: exported function"),
+    )
+    for rest, detail in cases:
+        (root / "omitted.cb").write_bytes(prefix + rest)
+        checked = invoke("omitted.cb", "--check", cwd=root)
+        assert (checked.returncode, checked.stdout, checked.stderr) == (0, b"", b""), checked
+        emitted = invoke("omitted.cb", "--emit-llvm", cwd=root)
+        assert emitted.returncode == 3 and not emitted.stdout, emitted
+        assert b": unsupported code generation (byte offset " in emitted.stderr, emitted
+        assert emitted.stderr.endswith(detail.encode() + b"\n"), emitted
+
+    # Contradictory or missing modes fail before publishing IR.
+    contradictory = invoke("ordinary.cb", "--emit-llvm", "--check", cwd=root)
+    assert contradictory.returncode == 2 and not contradictory.stdout and b"conflicting options" in contradictory.stderr
+    missing = subprocess.run([compiler, "--emit-llvm"], cwd=root, capture_output=True, timeout=30)
+    assert (missing.returncode, missing.stdout, missing.stderr) == (2, b"", b"missing argument: source\n"), missing
+
+print("PASS native LLVM CLI (deterministic IR, LLVM verify/link, exit 42/43, invalid and unsupported)")

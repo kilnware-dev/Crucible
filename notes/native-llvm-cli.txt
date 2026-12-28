@@ -1,0 +1,43 @@
+Native LLVM emission CLI (unverified checkpoint)
+
+The self-hosted compiler can request a complete textual LLVM module for the
+closed checked executable subset:
+
+  crucible --emit-llvm program.cb > program.ll
+  llvm-as program.ll -o program.bc
+  opt -passes=verify -disable-output program.bc
+  llc -filetype=obj -relocation-model=pic program.bc -o program.o
+  cc program.o -o program
+
+Unlike the C++ bootstrap, the native frontend has no LLVM C API/CBI binding.
+This emitter uses the already checked semantic owner and textual LLVM
+assembly, not a second type checker or an interpreter. The destination is
+stdout; use explicit shell redirection for a file. Build the whole bounded
+(16 MiB) module in memory before writing it, so validity, unsupported and
+lowering errors publish no partial IR. A stream failure itself can leave
+an accepted prefix. CLI/resource/internal/output failures exit 2, invalid
+source exits 1, unsupported source/code generation exits 3, success exits 0.
+
+The first slice uses fixed signed/unsigned integer widths (8–64 bits), bool,
+void and the unused main argv ABI. The exact checked binding IDs map to
+entry allocas; initialization remains at lexical declaration, including
+loop reentry. Stable function and SSA/block IDs avoid symbol escaping or
+source-name collision. Direct typed calls, forward references, recursion,
+local assignment/increments, scalar arithmetic/bitwise/comparison, branches,
+while and short-circuit logical operations emit ordinary LLVM instructions.
+Signed add/sub/mul carry nsw as the bootstrap does; unsigned do not.
+No runtime overflow safety is claimed. Runtime divide/remainder/shifts and
+exported functions are outside this first code-generation slice, even in
+dead source. Already folded meta operands are emitted as typed constants.
+The driver keeps existing --lex/--check behavior except mode help now
+names --emit-llvm too. No other ABI, CBI, target manifest, full language,
+optimization or debug support is claimed.
+
+The actual process proof assembles/verifies emitted LLVM with LLVM tools,
+links a native executable with cc and requires exit 42 and 43 when invoked
+with different argc. The witness includes recursion, forward calls, mutable
+shadowing/default locals, signed/unsigned narrow operators, nested logical
+CFG and an infinite function that must not run through short-circuit RHS.
+It also verifies deterministic bytes and invalid/unsupported blank stdout.
+Prior --check/--lex process proofs remain applicable. Source and proof
+are currently unbuilt and unrun; this is a WIP, not a verified release.

@@ -5,12 +5,13 @@ import "driver/check.cb";
 
 export fn run(usize argc, char** argv) -> i32 {
     if (argc <= 1 || (argc == 2 && std::string_view(argv[1]).equals("--"))) {
-        report_detail("missing argument: ", "--lex or --check") ?? { case void: yield; default: return 2; };
+        report_detail("missing argument: ", "--lex, --check or --emit-llvm") ?? { case void: yield; default: return 2; };
         return 2;
     }
     std::cli::command<
         std::cli::flag<bool, "--lex", "lex">,
         std::cli::flag<bool, "--check", "check">,
+        std::cli::flag<bool, "--emit-llvm", "llvm">,
         std::cli::positional<std::string_view, "source">
     > cli(argc, argv) ?? {
         case std::error failure:
@@ -34,12 +35,18 @@ export fn run(usize argc, char** argv) -> i32 {
         default: return 2;
     };
 
-    if (!cli.lex && !cli.check) {
-        report_detail("missing argument: ", "--lex or --check") ?? { case void: yield; default: return 2; };
+    if (!cli.lex && !cli.check && !cli.llvm) {
+        report_detail("missing argument: ", "--lex, --check or --emit-llvm") ?? { case void: yield; default: return 2; };
         return 2;
     }
     if (cli.lex && cli.check) {
         report_detail("conflicting options: ", "--lex and --check") ?? { case void: yield; default: return 2; };
+        return 2;
+    }
+    if (cli.llvm && (cli.lex || cli.check)) {
+        report_detail("conflicting options: ", "select exactly one of --lex, --check or --emit-llvm") ?? {
+            case void: yield; default: return 2;
+        };
         return 2;
     }
     std::string_view& path = cli.source;
@@ -76,7 +83,7 @@ export fn run(usize argc, char** argv) -> i32 {
             report_number("overflow, attempted amount: ", failure.amount) ?? { case void: yield; default: return 2; };
             return 2;
     };
-    if (cli.check) { return check_source(path, source); }
+    if (cli.check || cli.llvm) { return check_source(path, source, cli.llvm); }
     dump_tokens(source) ?? {
         case void: yield;
         case lexical_error failure:
