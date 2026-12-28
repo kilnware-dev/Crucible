@@ -1,4 +1,4 @@
-Interactive check target and typed native test outcomes (unverified source checkpoint)
+Interactive check target and typed native test outcomes
 ===============================================================
 
 Interactive check builds and runs the selected native executable/shared
@@ -60,7 +60,50 @@ Integrated exactly the independently staged native parser/checker migration
 from ee5a1c70 (10 parser + 6 checker tests); predicate helpers unchanged.
 Rutile's separate 39-test migration is coordinated before strict release.
 
-UNVERIFIED: no native compiler build/test is claimed for this checkpoint.
-The staged A+B implementation and native parser/checker migration will be
-verified together to avoid unnecessary full bootstrap rebuilds.
-No production main or installed compiler change.
+Linux verification of exact source 6f05c0c
+-------------------------------------------
+Restored and verified the pinned GNU/Linux LLVM 22.1.8 dependency caches.
+One grouped 96/96 native bootstrap build on 66391c0 succeeded; the final
+internal-adapter correction required only one object compile and two
+relinks (3/3). The final compiler SHA256 is
+03627721c12968c036d03c6b52d89242caec19d1cdc187d52ac2ab1299dc329c;
+crucible_test is cb187b4f8beec92f5023ef5bf860827ab13c943e654c2eafddda4ce794148c61.
+Python fixture source parses.
+
+- Native C++ tests: 85/85 pass, 131300 assertions, including the strict
+  test signature rejects, test metadata, and disabled profile pruning.
+- Linux daemon integration cannot start a private IPC endpoint in this
+  sandbox: create daemon socket: Operation not permitted (shell exit 2).
+  No interactive check case ran. The executable/shared launch and ordered
+  preparation witnesses below use the real compiled code without IPC.
+- Exact native Cinnabar executable fixture: semantic batch check succeeds
+  without emitting its executable or executing tests. Native build then
+  normal application exit 7; actual test selector returns 1 for the five
+  intended failures, reports owned_failure, i32, inferred test_failure
+  and distinct_failure<u08:0x01>/<u08:0x02> with declaration locations.
+  The subsequent test passes, witnessing one payload destructor and one
+  templated member destructor before the subsequent test, not a leak or
+  double destruction. Non-test attributes do not run.
+- Exact native shared fixture: native build and internal child launch
+  succeed operationally, return the expected test failure exit 1, and
+  continue to passing tests. ctypes verifies the ordinary answer and
+  mock exports plus the documented library test entry, and absence of
+  old synthetic adapter native exports. The real child loads a private
+  same-directory image copy, remains live while the public image is
+  atomically replaced, and passes its captured_image test after release.
+  This fallback does not verify the interactive shell's snapshot RAII.
+- Exact migrated native self-host: parser_proof builds and passes 10/10;
+  checker_proof builds and passes 6/6; actual test launch exits 0 for each.
+- Existing failure-dispatch conformance with batch/cache: 41/41 pass,
+  including ordinary and raised payload lifetimes and proof witnesses.
+- Focused shared ordered-preparation batch gate: producer wrapper and
+  consumer with external wrapper CBI and local base both build; actual
+  test passes. An invalid local base source causes dependency build
+  failure CAT1006 and status 2; only the local CBI is invalidated,
+  while the stale external CBI remains. Tests do not execute. An empty
+  test set reports No tests discovered and exits 0 (normal app would
+  exit 91).
+
+The final native Windows interactive check/snapshot orchestration gate
+and coordinated Rutile migration verification remain outstanding. No
+production main or installed compiler change.
