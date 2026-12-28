@@ -61,6 +61,28 @@ struct Function {
         Terminator terminator;
     };
 
+    // Instruction-boundary source identities, captured only for opt-in O0 debugging.
+    struct DebugScope {
+        SourceSpan span;
+        usize parent{};
+        usize begin{};
+        usize end{};
+    };
+    struct DebugBinding {
+        IdentifierTable::Symbol name;
+        Type type;
+        Value::ID address;
+        SourceSpan declaration;
+        usize scope{};
+        usize ordinal{};
+        usize parameter{}; // One-based source parameter, zero for locals.
+        usize begin{};
+        std::optional<usize> end;
+        bool excluded{};
+    };
+    std::vector<DebugScope> debug_scopes;
+    std::vector<DebugBinding> debug_bindings;
+
     ID id;
     frontend::ast::Declaration::ID declaration;
     IdentifierTable::Symbol name;

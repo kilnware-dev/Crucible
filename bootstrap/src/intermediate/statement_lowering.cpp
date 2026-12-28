@@ -29,8 +29,12 @@ core::Result<void> ast_lowerer::lower_variable(FunctionBuild& build,
     // Establish the variable (including a selected implicit conversion)
     // before ending the receiving full expression and its temporaries.
     const bool full = build.expression_depth++ == 0;
+    const auto prior_bindings = build.scopes.back().size();
     auto lowered = lower_variable_body(build, variable, span);
     --build.expression_depth;
+    if (lowered && variable.initializer.kind && variable.initializer.index &&
+        !variable.has_constructor_initializer && build.scopes.back().size() == prior_bindings + 1)
+        debug_binding(build, build.scopes.back().back());
     if (lowered && full && !build.expression_temporaries.empty() &&
         build.function.blocks.at(build.current_block.index()).terminator.kind == Function::BasicBlock::Terminator::Kind::None)
         return cleanup_expression_temporaries(build, span, true);
@@ -480,6 +484,23 @@ core::Result<void> ast_lowerer::lower_statement(FunctionBuild& build, frontend::
             build.scopes.emplace_back();
         }
 
+        bool debug_scope = false;
+        if (!root_scope && !build.debug_scope_stack.empty() && build.function.blocks.size() == 1 &&
+            build.debug_scope_stack.back().second + 1 == build.scopes.size() &&
+            build.associated_scopes.empty() && build.meta_expansion_path.empty()) {
+            auto& scopes = build.function.debug_scopes;
+            const auto parent = build.debug_scope_stack.back().first;
+            const auto outer = scopes[parent].span;
+            const auto inner = statement_id.span;
+            if (inner.file == outer.file && inner.offset > outer.offset &&
+                inner.offset + inner.length < outer.offset + outer.length) {
+                const auto index = scopes.size();
+                scopes.push_back({inner, parent, build.function.blocks.front().instructions.size(), 0});
+                build.debug_scope_stack.emplace_back(index, build.scopes.size());
+                debug_scope = true;
+            }
+        }
+
         for (frontend::ast::Statement::ID child : block.statements) {
             if (build.function.blocks.at(build.current_block.index()).terminator.kind !=
                 Function::BasicBlock::Terminator::Kind::None) {
@@ -503,6 +524,11 @@ core::Result<void> ast_lowerer::lower_statement(FunctionBuild& build, frontend::
             }
         }
 
+        if ((root_scope && !build.debug_scope_stack.empty()) || debug_scope) {
+            build.function.debug_scopes[build.debug_scope_stack.back().first].end =
+                build.function.blocks.front().instructions.size();
+            build.debug_scope_stack.pop_back();
+        }
         if (!root_scope) {
             build.scopes.pop_back();
         }

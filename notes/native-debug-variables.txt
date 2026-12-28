@@ -1,0 +1,39 @@
+Native scalar debugger locations (work in progress)
+
+The existing debug: true profile with optimization: O0 enables source variable
+records for a deliberately narrow class of functions. O2 remains line-table-only.
+No new profile setting or runtime instrumentation.
+
+Eligible declarations are ordinary explicitly initialized builtin scalar locals
+(bool, signed/unsigned 8-64-bit integer, f32/f64, ptrdiff/usize) and scalar by-value
+parameters of non-template ordinary functions with a single intermediate basic
+block. Explicit compound statement scopes preserve distinct shadowed identities.
+Reference/pointer/class/array/enum/union bindings, generated helpers, receivers,
+packs, aliases/escaped addresses, relocated identities and unsupported scopes or
+control flow are omitted rather than assigned speculative locations.
+
+The source declaration is identified by function instance, actual marked source
+token span and unique binding ordinal. The backend checks the captured source
+and the complete stack address use graph, then describes an unescaped alloca
+only after successful initialization. DW_OP_deref represents the contents of
+the stack slot (including later assignments), and an explicit undef ends the
+location at the lifetime boundary. No entry-block dbg.declare or runtime writes
+are introduced.
+
+SSA dbg.value experiments lost the location of mutable values across calls;
+actual ELF and PDB inspection motivated stack-backed locations instead.
+Before the cloud environment reset, the stack-backed implementation's actual
+ELF loclists and linked Windows COFF/PDB frame-relative ranges agreed with the
+initial store, assignment and lexical exit instructions, including separate
+outer/inner shadowed locals. LLVM DWARF verification passed. The Windows
+artifact was cross-linked and symbol-checked, not executed on Windows.
+
+This checkpoint reconstructs the implementation and adds regression tests after
+the environment reset. It is not yet rebuilt or retested, and must remain off
+the active tested branch until both native symbol tests and combined regression
+tests pass.
+
+Cloud ptrace is restricted; actual debugger stepping/evaluation and Visual
+Studio Locals/watch UI are not yet verified. Function type signatures, storage
+for additional types, CFG-aware lifetime/range analysis, reference and relocation
+presentation and language-aware watch expressions remain future work.

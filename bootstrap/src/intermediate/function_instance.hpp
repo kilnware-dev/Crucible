@@ -85,6 +85,8 @@ struct FunctionBuild {
     SourceSpan raise_operand{};
     std::unordered_set<Value::ID, Value::ID::Hash> failure_storage;
     std::vector<std::vector<LocalBinding>> scopes;
+    // (AST scope index, semantic scope depth); non-AST scopes are not eligible.
+    std::vector<std::pair<usize, usize>> debug_scope_stack;
     usize lookup_scope_floor{};
     std::unordered_map<IdentifierTable::Symbol, std::vector<IdentifierTable::Symbol>, IdentifierTable::Symbol::Hash> parameter_packs;
     std::unordered_map<Value::ID, Type, Value::ID::Hash> value_types;

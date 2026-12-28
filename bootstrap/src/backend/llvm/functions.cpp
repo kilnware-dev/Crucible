@@ -55,7 +55,8 @@ void llvm_lowerer::initialize_debug() {
     auto first = std::min_element(debug_files.begin(), debug_files.end(),
         [](const auto& a, const auto& b) { return a.first < b.first; });
     debug_unit = debug_builder->createCompileUnit(llvm::dwarf::DW_LANG_C, first->second, "Crucible",
-        program.optimization == "O2", "", 0, "", llvm::DICompileUnit::LineTablesOnly);
+        program.optimization == "O2", "", 0, "",
+        program.optimization == "O0" ? llvm::DICompileUnit::FullDebug : llvm::DICompileUnit::LineTablesOnly);
 }
 
 void llvm_lowerer::begin_debug_function(const intermediate::Function& function, llvm::Function& generated) {
@@ -133,11 +134,143 @@ core::Result<void> llvm_lowerer::lower_function(const intermediate::Function& fu
         }
         order.insert(order.end(), postorder.rbegin(), postorder.rend());
     }
+    // Only single-block source functions have verified identity lifetimes in this milestone.
+    using DebugBinding = intermediate::Function::DebugBinding;
+    using Instruction = intermediate::Function::Instruction;
+    struct VariableLocation {
+        const DebugBinding* binding;
+        llvm::DILocalVariable* variable;
+        llvm::DILocation* location;
+    };
+    std::vector<llvm::DILocalScope*> lexical_scopes;
+    std::vector<VariableLocation> variable_locations;
+    if (debug_function && program.optimization == "O0" && function.blocks.size() == 1 &&
+        !function.debug_scopes.empty() && !function.debug_bindings.empty()) {
+        const auto& instructions = function.blocks.front().instructions;
+        const auto id = function.span.file.index();
+        const auto& raw = *program.debug_sources.at(id).raw;
+        auto line = [&](usize offset) {
+            const auto& lines = debug_lines.at(id);
+            return static_cast<unsigned>(std::upper_bound(lines.begin(), lines.end(), offset) - lines.begin());
+        };
+        auto valid_span = [&](SourceSpan span) {
+            return span.file == function.span.file && span.length && span.offset < raw.size() &&
+                span.length <= raw.size() - span.offset;
+        };
+        // AST spans include trailing whitespace after their last token.
+        // Verify actual compound statements, not synthetic blocks.
+        auto explicit_scope = [&](SourceSpan span) {
+            if (!valid_span(span) || raw[span.offset] != '{') return false;
+            auto last = span.offset + span.length;
+            while (last > span.offset && (raw[last - 1] == ' ' || raw[last - 1] == '\t' ||
+                raw[last - 1] == '\r' || raw[last - 1] == '\n')) --last;
+            return last > span.offset && raw[last - 1] == '}';
+        };
+        lexical_scopes.push_back(explicit_scope(function.debug_scopes.front().span) ? debug_function : nullptr);
+        for (usize index = 1; index < function.debug_scopes.size(); ++index) {
+            const auto& scope = function.debug_scopes[index];
+            if (scope.parent >= lexical_scopes.size() || !lexical_scopes[scope.parent] ||
+                !explicit_scope(scope.span) || scope.begin >= scope.end ||
+                scope.end > instructions.size()) {
+                lexical_scopes.push_back(nullptr);
+                continue;
+            }
+            lexical_scopes.push_back(debug_builder->createLexicalBlock(lexical_scopes[scope.parent],
+                debug_files.at(id), line(scope.span.offset), 0));
+        }
+        for (const auto& binding : function.debug_bindings) {
+            if (binding.excluded || !binding.end || binding.begin >= *binding.end ||
+                *binding.end > instructions.size() || binding.parameter >= 65536 || !valid_span(binding.declaration) ||
+                binding.scope >= lexical_scopes.size() || !lexical_scopes[binding.scope]) continue;
+            const auto& scope = function.debug_scopes[binding.scope];
+            if (binding.begin < scope.begin || *binding.end > scope.end) continue;
+            const auto name = identifiers.find(binding.name);
+            if (raw.substr(binding.declaration.offset, binding.declaration.length) != name) continue;
+            if (!binding.parameter && !(scope.span.offset < binding.declaration.offset &&
+                binding.declaration.offset < scope.span.offset + scope.span.length)) continue;
+            // Direct allocation and loads/stores only. Any use of an address as a
+            // value, including identity conversions or references, excludes it.
+            bool eligible = true, allocated = false;
+            intermediate::Value::ID initial{};
+            for (usize i = 0; i < instructions.size(); ++i) {
+                const auto& instruction = instructions[i];
+                if (instruction.result == binding.address) {
+                    if (allocated || instruction.kind != Instruction::Kind::Allocate || instruction.boolean) {
+                        eligible = false; break;
+                    }
+                    allocated = true;
+                }
+                for (usize argument = 0; argument < instruction.arguments.size(); ++argument) {
+                    if (instruction.arguments[argument] != binding.address) continue;
+                    if (argument != 0 || (instruction.kind != Instruction::Kind::Store &&
+                        instruction.kind != Instruction::Kind::Load) || i >= *binding.end) {
+                        eligible = false; break;
+                    }
+                    if (i < binding.begin) {
+                        if (instruction.kind != Instruction::Kind::Store || initial ||
+                            instruction.arguments.size() != 2 || i + 1 != binding.begin) {
+                            eligible = false; break;
+                        }
+                        initial = instruction.arguments[1];
+                    }
+                }
+                if (!eligible) break;
+            }
+            if (!eligible || !allocated || !initial ||
+                function.blocks.front().terminator.value == binding.address ||
+                function.blocks.front().terminator.condition == binding.address) continue;
+            using K = frontend::Token::Kind;
+            const auto kind = builtin_kind(binding.type);
+            const auto* definition = program.find(binding.type.class_type);
+            const auto type_name = identifiers.find(definition->name);
+            unsigned encoding = llvm::dwarf::DW_ATE_unsigned;
+            if (kind == K::kw_bool) encoding = llvm::dwarf::DW_ATE_boolean;
+            else if (kind == K::kw_f32 || kind == K::kw_f64) encoding = llvm::dwarf::DW_ATE_float;
+            else if (kind == K::kw_i08 || kind == K::kw_i16 || kind == K::kw_i32 ||
+                kind == K::kw_i64 || kind == K::kw_ptrdiff) encoding = llvm::dwarf::DW_ATE_signed;
+            const auto bits = module.getDataLayout().getTypeAllocSizeInBits(lower_type(binding.type)).getFixedValue();
+            auto* type = debug_builder->createBasicType(llvm::StringRef(type_name.data(), type_name.size()), bits, encoding);
+            auto* lexical = lexical_scopes[binding.scope];
+            // The instance, declaration span and binding ordinal identify this
+            // object; distinct nodes must not merge same-line declarations.
+            auto* variable = llvm::DILocalVariable::getDistinct(context, lexical,
+                llvm::StringRef(name.data(), name.size()), debug_files.at(id), line(binding.declaration.offset),
+                type, static_cast<unsigned>(binding.parameter), llvm::DINode::FlagZero, 0, nullptr);
+            variable_locations.push_back({&binding, variable,
+                llvm::DILocation::get(context, line(binding.declaration.offset), 0, lexical)});
+        }
+    }
+
     for (const auto* block_pointer : order) {
         const auto& block = *block_pointer;
         llvm::IRBuilder<> builder {blocks.at(block.id)};
+        auto emit_location = [&](const VariableLocation& variable, llvm::Value* address) {
+            debug_builder->insertDbgValueIntrinsic(address, variable.variable,
+                debug_builder->createExpression({llvm::dwarf::DW_OP_deref}),
+                variable.location, builder.GetInsertBlock());
+        };
+        auto boundary = [&](usize index) {
+            for (const auto& variable : variable_locations) {
+                if (variable.binding->begin == index) emit_location(variable, values.at(variable.binding->address));
+                if (*variable.binding->end == index)
+                    emit_location(variable, llvm::UndefValue::get(builder.getPtrTy()));
+            }
+        };
+        usize instruction_index = 0;
         for (const intermediate::Function::Instruction& instruction : block.instructions) {
+            boundary(instruction_index);
             debug_location(builder, instruction.span, function.span);
+            // Instruction positions, not name lookup, determine the active lexical scope.
+            if (builder.getCurrentDebugLocation() && !lexical_scopes.empty()) {
+                for (usize i = lexical_scopes.size(); i-- > 1;) {
+                    const auto& scope = function.debug_scopes[i];
+                    if (lexical_scopes[i] && scope.begin <= instruction_index && instruction_index < scope.end) {
+                        builder.SetCurrentDebugLocation(llvm::DILocation::get(context,
+                            builder.getCurrentDebugLocation().getLine(), 0, lexical_scopes[i]));
+                        break;
+                    }
+                }
+            }
             auto result = lower_instruction(instruction, builder);
             if (!result) {
                 return std::unexpected(result.error());
@@ -146,7 +279,9 @@ core::Result<void> llvm_lowerer::lower_function(const intermediate::Function& fu
             if (*result != nullptr && !(*result)->getType()->isVoidTy()) {
                 values.emplace(instruction.result, *result);
             }
+            ++instruction_index;
         }
+        boundary(instruction_index);
 
         const auto& terminator = block.terminator;
         debug_location(builder, terminator.span, function.span);

@@ -125,6 +125,7 @@ core::Result<LValue> ast_lowerer::relocate_location(FunctionBuild& build, fronte
     if (location->readonly && (operand.kind == context.expressions.kind<frontend::ast::expr::MemberAccess>() ||
         operand.kind == context.expressions.kind<frontend::ast::expr::Subscript>()))
         return std::unexpected(core::Error {core::ErrorCode::SemanticError, operand.span, "cannot relocate an immutable subobject"});
+    exclude_debug_binding(build, location->address);
     if (operand.kind == context.expressions.kind<frontend::ast::expr::Reference>()) {
         auto name = context.expressions.get<frontend::ast::expr::Reference>(operand).name;
         for (auto scope = build.scopes.rbegin(); scope != build.scopes.rend(); ++scope) {
@@ -913,6 +914,10 @@ core::Result<Value::ID> ast_lowerer::move_object_outcome(FunctionBuild& build, T
 
 core::Result<void> ast_lowerer::destroy_local_binding(FunctionBuild& build, const LocalBinding& binding, SourceSpan span) {
     if (!binding.address || binding.borrowed) return {};
+    if (!build.function.debug_bindings.empty() && build.function.blocks.size() == 1)
+        for (auto& debug : build.function.debug_bindings)
+            if (debug.address == binding.address && !debug.end)
+                debug.end = build.function.blocks.front().instructions.size();
     if (binding.relocated) {
         if (binding.owns_failure_storage) free_failure_storage(build, binding.address, span);
         return {};

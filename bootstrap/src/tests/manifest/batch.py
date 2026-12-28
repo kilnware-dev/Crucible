@@ -152,7 +152,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-batch-debug-") as directory:
             ir = (root / ".build/debug/ir.ll").read_text(encoding="utf-8")
             assert ("DICompileUnit" in ir) == bool(setting), ir
             if setting:
-                assert 'emissionKind: LineTablesOnly' in ir
+                assert ('emissionKind: FullDebug' if optimization == 'O0' else 'emissionKind: LineTablesOnly') in ir
                 assert 'filename: "main.cb"' in ir and 'filename: "helper.cb"' in ir
                 assert hashlib.md5(source).hexdigest() in ir and hashlib.md5(helper).hexdigest() in ir
                 assert 'DILocation(line: 5,' in ir and 'DILocation(line: 2,' in ir, ir
@@ -165,3 +165,131 @@ with tempfile.TemporaryDirectory(prefix="crucible-batch-debug-") as directory:
         result = batch(root, "build", "app", 2)
         assert b"Boolean debug" in result.stderr, result.stderr
     print("PASS opt-in line tables, captured raw checksums, CRLF/Unicode/meta offsets and unchanged execution")
+
+# A local's stack location begins only after construction and ends with its identity.
+# The same-spelled nested declaration is a different object, even across calls.
+with tempfile.TemporaryDirectory(prefix="crucible-batch-debug-variables-") as directory:
+    import re
+    import shutil
+    import platform
+    root = Path(directory)
+    source = """fn identity(i32 number) -> i32 {
+    return number;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    i32 changing = identity(argc);
+    i32 excluded = identity(argc);
+    discard $excluded;
+    i32 alias_source = identity(argc);
+    mut i32& alias = alias_source;
+    alias = 5;
+    {
+        i32 changing = identity(argc + 1);
+        discard identity(changing);
+        changing = identity(changing + 2);
+        discard identity(changing);
+    }
+    changing = identity(changing + 4);
+    discard identity(changing);
+    return changing;
+}
+"""
+    (root / "main.cb").write_text(source, encoding="utf-8")
+    targets = 'targets:\n  app:\n    type: executable\n    entry: main.cb\n  ir:\n    type: llvm-ir\n    entry: main.cb\n'
+    def profile(optimization, debug):
+        return 'version: "2026.12"\nprofiles:\n  debug:\n    optimization: ' + optimization + '\n    debug: ' + str(debug).lower() + '\n'
+    def build_debug(optimization, debug):
+        (root / "cinnabar.yaml").write_text(profile(optimization, debug) + targets, encoding="utf-8")
+        batch(root, "build", "ir", 0)
+        batch(root, "build", "app", 0)
+        assert run_process([str(output(root, "app"))], cwd=root, timeout=30).returncode == 5
+        return (root / ".build/debug/ir.ll").read_text(encoding="utf-8")
+
+    ir = build_debug("O0", False)
+    assert "DILocalVariable" not in ir and "DICompileUnit" not in ir
+    ir = build_debug("O2", True)
+    assert "DILocalVariable" not in ir and "emissionKind: LineTablesOnly" in ir
+    ir = build_debug("O0", True)
+    changing = re.findall(r'!(\d+) = distinct !DILocalVariable\(name: "changing", scope: !(\d+), [^\n]*', ir)
+    assert len(changing) == 2 and changing[0][1] != changing[1][1], ir
+    assert 'DILocalVariable(name: "number", arg: 1,' in ir
+    assert 'DILocalVariable(name: "argc", arg: 1,' in ir
+    assert 'DILexicalBlock(' in ir
+    assert 'DIBasicType(name: "i32", size: 32, encoding: DW_ATE_signed)' in ir
+    for name in ("excluded", "alias_source", "alias", "argv"):
+        assert f'DILocalVariable(name: "{name}"' not in ir, ir
+    for record, _ in changing:
+        assert len(re.findall(r'#dbg_value\(ptr %[^,]+, !' + record + r', !DIExpression\(DW_OP_deref\)', ir)) == 1, ir
+        assert '#dbg_value(ptr undef, !' + record + ', !DIExpression(DW_OP_deref)' in ir, ir
+    assert "dbg_declare" not in ir
+
+    def inspect(arguments):
+        result = run_process(arguments, cwd=root, timeout=30)
+        assert result.returncode == 0, (result.args, result.stdout, result.stderr)
+        return result.stdout.decode("utf-8", errors="replace")
+
+    # Native symbol checks are additionally exercised whenever LLVM extraction
+    # tools are installed. Compare each range to actual stack store instructions,
+    # not just the intermediate metadata.
+    dwarfdump = shutil.which("llvm-dwarfdump")
+    objdump = shutil.which("llvm-objdump")
+    def instructions(artifact):
+        return [(int(address, 16), text) for address, text in
+                re.findall(r'^\s*([0-9a-f]+):\s+([^\n]+)$',
+                    inspect([objdump, "-d", "--no-show-raw-insn", str(artifact)]), re.MULTILINE)]
+    def verify_ranges(ranges, rows, base):
+        assert len(ranges) == 2 and ranges[0][2] != ranges[1][2], ranges
+        outer, inner = sorted(ranges)
+        assert outer[0] < inner[0] < inner[1] < outer[1], ranges
+        for start, end, offset in (outer, inner):
+            destination = f"0x{offset:x}(%rsp)"
+            stores = [index for index, (address, text) in enumerate(rows[:-1])
+                      if re.search(r'movl\s+%eax,\s*' + re.escape(destination) + r'$', text)]
+            assert len(stores) == 2, (destination, rows)
+            # First location address is immediately after initialization.
+            assert rows[stores[0] + 1][0] - base == start, (ranges, rows)
+            # Later assignment uses the very same stack slot while live.
+            assert start < rows[stores[1]][0] - base < end, (ranges, rows)
+        # Inner location dies at the first access to the outer object after its scope.
+        outer_address = f"0x{outer[2]:x}(%rsp)"
+        assert next(address - base for address, text in rows
+                    if address - base >= inner[0] and outer_address in text) == inner[1], (ranges, rows)
+
+    if dwarfdump and objdump and sys.platform.startswith("linux") and platform.machine() == "x86_64":
+        artifact = output(root, "app")
+        inspect([dwarfdump, "--verify", str(artifact)])
+        dwarf = inspect([dwarfdump, "--debug-info", "--debug-loc", str(artifact)])
+        assert "DW_TAG_lexical_block" in dwarf
+        variables = re.findall(r'DW_TAG_variable\n(.*?)(?=^0x|\Z)', dwarf, re.MULTILINE | re.DOTALL)
+        ranges = []
+        for variable in variables:
+            if 'DW_AT_name\t("changing")' not in variable:
+                continue
+            match = re.search(r'\[(0x[0-9a-f]+), (0x[0-9a-f]+)\): DW_OP_breg7 RSP\+(\d+)', variable)
+            assert match, variable
+            start, end, offset = match.groups()
+            ranges.append((int(start, 16), int(end, 16), int(offset)))
+        verify_ranges(ranges, instructions(artifact), 0)
+        print("PASS native ELF lexical variable stack ranges")
+
+    pdbutil = shutil.which("llvm-pdbutil")
+    lld_link = shutil.which("lld-link")
+    if pdbutil and lld_link and objdump:
+        # Host-only linker driver is not used for cross-target linking: generate
+        # actual COFF object, link it directly with LLD and inspect its PDB.
+        (root / "cinnabar.yaml").write_text(profile("O0", True) +
+            "defaults:\n  platform: win\nplatforms:\n  win:\n    triple: x86_64-pc-windows-msvc\n"
+            "targets:\n  obj:\n    type: object\n    entry: main.cb\n", encoding="utf-8")
+        batch(root, "build", "obj", 0)
+        inspect([lld_link, "/debug:full", "/pdb:witness.exe.pdb", "/pdbaltpath:%_PDB%", "/entry:main",
+                 "/nodefaultlib", "/subsystem:console", "/out:witness.exe", str(root / ".build/debug/win/obj.obj")])
+        pdb = inspect([pdbutil, "dump", "-symbols", "-l", str(root / "witness.exe.pdb")])
+        assert "S_BLOCK32" in pdb and "S_LOCAL" in pdb and "optimized away" not in pdb
+        ranges = [(int(start), int(start) + int(length), int(offset))
+                  for offset, start, length in re.findall(
+                      r'S_LOCAL[^\n]*`changing`\n[^\n]+\n[^\n]*S_DEFRANGE_FRAMEPOINTER_REL[^\n]*\n'
+                      r'\s*offset = (\d+), range = \[0001:(\d+),\+(\d+)\)', pdb)]
+        rows = instructions(root / "witness.exe")
+        verify_ranges(ranges, rows, rows[0][0])
+        print("PASS native COFF/PDB lexical variable stack ranges")
+    print("PASS scalar source identities, exclusion, lexical scope and opt-in debug")

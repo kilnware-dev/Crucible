@@ -89,7 +89,9 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     auto& sources = *source_snapshot;
     sources.cancellation = request.cancellation;
     frontend::ast::ast_context context;
-    sources.collect_semantic = request.semantic_highlighting;
+    // Debug declarations use the same actual AST-marked token identities as navigation.
+    sources.collect_semantic = request.semantic_highlighting ||
+        (project->target.debug && project->target.optimization == "O0");
     if (request.lexical_caches) {
         std::size_t retained = 0;
         for (const auto& [path, caches] : *request.lexical_caches)
@@ -179,6 +181,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     const auto builtin_registration_started = std::chrono::steady_clock::now();
     intermediate::Program intermediate_program{interner};
     intermediate_program.optimization = project->target.optimization;
+    intermediate_program.debug = project->target.debug;
     intermediate_program.target_triple = triple.str();
     intermediate_program.linux_link = project->linux_link;
     if (foreign_target) {

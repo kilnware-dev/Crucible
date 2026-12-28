@@ -324,6 +324,8 @@ private:
         std::optional<LValue> resolved_member = {}, const SubscriptReceiver* resolved_subscript = nullptr);
     SourceSpan type_definition(Type type) const;
     void describe_local(LocalBinding& binding, SourceSpan span, core::SemanticKind kind);
+    void debug_binding(FunctionBuild& build, const LocalBinding& binding, usize parameter = 0);
+    void exclude_debug_binding(FunctionBuild& build, Value::ID address);
     core::Result<Value::ID> allocate_local(FunctionBuild& build, IdentifierTable::Symbol name, Type type,
                                            Value::ID initial_value, SourceSpan span);
     core::Result<CandidateMatch> select_free_bitwise_operator(frontend::Token::Kind operation,

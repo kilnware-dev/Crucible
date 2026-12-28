@@ -44,6 +44,7 @@ std::optional<std::vector<usize>> ast_lowerer::public_base_path(Class::ID source
 
 core::Result<Value::ID> ast_lowerer::qualify_reference(FunctionBuild& build, Value::ID value, Type target, SourceSpan span) {
     if (!value) return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "reference requires a designation"});
+    exclude_debug_binding(build, value);
     Type source = build.value_types.at(value);
     if (source.class_type != target.class_type && source.pointer_depth == 1 && target.pointer_depth == 1 &&
         target.reference_access != 3 && !(target.reference_access == 2 && source.reference_access == 1)) {

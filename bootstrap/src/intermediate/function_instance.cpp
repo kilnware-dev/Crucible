@@ -2,6 +2,7 @@
 #include "core/intrinsic.hpp"
 #include "intermediate/ast_lowerer.hpp"
 #include "frontend/ast/expr/reference.hpp"
+#include "frontend/ast/stmt/block.hpp"
 #include "frontend/ast/expr/member_access.hpp"
 
 #include <utility>
@@ -88,6 +89,12 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
         build.function.blocks.push_back(Function::BasicBlock{.id = Function::BasicBlock::ID{1}});
         build.current_block = Function::BasicBlock::ID{1};
         build.scopes.emplace_back();
+        if (program.debug && program.optimization == "O0" && !declaration.has_receiver &&
+            template_parameters.empty() && owner_arguments.empty() && !failure_probe && !result_probe &&
+            declaration.body.kind == context.statements.kind<frontend::ast::stmt::Block>()) {
+            build.function.debug_scopes.push_back({declaration.body.span, 0, 0, 0});
+            build.debug_scope_stack.emplace_back(0, 1);
+        }
     }
     if (queued.key.template_arguments.size() != template_parameters.size()) {
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, declaration.span, "incorrect template argument count for function instance"});
@@ -224,6 +231,8 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
             }
             build.scopes.back().back().parameter = true;
             describe_local(build.scopes.back().back(), declaration.span, core::SemanticKind::parameter);
+            if (!pack && !parameter_type->reference_access)
+                debug_binding(build, build.scopes.back().back(), index + 1);
         }
     }
 

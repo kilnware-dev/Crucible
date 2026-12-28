@@ -121,6 +121,31 @@ void ast_lowerer::describe_local(LocalBinding& binding, SourceSpan span, core::S
     sources.mark_declared_type(binding.declaration, type_definition(binding.type));
 }
 
+void ast_lowerer::debug_binding(FunctionBuild& build, const LocalBinding& binding, usize parameter) {
+    if (build.debug_scope_stack.empty() || build.debug_scope_stack.back().second != build.scopes.size() ||
+        build.function.blocks.size() != 1 || !build.meta_expansion_path.empty() || !build.associated_scopes.empty() ||
+        binding.borrowed || binding.relocated || binding.type.pointer_depth || binding.type.reference_access ||
+        !binding.address || !binding.declaration.file || !binding.declaration.length) return;
+    using K = frontend::Token::Kind;
+    switch (builtin_kind(binding.type)) {
+        case K::kw_bool: case K::kw_i08: case K::kw_i16: case K::kw_i32: case K::kw_i64:
+        case K::kw_u08: case K::kw_u16: case K::kw_u32: case K::kw_u64:
+        case K::kw_f32: case K::kw_f64: case K::kw_ptrdiff: case K::kw_usize: break;
+        default: return;
+    }
+    const auto name = sources.identifier_table().find(binding.name);
+    if (name.empty() || name.front() == '$') return;
+    auto& bindings = build.function.debug_bindings;
+    bindings.push_back({binding.name, binding.type, binding.address, binding.declaration,
+        build.debug_scope_stack.back().first, bindings.size(), parameter,
+        build.function.blocks.front().instructions.size(), std::nullopt, false});
+}
+
+void ast_lowerer::exclude_debug_binding(FunctionBuild& build, Value::ID address) {
+    for (auto& binding : build.function.debug_bindings)
+        if (binding.address == address) binding.excluded = true;
+}
+
 core::Result<Value::ID> ast_lowerer::allocate_local(FunctionBuild& build, IdentifierTable::Symbol name, Type type,
                                                     Value::ID initial_value, SourceSpan span) {
     auto copied = copy_for_value(build, initial_value, span);
