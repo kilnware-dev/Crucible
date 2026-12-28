@@ -21,6 +21,20 @@ objects with system C++23 and Catch2. All 2296 assertions passed,
 including the existing operator&() rejection and new member/free,
 deleted, template, and positive binary/address-of parser cases.
 
-Full compilation-session regression and runtime address/bitfield
-witnesses are pending until the single shared LLVM22 build completes.
-This isolated work must not enter the frozen Windows release candidate.
+Combined verification after the single shared LLVM22 build:
+- Recompiled only the changed parser and two test translation units;
+  linked independent compiler and Catch2 test executables against the
+  exact frozen 02f05f6 objects using the shared build linker command.
+  Shared sources and outputs remained read-only.
+- Recursive descent 2296/2296 assertions and new compilation session
+  regression 21/21 assertions passed.
+- All 85 isolated C++ Catch2 cases executed and passed, including the
+  previous failing operator& rejection. Four comma-containing test names
+  needed a corrected filter escape before those cases actually executed.
+- Built and ran a native positive program using binary member/free
+  overloads, object address and function address; exit 0.
+- Existing native proof witnesses passed: scoped enum bitfield opt-in,
+  pointer proof smoke, and marked subobject arguments.
+- Full quick conformance and native Windows validation were not rerun
+  for this patch. Keep the verified isolated branch separate until the
+  current frozen Windows release is complete and integration reviewed.
