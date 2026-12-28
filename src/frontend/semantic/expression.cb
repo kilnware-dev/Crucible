@@ -198,15 +198,13 @@ namespace frontend {
         }
         return check_meta_record(@state, id, mathematical_sign(a / b, sign));
     }
-    export fn check_binary(mut semantic_checker& state, syntax_node_id id, usize depth) -> check_status {
-        token_kind operation = state.op(id);
-        if (assignment(operation)) {
-            return state.omit(unsupported_semantics_kind::assignment_value, id);
-        }
-        syntax_node_id left = state.child(id, 0);
-        syntax_node_id right = state.child(id, 1);
-        check_expression(@state, left, depth + 1) ?? void;
-        check_expression(@state, right, depth + 1) ?? void;
+    fn check_binary_types(
+        mut semantic_checker& state,
+        syntax_node_id id,
+        token_kind operation,
+        syntax_node_id left,
+        syntax_node_id right
+    ) -> check_status {
         if (logical(operation)) {
             @state.require_type(left, semantic_type::boolean) ?? void;
             @state.require_type(right, semantic_type::boolean) ?? void;
@@ -260,6 +258,19 @@ namespace frontend {
         }
         return state.omit(unsupported_semantics_kind::expression_form, id);
     }
+
+    export fn check_binary(mut semantic_checker& state, syntax_node_id id, usize depth) -> check_status {
+        token_kind operation = state.op(id);
+        if (assignment(operation)) {
+            return state.omit(unsupported_semantics_kind::assignment_value, id);
+        }
+        syntax_node_id left = state.child(id, 0);
+        syntax_node_id right = state.child(id, 1);
+        check_expression(@state, left, depth + 1) ?? void;
+        check_expression(@state, right, depth + 1) ?? void;
+        return check_binary_types(@state, id, operation, left, right);
+    }
+
     export fn check_expression(mut semantic_checker& state, syntax_node_id id, usize depth) -> check_status {
         state.depth_check(id, depth) ?? void;
         syntax_kind kind = state.node(id).kind;

@@ -1,0 +1,22 @@
+Native parser/checker stack footprint correction (source checkpoint)
+
+Keep the existing named parser and checker nesting policies (128), all
+typed diagnostics, original token spans and AST parent allocation order.
+The native parser separates recursive primary/group/prefix/call/assignment
+paths from unrelated bulky tagged-result branches. Binary precedence
+descent uses a fixed eleven-frame local array (levels 0 through 10) and
+explicit phases, not ten recursive host calls; each binary parent is
+allocated before parsing its RHS as before, and the two nonassociative
+levels still return after one operator. No new grammar or allocation.
+The semantic checker completes operand traversal before the nonrecursive
+type/constant validation helper, reducing the live recursive frame.
+
+Windows native 508399e previously crashed with stack overflow on 200
+parentheses instead of its resource-limit diagnostic. Actual Linux native
+source build with verified C ABI bootstrap eb0ccdce and child stack
+constrained to 1 MiB now passes stack_cli.py: near-limit groups/calls/
+prefix/left-deep accepted; above-limit parser and semantic errors are
+distinguished; right-deep chain accepts below limit, reports semantic
+limit when appropriate and parser resource error beyond syntax limit;
+nested blocks tested below and above their depth threshold.
+Windows native validation and full regression/parity gates still pending.
