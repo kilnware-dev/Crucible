@@ -24,8 +24,8 @@ namespace frontend {
         fn semantic_function_id() : this.index = 0 {}
         fn semantic_function_id(usize index) : this.index = index {}
         implicit fn semantic_function_id(semantic_function_id& other) : this.index = other.index {}
-        fn operator==(this, semantic_function_id& other) -> bool { return this.index == other.index; }
-        fn operator!=(this, semantic_function_id& other) -> bool { return this.index != other.index; }
+        fn operator==(this, semantic_function_id other) -> bool { return this.index == other.index; }
+        fn operator!=(this, semantic_function_id other) -> bool { return this.index != other.index; }
         fn valid(this) -> bool { return this.index != 0; }
         fn value(this) -> usize { return this.index; }
       private:
@@ -37,8 +37,8 @@ namespace frontend {
         fn semantic_binding_id() : this.index = 0 {}
         fn semantic_binding_id(usize index) : this.index = index {}
         implicit fn semantic_binding_id(semantic_binding_id& other) : this.index = other.index {}
-        fn operator==(this, semantic_binding_id& other) -> bool { return this.index == other.index; }
-        fn operator!=(this, semantic_binding_id& other) -> bool { return this.index != other.index; }
+        fn operator==(this, semantic_binding_id other) -> bool { return this.index == other.index; }
+        fn operator!=(this, semantic_binding_id other) -> bool { return this.index != other.index; }
         fn valid(this) -> bool { return this.index != 0; }
         fn value(this) -> usize { return this.index; }
       private:

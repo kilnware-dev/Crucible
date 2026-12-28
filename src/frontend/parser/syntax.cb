@@ -21,8 +21,8 @@ namespace frontend {
         fn syntax_node_id() : this.index = 0 {}
         fn syntax_node_id(usize index) : this.index = index {}
         implicit fn syntax_node_id(syntax_node_id& other) : this.index = other.index {}
-        fn operator==(this, syntax_node_id& other) -> bool { return this.index == other.index; }
-        fn operator!=(this, syntax_node_id& other) -> bool { return this.index != other.index; }
+        fn operator==(this, syntax_node_id other) -> bool { return this.index == other.index; }
+        fn operator!=(this, syntax_node_id other) -> bool { return this.index != other.index; }
         fn valid(this) -> bool { return this.index != 0; }
         fn value(this) -> usize { return this.index; }
       private:
