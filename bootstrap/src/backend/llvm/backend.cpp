@@ -222,6 +222,7 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
         ~ForeignCleanup() { for (const auto& path:paths) { std::error_code ec; std::filesystem::remove(path, ec); } }
     } foreign_cleanup;
     std::vector<std::filesystem::path> foreign_objects;
+    const auto foreign_begin = std::chrono::steady_clock::now();
     for (const auto& source:program.foreign_sources) {
         if (stop.stop_requested()) return fail("compilation cancelled");
         auto executable = llvm::sys::findProgramByName(source.compiler);
@@ -262,7 +263,9 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
         foreign_objects.push_back(std::move(object));
     }
     if (stop.stop_requested()) return fail("compilation cancelled");
+    if (!program.foreign_sources.empty()) timings.foreign_frontend = std::chrono::steady_clock::now() - foreign_begin;
     if (program.optimization == "O2") {
+        const auto optimization_begin = std::chrono::steady_clock::now();
         llvm::LoopAnalysisManager loops;
         llvm::FunctionAnalysisManager functions;
         llvm::CGSCCAnalysisManager cgscc;
@@ -273,11 +276,16 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
         passes.crossRegisterProxies(loops, functions, cgscc, modules);
         auto pipeline = passes.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O2);
         (void)pipeline.run(*module, modules);
-        if (llvm::verifyModule(*module, &llvm::errs()))return fail("LLVM rejected optimized IR");
+        timings.optimization = std::chrono::steady_clock::now() - optimization_begin;
+        const auto optimized_verification_begin = std::chrono::steady_clock::now();
+        const bool optimized_invalid = llvm::verifyModule(*module, &llvm::errs());
+        timings.optimized_verification = std::chrono::steady_clock::now() - optimized_verification_begin;
+        if (optimized_invalid) return fail("LLVM rejected optimized IR");
     }
 
     if (stop.stop_requested()) return fail("compilation cancelled");
     if (artifact == ArtifactKind::llvm_ir) {
+        const auto output_begin = std::chrono::steady_clock::now();
         std::error_code output_error{};
         llvm::raw_fd_ostream stream{output.string(), output_error, llvm::sys::fs::OF_Text};
         if (output_error) {
@@ -290,11 +298,13 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
             return fail("failed while writing LLVM IR output");
         }
 
+        timings.artifact_output = std::chrono::steady_clock::now() - output_begin;
         timings.artifact_emission = std::chrono::steady_clock::now() - emission_begin;
         return {};
     }
 
     if (artifact == ArtifactKind::bitcode) {
+        const auto output_begin = std::chrono::steady_clock::now();
         std::error_code output_error{};
         llvm::raw_fd_ostream stream{output.string(), output_error, llvm::sys::fs::OF_None};
         if (output_error) {
@@ -307,6 +317,7 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
             return fail("failed while writing bitcode output");
         }
 
+        timings.artifact_output = std::chrono::steady_clock::now() - output_begin;
         timings.artifact_emission = std::chrono::steady_clock::now() - emission_begin;
         return {};
     }
@@ -335,6 +346,7 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
         return fail("could not open native artifact output: " + object_error.message());
     }
 
+    const auto codegen_begin = std::chrono::steady_clock::now();
     llvm::legacy::PassManager pipeline{};
     const llvm::CodeGenFileType file_type = artifact == ArtifactKind::assembly
         ? llvm::CodeGenFileType::AssemblyFile : llvm::CodeGenFileType::ObjectFile;
@@ -344,12 +356,15 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
 
     if (stop.stop_requested()) return fail("compilation cancelled");
     pipeline.run(*module);
+    timings.native_codegen = std::chrono::steady_clock::now() - codegen_begin;
+    const auto output_begin = std::chrono::steady_clock::now();
     native_output.flush();
     if (native_output.has_error()) {
         return fail("failed while writing native artifact");
     }
 
     native_output.close();
+    timings.artifact_output = std::chrono::steady_clock::now() - output_begin;
     timings.artifact_emission = std::chrono::steady_clock::now() - emission_begin;
     if (stop.stop_requested()) return fail("compilation cancelled");
     if (artifact == ArtifactKind::static_library) {
@@ -400,6 +415,7 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
     // Static libraries may reference LLVM's arithmetic libcalls. Emit their
     // implementation once at the final native link, using the same target machine.
     if (triple.getArch() == llvm::Triple::x86_64) {
+        const auto runtime_begin = std::chrono::steady_clock::now();
         llvm::SMDiagnostic runtime_diagnostic;
         auto runtime = llvm::parseAssemblyString(integer_runtime_ir, runtime_diagnostic, *context);
         if (!runtime) {
@@ -435,6 +451,7 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
             return fail("could not write the internal integer runtime");
         }
         foreign_objects.emplace_back(runtime_filename);
+        timings.integer_runtime_emission = std::chrono::steady_clock::now() - runtime_begin;
     }
 
     std::vector<std::string> argument_storage{

@@ -17,6 +17,12 @@ struct CompilationTimings {
     std::chrono::nanoseconds ir_lowering{};
     std::chrono::nanoseconds verification{};
     std::chrono::nanoseconds artifact_emission{};
+    std::chrono::nanoseconds foreign_frontend{};
+    std::chrono::nanoseconds optimization{};
+    std::chrono::nanoseconds optimized_verification{};
+    std::chrono::nanoseconds native_codegen{};
+    std::chrono::nanoseconds artifact_output{};
+    std::chrono::nanoseconds integer_runtime_emission{};
     std::chrono::nanoseconds linking{};
 };
 

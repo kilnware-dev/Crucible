@@ -193,6 +193,10 @@ TEST_CASE("Daemon artifact boundary only returns current revision and reuses an 
     REQUIRE(same.fields[5] == built.fields[5]);
     REQUIRE(test_emissions == 1);
     REQUIRE(same.fields[7].find("artifact_requests=1") != std::string::npos);
+    REQUIRE(built.fields[7].find("artifact_cache_hits=0") != std::string::npos);
+    REQUIRE(same.fields[7].find("artifact_cache_hits=1") != std::string::npos);
+    REQUIRE(request(coordinator, {"artifact", "p"}).fields[7].find("artifact_cache_hits=1") != std::string::npos);
+    REQUIRE(request(coordinator, {"stats", "p"}).fields[7].find("artifact_cache_hits=1") != std::string::npos);
     auto edited = request(coordinator, {"update", "p", built.fields[1], fixture.path("main.cb"), "1", bad});
     auto pending_run = request(coordinator, {"run", "p", edited.fields[1]});
     REQUIRE(pending_run.fields[5].empty());
@@ -331,6 +335,7 @@ TEST_CASE("Daemon queues explicit builds without blocking and reuses a completed
     REQUIRE(!built.fields[5].empty());
     REQUIRE(built.fields[7].find("validation_count=1 artifact_requests=1") != std::string::npos);
     REQUIRE(built.fields[7].find("intermediate passes: 1") != std::string::npos);
+    REQUIRE(built.fields[7].find("artifact_cache_hits=1") != std::string::npos);
 }
 
 TEST_CASE("Daemon ignores unrelated editor buffers and generated directory entries") {

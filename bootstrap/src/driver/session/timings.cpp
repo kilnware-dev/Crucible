@@ -21,7 +21,10 @@ void CompilationPhaseTimings::print_phase(std::ostream& output, const char* name
 }
 
 void CompilationPhaseTimings::print(std::ostream& output) const {
-    output << "Compilation timings:\n";
+    output << "Compilation timings:\n"
+           << "  configuration: " << build_variant << " (" << target_triple << ", " << optimization
+           << ", debug=" << (debug ? "true" : "false") << ", "
+           << (artifact_requested ? "artifact" : "semantic validation") << ")\n";
     print_phase(output, "input read", input_read);
     print_phase(output, "built-in registration", builtin_registration);
     print_phase(output, "lexing", lexing);
@@ -37,6 +40,12 @@ void CompilationPhaseTimings::print(std::ostream& output) const {
     print_phase(output, "IR to LLVM lowering", backend.ir_lowering);
     print_phase(output, "LLVM verification", backend.verification);
     print_phase(output, "artifact emission", backend.artifact_emission);
+    print_phase(output, "  external frontend", backend.foreign_frontend);
+    print_phase(output, "  LLVM optimization", backend.optimization);
+    print_phase(output, "  optimized IR verification", backend.optimized_verification);
+    print_phase(output, "  native codegen (includes object writing)", backend.native_codegen);
+    print_phase(output, "  output write/flush", backend.artifact_output);
+    print_phase(output, "integer runtime emission", backend.integer_runtime_emission);
     print_phase(output, "linking", backend.linking);
     print_phase(output, "total", total);
     output << "Session work:\n"

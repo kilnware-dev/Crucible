@@ -13,6 +13,11 @@
 #include <set>
 
 struct CompilationPhaseTimings {
+    std::string target_triple;
+    std::string build_variant;
+    std::string optimization;
+    bool debug{};
+    bool artifact_requested{};
     std::chrono::nanoseconds input_read{};
     std::chrono::nanoseconds builtin_registration{};
     std::chrono::nanoseconds lexing{};

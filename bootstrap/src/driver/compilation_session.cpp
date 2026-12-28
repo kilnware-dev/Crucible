@@ -36,6 +36,11 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         return result;
     }
     const auto triple = core::resolve_target_triple(project->target.triple);
+    phase_timings.target_triple = triple.str();
+    phase_timings.build_variant = project->build_variant;
+    phase_timings.optimization = project->target.optimization;
+    phase_timings.debug = project->target.debug;
+    phase_timings.artifact_requested = request.artifact.has_value();
     const bool foreign_target = !core::native_target_matches(triple);
     const auto requested_target = request.artifact ? request.artifact : request.validation_target;
     if (project->tests == true && requested_target && *requested_target != backend::ArtifactKind::executable &&

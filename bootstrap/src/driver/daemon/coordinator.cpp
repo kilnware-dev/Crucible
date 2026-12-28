@@ -51,6 +51,7 @@ struct Project {
     std::uint64_t last_good_revision{};
     std::uint64_t validation_count{};
     std::uint64_t artifact_requests{};
+    std::uint64_t artifact_cache_hits{};
     ~Project() { std::error_code error; if (!last_good.empty())std::filesystem::remove_all(last_good.parent_path(), error); }
 };
 
@@ -271,16 +272,13 @@ class Coordinator::Impl {
         if (!job) return;
         finish_job();
     }
-    Message describe(std::uint64_t id, Project& p, bool artifact = false) {
+    Message describe(std::uint64_t id, Project& p, bool artifact = false, bool cached_request = false) {
         // Poll again before any publication. A dirty state never returns old
         // diagnostics or a runnable artifact, even if a last-good file exists.
         poll(p);
         std::string state = p.cancelled ? "cancelled":p.pending ? "pending":"ready";
         const CompilationResult* selected = artifact && p.last_build ? &*p.last_build:p.checked ? &*p.checked:nullptr;
         int code = p.cancelled ? 3:p.pending ? 3:selected ? selected->exit_code():2;
-        std::ostringstream stats;
-        stats << "validation_count=" << p.validation_count
-              << " artifact_requests=" << p.artifact_requests << '\n';
         std::string diagnostics, message, output;
         if (!p.pending && !p.cancelled && selected) {
             diagnostics = selected->diagnostics; message = selected->message;
@@ -290,6 +288,12 @@ class Coordinator::Impl {
             if (artifact && code == 0 && p.last_good_revision == p.revision)output = path_text(p.last_good);
             if (artifact && code == 0 && output.empty()) { code = 2; message = "no artifact published for this revision"; }
         }
+        // Count only an explicit build request that reused a ready exact artifact.
+        if (cached_request && code == 0 && !output.empty()) ++p.artifact_cache_hits;
+        std::ostringstream stats;
+        stats << "validation_count=" << p.validation_count
+              << " artifact_requests=" << p.artifact_requests
+              << " artifact_cache_hits=" << p.artifact_cache_hits << '\n';
         if (p.last_timings) {
             stats << "Last completed pass" << (p.timings_revision != p.revision || p.pending || p.cancelled ? " (stale)" : "") << ":\n";
             p.last_timings->print(stats);
@@ -537,7 +541,7 @@ public:
                 dirty(p); p.check_only = false;
             }
             if (wake) wake();
-            return describe(m.id, p, wants_build);
+            return describe(m.id, p, wants_build, wants_build && !p.pending);
         }
         if (command == "check" || command == "build" || command == "run") {
             if (f.size() != 2 && f.size() != 3)throw std::runtime_error("expected project and optional exact revision");
@@ -560,7 +564,7 @@ public:
                 } else if (!build(p)) dirty(p);
             }
             // run only selects the current published artifact; it never compiles.
-            return describe(m.id, p, command != "check");
+            return describe(m.id, p, command != "check", command == "build" && !needs_build);
         }
         if (f.size()<3)throw std::runtime_error("mutation requires the current project revision");
         if (!editor) expect_revision(p, f[2]);
