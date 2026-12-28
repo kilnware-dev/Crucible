@@ -1,4 +1,4 @@
-Debug cleanup locations (unverified fix; baseline reproduced)
+Debug cleanup locations (Linux fix verified; baseline reproduced)
 
 Exact current main 1f94b16 uses debug_location to clear the builder's
 location and only attach a location for valid same-source-file spans.
@@ -25,5 +25,19 @@ Verifier, intermediate spans, ABI, and ownership paths remain unchanged.
 The regression tests actual cross-file raised cleanup (O0/O2 debug),
 O0 IR's implicit location on a generated destructor call and actual
 source line on a direct fail call, actual executable destructor count,
-real portable_file execution and existing opt-in debug tests. No native
-candidate fix has been compiled yet; Windows gate not claimed.
+real portable_file execution and existing opt-in debug tests.
+
+Exact 327a8b8 candidate native Linux build (host Debug -O0 -g0, GCC14.2,
+LLVM22.1.8) completed 97/97 steps, exit 0. Compiler SHA256
+6833671a68d1dbc6ed5efa30b5030857a577d25e0987852425af0870c5cfeab8
+(78516632 bytes). Exact compiler and tracked providers were preserved in
+private verified cache before tests. Full native manifest batch passed
+all ten sections, exit 0, including cross-file generated destructor
+implicit-code line zero, explicit call source line, actual O0/O2 typed
+cleanup and portable_file executables exit 0, prior line-table checks,
+ELF lexical local ranges and scalar widths/signedness. Initial raw build
+binary invocation lacked adjacent provider tree and stopped on missing
+std; rerun of identical binary in its exact tracked-provider deployment
+passed. Full native C++ suite passed 88/88, 131580 assertions.
+No compiler/provider source change after the tested candidate; Windows
+native gate not claimed, installed compiler and main unchanged.
