@@ -1,0 +1,145 @@
+import <std::error>;
+import <std::string_view>;
+import "frontend/shared/token.cb";
+import "frontend/lexer/main.cb";
+import "frontend/parser/syntax.cb";
+
+import "frontend/parser/cursor.cb";
+import "frontend/parser/expression.cb";
+import "frontend/parser/statement.cb";
+
+namespace frontend {
+    export fn parse_parameter(mut syntax_parser& state) -> node_result {
+        syntax_node_id id = @state.start(syntax_kind::parameter, state.cursor, 0, false) ?? syntax_node_id;
+        syntax_node_id declared = @state.type() ?? syntax_node_id;
+        @state.adopt(id, declared);
+        if (state.peek() == token_kind::identifier) {
+            syntax_node_id name = @state.name_leaf() ?? syntax_node_id;
+            @state.adopt(id, name);
+        }
+        if (state.peek() == token_kind::punc_equal) {
+            return state.omitted();
+        }
+        @state.complete(id);
+        return $id;
+    }
+    export fn parse_function(mut syntax_parser& state, usize begin,
+        bool exported,
+        usize depth
+    ) -> node_result {
+        syntax_node_id id = @state.start(syntax_kind::function, begin, state.cursor + 1, exported) ?? syntax_node_id;
+        @state.expect(token_kind::kw_fn) ?? void;
+        if (state.peek() == token_kind::kw_operator || builtin_type(state.peek())) {
+            return state.omitted();
+        }
+        syntax_node_id name = @state.name(false) ?? syntax_node_id;
+        @state.adopt(id, name);
+        @state.expect(token_kind::punc_lparen) ?? void;
+        syntax_node_id parameters = @state.start(syntax_kind::parameters, state.cursor, 0, false) ?? syntax_node_id;
+        if (state.peek() != token_kind::punc_rparen) {
+            while (true) {
+                if (state.peek() == token_kind::kw_this) {
+                    return state.omitted();
+                }
+                syntax_node_id parameter = parse_parameter(@state) ?? syntax_node_id;
+                @state.adopt(parameters, parameter);
+                if (state.peek() != token_kind::punc_comma) {
+                    break;
+                }
+                @state.advance();
+            }
+        }
+        @state.complete(parameters);
+        @state.adopt(id, parameters);
+        @state.expect(token_kind::punc_rparen) ?? void;
+        if (state.peek() == token_kind::punc_arrow) {
+            @state.advance();
+            if (state.peek() == token_kind::kw_discard) {
+                return state.omitted();
+            }
+            syntax_node_id result = @state.type() ?? syntax_node_id;
+            @state.adopt(id, result);
+        }
+        if (state.peek() == token_kind::punc_exclamation || state.peek() == token_kind::kw_requires) {
+            return state.omitted();
+        }
+        if (state.peek() == token_kind::punc_semicolon) {
+            @state.advance();
+        } else {
+            syntax_node_id body = parse_block(@state, depth + 1) ?? syntax_node_id;
+            @state.adopt(id, body);
+        }
+        @state.complete(id);
+        return $id;
+    }
+    export fn parse_directive(mut syntax_parser& state, usize begin, bool exported) -> node_result {
+        bool registration = state.peek() == token_kind::kw_include;
+        if (registration && exported) {
+            return state.fail(token_kind::kw_import, true);
+        }
+        syntax_kind kind = syntax_kind::symbol_import;
+        if (registration) {
+            kind = syntax_kind::source_registration;
+        }
+        syntax_node_id id = @state.start(kind, begin, state.cursor + 1, exported) ?? syntax_node_id;
+        @state.advance();
+        syntax_node_id target;
+        if (state.peek() == token_kind::string_literal) {
+            target = @state.leaf(syntax_kind::literal) ?? syntax_node_id;
+        } else {
+            @state.expect(token_kind::punc_lchevron) ?? void;
+            if (registration) {
+                target = @state.name_leaf() ?? syntax_node_id;
+            } else {
+                target = @state.name(false) ?? syntax_node_id;
+            }
+            @state.expect(token_kind::punc_rchevron) ?? void;
+        }
+        @state.adopt(id, target);
+        @state.expect(token_kind::punc_semicolon) ?? void;
+        @state.complete(id);
+        return $id;
+    }
+    export fn parse_declaration(mut syntax_parser& state, usize depth) -> node_result {
+        usize begin = state.cursor;
+        bool exported = state.peek() == token_kind::kw_export;
+        if (exported) {
+            @state.advance();
+        }
+        token_kind current = state.peek();
+        if (current == token_kind::kw_include || current == token_kind::kw_import) {
+            return parse_directive(@state, begin, exported);
+        }
+        if (current == token_kind::kw_fn) {
+            return parse_function(@state, begin, exported, depth + 1);
+        }
+        if (current == token_kind::kw_namespace) {
+            syntax_node_id id = @state.start(syntax_kind::namespace_declaration, begin, state.cursor + 1, exported) ?? syntax_node_id;
+            @state.advance();
+            syntax_node_id name = @state.name(false) ?? syntax_node_id;
+            @state.adopt(id, name);
+            @state.expect(token_kind::punc_lbrace) ?? void;
+            parse_declarations(@state, id, depth + 1) ?? void;
+            @state.expect(token_kind::punc_rbrace) ?? void;
+            @state.complete(id);
+            return $id;
+        }
+        if (omitted_declaration(current) || builtin_type(current) || qualifier(current)
+            || current == token_kind::identifier || current == token_kind::kw_var || current == token_kind::kw_auto
+            || (exported && current == token_kind::punc_lbrace)) {
+            return state.omitted();
+        }
+        if (current == token_kind::punc_semicolon && !exported) {
+            syntax_node_id value = @state.leaf(syntax_kind::empty_statement) ?? syntax_node_id;
+            return $value;
+        }
+        return state.unexpected();
+    }
+    export fn parse_declarations(mut syntax_parser& state, syntax_node_id& parent, usize depth) -> parse_status {
+        state.depth_check(depth) ?? void;
+        while (state.peek() != token_kind::end_of_file && state.peek() != token_kind::punc_rbrace) {
+            syntax_node_id declaration = parse_declaration(@state, depth) ?? syntax_node_id;
+            @state.adopt(parent, declaration);
+        }
+    }
+}

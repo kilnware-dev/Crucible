@@ -1,0 +1,97 @@
+import <std>;
+import "frontend/shared/token.cb";
+import "frontend/parser/syntax.cb";
+import "frontend/semantic/program.cb";
+
+import "backend/llvm/operation.cb";
+import "backend/llvm/context.cb";
+import "backend/llvm/expression.cb";
+export fn emit_variable(mut llvm_emitter& state, frontend::syntax_node_id id) -> llvm_status {
+    frontend::semantic_binding_id binding = state.info(id).binding;
+    frontend::syntax_node_id initializer = state.child(id, 2);
+    if (initializer.valid()) {
+        llvm_operand value = emit_expression(@state, initializer) ?? llvm_operand;
+        return emit_store_binding(@state, binding, value);
+    }
+    llvm_operand zero(state.info(id).type, llvm_register_id(), 0);
+    return emit_store_binding(@state, binding, zero);
+}
+export fn emit_conditional_statement(mut llvm_emitter& state, frontend::syntax_node_id id) -> llvm_status {
+    llvm_operand condition = emit_expression(@state, state.child(id, 0)) ?? llvm_operand;
+    llvm_block_id then_block = @state.new_block();
+    llvm_block_id else_block = @state.new_block();
+    llvm_block_id join = @state.new_block();
+    @state.condition(condition, then_block, else_block) ?? void;
+    @state.begin_block(then_block) ?? void;
+    emit_statement(@state, state.child(id, 1)) ?? void;
+    bool then_open = state.open;
+    if (then_open) { @state.branch(join) ?? void; }
+
+    @state.begin_block(else_block) ?? void;
+    frontend::syntax_node_id alternative = state.child(id, 2);
+    if (alternative.valid()) { emit_statement(@state, alternative) ?? void; }
+    bool else_open = state.open;
+    if (else_open) { @state.branch(join) ?? void; }
+    if (then_open || else_open) {
+        @state.begin_block(join) ?? void;
+        if (!state.info(id).completes) {
+            // A syntactically known condition can leave a structural
+            // edge that cannot execute at runtime.
+            @state.unreachable() ?? void;
+        }
+    }
+}
+export fn emit_while_statement(mut llvm_emitter& state, frontend::syntax_node_id id) -> llvm_status {
+    llvm_block_id head = @state.new_block();
+    llvm_block_id body = @state.new_block();
+    llvm_block_id exit = @state.new_block();
+    @state.branch(head) ?? void;
+    @state.begin_block(head) ?? void;
+    llvm_operand condition = emit_expression(@state, state.child(id, 0)) ?? llvm_operand;
+    @state.condition(condition, body, exit) ?? void;
+    @state.begin_block(body) ?? void;
+    emit_statement(@state, state.child(id, 1)) ?? void;
+    if (state.open) { @state.branch(head) ?? void; }
+    @state.begin_block(exit) ?? void;
+    if (!state.info(id).completes) {
+        // The checker proves only literal true loops non-completing.
+        @state.unreachable() ?? void;
+    }
+}
+export fn emit_statement(mut llvm_emitter& state, frontend::syntax_node_id id) -> llvm_status {
+    if (!id.valid() || id.value() > state.source->syntax().size() || !state.open) {
+        return state.problem(llvm_emission_error_kind::internal_state, id);
+    }
+    state.current_node = id;
+    frontend::syntax_kind kind = state.node(id).kind;
+    if (kind == frontend::syntax_kind::block) {
+        frontend::syntax_node_id statement = state.child(id, 0);
+        while (statement.valid() && state.open) {
+            emit_statement(@state, statement) ?? void;
+            statement = state.next(statement);
+        }
+        return;
+    }
+    if (kind == frontend::syntax_kind::variable) { return emit_variable(@state, id); }
+    if (kind == frontend::syntax_kind::conditional_statement) { return emit_conditional_statement(@state, id); }
+    if (kind == frontend::syntax_kind::while_statement) { return emit_while_statement(@state, id); }
+    if (kind == frontend::syntax_kind::return_statement) {
+        frontend::syntax_node_id operand = state.child(id, 0);
+        if (!operand.valid()) {
+            llvm_operand value(frontend::semantic_type::void_value, llvm_register_id(), 0);
+            return @state.returned(value);
+        }
+        llvm_operand value = emit_expression(@state, operand) ?? llvm_operand;
+        return @state.returned(value);
+    }
+    if (kind == frontend::syntax_kind::expression_statement || kind == frontend::syntax_kind::discard_statement) {
+        frontend::syntax_node_id operand = state.child(id, 0);
+        if (state.info(operand).role == frontend::semantic_role::discarded_effect) {
+            return emit_effect(@state, operand);
+        }
+        llvm_operand ignored = emit_expression(@state, operand) ?? llvm_operand;
+        return;
+    }
+    if (kind == frontend::syntax_kind::empty_statement) { return; }
+    return state.problem(llvm_emission_error_kind::internal_state, id);
+}

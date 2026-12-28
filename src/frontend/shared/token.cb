@@ -1,4 +1,4 @@
-import "frontend/identifier.cb";
+import "frontend/shared/identifier.cb";
 
 namespace frontend {
     export enum class token_kind : u16 {

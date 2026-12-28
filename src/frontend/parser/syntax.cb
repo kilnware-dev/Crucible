@@ -1,9 +1,9 @@
 import <std::vector>;
 import <std::error>;
 import <std::string_view>;
-import "frontend/identifier.cb";
-import "frontend/token.cb";
-import "frontend/lexer.cb";
+import "frontend/shared/identifier.cb";
+import "frontend/shared/token.cb";
+import "frontend/lexer/main.cb";
 
 namespace frontend {
     export enum class syntax_kind : u08 {
@@ -20,6 +20,9 @@ namespace frontend {
       public:
         fn syntax_node_id() : this.index = 0 {}
         fn syntax_node_id(usize index) : this.index = index {}
+        implicit fn syntax_node_id(syntax_node_id& other) : this.index = other.index {}
+        fn operator==(this, syntax_node_id other) -> bool { return this.index == other.index; }
+        fn operator!=(this, syntax_node_id other) -> bool { return this.index != other.index; }
         fn valid(this) -> bool { return this.index != 0; }
         fn value(this) -> usize { return this.index; }
       private:
@@ -95,7 +98,7 @@ namespace frontend {
         fn parsed_source(token_buffer tokens) : this.tokens = $tokens {}
         delete fn parsed_source(parsed_source& source);
 
-        fn root(this) -> syntax_node_id { return syntax_node_id(this.root_index); }
+        fn root(this) -> syntax_node_id { return this.root_index; }
         fn size(this) -> usize { return this.nodes.size(); }
         fn data(this) -> syntax_node* { return this.nodes.data(); }
 
@@ -148,11 +151,11 @@ namespace frontend {
             usize parent_index = parent.value() - 1;
             if (nodes[parent_index].last_child.valid()) {
                 usize last = nodes[parent_index].last_child.value() - 1;
-                nodes[last].next_sibling = syntax_node_id(child.value());
+                nodes[last].next_sibling = child;
             } else {
-                nodes[parent_index].first_child = syntax_node_id(child.value());
+                nodes[parent_index].first_child = child;
             }
-            nodes[parent_index].last_child = syntax_node_id(child.value());
+            nodes[parent_index].last_child = child;
         }
 
         fn finish(mut this, syntax_node_id& id, usize end) {
@@ -160,12 +163,12 @@ namespace frontend {
         }
 
         fn set_root(mut this, syntax_node_id& id) {
-            this.root_index = id.value();
+            this.root_index = id;
         }
 
       private:
         token_buffer tokens;
         std::vector<syntax_node> nodes;
-        usize root_index;
+        syntax_node_id root_index;
     }
 }

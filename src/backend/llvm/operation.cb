@@ -1,0 +1,136 @@
+import <std>;
+import "frontend/shared/token.cb";
+import "frontend/parser/syntax.cb";
+import "frontend/semantic/program.cb";
+
+// This emitter consumes the checked executable slice. It deliberately does
+// not introduce a second type system or compute runtime results itself.
+export enum class llvm_emission_error_kind : u08 {
+    unsupported_operation, unsupported_export, internal_state, output_limit
+}
+
+export class llvm_emission_error {
+    llvm_emission_error_kind reason;
+    frontend::source_extent extent;
+
+    fn llvm_emission_error(llvm_emission_error_kind reason, usize offset, usize length)
+        : this.reason = reason, this.extent = frontend::source_extent(offset, length) {}
+}
+
+export using llvm_status = void
+    | llvm_emission_error
+    | std::allocation_failure
+    | std::overflow;
+
+// LLVM naming identities are distinct from source identities and each other.
+export class llvm_register_id {
+    fn llvm_register_id() {}
+    fn llvm_register_id(usize ordinal) : this.ordinal = ordinal {}
+    implicit fn llvm_register_id(llvm_register_id& other) : this.ordinal = other.ordinal {}
+    fn valid(this) -> bool { return this.ordinal != 0; }
+    fn value(this) -> usize { return this.ordinal; }
+  private:
+    usize ordinal;
+}
+
+export class llvm_block_id {
+    fn llvm_block_id() {}
+    fn llvm_block_id(usize ordinal) : this.ordinal = ordinal {}
+    implicit fn llvm_block_id(llvm_block_id& other) : this.ordinal = other.ordinal {}
+    fn value(this) -> usize { return this.ordinal; }
+  private:
+    usize ordinal;
+}
+
+export class llvm_operand {
+    frontend::semantic_type type;
+    llvm_register_id register;
+    i128 constant;
+
+    fn llvm_operand(frontend::semantic_type type, llvm_register_id register, i128 constant)
+        : this.type = type, this.register = register, this.constant = constant {}
+}
+
+export using llvm_value = llvm_operand
+    | llvm_emission_error
+    | std::allocation_failure
+    | std::overflow;
+
+export meta const usize llvm_output_limit = 16 * 1024 * 1024;
+
+export fn llvm_type(frontend::semantic_type type) -> std::string_view {
+    if (type == frontend::semantic_type::void_value) { return "void"; }
+    if (type == frontend::semantic_type::boolean) { return "i1"; }
+    if (type == frontend::semantic_type::signed_8) { return "i8"; }
+    if (type == frontend::semantic_type::unsigned_8) { return "i8"; }
+    if (type == frontend::semantic_type::signed_16) { return "i16"; }
+    if (type == frontend::semantic_type::unsigned_16) { return "i16"; }
+    if (type == frontend::semantic_type::signed_32) { return "i32"; }
+    if (type == frontend::semantic_type::unsigned_32) { return "i32"; }
+    if (type == frontend::semantic_type::signed_64) { return "i64"; }
+    if (type == frontend::semantic_type::unsigned_64) { return "i64"; }
+    if (type == frontend::semantic_type::argument_vector) { return "ptr"; }
+    return "";
+}
+
+export fn llvm_signed(frontend::semantic_type type) -> bool {
+    return type == frontend::semantic_type::signed_8 || type == frontend::semantic_type::signed_16
+        || type == frontend::semantic_type::signed_32 || type == frontend::semantic_type::signed_64;
+}
+
+export fn llvm_binary(frontend::token_kind operation, frontend::semantic_type type) -> std::string_view {
+    bool signed_integer = llvm_signed(type);
+    if (operation == frontend::token_kind::punc_plus) {
+        if (signed_integer) { return "add nsw"; }
+        return "add";
+    }
+    if (operation == frontend::token_kind::punc_minus) {
+        if (signed_integer) { return "sub nsw"; }
+        return "sub";
+    }
+    if (operation == frontend::token_kind::punc_star) {
+        if (signed_integer) { return "mul nsw"; }
+        return "mul";
+    }
+    if (operation == frontend::token_kind::punc_ampersand) { return "and"; }
+    if (operation == frontend::token_kind::punc_pipe) { return "or"; }
+    if (operation == frontend::token_kind::punc_caret) { return "xor"; }
+    if (operation == frontend::token_kind::punc_equalequal) { return "icmp eq"; }
+    if (operation == frontend::token_kind::punc_exclamationequal) { return "icmp ne"; }
+    if (operation == frontend::token_kind::punc_lchevron) {
+        if (signed_integer) { return "icmp slt"; }
+        return "icmp ult";
+    }
+    if (operation == frontend::token_kind::punc_lchevron_equal) {
+        if (signed_integer) { return "icmp sle"; }
+        return "icmp ule";
+    }
+    if (operation == frontend::token_kind::punc_rchevron) {
+        if (signed_integer) { return "icmp sgt"; }
+        return "icmp ugt";
+    }
+    if (operation == frontend::token_kind::punc_rchevron_equal) {
+        if (signed_integer) { return "icmp sge"; }
+        return "icmp uge";
+    }
+    return "";
+}
+
+export fn llvm_compound(frontend::token_kind operation) -> frontend::token_kind {
+    if (operation == frontend::token_kind::punc_plusequal) { return frontend::token_kind::punc_plus; }
+    if (operation == frontend::token_kind::punc_minusequal) { return frontend::token_kind::punc_minus; }
+    if (operation == frontend::token_kind::punc_starequal) { return frontend::token_kind::punc_star; }
+    if (operation == frontend::token_kind::punc_ampersandequal) { return frontend::token_kind::punc_ampersand; }
+    if (operation == frontend::token_kind::punc_pipeequal) { return frontend::token_kind::punc_pipe; }
+    if (operation == frontend::token_kind::punc_caretequal) { return frontend::token_kind::punc_caret; }
+    return frontend::token_kind::end_of_file;
+}
+
+export fn llvm_logical(frontend::token_kind operation) -> bool {
+    return operation == frontend::token_kind::punc_ampersandampersand
+        || operation == frontend::token_kind::punc_pipepipe;
+}
+
+export fn llvm_increment(frontend::token_kind operation) -> bool {
+    return operation == frontend::token_kind::punc_plusplus || operation == frontend::token_kind::punc_minusminus;
+}

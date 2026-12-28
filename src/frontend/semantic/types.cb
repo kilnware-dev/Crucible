@@ -1,0 +1,128 @@
+import <std::vector>;
+import <std::limits>;
+import <std::error>;
+import <std::string_view>;
+import "frontend/shared/identifier.cb";
+import "frontend/shared/token.cb";
+import "frontend/parser/syntax.cb";
+import "frontend/parser/main.cb";
+import "frontend/semantic/program.cb";
+
+
+namespace frontend {
+    export meta const usize checker_nesting_limit = 128;
+    export meta const u64 meta_magnitude_limit = u64::max;
+
+    export using check_status = void
+        | semantic_error
+        | unsupported_semantics
+        | std::allocation_failure
+        | std::overflow;
+
+    export enum class type_context : u08 { parameter, variable, result }
+
+    export class resolved_type {
+        semantic_type type;
+        bool readonly;
+
+        fn resolved_type(semantic_type type, bool readonly)
+            : this.type = type, this.readonly = readonly {}
+    }
+
+    export using type_result = resolved_type | semantic_error | unsupported_semantics;
+
+    export fn primitive_type(token_kind kind) -> semantic_type {
+        if (kind == token_kind::kw_void) { return semantic_type::void_value; }
+        if (kind == token_kind::kw_bool) { return semantic_type::boolean; }
+        if (kind == token_kind::kw_i08) { return semantic_type::signed_8; }
+        if (kind == token_kind::kw_i16) { return semantic_type::signed_16; }
+        if (kind == token_kind::kw_i32) { return semantic_type::signed_32; }
+        if (kind == token_kind::kw_i64) { return semantic_type::signed_64; }
+        if (kind == token_kind::kw_u08) { return semantic_type::unsigned_8; }
+        if (kind == token_kind::kw_u16) { return semantic_type::unsigned_16; }
+        if (kind == token_kind::kw_u32) { return semantic_type::unsigned_32; }
+        if (kind == token_kind::kw_u64) { return semantic_type::unsigned_64; }
+        return semantic_type::unknown;
+    }
+
+    export fn integer_type(semantic_type type) -> bool {
+        return type == semantic_type::signed_8 || type == semantic_type::signed_16
+            || type == semantic_type::signed_32 || type == semantic_type::signed_64
+            || type == semantic_type::unsigned_8 || type == semantic_type::unsigned_16
+            || type == semantic_type::unsigned_32 || type == semantic_type::unsigned_64;
+    }
+
+    export fn representable(semantic_type type, i128 value) -> bool {
+        if (type == semantic_type::signed_8) { return value >= (i128)i08::min && value <= (i128)i08::max; }
+        if (type == semantic_type::signed_16) { return value >= (i128)i16::min && value <= (i128)i16::max; }
+        if (type == semantic_type::signed_32) { return value >= (i128)i32::min && value <= (i128)i32::max; }
+        if (type == semantic_type::signed_64) { return value >= (i128)i64::min && value <= (i128)i64::max; }
+        if (type == semantic_type::unsigned_8) { return value >= 0 && value <= (i128)u08::max; }
+        if (type == semantic_type::unsigned_16) { return value >= 0 && value <= (i128)u16::max; }
+        if (type == semantic_type::unsigned_32) { return value >= 0 && value <= (i128)u32::max; }
+        if (type == semantic_type::unsigned_64) { return value >= 0 && value <= (i128)u64::max; }
+        return false;
+    }
+
+    export fn meta_magnitude_representable(i128 value) -> bool {
+        i128 bound = (i128)meta_magnitude_limit;
+        return value >= -bound && value <= bound;
+    }
+
+    export fn magnitude(i128 value) -> u64 {
+        // All callers have already enforced the bounded meta magnitude.
+        if (value < 0) { return (u64)(-value); }
+        return (u64)value;
+    }
+
+    export fn mathematical_sign(u64 value, bool negative) -> i128 {
+        i128 wide = (i128)value;
+        if (negative) { return -wide; }
+        return wide;
+    }
+
+    export fn digit_value(char unit) -> u64 {
+        if (unit >= '0' && unit <= '9') { return (u64)(u08)(unit - '0'); }
+        if (unit >= 'a' && unit <= 'f') { return (u64)(u08)(unit - 'a') + 10; }
+        if (unit >= 'A' && unit <= 'F') { return (u64)(u08)(unit - 'A') + 10; }
+        return 255;
+    }
+
+    export fn arithmetic(token_kind op) -> bool {
+        return op == token_kind::punc_plus || op == token_kind::punc_minus || op == token_kind::punc_star
+            || op == token_kind::punc_slash || op == token_kind::punc_percent;
+    }
+
+    export fn bitwise(token_kind op) -> bool {
+        return op == token_kind::punc_ampersand || op == token_kind::punc_pipe || op == token_kind::punc_caret;
+    }
+
+    export fn shift(token_kind op) -> bool {
+        return op == token_kind::punc_lchevron_lchevron || op == token_kind::punc_rchevron_rchevron;
+    }
+
+    export fn equality(token_kind op) -> bool {
+        return op == token_kind::punc_equalequal || op == token_kind::punc_exclamationequal;
+    }
+
+    export fn comparison(token_kind op) -> bool {
+        return equality(op) || op == token_kind::punc_lchevron || op == token_kind::punc_rchevron
+            || op == token_kind::punc_lchevron_equal || op == token_kind::punc_rchevron_equal;
+    }
+
+    export fn logical(token_kind op) -> bool {
+        return op == token_kind::punc_ampersandampersand || op == token_kind::punc_pipepipe;
+    }
+
+    export fn assignment(token_kind op) -> bool {
+        return op == token_kind::punc_equal || op == token_kind::punc_plusequal || op == token_kind::punc_minusequal
+            || op == token_kind::punc_starequal || op == token_kind::punc_slashequal || op == token_kind::punc_percentequal
+            || op == token_kind::punc_ampersandequal || op == token_kind::punc_pipeequal || op == token_kind::punc_caretequal
+            || op == token_kind::punc_lchevron_lchevron_equal || op == token_kind::punc_rchevron_rchevron_equal;
+    }
+
+    export fn increment(token_kind op) -> bool {
+        return op == token_kind::punc_plusplus || op == token_kind::punc_minusminus;
+    }
+
+}

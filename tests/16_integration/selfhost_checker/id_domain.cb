@@ -1,0 +1,17 @@
+include <std>;
+include "../../../src/frontend/shared/identifier.cb";
+include "../../../src/frontend/shared/token.cb";
+include "../../../src/frontend/shared/string_interner.cb";
+include "../../../src/frontend/lexer/operator_trie.cb";
+include "../../../src/frontend/lexer/keywords.cb";
+include "../../../src/frontend/lexer/main.cb";
+include "../../../src/frontend/parser/syntax.cb";
+include "../../../src/frontend/semantic/program.cb";
+import "frontend/parser/syntax.cb";
+import "frontend/semantic/program.cb";
+
+fn use(frontend::syntax_node_id value) -> usize { return value.value(); }
+fn main(i32 argc, char** argv) -> i32 {
+    frontend::semantic_binding_id binding(1);
+    return (i32)use(binding);
+}

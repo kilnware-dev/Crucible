@@ -1,6 +1,6 @@
 import <std::string_view>;
 import <std::hash_map>;
-import "frontend/token.cb";
+import "frontend/shared/token.cb";
 
 namespace frontend {
     // Exact globally reserved spellings from the lexical conventions.

@@ -1,5 +1,5 @@
-include "../../../src/frontend/identifier.cb";
-import "../../../src/frontend/identifier.cb";
+include "../../../src/frontend/shared/identifier.cb";
+import "../../../src/frontend/shared/identifier.cb";
 
 fn use(frontend::identifier<usize> value) -> usize {
     return value.value();

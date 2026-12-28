@@ -4,7 +4,7 @@ import <std::string_view>;
 import <std::vector>;
 import <std::error>;
 
-import "frontend/identifier.cb";
+import "frontend/shared/identifier.cb";
 
 namespace frontend {
     // The map owns immutable strings. Their allocated byte buffers survive map

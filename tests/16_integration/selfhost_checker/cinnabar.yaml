@@ -38,3 +38,13 @@ targets:
   type_mismatch:
     type: executable
     entry: fixtures/type_mismatch.cb
+  id_raw:
+    type: executable
+    entry: id_raw.cb
+    source-paths:
+      - ../../../src
+  id_domain:
+    type: executable
+    entry: id_domain.cb
+    source-paths:
+      - ../../../src

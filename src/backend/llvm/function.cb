@@ -1,0 +1,62 @@
+import <std>;
+import "frontend/shared/token.cb";
+import "frontend/parser/syntax.cb";
+import "frontend/semantic/program.cb";
+
+import "backend/llvm/operation.cb";
+import "backend/llvm/context.cb";
+import "backend/llvm/statement.cb";
+export fn emit_function(mut llvm_emitter& state, frontend::semantic_function_id id, usize first_binding, usize end_binding) -> llvm_status {
+    frontend::function_semantics& function = state.source->function_data()[id.value() - 1];
+    state.current_node = function.declaration;
+    state.function_id = id;
+    state.register_index = 0;
+    state.block_index = 0;
+    state.open = false;
+
+    @state.text("\ndefine ") ?? void;
+    if (id != state.source->entry()) { @state.text("internal ") ?? void; }
+    @state.type(function.result) ?? void;
+    @state.text(" ") ?? void;
+    @state.function_name(id) ?? void;
+    @state.text("(") ?? void;
+    for (usize index = 0; index < function.parameter_count; ++index) {
+        if (index != 0) { @state.text(", ") ?? void; }
+        frontend::parameter_semantics& parameter = state.source->parameter_data()[function.first_parameter + index];
+        @state.type(parameter.type) ?? void;
+        @state.text(" ") ?? void;
+        @state.parameter(index + 1) ?? void;
+    }
+    @state.text(") {\n") ?? void;
+    @state.begin_block(llvm_block_id()) ?? void;
+
+    // Scalar storage slots are allocated once, even for declarations in
+    // loops. Initialization still happens at the source declaration.
+    for (usize binding = first_binding; binding < end_binding; ++binding) {
+        frontend::binding_semantics& record = state.source->binding_data()[binding - 1];
+        @state.text("  ") ?? void;
+        @state.binding(frontend::semantic_binding_id(binding)) ?? void;
+        @state.text(" = alloca ") ?? void;
+        @state.type(record.type) ?? void;
+        @state.text("\n") ?? void;
+        if (record.parameter != 0) {
+            @state.text("  store ") ?? void;
+            @state.type(record.type) ?? void;
+            @state.text(" ") ?? void;
+            @state.parameter(record.parameter) ?? void;
+            @state.text(", ptr ") ?? void;
+            @state.binding(frontend::semantic_binding_id(binding)) ?? void;
+            @state.text("\n") ?? void;
+        }
+    }
+
+    emit_statement(@state, function.body) ?? void;
+    if (state.open) {
+        if (function.result != frontend::semantic_type::void_value) {
+            return state.problem(llvm_emission_error_kind::internal_state, function.body);
+        }
+        llvm_operand nothing(frontend::semantic_type::void_value, llvm_register_id(), 0);
+        @state.returned(nothing) ?? void;
+    }
+    @state.text("}\n") ?? void;
+}

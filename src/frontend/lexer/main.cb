@@ -1,11 +1,11 @@
 import <std::vector>;
 import <std::error>;
 import <std::string_view>;
-import "frontend/identifier.cb";
-import "frontend/token.cb";
-import "frontend/operator_trie.cb";
-import "frontend/keywords.cb";
-import "frontend/string_interner.cb";
+import "frontend/shared/identifier.cb";
+import "frontend/shared/token.cb";
+import "frontend/lexer/operator_trie.cb";
+import "frontend/lexer/keywords.cb";
+import "frontend/shared/string_interner.cb";
 
 namespace frontend {
     meta const usize raw_delimiter_limit = 16;

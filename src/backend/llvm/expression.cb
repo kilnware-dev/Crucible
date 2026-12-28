@@ -1,0 +1,211 @@
+import <std>;
+import "frontend/shared/token.cb";
+import "frontend/parser/syntax.cb";
+import "frontend/semantic/program.cb";
+
+import "backend/llvm/operation.cb";
+import "backend/llvm/context.cb";
+export fn emit_load_binding(mut llvm_emitter& state, frontend::semantic_binding_id id, frontend::semantic_type type) -> llvm_value {
+    if (!id.valid() || id.value() > state.source->binding_count()) {
+        return state.problem(llvm_emission_error_kind::internal_state, state.current_node);
+    }
+    frontend::binding_semantics& record = state.source->binding_data()[id.value() - 1];
+    if (record.type != type || record.function != state.function_id) {
+        return state.problem(llvm_emission_error_kind::internal_state, state.current_node);
+    }
+    llvm_operand value = @state.value(type);
+    @state.text("  ") ?? void;
+    @state.reg(value.register) ?? void;
+    @state.text(" = load ") ?? void;
+    @state.type(type) ?? void;
+    @state.text(", ptr ") ?? void;
+    @state.binding(id) ?? void;
+    @state.text("\n") ?? void;
+    return $value;
+}
+export fn emit_store_binding(mut llvm_emitter& state, frontend::semantic_binding_id id, llvm_operand& value) -> llvm_status {
+    if (!id.valid() || id.value() > state.source->binding_count()) {
+        return state.problem(llvm_emission_error_kind::internal_state, state.current_node);
+    }
+    frontend::binding_semantics& record = state.source->binding_data()[id.value() - 1];
+    if (record.type != value.type || record.function != state.function_id) {
+        return state.problem(llvm_emission_error_kind::internal_state, state.current_node);
+    }
+    @state.text("  store ") ?? void;
+    @state.type(value.type) ?? void;
+    @state.text(" ") ?? void;
+    @state.operand(value) ?? void;
+    @state.text(", ptr ") ?? void;
+    @state.binding(id) ?? void;
+    @state.text("\n") ?? void;
+}
+export fn emit_binary_value(mut llvm_emitter& state, frontend::token_kind operation,
+    llvm_operand& left,
+    llvm_operand& right,
+    frontend::semantic_type result
+    ) -> llvm_value {
+    std::string_view instruction = llvm_binary(operation, left.type);
+    if (instruction.empty() || left.type != right.type) {
+        return state.problem(llvm_emission_error_kind::internal_state, state.current_node);
+    }
+    llvm_operand value = @state.value(result);
+    @state.text("  ") ?? void;
+    @state.reg(value.register) ?? void;
+    @state.text(" = ") ?? void;
+    @state.text(instruction) ?? void;
+    @state.text(" ") ?? void;
+    @state.type(left.type) ?? void;
+    @state.text(" ") ?? void;
+    @state.operand(left) ?? void;
+    @state.text(", ") ?? void;
+    @state.operand(right) ?? void;
+    @state.text("\n") ?? void;
+    return $value;
+}
+export fn emit_logical(mut llvm_emitter& state, frontend::syntax_node_id id) -> llvm_value {
+    frontend::syntax_node_id left_id = state.child(id, 0);
+    frontend::syntax_node_id right_id = state.child(id, 1);
+    bool conjunction = state.operation(id) == frontend::token_kind::punc_ampersandampersand;
+    llvm_operand left = emit_expression(@state, left_id) ?? llvm_operand;
+    llvm_block_id left_end = state.current_block;
+    llvm_block_id right_block = @state.new_block();
+    llvm_block_id join = @state.new_block();
+    if (conjunction) { @state.condition(left, right_block, join) ?? void; }
+    else { @state.condition(left, join, right_block) ?? void; }
+
+    @state.begin_block(right_block) ?? void;
+    llvm_operand right = emit_expression(@state, right_id) ?? llvm_operand;
+    llvm_block_id right_end = state.current_block;
+    @state.branch(join) ?? void;
+    @state.begin_block(join) ?? void;
+    // Nested logical operands may themselves form blocks. The actual
+    // final operand block, rather than the reserved RHS entry, is the
+    // incoming predecessor.
+    llvm_operand value = @state.value(frontend::semantic_type::boolean);
+    @state.text("  ") ?? void;
+    @state.reg(value.register) ?? void;
+    @state.text(" = phi i1 [ ") ?? void;
+    if (conjunction) { @state.text("0") ?? void; }
+    else { @state.text("1") ?? void; }
+    @state.text(", %") ?? void;
+    @state.label(left_end) ?? void;
+    @state.text(" ], [ ") ?? void;
+    @state.operand(right) ?? void;
+    @state.text(", %") ?? void;
+    @state.label(right_end) ?? void;
+    @state.text(" ]\n") ?? void;
+    return $value;
+}
+export fn emit_call(mut llvm_emitter& state, frontend::syntax_node_id id) -> llvm_value {
+    frontend::semantic_function_id target = state.info(id).callee;
+    if (!target.valid() || target.value() > state.source->function_count()) {
+        return state.problem(llvm_emission_error_kind::internal_state, id);
+    }
+    frontend::function_semantics& function = state.source->function_data()[target.value() - 1];
+    std::vector<llvm_operand> arguments;
+    frontend::syntax_node_id argument = state.child(id, 1);
+    for (usize index = 0; index < function.parameter_count; ++index) {
+        if (!argument.valid()) { return state.problem(llvm_emission_error_kind::internal_state, id); }
+        llvm_operand value = emit_expression(@state, argument) ?? llvm_operand;
+        if (value.type != state.source->parameter_data()[function.first_parameter + index].type) {
+            return state.problem(llvm_emission_error_kind::internal_state, argument);
+        }
+        @arguments.push_back($value) ?? void;
+        argument = state.next(argument);
+    }
+    if (argument.valid()) { return state.problem(llvm_emission_error_kind::internal_state, id); }
+    llvm_register_id register;
+    @state.text("  ") ?? void;
+    if (function.result != frontend::semantic_type::void_value) {
+        llvm_operand allocated = @state.value(function.result);
+        register = allocated.register;
+        @state.reg(register) ?? void;
+        @state.text(" = ") ?? void;
+    }
+    @state.text("call ") ?? void;
+    @state.type(function.result) ?? void;
+    @state.text(" ") ?? void;
+    @state.function_name(target) ?? void;
+    @state.text("(") ?? void;
+    for (usize index = 0; index < arguments.size(); ++index) {
+        if (index != 0) { @state.text(", ") ?? void; }
+        llvm_operand& actual = arguments.data()[index];
+        @state.type(actual.type) ?? void;
+        @state.text(" ") ?? void;
+        @state.operand(actual) ?? void;
+    }
+    @state.text(")\n") ?? void;
+    return llvm_operand(function.result, register, 0);
+}
+export fn emit_prefix(mut llvm_emitter& state, frontend::syntax_node_id id) -> llvm_value {
+    frontend::token_kind op = state.operation(id);
+    llvm_operand operand = emit_expression(@state, state.child(id, 0)) ?? llvm_operand;
+    if (op == frontend::token_kind::punc_plus) { return $operand; }
+    if (op == frontend::token_kind::punc_minus) {
+        llvm_operand zero(operand.type, llvm_register_id(), 0);
+        return emit_binary_value(@state, frontend::token_kind::punc_minus, zero, operand, operand.type);
+    }
+    if (op == frontend::token_kind::punc_exclamation) {
+        llvm_operand one(operand.type, llvm_register_id(), 1);
+        return emit_binary_value(@state, frontend::token_kind::punc_caret, operand, one, operand.type);
+    }
+    if (op == frontend::token_kind::punc_tilde) {
+        llvm_operand mask(operand.type, llvm_register_id(), -1);
+        return emit_binary_value(@state, frontend::token_kind::punc_caret, operand, mask, operand.type);
+    }
+    return state.problem(llvm_emission_error_kind::internal_state, id);
+}
+export fn emit_expression(mut llvm_emitter& state, frontend::syntax_node_id id) -> llvm_value {
+    if (!id.valid() || id.value() > state.source->syntax().size() || !state.open) {
+        return state.problem(llvm_emission_error_kind::internal_state, id);
+    }
+    state.current_node = id;
+    frontend::node_semantics& info = state.info(id);
+    frontend::syntax_kind kind = state.node(id).kind;
+    if (info.role == frontend::semantic_role::folded) {
+        return llvm_operand(info.type, llvm_register_id(), info.constant);
+    }
+    if (info.role == frontend::semantic_role::designation) {
+        return emit_load_binding(@state, info.binding, info.type);
+    }
+    if (kind == frontend::syntax_kind::group) {
+        return emit_expression(@state, state.child(id, 0));
+    }
+    if (kind == frontend::syntax_kind::call) { return emit_call(@state, id); }
+    if (kind == frontend::syntax_kind::prefix) { return emit_prefix(@state, id); }
+    if (kind == frontend::syntax_kind::binary) {
+        frontend::token_kind op = state.operation(id);
+        if (llvm_logical(op)) { return emit_logical(@state, id); }
+        llvm_operand left = emit_expression(@state, state.child(id, 0)) ?? llvm_operand;
+        llvm_operand right = emit_expression(@state, state.child(id, 1)) ?? llvm_operand;
+        return emit_binary_value(@state, op, left, right, info.type);
+    }
+    return state.problem(llvm_emission_error_kind::internal_state, id);
+}
+export fn emit_effect(mut llvm_emitter& state, frontend::syntax_node_id id) -> llvm_status {
+    frontend::syntax_kind kind = state.node(id).kind;
+    if (kind == frontend::syntax_kind::group) {
+        return emit_effect(@state, state.child(id, 0));
+    }
+    frontend::node_semantics& info = state.info(id);
+    frontend::semantic_binding_id binding = info.binding;
+    frontend::semantic_type type = info.type;
+    frontend::token_kind operation = state.operation(id);
+    if (llvm_increment(operation)) {
+        llvm_operand before = emit_load_binding(@state, binding, type) ?? llvm_operand;
+        llvm_operand one(type, llvm_register_id(), 1);
+        frontend::token_kind update = frontend::token_kind::punc_plus;
+        if (operation == frontend::token_kind::punc_minusminus) { update = frontend::token_kind::punc_minus; }
+        llvm_operand after = emit_binary_value(@state, update, before, one, type) ?? llvm_operand;
+        return emit_store_binding(@state, binding, after);
+    }
+    // Match ordinary lowering: the designator is already resolved;
+    // evaluate RHS before reading the old value of a compound assignment.
+    llvm_operand right = emit_expression(@state, state.child(id, 1)) ?? llvm_operand;
+    if (operation == frontend::token_kind::punc_equal) {
+        return emit_store_binding(@state, binding, right);
+    }
+    llvm_operand left = emit_load_binding(@state, binding, type) ?? llvm_operand;
+    llvm_operand value = emit_binary_value(@state, llvm_compound(operation), left, right, type) ?? llvm_operand;
+    return emit_store_binding(@state, binding, value);
+}

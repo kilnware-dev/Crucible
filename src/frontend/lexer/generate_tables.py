@@ -83,7 +83,7 @@ OPERATORS = [
 
 KEYWORD_HEADER = """import <std::string_view>;
 import <std::hash_map>;
-import "frontend/token.cb";
+import "frontend/shared/token.cb";
 
 namespace frontend {
     // Exact globally reserved spellings from the lexical conventions.
@@ -103,7 +103,7 @@ KEYWORD_LOOKUP = """
     }
 }
 """
-TRIE_HEADER = 'import <std::string_view>;\nimport "frontend/token.cb";\n\nnamespace frontend {\n    // Fixed operator trie. Node i owns edges [edge_begin[i], edge_begin[i + 1]).\n    // Immutable program-storage arrays; no per-lexer construction or allocation.\n'
+TRIE_HEADER = 'import <std::string_view>;\nimport "frontend/shared/token.cb";\n\nnamespace frontend {\n    // Fixed operator trie. Node i owns edges [edge_begin[i], edge_begin[i + 1]).\n    // Immutable program-storage arrays; no per-lexer construction or allocation.\n'
 TRIE_LOOKUP = """    export fn match_operator(std::string_view source, usize position) -> token {
         if (position >= source.size())
             return token(token_kind::end_of_file, position, 0);
@@ -129,7 +129,7 @@ TRIE_LOOKUP = """    export fn match_operator(std::string_view source, usize pos
     }
 }
 """
-TOKEN_HEADER = 'import "frontend/identifier.cb";\n\nnamespace frontend {\n    export enum class token_kind : u16 {\n        end_of_file,\n        illegal,\n        identifier,\n        number_literal,\n        string_literal,\n        character_literal,\n'
+TOKEN_HEADER = 'import "frontend/shared/identifier.cb";\n\nnamespace frontend {\n    export enum class token_kind : u16 {\n        end_of_file,\n        illegal,\n        identifier,\n        number_literal,\n        string_literal,\n        character_literal,\n'
 TOKEN_CLASS = "    export class token {\n      public:\n        token_kind kind;\n        usize offset;\n        usize length;\n        // Zero means no interned spelling. Nonzero IDs belong to the owning token buffer's interner.\n        identifier<usize> symbol;\n\n        fn token(token_kind kind, usize offset, usize length)\n            : this.kind = kind, this.offset = offset, this.length = length {}\n    }\n\n}\n"
 
 def array(type_name, name, count, values, per_line=12):
@@ -193,7 +193,7 @@ def main():
     args = parser.parse_args()
     root = Path(__file__).resolve().parent
     for name, source in (("keywords.cb", keywords()), ("operator_trie.cb", operator_trie()), ("token.cb", tokens())):
-        path = root / name
+        path = root / ("../shared/token.cb" if name == "token.cb" else name)
         if args.check:
             if path.read_text(encoding="utf-8") != source:
                 raise SystemExit(f"{name} does not match the generated table")
