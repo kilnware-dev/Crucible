@@ -1,13 +1,42 @@
-Native LLVM object CLI (unverified source checkpoint)
+Native LLVM object CLI (verified Linux x86_64)
 
 The normal self-host target remains independent of LLVM. Its --emit-object
 mode checks source then reports an unavailable provider (status 3). The
-explicit optional target selects an in-process LLVM 22.1.8 provider and
-writes complete object bytes to stdout without spawning an external compiler.
+explicit optional target selects an in-process LLVM 22.1.8 provider via an
+ordinary CBI interface and writes complete object bytes to stdout without
+spawning an external compiler. The supported source subset remains exactly
+the existing native --emit-llvm subset.
 
-Prepare using bootstrap/providers/llvm/prepare.py and exact native and
-runtime library paths, with a fresh output directory and the existing bootstrap.
-The source is intended for x86_64 initially. The provider has not yet been
-built or linked; tests and ABI/ownership validation are pending. Windows
-provider artifacts are not verified. No executable linker is integrated;
---build is reserved for that future milestone.
+Prepare using bootstrap/providers/llvm/prepare.py: supply --bootstrap,
+--native-library, --runtime-library for a shared provider, and --output
+(a fresh directory). Optional --provider-root entries locate additional
+providers. The setup creates and builds two manifests, native library
+interface and compiler/proof, without modifying the default repository
+manifest. The resulting build/debug/crucible accepts all prior modes and
+--emit-object source.cb; redirect stdout to an object file. Its code uses
+LLVMParseIRInContext2, verifies the module, sets the host x86_64 triple and
+layout, and emits a PIC object via LLVMTargetMachineEmitToMemoryBuffer.
+This is native object emission, not a linker; --build is reserved for
+actual executable linking. Windows provider artifacts are not verified.
+
+Verified with exact native bootstrap 28a7db56 (SHA256
+73d66d6bffb5ce183cb02be541a90b9eb0573aa0fbe51b1784cce0816a709365),
+LLVM 22.1.8 shared library (SHA256
+4d136c3696669f8ab13afa868e29bc9f74f5a18bee9c938272dcc7e5de694eba).
+Fresh prepare succeeded; LLVM CBI and genuine ELF executable dependency
+libLLVM.so.22.1 with $ORIGIN RUNPATH and exact companion verified. The
+optional compiler executable SHA256 was
+30a6c37b1fd2de49d42df0af55bc1c472f1b09ffe1d6653b57a983feb4342d5d;
+ordinary compiler SHA256
+139148b88b9da891294dd95400b74e7429b66c524b8e9c25d88c77ac58a14fae.
+
+Actual native test runner passed parse_verify_and_cleanup (malformed IR,
+invalid SSA dominance, four repetitions of successful object ownership).
+Object CLI test passed deterministic ELF bytes, llvm-readobj symbol main,
+external cc linking for proof only, executable exit 42 and 43, invalid
+source diagnostics and unsupported runtime operation with empty stdout,
+ordinary compiler provider-unavailable status, incompatible/duplicate
+flags and missing operands, /dev/full output status 2. CLI proof removed
+LD_LIBRARY_PATH to ensure adjacent runtime lookup. All three prior native
+check, LLVM IR and Linux lex CLI process proofs passed on both variants.
+No bootstrap C++ rebuild; no Windows verification or full-language claim.

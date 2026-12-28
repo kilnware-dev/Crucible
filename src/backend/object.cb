@@ -33,13 +33,22 @@ export class llvm_object {
 }
 
 class llvm_session {
-    LLVMContextRef context = nullptr;
-    LLVMMemoryBufferRef input = nullptr;
-    LLVMModuleRef ir_module = nullptr;
-    LLVMTargetMachineRef machine = nullptr;
-    LLVMTargetDataRef layout = nullptr;
-    mut char* triple = nullptr;
-    mut char* message = nullptr;
+    LLVMContextRef context;
+    LLVMMemoryBufferRef input;
+    LLVMModuleRef ir_module;
+    LLVMTargetMachineRef machine;
+    LLVMTargetDataRef layout;
+    mut char* triple;
+    mut char* message;
+
+    fn llvm_session()
+        : this.context = nullptr,
+          this.input = nullptr,
+          this.ir_module = nullptr,
+          this.machine = nullptr,
+          this.layout = nullptr,
+          this.triple = nullptr,
+          this.message = nullptr {}
 
     fn ~llvm_session() {
         if (this.message != nullptr) { LLVMDisposeMessage(this.message); }
