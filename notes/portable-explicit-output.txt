@@ -51,6 +51,22 @@ Verification of WIP e5f8001 with the shared exact 66f56fe compiler:
   print_progress and legacy file check successfully; file_text_reject gives
   CAT1006 (write takes two arguments and no text overload). This is not a
   Windows COFF/link/runtime verification.
+- Subsequent native Windows verification on the installed released 02f05f6
+  compiler against exact WIP 632a63e: 18/19 IO tests pass, including all six
+  new output tests (stdout/stderr NUL/UTF-8/LF, progress, typed file writing
+  and compile-negative checks). The sole failed legacy file test exits 28
+  at GetFileAttributesW for a Unicode path; a targeted run of the identical
+  fixture on the exact released 02f05f6 source also exits 28. This is a
+  preexisting failure, not a portable-output regression. No expectation or
+  unrelated file behavior was changed.
+- Native Windows self-host driver on exact 632a63e: ordinary native
+  Cinnabar executable build succeeds, 559616-byte executable SHA256
+  81a6ab81d36282e6b0052049fc8639ba81af8bc76c6e4c273f095823e988e33d.
+  A valid input with 5000 spaces followed by fn exits 0 with exact LF
+  stdout and empty stderr. Invalid NUL input exits 1 with empty stdout
+  and the exact escaped-path diagnostic (line 2, column 2, byte offset 4,
+  length 1). The initial harness expected unescaped Windows backslashes;
+  verification of the same captured bytes with documented escaping passes.
 
 No main or installed compiler change. Existing print proof guarantee/spec
 text still names the prior API and raised outcomes; coordinate the narrow
