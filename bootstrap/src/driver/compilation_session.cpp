@@ -36,6 +36,11 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         return result;
     }
     const auto triple = core::resolve_target_triple(project->target.triple);
+    phase_timings.target_triple = triple.str();
+    phase_timings.build_variant = project->build_variant;
+    phase_timings.optimization = project->target.optimization;
+    phase_timings.debug = project->target.debug;
+    phase_timings.artifact_requested = request.artifact.has_value();
     const bool foreign_target = !core::native_target_matches(triple);
     const auto requested_target = request.artifact ? request.artifact : request.validation_target;
     if (project->tests == true && requested_target && *requested_target != backend::ArtifactKind::executable &&
@@ -93,10 +98,14 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     sources.collect_semantic = request.semantic_highlighting ||
         (project->target.debug && project->target.optimization == "O0");
     if (request.lexical_caches) {
-        std::size_t retained = 0;
+        phase_timings.lexical_cache_enabled = true;
+        phase_timings.lexical_cache_entries_before = request.lexical_caches->size();
         for (const auto& [path, caches] : *request.lexical_caches)
-            retained += caches.first.retained_bytes() + caches.second.retained_bytes();
-        if (retained > 32 * 1024 * 1024) request.lexical_caches->clear();
+            phase_timings.lexical_cache_bytes_before += caches.first.retained_bytes() + caches.second.retained_bytes();
+        if (phase_timings.lexical_cache_bytes_before > 32 * 1024 * 1024) {
+            phase_timings.lexical_cache_cleared = true;
+            request.lexical_caches->clear();
+        }
     }
     sources.lexical_caches = request.lexical_caches;
     const auto finish = [&](CompilationStatus status) -> CompilationResult {
@@ -105,6 +114,18 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         phase_timings.files_lexed = sources.lexed_files();
         phase_timings.tokens_lexed = sources.lexed_tokens();
         phase_timings.lexing = sources.lexing_duration();
+        phase_timings.preprocessing = sources.preprocessing_duration();
+        phase_timings.raw_lexical_passes = sources.raw_lexical_passes();
+        phase_timings.raw_cached_relexes = sources.raw_cached_relexes();
+        phase_timings.raw_cached_scanned_tokens = sources.raw_cached_scanned_tokens();
+        phase_timings.raw_uncached_passes = sources.raw_uncached_passes();
+        phase_timings.final_cached_hits = sources.final_cached_hits();
+        phase_timings.final_uncached_passes = sources.final_uncached_passes();
+        if (request.lexical_caches) {
+            phase_timings.lexical_cache_entries_after = request.lexical_caches->size();
+            for (const auto& [path, caches] : *request.lexical_caches)
+                phase_timings.lexical_cache_bytes_after += caches.first.retained_bytes() + caches.second.retained_bytes();
+        }
         phase_timings.interner_symbols = interner.size();
         phase_timings.interner_bytes = interner.storage_bytes();
         if (status != CompilationStatus::cancelled) {

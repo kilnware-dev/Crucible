@@ -13,6 +13,11 @@
 #include <set>
 
 struct CompilationPhaseTimings {
+    std::string target_triple;
+    std::string build_variant;
+    std::string optimization;
+    bool debug{};
+    bool artifact_requested{};
     std::chrono::nanoseconds input_read{};
     std::chrono::nanoseconds builtin_registration{};
     std::chrono::nanoseconds lexing{};
@@ -24,6 +29,19 @@ struct CompilationPhaseTimings {
     backend::CompilationTimings backend;
     std::chrono::nanoseconds total{};
 
+    usize raw_lexical_passes{};
+    usize raw_cached_relexes{};
+    usize raw_cached_scanned_tokens{};
+    usize raw_uncached_passes{};
+    usize final_cached_hits{};
+    usize final_uncached_passes{};
+    std::chrono::nanoseconds preprocessing{};
+    bool lexical_cache_enabled{};
+    bool lexical_cache_cleared{};
+    usize lexical_cache_entries_before{};
+    usize lexical_cache_bytes_before{};
+    usize lexical_cache_entries_after{};
+    usize lexical_cache_bytes_after{};
     usize files_lexed{};
     usize tokens_lexed{};
     usize files_parsed{};

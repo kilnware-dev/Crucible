@@ -1,0 +1,48 @@
+Compiler speed measurement WIP (unverified)
+
+The reported self-host build had 4745 ms approximate total: artifact
+emission 2854 ms, intermediate lowering 829 ms, LLVM lowering 354 ms,
+linking 316 ms. Syntax reuse does not mean an artifact-cache hit.
+
+This change preserves the former inclusive artifact emission timer and
+adds child timers for external compiler invocation, LLVM optimization,
+optimized verification, native code generation (including object writing)
+and output write/flush. Integer runtime emission is separate because it
+occurs after the aggregate artifact timer. Configuration describes the
+actual resolved target/profile, optimization, debug and request kind.
+A completed explicit build request that reused a ready exact artifact
+increments artifact_cache_hits; ordinary artifact/status queries do not.
+No optimization policy, semantic cache, lifetime or generated code changes.
+No per-instruction traversal is added. Existing stats remain cumulative
+per open target; timings describe the last completed pass, not request
+wall time or shell publication time.
+
+Verification plan: isolated exact compiler repo, debug O0 and release O2
+separate. Measure fresh process/output cold batch build (wall plus phases);
+then use editor shell await-build for repeated identical requests (five),
+alternate the negative-argc return 2/3 in src/main.cb for five body edits,
+and separately await-check then await-build after each edit. Restore original
+source; only use isolated products. Capture wall time around each command,
+pass stats/counters, output sizes and actual representative run output.
+A daemon socket sandbox denial prevents shell measurements; honestly retain
+batch phase results and defer interactive wall timings. Compare candidate
+and baseline with equal build inputs, profile and native toolchain. Do not
+claim speedup before comparing. The next optimization choice depends on
+measured cost; O0 uses LLVM CodeGenOptLevel::None and skips the O2 IR pipeline.
+
+Lexical stats followup (unverified)
+
+The raw dependency token stage and final postprocessed lexical stage have
+separate caches. Raw cached relex passes/tokens describe actual raw scanner
+work only on cached paths; uncached passes are counted separately (do not
+pretend expanded tokens equal raw scanner tokens). A cached final stream
+with zero scanned tokens counts as a final cache hit. Existing files lexed
+count remains the final postprocessed stage; legacy lexing duration includes
+remapping cached tokens. Preprocessing time separately overlaps other phases.
+Cache before/after entries and retained bytes and clear reason reflect actual
+32MiB policy, and cumulative full-cache clears are tracked per open target.
+Current revision/state and completed timing revision make stale and cached
+stats distinguishable. An added 62-file fixture tests cold build, one-line
+edit via background build, 61 untouched streams and unchanged build reuse.
+No eviction, lexical or parser behavior is changed. LSP's editor analysis
+has its own cache; these stats concern the active coordinator build pass.
