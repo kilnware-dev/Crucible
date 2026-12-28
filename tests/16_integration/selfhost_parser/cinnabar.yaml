@@ -47,3 +47,12 @@ targets:
   bare_branch:
     type: executable
     entry: fixtures/bare_branch.cb
+  postfix_native:
+    type: executable
+    entry: fixtures/postfix_native.cb
+  missing_member:
+    type: executable
+    entry: fixtures/missing_member.cb
+  missing_subscript_end:
+    type: executable
+    entry: fixtures/missing_subscript_end.cb

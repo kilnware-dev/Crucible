@@ -1,0 +1,20 @@
+Native postfix parser checkpoint (verification pending)
+========================================================
+
+This is a structural parser slice, not expression semantic checking. Existing
+syntax_kind tags 0..24, one-based arena IDs, source intervals, node layout and
+qualified-name call child order are unchanged. The added tags 25..28 represent
+this_expression (this token), member_access (dot/arrow token; receiver, name),
+subscript (opening bracket token; receiver, index) and marked_call (at token;
+single ordinary call child). A pending @ is consumed by the first member
+invocation, leaving subsequent calls unmarked; the existing bootstrap's
+direct name-call marker is represented too. A non-call designation retains
+the existing prefix node. Ordinary prefix and postfix precedence is preserved.
+
+No lookup, mutability, relocation lifetime, class/array type semantics, call
+viability or this-context checking is introduced. Named types, class
+declarations, templates, casts, new, result dispatch and associated blocks
+remain outside this native syntax slice; unsupported forms are reported as
+such, rather than accepted as an invented grammar. The proof tests use a
+syntax-only fixture and the actual ordinary statement slice of a separately
+bootstrap-compiled typed fixture. Verification is pending.

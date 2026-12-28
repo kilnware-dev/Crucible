@@ -1,0 +1,17 @@
+fn inspect() {
+    discard @foo.bar().baz();
+    discard @items[index].update();
+    discard @this.tree->append();
+    discard this.source.data()[this.position];
+    discard modify(@foo);
+    discard @(foo());
+    discard $obj.field;
+    discard *ptr;
+    discard &arr[i];
+    discard a.b++;
+    discard @holder.field.write(42);
+    discard foo().field[index].call();
+    discard @implicit();
+    discard @make().field.update();
+    discard (*fnptr)(1);
+}
