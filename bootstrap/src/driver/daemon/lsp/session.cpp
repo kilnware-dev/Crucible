@@ -25,7 +25,7 @@ void log_lsp(std::ostream& output, Parts&&... parts) {
 int run_language_server(const std::filesystem::path& file, Manifest& manifest,
     std::string& selected, std::string& profile, std::string& platform, const core::DiagnosticOptions& options,
     Connection& connection, std::stop_token stop, std::mutex& workspace_mutex,
-    std::atomic_uint& pending_editor_inputs,
+    std::atomic_uint& pending_editor_inputs, EditorInspectionStore* inspection,
     std::optional<std::string>& manifest_snapshot,
     std::map<std::string, std::map<std::filesystem::path, std::uint64_t>>& versions,
     std::function<void(const std::string&)>& target_opened, std::function<void()>& configuration_changed,
@@ -38,6 +38,12 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
     const std::function<bool(const std::string&)>& library_target,
     const std::function<void()>& refresh_order, const std::function<std::vector<std::string>(const std::string&)>& dependency_order) {
     using lsp::Json;
+    const auto inspection_epoch = inspection ? inspection->begin() : 0;
+    struct InspectionGuard {
+        EditorInspectionStore* store;
+        std::uint64_t epoch;
+        ~InspectionGuard() { if (store) { store->disconnect(epoch); } }
+    } inspection_guard{inspection, inspection_epoch};
     struct EditorDocument { std::string text; int version; };
     using Documents = std::map<std::string, EditorDocument>;
     Documents documents;
@@ -66,7 +72,7 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
         std::uint64_t revision{};
         bool refresh{};
         bool push_tokens{};
-        std::string target;
+        std::string target, profile, platform;
         std::vector<std::unique_ptr<CompilationSession>> other_sessions;
         std::vector<CompilationResult> other_results;
         bool full_workspace{};
@@ -261,47 +267,32 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
             {"foldingRanges", lsp::folding_ranges(doc.text, lexical_cache[uri])} });
     };
     std::string last_analysis_log;
-    const auto publish_diagnostics = [&](const Analysis& analysis, const CompilationResult& result) {
+    const auto inspection_documents = [](const Analysis& analysis) {
+        EditorInspectionDocuments result;
+        for (const auto& [uri, doc] : analysis.documents) {
+            result.emplace(path_field(lsp::uri_path(uri)), std::pair{doc.version, std::string_view(doc.text)});
+        }
+        return result;
+    };
+    const auto publish_diagnostics = [&](const Analysis& analysis, const std::vector<EditorDiagnostic>& reports) {
         std::map<std::string, Json> grouped;
-        // Each supplemental result is an actual source owner of an open
-        // document, not a path heuristic. Preserve the active target's
-        // diagnostics and add distinct reports from those owners.
-        const auto collect = [&](const CompilationResult& source) {
-            if (source.structured_diagnostics.empty()) return;
-            const auto parsed_diagnostics = Json::parse(source.structured_diagnostics);
-            for (const auto& diagnostic : parsed_diagnostics.at("diagnostics")) {
-                if (!diagnostic.contains("location")) continue;
-                const auto& location = diagnostic.at("location");
-                auto path = path_field(location.at("path").get<std::string>());
-                auto uri = lsp::file_uri(path_text(path));
-                Json start = {{"line", location.value("line", 0)}, {"character", location.value("column", 0)}};
-                Json end = start;
-                for (const auto& input : source.inputs)
-                    if (input.path == path && input.contents) {
-                        start = lsp::position(*input.contents, location.at("start_byte").get<std::size_t>());
-                        end = lsp::position(*input.contents, location.at("end_byte").get<std::size_t>());
-                        break;
-                    }
-                auto severity = diagnostic.value("severity", "error");
-                if (!grouped.contains(uri)) grouped[uri] = Json::array();
-                Json item = { {"range", {{"start", start}, {"end", end}}},
-                              {"severity", severity == "error" ? 1 : severity == "warning" ? 2 : 3},
-                              {"source", "Crucible"}, {"code", diagnostic.at("code")}, {"message", diagnostic.at("message")} };
-                auto& items = grouped[uri];
-                if (std::find(items.begin(), items.end(), item) == items.end()) items.push_back(std::move(item));
+        for (const auto& report : reports) {
+            const auto& diagnostic = report.item;
+            const auto& location = diagnostic.at("location");
+            auto uri = lsp::file_uri(path_text(report.path));
+            Json start = {{"line", location.value("line", 0)}, {"character", location.value("column", 0)}};
+            Json end = start;
+            if (report.input) {
+                start = lsp::position(*report.input, location.at("start_byte").get<std::size_t>());
+                end = lsp::position(*report.input, location.at("end_byte").get<std::size_t>());
             }
-        };
-        collect(result);
-        for (const auto& other : analysis.other_results) {
-            // Refactoring may inspect unrelated targets, but must not flood
-            // the normal editor diagnostic view with their private errors.
-            if (analysis.full_workspace) {
-                bool open_source = false;
-                for (const auto& [uri, doc] : analysis.documents)
-                    if (other.direct_semantic.contains(path_field(lsp::uri_path(uri)))) { open_source = true; break; }
-                if (!open_source) continue;
-            }
-            collect(other);
+            auto severity = diagnostic.value("severity", "error");
+            if (!grouped.contains(uri)) { grouped[uri] = Json::array(); }
+            Json item = {{"range", {{"start", start}, {"end", end}}},
+                {"severity", severity == "error" ? 1 : severity == "warning" ? 2 : 3},
+                {"source", "Crucible"}, {"code", diagnostic.at("code")}, {"message", diagnostic.at("message")}};
+            auto& items = grouped[uri];
+            if (std::find(items.begin(), items.end(), item) == items.end()) { items.push_back(std::move(item)); }
         }
         for (const auto& uri : published) if (!grouped.contains(uri)) grouped[uri] = Json::array();
         published.clear();
@@ -316,6 +307,7 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
         std::lock_guard lock(analysis_mutex);
         cancellation.request_stop();
         ++generation;
+        if (inspection) { inspection->pending(inspection_epoch, generation); }
         pending.reset();
         cached.reset();
         scheduled_full = false;
@@ -389,8 +381,9 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
             other_sessions.push_back(coordinator.editor_session(name));
         close_temporary();
         std::lock_guard lock(analysis_mutex);
-        pending = Analysis {std::move(session), documents, generation, refresh_supported, visual_studio_tokens, selected,
+        pending = Analysis {std::move(session), documents, generation, refresh_supported, visual_studio_tokens, selected, profile, platform,
                             std::move(other_sessions), {}, full_workspace};
+        if (inspection) { inspection->pending(inspection_epoch, generation); }
         scheduled_full = full_workspace;
         analysis_not_before = Clock::now() + (invalidate || full_workspace ? 0ms : edit_debounce);
         analysis_ready.notify_one();
@@ -431,6 +424,7 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                     if (!unchanged) {
                         pending = std::move(current);
                         pending->revision = ++generation;
+                        if (inspection) { inspection->pending(inspection_epoch, generation); }
                         cached.reset();
                         analysis_not_before = Clock::now();
                     } else {
@@ -485,6 +479,23 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                 }
             } catch (const std::exception& e) { result.message = e.what(); }
             const bool inputs_current = !token.stop_requested() && current_inputs(result.inputs, token);
+            std::vector<EditorDiagnostic> reports;
+            std::shared_ptr<const EditorInspection> inspected;
+            std::string report_error;
+            if (inputs_current) {
+                try {
+                    const auto open_documents = inspection_documents(job);
+                    reports = collect_editor_diagnostics(result, job.other_results, open_documents, job.full_workspace);
+                    if (inspection) {
+                        try {
+                            inspected = make_editor_inspection(workspace_root, job.target, job.profile, job.platform,
+                                open_documents, result, job.other_results, reports);
+                        } catch (const std::exception&) {
+                            // Optional inspection must not suppress ordinary LSP diagnostics.
+                        }
+                    }
+                } catch (const std::exception& e) { report_error = e.what(); }
+            }
             lock.lock();
             if (stopping || stop.stop_requested()) break;
             if (job.revision != generation || token.stop_requested() ||
@@ -492,6 +503,7 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
             if (!inputs_current) { pending = std::move(job); continue; }
             current = std::move(job);
             cached = std::move(result);
+            if (inspection) { inspection->publish(inspection_epoch, current->revision, std::move(inspected)); }
             next_disk_poll = Clock::now() + disk_poll_interval;
             if (!current->documents.empty()) {
                 log_lsp(std::cout, "[LSP] ", current->target, " editor analysis ",
@@ -507,7 +519,8 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                     last_analysis_log = log;
                 }
                 push_semantic(*current, *cached);
-                publish_diagnostics(*current, *cached);
+                if (!report_error.empty()) { throw std::runtime_error(report_error); }
+                publish_diagnostics(*current, reports);
                 if (!cached->message.empty())
                     transport.notify("window/logMessage", { {"type", 2}, {"message", cached->message} });
             } catch (const std::exception& e) {
@@ -705,6 +718,7 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
         }
     } connection_guard {workspace_mutex, target_opened, configuration_changed, build_progress, [&] {
         log_lsp(std::cout, "[LSP] ", workspace_only ? "Toolbar" : "Editor", " disconnected");
+        if (inspection) { inspection->disconnect(inspection_epoch); }
         pending_editor_inputs.store(0, std::memory_order_release);
         for (const auto& [uri, doc] : documents) update(uri, doc, true);
     }};
@@ -880,6 +894,7 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                 }
             } else if (method == "shutdown") {
                 shutdown = true;
+                if (inspection) { inspection->disconnect(inspection_epoch); }
                 cancel_build("Server shutting down");
                 { std::lock_guard lock(analysis_mutex);
                   stopping = true; cancellation.request_stop();

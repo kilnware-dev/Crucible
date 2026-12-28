@@ -28,7 +28,7 @@ Message inspect_mcp_workspace(const Message& query, const std::atomic_uint& pend
                 throw std::runtime_error("target is not active in this workspace");
             }
             result["target"] = f[2];
-            result["editorAnalysis"] = "unavailable";
+            result["editorAnalysis"] = "not included; use editor_analysis";
             if (pending_editor_inputs.load(std::memory_order_acquire) != 0) {
                 result["state"] = "pending";
             } else {
@@ -111,14 +111,41 @@ Message inspect_mcp_workspace(const Message& query, const std::atomic_uint& pend
 void serve_mcp_workspace(Listener& listener, std::stop_token stop, std::mutex& mutex,
     const std::atomic_uint& pending_editor_inputs, const std::string& identity,
     const Manifest& manifest, const std::string& selected, const std::string& profile,
-    const std::string& platform, const std::map<std::string, std::string>& active, Coordinator& coordinator) {
+    const std::string& platform, const std::map<std::string, std::string>& active, Coordinator& coordinator,
+    const EditorInspectionStore& inspection) {
     while (!stop.stop_requested()) {
         try {
             auto connection = listener.accept(250ms);
             if (!connection) { continue; }
             auto query = connection->receive(2s);
             Message reply;
-            {
+            if (query.fields.size() >= 2 && query.fields[1] == "editor_analysis") {
+                std::string chosen, selected_profile, selected_platform;
+                bool allowed = false;
+                {
+                    std::lock_guard lock(mutex);
+                    const auto& f = query.fields;
+                    allowed = f.size() == 5 && f[0] == identity && f[2] == selected &&
+                        manifest.targets.contains(f[2]) && active.contains(f[2]) &&
+                        f[3].size() <= 20 && f[4].size() <= 20 &&
+                        f[3].find_first_not_of("0123456789") == std::string::npos &&
+                        f[4].find_first_not_of("0123456789") == std::string::npos &&
+                        (f[3].empty() == f[4].empty());
+                    if (allowed) { chosen = selected; selected_profile = profile; selected_platform = platform; }
+                }
+                if (!allowed) {
+                    reply = {query.id, {"1", R"({"error":"invalid selected editor analysis request"})"}};
+                } else {
+                    auto result = inspection.inspect(pending_editor_inputs, chosen, selected_profile, selected_platform,
+                        query.fields[3], query.fields[4]);
+                    result["workspace"] = identity;
+                    result["version"] = 1;
+                    auto payload = result.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+                    if (payload.size() > 1024 * 1024) {
+                        reply = {query.id, {"1", R"({"error":"workspace response exceeds limit"})"}};
+                    } else { reply = {query.id, {"0", std::move(payload)}}; }
+                }
+            } else {
                 std::lock_guard lock(mutex);
                 reply = inspect_mcp_workspace(query, pending_editor_inputs, identity, manifest, selected, profile, platform, active, coordinator);
             }

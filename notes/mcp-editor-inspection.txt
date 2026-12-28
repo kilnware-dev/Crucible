@@ -1,0 +1,42 @@
+Editor-analysis inspection checkpoint
+=====================================
+The existing Crucible MCP workspace now has an editor_analysis tool for
+its selected editor target. It reports an accepted LSP analysis snapshot,
+not a new compilation. The shell owns the immutable inspection store;
+the LSP publishes only accepted actual worker results, carrying connection
+epoch and editor generation. Completed build/check diagnostics remain a
+different tool with coordinator revisions.
+
+editor_analysis requires target and optionally both editorEpoch and
+editorGeneration from a previous response. Open workspace documents are
+named by validated workspace-relative paths with their actual editor client
+versions; diagnostic positions and semantic marks are UTF-8 byte offsets.
+Unregistered/external document records and external diagnostics are omitted.
+Raw source buffers and dependency witness paths are never serialized.
+Semantic marks reflect actual compiler marks only; no lexical guessing.
+If currentness verification fails, the response is stale or pending, not
+a fabricated complete result. Failed/oversized snapshots are unavailable.
+Private captured dependency inputs are bounded and checked outside workspace
+and LSP locks with a cooperative deadline; no arbitrary client path reads,
+new compilation, network endpoint, or debugger actions are introduced.
+The ready response describes the recorded revision, not perpetual validity.
+
+Verification: LLVM 22.1.8 Linux build; real Coordinator/editor-session
+fixture (43 assertions, including accepted semantic marks from unsaved
+source); completed MCP workspace fixture (63), daemon suite (279),
+manifest_batch, compiler_version, runner_self_test, raw framing and official
+Python MCP SDK 1.29.0 protocol tests passed. Verified after rebasing onto
+native scalar debugger locations: ELF and linked COFF/PDB scalar ranges and
+type-width checks passed. Full C++ regression 81/82 cases: the existing
+operator& syntax acceptance failure remains unrelated. Four of nine integration
+suites passed; all five daemon-dependent suites were blocked at local daemon
+socket creation (operation not permitted). No claim of live IPC or
+Windows/Visual Studio verification. Run the existing
+bootstrap/src/tests/daemon/mcp_integration.py <path-to-crucible> on a
+supported Windows or Linux host to exercise actual simultaneous clients,
+unsaved didOpen/didChange revisions and SDK against the same shell.
+For manual inspection, start `crucible --enable-mcp path/to/cinnabar.yaml`,
+connect the existing editor LSP, and use the emitted identity to start
+`crucible --mcp --workspace <id>` as a local stdio MCP server. Call
+editor_analysis for the selected target, edit without saving, then repeat
+with the prior returned editorEpoch/editorGeneration to observe staleness.

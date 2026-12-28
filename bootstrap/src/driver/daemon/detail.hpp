@@ -83,12 +83,18 @@ std::optional<std::string> read_disk(const std::filesystem::path& path, std::siz
     if (input.bad())return {};
     return contents;
 }
-bool current_inputs(const std::vector<DocumentSnapshot>& inputs, std::stop_token stop = {}) {
+bool current_inputs(const std::vector<DocumentSnapshot>& inputs, std::stop_token stop = {},
+    Clock::time_point deadline = Clock::time_point::max()) {
     for (const auto& input:inputs) {
-        if (stop.stop_requested()) return false;
+        if (stop.stop_requested() || (deadline != Clock::time_point::max() && Clock::now() >= deadline)) return false;
         if (input.origin == DocumentOrigin::editor || input.origin == DocumentOrigin::deleted)continue;
+        if (deadline != Clock::time_point::max()) {
+            std::error_code canonical_error;
+            if (std::filesystem::weakly_canonical(input.path, canonical_error) != input.path || canonical_error) return false;
+        }
         if (input.origin == DocumentOrigin::directory) {
-            try { const bool exists = std::filesystem::is_directory(input.path); if (exists != static_cast<bool>(input.contents) || (exists && DocumentStore::directory_listing(input.path, input.directory_extensions) != *input.contents))return false; } catch (...) { return false; }
+            try { const bool exists = std::filesystem::is_directory(input.path); if (exists != static_cast<bool>(input.contents) || (exists && DocumentStore::directory_listing(input.path, input.directory_extensions, deadline,
+                deadline == Clock::time_point::max() ? std::numeric_limits<std::size_t>::max() : 16384) != *input.contents))return false; } catch (...) { return false; }
             continue;
         }
         std::error_code ec;
@@ -100,7 +106,7 @@ bool current_inputs(const std::vector<DocumentSnapshot>& inputs, std::stop_token
         char data[16384];
         std::size_t offset = 0;
         while (disk) {
-            if (stop.stop_requested()) return false;
+            if (stop.stop_requested() || (deadline != Clock::time_point::max() && Clock::now() >= deadline)) return false;
             disk.read(data, sizeof(data));
             auto n = static_cast<std::size_t>(disk.gcount());
             if (n>input.contents->size() - offset || input.contents->compare(offset, n, data, n) != 0)return false;
@@ -108,7 +114,7 @@ bool current_inputs(const std::vector<DocumentSnapshot>& inputs, std::stop_token
         }
         if (disk.bad() || offset != input.contents->size())return false;
     }
-    return true;
+    return !stop.stop_requested() && (deadline == Clock::time_point::max() || Clock::now() < deadline);
 }
 
 } // namespace

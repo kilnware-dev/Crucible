@@ -34,12 +34,18 @@ rc, responses = protocol("0", [
 assert rc == 0
 assert [r.get("error", {}).get("code") for r in responses[:2]] == [-32700, -32600]
 assert responses[2]["result"]["protocolVersion"] == "2025-11-25"
-assert [t["name"] for t in responses[3]["result"]["tools"]] == ["workspace", "status", "diagnostics"]
+assert [t["name"] for t in responses[3]["result"]["tools"]] == ["workspace", "status", "diagnostics", "editor_analysis"]
 assert responses[4]["id"] == "id"
 assert responses[5]["error"]["code"] == responses[6]["error"]["code"] == -32602
 assert responses[7]["result"]["isError"]
 rc, responses = protocol("0", ["[" * 70 + "0" + "]" * 70, initialize, initialized, call(6, "ping")])
 assert rc == 0 and responses[0]["error"]["code"] == -32700 and responses[-1]["result"] == {}
+rc, responses = protocol("0", [initialize, initialized,
+    call(8, "tools/call", {"name": "editor_analysis", "arguments": {"target": "app", "editorEpoch": "1"}}),
+    call(9, "tools/call", {"name": "editor_analysis", "arguments": {"target": "app", "path": "/etc/passwd"}}),
+    call(10, "tools/call", {"name": "editor_analysis", "arguments": {"target": "app"}})])
+assert rc == 0 and responses[1]["error"]["code"] == responses[2]["error"]["code"] == -32602
+assert responses[3]["result"]["isError"]
 rc, responses = protocol("../other", [])
 assert rc == 2 and not responses
 rc, responses = protocol("0", [" " * (1024 * 1024 + 1)])
@@ -59,7 +65,7 @@ else:
             async with ClientSession(read_stream, write_stream) as client:
                 await client.initialize()
                 listed = await client.list_tools()
-                assert {tool.name for tool in listed.tools} == {"workspace", "status", "diagnostics"}
+                assert {tool.name for tool in listed.tools} == {"workspace", "status", "diagnostics", "editor_analysis"}
                 result = await client.call_tool("workspace", {})
                 assert result.isError
     anyio.run(protocol_sdk)
@@ -169,6 +175,30 @@ with tempfile.TemporaryDirectory() as directory:
             assert changed and changed.get("revision") not in (None, status["revision"])
             assert query("diagnostics", {"target": "app", "revision": status["revision"]})["state"] in ("pending", "stale")
             assert source.read_text().endswith("return 0; }\n")
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                analysis = query("editor_analysis", {"target": "app"})
+                if analysis["state"] == "ready":
+                    break
+                time.sleep(0.1)
+            assert analysis["state"] == "ready", analysis
+            assert analysis["documents"][0]["version"] == 1
+            assert "unknown_symbol" in json.dumps(analysis["documents"][0]["diagnostics"])
+            assert analysis["documents"][0]["path"] == "main.cb"
+            expected = {"target": "app", "editorEpoch": analysis["editorEpoch"], "editorGeneration": analysis["editorGeneration"]}
+            assert query("editor_analysis", expected)["state"] == "ready"
+            send_lsp({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
+                "textDocument": {"uri": source.as_uri(), "version": 2},
+                "contentChanges": [{"text": "fn main(i32 argc, char** argv) -> i32 { return 7; }\n"}]}})
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                updated = query("editor_analysis", {"target": "app"})
+                if updated["state"] == "ready" and updated["editorGeneration"] != analysis["editorGeneration"]:
+                    break
+                time.sleep(0.1)
+            assert updated["state"] == "ready" and updated["documents"][0]["version"] == 2, updated
+            assert not updated["documents"][0]["diagnostics"]
+            assert query("editor_analysis", expected)["state"] == "stale"
             send_lsp(call(20, "shutdown"))
             response(20)
             send_lsp({"jsonrpc": "2.0", "method": "exit"})
@@ -190,7 +220,7 @@ with tempfile.TemporaryDirectory() as directory:
                     async with ClientSession(read_stream, write_stream) as client:
                         await client.initialize()
                         listed = await client.list_tools()
-                        assert {tool.name for tool in listed.tools} == {"workspace", "status", "diagnostics"}
+                        assert {tool.name for tool in listed.tools} == {"workspace", "status", "diagnostics", "editor_analysis"}
                         result = await client.call_tool("workspace", {})
                         assert not result.isError and json.loads(result.content[0].text)["workspace"] == identity
             anyio.run(sdk)

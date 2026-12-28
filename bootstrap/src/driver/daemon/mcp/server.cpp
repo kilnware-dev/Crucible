@@ -21,13 +21,22 @@ int run_mcp_proxy(std::string_view workspace) {
         {"required", Json::array({"target"})}, {"properties", {
             {"target", {{"type", "string"}, {"maxLength", 128}}},
             {"revision", {{"type", "string"}, {"maxLength", 20}}}}}};
+    const Json editor_schema = {{"type", "object"}, {"additionalProperties", false},
+        {"required", Json::array({"target"})}, {"properties", {
+            {"target", {{"type", "string"}, {"maxLength", 128}}},
+            {"editorEpoch", {{"type", "string"}, {"maxLength", 20}}},
+            {"editorGeneration", {{"type", "string"}, {"maxLength", 20}}}}},
+        {"dependentRequired", {{"editorEpoch", Json::array({"editorGeneration"})},
+            {"editorGeneration", Json::array({"editorEpoch"})}}}};
     const Json tools = Json::array({
         {{"name", "workspace"}, {"description", "Describe the selected live Crucible workspace and its targets."},
             {"inputSchema", {{"type", "object"}, {"additionalProperties", false}}}, {"annotations", {{"readOnlyHint", true}}}},
         {{"name", "status"}, {"description", "Inspect current active target status and labelled last completed timings."},
             {"inputSchema", target_schema}, {"annotations", {{"readOnlyHint", true}}}},
         {{"name", "diagnostics"}, {"description", "Current revision completed build/check diagnostics only; not live editor analysis."},
-            {"inputSchema", target_schema}, {"annotations", {{"readOnlyHint", true}}}}
+            {"inputSchema", target_schema}, {"annotations", {{"readOnlyHint", true}}}},
+        {{"name", "editor_analysis"}, {"description", "Inspect the accepted LSP editor analysis of open workspace documents; no new compilation."},
+            {"inputSchema", editor_schema}, {"annotations", {{"readOnlyHint", true}}}}
     });
     bool negotiated = false, initialized = false;
     for (;;) {
@@ -105,6 +114,24 @@ int run_mcp_proxy(std::string_view workspace) {
             }
             fields.push_back(target.get<std::string>());
             fields.push_back(revision.get<std::string>());
+        } else if (name == "editor_analysis") {
+            const auto target = args.value("target", Json{});
+            const auto epoch = args.value("editorEpoch", Json(""));
+            const auto generation = args.value("editorGeneration", Json(""));
+            const auto valid_revision = [](const Json& value) {
+                return value.is_string() && value.get_ref<const std::string&>().size() <= 20 &&
+                    value.get_ref<const std::string&>().find_first_not_of("0123456789") == std::string::npos;
+            };
+            const bool paired = args.contains("editorEpoch") && args.contains("editorGeneration");
+            if (!target.is_string() || target.get_ref<const std::string&>().empty() ||
+                target.get_ref<const std::string&>().size() > 128 || !valid_revision(epoch) || !valid_revision(generation) ||
+                args.size() != (paired ? 3 : 1) ||
+                (paired && (epoch.get_ref<const std::string&>().empty() || generation.get_ref<const std::string&>().empty()))) {
+                error(id, -32602, "Invalid target or editor revision"); continue;
+            }
+            fields.push_back(target.get<std::string>());
+            fields.push_back(epoch.get<std::string>());
+            fields.push_back(generation.get<std::string>());
         } else { error(id, -32602, "Unknown tool"); continue; }
         bool failed = false;
         std::string content;

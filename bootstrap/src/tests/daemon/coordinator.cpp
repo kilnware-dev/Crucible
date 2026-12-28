@@ -426,7 +426,7 @@ TEST_CASE("MCP workspace inspector queries the actual coordinator revision") {
     REQUIRE(invalid.at("state") == "ready");
     REQUIRE(invalid.at("revision") != revision);
     REQUIRE(invalid.at("exitCode") == 1);
-    REQUIRE(invalid.at("editorAnalysis") == "unavailable");
+    REQUIRE(invalid.at("editorAnalysis") == "not included; use editor_analysis");
     REQUIRE_FALSE(invalid.at("diagnostics").empty());
     REQUIRE(invalid.at("diagnostics").at(0).at("location").at("path") == "main.cb");
     REQUIRE_FALSE(invalid.at("diagnostics").at(0).contains("source"));
@@ -435,4 +435,137 @@ TEST_CASE("MCP workspace inspector queries the actual coordinator revision") {
     inspect({"123", "run", "app", ""}, false);
     inspect({"123", "status", "other", ""}, false);
     inspect({"999", "workspace"}, false);
+}
+
+TEST_CASE("Editor inspection publishes only accepted exact overlay snapshots") {
+    using Json = nlohmann::json;
+    Fixture fixture;
+    fixture.write("main.cb", good);
+    fixture.write("dependency.cb", "fn helper() -> i32 { return 7; }");
+    const auto source = std::filesystem::weakly_canonical(fixture.root / "main.cb");
+    Coordinator coordinator(nullptr, fixture.root, {}, core::DiagnosticOptions{core::DiagnosticFormat::json});
+    request(coordinator, {"open", "app", fixture.path("main.cb")});
+    const std::string text = "include \"dependency.cb\";\nfn main(i32 argc, char** argv) -> i32 { return unknown_overlay; }";
+    coordinator.update_editor_document("app", source, 1, text);
+    auto session = coordinator.editor_session("app");
+    auto result = session->compile({.diagnostics = {.format = core::DiagnosticFormat::json},
+        .validate_intermediate = true, .semantic_highlighting = true});
+    REQUIRE(result.status == driver::CompilationStatus::diagnostics_error);
+    REQUIRE(result.structured_diagnostics.find("unknown_overlay") != std::string::npos);
+    EditorInspectionDocuments documents{{source, {17, text}}};
+    auto reports = collect_editor_diagnostics(result, {}, documents, false);
+    auto snapshot = make_editor_inspection(fixture.root, "app", "debug", "host", documents, result, {}, reports);
+    REQUIRE(snapshot->available);
+    std::atomic_uint pending{};
+    EditorInspectionStore store;
+    const auto epoch = store.begin();
+    const auto inspect = [&](std::string_view expected_epoch = {}, std::string_view expected_generation = {}) {
+        return store.inspect(pending, "app", "debug", "host", expected_epoch, expected_generation);
+    };
+    REQUIRE(inspect().at("state") == "unavailable");
+    store.pending(epoch, 1);
+    REQUIRE(inspect().at("state") == "pending");
+    store.publish(epoch, 1, snapshot);
+    auto inspected = inspect();
+    REQUIRE(inspected.at("state") == "ready");
+    REQUIRE(inspected.at("editorEpoch") == std::to_string(epoch));
+    REQUIRE(inspected.at("editorGeneration") == "1");
+    REQUIRE(inspected.at("documents").size() == 1);
+    auto doc = inspected.at("documents").at(0);
+    REQUIRE(doc.at("path") == "main.cb");
+    REQUIRE(doc.at("version") == 17);
+    REQUIRE(doc.at("diagnostics").dump().find("unknown_overlay") != std::string::npos);
+    REQUIRE(inspected.dump().find(text) == std::string::npos);
+    REQUIRE(inspected.dump().find(fixture.path("dependency.cb")) == std::string::npos);
+    REQUIRE(inspected.dump().find(fixture.path("main.cb")) == std::string::npos);
+    if (doc.at("semanticAvailable") == true) {
+        REQUIRE(result.semantic.contains(source));
+        REQUIRE(doc.at("semanticMarks").size() == result.semantic.at(source).size());
+    }
+
+    // A real successful analysis must expose its exact compiler marks,
+    // including the unsaved declaration, not lexical approximations.
+    const std::string valid = "include \"dependency.cb\";\nfn main(i32 argc, char** argv) -> i32 { i32 local_value = 9; return local_value; }";
+    store.pending(epoch, 2);
+    coordinator.update_editor_document("app", source, 2, valid);
+    auto valid_session = coordinator.editor_session("app");
+    auto valid_result = valid_session->compile({.diagnostics = {.format = core::DiagnosticFormat::json},
+        .validate_intermediate = true, .semantic_highlighting = true});
+    REQUIRE(valid_result.status == driver::CompilationStatus::success);
+    REQUIRE(valid_result.semantic.contains(source));
+    REQUIRE_FALSE(valid_result.semantic.at(source).empty());
+    EditorInspectionDocuments valid_documents{{source, {18, valid}}};
+    auto valid_reports = collect_editor_diagnostics(valid_result, {}, valid_documents, false);
+    auto valid_snapshot = make_editor_inspection(fixture.root, "app", "debug", "host", valid_documents,
+        valid_result, {}, valid_reports);
+    REQUIRE(valid_snapshot->available);
+    const auto valid_data = Json::parse(valid_snapshot->payload);
+    const auto& valid_doc = valid_data.at("documents").at(0);
+    REQUIRE(valid_doc.at("version") == 18);
+    REQUIRE(valid_doc.at("semanticAvailable") == true);
+    REQUIRE(valid_doc.at("semanticMarks").size() == valid_result.semantic.at(source).size());
+    bool exact_declaration = false;
+    for (const auto& mark : valid_doc.at("semanticMarks")) {
+        const auto offset = mark.at("offset").get<std::size_t>();
+        const auto length = mark.at("length").get<std::size_t>();
+        if (valid.substr(offset, length) == "local_value" && mark.at("declaration") == true &&
+            mark.at("kind") == "variable") { exact_declaration = true; }
+    }
+    REQUIRE(exact_declaration);
+    store.publish(epoch, 1, snapshot); // the superseded job cannot revive
+    REQUIRE(inspect().at("state") == "pending");
+    store.publish(epoch, 2, valid_snapshot);
+    REQUIRE(inspect().at("documents").at(0).at("version") == 18);
+
+    auto outside = documents;
+    outside.emplace(fixture.root.parent_path() / "not-registered.cb", std::pair{9, std::string_view("not exposed")});
+    outside.emplace(fixture.root / "not-registered.cb", std::pair{10, std::string_view("not exposed")});
+    auto redacted = make_editor_inspection(fixture.root, "app", "debug", "host", outside, result, {}, reports);
+    REQUIRE(redacted->available);
+    REQUIRE(Json::parse(redacted->payload).at("omittedDocuments") == 2);
+    REQUIRE(redacted->payload.find("not-registered") == std::string::npos);
+
+    pending.store(1);
+    REQUIRE(inspect().at("state") == "pending");
+    pending.store(0);
+    store.pending(epoch, 3);
+    store.publish(epoch, 2, valid_snapshot); // cancelled older generation
+    REQUIRE(inspect().at("state") == "pending");
+    store.publish(epoch, 3, valid_snapshot);
+    REQUIRE(inspect(std::to_string(epoch), "2").at("state") == "stale");
+    REQUIRE(store.inspect(pending, "other", "debug", "host").at("state") == "stale");
+    REQUIRE(store.inspect(pending, "app", "release", "host").at("state") == "stale");
+
+    auto too_large = result;
+    too_large.inputs.push_back({fixture.root / "large.cb", driver::DocumentOrigin::editor,
+        std::make_shared<const std::string>(17 * 1024 * 1024, 'x')});
+    REQUIRE_FALSE(make_editor_inspection(fixture.root, "app", "debug", "host", documents, too_large, {}, reports)->available);
+
+    const auto dependency = fixture.root / "dependency.cb";
+    const auto timestamp = std::filesystem::last_write_time(dependency);
+    fixture.write("dependency.cb", "fn helper() -> i32 { return 8; }");
+    std::filesystem::last_write_time(dependency, timestamp);
+    REQUIRE(inspect().at("state") == "stale");
+    store.disconnect(epoch);
+    store.publish(epoch, 3, valid_snapshot);
+    REQUIRE(inspect().at("state") == "unavailable");
+    const auto new_epoch = store.begin();
+    REQUIRE(new_epoch > epoch);
+    store.pending(new_epoch, 1);
+    store.publish(epoch, 3, valid_snapshot);
+    REQUIRE(inspect().at("state") == "pending");
+
+    std::atomic_bool wrong{};
+    std::jthread publisher([&] {
+        for (std::uint64_t revision = 2; revision < 100; ++revision) {
+            store.pending(new_epoch, revision);
+            store.publish(new_epoch, revision, valid_snapshot);
+        }
+    });
+    for (int i = 0; i < 100; ++i) {
+        auto state = inspect();
+        if (state.at("editorEpoch") != std::to_string(new_epoch) || state.at("state") == "ready") { wrong = true; }
+    }
+    publisher.join();
+    REQUIRE_FALSE(wrong.load());
 }

@@ -5,6 +5,7 @@
 #include "driver/daemon/shell_batch.hpp"
 #include "driver/daemon/shell_graph.hpp"
 #include "driver/daemon/mcp/workspace.hpp"
+#include "driver/daemon/editor_inspection.hpp"
 
 namespace driver::daemon {
 namespace {
@@ -86,6 +87,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
     Coordinator coordinator(emitter, scratch.path, installed_provider, options, wake_background);
     std::mutex mutex;
     std::atomic_uint pending_editor_inputs{};
+    EditorInspectionStore inspection;
     bool inline_running = false;
     std::ostringstream deferred;
     std::map<std::string, std::string> active; // last announced ready revision
@@ -256,7 +258,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         mcp_listener.emplace(true, mcp_id);
         std::cout << "MCP workspace: " << mcp_id << std::endl;
         mcp_thread = std::jthread([&](std::stop_token stop) {
-            serve_mcp_workspace(*mcp_listener, stop, mutex, pending_editor_inputs, mcp_id, manifest, selected, profile, platform, active, coordinator);
+            serve_mcp_workspace(*mcp_listener, stop, mutex, pending_editor_inputs, mcp_id, manifest, selected, profile, platform, active, coordinator, inspection);
         });
     }
     std::jthread language([&](std::stop_token stop) {
@@ -264,7 +266,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
             try {
                 if (auto connection = endpoint.accept(250ms)) {
                     run_language_server(file, manifest, selected, profile, platform,
-                        core::DiagnosticOptions{core::DiagnosticFormat::json}, *connection, stop, mutex, pending_editor_inputs, manifest_snapshot,
+                        core::DiagnosticOptions{core::DiagnosticFormat::json}, *connection, stop, mutex, pending_editor_inputs, enable_mcp ? &inspection : nullptr, manifest_snapshot,
                         versions, target_opened, configuration_changed, build_progress, coordinator, active,
                         request, open, publish, artifact_destination, library_target, refresh_order, dependency_order);
                 }

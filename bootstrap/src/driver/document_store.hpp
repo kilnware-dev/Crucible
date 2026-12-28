@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <chrono>
+#include <limits>
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -85,9 +87,14 @@ public:
 
     // A sorted immediate directory listing is a first-class watched input.
     // Observe additions/deletions without compiling unrelated provider files.
-    static std::string directory_listing(const std::filesystem::path& path, const std::set<std::string>& extensions = {}) {
+    static std::string directory_listing(const std::filesystem::path& path, const std::set<std::string>& extensions = {},
+        std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max(),
+        std::size_t max_visited = std::numeric_limits<std::size_t>::max()) {
         std::vector<std::string> entries;
+        std::size_t visited{};
         for (const auto& item:std::filesystem::directory_iterator(path)) {
+            if (visited++ >= max_visited || std::chrono::steady_clock::now() >= deadline)
+                throw std::runtime_error("source directory verification limit");
             auto name = item.path().filename().generic_string();
             if (name.empty() || name.front() == '.' || item.is_symlink())continue;
             if (item.is_regular_file() && (extensions.empty() || extensions.contains(item.path().extension().string())))entries.push_back("f"+name);

@@ -55,6 +55,7 @@ set(CRUCIBLE_COMPILER_SOURCES
     src/driver/daemon/lsp/session.cpp
     src/driver/daemon/mcp/server.cpp
     src/driver/daemon/mcp/workspace.cpp
+    src/driver/daemon/editor_inspection.cpp
     src/driver/daemon/shell.cpp
     src/driver/daemon/shell_batch.cpp
     src/driver/daemon/shell_graph.cpp
