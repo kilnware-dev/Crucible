@@ -63,10 +63,9 @@ fn write_escaped(std::output_destination destination, std::string_view text) ->
 }
 
 template<typename number_t>
-fn write_number(std::output_destination destination, number_t value) ->
-    void | std::io::write_failure | std::allocation_failure | std::overflow {
-    std::string text = std::to_string(value) ?? std::string;
-    std::print(destination, std::string_view(text)) ?? void;
+fn write_number(std::output_destination destination, number_t value) -> void | std::io::write_failure {
+    std::decimal_text text = std::format_decimal(value);
+    std::print(destination, text.view()) ?? void;
 }
 
 export fn report_detail(std::string_view label, std::string_view detail) ->
@@ -77,15 +76,13 @@ export fn report_detail(std::string_view label, std::string_view detail) ->
 }
 
 export template<typename number_t>
-fn report_number(std::string_view label, number_t value) ->
-    void | std::io::write_failure | std::allocation_failure | std::overflow {
+fn report_number(std::string_view label, number_t value) -> void | std::io::write_failure {
     std::print(std::err, label) ?? void;
     write_number(std::err, value) ?? void;
     std::println(std::err, "") ?? void;
 }
 
-export fn report_lexical_error(std::string_view path, lexical_error& failure) ->
-    void | std::io::write_failure | std::out_of_range | std::allocation_failure | std::overflow {
+export fn report_lexical_error(std::string_view path, lexical_error& failure) -> void | std::io::write_failure | std::out_of_range {
     write_escaped(std::err, path) ?? void;
     std::print(std::err, "(") ?? void;
     write_number(std::err, failure.position.line) ?? void;

@@ -47,3 +47,8 @@ run = { exit = 0 }
 basis = "implementation"
 source = "concept_wrong_error.cb"
 reject = { code = "CAT1009", message = "return form does not match" }
+
+[stdlib_decimal_text]
+basis = "implementation"
+source = "decimal_text.cb"
+run = { exit = 0 }

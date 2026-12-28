@@ -23,33 +23,99 @@ namespace std {
         ++count;
     }
 
-    fn decimal_to_string(u128 magnitude, bool negative) -> string | allocation_failure | overflow {
-        // A 128-bit magnitude needs at most 39 decimal digits, plus a sign.
-        // The owned string is allocated only after its exact length is known.
-        char[40] output;
-        usize count = 0;
-        if (negative) {
-            output[count] = '-';
-            ++count;
+    // Inline, length-bounded decimal text. A 128-bit magnitude needs at
+    // most 39 digits, plus a possible sign. The view borrows the owner.
+    export class decimal_text {
+      public:
+        fn decimal_text(u128 value) {
+            @this.assign(value, false);
         }
-        append_decimal(&output[0], @count, @magnitude, 1);
+
+        fn decimal_text(i128 value) {
+            u128 magnitude;
+            if (value < 0) {
+                // Do not negate the minimum signed value or rely on overflow.
+                i128 adjusted = value + 1;
+                i128 positive = ((i128)0) - adjusted;
+                magnitude = (u128)positive;
+                magnitude = magnitude + 1;
+            } else {
+                magnitude = (u128)value;
+            }
+            @this.assign(magnitude, value < 0);
+        }
+
+        fn view(this) -> string_view {
+            return string_view(&this.units[0], this.count);
+        }
+
+      private:
+        fn assign(mut this, u128 magnitude, bool negative) {
+            usize count = 0;
+            if (negative) {
+                this.units[count] = '-';
+                ++count;
+            }
+            append_decimal(&this.units[0], @count, @magnitude, 1);
+            this.count = count;
+        }
+
+        char[40] units;
+        usize count;
+    }
+
+    export fn format_decimal(i08 value) -> decimal_text {
+        return decimal_text((i128)value);
+    }
+    export fn format_decimal(i16 value) -> decimal_text {
+        return decimal_text((i128)value);
+    }
+    export fn format_decimal(i32 value) -> decimal_text {
+        return decimal_text((i128)value);
+    }
+    export fn format_decimal(i64 value) -> decimal_text {
+        return decimal_text((i128)value);
+    }
+    export fn format_decimal(i128 value) -> decimal_text {
+        return decimal_text(value);
+    }
+    export fn format_decimal(ptrdiff value) -> decimal_text {
+        return decimal_text((i128)value);
+    }
+    export fn format_decimal(u08 value) -> decimal_text {
+        return decimal_text((u128)value);
+    }
+    export fn format_decimal(u16 value) -> decimal_text {
+        return decimal_text((u128)value);
+    }
+    export fn format_decimal(u32 value) -> decimal_text {
+        return decimal_text((u128)value);
+    }
+    export fn format_decimal(u64 value) -> decimal_text {
+        return decimal_text((u128)value);
+    }
+    export fn format_decimal(u128 value) -> decimal_text {
+        return decimal_text(value);
+    }
+    export fn format_decimal(usize value) -> decimal_text {
+        return decimal_text((u128)value);
+    }
+
+    fn decimal_to_owned(decimal_text& text) -> string | allocation_failure | overflow {
+        string_view view = text.view();
         std::string result;
-        @result.append(&output[0], count) ?? void;
+        @result.append(view.data(), view.size()) ?? void;
         return $result;
     }
 
     fn signed_to_string(i128 value) -> string | allocation_failure | overflow {
-        u128 magnitude;
-        if (value < 0) {
-            // Do not negate the minimum signed value or rely on overflow.
-            i128 adjusted = value + 1;
-            i128 positive = ((i128)0) - adjusted;
-            magnitude = (u128)positive;
-            magnitude = magnitude + 1;
-        } else {
-            magnitude = (u128)value;
-        }
-        return decimal_to_string(magnitude, value < 0) ?? std::string;
+        decimal_text text(value);
+        return decimal_to_owned(text) ?? string;
+    }
+
+    fn unsigned_to_string(u128 value) -> string | allocation_failure | overflow {
+        decimal_text text(value);
+        return decimal_to_owned(text) ?? string;
     }
 
     export fn to_string(i08 value) -> string | allocation_failure | overflow {
@@ -71,22 +137,22 @@ namespace std {
         return signed_to_string((i128)value) ?? std::string;
     }
     export fn to_string(u08 value) -> string | allocation_failure | overflow {
-        return decimal_to_string((u128)value, false) ?? std::string;
+        return unsigned_to_string((u128)value) ?? std::string;
     }
     export fn to_string(u16 value) -> string | allocation_failure | overflow {
-        return decimal_to_string((u128)value, false) ?? std::string;
+        return unsigned_to_string((u128)value) ?? std::string;
     }
     export fn to_string(u32 value) -> string | allocation_failure | overflow {
-        return decimal_to_string((u128)value, false) ?? std::string;
+        return unsigned_to_string((u128)value) ?? std::string;
     }
     export fn to_string(u64 value) -> string | allocation_failure | overflow {
-        return decimal_to_string((u128)value, false) ?? std::string;
+        return unsigned_to_string((u128)value) ?? std::string;
     }
     export fn to_string(u128 value) -> string | allocation_failure | overflow {
-        return decimal_to_string((u128)value, false) ?? std::string;
+        return unsigned_to_string((u128)value) ?? std::string;
     }
     export fn to_string(usize value) -> string | allocation_failure | overflow {
-        return decimal_to_string((u128)value, false) ?? std::string;
+        return unsigned_to_string((u128)value) ?? std::string;
     }
     export fn to_string(bool value) -> string | allocation_failure | overflow {
         std::string result;

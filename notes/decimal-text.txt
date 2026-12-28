@@ -1,0 +1,36 @@
+Allocation-free decimal text
+============================
+The standard integer conversion already writes decimal code units into a
+40-byte stack buffer before allocating an owned string. This checkpoint
+exposes that representation as std::decimal_text, an owning inline
+char[40] and length. format_decimal has exact integer-width overloads and
+explicit casts to the signed or unsigned 128-bit implementation. It reuses
+the existing conversion algorithm and signed-minimum handling, with no
+heap allocation, no custom relocation, and no new syntax.
+
+The readonly view borrows the live named owner and its exact length;
+there is no terminator contract or view into a returned temporary buffer.
+The existing integer to_string retains its owned-string allocation and
+failure interface, materializing the same decimal representation. Bool
+and custom conversion are unchanged. The self-host lexer diagnostic
+number writer now owns decimal_text locally and uses existing byte-sink
+printing; its numeric formatting no longer adds allocation failures.
+
+A grouped implementation test covers zero, signs, decimal digit
+boundaries, every integer width, 128-bit extrema, independent owners,
+relocation followed by a fresh view, exact length, and 48-byte owner
+layout when usize is eight bytes. No claim is made about total stack
+consumption of the existing recursive digit algorithm.
+
+Verification with the unchanged native Linux bootstrap compiler 66f56fe
+and modified local std project (not the installed old std provider):
+- All 11 formatting-suite cases passed, including existing owned-string
+  conversion/limits and custom conversion, and the new grouped decimal
+  ownership, width, extrema, length and native 48-byte owner test.
+- The self-host lexical_diagnostic fixture retained its exact stderr.
+- The actual self-host crucible target built through one-shot batch mode;
+  its Linux CLI passed existing Unicode path, chunk-boundary, embedded
+  zero, errno, flags and exact lexer output checks.
+No bootstrap C++ rebuild, native Windows execution or installation.
+The concurrent self-host parser checkpoint adds independent source/tests;
+it changes none of the decimal/lexer dependency inputs above.
