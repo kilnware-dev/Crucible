@@ -320,6 +320,7 @@ private:
     core::Result<Value::ID> lower_binary_expression(FunctionBuild& build, frontend::ast::Expression::ID expression, Type expected);
     core::Result<Value::ID> lower_conversion_expression(FunctionBuild& build, frontend::ast::Expression::ID expression, Type expected);
     core::Result<Value::ID> lower_call_expression(FunctionBuild& build, frontend::ast::Expression::ID expression, Type expected);
+    core::Result<frontend::ast::Expression::ID> expand_literal_function(FunctionBuild& build, frontend::ast::Expression::ID expression);
     core::Result<Value::ID> lower_expression_raw(FunctionBuild& build, frontend::ast::Expression::ID expression, Type expected);
     core::Result<Value::ID> lower_expression(FunctionBuild& build, frontend::ast::Expression::ID expression,
                                              Type expected = Type{});

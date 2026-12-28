@@ -98,6 +98,7 @@ set(CRUCIBLE_COMPILER_SOURCES
     src/intermediate/expression/call.cpp
     src/intermediate/expression/lambda.cpp
     src/intermediate/expression/dispatch.cpp
+    src/intermediate/meta_execution.cpp
     src/backend/llvm/instructions.cpp
     src/backend/llvm/functions.cpp
     src/intermediate/function_instance.cpp

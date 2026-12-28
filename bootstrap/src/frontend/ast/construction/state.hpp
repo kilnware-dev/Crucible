@@ -236,6 +236,14 @@ struct ast_builder::build_state {
     };
     std::vector<planned_constant> constants;
     std::vector<planned_function> functions;
+    struct planned_literal_function {
+        IdentifierTable::Symbol prefix, parameter;
+        std::string scope;
+        SourceSpan span, body_span;
+        std::vector<planned_statement> statements;
+        bool exported{};
+    };
+    std::vector<planned_literal_function> literal_functions;
     std::vector<planned_class> classes;
     std::vector<planned_alias> aliases;
     std::vector<planned_function> concepts;

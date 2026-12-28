@@ -364,6 +364,12 @@ class descent {
         else if (k == K::kw_true || k == K::kw_false) value = make(L::boolean_literal, {take(k)});
         else if (k == K::kw_nullptr) value = make(L::null_literal, {take(k)});
         else if (k == K::string_literal) value = make(L::string_literal, {take(k)});
+        else if (k == K::identifier && ahead() == K::string_literal &&
+                 tokens[cursor].offset + tokens[cursor].length == tokens[cursor+1].offset) {
+            value = make(L::literal_invocation, {take(K::identifier), take(K::string_literal)});
+        } else if (k == K::kw_identifier || (k >= K::kw_length && k <= K::kw_error)) {
+            value = make(L::meta_intrinsic, {take(k), take(K::punc_lparen), arguments(), take(K::punc_rparen)});
+        }
         else if (k == K::kw_sizeof || k == K::kw_alignof || k == K::kw_countof)
             return make(k == K::kw_countof ? L::countof_expression : L::type_query_expression, {take(k), take(K::punc_lparen), k == K::kw_countof?take(K::identifier):type(), take(K::punc_rparen)});
         else if (k == K::kw_new)
@@ -464,7 +470,7 @@ class descent {
             kind == L::parenthesized_expression || kind == L::member_access || kind == L::subscript_expression;
     }
     bool starts_expression(K k) const {
-        return builtin(k) || is(k, {K::identifier, K::number_literal, K::character_literal, K::string_literal, K::kw_true, K::kw_false, K::kw_nullptr, K::kw_this, K::kw_new, K::kw_sizeof, K::kw_alignof, K::kw_countof, K::punc_hash, K::punc_lparen, K::punc_lbracket, K::punc_at, K::punc_star, K::punc_ampersand, K::punc_dollar, K::punc_minus, K::punc_plus, K::punc_exclamation, K::punc_tilde, K::punc_plusplus, K::punc_minusminus});
+        return builtin(k) || k == K::kw_identifier || (k >= K::kw_length && k <= K::kw_error) || is(k, {K::identifier, K::number_literal, K::character_literal, K::string_literal, K::kw_true, K::kw_false, K::kw_nullptr, K::kw_this, K::kw_new, K::kw_sizeof, K::kw_alignof, K::kw_countof, K::punc_hash, K::punc_lparen, K::punc_lbracket, K::punc_at, K::punc_star, K::punc_ampersand, K::punc_dollar, K::punc_minus, K::punc_plus, K::punc_exclamation, K::punc_tilde, K::punc_plusplus, K::punc_minusminus});
     }
     ID dispatch(ID lhs) {
         auto op = take(K::punc_questionquestion);
@@ -1217,7 +1223,19 @@ class descent {
                     if (exported || templ) fail({K::kw_fn, K::kw_class, K::kw_using});
                     item.push_back(expression_statement()); break;
                 case K::kw_delete: item.push_back(deleted_declaration(false)); break;
-                case K::kw_meta: item.push_back(qualified_constant()); break;
+                case K::kw_meta:
+                    if (ahead() == K::kw_inline) {
+                        if (templ) fail({}, "literal meta functions cannot be templates");
+                        auto meta = take(K::kw_meta), inl = take(K::kw_inline), fn = take(K::kw_fn);
+                        if (peek() != K::identifier || ahead() != K::string_literal ||
+                            tokens[cursor].offset + tokens[cursor].length != tokens[cursor+1].offset)
+                            fail({}, "literal name requires adjacent identifier and empty string");
+                        auto name = take(K::identifier), literal = take(K::string_literal);
+                        item.push_back(make(L::meta_literal_declaration, {meta, inl, fn, name, literal,
+                            take(K::punc_lparen), take(K::kw_char), take(K::punc_star), take(K::identifier),
+                            take(K::punc_rparen), take(K::punc_arrow), take(K::kw_var), block()}));
+                    } else item.push_back(qualified_constant());
+                    break;
                 case K::kw_virtual: item.push_back(make(L::virtual_function, {take(K::kw_virtual), function(templ)})); break;
                 case K::kw_fn: item.push_back(function(templ)); break;
                 case K::kw_dynamic: item.push_back(dynamic_function()); break;

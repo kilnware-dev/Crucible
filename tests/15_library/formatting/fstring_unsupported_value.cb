@@ -1,0 +1,11 @@
+include <std>;
+import <std::formatting>;
+import <std::io>;
+
+class nonprimitive {}
+
+fn main(i32 argc, char** argv) -> i32 {
+    nonprimitive value;
+    discard std::print(std::out, f"{value}");
+    return 0;
+}

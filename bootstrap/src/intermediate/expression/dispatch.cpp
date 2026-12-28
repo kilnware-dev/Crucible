@@ -124,6 +124,19 @@ core::Result<Value::ID> ast_lowerer::lower_associated_block(FunctionBuild& build
 core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, frontend::ast::Expression::ID expression,
                                                        Type expected) {
     const auto& interner = sources.identifier_table();
+    if (expression.kind == context.expressions.kind<frontend::ast::expr::LiteralInvocation>()) {
+        auto expanded = expand_literal_function(build, expression);
+        if (!expanded) return std::unexpected(expanded.error());
+        const auto previous_root = build.temporary_scope_root;
+        if (previous_root.kind == expression.kind && previous_root.index == expression.index)
+            build.temporary_scope_root = *expanded;
+        auto result = lower_expression_body(build, *expanded, expected);
+        build.temporary_scope_root = previous_root;
+        return result;
+    }
+    if (expression.kind == context.expressions.kind<frontend::ast::expr::MetaIntrinsic>())
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
+            "meta intrinsic requires compile-time literal function execution"});
     // Scalar value arguments and elements of value packs share the same
     // canonical little-endian representation. Decode the complete value
     // at its nominal type's width rather than going through a host integer.
@@ -324,6 +337,17 @@ core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, 
     }
     if (expression.kind == string_kind) {
         const auto& string = context.expressions.get<frontend::ast::expr::String>(expression);
+        if (string.decoded) {
+            const auto type = builtin_type(frontend::Token::Kind::kw_char, 1);
+            auto result = make_value(build, type, expression.span);
+            Function::Instruction constant{};
+            constant.kind = Function::Instruction::Kind::String;
+            constant.result = result; constant.type = type; constant.span = expression.span;
+            constant.pointer_constant = PointerConstant{.code_units = *string.decoded,
+                .source_file = expression.span.file, .source_offset = expression.span.offset};
+            append_instruction(build, std::move(constant));
+            return result;
+        }
         const auto spelling = interner.find(string.value);
         const auto encoding = frontend::string_literal_encoding(spelling);
         // Reject malformed narrow code units while checking the program, not

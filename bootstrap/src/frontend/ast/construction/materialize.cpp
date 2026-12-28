@@ -51,6 +51,12 @@ void ast_builder::build_state::materialize_requirements(const std::vector<planne
 }
 
 std::vector<Declaration::ID> ast_builder::build_state::materialize() {
+for (const auto& plan : literal_functions) {
+    active_namespace_prefix = active_type_scope = plan.scope;
+    active_type_parameters.clear();
+    const auto body = build_block(plan.body_span, plan.statements);
+    context.literal_functions.push_back({plan.prefix, plan.parameter, plan.scope, plan.span, body, plan.exported});
+}
 for (const auto& plan : concepts) {
     if (!tree.attributes.empty()) {
         const auto name = std::string(sources.identifier_table().find(plan.name));

@@ -1,0 +1,9 @@
+include <std>;
+import <std>;
+fn main(i32 argc, char** argv) -> i32 {
+    i32 value = 42;
+    std::println(std::out, f"Value: {value}") ?? {
+        case void: return 0;
+        case std::io::write_failure: return 1;
+    };
+}

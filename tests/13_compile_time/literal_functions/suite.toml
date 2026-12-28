@@ -1,0 +1,19 @@
+[generic]
+basis = "implementation"
+source = "generic.cb"
+run = { exit = 0 }
+
+[missing_local]
+basis = "implementation"
+source = "missing_local.cb"
+reject = { code = "CAT1006", message = "literal meta function: literal interpolation does not name a visible caller local: missing" }
+
+[invalid_identifier]
+basis = "implementation"
+source = "invalid_identifier.cb"
+reject = { code = "CAT1006", message = "literal meta function: meta identifier requires exactly one valid identifier" }
+
+[runtime_intrinsic]
+basis = "implementation"
+source = "runtime_intrinsic.cb"
+reject = { code = "CAT1006", message = "meta intrinsic requires compile-time literal function execution" }

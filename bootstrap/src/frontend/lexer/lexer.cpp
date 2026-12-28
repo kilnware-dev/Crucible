@@ -72,6 +72,14 @@ namespace frontend {
         {"yield", Token::Kind::kw_yield},
         {"#sizeof", Token::Kind::kw_sizeof},
         {"#identifier", Token::Kind::kw_identifier},
+        {"inline", Token::Kind::kw_inline},
+        {"#length", Token::Kind::kw_length},
+        {"#slice", Token::Kind::kw_slice},
+        {"#literal", Token::Kind::kw_literal},
+        {"#caller_scope", Token::Kind::kw_caller_scope},
+        {"#lookup", Token::Kind::kw_lookup},
+        {"#call", Token::Kind::kw_call},
+        {"#error", Token::Kind::kw_error},
         {"#ignore", Token::Kind::kw_ignore},
         {"shared", Token::Kind::kw_shared},
         {"switch", Token::Kind::kw_switch},
@@ -284,7 +292,8 @@ namespace frontend {
                    can_start_identifier(static_cast<uchar>(source[position + 1]))) {
             token = lex_identifier_or_keyword();
             if (token.kind != Token::Kind::kw_sizeof && token.kind != Token::Kind::kw_alignof && token.kind != Token::Kind::kw_countof &&
-                token.kind != Token::Kind::kw_ignore && token.kind != Token::Kind::kw_identifier)
+                token.kind != Token::Kind::kw_ignore && token.kind != Token::Kind::kw_identifier &&
+                !(token.kind >= Token::Kind::kw_length && token.kind <= Token::Kind::kw_error))
                 token = Token::make_illegal(interner.intern(source.substr(start, position - start)));
         } else if (can_start_identifier(current)) {
             token = lex_identifier_or_keyword();

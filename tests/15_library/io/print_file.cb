@@ -2,6 +2,7 @@ include <std>;
 import <std::fs>;
 import <std::bitfield>;
 import <std::io>;
+import <std::formatting>;
 import <std::string_view>;
 import <std::numbers>;
 
@@ -9,10 +10,10 @@ fn main(i32 argc, char** argv) -> i32 {
     mut std::fs::file<std::fs::mode::write | std::fs::mode::create | std::fs::mode::truncate> output("print-file.tmp") ?? {
         default: return 90;
     };
-    std::print(@output, std::string_view("a\0b", 3)) ?? { case void: yield; default: return 1; };
-    std::println(@output, "é") ?? { case void: yield; default: return 2; };
+    std::print_text(@output, std::string_view("a\0b", 3)) ?? { case void: yield; default: return 1; };
+    std::println(@output, f"é") ?? { case void: yield; default: return 2; };
     @output.close();
-    std::print(@output, "x") ?? {
+    std::print(@output, f"x") ?? {
         case void: return 3;
         case std::io::write_failure failure:
             if (failure.reason != std::io::write_failure_kind::closed || failure.written != 0) { return 4; }

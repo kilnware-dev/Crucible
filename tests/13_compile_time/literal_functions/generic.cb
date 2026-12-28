@@ -1,0 +1,20 @@
+meta inline fn q""(char* source) -> var {
+    return #literal(#length(source));
+}
+
+fn double_value(i32 n) -> i32 { return n * 2; }
+
+meta inline fn r""(char* source) -> var {
+    return #call(double_value, #lookup(#caller_scope(), #identifier(source)));
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    if (q"a\0b" != 3) { return 1; }
+    i32 value = 21;
+    if (r"value" != 42) { return 2; }
+    {
+        i32 value = 7;
+        if (r"value" != 14) { return 3; }
+    }
+    return 0;
+}

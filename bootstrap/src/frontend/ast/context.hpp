@@ -52,6 +52,14 @@ struct ast_context {
     std::vector<ResolvedCall> resolved_calls;
     std::vector<TypeAlias> type_aliases;
     std::vector<NamedConcept> concepts;
+    struct LiteralFunction {
+        IdentifierTable::Symbol prefix, parameter;
+        std::string scope;
+        SourceSpan span;
+        Statement::ID body;
+        bool exported{};
+    };
+    std::vector<LiteralFunction> literal_functions;
     std::vector<AttributeOccurrence> attributes;
     struct Global {
         Declaration::ID declaration;

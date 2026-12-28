@@ -258,8 +258,9 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
     frontend::ast::Expression::ID expression, const frontend::ast::expr::Call& call,
     std::span<const Type> argument_types, std::span<const CallArgument> designations, FunctionBuild* caller) {
     const auto& interner = sources.identifier_table();
-    const frontend::SourceFile::ID use_file = expression.span.file;
-    const usize use_offset = expression.span.offset;
+    const auto lookup_span = call.lookup_span.file ? call.lookup_span : expression.span;
+    const frontend::SourceFile::ID use_file = lookup_span.file;
+    const usize use_offset = lookup_span.offset;
     std::vector<CandidateMatch> matches;
     std::vector<core::SourceLabel> constraint_failures;
     std::optional<core::Error> explicit_argument_error;

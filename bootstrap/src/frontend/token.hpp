@@ -164,6 +164,14 @@ namespace frontend {
             kw_identifier,                // "#identifier"
             kw_initializer_list,          // "initializer_list"
             punc_hash,                    // "#"
+            kw_inline,
+            kw_length,
+            kw_slice,
+            kw_literal,
+            kw_caller_scope,
+            kw_lookup,
+            kw_call,
+            kw_error,
         };
 
         using Symbol = IdentifierTable::Symbol;

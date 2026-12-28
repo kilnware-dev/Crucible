@@ -126,6 +126,9 @@ enum class syntax_kind : u08 {
     meta_iteration,
     initializer_list,
     attribute,
+    meta_literal_declaration,
+    literal_invocation,
+    meta_intrinsic,
 };
 
 struct syntax_node {

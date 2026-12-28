@@ -1,0 +1,39 @@
+Generic compile-time literal invocation, first vertical slice
+===========================================================
+
+The bootstrap implements library-defined adjacent narrow-string prefixes.
+A declaration has spelling `meta inline fn q""(char* source) -> var`.
+Adjacency matters; ordinary string lexing and built-in encodings are preserved.
+The literal declaration has compile-time-only storage, no native function ABI.
+
+This first evaluator deliberately supports a small deterministic subset:
+unsigned integer/Boolean/text locals, assignment, if/while, return, arithmetic,
+comparison and short-circuit logic; indexed immutable text and bounded slicing.
+`#caller_scope`, `#lookup`, `#identifier`, `#literal`, `#call`, `#length`,
+`#slice`, and `#error` have explicit compile-time meaning. The caller-scope
+handle selects lexical local variables only. Lookup never reads a runtime value.
+Generated typed calls retain definition-site function visibility and normal
+caller-reference lookup, then lower through ordinary expression semantics.
+This is not textual substitution or arbitrary source-string evaluation.
+The evaluator has step, emitted expression depth/count and text budgets.
+
+The standard library implements `f` itself, not the compiler. See the formatter
+checkpoint note for scalar limitations, value capture and returned byte failures.
+No general meta helper calls, phase execution, filesystem/I/O, arbitrary
+interpolated expressions, custom suffixes, format specifiers, or borrowed class
+captures are claimed by this first implementation. Native bootstrap grammar
+and self-hosted grammar are distinct; updating the self-hosted parser remains
+separate work. Direct dynamic `#identifier(source)` is used for lookup here;
+existing eager literal identifier splices in ordinary source remain unchanged.
+
+Verification of the integrated Linux bootstrap built all 96 native targets.
+Generic q/r tests prove literal lengths including NUL, lexical shadowing,
+invalid/missing caller identifiers and rejection of runtime meta intrinsics.
+A separate native static-library probe exported a custom q prefix through rich
+CBI, called a private definition-site helper, and resisted a caller local named
+helper: q"value" returned 42 with caller helper still 7. Both library artifacts
+and the consumer executable were built, and the executable returned zero.
+Focused existing parser/rich-CBI tests passed 2340 assertions in 5 cases.
+The direct standard-library fixture uses `include <std>; import <std>;` and
+`std::println(std::out, f"Value: {value}")`, with explicit returned-failure
+handling. Its expected output is exactly `Value: 42\n`.

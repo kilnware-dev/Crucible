@@ -280,6 +280,17 @@ for (;;) {
         globals.push_back({std::move(*variable), namespace_prefix, exported_declaration});
         continue;
     }
+    if (declaration_rule == syntax_kind::meta_literal_declaration) {
+        auto parts = tree.children(declaration_node);
+        const auto token = [&](usize i) { return tokens[tree.position(parts.at(i).begin()).token_index].text; };
+        if (sources.identifier_table().find(token(4)) != "\"\"")
+            return unsupported(declaration_node, "literal function declaration requires an empty string name");
+        auto body = plan_block(parts.at(12).id);
+        if (!body) return std::unexpected(body.error());
+        literal_functions.push_back({token(3), token(8), namespace_prefix, span_of(declaration_node),
+            span_of(parts.at(12).id), std::move(*body), exported_declaration});
+        continue;
+    }
     if (declaration_rule == syntax_kind::qualified_constant) {
         auto parts = tree.children(declaration_node);
         auto type = token_type(parts.at(2).id);

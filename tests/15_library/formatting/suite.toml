@@ -52,3 +52,63 @@ reject = { code = "CAT1009", message = "return form does not match" }
 basis = "implementation"
 source = "decimal_text.cb"
 run = { exit = 0 }
+
+[fstring]
+basis = "implementation"
+source = "fstring.cb"
+run = { exit = 0, stdout = "value=-42; {escaped} true\nnow 7 false\n-9223372036854775808|4294967295|18446744073709551615\né\u0000x{7}\n\n", stderr = "shadow=19\n" }
+
+[fstring_progress]
+basis = "implementation"
+source = "fstring_progress.cb"
+run = { exit = 0 }
+
+[fstring_raw_print_reject]
+basis = "implementation"
+source = "fstring_raw_print_reject.cb"
+reject = { code = "CAT1009", message = "concept constraints not satisfied for 'std::print'" }
+
+[fstring_unsupported_value]
+basis = "implementation"
+source = "fstring_unsupported_value.cb"
+reject = { code = "CAT1009", message = "concept constraints not satisfied for 'std::format_append_value'" }
+
+[fstring_unclosed]
+basis = "implementation"
+source = "fstring_unclosed.cb"
+reject = { code = "CAT1006", message = "unclosed interpolation in formatted literal" }
+
+[fstring_unmatched]
+basis = "implementation"
+source = "fstring_unmatched.cb"
+reject = { code = "CAT1006", message = "unmatched closing brace in formatted literal" }
+
+[fstring_unknown]
+basis = "implementation"
+source = "fstring_unknown.cb"
+reject = { code = "CAT1006", message = "literal interpolation does not name a visible caller local: missing" }
+
+[fstring_specifier]
+basis = "implementation"
+source = "fstring_specifier.cb"
+reject = { code = "CAT1006", message = "meta identifier requires exactly one valid identifier" }
+
+[fstring_empty_field]
+basis = "implementation"
+source = "fstring_empty_field.cb"
+reject = { code = "CAT1006", message = "meta identifier requires exactly one valid identifier" }
+
+[fstring_implicit_copy_reject]
+basis = "implementation"
+source = "fstring_implicit_copy_reject.cb"
+reject = "CAT1006"
+
+[fstring_raw_leaf_reject]
+basis = "implementation"
+source = "fstring_raw_leaf_reject.cb"
+reject = "CAT1006"
+
+[fstring_direct]
+basis = "implementation"
+source = "fstring_direct.cb"
+run = { exit = 0, stdout = "Value: 42\n" }

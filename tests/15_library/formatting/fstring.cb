@@ -1,0 +1,35 @@
+include <std>;
+import <std::formatting>;
+import <std::io>;
+import <std::limits>;
+
+fn exercise() -> void | std::io::write_failure {
+    i32 value = -42;
+    i64 smallest = i64::min;
+    u32 maximum = u32::max;
+    u64 largest = u64::max;
+    bool enabled = true;
+
+    var saved = f"value={value}; {{escaped}} {enabled}";
+    value = 7;
+    enabled = false;
+    // Rendering is lazy, but the formatter captured the old primitive
+    // values. Relocate the stored formatter explicitly into print.
+    std::println(std::out, $saved) ?? void;
+    std::println(std::out, f"now {value} {enabled}") ?? void;
+    std::println(std::out, f"{smallest}|{maximum}|{largest}") ?? void;
+    std::print(std::out, f"é\0x") ?? void;
+    std::println(std::out, f"{{{value}}}") ?? void;
+    std::println(std::out, f"") ?? void;
+    {
+        i32 value = 19;
+        std::println(std::err, f"shadow={value}") ?? void;
+    }
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    exercise() ?? {
+        case void: return 0;
+        case std::io::write_failure: return 1;
+    };
+}

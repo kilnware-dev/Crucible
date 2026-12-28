@@ -1,7 +1,8 @@
 include <std>;
 import <std::io>;
+import <std::formatting>;
 
 fn main(i32 argc, char** argv) -> i32 {
-    discard std::print("text");
+    discard std::print(f"text");
     return 0;
 }

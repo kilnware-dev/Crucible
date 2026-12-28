@@ -1,0 +1,9 @@
+include <std>;
+import <std::formatting>;
+import <std::io>;
+
+fn main(i32 argc, char** argv) -> i32 {
+    i32 value = 7;
+    discard std::print(std::out, f"{value:x}");
+    return 0;
+}

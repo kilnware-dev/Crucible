@@ -1,21 +1,22 @@
 include <std>;
 import <std::io>;
+import <std::formatting>;
 import <std::string_view>;
 
 fn run() -> void | std::io::write_failure {
-    std::print(std::out, "start:") ?? void;
+    std::print(std::out, f"start:") ?? void;
     mut char[4] bytes;
     bytes[0] = 'a';
     bytes[1] = '\0';
     bytes[2] = 'b';
     bytes[3] = 'x';
-    std::print(std::out, std::string_view(&bytes[0], 3)) ?? void;
-    std::print(std::out, std::string_view()) ?? void;
-    std::print(std::out, ":end") ?? void;
-    std::println(std::out, "é") ?? void;
-    std::println(std::out, std::string_view()) ?? void;
-    std::print(std::err, "diagnostic") ?? void;
-    std::println(std::err, "!") ?? void;
+    std::print_text(std::out, std::string_view(&bytes[0], 3)) ?? void;
+    std::print_text(std::out, std::string_view()) ?? void;
+    std::print(std::out, f":end") ?? void;
+    std::println(std::out, f"é") ?? void;
+    std::println_text(std::out, std::string_view()) ?? void;
+    std::print(std::err, f"diagnostic") ?? void;
+    std::println(std::err, f"!") ?? void;
 }
 
 fn main(i32 argc, char** argv) -> i32 {

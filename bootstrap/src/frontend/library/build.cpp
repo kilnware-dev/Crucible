@@ -38,6 +38,8 @@ core::Result<Interface> build(std::string name, backend::ArtifactKind kind, cons
         });
     };
     bool rich = contract;
+    for (const auto& literal : context.literal_functions)
+        if (!sources.get(literal.span.file).imported_library_source) rich = true;
     for (const auto& global : context.globals)
         if (!sources.get(global.declaration.span.file).imported_library_source && (global.exported || symbol_context(sources.get(global.declaration.span.file), global.declaration.span.offset))) rich = true;
     // Native implementation modules may expose only type completions or extern definitions.

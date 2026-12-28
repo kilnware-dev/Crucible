@@ -131,7 +131,7 @@ core::Result<Value::ID> ast_lowerer::lower_call_expression(FunctionBuild& build,
     }
     // Primitive type names are reserved tokens, not function designators.
     // The AST also retains the spelling before lexical namespace qualification.
-    if (!call.receiver.index && !call.explicit_template_list && call.arguments.empty()) {
+    if (!call.lookup_span.file && !call.receiver.index && !call.explicit_template_list && call.arguments.empty()) {
         const auto name = call.unqualified_name ? call.unqualified_name : call.source_name;
         for (const auto& definition : program.classes) {
             if (!definition.scoped_enum && definition.builtin_type != frontend::Token::Kind::none &&
@@ -140,7 +140,7 @@ core::Result<Value::ID> ast_lowerer::lower_call_expression(FunctionBuild& build,
             }
         }
     }
-    if (!call.receiver.index) {
+    if (!call.lookup_span.file && !call.receiver.index) {
         const auto local_name = call.unqualified_name ? call.unqualified_name : call.source_name;
         const bool local = lookup_local(build.scopes, build.lookup_scope_floor, local_name, LocalLookupMode::all) != nullptr;
         if (!local) {
@@ -268,7 +268,7 @@ core::Result<Value::ID> ast_lowerer::lower_call_expression(FunctionBuild& build,
         return lower_member_call(build, call, expression.span, {}, {}, {}, false, resolved_receiver, owned_receiver);
     }
 
-    if (!call.explicit_template_list) {
+    if (!call.lookup_span.file && !call.explicit_template_list) {
         for (usize index = 0; index < build.template_parameters.size(); ++index) {
             const auto& parameter = build.template_parameters[index];
             if (parameter.kind != frontend::ast::TemplateParameterList::Parameter::Kind::Type ||
@@ -333,7 +333,9 @@ core::Result<Value::ID> ast_lowerer::lower_call_expression(FunctionBuild& build,
     // function, a nominal class, or a transparent alias.
     bool names_visible_class = false;
     bool names_visible_alias = false;
-    if (call.unqualified_name && !call.lookup_scope.empty()) {
+    if (call.lookup_span.file) {
+        // Meta emission names a definition-site free function, never a caller local, class or alias.
+    } else if (call.unqualified_name && !call.lookup_scope.empty()) {
         const std::string spelling(sources.identifier_table().find(call.unqualified_name));
         auto scope = call.lookup_scope;
         for (;;) {
@@ -521,7 +523,7 @@ core::Result<Value::ID> ast_lowerer::lower_call_expression(FunctionBuild& build,
     const CandidateMatch& selected = candidates->front();
     const auto& selected_function = function(selected.declaration);
     if (selected_function.deleted) return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "selected function is deleted"});
-    sources.mark(expression.span, call.source_name, core::SemanticKind::function, false,
+    if (!call.lookup_span.file) sources.mark(expression.span, call.source_name, core::SemanticKind::function, false,
         sources.declaration_name(selected_function.span, selected_function.name, core::SemanticKind::function));
     const auto& selected_parameters = context.parameter_lists.at(selected_function.parameters.index());
     const auto& selected_template_parameters = context.template_parameter_lists.at(selected_function.template_parameters.index()).parameters;

@@ -6,6 +6,8 @@ core::Result<void> ast_builder::build_state::validate_expression(syntax_node::ID
     auto match = tree.children(node_id);
 
     const auto expression_rule = tree.get(node_id).kind;
+    if (expression_rule == syntax_kind::literal_invocation) return {};
+    if (expression_rule == syntax_kind::meta_intrinsic) return validate_expression(match.at(2).id);
     if (expression_rule == syntax_kind::associated_block) {
         if (auto operand = validate_expression(match.at(0).id); !operand) return operand;
         auto body = plan_block(match.at(1).id);

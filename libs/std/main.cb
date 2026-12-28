@@ -16,6 +16,7 @@ include "bytes.cb";
 include "chrono.cb";
 include "cli.cb";
 include "io.cb";
+include "formatting.cb";
 include "print.cb";
 include "process.cb";
 include "concepts.cb";
@@ -47,6 +48,9 @@ module std {
     module io {
         import "io.cb";
         import "print.cb";
+    }
+    module formatting {
+        import "formatting.cb";
     }
     meta if (Windows) {
         module fs {

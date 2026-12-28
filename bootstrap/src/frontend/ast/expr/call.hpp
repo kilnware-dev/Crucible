@@ -27,6 +27,7 @@ struct Call {
     Type::ID type_owner;
     std::string lookup_scope;
     bool indirect_receiver{};
+    SourceSpan lookup_span;
 
 };
 

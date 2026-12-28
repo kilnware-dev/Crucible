@@ -1,0 +1,197 @@
+import <std::concepts>;
+import <std::limits>;
+import <std::numbers>;
+import <std::string_view>;
+import "io.cb";
+
+namespace std {
+    // All lengths and failure counts are bytes, not Unicode scalar counts.
+    // The total is the accepted prefix of the complete formatter.
+    export template<typename sink_t> requires std::io::byte_sink<sink_t>
+    fn write_format_text(
+        mut sink_t& output,
+        string_view text,
+        mut usize& total
+    ) -> void | std::io::write_failure {
+        if (text.size() > usize::max - total) {
+            return std::io::write_failure(std::io::write_failure_kind::invalid_count, 0, total);
+        }
+        usize offset = 0;
+        while (offset < text.size()) {
+            usize remaining = text.size() - offset;
+            usize written = @output.write_bytes((void*)(text.data() + offset), remaining) ?? {
+                case usize count: yield count;
+                case std::io::write_failure failure:
+                    if (failure.written > remaining) {
+                        return std::io::write_failure(std::io::write_failure_kind::invalid_count, failure.native_code, total + offset);
+                    }
+                    return std::io::write_failure(failure.reason, failure.native_code, total + offset + failure.written);
+            };
+            if (written == 0) {
+                return std::io::write_failure(std::io::write_failure_kind::no_progress, 0, total + offset);
+            }
+            if (written > remaining) {
+                return std::io::write_failure(std::io::write_failure_kind::invalid_count, 0, total + offset);
+            }
+            offset += written;
+        }
+        total += text.size();
+    }
+
+    export template<typename formatter_t>
+    concept formatter {
+        typename formatter_t::formatter_tag;
+    }
+
+    export class format_empty_value {
+        using formatter_tag = void;
+
+        fn format_empty_value() {}
+        delete fn format_empty_value(format_empty_value& source);
+
+        template<typename sink_t>
+        fn render(this, mut sink_t& output, mut usize& total) -> void | std::io::write_failure {}
+    }
+
+    // Only the literal-prefix expansion constructs text leaves. The pointer
+    // designates static literal storage and length is its explicit byte count.
+    class format_text {
+      public:
+        using formatter_tag = void;
+
+        fn format_text(char* data, usize length)
+            : this.data = data, this.length = length {}
+        delete fn format_text(format_text& source);
+
+        template<typename sink_t> requires std::io::byte_sink<sink_t>
+        fn render(this, mut sink_t& output, mut usize& total) -> void | std::io::write_failure {
+            write_format_text(@output, string_view(this.data, this.length), @total) ?? void;
+        }
+
+      private:
+        char* data;
+        usize length;
+    }
+
+    export template<typename value_t>
+    class format_value {
+      public:
+        using formatter_tag = void;
+
+        fn format_value(value_t value) : this.value = value {}
+        delete fn format_value(format_value& source);
+
+        template<typename sink_t> requires std::io::byte_sink<sink_t>
+        fn render(this, mut sink_t& output, mut usize& total) -> void | std::io::write_failure {
+            decimal_text text = std::format(this.value);
+            write_format_text(@output, text.view(), @total) ?? void;
+        }
+
+      private:
+        value_t value;
+    }
+
+    export template<> class format_value<bool> {
+      public:
+        using formatter_tag = void;
+
+        fn format_value(bool value) : this.value = value {}
+        delete fn format_value(format_value& source);
+
+        template<typename sink_t> requires std::io::byte_sink<sink_t>
+        fn render(this, mut sink_t& output, mut usize& total) -> void | std::io::write_failure {
+            if (this.value) {
+                write_format_text(@output, "true", @total) ?? void;
+            } else {
+                write_format_text(@output, "false", @total) ?? void;
+            }
+        }
+
+      private:
+        bool value;
+    }
+
+    export template<typename left_t, typename right_t>
+    class format_pair {
+      public:
+        using formatter_tag = void;
+
+        fn format_pair(left_t left, right_t right)
+            : this.left = $left, this.right = $right {}
+        delete fn format_pair(format_pair& source);
+
+        template<typename sink_t> requires std::io::byte_sink<sink_t>
+        fn render(this, mut sink_t& output, mut usize& total) -> void | std::io::write_failure {
+            this.left.render(@output, @total) ?? void;
+            this.right.render(@output, @total) ?? void;
+        }
+
+      private:
+        left_t left;
+        right_t right;
+    }
+
+    // Ordinary typed constructors used by the compile-time literal function.
+    fn format_empty() -> format_empty_value {
+        return format_empty_value();
+    }
+
+    template<typename chain_t>
+    fn format_append_text(chain_t chain, char* text, usize length) -> format_pair<chain_t, format_text> {
+        return format_pair<chain_t, format_text>($chain, format_text(text, length));
+    }
+
+    template<typename chain_t, typename value_t>
+    requires same_as<value_t, i32> || same_as<value_t, i64>
+        || same_as<value_t, u32> || same_as<value_t, u64> || same_as<value_t, bool>
+    fn format_append_value(chain_t chain, value_t value) -> format_pair<chain_t, format_value<value_t>> {
+        return format_pair<chain_t, format_value<value_t>>($chain, format_value<value_t>(value));
+    }
+}
+
+// The generic literal-prefix mechanism runs this ordinary library body at
+// compile time. No f-string interpretation is built into the compiler.
+export meta inline fn f""(char* source) -> var {
+    var chain = #call(std::format_empty);
+    usize length = #length(source);
+    usize start = 0;
+    usize index = 0;
+    while (index < length) {
+        if (source[index] == '{' || source[index] == '}') {
+            if (index > start) {
+                char* chunk = #slice(source, start, index - start);
+                chain = #call(std::format_append_text, chain, #literal(chunk), #literal(#length(chunk)));
+            }
+            if (index + 1 < length && source[index + 1] == source[index]) {
+                char* brace = #slice(source, index, 1);
+                chain = #call(std::format_append_text, chain, #literal(brace), #literal(#length(brace)));
+                index += 2;
+            } else if (source[index] == '}') {
+                #error("unmatched closing brace in formatted literal");
+            } else {
+                usize begin = index + 1;
+                index = begin;
+                while (index < length && source[index] != '}') {
+                    ++index;
+                }
+                if (index == length) {
+                    #error("unclosed interpolation in formatted literal");
+                }
+                chain = #call(
+                    std::format_append_value,
+                    chain,
+                    #lookup(#caller_scope(), #identifier(#slice(source, begin, index - begin)))
+                );
+                ++index;
+            }
+            start = index;
+        } else {
+            ++index;
+        }
+    }
+    if (start < length) {
+        char* chunk = #slice(source, start, length - start);
+        chain = #call(std::format_append_text, chain, #literal(chunk), #literal(#length(chunk)));
+    }
+    return chain;
+}

@@ -33,68 +33,68 @@ fn write_escaped(std::output_destination destination, std::string_view text) ->
 
         if (index != start) {
             std::string_view part = text.substr(start, index - start) ?? std::string_view;
-            std::print(destination, part) ?? void;
+            std::print_text(destination, part) ?? void;
         }
 
         if (unit == '\0') {
-            std::print(destination, "\\0") ?? void;
+            std::print_text(destination, "\\0") ?? void;
         } else if (unit == '\n') {
-            std::print(destination, "\\n") ?? void;
+            std::print_text(destination, "\\n") ?? void;
         } else if (unit == '\r') {
-            std::print(destination, "\\r") ?? void;
+            std::print_text(destination, "\\r") ?? void;
         } else if (unit == '\t') {
-            std::print(destination, "\\t") ?? void;
+            std::print_text(destination, "\\t") ?? void;
         } else if (unit == '\\') {
-            std::print(destination, "\\\\") ?? void;
+            std::print_text(destination, "\\\\") ?? void;
         } else {
             char[4] escaped;
             escaped[0] = '\\';
             escaped[1] = 'x';
             escaped[2] = hex.data()[(usize)(byte >> 4)];
             escaped[3] = hex.data()[(usize)(byte & 0x0f)];
-            std::print(destination, std::string_view(&escaped[0], 4)) ?? void;
+            std::print_text(destination, std::string_view(&escaped[0], 4)) ?? void;
         }
         start = index + 1;
     }
     if (start != text.size()) {
         std::string_view part = text.substr(start) ?? std::string_view;
-        std::print(destination, part) ?? void;
+        std::print_text(destination, part) ?? void;
     }
 }
 
 template<typename number_t>
 fn write_number(std::output_destination destination, number_t value) -> void | std::io::write_failure {
     std::decimal_text text = std::format(value);
-    std::print(destination, text.view()) ?? void;
+    std::print_text(destination, text.view()) ?? void;
 }
 
 export fn report_detail(std::string_view label, std::string_view detail) ->
     void | std::io::write_failure | std::out_of_range {
-    std::print(std::err, label) ?? void;
+    std::print_text(std::err, label) ?? void;
     write_escaped(std::err, detail) ?? void;
-    std::println(std::err, "") ?? void;
+    std::println_text(std::err, "") ?? void;
 }
 
 export template<typename number_t>
 fn report_number(std::string_view label, number_t value) -> void | std::io::write_failure {
-    std::print(std::err, label) ?? void;
+    std::print_text(std::err, label) ?? void;
     write_number(std::err, value) ?? void;
-    std::println(std::err, "") ?? void;
+    std::println_text(std::err, "") ?? void;
 }
 
 export fn report_lexical_error(std::string_view path, lexical_error& failure) -> void | std::io::write_failure | std::out_of_range {
     write_escaped(std::err, path) ?? void;
-    std::print(std::err, "(") ?? void;
+    std::print_text(std::err, "(") ?? void;
     write_number(std::err, failure.position.line) ?? void;
-    std::print(std::err, ",") ?? void;
+    std::print_text(std::err, ",") ?? void;
     write_number(std::err, failure.position.column) ?? void;
-    std::print(std::err, "): lexical error (byte offset ") ?? void;
+    std::print_text(std::err, "): lexical error (byte offset ") ?? void;
     write_number(std::err, failure.offset) ?? void;
-    std::print(std::err, ", length ") ?? void;
+    std::print_text(std::err, ", length ") ?? void;
     write_number(std::err, failure.length) ?? void;
-    std::print(std::err, "): ") ?? void;
+    std::print_text(std::err, "): ") ?? void;
     write_escaped(std::err, std::string_view(failure.spelling)) ?? void;
-    std::println(std::err, "") ?? void;
+    std::println_text(std::err, "") ?? void;
 }
 
 export fn dump_tokens(std::string_view source) ->
@@ -119,14 +119,14 @@ export fn dump_tokens(std::string_view source) ->
 
         // Debug output until enum-name reflection is designed.
         write_number(std::out, (u16)current.kind) ?? void;
-        std::print(std::out, " ") ?? void;
+        std::print_text(std::out, " ") ?? void;
         write_number(std::out, current.offset) ?? void;
-        std::print(std::out, " ") ?? void;
+        std::print_text(std::out, " ") ?? void;
         write_number(std::out, current.length) ?? void;
-        std::print(std::out, " ") ?? void;
+        std::print_text(std::out, " ") ?? void;
         write_number(std::out, current.symbol.value()) ?? void;
-        std::print(std::out, " ") ?? void;
+        std::print_text(std::out, " ") ?? void;
         write_escaped(std::out, spelling) ?? void;
-        std::println(std::out, "") ?? void;
+        std::println_text(std::out, "") ?? void;
     }
 }

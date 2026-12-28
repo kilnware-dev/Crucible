@@ -1,0 +1,66 @@
+include <std>;
+import <std::formatting>;
+import <std::io>;
+
+class limited_sink {
+    usize limit;
+    usize accepted;
+    usize calls;
+
+    fn limited_sink(usize limit) : this.limit = limit {}
+
+    fn write_bytes(mut this, void* data, usize length) -> usize | std::io::write_failure {
+        ++this.calls;
+        usize remaining = this.limit - this.accepted;
+        if (length > remaining) {
+            this.accepted += remaining;
+            return std::io::write_failure(std::io::write_failure_kind::native_error, 91, remaining);
+        }
+        this.accepted += length;
+        return length;
+    }
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    i32 value = 1234;
+    limited_sink middle(4);
+    std::print(@middle, f"ab{value}cd") ?? {
+        case void: return 1;
+        case std::io::write_failure failure:
+            if (failure.reason != std::io::write_failure_kind::native_error
+                || failure.native_code != 91 || failure.written != 4
+                || middle.accepted != 4 || middle.calls != 2) {
+                return 2;
+            }
+            yield;
+    };
+
+    limited_sink newline(8);
+    std::println(@newline, f"ab{value}cd") ?? {
+        case void: return 3;
+        case std::io::write_failure failure:
+            if (failure.reason != std::io::write_failure_kind::native_error
+                || failure.native_code != 91 || failure.written != 8
+                || newline.accepted != 8 || newline.calls != 4) {
+                return 4;
+            }
+            yield;
+    };
+
+    limited_sink empty(1);
+    std::print(@empty, f"") ?? {
+        case void: yield;
+        case std::io::write_failure: return 5;
+    };
+    if (empty.calls != 0 || empty.accepted != 0) {
+        return 6;
+    }
+    std::println(@empty, f"") ?? {
+        case void: yield;
+        case std::io::write_failure: return 7;
+    };
+    if (empty.calls != 1 || empty.accepted != 1) {
+        return 8;
+    }
+    return 0;
+}

@@ -1,0 +1,10 @@
+include <std>;
+import <std::formatting>;
+import <std::io>;
+
+fn main(i32 argc, char** argv) -> i32 {
+    char[2] local;
+    var invalid = std::format_append_text(std::format_empty(), &local[0], 2);
+    discard $invalid;
+    return 0;
+}

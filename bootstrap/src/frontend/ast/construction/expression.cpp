@@ -44,6 +44,14 @@ Expression::ID ast_builder::build_state::build_expression(syntax_node::ID node_i
         call.unqualified_name = {};
         call.lookup_scope.clear();
     };
+    if (expression_rule == syntax_kind::literal_invocation) {
+        const auto token = [&](usize i) { return tokens[tree.position(match.at(i).begin()).token_index].text; };
+        return context.expressions.emplace<expr::LiteralInvocation>(span_of(node_id), expr::LiteralInvocation{token(0), token(1)});
+    }
+    if (expression_rule == syntax_kind::meta_intrinsic) {
+        return context.expressions.emplace<expr::MetaIntrinsic>(span_of(node_id),
+            expr::MetaIntrinsic{match.front().value.terminal, build_arguments(match.at(2).id)});
+    }
     if (expression_rule == syntax_kind::associated_block) {
         auto operand = build_expression(match.at(0).id);
         auto body = plan_block(match.at(1).id);

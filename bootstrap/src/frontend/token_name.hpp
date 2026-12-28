@@ -156,6 +156,14 @@ constexpr std::string_view token_name(Token::Kind kind) noexcept {
     case Token::Kind::punc_coloncolon: return "punc_coloncolon";
     case Token::Kind::punc_ellipsis: return "punc_ellipsis";
     case Token::Kind::punc_hash: return "punc_hash";
+    case Token::Kind::kw_inline: return "kw_inline";
+    case Token::Kind::kw_length: return "kw_length";
+    case Token::Kind::kw_slice: return "kw_slice";
+    case Token::Kind::kw_literal: return "kw_literal";
+    case Token::Kind::kw_caller_scope: return "kw_caller_scope";
+    case Token::Kind::kw_lookup: return "kw_lookup";
+    case Token::Kind::kw_call: return "kw_call";
+    case Token::Kind::kw_error: return "kw_error";
     }
     return {};
 }

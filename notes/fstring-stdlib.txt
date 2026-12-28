@@ -1,0 +1,43 @@
+Formatted literal library checkpoint
+====================================
+
+The generic compile-time literal function f"" is implemented in stdlib
+formatting.cb, not as compiler-special-cased f grammar. It scans literal
+code units and builds an ordinary typed nested formatter. Literal chunks
+use static literal storage with explicit byte lengths. The supported field
+is one lexical identifier (resolved in caller scope); doubled braces emit
+literal braces. No format modifiers, arbitrary expressions, or dynamic
+runtime format strings are supported in this slice.
+
+Each captured primitive i32/i64/u32/u64/bool is stored by value once; the
+ordinary typed pair owns its child values. Rendering is lazy: integer
+leaves invoke std::format when rendered, use the inline decimal_text
+owner's borrowed view, and write bytes to the sink. Text and bool leaves
+write direct bounded ranges. No owning string or dynamic allocation is
+introduced by the formatter. The compiler-facing expansion helpers and raw
+pointer leaf type are private, and copy constructors are deleted; generated
+move construction remains. Print consumes a formatter by value, so a named
+formatter is passed with explicit relocation and an f literal passes directly.
+The bootstrap cannot yet check a generic member witness in a concept; the
+formatter tag constrains entry, and actual ordinary render instantiation
+checks the complete typed render call. Sink errors report the total accepted byte
+prefix, including preceding leaves. Print/println accepts only a formatter
+protocol; separately named print_text/println_text preserves explicit
+already-rendered text output for the diagnostic driver and transfer tests.
+
+The grouped witnesses cover exact stdout/stderr, UTF-8 and embedded zero,
+numeric extrema, escaped braces, lazy rendering after the original
+values change, caller lexical shadowing, partial sink failure across a
+literal and a value, newline failures and empty output. Negative cases
+cover raw print, unsupported value, unclosed/unmatched braces, unknown
+identifier, unsupported specifier, empty interpolation, implicit copying of a saved
+formatter and ordinary caller access to the private raw-pointer leaf helpers. Verification used the linked integrated Linux x86_64 compiler (SHA-256
+a8ab696c1f3977b71e910e87c5f3a1fc90bfd5895fe4316a719e3a1967d66a42).
+The actual formatting suite reported 20 passed and only two diagnostic-code
+expectation mismatches; both were genuine CAT1009 concept rejections, not
+CAT1006. Each corrected exact code/message witness then passed independently.
+The resulting 22 witnesses cover 11 existing formatting cases and 11 new
+f-literal/output/ownership cases. Both actual output and sink-progress
+programs ran and matched their expectations; no compiler rebuild was needed
+for these library corrections. Windows and combined release verification
+remain separate gates.

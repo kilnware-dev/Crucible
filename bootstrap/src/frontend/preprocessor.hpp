@@ -46,7 +46,11 @@ inline std::string preprocess(std::string_view source, const GlobalDefines& defi
            !directive.starts_with("#[") &&
            !directive.starts_with("#sizeof(") && !directive.starts_with("#alignof(") && !directive.starts_with("#countof(") &&
            !(directive.starts_with("#identifier") && trim(directive.substr(11)).starts_with('(')) &&
-           !(directive.starts_with("#ignore") && trim(directive.substr(7)).starts_with('('))) {
+           !(directive.starts_with("#ignore") && trim(directive.substr(7)).starts_with('(')) &&
+           !directive.starts_with("#length(") && !directive.starts_with("#slice(") &&
+           !directive.starts_with("#literal(") && !directive.starts_with("#caller_scope(") &&
+           !directive.starts_with("#lookup(") && !directive.starts_with("#call(") &&
+           !directive.starts_with("#error(")) {
             fail();
         } else {
             // Track multiline comments and literal tokens so their contents are not directives.
