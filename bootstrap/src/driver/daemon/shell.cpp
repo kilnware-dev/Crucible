@@ -122,6 +122,9 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         for (const auto& provider:manifest.platforms.at(platform).providers)add_provider(provider);
         for (const auto& provider:manifest.providers)add_provider(provider);
         for (const auto& [extension, compiler]:manifest.frontends) { fields.push_back("--frontend"); fields.push_back(extension); fields.push_back(compiler); }
+        for (const auto& [extension, generator]:manifest.interface_generators) {
+            fields.push_back("--interface-generator"); fields.push_back(extension); fields.push_back(generator);
+        }
         if (trusted_frontends)fields.push_back("--trusted-frontends");
         for (const auto& type:manifest.platforms.at(platform).types) { fields.push_back("--target-type"); fields.push_back(type); }
         for (const auto& define:manifest.platforms.at(platform).defines) { fields.push_back("--define"); fields.push_back(define); }
@@ -336,8 +339,10 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                 }
                 if (command == "trust"&&target == "frontends") {
                     if (trusted_frontends)continue;
-                    if (manifest.frontends.empty()) { std::cout<<"No external frontends configured\n"; continue; }
+                    if (manifest.frontends.empty() && manifest.interface_generators.empty()) { std::cout<<"No external frontends configured\n"; continue; }
                     for (const auto& [extension, compiler]:manifest.frontends)std::cout<<"Authorizing "<<extension<<" -> "<<compiler<<" for this session\n";
+                    for (const auto& [extension, generator]:manifest.interface_generators)
+                        std::cout << "Authorizing interface generator " << extension << " -> " << generator << " for this session\n";
                     for (const auto& [name, announced]:active) { auto state = request({"status", name}); request({"close", name, state.fields[1]}); }
                     active.clear(); explicit_waits.clear(); trusted_frontends = true; start_profile(); announce_configuration(); continue;
                 }

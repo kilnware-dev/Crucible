@@ -63,6 +63,8 @@ struct ProjectSource {
     std::vector<Provider> configured_providers;
     std::map<std::string, std::string> frontends;
     GlobalDefines defines;
+    std::map<std::string, std::string> interface_generators;
+    bool external_frontends_authorized{};
 };
 struct Search {
     std::vector<std::filesystem::path> library_paths;

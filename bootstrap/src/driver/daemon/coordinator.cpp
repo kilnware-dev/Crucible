@@ -346,7 +346,8 @@ public:
             const auto& input = dependency->settings;
             settings.editor_projects.emplace(name, frontend::library::ProjectSource {
                 input.entry, input.source_paths, input.sources, input.library_paths, input.provider_paths,
-                input.providers, input.frontends, input.defines});
+                input.providers, input.frontends, input.defines,
+                input.interface_generators, input.external_frontends_authorized});
         }
         session->open_project(std::move(settings));
         for (const auto& [path, overlay] : project.overlays) {
@@ -418,6 +419,16 @@ public:
                     if (i + 2 >= f.size())throw std::runtime_error("missing frontend settings");
                     auto extension = f[++i]; if (!frontend::valid_foreign_extension(extension) || !settings.frontends.emplace(extension, f[++i]).second)throw std::runtime_error("invalid frontend mapping"); continue;
                 }
+                if (f[i] == "--interface-generator") {
+                    if (i + 2 >= f.size())throw std::runtime_error("missing interface generator settings");
+                    auto extension = f[++i];
+                    auto executable = f[++i];
+                    if (!frontend::valid_foreign_extension(extension) || executable.empty() ||
+                        executable.find_first_of("\r\n\0", 0, 3) != std::string::npos ||
+                        !settings.interface_generators.emplace(extension, std::move(executable)).second)
+                        throw std::runtime_error("invalid interface generator mapping");
+                    continue;
+                }
                 if (f[i] == "--trusted-frontends") { settings.external_frontends_authorized = true; continue; }
                 if (f[i] == "--provider") {
                     if (i + 2 >= f.size())throw std::runtime_error("missing provider type/path");
@@ -474,6 +485,10 @@ public:
                 else if (library_paths)settings.library_paths.push_back(path_field(f[i]));
                 else settings.source_paths.push_back(path_field(f[i]));
             }
+            for (const auto& [extension, generator] : settings.interface_generators)
+                if (settings.frontends.contains(extension))throw std::runtime_error("ambiguous external tool extension: " + extension);
+            if (!settings.interface_generators.empty() && !settings.frontends.contains(".c"))
+                throw std::runtime_error("interface generators require a configured .c frontend");
             if (!installed_provider.empty())settings.provider_paths.push_back(installed_provider);
             if (frontend::library::is_library(kind) || kind == backend::ArtifactKind::library_interface) {
                 if (!frontend::library::valid_library_name(target_name(id)))throw std::runtime_error("library target name must be a Cinnabar identifier");

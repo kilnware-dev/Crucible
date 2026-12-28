@@ -47,6 +47,8 @@ set(CRUCIBLE_COMPILER_SOURCES
     src/core/identifier_table.cpp
     src/driver/command_line.cpp
     src/driver/compilation_session.cpp
+    src/driver/generated_interface.cpp
+    src/driver/generated_materialization.cpp
     src/driver/test_runner.cpp
     src/driver/daemon/daemon.cpp
     src/driver/daemon/coordinator.cpp

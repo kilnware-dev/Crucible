@@ -545,10 +545,16 @@ void register_source_closure(SourceFileTable& sources, SourceFile::ID entry, std
             const std::filesystem::path resolved = registered_source_path(sources, file, path, source_paths);
             const auto imported = resolved.empty() ? std::optional<SourceFile::ID>{} : sources.find(resolved);
             if (!imported) {
+                if (!resolved.empty() && sources.has_interface_generator(resolved)) {
+                    diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature,
+                        SourceSpan{file.tokens[literal_index].offset, file.tokens[literal_index].length, file.id},
+                        "external interface requires a corresponding include");
+                    continue;
+                }
                 add_missing_source_error(diagnostics, file, file.tokens[literal_index], path, "imported");
                 continue;
             }
-            if (sources.get(*imported).foreign_source) { diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature, SourceSpan{file.tokens[literal_index].offset, file.tokens[literal_index].length, file.id}, "foreign source provides no Cinnabar declarations; use an extern C binding"); continue; }
+            if (sources.get(*imported).foreign_source && !sources.has_interface_generator(resolved)) { diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature, SourceSpan{file.tokens[literal_index].offset, file.tokens[literal_index].length, file.id}, "foreign source provides no Cinnabar declarations; use an extern C binding"); continue; }
             auto& imports = file.imports;
             imports.push_back(SourceFile::Import{*imported, file.tokens[index].offset, exported || inherited_exports.contains(index)});
             record(file, Kind::file, index, literal_index + 1, {}, {sources.get(*imported).canonical_path});

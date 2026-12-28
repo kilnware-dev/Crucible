@@ -33,6 +33,7 @@ struct Manifest {
     std::string name, version, description, default_target;
     std::map<std::string, ManifestTarget> targets;
     std::map<std::string, std::string> frontends;
+    std::map<std::string, std::string> interface_generators;
     std::vector<frontend::library::Provider> providers;
     std::string default_profile{"debug"}, default_platform{"host"};
     std::map<std::string, ManifestPlatform> platforms{{"host", {"host", {}}}};

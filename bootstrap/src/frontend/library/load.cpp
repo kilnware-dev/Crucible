@@ -66,7 +66,9 @@ core::Result<void> load(const Search& search, const Read& read, SourceFileTable&
             // their own. Never inherit a consumer's private test sources.
             if (!project) select_test_build(defines, false);
             SourceFileTable files{sources.identifier_table(), read,
-                project ? project->frontends : std::map<std::string, std::string>{}, std::move(defines)};
+                project ? project->frontends : std::map<std::string, std::string>{},
+                std::move(defines),
+                project ? project->interface_generators : std::map<std::string, std::string>{}};
             core::Diagnostics diagnostics;
             files.collect_semantic = sources.collect_semantic;
             files.lexical_caches = sources.lexical_caches;
@@ -114,6 +116,9 @@ core::Result<void> load(const Search& search, const Read& read, SourceFileTable&
                 if (!discovered) throw std::runtime_error("could not discover editor project dependencies: " + name);
             }
             if (diagnostics.has_errors()) throw std::runtime_error("could not register project sources: " + name);
+            for (const auto& file : files.all())
+                require(!files.has_interface_generator(file->canonical_path),
+                    "generated interfaces in source-only editor library contracts are not yet supported");
             Interface value; value.name = name; value.abi = host_abi();
             for (const auto& dependency : files.library_dependencies())
                 if (!files.is_source_library(dependency)) value.dependencies.push_back(dependency);

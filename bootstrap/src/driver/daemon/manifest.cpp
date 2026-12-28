@@ -182,7 +182,7 @@ static Manifest read_manifest_fragment(const std::filesystem::path& file) {
                 else if (key == "default_target")manifest.default_target = scalar(rest);
                 else if (key == "output-directory")manifest.output_directory = resolved(parent, scalar(rest));
                 else if (key == "providers") { if (!rest.empty() && rest != "[]")throw std::runtime_error("expected directory sequence"); if (rest == "[]")section.clear(); }
-                else if (key == "defaults" || key == "profiles" || key == "platforms" || key == "frontends") { if (!rest.empty())throw std::runtime_error("expected nested mapping"); if (key == "profiles") { manifest.profiles.clear(); manifest.profile_tests.clear(); } if (key == "platforms")manifest.platforms.clear(); }
+                else if (key == "defaults" || key == "profiles" || key == "platforms" || key == "frontends" || key == "interface-generators") { if (!rest.empty())throw std::runtime_error("expected nested mapping"); if (key == "profiles") { manifest.profiles.clear(); manifest.profile_tests.clear(); } if (key == "platforms")manifest.platforms.clear(); }
                 else if (key == "project" || key == "targets") { if (!rest.empty())throw std::runtime_error("expected nested mapping"); }
                 else throw std::runtime_error("unknown top-level key");
             } else if (indent == 2 && section == "subfolders" && value.starts_with("- ")) {
@@ -197,13 +197,20 @@ static Manifest read_manifest_fragment(const std::filesystem::path& file) {
                 add_provider(manifest.providers, value.substr(2), parent);
             } else if (indent == 4 && section == "providers") {
                 provider_field(manifest.providers, value, parent);
-            } else if (indent == 2 && section == "frontends") {
+            } else if (indent == 2 && (section == "frontends" || section == "interface-generators")) {
                 auto [extension, rest] = mapping(value);
-                if (!frontend::valid_foreign_extension(extension))throw std::runtime_error("invalid external frontend extension");
-                auto compiler = scalar(rest); if (compiler.empty() || compiler.find_first_of("\r\n\0", 0, 3) != std::string::npos)throw std::runtime_error("invalid frontend executable");
-                auto path = std::filesystem::path(compiler);
-                if (path.has_parent_path())compiler = resolved(parent, compiler).string();
-                if (!manifest.frontends.emplace(extension, compiler).second)throw std::runtime_error("duplicate frontend extension");
+                if (!frontend::valid_foreign_extension(extension))
+                    throw std::runtime_error("invalid external tool extension");
+                auto executable = scalar(rest);
+                if (executable.empty() || executable.find_first_of("\r\n\0", 0, 3) != std::string::npos)
+                    throw std::runtime_error("invalid external tool executable");
+                if (std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(executable.data()), executable.size())).has_parent_path()) {
+                    auto path = resolved(parent, executable).u8string();
+                    executable.assign(reinterpret_cast<const char*>(path.data()), path.size());
+                }
+                auto& tools = section == "frontends" ? manifest.frontends : manifest.interface_generators;
+                if (!tools.emplace(extension, executable).second)
+                    throw std::runtime_error("duplicate external tool extension");
             } else if (indent == 2 && section == "defaults") {
                 auto [key, rest] = mapping(value); if (!defaults.insert(key).second)throw std::runtime_error("duplicate default");
                 if (key == "profile")manifest.default_profile = scalar(rest);
@@ -296,12 +303,18 @@ static Manifest read_manifest_fragment(const std::filesystem::path& file) {
     }
     if (input.bad())throw std::runtime_error("error reading manifest");
     manifest.format_declared = top.contains("schema") || top.contains("version");
-    for (const auto* key : {"compiler", "output-directory", "providers", "defaults", "profiles", "platforms", "frontends"})
+    for (const auto* key : {"compiler", "output-directory", "providers", "defaults", "profiles", "platforms", "frontends", "interface-generators"})
         if (top.contains(key))manifest.local_configuration = true;
     for (auto& [name, target] : manifest.targets) target.manifest_file = manifest.file;
     return manifest;
 }
 static void validate_manifest(Manifest& manifest) {
+    for (const auto& [extension, generator] : manifest.interface_generators) {
+        if (manifest.frontends.contains(extension))
+            throw std::runtime_error("ambiguous external tool extension: " + extension);
+    }
+    if (!manifest.interface_generators.empty() && !manifest.frontends.contains(".c"))
+        throw std::runtime_error("interface generators require a configured .c frontend for generated native payloads");
     if (manifest.targets.empty())throw std::runtime_error("project requires at least one target");
     const auto parent = manifest.manifest_files.front().parent_path();
     std::set<std::string> libraries;

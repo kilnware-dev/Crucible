@@ -1,0 +1,27 @@
+#pragma once
+
+#include "driver/compilation_session.hpp"
+#include "driver/generated_interface.hpp"
+
+namespace driver {
+
+struct GeneratedInterfaces {
+    struct Entry {
+        frontend::SourceFile::ID source;
+        std::unique_ptr<GeneratedInterfaceFiles> files;
+    };
+
+    std::vector<Entry> entries;
+    std::map<std::filesystem::path, std::shared_ptr<const std::string>> outputs;
+
+    // Output snapshots are temporary compiler products, not project inputs.
+    frontend::library::Read reader(const frontend::library::Read& input) const;
+    void bind_imports(frontend::SourceFileTable& sources) const;
+};
+
+core::Result<GeneratedInterfaces> prepare_generated_interfaces(
+    const ProjectSettings& project, const CompileRequest& request,
+    frontend::SourceFileTable& sources, frontend::library::Search& search,
+    const frontend::library::Read& input, std::string_view target_triple);
+
+} // namespace driver

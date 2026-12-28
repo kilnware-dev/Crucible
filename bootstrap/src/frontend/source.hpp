@@ -109,9 +109,16 @@ namespace frontend {
       public:
         // The interner owner must outlive this table and all token buffers it stores.
         using Reader = std::function<std::shared_ptr<const std::string>(const std::filesystem::path&)>;
-        explicit SourceFileTable(IdentifierTable& interner, Reader reader = {}, std::map<std::string, std::string> frontends = {}, GlobalDefines defines = native_defines())
-            : interner(interner), reader(std::move(reader)), defines(std::move(defines)), frontends(std::move(frontends)) {}
-        bool has_foreign_frontend(const std::filesystem::path& path) const {return frontends.contains(path.extension().string());}
+        explicit SourceFileTable(IdentifierTable& interner, Reader reader = {}, std::map<std::string, std::string> frontends = {}, GlobalDefines defines = native_defines(),
+                                 std::map<std::string, std::string> interface_generators = {})
+            : interner(interner), reader(std::move(reader)), defines(std::move(defines)), frontends(std::move(frontends)),
+              interface_generators(std::move(interface_generators)) {}
+        bool has_interface_generator(const std::filesystem::path& path) const {
+            return interface_generators.contains(path.extension().string());
+        }
+        bool has_foreign_frontend(const std::filesystem::path& path) const {
+            return frontends.contains(path.extension().string()) || has_interface_generator(path);
+        }
 
         static std::filesystem::path canonicalize(const std::filesystem::path& path) {
             return std::filesystem::weakly_canonical(std::filesystem::absolute(path));
@@ -329,7 +336,7 @@ namespace frontend {
         IdentifierTable& interner;
         Reader reader;
         const GlobalDefines defines;
-        std::map<std::string, std::string> frontends;
+        std::map<std::string, std::string> frontends, interface_generators;
         usize lexed_file_count{};
         usize lexed_token_count{};
         std::chrono::nanoseconds lex_duration{};

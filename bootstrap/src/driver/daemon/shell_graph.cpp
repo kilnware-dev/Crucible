@@ -66,7 +66,7 @@ void ShellDependencyGraph::refresh() {
             frontend::select_test_build(defines, tests_enabled(manifest, profile, target.kind));
             search.defines = defines;
             search.current_library = library_target(name) ? target_name(name) : std::string{};
-            frontend::SourceFileTable files{identifiers, read, manifest.frontends, std::move(defines)}; core::Diagnostics diagnostics;
+            frontend::SourceFileTable files{identifiers, read, manifest.frontends, std::move(defines), manifest.interface_generators}; core::Diagnostics diagnostics;
             if (!files.source_exists(target.entry)) { graph_revisions[name] = revision; order_dirty |= dependencies != previous; continue; }
             auto entry = files.load(target.entry);
             auto selected_sources = target.sources;

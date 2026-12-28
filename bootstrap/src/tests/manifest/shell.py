@@ -4,12 +4,13 @@ Run: python shell.py /path/to/Crucible [--native]
 import os
 import pathlib
 import subprocess
+import shutil
 import sys
 import tempfile
 import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[4] / "tests"))
-from shell_runner import run_shell
+from shell_runner import Shell, STATUS, run_shell
 from process_runner import Process, exit_description, run_process
 
 exe = pathlib.Path(sys.argv[1]).resolve()
@@ -143,8 +144,8 @@ with tempfile.TemporaryDirectory(prefix="crucible-provider-platform-") as direct
     result=run_shell([str(exe)],cwd=root,input=commands+"exit\n",capture_output=True,text=True,timeout=30)
     assert result.returncode==0 and result.stdout.count("Build succeeded")>=2,result
     assert "unsupported platform triple" in result.stderr and "alternate host [active]" in result.stdout,result
-    assert str(root/"output"/"debug") in result.stdout,result
-    if "--native" in sys.argv[2:]: assert (root/"output"/"debug"/("app.exe" if os.name=="nt" else "app")).is_file()
+    if "--native" in sys.argv[2:]:
+        assert (root/"output"/"debug"/"alternate"/("app.exe" if os.name=="nt" else "app")).is_file(), result
     print("PASS directory provider, source library, platform switching, custom output root")
 
 with tempfile.TemporaryDirectory(prefix="crucible-extension-dispatch-") as directory:
@@ -186,6 +187,138 @@ if "--native" in sys.argv[2:] or "--marker" in sys.argv[2:]:
         assert "[zzz] Build succeeded" in result.stdout and "[aaa] Build succeeded" in result.stdout, result
         assert result.stdout.index("[zzz] Build succeeded") < result.stdout.index("[aaa] Build succeeded"), result
         print("PASS library graph schedules dependencies before consumers, independent of target name")
+
+# Generated interfaces can describe linked typed global storage, not merely
+# callable functions. The consumer must see exactly the producer's object.
+if "--native" in sys.argv[2:]:
+    with tempfile.TemporaryDirectory(prefix="crucible-cbi-storage-") as directory:
+        root = pathlib.Path(directory)
+        (root / "cinnabar.yaml").write_text(
+            'version: "2026.12"\ndefault_target: app\ntargets:\n'
+            '  shader:\n    type: static\n    entry: shader.cb\n'
+            '  app:\n    type: executable\n    entry: main.cb\n'
+        )
+        (root / "shader.cb").write_text(
+            'module Shader { export const u08[3] bytes(1,2,3); '
+            'export fn address() -> u08* { return &bytes[0]; } }'
+        )
+        (root / "main.cb").write_text(
+            'include <shader>; import <Shader>; '
+            'fn main(i32 argc, char** argv) -> i32 { '
+            'if (bytes[0] != 1 || bytes[1] != 2 || bytes[2] != 3) return 1; '
+            'if (&bytes[0] != address()) return 2; return 0; }'
+        )
+        result = run_shell([str(exe)], cwd=root, input="build app\nrun --inline app\nexit\n",
+                           capture_output=True, text=True, timeout=30)
+        assert result.returncode == 0 and "Process exited with code 0" in result.stdout, result
+        cbi = root / ".build" / "debug" / "shader.cbi"
+        assert cbi.read_bytes().splitlines()[0] == b"CINNABAR-CBI-7"
+        print("PASS CBI exposes one producer-owned typed immutable byte array")
+
+# A real non-Cinnabar file generator supplies semantic declarations and a
+# native immutable payload. The same resident shell must invalidate the build
+# when its captured input changes, and the final executable needs no sidecar.
+if "--native" in sys.argv[2:]:
+    with tempfile.TemporaryDirectory(prefix="crucible-generated-interface-") as directory:
+        root = pathlib.Path(directory)
+        generator_source = root / "generator.c"
+        generator_source.write_text(r'''
+#include <stdio.h>
+#include <string.h>
+
+int main(int argc, char **argv) {
+    const char *input = NULL, *identity = NULL, *declarations = NULL, *payload = NULL;
+    if (argc < 2 || strcmp(argv[1], "--generate-interface") != 0) return 2;
+    for (int i = 2; i + 1 < argc; i += 2) {
+        if (strcmp(argv[i], "--input") == 0) input = argv[i+1];
+        else if (strcmp(argv[i], "--identity") == 0) identity = argv[i+1];
+        else if (strcmp(argv[i], "--declarations") == 0) declarations = argv[i+1];
+        else if (strcmp(argv[i], "--payload") == 0) payload = argv[i+1];
+        else if (strcmp(argv[i], "--source") != 0 && strcmp(argv[i], "--target") != 0) return 2;
+    }
+    if (!input || !identity || !declarations || !payload) return 2;
+    FILE *source = fopen(input, "rb");
+    int value;
+    if (!source) return 3;
+    int parsed = fscanf(source, "%d", &value);
+    fclose(source);
+    if (parsed != 1 || value < 0 || value > 254) return 4;
+    FILE *cb = fopen(declarations, "wb");
+    if (!cb) return 5;
+    fprintf(cb, "module %s { extern \"C\" const u08[3] %s_data; "
+                "export const u08[3]& bytes = %s_data; }", identity, identity, identity);
+    if (fclose(cb) != 0) return 5;
+    FILE *c = fopen(payload, "wb");
+    if (!c) return 6;
+    fprintf(c, "const unsigned char %s_data[3] = {%d,0,255};", identity, value);
+    return fclose(c) != 0;
+}
+''')
+        generator = root / ("fixture-generator.exe" if os.name == "nt" else "fixture-generator")
+        if os.name == "nt":
+            command = [c_frontend, "/nologo", "/TC", str(generator_source),
+                       "/Fo" + str(root / "fixture-generator.obj"), "/Fe" + str(generator)]
+        else:
+            command = [c_frontend, str(generator_source), "-o", str(generator)]
+        compiled = run_process(command, cwd=root, capture_output=True, timeout=30)
+        assert compiled.returncode == 0 and generator.is_file(), compiled
+
+        source = root / "payload.blob"
+        source.write_text("7")
+        (root / "cinnabar.yaml").write_text(
+            'version: "2026.12"\ndefault_target: app\n'
+            f'frontends:\n  .c: {c_frontend}\n'
+            f'interface-generators:\n  .blob: "{generator.as_posix()}"\n'
+            'targets:\n  app:\n    type: executable\n    entry: main.cb\n'
+        )
+        main = root / "main.cb"
+        body = ('fn main(i32 argc, char** argv) -> i32 { '
+                'if (bytes[1] != 0 || bytes[2] != 255) return 99; return (i32)bytes[0]; }')
+        valid = 'include "payload.blob"; import "payload.blob"; ' + body
+        main.write_text(valid)
+        executable = root / ".build" / "debug" / ("app.exe" if os.name == "nt" else "app")
+        with Shell([str(exe)], cwd=root, timeout=60) as shell:
+            denied = shell.complete("check", "app")
+            assert STATUS.findall(denied)[-1] == b"Build failed", denied
+            assert b"external interface generator not authorized" in denied, denied
+            shell.command("trust frontends")
+            built = shell.complete("build", "app")
+            assert STATUS.findall(built)[-1] == b"Build succeeded", built
+            assert executable.is_file()
+            # Copy only the native executable: no .blob, .cbi or native object.
+            standalone = root / "standalone"
+            standalone.mkdir()
+            copied = standalone / executable.name
+            shutil.copy2(executable, copied)
+            assert run_process([str(copied)], cwd=standalone, timeout=10).returncode == 7
+
+            source.write_text("9")
+            rebuilt = shell.complete("build", "app")
+            assert STATUS.findall(rebuilt)[-1] == b"Build succeeded", rebuilt
+            assert run_process([str(executable)], cwd=standalone, timeout=10).returncode == 9
+
+            # Changing the configured executable itself invalidates the
+            # resident input snapshot, even when the external source is unchanged.
+            generator_source.write_text(generator_source.read_text().replace(
+                "identity, value);", "identity, value + 1);"))
+            updated_generator = run_process(command, cwd=root, capture_output=True, timeout=30)
+            assert updated_generator.returncode == 0, updated_generator
+            regenerated = shell.complete("build", "app")
+            assert STATUS.findall(regenerated)[-1] == b"Build succeeded", regenerated
+            assert run_process([str(executable)], cwd=standalone, timeout=10).returncode == 10
+
+            main.write_text('include "payload.blob"; ' + body)
+            hidden = shell.complete("check", "app")
+            assert STATUS.findall(hidden)[-1] == b"Build failed", hidden
+            main.write_text('import "payload.blob"; ' + body)
+            unlinked = shell.complete("check", "app")
+            assert STATUS.findall(unlinked)[-1] == b"Build failed", unlinked
+            assert b"corresponding include" in unlinked, unlinked
+            main.write_text(valid)
+            source.write_text("invalid")
+            rejected = shell.complete("check", "app")
+            assert STATUS.findall(rejected)[-1] == b"Build failed", rejected
+        print("PASS generated CBI symbols, embedded payload, trust, linkage and input invalidation")
 
 with tempfile.TemporaryDirectory(prefix="crucible-nested-manifest-") as directory:
     root = pathlib.Path(directory)

@@ -1,6 +1,7 @@
 #include "driver/session/parsing.hpp"
 #include "intermediate/native_symbol.hpp"
 #include "driver/compilation_session.hpp"
+#include "driver/generated_materialization.hpp"
 #include "core/native_target.hpp"
 #include "driver/test_runner.hpp"
 #include "frontend/library/interface.hpp"
@@ -84,7 +85,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         phase_timings.input_read += std::chrono::steady_clock::now() - started;
         return contents;
     };
-    auto source_snapshot = std::make_shared<frontend::SourceFileTable>(interner, reader, project->frontends, project->defines);
+    auto source_snapshot = std::make_shared<frontend::SourceFileTable>(interner, reader, project->frontends, project->defines, project->interface_generators);
     auto& sources = *source_snapshot;
     sources.cancellation = request.cancellation;
     frontend::ast::ast_context context;
@@ -211,6 +212,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
 
     std::set<std::string> directory_extensions {".cb", ".h", ".hh", ".hpp", ".hxx", ".inc", ".inl"};
     for (const auto& [extension, compiler] : project->frontends) directory_extensions.insert(extension);
+    for (const auto& [extension, generator] : project->interface_generators) directory_extensions.insert(extension);
     // Source discovery watches source/header additions, not generated object,
     // library or executable filenames. Editor project discovery may use
     // different frontend settings, so its shared reader stays conservative.
@@ -272,8 +274,11 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
                 sources.add_library_dependency(name);
         }
     }
-    auto libraries = frontend::library::load(search, reader, sources, context, intermediate_program);
+    auto generated = prepare_generated_interfaces(*project, request, sources, search, reader, triple.str());
+    if (!generated) { diagnostics.errors.push_back(generated.error()); return finish(CompilationStatus::diagnostics_error); }
+    auto libraries = frontend::library::load(search, generated->reader(reader), sources, context, intermediate_program);
     if (!libraries) { diagnostics.errors.push_back(libraries.error()); return finish(CompilationStatus::diagnostics_error); }
+    generated->bind_imports(sources);
     if (request.cancellation.stop_requested()) return finish(CompilationStatus::cancelled);
     frontend::ast::ast_builder builder(context, sources, diagnostics);
     const auto parsed = parse_target_sources(sources, builder, request, diagnostics, phase_timings);
@@ -376,7 +381,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         }
     }
     for (const auto& path:project->include_paths)if (std::find(program->native_include_paths.begin(), program->native_include_paths.end(), path) == program->native_include_paths.end())program->native_include_paths.push_back(path);
-    for (const auto& file:sources.all())if (file->foreign_source) {
+    for (const auto& file:sources.all())if (file->foreign_source && !sources.has_interface_generator(file->canonical_path)) {
         if (foreign_target || project->linux_link) {
             diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature, SourceSpan{0, 0, file->id},
                 "cross-target external frontend inputs are not supported");
