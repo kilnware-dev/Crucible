@@ -89,3 +89,24 @@ editor LSP test includes an external wrapper CBI referencing a stale
 external base archive: a local base source error must reject the build
 rather than link the external base. This does not change ordinary daemon
 build scheduling or existing artifact launch behavior.
+
+Linux integration verification of exact source 28a7db56 (tree ed5ed994):
+- All 83 compiler build actions linked with LLVM 22.1.8/GCC 14.2,
+  Debug -O0 -g0. Compiler executable SHA256
+  73d66d6bffb5ce183cb02be541a90b9eb0573aa0fbe51b1784cce0816a709365.
+- All nine manifest batch groups passed: ordinary build/check, local and
+  external prerequisites, dependency failure isolation, source contracts,
+  trust and native debug metadata. Exact direct f-string runtime test passed
+  with the matching current tracked std/clib providers.
+- The focused in-process coordinator test exercises actual semantic checking
+  with the existing marker emitter, unused for execution: zero artifact
+  requests on startup; explicit queued build; successful/failed dirty
+  revisions do not emit, retain old private artifact but cannot select it;
+  repair plus explicit build emits again. Passed 98 assertions.
+- All 86 native C++ test cases passed (131454 assertions) using the same
+  already-built compiler objects; only the test target compiled afterward.
+- An actual --editor launch reached listener creation but the cloud sandbox
+  rejected the socket (Operation not permitted, exit 2). The native shell,
+  LSP editor-mode/reconnect/transitive fixture and Win32 actual compiler
+  console tests remain unexecuted. Windows full compiler and matching VSIX
+  acceptance remain required before release. No claims of native IPC success.
