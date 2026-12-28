@@ -11,6 +11,7 @@ int execute(const std::filesystem::path& path
 #endif
 );
 int execute_tests(const std::filesystem::path& path);
+int execute_library_tests(const std::filesystem::path& path, const std::filesystem::path& working_directory);
 #ifdef _WIN32
 void launch_console(const std::filesystem::path& path);
 #endif

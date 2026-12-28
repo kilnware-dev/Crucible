@@ -26,7 +26,7 @@ bool is_test_root(const intermediate::Program& program,
 core::Result<void> install_test_entry(intermediate::Program& program,
     intermediate::Function::ID application,
     const frontend::ast::ast_context& context, const frontend::SourceFileTable& sources,
-    IdentifierTable& identifiers) {
+    IdentifierTable& identifiers, bool library) {
     using namespace intermediate;
     using K = frontend::Token::Kind;
     using Kind = frontend::ast::EntitySite::Kind;
@@ -92,8 +92,8 @@ core::Result<void> install_test_entry(intermediate::Program& program,
         return a.span.offset < b.span.offset;
     });
 
-    const auto* source_entry = program.find(application);
-    if (!source_entry || source_entry->external)
+    const auto* source_entry = library ? nullptr : program.find(application);
+    if (!library && (!source_entry || source_entry->external))
         return error({}, "test runner requires a defined Cinnabar application entry");
     if (program.functions.size() > std::numeric_limits<u32>::max() - 6 ||
         tests.size() > (std::numeric_limits<u32>::max() - 48) / 12)
@@ -104,19 +104,25 @@ core::Result<void> install_test_entry(intermediate::Program& program,
     // symbol (such as a preceding forward declaration). Qualified helpers,
     // foreign functions with different signatures and other symbols are not
     // part of that identity.
-    const auto same_entry_declaration = [&](const Function& candidate) {
-        if (!candidate.external || candidate.name != source_entry->name ||
-            candidate.function_abi != source_entry->function_abi ||
-            (!candidate.native_symbol.empty() && candidate.native_symbol != "main") ||
-            candidate.return_type != source_entry->return_type ||
-            candidate.parameters.size() != source_entry->parameters.size()) return false;
-        for (usize index = 0; index < candidate.parameters.size(); ++index)
-            if (candidate.parameters[index].type != source_entry->parameters[index].type) return false;
-        return true;
-    };
-    for (auto& function : program.functions)
-        if (function.id == application || same_entry_declaration(function))
-            function.native_symbol = "$crucible.application.entry";
+    if (!library) {
+        const auto same_entry_declaration = [&](const Function& candidate) {
+            if (!candidate.external || candidate.name != source_entry->name ||
+                candidate.function_abi != source_entry->function_abi ||
+                (!candidate.native_symbol.empty() && candidate.native_symbol != "main") ||
+                candidate.return_type != source_entry->return_type ||
+                candidate.parameters.size() != source_entry->parameters.size()) return false;
+            for (usize index = 0; index < candidate.parameters.size(); ++index)
+                if (candidate.parameters[index].type != source_entry->parameters[index].type) return false;
+            return true;
+        };
+        for (auto& function : program.functions)
+            if (function.id == application || same_entry_declaration(function))
+                function.native_symbol = "$crucible.application.entry";
+    } else {
+        for (const auto& function : program.functions)
+            if (function.native_symbol == library_test_entry || identifiers.find(function.name) == library_test_entry)
+                return error(function.span, "reserved library test entry symbol is already defined");
+    }
 
     const auto external = [&](const char* name, Type result, std::vector<Type> parameters) {
         Function function {};
@@ -132,24 +138,25 @@ core::Result<void> install_test_entry(intermediate::Program& program,
         return id;
     };
     const auto puts = external("puts", integer, {string});
-    const auto getenv = external("getenv", string, {string});
-    const auto strcmp = external("strcmp", integer, {string, string});
+    const auto getenv = library ? Function::ID{} : external("getenv", string, {string});
+    const auto strcmp = library ? Function::ID{} : external("strcmp", integer, {string, string});
     const auto fflush = external("fflush", integer, {void_pointer});
     // The bootstrap supports native targets only: platform selection and
     // CompilationSession reject non-host target settings, and the backend uses
     // the LLVM default host triple. This is the target CRT as well as our CRT.
 #ifdef _WIN32
-    const auto clear_environment = external("_putenv_s", integer, {string, string});
+    const auto clear_environment = library ? Function::ID{} : external("_putenv_s", integer, {string, string});
 #else
-    const auto clear_environment = external("unsetenv", integer, {string});
+    const auto clear_environment = library ? Function::ID{} : external("unsetenv", integer, {string});
 #endif
 
     Function entry {};
     entry.id = Function::ID {static_cast<u32>(program.functions.size() + 1)};
-    entry.name = identifiers.intern("main");
+    entry.name = identifiers.intern(library ? library_test_entry : "main");
+    if (library) entry.native_symbol = library_test_entry;
     entry.function_abi = "\"C\"";
     entry.return_type = integer;
-    entry.parameters = {{.type = integer}, {.type = argv_type}};
+    if (!library) entry.parameters = {{.type = integer}, {.type = argv_type}};
     entry.has_return = true;
     const auto block = [&] {
         const Block::ID id {static_cast<u32>(entry.blocks.size() + 1)};
@@ -191,41 +198,43 @@ core::Result<void> install_test_entry(intermediate::Program& program,
     const auto ret = [&](Value::ID value) {
         entry.blocks.at(current.index()).terminator = Term {.kind = Term::Kind::Return, .value = value};
     };
-    const auto argc = emit(Instr {.kind = Instr::Kind::Parameter, .type = integer, .parameter_index = 0});
-    const auto argv = emit(Instr {.kind = Instr::Kind::Parameter, .type = argv_type, .parameter_index = 1});
-    const auto selector = call(getenv, string, {string_value(test_launch_environment)});
-    const auto null = emit(Instr {.kind = Instr::Kind::NullPointer, .type = string});
-    const auto present = emit(Instr {.kind = Instr::Kind::Binary, .type = boolean,
-        .arguments = {selector, null}, .operation = K::punc_exclamationequal, .operand_type = string});
-    const auto selecting = block();
-    const auto checking = block();
-    const auto running = block();
-    condition(present, selecting, running);
-    current = selecting;
-    const auto comparison = call(strcmp, integer, {selector, string_value("1")});
-    const auto enabled = emit(Instr {.kind = Instr::Kind::Binary, .type = boolean,
-        .arguments = {comparison, number("0")}, .operation = K::punc_equalequal, .operand_type = integer});
-    condition(enabled, checking, running);
-    current = running;
-    ret(call(application, integer, {argc, argv}));
-    current = checking;
-    // The launcher key chooses this entry, not a persistent test-process
-    // setting. Consume it before invoking user code so later child launches
-    // do not accidentally choose their own test entry.
+    if (!library) {
+        const auto argc = emit(Instr {.kind = Instr::Kind::Parameter, .type = integer, .parameter_index = 0});
+        const auto argv = emit(Instr {.kind = Instr::Kind::Parameter, .type = argv_type, .parameter_index = 1});
+        const auto selector = call(getenv, string, {string_value(test_launch_environment)});
+        const auto null = emit(Instr {.kind = Instr::Kind::NullPointer, .type = string});
+        const auto present = emit(Instr {.kind = Instr::Kind::Binary, .type = boolean,
+            .arguments = {selector, null}, .operation = K::punc_exclamationequal, .operand_type = string});
+        const auto selecting = block();
+        const auto checking = block();
+        const auto running = block();
+        condition(present, selecting, running);
+        current = selecting;
+        const auto comparison = call(strcmp, integer, {selector, string_value("1")});
+        const auto enabled = emit(Instr {.kind = Instr::Kind::Binary, .type = boolean,
+            .arguments = {comparison, number("0")}, .operation = K::punc_equalequal, .operand_type = integer});
+        condition(enabled, checking, running);
+        current = running;
+        ret(call(application, integer, {argc, argv}));
+        current = checking;
+        // The launcher key chooses this entry, not a persistent test-process
+        // setting. Consume it before invoking user code so later child launches
+        // do not accidentally choose their own test entry.
 #ifdef _WIN32
-    const auto cleared = call(clear_environment, integer, {string_value(test_launch_environment), string_value("")});
+        const auto cleared = call(clear_environment, integer, {string_value(test_launch_environment), string_value("")});
 #else
-    const auto cleared = call(clear_environment, integer, {string_value(test_launch_environment)});
+        const auto cleared = call(clear_environment, integer, {string_value(test_launch_environment)});
 #endif
-    const auto zero = number("0");
-    const auto removed = emit(Instr {.kind = Instr::Kind::Binary, .type = boolean,
-        .arguments = {cleared, zero}, .operation = K::punc_equalequal, .operand_type = integer});
-    const auto ready = block(), setup_failure = block();
-    condition(removed, ready, setup_failure);
-    current = setup_failure;
-    report("Test launcher could not clear its environment selector");
-    ret(number("2"));
-    current = ready;
+        const auto zero = number("0");
+        const auto removed = emit(Instr {.kind = Instr::Kind::Binary, .type = boolean,
+            .arguments = {cleared, zero}, .operation = K::punc_equalequal, .operand_type = integer});
+        const auto ready = block(), setup_failure = block();
+        condition(removed, ready, setup_failure);
+        current = setup_failure;
+        report("Test launcher could not clear its environment selector");
+        ret(number("2"));
+        current = ready;
+    }
 
     // Accumulate success in SSA. Every test runs even if a prior test failed.
     auto all_passed = emit(Instr {.kind = Instr::Kind::Boolean, .type = boolean, .boolean = true});

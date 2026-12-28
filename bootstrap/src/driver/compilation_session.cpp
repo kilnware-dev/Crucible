@@ -423,8 +423,9 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             return finish(CompilationStatus::diagnostics_error);
         }
     }
-    if (validation_target == backend::ArtifactKind::executable && project->tests == true) {
-        auto installed = install_test_entry(*program, application_entry, context, sources, interner);
+    if ((validation_target == backend::ArtifactKind::executable || validation_target == backend::ArtifactKind::shared_library) && project->tests == true) {
+        auto installed = install_test_entry(*program, application_entry, context, sources, interner,
+            validation_target == backend::ArtifactKind::shared_library);
         if (!installed) {
             diagnostics.errors.push_back(installed.error());
             return finish(CompilationStatus::diagnostics_error);

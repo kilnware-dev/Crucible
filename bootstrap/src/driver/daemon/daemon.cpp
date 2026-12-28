@@ -3,6 +3,9 @@
 #include "driver/test_runner.hpp"
 #include <cwchar>
 #include <nlohmann/json.hpp>
+#ifndef _WIN32
+#include <dlfcn.h>
+#endif
 
 namespace driver::daemon {
 
@@ -160,6 +163,71 @@ int execute_tests(const std::filesystem::path& path) {
     );
 }
 
+namespace {
+int library_test_child(const std::filesystem::path& path) {
+    if (!path.is_absolute() || !std::filesystem::is_regular_file(path)) {
+        std::cerr << "invalid shared test library path\n";
+        return 2;
+    }
+#ifdef _WIN32
+    if (_putenv_s(test_launch_environment, "") != 0) { std::cerr << "could not clear test launch selector\n"; return 2; }
+    auto module = LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    if (!module) { std::cerr << "could not load test library: " << GetLastError() << '\n'; return 2; }
+    auto entry = reinterpret_cast<int(*)()>(GetProcAddress(module, library_test_entry));
+#else
+    if (unsetenv(test_launch_environment) != 0) { std::cerr << "could not clear test launch selector\n"; return 2; }
+    auto module = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!module) { std::cerr << "could not load test library: " << dlerror() << '\n'; return 2; }
+    auto entry = reinterpret_cast<int(*)()>(dlsym(module, library_test_entry));
+#endif
+    int code = 2;
+    if (entry) code = entry();
+    else std::cerr << "shared library has no embedded test entry\n";
+#ifdef _WIN32
+    FreeLibrary(module);
+#else
+    dlclose(module);
+#endif
+    return code;
+}
+}
+
+int execute_library_tests(const std::filesystem::path& path, const std::filesystem::path& working_directory) {
+    const auto library = std::filesystem::absolute(path);
+#ifdef _WIN32
+    std::wstring self(32768, L'\0');
+    const auto length = GetModuleFileNameW(nullptr, self.data(), static_cast<DWORD>(self.size()));
+    if (!length || length >= self.size()) throw std::runtime_error("cannot locate Crucible executable");
+    self.resize(length);
+    // An absolute existing file path contains no quotes and no final slash.
+    auto command = L"\"" + self + L"\" --library-test-child \"" + library.wstring() + L"\"";
+    STARTUPINFOW startup{}; startup.cb = sizeof(startup);
+    PROCESS_INFORMATION process{};
+    if (!CreateProcessW(self.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr,
+            working_directory.c_str(), &startup, &process))
+        throw std::runtime_error("could not launch library test child");
+    CloseHandle(process.hThread);
+    const auto waited = WaitForSingleObject(process.hProcess, INFINITE);
+    DWORD code{};
+    const bool success = waited == WAIT_OBJECT_0 && GetExitCodeProcess(process.hProcess, &code);
+    CloseHandle(process.hProcess);
+    if (!success) throw std::runtime_error("could not wait for library test child");
+    return static_cast<int>(code);
+#else
+    auto self = std::filesystem::read_symlink("/proc/self/exe").string();
+    auto argument = library.string();
+    auto directory = working_directory.string();
+    char mode[] = "--library-test-child";
+    char* args[] = {self.data(), mode, argument.data(), directory.data(), nullptr};
+    pid_t pid{};
+    if (const int error = posix_spawn(&pid, self.c_str(), nullptr, nullptr, args, environ); error != 0)
+        throw std::system_error(error, std::generic_category(), "could not launch library test child");
+    int status{};
+    while (waitpid(pid, &status, 0) < 0) if (errno != EINTR) throw std::runtime_error("waitpid failed");
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+#endif
+}
+
 #ifdef _WIN32
 void launch_console(const std::filesystem::path& path) {
     std::wstring self(32768, L'\0');
@@ -231,6 +299,22 @@ int batch_worker(ArtifactEmitter emitter, const std::filesystem::path& installed
 } // namespace
 
 int dispatch(int argc, char** argv, ArtifactEmitter emitter) {
+    if (argc >= 2 && std::string_view(argv[1]) == "--library-test-child") {
+        try {
+#ifdef _WIN32
+            int count{};
+            auto args = CommandLineToArgvW(GetCommandLineW(), &count);
+            if (!args || count != 3) { if (args) LocalFree(args); return 2; }
+            const std::filesystem::path path(args[2]);
+            LocalFree(args);
+#else
+            if (argc != 4) return 2;
+            const auto path = from_utf8(argv[2]);
+            std::filesystem::current_path(from_utf8(argv[3]));
+#endif
+            return library_test_child(path);
+        } catch (const std::exception& e) { std::cerr << "library tests: " << e.what() << '\n'; return 2; }
+    }
 #ifdef _WIN32
     if (argc >= 3 && std::string_view(argv[1]) == "--console-child") {
         // Recover the Unicode argument without relying on the narrow CRT argv.

@@ -131,7 +131,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
             fields.push_back(linux_link.dynamic_linker);
         }
         fields.push_back("--profile"); fields.push_back(profile + "/"+platform); fields.push_back(manifest.profiles.at(profile));
-        if (target.kind == backend::ArtifactKind::executable && manifest.profile_tests.contains(profile)) {
+        if ((target.kind == backend::ArtifactKind::executable || target.kind == backend::ArtifactKind::shared_library) && manifest.profile_tests.contains(profile)) {
             fields.push_back("--tests");
             fields.push_back(manifest.profile_tests.at(profile) ? "true" : "false");
         }
@@ -536,7 +536,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         if (command.empty())continue;
         if (command == "exit" || command == "quit")break;
         std::filesystem::path run_path;
-        bool inline_run = false, test_run = false;
+        bool inline_run = false, test_run = false, library_test_run = false;
         if (command == "run" && target == "--tests") { inline_run = true; test_run = true; target = extra; extra.clear(); }
         if (command == "run"&&target == "--inline") { inline_run = true; target = extra; extra.clear(); }
 #ifndef _WIN32
@@ -606,9 +606,10 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                 if (command == "run") {
                     if (!core::native_target_matches(core::resolve_target_triple(manifest.platforms.at(platform).triple)))
                         throw std::runtime_error("cross-target execution is not supported");
-                    if (test_run && (manifest.targets.at(target).kind != backend::ArtifactKind::executable ||
+                    library_test_run = test_run && manifest.targets.at(target).kind == backend::ArtifactKind::shared_library;
+                    if (test_run && ((!library_test_run && manifest.targets.at(target).kind != backend::ArtifactKind::executable) ||
                         !manifest.profile_tests.contains(profile) || !manifest.profile_tests.at(profile)))
-                        throw std::runtime_error("test execution requires an executable target and tests: true in the profile");
+                        throw std::runtime_error("test execution requires an executable or shared library target and tests: true in the profile");
                     refresh_order();
                     for (const auto& dependency : dependency_order(target)) {
                         if (dependency == target || source_contract(dependency)) continue;
@@ -624,7 +625,9 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                     command = command == "await-build" ? "build" : "check";
                 }
                 const auto operation = command == "build" ? "queue-build" : command == "check" ? "queue-check" : command;
-                auto result = request({operation, target});
+                auto result = request({library_test_run ? "artifact" : operation, target});
+                if (library_test_run && (result.fields[2] != "ready" || result.fields[0] != "0"))
+                    throw std::runtime_error("shared test artifact is not ready; build the target first");
                 if (explicit_waits.contains(target) && result.fields[2] == "cancelled") explicit_waits.erase(target);
                 if (explicit_waits.contains(target) && result.fields[2] == "ready") {
                     if (result.fields[0] == "0" && !result.fields[5].empty()) publish(target, result);
@@ -648,7 +651,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
             }
 #endif
             {std::lock_guard lock(mutex); inline_running = true; std::cout<<"\n--- Running "<<target<<" ---\n"<<std::flush;}
-            try { auto code = test_run ? execute_tests(run_path) : execute(run_path); std::lock_guard lock(mutex); std::cout<<"\n\n----------------------------------------\n[crucible] Process exited with code "<<code<<"\n\n"; }
+            try { auto code = library_test_run ? execute_library_tests(run_path, std::filesystem::absolute(file).parent_path()) : test_run ? execute_tests(run_path) : execute(run_path); std::lock_guard lock(mutex); std::cout<<"\n\n----------------------------------------\n[crucible] Process exited with code "<<code<<"\n\n"; }
             catch (const std::exception& e) { std::lock_guard lock(mutex); std::cerr<<"\n[crucible] "<<e.what() << '\n'; }
             {std::lock_guard lock(mutex); inline_running = false; std::cout<<deferred.str(); deferred.str(""); deferred.clear();}
         }

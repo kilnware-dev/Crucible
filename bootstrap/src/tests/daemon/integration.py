@@ -160,8 +160,75 @@ fn main(i32 argc, char** argv) -> i32 { return helper::main(); }
             error_offset = len(shell.error())
             disabled = shell.command("run --tests app")
             errors = shell.error()[error_offset:]
-            assert b"test execution requires an executable target and tests: true" in errors, (disabled, errors)
+            assert b"test execution requires an executable or shared library target and tests: true" in errors, (disabled, errors)
             assert b"Process exited with code" not in disabled, disabled
             ordinary = shell.command("run --inline app")
             assert b"Process exited with code 7" in ordinary, ordinary
+            assert shell.finish().returncode == 0
+
+
+# A shared artifact has no application main. The child process loads the
+# same published library; invoking tests must not relink it or run a stale copy.
+if native:
+    import hashlib
+    import os
+    with tempfile.TemporaryDirectory(prefix="crucible-library-tests-") as directory:
+        root = pathlib.Path(directory)
+        (root / "cinnabar.yaml").write_text(
+            'version: "2026.12"\nprofiles:\n  debug:\n    optimization: O0\n    tests: true\n'
+            '  release:\n    optimization: O2\n    tests: false\n'
+            'targets:\n  lib:\n    type: shared\n    entry: library.cb\n'
+        )
+        source = root / "library.cb"
+        good_library = '''
+export extern "C" fn answer() -> i32 { return 7; }
+#["test"] fn passes() -> bool { return answer() == 7; }
+#["test"] fn fails() -> bool { return false; }
+#["test"] fn after_failure() -> bool { return true; }
+'''
+        source.write_text(good_library)
+        extension = ".dll" if os.name == "nt" else ".so"
+        with Shell([str(exe)], root, 30) as shell:
+            assert STATUS.findall(shell.complete("build", "lib"))[-1] == b"Build succeeded"
+            before = shell.command("stats lib")
+            binary = root / ".build" / "debug" / ("lib" + extension)
+            digest = hashlib.sha256(binary.read_bytes()).digest()
+            checked = shell.command("run --tests lib")
+            assert b"PASS passes" in checked and b"FAIL fails" in checked and b"PASS after_failure" in checked, checked
+            assert b"Process exited with code 1" in checked, checked
+            assert hashlib.sha256(binary.read_bytes()).digest() == digest
+            after = shell.command("stats lib")
+            assert re.search(rb"artifact_requests=(\d+)", before).group(1) == re.search(
+                rb"artifact_requests=(\d+)", after).group(1), (before, after)
+            import subprocess
+            query = ('import ctypes,sys; lib=ctypes.CDLL(sys.argv[1]); '
+                     'assert lib.answer()==7; assert hasattr(lib,"__crucible_library_tests_v1")')
+            ordinary = subprocess.run([sys.executable, "-c", query, str(binary)], capture_output=True, timeout=30)
+            assert ordinary.returncode == 0 and b"PASS passes" not in ordinary.stdout, ordinary
+            # A native process failure is confined to the child; the shell
+            # remains usable and can build/run a repaired library afterwards.
+            source.write_text(good_library + '\nextern "C" fn abort();\n#["test"] fn crashes() -> bool { abort(); return true; }\n')
+            assert STATUS.findall(shell.complete("build", "lib"))[-1] == b"Build succeeded"
+            crashed = shell.command("run --tests lib")
+            assert b"Process exited with code" in crashed and b"Process exited with code 0" not in crashed, crashed
+            assert b"PASS crashes" not in crashed, crashed
+            # Current diagnostics must not cause previously built tests to run.
+            source.write_text(good_library + '\nfn incompatible( -> void {}\n')
+            assert STATUS.findall(shell.complete("build", "lib"))[-1] == b"Build failed"
+            error_offset = len(shell.error())
+            stale = shell.command("run --tests lib")
+            assert b"PASS passes" not in stale and b"Process exited with code" not in stale, stale
+            assert b"shared test artifact is not ready" in shell.error()[error_offset:]
+            source.write_text(good_library)
+            shell.command("profile release")
+            assert STATUS.findall(shell.complete("build", "lib"))[-1] == b"Build succeeded"
+            disabled = shell.command("run --tests lib")
+            assert b"Process exited with code" not in disabled, disabled
+            release = root / ".build" / "release" / ("lib" + extension)
+            # Inspect in a separate process so the test itself does not pin a
+            # Windows DLL and interfere with cleanup of the work directory.
+            import subprocess
+            query = ('import ctypes,sys; lib=ctypes.CDLL(sys.argv[1]); '
+                     'assert lib.answer()==7; assert not hasattr(lib,"__crucible_library_tests_v1")')
+            assert subprocess.run([sys.executable, "-c", query, str(release)], timeout=30).returncode == 0
             assert shell.finish().returncode == 0

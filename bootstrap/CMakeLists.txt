@@ -144,6 +144,7 @@ function(crucible_link_llvm target)
     target_link_libraries(${target} PRIVATE
         ${LLVM_COMPONENT_LIBRARIES}
         Threads::Threads
+        ${CMAKE_DL_LIBS}
     )
 endfunction()
 
