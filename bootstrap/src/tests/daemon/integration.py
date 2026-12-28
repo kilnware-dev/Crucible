@@ -56,7 +56,9 @@ with tempfile.TemporaryDirectory(prefix="crucible-it-") as directory:
         initial = shell.command("stats app")
         assert b"files parsed: 1" in initial, initial
         failed = edit_and_wait(shell, entry, bad, b"Build failed")
-        assert b"CAT1001" in failed or b"CAT1001" in shell.command("status app"), failed
+        diagnostic = b"main.cb(1,50): error CAT1003: unexpected token '}'; expected ';' while parsing return statement"
+        observed = failed if diagnostic in failed else shell.command("status app")
+        assert diagnostic in observed and len(re.findall(rb": error CAT\d+:", observed)) == 1, observed
         edit_and_wait(shell, entry, good, completion)
 
         edit_and_wait(shell, entry, 'include "sibling.cb"; ' + good, b"Build failed")

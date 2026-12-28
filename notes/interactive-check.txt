@@ -104,6 +104,35 @@ Python fixture source parses.
   test set reports No tests discovered and exits 0 (normal app would
   exit 91).
 
-The final native Windows interactive check/snapshot orchestration gate
-and coordinated Rutile migration verification remain outstanding. No
+Native Windows verification of combined source 41cecc8
+---------------------------------------------------------
+The cross-built Windows x64 compiler from 41cecc8 (runner and writer
+integration, pinned Windows recipe), 159207936 bytes, SHA256
+1fdd6aa956edeeeeb2b4f7e1decbce68729b38769c67f9fa08968c9d5b04aa57,
+passed the full actual native
+bootstrap/src/tests/daemon/integration.py --native gate, exit 0.
+The fixture asserting CAT1001 for a missing return semicolon was stale:
+the exact released 2b36c97 compiler already reports CAT1003 at main.cb(1,50),
+unexpected token '}', expected ';' while parsing return statement, with
+exit 1 and no artifact. The corrected assertion requires this exact
+diagnostic and one error; the source fixture is unchanged. The full rerun
+used the identical candidate executable and provider files.
+
+All interactive executable/shared checks ran with no preceding build:
+typed failures and lifetime cleanup, continuation after failure, distinct
+template values, cache reuse, source revisions, failed/stale rejection,
+empty/disabled/foreign targets, shared private DLL snapshot hash and
+public replacement while the child remained live, snapshot cleanup,
+child crash isolation, test marker isolation and external CBI with an
+invalid current local transitive prerequisite. The earlier independent
+workspace/restart/current-artifact checks also passed.
+
+A separate actual native semantic fence built no executable:
+--batch check of a test-enabled failing i32 test returned 0 and ran no
+test. Interactive check of that same target built it, ran the test,
+reported raised i32 and process exit 1 plus [crucible] Check failed.
+The shell itself exited 0 on orderly exit. No compiler/provider source
+changes follow 41cecc8 in this test-and-note correction; no rebuild needed.
+
+Coordinated Rutile migration verification remains outstanding. No
 production main or installed compiler change.
