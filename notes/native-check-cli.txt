@@ -1,4 +1,4 @@
-Native self-hosted Crucible check CLI (unverified checkpoint)
+Native self-hosted Crucible check CLI
 
 The normal native target now includes the existing structural parser and typed
 checker. Invoke the resulting native executable with --check path.cb to check
@@ -21,5 +21,16 @@ root project, not the C++ bootstrap. It exercises existing semantic fixtures,
 CRLF/UTF-8/NUL diagnostics, syntax and semantic rejection, resource/unsupported
 distinctions, modes and exact legacy lexer output. Existing Linux lexer proof
 and runner expectation change only the deliberate missing-mode help.
-Initial source is staged but the native executable and process proofs are
-not yet built or run; do not treat this as a verified release.
+The exact f-capable Linux bootstrap at 28a7db56 built the actual root
+cinnabar.yaml target crucible from this source in a fresh native output
+folder, without a C++ compiler rebuild or source corrections. The resulting
+native executable SHA256 is
+d3d2d9a577347c9eb805fa9b6fa96eece717ae7b18b7f2ef7c7cb19ef87de73e. It
+passed both tests/16_integration/selfhost_checker/cli.py and the existing
+selfhost_lexer/linux_cli.py process proof. The first checks real fixture bytes,
+expected/actual types and exact diagnostic spans, CRLF/UTF-8/NUL, unexpected
+token/EOF, parser resource and semantic subset limits, flags and missing file;
+the second preserves exact lexer bytes and existing Linux file/errno behavior.
+The ordinary successful check is silent and invalid/unsupported outcomes
+remain distinct. Native Windows execution remains unverified. Neither proof
+requires calling a test from the executable's main.
