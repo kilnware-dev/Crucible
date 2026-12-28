@@ -404,7 +404,7 @@ core::Result<std::optional<bool>> ast_lowerer::global_mutability(IdentifierTable
     IdentifierTable::Symbol enclosing, frontend::ast::decl::Class::ID owner, SourceSpan span) {
     using K = frontend::Token::Kind;
     auto& names = sources.identifier_table();
-    std::vector<IdentifierTable::Symbol> visited;
+    std::vector<const frontend::ast::ast_context::Global*> visited;
     const auto lookup = [&](auto&& self, IdentifierTable::Symbol source, IdentifierTable::Symbol context_name,
                             SourceSpan use) -> core::Result<std::optional<bool>> {
         std::string scope(names.find(context_name));
@@ -416,19 +416,27 @@ core::Result<std::optional<bool>> ast_lowerer::global_mutability(IdentifierTable
                 if (names.find(constant.name) == candidate &&
                     frontend::declaration_visible_at(sources, constant.span, constant.exported, use, true))
                     return std::optional<bool>{};
+            const frontend::ast::ast_context::Global* selected = nullptr;
             for (const auto& global : context.globals) {
                 if (names.find(global.name) != candidate ||
                     !frontend::declaration_visible_at(sources, global.declaration.span, global.exported, use, true)) continue;
+                if (selected) {
+                    if (selected->foreign_abi.empty() || selected->foreign_abi != global.foreign_abi)
+                        return std::unexpected(core::Error {core::ErrorCode::SemanticError, use, "ambiguous global variable"});
+                } else selected = &global;
+            }
+            if (selected) {
+                const auto& global = *selected;
                 if (global.private_member && (!owner ||
                     context.declarations.pool<frontend::ast::decl::Class>().at(owner.index()).name != global.owner))
                     return std::unexpected(core::Error{core::ErrorCode::SemanticError, use, "shared mutability source is private"});
-                if (std::find(visited.begin(), visited.end(), global.name) != visited.end())
+                if (std::find(visited.begin(), visited.end(), selected) != visited.end())
                     return std::unexpected(core::Error{core::ErrorCode::SemanticError, use, "circular mutability source"});
                 const auto& variable = context.declarations.get<frontend::ast::decl::Variable>(global.declaration);
                 const auto* syntax = type_syntax(variable.type);
                 if (syntax && syntax->qualifier == K::kw_auto &&
                     !(syntax->pointer_depth && syntax->reference_kind == K::none)) {
-                    visited.push_back(global.name);
+                    visited.push_back(selected);
                     return self(self, syntax->qualifier_source, global.name, global.declaration.span);
                 }
                 return std::optional<bool>{!syntax || (syntax->pointer_depth && syntax->reference_kind == K::none) ||

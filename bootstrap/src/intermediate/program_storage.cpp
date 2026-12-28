@@ -653,11 +653,24 @@ core::Result<std::optional<LValue>> ast_lowerer::lookup_global(FunctionBuild& bu
             if (names.find(constant.name) == candidate &&
                 frontend::declaration_visible_at(sources, constant.span, constant.exported, span, true))
                 return std::optional<LValue>{};
+        std::optional<usize> selected;
         for (usize index = 0; index < context.globals.size(); ++index) {
             const auto& global = context.globals[index];
-            if (names.find(global.name) != candidate) continue;
+            if (names.find(global.name) != candidate ||
+                !frontend::declaration_visible_at(sources, global.declaration.span, global.exported, span, true))
+                continue;
+            // Compatible foreign redeclarations designate the same native
+            // object; ordinary imports from different owners do not.
+            if (selected) {
+                const auto& prior = context.globals[*selected];
+                if (prior.foreign_abi.empty() || prior.foreign_abi != global.foreign_abi)
+                    return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "ambiguous global variable"});
+            } else selected = index;
+        }
+        if (selected) {
+            const auto index = *selected;
+            const auto& global = context.globals[index];
             const auto definition = global.declaration.span;
-            if (!frontend::declaration_visible_at(sources, definition, global.exported, span, true)) continue;
             if (global.private_member) {
                 const auto& classes = context.declarations.pool<frontend::ast::decl::Class>();
                 if (!build.owner_class || classes.at(build.owner_class.index()).name != global.owner)
@@ -806,8 +819,15 @@ core::Result<void> ast_lowerer::lower_global_variables() {
             const auto& previous_storage = program.named_storage[previous];
             if (prior.name != global.name &&
                 (native_symbol.empty() || previous_storage.native_symbol != native_symbol)) continue;
-            if (native_symbol.empty() || previous_storage.native_symbol.empty())
+            if (native_symbol.empty() || previous_storage.native_symbol.empty()) {
+                // A library owner is part of the identity of ordinary imported
+                // storage (and of its native mangled name). Different owners
+                // may export the same spelling without defining the same object.
+                if (native_symbol.empty() && previous_storage.native_symbol.empty() &&
+                    previous_storage.import_library != program.named_storage[index].import_library)
+                    continue;
                 return std::unexpected(core::Error{core::ErrorCode::SemanticError, global.declaration.span, "duplicate global definition"});
+            }
             const auto& prior_variable = context.declarations.get<frontend::ast::decl::Variable>(prior.declaration);
             const auto* prior_syntax = type_syntax(prior_variable.type);
             const auto* current_syntax = type_syntax(variable.type);

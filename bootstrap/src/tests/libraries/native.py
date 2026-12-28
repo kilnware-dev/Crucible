@@ -36,6 +36,31 @@ with tempfile.TemporaryDirectory(prefix="crucible-native-rich-") as name:
         assert (root / ".build" / profile / "data.cbi").read_bytes().startswith(b"CINNABAR-CBI-7\n")
     print("PASS native rich CBI and profile isolation")
 
+# Compact CBI cannot encode pointer mutability. A mutable pointer in either
+# direction selects a source-backed interface and preserves its semantic type.
+with tempfile.TemporaryDirectory(prefix="crucible-pointer-interface-") as name:
+    root = pathlib.Path(name)
+    (root / "library.cb").write_text(
+        'module pointers { export fn forward(mut i32* value) -> mut i32* { return value; } '
+        'export fn readonly(i32* value) -> i32* { return value; } }')
+    (root / "app.cb").write_text(
+        'include <pointers>; import <pointers>; '
+        'fn main(i32 argc, char** argv) -> i32 { mut i32 value = 5; '
+        'mut i32* pointer = forward(&value); *pointer = 7; return *readonly(pointer); }')
+    manifest = root / "cinnabar.yaml"
+    manifest.write_text('version: "2026.12"\ndefault_target: app\ntargets:\n  pointers:\n    type: static\n    entry: library.cb\n  app:\n    entry: app.cb\n')
+    result = run_shell([str(exe)], cwd=root, input="build app\nrun --inline app\nexit\n",
+                       capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0 and "Process exited with code 7\n" in result.stdout, result
+    (root / "app.cb").write_text(
+        'include <pointers>; import <pointers>; '
+        'fn main(i32 argc, char** argv) -> i32 { i32 value = 5; '
+        'mut i32* pointer = readonly(&value); return *pointer; }')
+    rejected = run_process([str(exe), "--batch", "check", str(manifest), "app"],
+                           cwd=root, capture_output=True, timeout=30)
+    assert rejected.returncode == 1 and b"readonly" in rejected.stdout, rejected
+    print("PASS CBI preserves mutable and readonly pointer signatures")
+
 with tempfile.TemporaryDirectory(prefix="crucible-native-c-") as name:
     root=pathlib.Path(name)
     (root/"main.cb").write_text('include "native.c"; extern "C" fn answer() -> i32; fn main(i32 argc, char** argv) -> i32 { return answer(); }')

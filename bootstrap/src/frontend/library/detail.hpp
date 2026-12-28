@@ -57,7 +57,7 @@ bool valid_native_symbol(std::string_view symbol) {
 }
 std::optional<Type> native_type(const intermediate::Program& program, intermediate::Type type) {
     auto definition = program.find(type.class_type);
-    if (!definition || definition->scoped_enum || !supported(definition->builtin_type) || type.pointer_depth>32 || type.reference_access)return {};
+    if (!definition || definition->scoped_enum || !supported(definition->builtin_type) || type.pointer_depth>32 || type.reference_access || type.mutable_pointers)return {};
     return Type{definition->builtin_type, type.pointer_depth};
 }
 ast::Type::ID materialize(ast::ast_context& context, Type type, SourceSpan span) {

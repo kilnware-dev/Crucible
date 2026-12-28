@@ -314,6 +314,36 @@ int main(int argc, char **argv) {
             unlinked = shell.complete("check", "app")
             assert STATUS.findall(unlinked)[-1] == b"Build failed", unlinked
             assert b"corresponding include" in unlinked, unlinked
+            # Each generated interface owns distinct native data despite
+            # publishing the same friendly name. Read through independent
+            # lexical imports and verify both values and exact address identity.
+            source.write_text("7")
+            for name, value in (("second", 11), ("third", 19)):
+                (root / f"{name}.blob").write_text(str(value))
+            for name, blob in (("first", "payload"), ("second", "second"), ("third", "third")):
+                (root / f"{name}.cb").write_text(
+                    f'include "{blob}.blob"; import "{blob}.blob"; '
+                    f'export fn {name}() -> u08* {{ return &bytes[0]; }}')
+            main.write_text(
+                'include "first.cb"; import "first.cb"; '
+                'include "second.cb"; import "second.cb"; '
+                'include "third.cb"; import "third.cb"; '
+                'fn main(i32 argc, char** argv) -> i32 { '
+                'if (first() == second() || first() == third() || second() == third()) return 91; '
+                'if (first() != first() || second() != second() || third() != third()) return 92; '
+                'if (first()[0] != 8 || second()[0] != 12 || third()[0] != 20) return 93; '
+                'return 0; }')
+            separate = shell.complete("build", "app")
+            assert STATUS.findall(separate)[-1] == b"Build succeeded", separate
+            assert run_process([str(executable)], cwd=standalone, timeout=10).returncode == 0
+
+            main.write_text(
+                'include "payload.blob"; import "payload.blob"; '
+                'include "second.blob"; import "second.blob"; ' + body)
+            ambiguous = shell.complete("check", "app")
+            assert STATUS.findall(ambiguous)[-1] == b"Build failed", ambiguous
+            assert b"ambiguous global variable" in ambiguous, ambiguous
+
             main.write_text(valid)
             source.write_text("invalid")
             rejected = shell.complete("check", "app")
