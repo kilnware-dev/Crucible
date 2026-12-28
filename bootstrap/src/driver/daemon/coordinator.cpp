@@ -73,6 +73,7 @@ class Coordinator::Impl {
     std::map<std::string, std::unique_ptr<Project>> projects;
     std::uint64_t sequence{random_id() & 0x3fffffffffffffffULL};
     bool stopped{};
+    bool automatic_builds;
     core::DiagnosticOptions diagnostic_options;
     std::function<void()> wake;
     std::unique_ptr<BuildJob> job;
@@ -84,7 +85,7 @@ class Coordinator::Impl {
     }
     void dirty(Project& p) {
         stop_job(p);
-        p.revision = next(); p.pending = true; p.cancelled = false; p.check_only = false; p.checked.reset(); p.last_build.reset();
+        p.revision = next(); p.pending = true; p.cancelled = false; p.check_only = !automatic_builds; p.checked.reset(); p.last_build.reset();
     }
     void poll(Project& p, bool exact = false) {
         if (!p.pending) {
@@ -305,7 +306,7 @@ class Coordinator::Impl {
         if (number(value) != p.revision)throw std::runtime_error("stale project revision; query status and resynchronize");
     }
 public:
-    Impl(ArtifactEmitter emitter, std::filesystem::path root, std::filesystem::path installed, core::DiagnosticOptions options, std::function<void()> wake):emitter(emitter), root(std::move(root)), installed_provider(std::move(installed)), diagnostic_options(options), wake(std::move(wake)) {}
+    Impl(ArtifactEmitter emitter, std::filesystem::path root, std::filesystem::path installed, core::DiagnosticOptions options, std::function<void()> wake, bool automatic_builds):emitter(emitter), root(std::move(root)), installed_provider(std::move(installed)), automatic_builds(automatic_builds), diagnostic_options(options), wake(std::move(wake)) {}
     bool shutdown()const{return stopped;}
     void interrupt_active_build() {
         std::lock_guard lock(interrupt_mutex);
@@ -503,6 +504,7 @@ public:
             }
             frontend::select_test_build(settings.defines, settings.tests == true);
             auto p = std::make_unique<Project>(std::move(settings), emitter, next(), kind);
+            p->check_only = !automatic_builds;
             if (p->settings.target.debug) {
                 (void)target_directory(id); // Validate the name before using it as a filename.
                 p->target_name = target_name(id);
@@ -653,8 +655,8 @@ public:
     }
 };
 
-Coordinator::Coordinator(ArtifactEmitter emitter, std::filesystem::path artifact_directory, std::filesystem::path installed_provider, core::DiagnosticOptions options, std::function<void()> wake)
-    :impl(std::make_unique<Impl>(emitter, std::move(artifact_directory), std::move(installed_provider), options, std::move(wake))) {}
+Coordinator::Coordinator(ArtifactEmitter emitter, std::filesystem::path artifact_directory, std::filesystem::path installed_provider, core::DiagnosticOptions options, std::function<void()> wake, bool automatic_builds)
+    :impl(std::make_unique<Impl>(emitter, std::move(artifact_directory), std::move(installed_provider), options, std::move(wake), automatic_builds)) {}
 Coordinator::~Coordinator() = default;
 bool Coordinator::shutdown()const{return impl->shutdown();}
 void Coordinator::tick(std::string_view target) { impl->tick(target); }

@@ -15,6 +15,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[4] / "tests"))
 from process_runner import Process, exit_description
 
 exe = pathlib.Path(sys.argv[1]).resolve()
+editor_mode = "--editor" in sys.argv[2:]
 
 with tempfile.TemporaryDirectory() as directory:
     root = pathlib.Path(directory)
@@ -64,7 +65,8 @@ targets:
     text = text.replace('import "api.cb";', 'import "api.cb"; include <dep>; import <Dep>;')
     text = text.replace("helper(2)", "helper(answer())")
     main.write_text(text)
-    process = Process([str(exe), str(manifest)],
+    args = [str(exe), "--editor", str(manifest)] if editor_mode else [str(exe), str(manifest)]
+    process = Process(args,
                                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT)
     console = queue.Queue()
@@ -220,11 +222,20 @@ targets:
                 raise message
             if message.get("method") == "cinnabar/configurationsChanged" and message["params"]["target"] == "app":
                 break
+        if editor_mode:
+            send("cinnabar/launchArtifact", {}, 108)
+            not_built = response(108)
+            assert not not_built["success"] and not_built["runnable"], not_built
+            assert not (root / ".build" / "debug" / "dep.cbi").exists()
         send("cinnabar/build", {}, 102)
         built = response(102)
         assert built["success"] and built["runnable"], built
         artifact = pathlib.Path(built["executable"])
         assert artifact.is_file()
+        if editor_mode:
+            editor_interface = root / ".build" / "debug" / "dep.cbi"
+            assert editor_interface.is_file()
+            editor_interface_before = (editor_interface.read_bytes(), editor_interface.stat().st_mtime_ns)
         send("cinnabar/launchArtifact", {}, 103)
         launch = response(103)
         assert launch["success"] and pathlib.Path(launch["executable"]) == artifact, launch
@@ -430,6 +441,8 @@ targets:
         launch = response(104)
         assert launch["success"] and pathlib.Path(launch["executable"]) == artifact, launch
         assert artifact.read_bytes() == original_bytes and artifact.stat().st_mtime_ns == original_time
+        if editor_mode:
+            assert (editor_interface.read_bytes(), editor_interface.stat().st_mtime_ns) == editor_interface_before
         send("cinnabar/build", {}, 45)
         failed = response(45)
         assert not failed["success"] and failed["target"] == "dep", failed

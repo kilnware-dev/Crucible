@@ -437,3 +437,56 @@ if native:
             assert not (consumer / ".build" / "debug" / "base.cbi").exists()
             assert (external / "base.cbi").is_file()
             assert shell.finish().returncode == 0
+
+# A clean editor startup must not emit artifacts, even with a native local
+# dependency. Explicit build (including the await-build protocol) prepares
+# that dependency; subsequent background failures preserve public outputs.
+if native:
+    with tempfile.TemporaryDirectory(prefix="crucible-editor-startup-") as directory:
+        root = pathlib.Path(directory)
+        manifest = root / "cinnabar.yaml"
+        manifest.write_text(
+            'version: "2026.12"\ndefault_target: app\ntargets:\n'
+            '  app:\n    type: executable\n    entry: app.cb\n'
+            '  support:\n    type: static\n    entry: support.cb\n'
+        )
+        app = root / "app.cb"
+        support = root / "support.cb"
+        app_text = 'include <support>; import <support>; fn main(i32 argc, char** argv) -> i32 { return value(); }'
+        support_text = 'module support { export fn value() -> i32 { return 7; } }'
+        app.write_text(app_text)
+        support.write_text(support_text)
+        product = root / ".build" / "debug"
+        executable = product / ("app.exe" if sys.platform == "win32" else "app")
+        interface = product / "support.cbi"
+        with Shell([str(exe), "--editor", str(manifest)], root, 30) as shell:
+            # There is no native CBI on a fresh checkout. A semantic check
+            # may report a missing interface; that is not permission to build.
+            shell.wait_for(lambda data: b"[support] Check succeeded" in data and
+                           (b"[app] Check succeeded" in data or b"[app] Build failed" in data))
+            assert not executable.exists() and not interface.exists()
+            assert b"artifact_requests=0" in shell.command("stats app")
+            assert b"artifact_requests=0" in shell.command("stats support")
+            success(shell, "build")
+            assert executable.is_file() and interface.is_file()
+            run = shell.command("run --inline app")
+            assert b"Process exited with code 7" in run, run
+            assert shell.finish().returncode == 0
+
+        before_executable = (executable.read_bytes(), executable.stat().st_mtime_ns)
+        before_interface = (interface.read_bytes(), interface.stat().st_mtime_ns)
+        support.write_text('module support { export fn value() -> i32 { return +; } }')
+        with Shell([str(exe), "--editor", str(manifest)], root, 30) as shell:
+            shell.wait_for(lambda data: b"[support] Build failed" in data and
+                           (b"[app] Check succeeded" in data or b"[app] Build failed" in data))
+            assert (executable.read_bytes(), executable.stat().st_mtime_ns) == before_executable
+            assert (interface.read_bytes(), interface.stat().st_mtime_ns) == before_interface
+            start = len(shell.output())
+            app.write_text(bad)
+            shell.wait_for(lambda data: b"[app] Build failed" in data, start)
+            assert (executable.read_bytes(), executable.stat().st_mtime_ns) == before_executable
+            assert (interface.read_bytes(), interface.stat().st_mtime_ns) == before_interface
+            assert b"artifact_requests=0" in shell.command("stats app")
+            assert b"artifact_requests=0" in shell.command("stats support")
+            assert shell.finish().returncode == 0
+        print("PASS editor startup, linked explicit build, and edits preserve artifacts")

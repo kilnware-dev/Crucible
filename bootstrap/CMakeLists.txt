@@ -128,6 +128,9 @@ set(CRUCIBLE_COMPILER_SOURCES
 # Compile the compiler implementation once per build configuration. Both entry
 # points retain their own sources, link settings and output names.
 add_library(CrucibleCompiler OBJECT ${CRUCIBLE_COMPILER_SOURCES})
+if(WIN32)
+    target_sources(CrucibleCompiler PRIVATE src/driver/daemon/workspace_console.cpp)
+endif()
 
 add_executable(Crucible
     src/main.cpp
@@ -307,11 +310,27 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/integration.py" $<TARGET_FILE:Crucible> --native)
     add_test(NAME lsp_editor COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/lsp.py" $<TARGET_FILE:Crucible>)
+    add_test(NAME daemon_lsp_editor COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/lsp.py" $<TARGET_FILE:Crucible> --editor)
+    set_tests_properties(daemon_lsp_editor PROPERTIES LABELS integration TIMEOUT 180)
     add_test(NAME mcp_protocol COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/mcp_integration.py" $<TARGET_FILE:Crucible> --protocol-only)
     add_test(NAME mcp_workspace COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/mcp_integration.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(mcp_protocol mcp_workspace PROPERTIES LABELS integration TIMEOUT 90)
+    if(WIN32)
+        add_executable(WorkspaceConsoleTest
+            src/driver/daemon/workspace_console.cpp
+            src/tests/daemon/workspace_console_helper.cpp)
+        target_include_directories(WorkspaceConsoleTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_compile_features(WorkspaceConsoleTest PRIVATE cxx_std_20)
+        add_test(NAME workspace_console_helper COMMAND "${Python3_EXECUTABLE}" -E -u
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/workspace_console.py" $<TARGET_FILE:WorkspaceConsoleTest> --helper-only)
+        set_tests_properties(workspace_console_helper PROPERTIES LABELS integration TIMEOUT 90)
+        add_test(NAME workspace_console COMMAND "${Python3_EXECUTABLE}" -E -u
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/workspace_console.py" $<TARGET_FILE:Crucible>)
+        set_tests_properties(workspace_console PROPERTIES LABELS integration TIMEOUT 90)
+    endif()
     add_test(NAME manifest_batch COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/manifest/batch.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(manifest_batch PROPERTIES LABELS integration TIMEOUT 180)

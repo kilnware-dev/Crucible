@@ -1,0 +1,81 @@
+Workspace console startup failure (WIP, verification pending)
+===========================================================
+The Visual Studio extension launches the compiler in its own console and
+connects to the private LSP pipe belonging to that compiler PID. Merely
+pausing a failed compiler would leave the extension polling the pipe forever.
+
+The Windows-only --workspace-console <32 lowercase hex token> <manifest>
+mode opens only the derived Local\Crucible.StartupFailed.<token> event with
+signal access. The paired extension creates a fresh current-user ACL event
+for each child. Genuine terminal startup failure reports its diagnostic,
+signals the event and keeps its dedicated interactive console open until a
+key press. If the event is unavailable, signalling fails, standard handles
+are redirected, or another process shares the console, it exits promptly.
+The original exit status is preserved. After entering the interactive
+workspace, other failures are not startup failures and no pause occurs.
+Ordinary shell, batch, MCP, library test and compiled-application console
+modes are unchanged.
+
+The matching Cinnabar VSIX checkpoint is required to opt into this mode.
+Old extension launch remains supported; a new extension using an old
+compiler fails promptly rather than looping, and reports the need to
+update/reconnect. No registry or installation changes in this checkpoint.
+
+A Windows-only CTest workspace_console exercises real child process/event
+failure, dedicated console prompt and key dismissal, shared or redirected
+console, malformed/missing launch tokens, ordinary and batch failures,
+and normal valid startup/exit. The private Win32 event/console helper is
+also linked into WorkspaceConsoleTest (workspace_console_helper CTest).
+That executable simulates startup outcomes, using the exact production
+helper without the LLVM compiler build. Console eligibility is captured
+before signalling, and the input wait starts only after successful
+signalling. The helper also verifies a nonzero outcome after the
+interactive boundary does not signal or pause.
+
+For quick native verification, from a scratch directory with the Visual
+Studio developer tools active, compile only these two sources using
+cl /std:c++20 /EHsc and the bootstrap/src include directory:
+  bootstrap/src/driver/daemon/workspace_console.cpp
+  bootstrap/src/tests/daemon/workspace_console_helper.cpp
+Run workspace_console.py <helper.exe> --helper-only. This is a true
+Win32 helper test, not a full native compiler startup/IDE test.
+
+Linux LLVM 22.1.8 compiler build and all 85 C++ tests passed.
+Compiler version, runner self-test, MCP protocol (including official SDK
+in the separately verified run), and manifest batch passed; five live
+daemon-dependent integration suites remain blocked by cloud socket
+permissions. The Python harness syntax checks.
+
+Native Windows lightweight verification passed: all seven protected source
+and test file Git blob hashes checked across the two repositories. MSVC
+compiled only the actual Win32 helper and harness; the one helper-only
+Python run passed real event delivery, diagnostic prompt retention in a
+dedicated console, key dismissal preserving the failure code, inherited/
+redirected/missing console behavior, invalid tokens, and normal/late
+outcomes. Roslyn compiled the paired standalone C# event ACL/state tests;
+they also passed. Measured commands: helper compile 22.96s including VC
+environment setup, helper tests 5.71s, C# tests 2.74s. Only owned scratch
+files and short-lived test children were used; scratch was removed.
+
+Actual Windows compiler dispatch and full VSIX startup/reconnect/shutdown
+workflow are not yet verified. No complete compiler or VSIX rebuild,
+installation or live IDE changes were performed. Do not claim ready for
+installation from these lightweight WIP results.
+
+Current-main integration (source staged, native acceptance pending):
+The prior editor-no-autobuild and workspace console helper checkpoints are
+combined with current main 3048e6d, retaining both independent behaviors.
+The portable --editor <manifest> and private Windows workspace-console
+launch run semantic-only background revisions. Ordinary shell, batch and
+--enable-mcp retain their existing defaults. Background editor failures
+do not remove previously published interfaces; explicit editor shell build
+and await-build use strict existing dependency preparation, including
+revision fences; explicit tests-enabled check still runs the typed test
+runner. LSP pending_build and launchArtifact remain unchanged.
+
+New native gates cover clean editor startup with a linked local library
+and zero artifact requests, explicit build/run, failed edits preserving
+exact executable and CBI bytes/time, the existing LSP flow in editor mode
+including clean explicit dependency build and reconnect, and the actual
+Windows compiler startup console event/failure/dismissal behavior. The
+older helper-only verification is not a full native acceptance result.

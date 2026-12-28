@@ -59,7 +59,7 @@ void publish_artifact(const std::filesystem::path& source, const std::filesystem
 } // namespace
 
 int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std::filesystem::path& installed_provider,
-          std::string_view batch_operation, std::string_view batch_target, bool enable_mcp) {
+          std::string_view batch_operation, std::string_view batch_target, bool enable_mcp, bool automatic_builds, bool* interactive_started) {
     auto manifest = read_manifest(file);
     auto manifest_snapshot = capture_manifest(manifest);
     std::string selected = manifest.default_target, profile = manifest.default_profile, platform = manifest.default_platform;
@@ -94,7 +94,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         { std::lock_guard lock(wake_mutex); ++wake_generation; }
         background_wake.notify_one();
     };
-    Coordinator coordinator(emitter, scratch.path, installed_provider, options, wake_background);
+    Coordinator coordinator(emitter, scratch.path, installed_provider, options, wake_background, automatic_builds);
     std::mutex mutex;
     std::atomic_uint pending_editor_inputs{};
     EditorInspectionStore inspection;
@@ -244,7 +244,8 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
             for (const auto& [name, target]:manifest.targets)if (library_target(name)) {
                 open(name);
             }
-        // The background worker resolves prerequisites and builds in order.
+        // The background worker resolves prerequisites in order. Editor-mode
+        // background revisions validate without implicit artifact emission.
         // Opening a workspace must not block editor requests on native linking.
         std::cout<<"[startup] Opening selected target "<<selected<<std::endl;
         open(selected);
@@ -330,7 +331,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                                 if (!state.fields[5].empty()) state = request({"artifact", name});
                                 if (state.fields[2] != "ready") continue;
                                 if (pending_editor_inputs.load(std::memory_order_acquire) != 0) break;
-                                if (library_target(name) && state.fields[0] != "0") invalidate_foreign(name);
+                                if (automatic_builds && library_target(name) && state.fields[0] != "0") invalidate_foreign(name);
                                 if (state.fields[0] == "0"&&!state.fields[5].empty())publish(name, state);
                                 announced = state.fields[1];
                                 if (explicit_waits.contains(name)) continue;
@@ -352,6 +353,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
             });
         }
     });
+    if (interactive_started) { *interactive_started = true; }
     for (;;) {
         {std::lock_guard lock(mutex); std::cout<<"crucible> "<<std::flush;}
         std::string line; if (!std::getline(std::cin, line))break;
@@ -433,6 +435,17 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                     continue;
                 }
                 open(target);
+                if (!automatic_builds && (command == "build" || command == "await-build")) {
+                    // In editor mode native prerequisites are not produced by
+                    // background checks. Explicit builds use the same strict
+                    // dependency discovery and revision fences as explicit tests.
+                    ShellDependencyGraph build_graph(manifest, coordinator, active, profile, platform, installed_provider, true);
+                    graph.invalidate_revisions();
+                    auto prepared = prepare_shell_target(manifest, manifest_snapshot, target, "build", build_graph,
+                        request, publish, invalidate_foreign);
+                    if (prepared.status == 0) active.at(target) = prepared.revision;
+                    continue;
+                }
                 if (command == "check" && tests_enabled(manifest, profile, manifest.targets.at(target).kind)) {
                     if (!core::native_target_matches(core::resolve_target_triple(manifest.platforms.at(platform).triple)))
                         throw std::runtime_error("cross-target execution is not supported");
