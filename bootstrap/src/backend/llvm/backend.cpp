@@ -1,4 +1,5 @@
 #include "backend/llvm/backend.hpp"
+#include "backend/llvm/static_entry.hpp"
 #include "backend/llvm/lowering.hpp"
 #include "backend/llvm/integer_runtime.hpp"
 #include "frontend/library/interface.hpp"
@@ -320,6 +321,11 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
         timings.artifact_output = std::chrono::steady_clock::now() - output_begin;
         timings.artifact_emission = std::chrono::steady_clock::now() - emission_begin;
         return {};
+    }
+
+    if (artifact == ArtifactKind::static_library) {
+        auto separated = emit_static_entry_objects(module, program, identifiers, *target_machine, foreign_cleanup.paths, foreign_objects, stop);
+        if (!separated) return std::unexpected(separated.error());
     }
 
     std::filesystem::path object_path = output;

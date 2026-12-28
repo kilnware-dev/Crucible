@@ -1,4 +1,5 @@
 #include "driver/daemon/detail.hpp"
+#include "driver/session/static_test_image.hpp"
 #include "core/native_target.hpp"
 #include <atomic>
 
@@ -530,6 +531,36 @@ public:
         if (!editor) poll(p);
         if (command == "status" || command == "stats") { size_is(m, 2); return describe(m.id, p, p.last_build.has_value()); }
         if (command == "artifact") { size_is(m, 2); poll(p, true); return describe(m.id, p, true); }
+        if (command == "static-test-image" && !editor) {
+            size_is(m, 3);
+            if (job && job->target != id) job->worker.request_stop();
+            settle_job();
+            poll(p, true);
+            expect_revision(p, f[2]);
+            if (p.kind != backend::ArtifactKind::static_library || p.settings.tests != true ||
+                !p.last_build || !p.last_build->static_test_plan || p.pending || p.cancelled ||
+                p.last_good_revision != p.revision || !std::filesystem::is_regular_file(p.last_good))
+                throw std::runtime_error("static test artifact is not ready; build the target first");
+            auto directory = root / ("check-" + std::to_string(random_id()));
+            if (!std::filesystem::create_directory(directory))
+                throw std::runtime_error("cannot allocate private static test image directory");
+            struct Cleanup {
+                std::filesystem::path path;
+                ~Cleanup() { if (!path.empty()) { std::error_code ec; std::filesystem::remove_all(path, ec); } }
+            } cleanup{directory};
+            auto image = directory / ("tests" + artifact_extension(backend::ArtifactKind::shared_library, p.settings.target.triple));
+            auto linked = link_static_test_image(emitter, *p.last_build->static_test_plan, p.last_good, image);
+            if (!linked) throw std::runtime_error(linked.error().message());
+            poll(p, true);
+            expect_revision(p, f[2]);
+            if (p.pending || p.cancelled) throw std::runtime_error("target inputs changed during static test linking");
+            auto response = describe(m.id, p, true);
+            if (response.fields[0] != "0" || response.fields[2] != "ready")
+                return response;
+            response.fields[5] = path_text(image);
+            cleanup.path.clear();
+            return response;
+        }
         if (command == "check-result") { size_is(m, 2); poll(p, true); return describe(m.id, p); }
         if (command == "queue-build" || command == "queue-check") {
             if (f.size() != 2 && f.size() != 3) throw std::runtime_error("expected project and optional exact revision");

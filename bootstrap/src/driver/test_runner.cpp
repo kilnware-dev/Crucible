@@ -1,4 +1,5 @@
 #include "driver/test_runner.hpp"
+#include "core/native_entry.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -90,7 +91,7 @@ core::Result<std::vector<NativeTest>> discover_native_tests(const intermediate::
 
 core::Result<void> install_test_entry(intermediate::Program& program,
     intermediate::Function::ID application, const std::vector<NativeTest>& tests,
-    const frontend::SourceFileTable& sources, IdentifierTable& identifiers, bool library) {
+    const frontend::SourceFileTable& sources, IdentifierTable& identifiers, bool library, std::string_view library_symbol) {
     using namespace intermediate;
     using K = frontend::Token::Kind;
     using Instr = Function::Instruction;
@@ -120,7 +121,9 @@ core::Result<void> install_test_entry(intermediate::Program& program,
             std::to_string(line) + ":" + std::to_string(column);
     };
     const auto* source_entry = library ? nullptr : program.find(application);
-    if (!library && (!source_entry || source_entry->external))
+    const bool provider_entry = source_entry && source_entry->external &&
+        std::string_view(source_entry->native_symbol).starts_with(core::archive_entry_prefix);
+    if (!library && (!source_entry || (source_entry->external && !provider_entry)))
         return error({}, "test runner requires a defined Cinnabar application entry");
     if (program.functions.size() > std::numeric_limits<u32>::max() - 6)
         return error({}, "too many test runner functions or instructions");
@@ -140,7 +143,7 @@ core::Result<void> install_test_entry(intermediate::Program& program,
     // symbol (such as a preceding forward declaration). Qualified helpers,
     // foreign functions with different signatures and other symbols are not
     // part of that identity.
-    if (!library) {
+    if (!library && !provider_entry) {
         const auto same_entry_declaration = [&](const Function& candidate) {
             if (!candidate.external || candidate.name != source_entry->name ||
                 candidate.function_abi != source_entry->function_abi ||
@@ -154,9 +157,9 @@ core::Result<void> install_test_entry(intermediate::Program& program,
         for (auto& function : program.functions)
             if (function.id == application || same_entry_declaration(function))
                 function.native_symbol = "$crucible.application.entry";
-    } else {
+    } else if (library) {
         for (const auto& function : program.functions)
-            if (function.native_symbol == library_test_entry || identifiers.find(function.name) == library_test_entry)
+            if (function.native_symbol == library_symbol || identifiers.find(function.name) == library_symbol)
                 return error(function.span, "reserved library test entry symbol is already defined");
     }
 
@@ -188,8 +191,8 @@ core::Result<void> install_test_entry(intermediate::Program& program,
 
     Function entry {};
     entry.id = Function::ID {static_cast<u32>(program.functions.size() + 1)};
-    entry.name = identifiers.intern(library ? library_test_entry : "main");
-    if (library) entry.native_symbol = library_test_entry;
+    entry.name = identifiers.intern(library ? library_symbol : "main");
+    if (library) entry.native_symbol = library_symbol;
     entry.function_abi = "\"C\"";
     entry.return_type = integer;
     if (!library) entry.parameters = {{.type = integer}, {.type = argv_type}};

@@ -1,0 +1,178 @@
+import "input.cb";
+import "event_queue.cb";
+
+import <std::atomic>;
+import <std::math>;
+import <std::error>;
+
+namespace std::desktop {
+    class queue_guard {
+        fn queue_guard(mut u32& flag) : this.flag = &flag {
+            while (atomic::exchange<u32>(@flag, 1, atomic::order::acquire) != 0)
+                atomic::wait<u32>(flag, 1, atomic::order::relaxed);
+        }
+
+        delete fn queue_guard(queue_guard& other);
+        delete fn queue_guard(queue_guard$ other);
+
+        fn ~queue_guard() {
+            mut u32& flag = *this.flag;
+            atomic::store<u32>(@flag, 0, atomic::order::release);
+            atomic::notify_one(flag);
+        }
+
+        mut u32* flag;
+    }
+
+    // Stable storage owned by one window. The platform callback is the sole
+    // writer of input state; the application may consume its queue concurrently.
+    export class window_state {
+        fn window_state() {}
+        delete fn window_state(window_state& other);
+        delete fn window_state(window_state$ other);
+
+        fn set_framebuffer(mut this, u32 width, u32 height) {
+            u64 packed = (u64)width | ((u64)height << 32);
+            atomic::store<u64>(@this.framebuffer, packed, atomic::order::release);
+        }
+
+        fn framebuffer_size(this) -> std::math::dim2 {
+            u64 packed = atomic::load<u64>(this.framebuffer, atomic::order::acquire);
+            std::math::dim2 size;
+            size.width = (f32)(u32)packed;
+            size.height = (f32)(u32)(packed >> 32);
+            return size;
+        }
+
+        fn close(mut this) {
+            atomic::store<u32>(@this.closed, 1, atomic::order::release);
+        }
+
+        fn should_close(this) -> bool {
+            return atomic::load<u32>(this.closed, atomic::order::acquire) != 0;
+        }
+
+        fn next_event(mut this) -> pointer_move | pointer_button | pointer_scroll | key_event | text_event
+            | void | allocation_failure | overflow {
+            queue_guard held(@this.queue_lock);
+            return @this.events.pop();
+        }
+
+        fn move_pointer(mut this, std::math::pos2 position) {
+            this.last_pointer = position;
+            queued_event event;
+            event.kind = event_kind::move;
+            event.position = position;
+            @this.enqueue(event);
+        }
+
+        fn button(mut this, std::math::pos2 position, i32 button, bool pressed, i32 modifiers) {
+            this.last_pointer = position;
+            if (pressed) this.buttons = this.buttons | ((u32)1 << (u32)button);
+            else this.buttons = this.buttons & ~((u32)1 << (u32)button);
+            queued_event event;
+            event.kind = event_kind::button;
+            event.position = position;
+            event.key = button;
+            event.action = input_action::release;
+            if (pressed) event.action = input_action::press;
+            event.modifiers = modifiers;
+            @this.enqueue(event);
+        }
+
+        fn buttons_pressed(this) -> bool {
+            return this.buttons != 0;
+        }
+
+        fn release_buttons(mut this, i32 modifiers) {
+            for (i32 button = 0; button < 5; ++button) {
+                if ((this.buttons & ((u32)1 << (u32)button)) != 0)
+                    @this.button(this.last_pointer, button, false, modifiers);
+            }
+        }
+
+        fn scroll(mut this, std::math::pos2 position, std::math::vec2 offset) {
+            this.last_pointer = position;
+            queued_event event;
+            event.kind = event_kind::scroll;
+            event.position = position;
+            event.scroll = offset;
+            @this.enqueue(event);
+        }
+
+        fn key(mut this, i32 key, i32 scancode, input_action action, i32 modifiers) {
+            // Physical scan codes distinguish left/right keys that share the
+            // same Win32 virtual-key code. Scanless virtual keys have a
+            // separate range, so focus-loss releases keep their identity.
+            usize index = 768;
+            if (scancode > 0 && scancode < 512) index = (usize)scancode;
+            else if (key >= 0 && key < 256) index = 512 + (usize)key;
+            if (index < 768) {
+                this.keys[index] = action != input_action::release;
+                this.keycodes[index] = key;
+                this.scancodes[index] = scancode;
+            }
+            queued_event event;
+            event.kind = event_kind::key;
+            event.key = key;
+            event.scancode = scancode;
+            event.action = action;
+            event.modifiers = modifiers;
+            @this.enqueue(event);
+        }
+
+        fn release_keys(mut this) {
+            for (usize index = 0; index < 768; ++index) {
+                if (this.keys[index])
+                    @this.key(this.keycodes[index], this.scancodes[index], input_action::release, 0);
+            }
+            if (this.pending_high != 0) {
+                @this.text(0xfffd);
+                this.pending_high = 0;
+            }
+        }
+
+        fn utf16(mut this, u32 code_unit) {
+            if (code_unit >= 0xd800 && code_unit <= 0xdbff) {
+                if (this.pending_high != 0) @this.text(0xfffd);
+                this.pending_high = code_unit;
+                return;
+            }
+            if (code_unit >= 0xdc00 && code_unit <= 0xdfff) {
+                if (this.pending_high == 0) @this.text(0xfffd);
+                else @this.text(0x10000 + ((this.pending_high - 0xd800) << 10) + (code_unit - 0xdc00));
+                this.pending_high = 0;
+                return;
+            }
+            if (this.pending_high != 0) @this.text(0xfffd);
+            this.pending_high = 0;
+            @this.text(code_unit);
+        }
+
+        fn text(mut this, u32 codepoint) {
+            if (codepoint > 0x10ffff || (codepoint >= 0xd800 && codepoint <= 0xdfff))
+                codepoint = 0xfffd;
+            queued_event event;
+            event.kind = event_kind::text;
+            event.codepoint = codepoint;
+            @this.enqueue(event);
+        }
+
+      private:
+        fn enqueue(mut this, queued_event value) {
+            queue_guard held(@this.queue_lock);
+            @this.events.push(value);
+        }
+
+        u64 framebuffer;
+        u32 closed;
+        u32 queue_lock;
+        input_queue events;
+        std::math::pos2 last_pointer;
+        u32 buttons;
+        bool[768] keys;
+        i32[768] keycodes;
+        i32[768] scancodes;
+        u32 pending_high;
+    }
+}

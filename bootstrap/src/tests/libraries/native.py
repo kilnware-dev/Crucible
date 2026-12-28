@@ -5,7 +5,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[4] / "tests"))
-from shell_runner import run_shell
+from shell_runner import Shell, run_shell
 from process_runner import run_process
 
 exe = pathlib.Path(sys.argv[1]).resolve()
@@ -202,42 +202,156 @@ if os.name == "nt":
             assert result.returncode == 42, (consumer, result.returncode, result.stdout, result.stderr)
         print("PASS Windows DLL exports, implicit linking, explicit typed address lookup and flat publication")
 
-# The executable target itself must define main (prov:executable-main-signature).
-# An archive can still supply an ordinary native helper that calls an
-# application-defined callback. Test both native-only archives and archives
-# with rich module interfaces.
+# The executable can obtain its validated native entry from a linked static
+# archive. Both a native-only archive and a rich CBI archive must work without
+# defining an application-side main.
 for rich in (False, True):
     with tempfile.TemporaryDirectory(prefix="crucible-library-main-") as name:
         root = pathlib.Path(name)
-        entry = 'extern "C" fn amalgam_main() -> i32; fn main(i32 argc, char** argv) -> i32 { return amalgam_main(); }'
+        entry = 'extern "C" fn amalgam_entry(i32 argc, char** argv) -> i32; fn main(i32 argc, char** argv) -> i32 { return amalgam_entry(argc, argv); }'
         if rich:
             entry += ' module startup { include "marker.cb"; import "marker.cb"; }'
             (root / "marker.cb").write_text('export class Marker {}')
         (root / "startup.cb").write_text(entry)
-        app = 'extern "C" fn amalgam_main() -> i32 { return 37; }'
+        app = 'extern "C" fn amalgam_entry(i32 argc, char** argv) -> i32 { return 36 + argc; }'
         if rich:
             app = 'include <startup>; import <startup>; ' + app
         (root / "app.cb").write_text(app)
         (root / "cinnabar.yaml").write_text(
             'version: "2026.12"\ndefault_target: app\ntargets:\n  startup:\n    type: static\n    entry: startup.cb\n'
             '  app:\n    entry: app.cb\n    link-targets:\n      - startup\n')
+        result = run_process([str(exe), "--batch", "build", str(root / "cinnabar.yaml"), "app"],
+                             cwd=root, capture_output=True, timeout=30)
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        output = root / ".build/debug"
+        archive = output / ("startup.lib" if os.name == "nt" else "startup.a")
+        assert archive.is_file()
+        executable = output / ("app.exe" if os.name == "nt" else "app")
+        launched = run_process([str(executable)], cwd=root, capture_output=True, timeout=30)
+        assert launched.returncode == 37, launched
+
+        # A local main must not shadow a linked entry.
+        (root / "app.cb").write_text(app + ' fn main(i32 argc, char** argv) -> i32 { return 0; }')
+        rejected = run_process([str(exe), "--batch", "check", str(root / "cinnabar.yaml"), "app"],
+                               cwd=root, capture_output=True, timeout=30)
+        assert rejected.returncode == 1 and b"multiple definitions of executable entry point" in rejected.stdout, rejected
+
+        # A regular archive and external callback declaration are not proof
+        # of an entry. Preserve the existing semantic diagnostic.
+        (root / "app.cb").write_text(app)
+        (root / "startup.cb").write_text(entry.replace(
+            'fn main(i32 argc, char** argv) -> i32', 'extern "C" fn startup_dispatch(i32 argc, char** argv) -> i32'))
         rejected = run_process([str(exe), "--batch", "check", str(root / "cinnabar.yaml"), "app"],
                                cwd=root, capture_output=True, timeout=30)
         assert rejected.returncode == 1 and b"error CAT1006: executable target must define main" in rejected.stdout, rejected
-        output = root / ".build/debug"
-        archive = output / ("startup.lib" if os.name == "nt" else "startup.a")
-        assert archive.is_file(), "native dependency must have built successfully"
-        assert not (output / ("app.exe" if os.name == "nt" else "app")).exists()
-        # Replace the archive's main with a regular native entry helper. The
-        # executable-owned main calls it; it resolves the callback in the app.
-        entry = entry.replace('fn main(i32 argc, char** argv) -> i32', 'extern "C" fn startup_dispatch() -> i32')
-        (root / "startup.cb").write_text(entry)
-        app += ' extern "C" fn startup_dispatch() -> i32; fn main(i32 argc, char** argv) -> i32 { return startup_dispatch(); }'
-        (root / "app.cb").write_text(app)
-        result = run_shell([str(exe)], cwd=root, input="build app\nrun --inline app\nexit\n",
-                                capture_output=True, text=True, timeout=30)
-        assert result.returncode == 0 and "Process exited with code 37\n" in result.stdout, (result.stdout, result.stderr)
-        print("PASS executable-owned main and static library callback", rich)
+
+        # A Cinnabar-defined static entry obeys the same signature contract
+        # as an application-defined one, before native linking.
+        (root / "startup.cb").write_text(entry.replace(
+            'fn main(i32 argc, char** argv) -> i32 { return amalgam_entry(argc, argv); }',
+            'fn main() -> i32 { return 0; }'))
+        rejected = run_process([str(exe), "--batch", "check", str(root / "cinnabar.yaml"), "app"],
+                               cwd=root, capture_output=True, timeout=30)
+        assert rejected.returncode != 0 and b"executable entry point must be fn main(i32, char**) -> i32" in rejected.stdout, rejected
+        print("PASS static archive supplies validated executable entry", rich)
+
+
+# Same-target static checks link a private transient image from the existing
+# native archive. They must not pull the framework entry member (which calls a
+# callback provided only by the actual application), or run dependencies' tests.
+with tempfile.TemporaryDirectory(prefix="crucible-static-check-") as name:
+    root = pathlib.Path(name)
+    manifest = root / "cinnabar.yaml"
+    configuration = (
+        'version: "2026.12"\ndefault_target: startup\ndefaults:\n  profile: debug\n'
+        'profiles:\n  debug:\n    optimization: O0\n    tests: true\n'
+        '  release:\n    optimization: O2\n    tests: false\n'
+        '  optimized_checks:\n    optimization: O2\n    tests: true\n'
+        'targets:\n  dependency:\n    type: static\n    entry: dependency.cb\n'
+        '  startup:\n    type: static\n    entry: startup.cb\n'
+        '  app:\n    entry: app.cb\n    link-targets:\n      - startup\n')
+    manifest.write_text(configuration)
+    (root / "dependency.cb").write_text(
+        'module dependency { export fn answer() -> i32 { return 7; } }\n'
+        'class DependencyFailure {}\n'
+        '#["test"] fn dependency_failure() -> void ! DependencyFailure { raise DependencyFailure(); }\n')
+    (root / "shared.cb").write_text('import <dependency>; export fn shared_value() -> i32 { return answer(); }')
+    (root / "startup.cb").write_text(
+        'include <dependency>; import <dependency>; include "shared.cb"; import "shared.cb";\n'
+        'extern "C" fn app_entry(i32 argc, char** argv) -> i32;\n'
+        'fn private_leaf(i32 argc, char** argv) -> i32 { return app_entry(argc, argv) + shared_value() - 7; }\n'
+        'fn private_middle(i32 argc, char** argv) -> i32 { return private_leaf(argc, argv); }\n'
+        'fn main(i32 argc, char** argv) -> i32 { return private_middle(argc, argv); }\n'
+        'meta if (concept { typename std::build::Tests; }) { include "checks.cb"; }\n')
+    checks = root / "checks.cb"
+    good_checks = (
+        'import "shared.cb"; class CheckFailure {}\n'
+        'export extern "C" fn test_only_mock() -> i32 { return shared_value(); }\n'
+        '#["test"] fn passes() -> void ! CheckFailure { if (test_only_mock() != 7) raise CheckFailure(); }\n'
+        '#["test"] fn after_failure() -> void {}\n')
+    checks.write_text(good_checks)
+    (root / "app.cb").write_text(
+        'extern "C" fn app_entry(i32 argc, char** argv) -> i32 { return 36 + argc; }\n'
+        '#["test"] fn app_check() -> void {}\n')
+
+    def batch(operation, target):
+        return run_process([str(exe), "--batch", operation, str(manifest), target],
+                           cwd=root, capture_output=True, timeout=30)
+
+    checked = batch("check", "startup")
+    assert checked.returncode == 0 and b"PASS passes" in checked.stdout and b"PASS after_failure" in checked.stdout, checked
+    assert b"dependency_failure" not in checked.stdout, checked
+    output = root / ".build/debug"
+    archive = output / ("startup.lib" if os.name == "nt" else "startup.a")
+    assert archive.is_file()
+    assert b"__crucible_archive_tests_v1_startup" in archive.read_bytes()
+    assert not list(output.glob("*.dll")) and not list(output.glob("*.so")) and not list(output.glob("*.exe"))
+
+    # Repeated interactive checks use the same compiled archive: only the
+    # tiny transient linked image changes, with no second source build.
+    import re
+    with Shell([str(exe)], root, 30) as shell:
+        checked = shell.command("check startup")
+        before = shell.command("stats startup")
+        run = shell.command("run --tests startup")
+        after = shell.command("stats startup")
+        assert b"PASS passes" in checked and b"PASS passes" in run, (checked, run)
+        assert re.search(rb"artifact_requests=(\d+)", before).group(1) == re.search(
+            rb"artifact_requests=(\d+)", after).group(1), (before, after)
+        assert shell.finish().returncode == 0
+
+    # Application normal execution still calls the framework-owned native main;
+    # its test mode selects only its directly compiled checks.
+    built = batch("build", "app")
+    assert built.returncode == 0, built
+    app = output / ("app.exe" if os.name == "nt" else "app")
+    launched = run_process([str(app)], cwd=root, capture_output=True, timeout=30)
+    assert launched.returncode == 37 and b"PASS" not in launched.stdout, launched
+    launched = run_process([str(app)], cwd=root, capture_output=True, timeout=30,
+                           env={**os.environ, "CRUCIBLE_CHECK": "1"})
+    assert launched.returncode == 0 and b"PASS app_check" in launched.stdout and b"PASS passes" not in launched.stdout, launched
+
+    # Tests continue after a typed failure; a failed check isn't a build failure.
+    checks.write_text(good_checks.replace('#["test"] fn after_failure()',
+        '#["test"] fn fails() -> void ! CheckFailure { raise CheckFailure(); }\n#["test"] fn after_failure()'))
+    failed = batch("check", "startup")
+    assert failed.returncode == 1 and b"PASS passes" in failed.stdout and b"FAIL fails" in failed.stdout and b"PASS after_failure" in failed.stdout, failed
+    assert b"dependency_failure" not in failed.stdout, failed
+
+    manifest.write_text(configuration.replace("profile: debug", "profile: optimized_checks"))
+    optimized = batch("check", "startup")
+    assert optimized.returncode == 1 and b"FAIL fails" in optimized.stdout and b"PASS after_failure" in optimized.stdout, optimized
+
+    # Release excludes the entire test module, including helpers and its
+    # native dispatcher, even when the file is absent.
+    checks.unlink()
+    manifest.write_text(configuration.replace("profile: debug", "profile: release"))
+    built = batch("build", "startup")
+    assert built.returncode == 0, built
+    release = root / ".build/release" / archive.name
+    assert b"__crucible_archive_tests_v1_startup" not in release.read_bytes()
+    assert b"test_only_mock" not in release.read_bytes()
+    print("PASS static same-target typed checks, linked application modes, and release exclusion")
 
 
 # A raised failure escaping global initialization terminates before main.

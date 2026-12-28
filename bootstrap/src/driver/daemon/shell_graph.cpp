@@ -5,8 +5,14 @@
 namespace driver::daemon {
 
 bool tests_enabled(const Manifest& manifest, const std::string& profile, backend::ArtifactKind kind) {
-    return (kind == backend::ArtifactKind::executable || kind == backend::ArtifactKind::shared_library) &&
+    return (kind == backend::ArtifactKind::executable || kind == backend::ArtifactKind::shared_library ||
+            kind == backend::ArtifactKind::static_library) &&
         manifest.profile_tests.contains(profile) && manifest.profile_tests.at(profile);
+}
+
+bool ShellDependencyGraph::static_tests_enabled(const std::string& name) const {
+    return manifest.targets.at(name).kind == backend::ArtifactKind::static_library &&
+        tests_enabled(manifest, profile, backend::ArtifactKind::static_library);
 }
 
 std::filesystem::path ShellDependencyGraph::build_root() const {

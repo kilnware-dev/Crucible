@@ -33,6 +33,7 @@ llvm_map_components_to_libnames(LLVM_COMPONENT_LIBRARIES
     CodeGen
     Core
     MC
+    Object
     Passes
     native
     nativecodegen

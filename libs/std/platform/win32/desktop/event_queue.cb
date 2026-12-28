@@ -1,0 +1,110 @@
+import "input.cb";
+
+import <std::deque>;
+import <std::error>;
+import <std::math>;
+
+namespace std::desktop {
+    export enum class event_kind : u08 {
+        move,
+        button,
+        scroll,
+        key,
+        text
+    }
+
+    export class queued_event {
+        event_kind kind;
+        std::math::pos2 position;
+        std::math::vec2 scroll;
+        i32 key;
+        i32 scancode;
+        input_action action;
+        i32 modifiers;
+        u32 codepoint;
+    }
+
+    enum class queue_failure : u08 {
+        none,
+        allocation,
+        overflow
+    }
+
+    export class input_queue {
+        fn push(mut this, queued_event value) {
+            // Callback failures cannot cross the native window callback. Preserve the
+            // queued prefix, record the first loss, and report it to the
+            // application after the prefix is consumed.
+            if (this.failure != queue_failure::none) return;
+
+            @this.events.push_back(value) ?? {
+                case void: yield;
+                case std::allocation_failure failure:
+                    this.failure = queue_failure::allocation;
+                    this.amount = failure.amount;
+                    this.alignment = failure.alignment;
+                    yield;
+                case std::overflow failure:
+                    this.failure = queue_failure::overflow;
+                    this.overflow_amount = failure.amount;
+                    yield;
+            };
+        }
+
+        fn pop(mut this) -> pointer_move | pointer_button | pointer_scroll | key_event | text_event
+            | void | std::allocation_failure | std::overflow {
+            if (this.events.empty()) {
+                queue_failure failure = this.failure;
+                this.failure = queue_failure::none;
+                if (failure == queue_failure::allocation)
+                    return std::allocation_failure(this.amount, this.alignment);
+                if (failure == queue_failure::overflow) return std::overflow(this.overflow_amount);
+                return;
+            }
+
+            queued_event value = this.events.front() ?? {
+                case queued_event& event: yield event;
+                case std::out_of_range: return;
+            };
+            @this.events.pop_front();
+
+            if (value.kind == event_kind::move) {
+                pointer_move event;
+                event.position = value.position;
+                return event;
+            }
+            if (value.kind == event_kind::button) {
+                pointer_button event;
+                event.position = value.position;
+                event.button = value.key;
+                event.action = value.action;
+                event.modifiers = value.modifiers;
+                return event;
+            }
+            if (value.kind == event_kind::scroll) {
+                pointer_scroll event;
+                event.position = value.position;
+                event.offset = value.scroll;
+                return event;
+            }
+            if (value.kind == event_kind::key) {
+                key_event event;
+                event.key = value.key;
+                event.scancode = value.scancode;
+                event.action = value.action;
+                event.modifiers = value.modifiers;
+                return event;
+            }
+            text_event event;
+            event.codepoint = value.codepoint;
+            return event;
+        }
+
+      private:
+        std::deque<queued_event> events;
+        queue_failure failure;
+        usize amount;
+        usize alignment;
+        i128 overflow_amount;
+    }
+}

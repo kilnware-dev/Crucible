@@ -1,29 +1,31 @@
-
 include <std>;
 
 import <std::desktop>;
+import <std::math>;
+import <std::string_view>;
+import <std::error>;
 
+fn run_window() -> i32 ! var {
+    std::math::dim2 size;
+    size.width = 1280;
+    size.height = 720;
+    std::desktop::window window(std::string_view("Title"), size);
+    while (!window.should_close()) {
+        std::desktop::wait_events() ?? { case void: yield; default failure: raise $failure; };
+    }
+    @window.destroy() ?? { case void: yield; default failure: raise $failure; };
+    return 0;
+}
 
 fn main(i32 argc, char** argv) -> i32 {
-    std::vector<i32> foo;
     std::desktop::init() ?? {
         case void: yield;
         default: return 1;
     };
-
-    std::desktop::window window("Title", 1280, 720) ?? {
-        case std::desktop::creation_failed: return 2;
-        default: return 1;
+    i32 status = run_window() ?? { default: yield (i32)2; };
+    std::desktop::shutdown() ?? {
+        case void: yield;
+        default: return 3;
     };
-
-    while (true) {
-        std::desktop::poll_events();
-    }
-    
-    discard $#identifier("window");;
-
-    
-
-    // window deconstructs
-    return 0;
+    return status;
 }
