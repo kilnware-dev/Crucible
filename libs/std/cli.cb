@@ -1,4 +1,5 @@
 import <std::string_view>;
+import <std::span>;
 import <std::concepts>;
 import <std::error>;
 
@@ -106,15 +107,32 @@ export namespace std::cli {
         }
     }
 
-    // Descriptor fields become ordinary public base members. The argument
-    // vector is used only during construction; borrowed strings remain valid
-    // while the caller's argument bytes live.
+    // Descriptor fields become ordinary public base members. Both argument
+    // forms borrow the caller's text; returned views remain valid while the
+    // original argument bytes live. Element zero denotes the program name.
     export template<typename... descriptors>
     class command : public descriptors... {
         fn command(usize argc, char** argv) !
             unknown_option | duplicate_option | duplicate_descriptor |
             missing_argument | unexpected_argument | error | allocation_failure | overflow
             : descriptors()... {
+            @this.parse_arguments<char*>(argc, argv);
+        }
+
+        fn command(span<string_view> arguments) !
+            unknown_option | duplicate_option | duplicate_descriptor |
+            missing_argument | unexpected_argument | error | allocation_failure | overflow
+            : descriptors()... {
+            @this.parse_arguments<string_view>(arguments.size(), arguments.data());
+        }
+
+      private:
+        // Both pointer element types convert to string_view without copying
+        // the text or allocating a temporary argument array.
+        template<typename argument_t>
+        fn parse_arguments(mut this, usize argc, argument_t* argv) !
+            unknown_option | duplicate_option | duplicate_descriptor |
+            missing_argument | unexpected_argument | error | allocation_failure | overflow {
             usize outer_index = 0;
             meta for (typename left_t : descriptors) {
                 left_t& left = this;

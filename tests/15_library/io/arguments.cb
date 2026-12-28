@@ -3,6 +3,7 @@ import <std::cli>;
 import <std::error>;
 import <std::concepts>;
 import <std::string_view>;
+import <std::span>;
 
 class number {
     i32 value;
@@ -89,6 +90,84 @@ fn required_presence(usize argc, char** argv) -> bool ! std::cli::unknown_option
     std::cli::command<required_flag, path_arg> parsed(argc, argv);
     return parsed.lex && parsed.source == "input.cb";
 }
+using second_arg = std::cli::positional<std::string_view, "second">;
+
+fn argument_views_match_native() -> bool ! var {
+    char*[4] native;
+    native[0] = "crucible";
+    native[1] = "--lex";
+    native[2] = "path with spaces.cb";
+    native[3] = "";
+    std::string_view[4] views;
+    for (usize index = 0; index < 4; ++index)
+        views[index] = std::string_view(native[index]);
+
+    std::cli::command<lex_flag, path_arg, second_arg> from_native(4, &native[0]);
+    std::cli::command<lex_flag, path_arg, second_arg> from_views(std::span<std::string_view>(&views[0], 4));
+    if (!from_native.lex || !from_views.lex || !from_native.source.equals(from_views.source) ||
+        !from_native.second.equals(from_views.second) || !from_views.second.empty())
+        return false;
+    if (!(from_views.source == "path with spaces.cb") || from_views.source.data() != views[2].data())
+        return false;
+
+    // Span input is genuinely length-bounded, not treated as a C string.
+    char[4] bounded;
+    bounded[0] = '-';
+    bounded[1] = 'a';
+    bounded[2] = 'x';
+    bounded[3] = 'y';
+    views[1] = "--";
+    views[2] = std::string_view(&bounded[0], 2);
+    std::cli::command<lex_flag, path_arg> bounded_views(std::span<std::string_view>(&views[0], 3));
+    if (bounded_views.lex || !(bounded_views.source == "-a") || bounded_views.source.data() != &bounded[0])
+        return false;
+
+    std::span<std::string_view> empty;
+    std::cli::command<lex_flag> empty_native(0, nullptr);
+    std::cli::command<lex_flag> empty_span(empty);
+    return !empty_native.lex && !empty_span.lex;
+}
+
+fn span_required(std::span<std::string_view> arguments) -> bool ! var {
+    std::cli::command<required_flag, path_arg> parsed(arguments);
+    return parsed.lex && parsed.source == "input.cb";
+}
+
+fn span_parse_errors() -> bool ! var {
+    std::string_view[4] views;
+    views[0] = "crucible";
+    views[1] = "input.cb";
+    bool required_missing = span_required(std::span<std::string_view>(&views[0], 2)) ?? {
+        case std::cli::missing_argument failure: yield failure.name == "--lex";
+        default: yield false;
+    };
+    if (!required_missing) return false;
+
+    views[1] = "--unknown";
+    bool unknown = span_required(std::span<std::string_view>(&views[0], 2)) ?? {
+        case std::cli::unknown_option failure: yield failure.spelling == "--unknown";
+        default: yield false;
+    };
+    if (!unknown) return false;
+
+    views[1] = "--lex";
+    views[2] = "--lex";
+    bool duplicate = span_required(std::span<std::string_view>(&views[0], 3)) ?? {
+        case std::cli::duplicate_option failure: yield failure.spelling == "--lex";
+        default: yield false;
+    };
+    if (!duplicate) return false;
+
+    views[2] = "input.cb";
+    views[3] = "extra";
+    bool unexpected = span_required(std::span<std::string_view>(&views[0], 4)) ?? {
+        case std::cli::unexpected_argument failure: yield failure.spelling == "extra";
+        default: yield false;
+    };
+    if (!unexpected) return false;
+    return span_required(std::span<std::string_view>(&views[0], 3));
+}
+
 fn main(i32 argc, char** argv) -> i32 {
     number::parser number_probe;
     std::string_view::parser view_probe;
@@ -138,5 +217,7 @@ fn main(i32 argc, char** argv) -> i32 {
     synthetic[1] = "--lex";
     synthetic[2] = "input.cb";
     if (!(required_presence(3, &synthetic[0]) ?? { default: return 13; })) { return 13; }
+    if (!(argument_views_match_native() ?? { default: return 14; })) return 14;
+    if (!(span_parse_errors() ?? { default: return 15; })) return 15;
     return 0;
 }
