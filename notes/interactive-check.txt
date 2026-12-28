@@ -40,7 +40,9 @@ Program is moved, once per eligible compilation. Adapter cleanup requests
 are drained through the existing instantiator, including template/member
 destructors. Ordinary result destruction shares the same extracted helper.
 The ordinary application entry, process selector and disabled-profile root
-pruning are preserved.
+pruning are preserved. The synthetic outcome adapter has an ordinary unique
+compiler name, not a native symbol or foreign ABI, so it remains internal
+to shared libraries; the exported library test entry is unchanged.
 
 Integration fixture additions exercise first check without manual build,
 selected-target check without an argument, repeated cached executable/shared

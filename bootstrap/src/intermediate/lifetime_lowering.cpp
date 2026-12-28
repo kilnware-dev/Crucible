@@ -206,9 +206,9 @@ core::Result<ast_lowerer::TestOutcomeAdapter> ast_lowerer::lower_native_test_sta
     FunctionBuild build {};
     build.function.id = id;
     const auto symbol = "$crucible.test.outcome." + std::to_string(id.index() + 1);
+    // A native symbol or foreign ABI would expose the adapter in a shared
+    // library. Keep the synthetic name as an ordinary internal function.
     build.function.name = sources.identifier_table().intern(symbol);
-    build.function.native_symbol = symbol;
-    build.function.function_abi = "\"C\"";
     build.function.return_type = build.ordinary_return_type = builtin_type(K::kw_i32);
     build.function.has_return = true;
     add_block(build);

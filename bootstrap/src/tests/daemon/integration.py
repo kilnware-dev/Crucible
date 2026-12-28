@@ -297,7 +297,8 @@ extern "C" fn fflush(void* file) -> i32;
                 rb"artifact_requests=(\d+)", after).group(1), (before, after)
             import subprocess
             query = ('import ctypes,sys; lib=ctypes.CDLL(sys.argv[1]); '
-                     'assert lib.answer()==7; assert hasattr(lib,"__crucible_library_tests_v1"); assert lib.test_only_mock()==7')
+                     'assert lib.answer()==7; assert hasattr(lib,"__crucible_library_tests_v1"); assert lib.test_only_mock()==7; '
+                     'assert not any(hasattr(lib, "$crucible.test.outcome."+str(i)) for i in range(1,257))')
             ordinary = subprocess.run([sys.executable, "-c", query, str(binary)], capture_output=True, timeout=30)
             assert ordinary.returncode == 0 and b"PASS passes" not in ordinary.stdout, ordinary
             # check loads a private same-directory snapshot, not the public
