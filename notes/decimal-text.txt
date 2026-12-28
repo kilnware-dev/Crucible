@@ -31,6 +31,18 @@ and modified local std project (not the installed old std provider):
 - The actual self-host crucible target built through one-shot batch mode;
   its Linux CLI passed existing Unicode path, chunk-boundary, embedded
   zero, errno, flags and exact lexer output checks.
-No bootstrap C++ rebuild, native Windows execution or installation.
-The concurrent self-host parser checkpoint adds independent source/tests;
+Native Windows verification of exact source checkpoint fd3c810 using the
+installed bootstrap 02f05f6 and the modified local std provider:
+- All 11 formatting-suite cases passed, including the inline owner,
+  128-bit limits, exact views, relocation and native 48-byte layout.
+- The actual self-host crucible target built successfully (exit 0),
+  producing a 551424-byte executable with SHA256
+  303cb167f7646f65f96f96d7c6e6f271564d2aa1ad91bcf4b67b8cd6091b0118.
+- The lexer accepted input after 5000 leading spaces with exact LF
+  stdout and exit 0. Malformed embedded NUL returned exit 1, empty
+  stdout and exact escaped-path diagnostic stderr (line 2, column 2,
+  byte offset 4, length 1).
+
+No bootstrap C++ rebuild or installed compiler modification. The
+concurrent self-host parser checkpoint adds independent source/tests;
 it changes none of the decimal/lexer dependency inputs above.
