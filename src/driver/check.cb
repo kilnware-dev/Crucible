@@ -1,0 +1,200 @@
+import <std>;
+import "frontend/token.cb";
+import "frontend/syntax.cb";
+import "frontend/parser.cb";
+import "frontend/semantic.cb";
+import "frontend/checker.cb";
+import "driver/diagnostic.cb";
+
+fn expected_token(frontend::token_kind value) -> std::string_view {
+    if (value == frontend::token_kind::end_of_file) { return "end of file"; }
+    if (value == frontend::token_kind::identifier) { return "identifier"; }
+    if (value == frontend::token_kind::kw_fn) { return "'fn'"; }
+    if (value == frontend::token_kind::kw_if) { return "'if'"; }
+    if (value == frontend::token_kind::kw_while) { return "'while'"; }
+    if (value == frontend::token_kind::kw_import) { return "'import'"; }
+    if (value == frontend::token_kind::punc_lbrace) { return "'{'"; }
+    if (value == frontend::token_kind::punc_rbrace) { return "'}'"; }
+    if (value == frontend::token_kind::punc_lchevron) { return "'<'"; }
+    if (value == frontend::token_kind::punc_rchevron) { return "'>'"; }
+    if (value == frontend::token_kind::punc_lparen) { return "'('"; }
+    if (value == frontend::token_kind::punc_rparen) { return "')'"; }
+    if (value == frontend::token_kind::punc_rbracket) { return "']'"; }
+    if (value == frontend::token_kind::punc_semicolon) { return "';'"; }
+    if (value == frontend::token_kind::punc_equal) { return "'='"; }
+    return "token";
+}
+
+fn type_name(frontend::semantic_type value) -> std::string_view {
+    if (value == frontend::semantic_type::void_value) { return "void"; }
+    if (value == frontend::semantic_type::boolean) { return "bool"; }
+    if (value == frontend::semantic_type::signed_8) { return "i08"; }
+    if (value == frontend::semantic_type::signed_16) { return "i16"; }
+    if (value == frontend::semantic_type::signed_32) { return "i32"; }
+    if (value == frontend::semantic_type::signed_64) { return "i64"; }
+    if (value == frontend::semantic_type::unsigned_8) { return "u08"; }
+    if (value == frontend::semantic_type::unsigned_16) { return "u16"; }
+    if (value == frontend::semantic_type::unsigned_32) { return "u32"; }
+    if (value == frontend::semantic_type::unsigned_64) { return "u64"; }
+    if (value == frontend::semantic_type::argument_vector) { return "char**"; }
+    return "";
+}
+
+fn semantic_message(frontend::semantic_error_kind value) -> std::string_view {
+    if (value == frontend::semantic_error_kind::unknown_name) { return "unknown identifier"; }
+    if (value == frontend::semantic_error_kind::not_callable) { return "value is not callable"; }
+    if (value == frontend::semantic_error_kind::wrong_argument_count) { return "wrong argument count"; }
+    if (value == frontend::semantic_error_kind::type_mismatch) { return "type mismatch"; }
+    if (value == frontend::semantic_error_kind::literal_out_of_range) { return "integer literal out of range"; }
+    if (value == frontend::semantic_error_kind::untyped_initializer) { return "inferred local requires a concrete type"; }
+    if (value == frontend::semantic_error_kind::immutable_assignment) { return "assignment to immutable binding"; }
+    if (value == frontend::semantic_error_kind::not_designation) { return "assignment requires a designation"; }
+    if (value == frontend::semantic_error_kind::invalid_condition) { return "condition requires bool"; }
+    if (value == frontend::semantic_error_kind::unused_value) { return "unused non-void value"; }
+    if (value == frontend::semantic_error_kind::missing_return_operand) { return "missing return value"; }
+    if (value == frontend::semantic_error_kind::reachable_end) { return "reachable end of non-void function"; }
+    if (value == frontend::semantic_error_kind::invalid_entry) { return "expected entry fn main(i32, char**) -> i32"; }
+    if (value == frontend::semantic_error_kind::duplicate_definition) { return "duplicate function definition"; }
+    if (value == frontend::semantic_error_kind::invalid_type) { return "invalid type"; }
+    if (value == frontend::semantic_error_kind::meta_division_by_zero) { return "meta integer division by zero"; }
+    return "unrecognized semantic error";
+}
+
+fn unsupported_message(frontend::unsupported_semantics_kind value) -> std::string_view {
+    if (value == frontend::unsupported_semantics_kind::dependency) { return "source dependencies"; }
+    if (value == frontend::unsupported_semantics_kind::namespace_scope) { return "namespace scope"; }
+    if (value == frontend::unsupported_semantics_kind::qualified_name) { return "qualified names"; }
+    if (value == frontend::unsupported_semantics_kind::prototype) { return "function prototypes"; }
+    if (value == frontend::unsupported_semantics_kind::overload_set) { return "overload sets"; }
+    if (value == frontend::unsupported_semantics_kind::type_shape) { return "this type form"; }
+    if (value == frontend::unsupported_semantics_kind::qualifier) { return "this type qualifier"; }
+    if (value == frontend::unsupported_semantics_kind::pointer_use) { return "pointer use"; }
+    if (value == frontend::unsupported_semantics_kind::expression_form) { return "this expression form"; }
+    if (value == frontend::unsupported_semantics_kind::meta_numeric_form) { return "this meta numeric form"; }
+    if (value == frontend::unsupported_semantics_kind::meta_range) { return "meta integer outside the bounded checker range"; }
+    if (value == frontend::unsupported_semantics_kind::meta_fractional) { return "fractional meta computation"; }
+    if (value == frontend::unsupported_semantics_kind::ambiguous_binding) { return "this binding collision"; }
+    if (value == frontend::unsupported_semantics_kind::assignment_value) { return "assignment as a value"; }
+    if (value == frontend::unsupported_semantics_kind::nesting_limit) { return "semantic nesting beyond the checker limit"; }
+    return "unrecognized semantics";
+}
+
+
+fn report_parse_failure(
+    std::string_view path,
+    std::string_view source,
+    frontend::parse_error& failure
+) -> void
+    | std::io::write_failure
+    | std::out_of_range {
+    usize offset = failure.extent.offset;
+    usize length = failure.extent.length;
+    if (failure.reason == frontend::parse_error_kind::lexical) {
+        report_source_prefix(path, source, offset, length, "lexical error") ?? void;
+        std::string_view spelling = source.substr(offset, length) ?? std::string_view;
+        report_detail("", spelling) ?? void;
+        return;
+    }
+    if (failure.reason == frontend::parse_error_kind::nesting_limit) {
+        report_source_prefix(path, source, offset, length, "resource limit") ?? void;
+        std::println_text(std::err, "native parser nesting limit exceeded") ?? void;
+        return;
+    }
+    report_source_prefix(path, source, offset, length, "syntax error") ?? void;
+    if (failure.reason == frontend::parse_error_kind::unexpected_eof) {
+        std::print_text(std::err, "unexpected end of file") ?? void;
+    } else {
+        std::print_text(std::err, "unexpected token") ?? void;
+    }
+    if (failure.has_expected) {
+        std::print_text(std::err, "; expected ") ?? void;
+        std::print_text(std::err, expected_token(failure.expected)) ?? void;
+    }
+    if (failure.reason == frontend::parse_error_kind::unexpected_eof) {
+        std::println_text(std::err, "") ?? void;
+    } else {
+        std::string_view spelling = source.substr(offset, length) ?? std::string_view;
+        report_detail("; got ", spelling) ?? void;
+    }
+}
+
+fn report_unsupported_syntax(
+    std::string_view path,
+    std::string_view source,
+    frontend::unsupported_syntax& failure
+) -> void
+    | std::io::write_failure
+    | std::out_of_range {
+    usize offset = failure.extent.offset;
+    usize length = failure.extent.length;
+    report_source_prefix(path, source, offset, length, "unsupported syntax") ?? void;
+    std::string_view spelling = source.substr(offset, length) ?? std::string_view;
+    report_detail("outside native checker subset; token: ", spelling) ?? void;
+}
+
+fn report_semantic_failure(
+    std::string_view path,
+    std::string_view source,
+    frontend::semantic_error& failure
+) -> void
+    | std::io::write_failure
+    | std::out_of_range {
+    report_source_prefix(path, source, failure.extent.offset, failure.extent.length, "semantic error") ?? void;
+    std::print_text(std::err, semantic_message(failure.reason)) ?? void;
+    if (failure.expected != frontend::semantic_type::unknown) {
+        std::print_text(std::err, "; expected ") ?? void;
+        std::print_text(std::err, type_name(failure.expected)) ?? void;
+    }
+    if (failure.actual != frontend::semantic_type::unknown) {
+        if (failure.expected == frontend::semantic_type::unknown) {
+            std::print_text(std::err, "; got ") ?? void;
+        } else {
+            std::print_text(std::err, ", got ") ?? void;
+        }
+        std::print_text(std::err, type_name(failure.actual)) ?? void;
+    }
+    std::println_text(std::err, "") ?? void;
+}
+
+fn report_unsupported_semantics(
+    std::string_view path,
+    std::string_view source,
+    frontend::unsupported_semantics& failure
+) -> void
+    | std::io::write_failure
+    | std::out_of_range {
+    report_source_prefix(path, source, failure.extent.offset, failure.extent.length, "unsupported semantics") ?? void;
+    report_detail("outside native checker subset: ", unsupported_message(failure.reason)) ?? void;
+}
+
+// This checks the existing closed single-file executable subset, not the
+// complete language or a target manifest. Unsupported forms do not establish
+// either their validity or invalidity.
+export fn check_source(std::string_view path, std::string_view source) -> i32 {
+    frontend::check_executable(source) ?? {
+        case frontend::checked_program:
+            return 0;
+        case frontend::parse_error failure:
+            report_parse_failure(path, source, failure) ?? { case void: yield; default: return 2; };
+            if (failure.reason == frontend::parse_error_kind::nesting_limit) { return 2; }
+            return 1;
+        case frontend::unsupported_syntax failure:
+            report_unsupported_syntax(path, source, failure) ?? { case void: yield; default: return 2; };
+            return 3;
+        case frontend::semantic_error failure:
+            report_semantic_failure(path, source, failure) ?? { case void: yield; default: return 2; };
+            return 1;
+        case frontend::unsupported_semantics failure:
+            report_unsupported_semantics(path, source, failure) ?? { case void: yield; default: return 2; };
+            return 3;
+        case std::allocation_failure failure:
+            report_detail("file: ", path) ?? { case void: yield; default: return 2; };
+            report_number("allocation failed, bytes: ", failure.amount) ?? { case void: yield; default: return 2; };
+            report_number("alignment: ", failure.alignment) ?? { case void: yield; default: return 2; };
+            return 2;
+        case std::overflow failure:
+            report_detail("file: ", path) ?? { case void: yield; default: return 2; };
+            report_number("overflow, attempted amount: ", failure.amount) ?? { case void: yield; default: return 2; };
+            return 2;
+    };
+}

@@ -1,0 +1,25 @@
+Native self-hosted Crucible check CLI (unverified checkpoint)
+
+The normal native target now includes the existing structural parser and typed
+checker. Invoke the resulting native executable with --check path.cb to check
+the closed single-file executable subset; --lex path.cb still dumps tokens.
+Exactly one mode is required. Neither mode is silently selected, and the
+missing-mode diagnostic names both choices.
+
+Successful checking is silent, exit 0. Lexical, syntax and semantic errors
+return 1 with a source-positioned diagnostic, unsupported syntax/semantics
+return 3, and CLI/file/output/resource/internal failures return 2. Parser
+nesting exhaustion is a resource limit; semantic nesting beyond the checker
+slice is unsupported. Unsupported forms do not establish validity. The
+diagnostic prefix preserves the existing escaped path, line/column and exact
+byte span convention, and type mismatches include known expected/actual types.
+No fake bootstrap CAT codes, IR generation, build target or broad language
+support is claimed by this CLI.
+
+The process proof runs against the actual native executable built from the
+root project, not the C++ bootstrap. It exercises existing semantic fixtures,
+CRLF/UTF-8/NUL diagnostics, syntax and semantic rejection, resource/unsupported
+distinctions, modes and exact legacy lexer output. Existing Linux lexer proof
+and runner expectation change only the deliberate missing-mode help.
+Initial source is staged but the native executable and process proofs are
+not yet built or run; do not treat this as a verified release.

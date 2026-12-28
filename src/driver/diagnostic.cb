@@ -82,6 +82,39 @@ fn report_number(std::string_view label, number_t value) -> void | std::io::writ
     std::println_text(std::err, "") ?? void;
 }
 
+// Source byte coordinates are authoritative. Validate the complete span
+// before writing so an inconsistent internal range cannot masquerade as a
+// source diagnostic. Reuse the lexer's exact path escaping and text format.
+export fn report_source_prefix(
+    std::string_view path,
+    std::string_view source,
+    usize offset,
+    usize length,
+    std::string_view category
+) -> void
+    | std::io::write_failure
+    | std::out_of_range {
+    if (offset > source.size() || length > source.size() - offset) {
+        return std::out_of_range(offset, source.size());
+    }
+    frontend::source_position position = frontend::locate_source(source, offset) ?? {
+        case frontend::source_position value: yield value;
+        default failure: return $failure;
+    };
+    write_escaped(std::err, path) ?? void;
+    std::print_text(std::err, "(") ?? void;
+    write_number(std::err, position.line) ?? void;
+    std::print_text(std::err, ",") ?? void;
+    write_number(std::err, position.column) ?? void;
+    std::print_text(std::err, "): ") ?? void;
+    std::print_text(std::err, category) ?? void;
+    std::print_text(std::err, " (byte offset ") ?? void;
+    write_number(std::err, offset) ?? void;
+    std::print_text(std::err, ", length ") ?? void;
+    write_number(std::err, length) ?? void;
+    std::print_text(std::err, "): ") ?? void;
+}
+
 export fn report_lexical_error(std::string_view path, lexical_error& failure) -> void | std::io::write_failure | std::out_of_range {
     write_escaped(std::err, path) ?? void;
     std::print_text(std::err, "(") ?? void;

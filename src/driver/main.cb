@@ -1,10 +1,16 @@
 import <std>;
 import "driver/diagnostic.cb";
 import "driver/source.cb";
+import "driver/check.cb";
 
 export fn run(usize argc, char** argv) -> i32 {
+    if (argc <= 1 || (argc == 2 && std::string_view(argv[1]).equals("--"))) {
+        report_detail("missing argument: ", "--lex or --check") ?? { case void: yield; default: return 2; };
+        return 2;
+    }
     std::cli::command<
-        std::cli::flag<bool, "--lex", "lex", true>,
+        std::cli::flag<bool, "--lex", "lex">,
+        std::cli::flag<bool, "--check", "check">,
         std::cli::positional<std::string_view, "source">
     > cli(argc, argv) ?? {
         case std::error failure:
@@ -28,6 +34,14 @@ export fn run(usize argc, char** argv) -> i32 {
         default: return 2;
     };
 
+    if (!cli.lex && !cli.check) {
+        report_detail("missing argument: ", "--lex or --check") ?? { case void: yield; default: return 2; };
+        return 2;
+    }
+    if (cli.lex && cli.check) {
+        report_detail("conflicting options: ", "--lex and --check") ?? { case void: yield; default: return 2; };
+        return 2;
+    }
     std::string_view& path = cli.source;
     std::string source = read_source(path) ?? {
         case std::string result: yield $result;
@@ -62,6 +76,7 @@ export fn run(usize argc, char** argv) -> i32 {
             report_number("overflow, attempted amount: ", failure.amount) ?? { case void: yield; default: return 2; };
             return 2;
     };
+    if (cli.check) { return check_source(path, source); }
     dump_tokens(source) ?? {
         case void: yield;
         case lexical_error failure:
