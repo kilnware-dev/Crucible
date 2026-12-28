@@ -28,11 +28,11 @@ namespace frontend {
     }
 
     fn step_primary(mut syntax_parser& state, usize slot) -> parse_status {
-        expression_phase phase = state.worklist.frames.data()[slot].phase;
-        usize depth = state.worklist.frames.data()[slot].depth;
+        expression_phase phase = state.worklist.frame_data()[slot].phase;
+        usize depth = state.worklist.frame_data()[slot].depth;
 
         if (phase == expression_phase::prefix_result) {
-            syntax_node_id prefix = state.worklist.frames.data()[slot].pending;
+            syntax_node_id prefix = state.worklist.frame_data()[slot].pending;
             syntax_node_id child = state.worklist.completed;
             @state.adopt(prefix, child);
             @state.complete(prefix);
@@ -40,13 +40,13 @@ namespace frontend {
             return;
         }
         if (phase == expression_phase::group_result) {
-            syntax_node_id group = state.worklist.frames.data()[slot].pending;
+            syntax_node_id group = state.worklist.frame_data()[slot].pending;
             syntax_node_id child = state.worklist.completed;
             @state.adopt(group, child);
             @state.expect(token_kind::punc_rparen) ?? void;
             @state.complete(group);
-            @state.worklist.frames.data()[slot].value = group;
-            @state.worklist.frames.data()[slot].phase = expression_phase::suffix;
+            @state.worklist.frame_data()[slot].value = group;
+            @state.worklist.frame_data()[slot].phase = expression_phase::suffix;
             return;
         }
         if (phase != expression_phase::enter) {
@@ -60,7 +60,7 @@ namespace frontend {
         if (current == token_kind::punc_at) {
             token_kind next = state.at(state.cursor + 1);
             if (next == token_kind::identifier || next == token_kind::kw_this || next == token_kind::punc_lparen) {
-                @state.worklist.frames.data()[slot].marker = state.cursor + 1;
+                @state.worklist.frame_data()[slot].marker = state.cursor + 1;
                 @state.advance();
                 current = state.peek();
             }
@@ -68,8 +68,8 @@ namespace frontend {
         if (prefix_operator(current) || current == token_kind::punc_at) {
             syntax_node_id prefix = @state.start(syntax_kind::prefix, state.cursor, state.cursor + 1, false) ?? syntax_node_id;
             @state.advance();
-            @state.worklist.frames.data()[slot].pending = prefix;
-            @state.worklist.frames.data()[slot].phase = expression_phase::prefix_result;
+            @state.worklist.frame_data()[slot].pending = prefix;
+            @state.worklist.frame_data()[slot].phase = expression_phase::prefix_result;
             @state.worklist.push(expression_frame(expression_frame_kind::primary, depth + 1)) ?? void;
             return;
         }
@@ -77,23 +77,23 @@ namespace frontend {
             if (state.cast_ahead()) { return state.omitted(); }
             syntax_node_id group = @state.start(syntax_kind::group, state.cursor, 0, false) ?? syntax_node_id;
             @state.advance();
-            @state.worklist.frames.data()[slot].pending = group;
-            @state.worklist.frames.data()[slot].phase = expression_phase::group_result;
+            @state.worklist.frame_data()[slot].pending = group;
+            @state.worklist.frame_data()[slot].phase = expression_phase::group_result;
             @state.worklist.push(expression_frame(expression_frame_kind::expression, depth + 1)) ?? void;
             return;
         }
         syntax_node_id atom = parse_atom(@state, current) ?? syntax_node_id;
-        @state.worklist.frames.data()[slot].value = atom;
-        @state.worklist.frames.data()[slot].phase = expression_phase::suffix;
+        @state.worklist.frame_data()[slot].value = atom;
+        @state.worklist.frame_data()[slot].phase = expression_phase::suffix;
     }
 
     fn step_expression(mut syntax_parser& state, usize slot) -> parse_status {
-        expression_phase phase = state.worklist.frames.data()[slot].phase;
-        usize depth = state.worklist.frames.data()[slot].depth;
+        expression_phase phase = state.worklist.frame_data()[slot].phase;
+        usize depth = state.worklist.frame_data()[slot].depth;
 
         if (phase == expression_phase::enter) {
             state.depth_check(depth) ?? void;
-            @state.worklist.frames.data()[slot].phase = expression_phase::primary_result;
+            @state.worklist.frame_data()[slot].phase = expression_phase::primary_result;
             @state.worklist.push(expression_frame(expression_frame_kind::primary, depth)) ?? void;
             return;
         }
@@ -105,17 +105,17 @@ namespace frontend {
                 ) ?? syntax_node_id;
                 @state.adopt(assignment, first);
                 @state.advance();
-                @state.worklist.frames.data()[slot].pending = assignment;
-                @state.worklist.frames.data()[slot].phase = expression_phase::assignment_result;
+                @state.worklist.frame_data()[slot].pending = assignment;
+                @state.worklist.frame_data()[slot].phase = expression_phase::assignment_result;
                 @state.worklist.push(expression_frame(expression_frame_kind::expression, depth + 1)) ?? void;
                 return;
             }
-            @state.worklist.frames.data()[slot].phase = expression_phase::binary_result;
+            @state.worklist.frame_data()[slot].phase = expression_phase::binary_result;
             @state.worklist.push(expression_frame(binary_precedence_levels, first, depth)) ?? void;
             return;
         }
         if (phase == expression_phase::assignment_result) {
-            syntax_node_id assignment = state.worklist.frames.data()[slot].pending;
+            syntax_node_id assignment = state.worklist.frame_data()[slot].pending;
             syntax_node_id right = state.worklist.completed;
             @state.adopt(assignment, right);
             @state.complete(assignment);
@@ -135,9 +135,9 @@ namespace frontend {
     export fn parse_expression(mut syntax_parser& state, usize depth) -> node_result {
         @state.worklist.reset();
         @state.worklist.push(expression_frame(expression_frame_kind::expression, depth)) ?? void;
-        while (!state.worklist.frames.empty()) {
-            usize slot = state.worklist.frames.size() - 1;
-            expression_frame_kind kind = state.worklist.frames.data()[slot].kind;
+        while (!state.worklist.empty()) {
+            usize slot = state.worklist.size() - 1;
+            expression_frame_kind kind = state.worklist.frame_data()[slot].kind;
             if (kind == expression_frame_kind::expression) {
                 step_expression(@state, slot) ?? void;
             } else if (kind == expression_frame_kind::primary) {

@@ -86,9 +86,9 @@ namespace frontend {
     }
 
     fn finish_call(mut syntax_parser& state, usize slot) -> parse_status {
-        syntax_node_id value = state.worklist.frames.data()[slot].pending;
-        syntax_kind callee = state.worklist.frames.data()[slot].callee;
-        usize marker = state.worklist.frames.data()[slot].marker;
+        syntax_node_id value = state.worklist.frame_data()[slot].pending;
+        syntax_kind callee = state.worklist.frame_data()[slot].callee;
+        usize marker = state.worklist.frame_data()[slot].marker;
         @state.expect(token_kind::punc_rparen) ?? void;
         @state.complete(value);
 
@@ -101,19 +101,19 @@ namespace frontend {
         if (marker != 0 && (callee == syntax_kind::member_access || direct)) {
             syntax_node_id wrapped = parse_marked(@state, syntax_kind::marked_call, marker, value) ?? syntax_node_id;
             value = wrapped;
-            @state.worklist.frames.data()[slot].marker = 0;
+            @state.worklist.frame_data()[slot].marker = 0;
         }
-        @state.worklist.frames.data()[slot].value = value;
-        @state.worklist.frames.data()[slot].phase = expression_phase::suffix;
+        @state.worklist.frame_data()[slot].value = value;
+        @state.worklist.frame_data()[slot].phase = expression_phase::suffix;
     }
 
     export fn step_postfix(mut syntax_parser& state, usize slot) -> parse_status {
-        expression_phase phase = state.worklist.frames.data()[slot].phase;
-        usize depth = state.worklist.frames.data()[slot].depth;
-        syntax_node_id value = state.worklist.frames.data()[slot].value;
+        expression_phase phase = state.worklist.frame_data()[slot].phase;
+        usize depth = state.worklist.frame_data()[slot].depth;
+        syntax_node_id value = state.worklist.frame_data()[slot].value;
 
         if (phase == expression_phase::call_argument) {
-            syntax_node_id call = state.worklist.frames.data()[slot].pending;
+            syntax_node_id call = state.worklist.frame_data()[slot].pending;
             syntax_node_id argument = state.worklist.completed;
             @state.adopt(call, argument);
             if (state.peek() == token_kind::punc_comma) {
@@ -124,13 +124,13 @@ namespace frontend {
             return finish_call(@state, slot);
         }
         if (phase == expression_phase::subscript_index) {
-            syntax_node_id subscript = state.worklist.frames.data()[slot].pending;
+            syntax_node_id subscript = state.worklist.frame_data()[slot].pending;
             syntax_node_id index = state.worklist.completed;
             @state.adopt(subscript, index);
             @state.expect(token_kind::punc_rbracket) ?? void;
             @state.complete(subscript);
-            @state.worklist.frames.data()[slot].value = subscript;
-            @state.worklist.frames.data()[slot].phase = expression_phase::suffix;
+            @state.worklist.frame_data()[slot].value = subscript;
+            @state.worklist.frame_data()[slot].phase = expression_phase::suffix;
             return;
         }
 
@@ -141,18 +141,18 @@ namespace frontend {
             syntax_node_id call = @state.start(syntax_kind::call, state.begin_of(value), 0, false) ?? syntax_node_id;
             @state.adopt(call, value);
             @state.advance();
-            @state.worklist.frames.data()[slot].pending = call;
-            @state.worklist.frames.data()[slot].callee = callee;
+            @state.worklist.frame_data()[slot].pending = call;
+            @state.worklist.frame_data()[slot].callee = callee;
             if (state.peek() == token_kind::punc_rparen) {
                 return finish_call(@state, slot);
             }
-            @state.worklist.frames.data()[slot].phase = expression_phase::call_argument;
+            @state.worklist.frame_data()[slot].phase = expression_phase::call_argument;
             @state.worklist.push(expression_frame(expression_frame_kind::expression, depth + 1)) ?? void;
             return;
         }
         if (current == token_kind::punc_dot || current == token_kind::punc_arrow) {
             syntax_node_id member = parse_member_suffix(@state, value) ?? syntax_node_id;
-            @state.worklist.frames.data()[slot].value = member;
+            @state.worklist.frame_data()[slot].value = member;
             return;
         }
         if (current == token_kind::punc_lbracket) {
@@ -162,18 +162,18 @@ namespace frontend {
             ) ?? syntax_node_id;
             @state.adopt(subscript, value);
             @state.advance();
-            @state.worklist.frames.data()[slot].pending = subscript;
-            @state.worklist.frames.data()[slot].phase = expression_phase::subscript_index;
+            @state.worklist.frame_data()[slot].pending = subscript;
+            @state.worklist.frame_data()[slot].phase = expression_phase::subscript_index;
             @state.worklist.push(expression_frame(expression_frame_kind::expression, depth + 1)) ?? void;
             return;
         }
         if (current == token_kind::punc_plusplus || current == token_kind::punc_minusminus) {
             syntax_node_id postfix = parse_increment_suffix(@state, value) ?? syntax_node_id;
-            @state.worklist.frames.data()[slot].value = postfix;
+            @state.worklist.frame_data()[slot].value = postfix;
             return;
         }
         if (current == token_kind::punc_lbrace) { return state.omitted(); }
-        usize marker = state.worklist.frames.data()[slot].marker;
+        usize marker = state.worklist.frame_data()[slot].marker;
         if (marker != 0) {
             syntax_node_id wrapped = parse_marked(@state, syntax_kind::prefix, marker, value) ?? syntax_node_id;
             value = wrapped;

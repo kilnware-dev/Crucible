@@ -1,4 +1,4 @@
-Native expression continuation worklist (unverified source checkpoint)
+Native expression continuation worklist
 
 The existing parser now owns one reusable bounded expression worklist,
 retaining capacity across expressions and holding only nominal syntax IDs,
@@ -12,8 +12,38 @@ depth and maximum same-depth continuation chain; no reduced language
 limit, OS guard, or new public library/provider API.
 
 The previous partial stack fix passed constrained Linux and original
-Windows CLI but expanded Windows right-depth still overflowed. This
-source checkpoint has not yet been built. Parser-only constrained
-worklist/arena cardinality and optional before/after dump comparison,
-native old parser/checker/CLI/process/object parity, and a real Windows
-native gate remain pending. No C++ bootstrap rebuild is intended.
+Windows CLI but expanded Windows right-depth still overflowed. Its PE
+reserve was 1MiB. The worklist now passes these actual Linux proofs using
+verified 53f0286 bootstrap (no C++ rebuild):
+
+  - Parser-only arena driver, 512KiB stack: 28 cases, 2547 arena nodes,
+    exact complete node records and failed return-code/stdout/stderr
+    parity against original main 1f94b16 parser on normal stack.
+  - Native full CLI at 1MiB: deep group, prefix, call, left/right chains,
+    nested blocks, valid below-limit and expected limit diagnostics.
+  - Existing parser 10/10 and checker 6/6 actual check runner proofs;
+    nominal ID raw and cross-domain negative builds reject with intended
+    CAT1006 no visible overload; existing check, lex and process CLI
+    proofs pass (including typed process failure and streams).
+  - Native LLVM IR verification/link and real optional in-process LLVM
+    object emission/link exit 42/43, failures and cleanup all pass.
+    IR SHA256 3a0836d4bafb1febb1f33efbbf95af29f3e1632420134c2270172b4db316a9a3
+    ELF SHA256 57575dc63918a291589c46b4ff8050879e9340516a6fb4e5ddab60d0064e7512
+    are byte-identical to prior verified emission of llvm_native.cb.
+  - Every handwritten native src .cb is below 500 lines (largest 368).
+
+Actual Windows validation of this new worklist remains pending; Linux
+stack constraints are not a claim about Windows ABI frames. No laptop or
+bootstrap C++ changes.
+
+The bootstrap exposed two separate source compatibility issues. Vector
+class visibility must be explicitly imported; the owning worklist now
+provides const/mut frame pointer, size and empty accessors, so no frame
+reference survives any growth. A minimal worklist-only program including
+std, the syntax node types and worklist reproduces an internal manifest
+error unordered_map::at on a list.push call when its implementation
+ends with `return @this.frames.push_back($frame) ?? void;`. Construction
+and size alone compile. The equivalent ordinary statement
+`@this.frames.push_back($frame) ?? void;` followed by void fallthrough
+builds and runs, and is used here. No claim that bootstrap handling of
+returning a void propagation expression has been fixed.

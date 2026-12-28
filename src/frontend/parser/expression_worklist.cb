@@ -51,6 +51,11 @@ namespace frontend {
 
         fn expression_worklist() {}
 
+        fn frame_data(this) -> expression_frame* { return this.frames.data(); }
+        fn frame_data(mut this) -> mut expression_frame* { return @this.frames.data(); }
+        fn size(this) -> usize { return this.frames.size(); }
+        fn empty(this) -> bool { return this.frames.empty(); }
+
         fn reset(mut this) {
             // Clear retains storage for the next expression in this parser.
             @this.frames.clear();
@@ -63,7 +68,7 @@ namespace frontend {
             if (this.frames.size() >= expression_frame_limit) {
                 return std::overflow((i128)this.frames.size() + 1);
             }
-            return @this.frames.push_back($frame) ?? void;
+            @this.frames.push_back($frame) ?? void;
         }
 
         fn complete(mut this, syntax_node_id value) {
