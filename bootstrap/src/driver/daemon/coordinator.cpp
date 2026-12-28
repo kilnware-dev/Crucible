@@ -132,7 +132,7 @@ class Coordinator::Impl {
         auto candidate_dir = root / ("artifact-"+std::to_string(random_id()) + "-"+std::to_string(p.revision));
         if (!std::filesystem::create_directory(candidate_dir))throw std::runtime_error("cannot allocate build directory");
         // Preserve the actual filename: Windows import libraries encode DLL names.
-        auto candidate = candidate_dir / ("artifact"+artifact_extension(p.kind, p.settings.target.triple));
+        auto candidate = candidate_dir / ((p.settings.target.debug && !p.target_name.empty() ? p.target_name : "artifact")+artifact_extension(p.kind, p.settings.target.triple));
         if (frontend::library::is_library(p.kind) || p.kind == backend::ArtifactKind::library_interface)candidate = candidate_dir / (p.settings.library_name + artifact_extension(p.kind, p.settings.target.triple));
         struct CandidateCleanup {
             std::filesystem::path path;
@@ -185,6 +185,7 @@ class Coordinator::Impl {
             if (input.origin != DocumentOrigin::directory) watch_disk(input.path);
         work->snapshot = std::make_unique<Project>(p.settings, emitter, p.revision, p.kind);
         auto& snapshot = *work->snapshot;
+        snapshot.target_name = p.target_name;
         snapshot.overlays = p.overlays;
         snapshot.cache = p.cache;
         snapshot.check_only = p.check_only;
@@ -408,7 +409,7 @@ public:
                 throw std::runtime_error("open requires a new project id, entry path, and available project slot");
             const auto kind = command == "open-target" ? parse_artifact_kind(f[2]):backend::ArtifactKind::executable;
             ProjectSettings settings{.entry = path_field(f[entry_index])};
-            bool library_paths = false, providers = false;
+            bool library_paths = false, providers = false, debug_setting = false;
             for (std::size_t i = entry_index + 1; i<f.size(); ++i) {
                 if (f[i] == "--source" || f[i] == "--include-path") {
                     const bool source = f[i] == "--source";
@@ -450,6 +451,12 @@ public:
                 if (f[i] == "--define") {
                     if (++i >= f.size() || !frontend::valid_define(f[i]))throw std::runtime_error("invalid global define");
                     settings.defines.insert(f[i]); continue;
+                }
+                if (f[i] == "--debug-info") {
+                    if (++i >= f.size() || (f[i] != "true" && f[i] != "false") || debug_setting)
+                        throw std::runtime_error("expected one Boolean debug setting");
+                    debug_setting = true;
+                    settings.target.debug = f[i] == "true"; continue;
                 }
                 if (f[i] == "--tests") {
                     if (++i >= f.size() || (f[i] != "true" && f[i] != "false") || settings.tests.has_value())
@@ -496,6 +503,10 @@ public:
             }
             frontend::select_test_build(settings.defines, settings.tests == true);
             auto p = std::make_unique<Project>(std::move(settings), emitter, next(), kind);
+            if (p->settings.target.debug) {
+                (void)target_directory(id); // Validate the name before using it as a filename.
+                p->target_name = target_name(id);
+            }
             auto& inserted = *projects.emplace(id, std::move(p)).first->second;
             auto reply = describe(m.id, inserted); reply.fields[0] = "0"; return reply;
         }

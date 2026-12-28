@@ -1,0 +1,29 @@
+Native line debugging
+
+Enable debug information explicitly in the selected profile:
+
+  profiles:
+    debug:
+      optimization: O0
+      debug: true
+
+Omitted or false leaves debug emission disabled. O2 can retain line tables,
+but steps may skip optimized-out source. Crucible captures raw source
+checksums and offsets, emits LLVM line-table metadata, DWARF on ELF and
+CodeView/PDB on Windows; the debugger uses the exact .exe.pdb/.dll.pdb
+companion. Existing VSIX NativeOnly launch remains the native debugger
+entry point. Locals and watch expression semantics are not implemented.
+
+Verified:
+- Full manifest batch suite, O0/O2 enable/disable, invalid/duplicate flags,
+  multi-file UTF-8/CRLF plus meta masking and MD5, unchanged execution.
+- ELF line-table inspection and self-hosted compiler DWARF verification.
+- Real cross-target COFF with LLVM 22 lld-link produced exact basename
+  PDBs and correct source checksums and lines.
+- GDB resolved main.cb:4, but ptrace prohibited process tracing.
+  Native Visual Studio launch, breakpoint binding, stepping and call
+  stacks on Windows are still unverified.
+
+Next: test the native debugger in a Visual Studio experimental instance on
+Windows; then track named locals and lexical scopes/storage lifetimes for
+debugger values, and separately verify Cinnabar expression evaluation.

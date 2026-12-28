@@ -9,6 +9,8 @@
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
 #include <llvm/IR/DerivedTypes.h>
+#include <llvm/IR/DIBuilder.h>
+#include <memory>
 
 #include <string>
 #include <stop_token>
@@ -31,6 +33,14 @@ private:
     llvm::Module& module;
     llvm::LLVMContext& context;
     const IdentifierTable& identifiers;
+    std::unique_ptr<llvm::DIBuilder> debug_builder;
+    std::unordered_map<usize, llvm::DIFile*> debug_files;
+    std::unordered_map<usize, std::vector<usize>> debug_lines;
+    llvm::DICompileUnit* debug_unit{};
+    llvm::DISubprogram* debug_function{};
+    void initialize_debug();
+    void begin_debug_function(const intermediate::Function& function, llvm::Function& generated);
+    void debug_location(llvm::IRBuilder<>& builder, SourceSpan span, SourceSpan owner);
     std::vector<llvm::GlobalVariable*> storage;
     std::unordered_map<intermediate::PointerConstant, llvm::GlobalVariable*, intermediate::PointerConstant::Hash> pointer_literals;
     std::unordered_map<intermediate::Function::ID, llvm::Function*, intermediate::Function::ID::Hash> functions;

@@ -124,3 +124,44 @@ with tempfile.TemporaryDirectory(prefix="crucible-batch-frontend-") as directory
     assert b"external frontend not authorized" in result.stdout
     assert not output(root, "app").exists()
     print("PASS one-shot frontend trust remains disabled")
+
+# Debug information is independent of optimization and opt-in per profile.
+with tempfile.TemporaryDirectory(prefix="crucible-batch-debug-") as directory:
+    import hashlib
+    root = Path(directory)
+    source = (
+        'concept Absent { typename test_environment::NeverPresent; }\r\n'
+        'meta if (!Absent) { include "helper.cb"; import "helper.cb"; } else { include "missing.cb"; }\r\n'
+        'fn main(i32 argc, char** argv) -> i32 {\r\n'
+        '    // Unicode: ä\r\n'
+        '    i32 value = helper(argc);\r\n'
+        '    return value;\r\n'
+        '}\r\n'
+    ).encode("utf-8")
+    helper = b"export fn helper(i32 n) -> i32 {\n    return n + 4;\n}\n"
+    (root / "main.cb").write_bytes(source)
+    (root / "helper.cb").write_bytes(helper)
+    targets = 'targets:\n  app:\n    type: executable\n    entry: main.cb\n  ir:\n    type: llvm-ir\n    entry: main.cb\n'
+    for optimization in ("O0", "O2"):
+        for setting in (True, False, None):
+            profile = 'profiles:\n  debug:\n    optimization: ' + optimization + '\n'
+            if setting is not None:
+                profile += '    debug: ' + str(setting).lower() + '\n'
+            (root / "cinnabar.yaml").write_text('version: "2026.12"\n' + profile + targets, encoding="utf-8")
+            batch(root, "build", "ir", 0)
+            ir = (root / ".build/debug/ir.ll").read_text(encoding="utf-8")
+            assert ("DICompileUnit" in ir) == bool(setting), ir
+            if setting:
+                assert 'emissionKind: LineTablesOnly' in ir
+                assert 'filename: "main.cb"' in ir and 'filename: "helper.cb"' in ir
+                assert hashlib.md5(source).hexdigest() in ir and hashlib.md5(helper).hexdigest() in ir
+                assert 'DILocation(line: 5,' in ir and 'DILocation(line: 2,' in ir, ir
+            batch(root, "build", "app", 0)
+            assert run_process([str(output(root, "app"))], cwd=root, timeout=30).returncode == 5
+            if os.name == "nt" and setting:
+                assert (root / ".build/debug/app.exe.pdb").is_file()
+    for setting in ("debug: maybe", "debug: true\n    debug: false"):
+        (root / "cinnabar.yaml").write_text('version: "2026.12"\nprofiles:\n  debug:\n    optimization: O0\n    ' + setting + '\n' + targets, encoding="utf-8")
+        result = batch(root, "build", "app", 2)
+        assert b"Boolean debug" in result.stderr, result.stderr
+    print("PASS opt-in line tables, captured raw checksums, CRLF/Unicode/meta offsets and unchanged execution")

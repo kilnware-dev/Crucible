@@ -38,7 +38,7 @@ struct Manifest {
     std::string default_profile{"debug"}, default_platform{"host"};
     std::map<std::string, ManifestPlatform> platforms{{"host", {"host", {}}}};
     std::map<std::string, std::string> profiles{{"debug", "O0"}, {"release", "O2"}};
-    std::map<std::string, bool> profile_tests;
+    std::map<std::string, bool> profile_tests, profile_debug;
 };
 // Schema 1 deliberately accepts a strict YAML mapping/sequence subset.
 // Reject unsupported YAML syntax rather than silently misinterpreting it.

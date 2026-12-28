@@ -440,6 +440,12 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
     std::vector<std::string> argument_storage{
         "lld-link", "/lldignoreenv", machine, "/nologo", "/subsystem:console", "/out:" + output.string(),
         "/defaultlib:libcmt", "/defaultlib:oldnames", object_path.string()};
+    if (program.debug) {
+        auto pdb = output; pdb += ".pdb";
+        argument_storage.push_back("/DEBUG:FULL");
+        argument_storage.push_back("/PDB:" + pdb.string());
+        argument_storage.push_back("/PDBALTPATH:%_PDB%");
+    }
     if (artifact == ArtifactKind::shared_library) {
         argument_storage.push_back("/dll");
         argument_storage.push_back("/implib:"+frontend::library::link_path(output, artifact).string());
@@ -472,6 +478,10 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
     std::filesystem::remove(object_path, remove_error);
     if (linker_result.retCode != 0) {
         return fail("LLD failed to create the executable");
+    }
+    if (program.debug) {
+        auto pdb = output; pdb += ".pdb";
+        if (!std::filesystem::is_regular_file(pdb)) return fail("LLD did not create the required debug PDB");
     }
 
     return {};

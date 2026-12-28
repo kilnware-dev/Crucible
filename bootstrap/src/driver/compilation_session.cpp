@@ -521,6 +521,26 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     // Individual LLVM/LLD calls are not interruptible. The coordinator builds
     // into private storage and discards cancelled or superseded results.
     if (request.cancellation.stop_requested()) return finish(CompilationStatus::cancelled);
+    if (project->target.debug) {
+        program->debug = true;
+        for (const auto& source : sources.all()) {
+            if (source->interface_only || source->foreign_source || source->imported_library_source ||
+                !source->editor_source_path.empty()) continue;
+            const auto found = capture.inputs.find(source->canonical_path);
+            if (found == capture.inputs.end() || !found->second.contents) continue;
+            const auto& raw = found->second.contents;
+            if (raw->size() != source->contents.size()) continue;
+            bool identical_positions = true;
+            for (usize index = 0; index < raw->size(); ++index) {
+                const auto original = (*raw)[index], masked = source->contents[index];
+                if (original != masked && (original == '\r' || original == '\n' || masked == '\r' || masked == '\n' || masked != ' ')) {
+                    identical_positions = false; break;
+                }
+            }
+            if (identical_positions)
+                program->debug_sources.emplace(source->id.index(), intermediate::Program::DebugSource {source->canonical_path, raw});
+        }
+    }
     ++phase_timings.backend_passes;
     auto compiled = emitter(*program, output, *request.artifact, interner, phase_timings.backend, request.cancellation);
     if (request.cancellation.stop_requested()) return finish(CompilationStatus::cancelled);

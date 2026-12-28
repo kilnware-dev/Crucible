@@ -25,6 +25,7 @@ RevisionID CompilationSession::open_project(ProjectSettings settings) {
     if (settings.entry.empty()) throw std::invalid_argument("project entry is empty");
     auto target = settings.target;
     target.optimization = "backend-default";
+    target.debug = false;
     target.triple = "host";
     if (target != TargetSettings{} || (settings.target.optimization != "backend-default"&&settings.target.optimization != "O0"&&settings.target.optimization != "O2"))
         throw std::invalid_argument("unsupported host target configuration");

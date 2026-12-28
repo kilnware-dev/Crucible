@@ -136,6 +136,9 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
             fields.push_back(linux_link.dynamic_linker);
         }
         fields.push_back("--profile"); fields.push_back(profile + "/"+platform); fields.push_back(manifest.profiles.at(profile));
+        if (manifest.profile_debug.contains(profile)) {
+            fields.push_back("--debug-info"); fields.push_back(manifest.profile_debug.at(profile) ? "true" : "false");
+        }
         if ((target.kind == backend::ArtifactKind::executable || target.kind == backend::ArtifactKind::shared_library) && manifest.profile_tests.contains(profile)) {
             fields.push_back("--tests");
             fields.push_back(manifest.profile_tests.at(profile) ? "true" : "false");
@@ -178,10 +181,26 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         if (result.fields[0] != "0" || result.fields[5].empty())return {};
         auto source = from_utf8(result.fields[5]);
         auto destination = artifact_destination(target);
+        const auto kind = manifest.targets.at(target).kind;
+        const auto triple = core::resolve_target_triple(manifest.platforms.at(platform).triple);
+        if (manifest.profile_debug.contains(profile) && manifest.profile_debug.at(profile) &&
+            triple.isWindowsMSVCEnvironment() &&
+            (kind == backend::ArtifactKind::executable || kind == backend::ArtifactKind::shared_library)) {
+            auto pdb = source; pdb += ".pdb";
+            auto published_pdb = destination; published_pdb += ".pdb";
+            if (!std::filesystem::is_regular_file(pdb) || pdb.filename() != published_pdb.filename())
+                throw std::runtime_error("missing or mismatched debug PDB for artifact");
+            publish_artifact(pdb, safe_output(published_pdb));
+        }
         publish_artifact(source, destination);
         std::vector<std::filesystem::path> companions;
         for (const auto& entry:std::filesystem::directory_iterator(source.parent_path()))
-            if (entry.is_regular_file() && entry.path() != source)companions.push_back(entry.path());
+            if (entry.is_regular_file() && entry.path() != source) {
+                auto linked_pdb = source; linked_pdb += ".pdb";
+                if (manifest.profile_debug.contains(profile) && manifest.profile_debug.at(profile) &&
+                    triple.isWindowsMSVCEnvironment() && entry.path() == linked_pdb) continue;
+                companions.push_back(entry.path());
+            }
         std::stable_sort(companions.begin(), companions.end(), [](const auto& a, const auto& b) {
             return (a.extension() == ".cbi")<(b.extension() == ".cbi");
         });

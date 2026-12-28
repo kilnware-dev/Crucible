@@ -12,6 +12,9 @@
 #include <llvm/IR/Function.h>
 #include <llvm/IR/Intrinsics.h>
 #include <llvm/IR/Verifier.h>
+#include <llvm/BinaryFormat/Dwarf.h>
+#include <llvm/Support/MD5.h>
+#include <algorithm>
 #include <llvm/Transforms/Utils/ModuleUtils.h>
 
 #include <string>
@@ -21,6 +24,70 @@
 
 namespace backend {
 
+void llvm_lowerer::initialize_debug() {
+    if (!program.debug || program.debug_sources.empty()) return;
+    debug_builder = std::make_unique<llvm::DIBuilder>(module);
+    module.addModuleFlag(llvm::Module::Warning, "Debug Info Version", llvm::DEBUG_METADATA_VERSION);
+    if (llvm::Triple(module.getTargetTriple()).isWindowsMSVCEnvironment())
+        module.addModuleFlag(llvm::Module::Warning, "CodeView", 1);
+    else module.addModuleFlag(llvm::Module::Warning, "Dwarf Version", 4);
+    for (const auto& [id, source] : program.debug_sources) {
+        const auto name = source.path.filename().u8string(), directory = source.path.parent_path().u8string();
+        llvm::MD5 md5;
+        md5.update(llvm::StringRef(*source.raw));
+        llvm::MD5::MD5Result hash;
+        md5.final(hash);
+        llvm::SmallString<32> checksum;
+        llvm::MD5::stringifyResult(hash, checksum);
+        auto* file = debug_builder->createFile(
+            llvm::StringRef(reinterpret_cast<const char*>(name.data()), name.size()),
+            llvm::StringRef(reinterpret_cast<const char*>(directory.data()), directory.size()),
+            llvm::DIFile::ChecksumInfo<llvm::StringRef>(llvm::DIFile::CSK_MD5, checksum));
+        debug_files.emplace(id, file);
+        auto& lines = debug_lines[id];
+        lines.push_back(0);
+        const auto& bytes = *source.raw;
+        for (usize i = 0; i < bytes.size(); ++i) {
+            if (bytes[i] == '\r' && i + 1 < bytes.size() && bytes[i + 1] == '\n') ++i;
+            if (bytes[i] == '\r' || bytes[i] == '\n') lines.push_back(i + 1);
+        }
+    }
+    auto first = std::min_element(debug_files.begin(), debug_files.end(),
+        [](const auto& a, const auto& b) { return a.first < b.first; });
+    debug_unit = debug_builder->createCompileUnit(llvm::dwarf::DW_LANG_C, first->second, "Crucible",
+        program.optimization == "O2", "", 0, "", llvm::DICompileUnit::LineTablesOnly);
+}
+
+void llvm_lowerer::begin_debug_function(const intermediate::Function& function, llvm::Function& generated) {
+    debug_function = nullptr;
+    if (!debug_builder || function.program_lifetime_helper || !function.span.file || !function.span.length) return;
+    const auto id = function.span.file.index();
+    const auto found = debug_files.find(id);
+    if (found == debug_files.end() || function.span.offset >= program.debug_sources.at(id).raw->size()) return;
+    const auto& lines = debug_lines.at(id);
+    const auto line = static_cast<unsigned>(std::upper_bound(lines.begin(), lines.end(), function.span.offset) - lines.begin());
+    auto* type = debug_builder->createSubroutineType(debug_builder->getOrCreateTypeArray({}));
+    auto flags = llvm::DISubprogram::SPFlagDefinition;
+    if (program.optimization == "O2") flags |= llvm::DISubprogram::SPFlagOptimized;
+    const auto name = identifiers.find(function.name);
+    debug_function = debug_builder->createFunction(found->second, llvm::StringRef(name.data(), name.size()),
+        generated.getName(), found->second, line, type, line, llvm::DINode::FlagZero, flags);
+    generated.setSubprogram(debug_function);
+}
+
+void llvm_lowerer::debug_location(llvm::IRBuilder<>& builder, SourceSpan span, SourceSpan owner) {
+    builder.SetCurrentDebugLocation({});
+    if (!debug_function || !span.file || span.file != owner.file || !span.length) return;
+    const auto id = span.file.index();
+    const auto& raw = *program.debug_sources.at(id).raw;
+    if (span.offset >= raw.size()) return;
+    const auto& lines = debug_lines.at(id);
+    auto next = std::upper_bound(lines.begin(), lines.end(), span.offset);
+    const auto line = static_cast<unsigned>(next - lines.begin());
+    // LLVM columns are source byte locations. Zero avoids false character precision.
+    builder.SetCurrentDebugLocation(llvm::DILocation::get(context, line, 0, debug_function));
+}
+
 core::Result<void> llvm_lowerer::lower_function(const intermediate::Function& function) {
     llvm::Function* generated = functions.at(function.id);
     if (!generated->empty()) {
@@ -28,6 +95,7 @@ core::Result<void> llvm_lowerer::lower_function(const intermediate::Function& fu
                                            "duplicate definition for a generated function"});
     }
 
+    begin_debug_function(function, *generated);
     blocks.clear();
     values.clear();
     for (const intermediate::Function::BasicBlock& block : function.blocks) {
@@ -69,6 +137,7 @@ core::Result<void> llvm_lowerer::lower_function(const intermediate::Function& fu
         const auto& block = *block_pointer;
         llvm::IRBuilder<> builder {blocks.at(block.id)};
         for (const intermediate::Function::Instruction& instruction : block.instructions) {
+            debug_location(builder, instruction.span, function.span);
             auto result = lower_instruction(instruction, builder);
             if (!result) {
                 return std::unexpected(result.error());
@@ -80,6 +149,7 @@ core::Result<void> llvm_lowerer::lower_function(const intermediate::Function& fu
         }
 
         const auto& terminator = block.terminator;
+        debug_location(builder, terminator.span, function.span);
         if (terminator.kind == intermediate::Function::BasicBlock::Terminator::Kind::Return) {
             if (function.return_type.pointer_depth == 0 && builtin_kind(function.return_type) == frontend::Token::Kind::kw_void) {
                 if (terminator.value) {
@@ -217,6 +287,7 @@ core::Result<void> llvm_lowerer::lower(std::stop_token stop) {
     }
 
     if (stop.stop_requested()) return cancelled();
+    initialize_debug();
     auto declarations = declare_functions();
     if (!declarations) {
         return declarations;
@@ -232,6 +303,7 @@ core::Result<void> llvm_lowerer::lower(std::stop_token stop) {
             return lowered;
         }
     }
+    if (debug_builder) debug_builder->finalize();
     return {};
 }
 
