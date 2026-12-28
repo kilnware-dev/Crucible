@@ -1,0 +1,31 @@
+namespace std {
+    export enum class process_exit_kind : u08 {
+        exited,
+        signaled
+    };
+
+    export class process_result {
+        process_exit_kind kind;
+        u32 code;
+
+        fn process_result(process_exit_kind kind, u32 code)
+            : this.kind = kind, this.code = code {}
+    }
+
+    export enum class process_failure_kind : u08 {
+        invalid_executable,
+        invalid_argument,
+        argument_limit,
+        launch,
+        wait
+    };
+
+    // Native status belongs to the failing operation, not a child exit code.
+    export class process_failure {
+        process_failure_kind kind;
+        u32 native_code;
+
+        fn process_failure(process_failure_kind kind, u32 native_code = 0)
+            : this.kind = kind, this.native_code = native_code {}
+    }
+}

@@ -1,0 +1,17 @@
+Native synchronous process execution (unverified source checkpoint)
+
+The existing std process module will expose execute(executable, arguments).
+Explicit absolute executable paths only, no shell or PATH search. Arguments
+exclude argv[0], are length-bounded, reject embedded NUL, and preserve
+whitespace/empty/quote/backslash values. Return ordinary typed process exit
+or signal status, or a separately typed launch/wait/argument failure.
+No asynchronous process/handle identity escapes; waits are synchronous.
+Linux inherits cwd/environment and descriptors according to POSIX CLOEXEC
+policy. Windows inherits cwd/environment and only selectively duplicated
+standard handles, with CRT argv quoting and UTF-16 conversion. No global
+handle mutation. Native argv/exit/signal/streams/failure proofs pending.
+No linker or --build yet. Windows execution unverified.
+
+This checkpoint intentionally omits the three platform registration edits
+until the concurrent filesystem work is coordinated. It is not buildable
+as published and must not be used as a release.

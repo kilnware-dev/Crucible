@@ -1,0 +1,53 @@
+import <clib>;
+import <std::string>;
+import <std::vector>;
+import <std::span>;
+import "../../process/types.cb";
+
+namespace std {
+    export fn execute_native(
+        string_view executable,
+        span<string_view> arguments
+    ) -> process_result | process_failure | allocation_failure | overflow {
+        if (executable.data()[0] != '/') {
+            return process_failure(process_failure_kind::invalid_executable);
+        }
+
+        // All strings own their terminating zero, and their vector is sized
+        // before any pointer into it is taken.
+        vector<string> storage;
+        @storage.resize(arguments.size() + 1) ?? void;
+        @storage[0].assign(executable.data(), executable.size()) ?? void;
+        for (usize index = 0; index < arguments.size(); ++index) {
+            @storage[index + 1].assign(arguments[index].data(), arguments[index].size()) ?? void;
+        }
+        vector<clib::process_argument> argv;
+        @argv.resize(storage.size() + 1) ?? void;
+        for (usize index = 0; index < storage.size(); ++index) {
+            argv[index] = storage[index].cstr();
+        }
+        argv[storage.size()] = nullptr;
+
+        i32 pid = 0;
+        i32 launched = clib::posix_spawn(&pid, storage[0].cstr(), nullptr, nullptr, argv.data(), clib::environ);
+        if (launched != 0) { return process_failure(process_failure_kind::launch, (u32)launched); }
+
+        // Wait for this specific child, retry only interruption. No detached
+        // child or async handle escapes this operation.
+        i32 status = 0;
+        while (true) {
+            i32 waited = clib::waitpid(pid, &status, 0);
+            if (waited == -1) {
+                i32 failure = *clib::__errno_location();
+                if (failure == 4) { continue; } // EINTR
+                return process_failure(process_failure_kind::wait, (u32)failure);
+            }
+            if (waited != pid) { return process_failure(process_failure_kind::wait); }
+            u32 encoded = (u32)status;
+            u32 low = encoded & 0x7f;
+            if (low == 0) { return process_result(process_exit_kind::exited, (encoded >> 8) & 0xff); }
+            if (low != 0x7f) { return process_result(process_exit_kind::signaled, low); }
+            // A traced child can report a stop even without WUNTRACED.
+        }
+    }
+}

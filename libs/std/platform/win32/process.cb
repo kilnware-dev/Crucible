@@ -1,0 +1,238 @@
+import <windows>;
+import <std::string>;
+import <std::vector>;
+import <std::span>;
+import <std::memory>;
+import "../../process/types.cb";
+import "io/file.cb";
+
+namespace win32 {
+    // Native x64 STARTUPINFOW and PROCESS_INFORMATION layouts.
+    class process_startup_info {
+        u32 cb;
+        mut wchar* reserved;
+        mut wchar* desktop;
+        mut wchar* title;
+        u32 x;
+        u32 y;
+        u32 x_size;
+        u32 y_size;
+        u32 x_chars;
+        u32 y_chars;
+        u32 fill_attribute;
+        u32 flags;
+        u16 show_window;
+        u16 reserved_count;
+        mut u08* reserved_bytes;
+        HANDLE input;
+        HANDLE output;
+        HANDLE error;
+    }
+
+    class process_startup_info_ex {
+        process_startup_info startup;
+        mut void* attributes;
+    }
+
+    class process_information {
+        HANDLE process;
+        HANDLE thread;
+        u32 process_id;
+        u32 thread_id;
+    }
+
+    extern "system" fn CreateProcessW(
+        wchar* executable,
+        mut wchar* command,
+        mut void* process_security,
+        mut void* thread_security,
+        BOOL inherit_handles,
+        u32 flags,
+        mut void* environment,
+        wchar* directory,
+        mut process_startup_info* startup,
+        mut process_information* information
+    ) -> BOOL;
+    extern "system" fn GetCurrentProcess() -> HANDLE;
+    extern "system" fn DuplicateHandle(
+        HANDLE source_process,
+        HANDLE source,
+        HANDLE target_process,
+        mut HANDLE* result,
+        u32 access,
+        BOOL inherit,
+        u32 options
+    ) -> BOOL;
+    extern "system" fn InitializeProcThreadAttributeList(mut void* list, u32 count, u32 flags, mut usize* bytes) -> BOOL;
+    extern "system" fn UpdateProcThreadAttribute(
+        mut void* list,
+        u32 flags,
+        usize attribute,
+        void* value,
+        usize bytes,
+        mut void* previous,
+        mut usize* returned
+    ) -> BOOL;
+    extern "system" fn DeleteProcThreadAttributeList(mut void* list);
+    extern "system" fn GetExitCodeProcess(HANDLE process, mut u32* status) -> BOOL;
+}
+
+namespace std {
+    // CRT argv quoting: double backslashes before a quote or end delimiter.
+    fn append_process_argument(mut string& command, string_view argument) -> void | allocation_failure | overflow {
+        @command.push_back('\x22') ?? void;
+        usize slashes = 0;
+        for (usize index = 0; index < argument.size(); ++index) {
+            char value = argument.data()[index];
+            if (value == '\\') {
+                ++slashes;
+                continue;
+            }
+            usize count = slashes;
+            if (value == '\x22') { count = slashes * 2 + 1; }
+            for (usize slash = 0; slash < count; ++slash) { @command.push_back('\\') ?? void; }
+            slashes = 0;
+            @command.push_back(value) ?? void;
+        }
+        for (usize slash = 0; slash < slashes * 2; ++slash) { @command.push_back('\\') ?? void; }
+        @command.push_back('\x22') ?? void;
+    }
+
+    fn windows_absolute_executable(string_view path) -> bool {
+        if (path.size() < 3) { return false; }
+        char* bytes = path.data();
+        bool drive = ((bytes[0] >= 'a' && bytes[0] <= 'z') || (bytes[0] >= 'A' && bytes[0] <= 'Z'))
+            && bytes[1] == ':' && (bytes[2] == '\\' || bytes[2] == '/');
+        bool unc = bytes[0] == '\\' && bytes[1] == '\\';
+        if (!drive && !unc) { return false; }
+        for (usize index = 0; index < path.size(); ++index) {
+            if (bytes[index] == '\x22') { return false; }
+        }
+        return true;
+    }
+
+    // Same native strict UTF-8 conversion operation used by filesystem paths.
+    fn process_wide_text(string_view text) -> vector<wchar> | process_failure | allocation_failure | overflow {
+        i32 count = win32::MultiByteToWideChar(65001, 8, text.data(), (i32)text.size(), nullptr, 0);
+        if (count == 0) { return process_failure(process_failure_kind::invalid_argument, (u32)win32::GetLastError()); }
+        if (count >= 32767) { return process_failure(process_failure_kind::argument_limit); }
+        vector<wchar> result;
+        @result.resize((usize)count + 1) ?? void;
+        i32 converted = win32::MultiByteToWideChar(65001, 8, text.data(), (i32)text.size(), @result.data(), count);
+        if (converted != count) { return process_failure(process_failure_kind::invalid_argument, (u32)win32::GetLastError()); }
+        return $result;
+    }
+
+    class process_setup {
+        win32::HANDLE[3] inherited;
+        mut void* attributes;
+        bool initialized;
+        win32::process_information child;
+
+        fn process_setup() {}
+
+        fn ~process_setup() {
+            if (this.child.thread != nullptr) { discard win32::CloseHandle(this.child.thread); }
+            if (this.child.process != nullptr) { discard win32::CloseHandle(this.child.process); }
+            if (this.initialized) { win32::DeleteProcThreadAttributeList(this.attributes); }
+            std::free(this.attributes);
+            for (usize index = 0; index < 3; ++index) {
+                if (this.inherited[index] != nullptr) { discard win32::CloseHandle(this.inherited[index]); }
+            }
+        }
+
+        fn prepare(mut this, mut win32::process_startup_info_ex& info) -> bool | process_failure | allocation_failure {
+            win32::HANDLE[3] handles;
+            handles[0] = win32::GetStdHandle(0xfffffff6);
+            handles[1] = win32::GetStdHandle(0xfffffff5);
+            handles[2] = win32::GetStdHandle(0xfffffff4);
+            usize available = 0;
+            for (usize index = 0; index < 3; ++index) {
+                if (handles[index] != nullptr && (usize)handles[index] != usize::max) { ++available; }
+            }
+            if (available == 0) {
+                info.startup.cb = (u32)#sizeof(win32::process_startup_info);
+                return false;
+            }
+            if (available != 3) { return process_failure(process_failure_kind::launch, 6); }
+
+            win32::HANDLE process = win32::GetCurrentProcess();
+            for (usize index = 0; index < 3; ++index) {
+                if (win32::DuplicateHandle(process, handles[index], process, &this.inherited[index], 0,
+                    win32::BOOL::TRUE, 2) == win32::BOOL::FALSE) {
+                    return process_failure(process_failure_kind::launch, (u32)win32::GetLastError());
+                }
+            }
+
+            usize bytes = 0;
+            discard win32::InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes);
+            if (bytes == 0 || (u32)win32::GetLastError() != 122) {
+                return process_failure(process_failure_kind::launch, (u32)win32::GetLastError());
+            }
+            this.attributes = std::malloc(bytes, #alignof(mut void*)) ?? mut void*;
+            if (win32::InitializeProcThreadAttributeList(this.attributes, 1, 0, &bytes) == win32::BOOL::FALSE) {
+                return process_failure(process_failure_kind::launch, (u32)win32::GetLastError());
+            }
+            this.initialized = true;
+            if (win32::UpdateProcThreadAttribute(this.attributes, 0, 0x00020002, &this.inherited[0],
+                3 * #sizeof(win32::HANDLE), nullptr, nullptr) == win32::BOOL::FALSE) {
+                return process_failure(process_failure_kind::launch, (u32)win32::GetLastError());
+            }
+            info.startup.cb = (u32)#sizeof(win32::process_startup_info_ex);
+            info.startup.flags = 0x100;
+            info.startup.input = this.inherited[0];
+            info.startup.output = this.inherited[1];
+            info.startup.error = this.inherited[2];
+            info.attributes = this.attributes;
+            return true;
+        }
+    }
+
+    export fn execute_native(
+        string_view executable,
+        span<string_view> arguments
+    ) -> process_result | process_failure | allocation_failure | overflow {
+        if (!windows_absolute_executable(executable)) {
+            return process_failure(process_failure_kind::invalid_executable);
+        }
+        string command;
+        @command.push_back('\x22') ?? void;
+        @command.append(executable.data(), executable.size()) ?? void;
+        @command.push_back('\x22') ?? void;
+        for (usize index = 0; index < arguments.size(); ++index) {
+            @command.push_back(' ') ?? void;
+            append_process_argument(@command, arguments[index]) ?? void;
+        }
+        vector<wchar> application = process_wide_text(executable) ?? {
+            case vector<wchar> value: yield $value;
+            case process_failure failure:
+                if (failure.kind == process_failure_kind::invalid_argument) {
+                    return process_failure(process_failure_kind::invalid_executable, failure.native_code);
+                }
+                return failure;
+            default failure: return $failure;
+        };
+        vector<wchar> arguments_wide = process_wide_text(string_view(command)) ?? vector<wchar>;
+        process_setup setup;
+        win32::process_startup_info_ex info;
+        bool inherit = @setup.prepare(@info) ?? bool;
+        win32::BOOL inherit_flag = win32::BOOL::FALSE;
+        u32 flags = 0;
+        if (inherit) {
+            inherit_flag = win32::BOOL::TRUE;
+            flags = 0x00080000;
+        }
+        if (win32::CreateProcessW(application.data(), @arguments_wide.data(), nullptr, nullptr, inherit_flag,
+            flags, nullptr, nullptr, &info.startup, &setup.child) == win32::BOOL::FALSE) {
+            return process_failure(process_failure_kind::launch, (u32)win32::GetLastError());
+        }
+        if (win32::WaitForSingleObject(setup.child.process, win32::INFINITE) != win32::WAIT_OBJECT_0) {
+            return process_failure(process_failure_kind::wait, (u32)win32::GetLastError());
+        }
+        u32 status = 0;
+        if (win32::GetExitCodeProcess(setup.child.process, &status) == win32::BOOL::FALSE) {
+            return process_failure(process_failure_kind::wait, (u32)win32::GetLastError());
+        }
+        return process_result(process_exit_kind::exited, status);
+    }
+}
