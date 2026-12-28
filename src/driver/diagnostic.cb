@@ -20,7 +20,7 @@ export class lexical_error {
     }
 }
 
-fn write_escaped(std::output_destination destination, std::string_view text) ->
+fn write_escaped(std::console_writer& destination, std::string_view text) ->
     void | std::io::write_failure | std::out_of_range {
     usize start = 0;
     std::string_view hex("0123456789ABCDEF");
@@ -63,7 +63,7 @@ fn write_escaped(std::output_destination destination, std::string_view text) ->
 }
 
 template<typename number_t>
-fn write_number(std::output_destination destination, number_t value) -> void | std::io::write_failure {
+fn write_number(std::console_writer& destination, number_t value) -> void | std::io::write_failure {
     std::decimal_text text = std::format(value);
     std::print_text(destination, text.view()) ?? void;
 }

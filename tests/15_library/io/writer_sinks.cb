@@ -1,0 +1,83 @@
+include <std>;
+import <std::io>;
+import <std::string_view>;
+import <std::formatting>;
+
+class dual_sink {
+    mut usize* readonly_count;
+    usize mutable_count;
+
+    fn dual_sink(mut usize* readonly_count)
+        : this.readonly_count = readonly_count {}
+
+    fn write_bytes(this, void* data, usize length) -> usize | std::io::write_failure {
+        *this.readonly_count += length;
+        return length;
+    }
+
+    fn write_bytes(mut this, void* data, usize length) -> usize | std::io::write_failure {
+        this.mutable_count += length;
+        return length;
+    }
+}
+
+class limited_readonly_sink {
+    mut usize* accepted;
+    usize limit;
+
+    fn limited_readonly_sink(mut usize* accepted, usize limit)
+        : this.accepted = accepted, this.limit = limit {}
+
+    fn write_bytes(this, void* data, usize length) -> usize | std::io::write_failure {
+        usize remaining = this.limit - *this.accepted;
+        if (length > remaining) {
+            *this.accepted += remaining;
+            return std::io::write_failure(std::io::write_failure_kind::native_error, 91, remaining);
+        }
+        *this.accepted += length;
+        return length;
+    }
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    // These are actual readonly writers imported from the compiled std target.
+    std::out.write_bytes((void*)"direct:", 7) ?? {
+        case usize written:
+            if (written != 7) { return 1; }
+            yield;
+        case std::io::write_failure: return 2;
+    };
+    std::err.write_bytes((void*)"error:", 6) ?? {
+        case usize written:
+            if (written != 6) { return 3; }
+            yield;
+        case std::io::write_failure: return 4;
+    };
+    // Only the formatted functions permit an ordinary ignored result.
+    std::print(std::out, f"ok");
+    std::println(std::out, f"!");
+    std::println(std::err, f"ok");
+
+    usize readonly_count = 0;
+    dual_sink dual(&readonly_count);
+    std::print(dual, f"ab") ?? { case void: yield; default: return 5; };
+    std::println(@dual, f"xyz") ?? { case void: yield; default: return 6; };
+    if (readonly_count != 2 || dual.mutable_count != 4) { return 7; }
+    std::println_text(dual, "a") ?? { case void: yield; default: return 8; };
+    std::print_text(@dual, "bbb") ?? { case void: yield; default: return 9; };
+    if (readonly_count != 4 || dual.mutable_count != 7) { return 10; }
+
+    usize accepted = 0;
+    const limited_readonly_sink limited(&accepted, 4);
+    i32 value = 1234;
+    std::println(limited, f"ab{value}cd") ?? {
+        case void: return 11;
+        case std::io::write_failure failure:
+            if (failure.reason != std::io::write_failure_kind::native_error
+                || failure.native_code != 91 || failure.written != 4 || accepted != 4) {
+                return 12;
+            }
+            yield;
+    };
+    return 0;
+}

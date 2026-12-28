@@ -13,30 +13,23 @@ namespace std {
         return std::io::write_failure_kind::native_error;
     }
 
-    export class native_console_sink {
-      public:
-        fn native_console_sink(bool diagnostic) : this.descriptor = 1 {
-            if (diagnostic) { this.descriptor = 2; }
-        }
+    export meta const u32 native_standard_output_selector = 1;
+    export meta const u32 native_standard_error_selector = 2;
 
-        // The process owns the descriptor. POSIX signal policy is unchanged;
-        // EPIPE is returned when write returns an error instead of SIGPIPE.
-        fn write_bytes(mut this, void* buffer, usize count) -> usize | std::io::write_failure {
-            if (count == 0) { return (usize)0; }
-            usize requested = count;
-            if (requested > (usize)i64::max) { requested = (usize)i64::max; }
-            i64 written = clib::write(this.descriptor, buffer, requested);
-            if (written < 0) {
-                i32 code = *clib::__errno_location();
-                return std::io::write_failure(native_output_failure_kind(code), (u32)code, 0);
-            }
-            if ((usize)written > requested) {
-                return std::io::write_failure(std::io::write_failure_kind::invalid_count, 0, 0);
-            }
-            return (usize)written;
+    // The process owns the descriptor. POSIX signal policy is unchanged;
+    // EPIPE is returned when write returns an error instead of SIGPIPE.
+    export fn write_native_console(u32 selector, void* buffer, usize count) -> usize | std::io::write_failure {
+        if (count == 0) { return (usize)0; }
+        usize requested = count;
+        if (requested > (usize)i64::max) { requested = (usize)i64::max; }
+        i64 written = clib::write((i32)selector, buffer, requested);
+        if (written < 0) {
+            i32 code = *clib::__errno_location();
+            return std::io::write_failure(native_output_failure_kind(code), (u32)code, 0);
         }
-
-      private:
-        i32 descriptor;
+        if ((usize)written > requested) {
+            return std::io::write_failure(std::io::write_failure_kind::invalid_count, 0, 0);
+        }
+        return (usize)written;
     }
 }

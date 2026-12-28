@@ -5,45 +5,51 @@ import "io.cb";
 import "platform/main.cb";
 
 namespace std {
-    export enum class output_destination : u08 {
-        standard_output,
-        standard_error
-    };
+    export class console_writer {
+      public:
+        fn console_writer(u32 selector) : this.selector = selector {}
 
-    export meta const output_destination out = output_destination::standard_output;
-    export meta const output_destination err = output_destination::standard_error;
+        // The writer's identity is immutable; only its external stream is
+        // affected. Native handles and descriptors remain process-owned.
+        fn write_bytes(this, void* buffer, usize count) -> usize | std::io::write_failure {
+            return write_native_console(this.selector, buffer, count) ?? usize;
+        }
+
+      private:
+        u32 selector;
+    }
+
+    export const console_writer out(native_standard_output_selector);
+    export const console_writer err(native_standard_error_selector);
 
     export template<typename sink_t, typename formatter_t>
     requires std::io::byte_sink<sink_t> && formatter<formatter_t>
-    fn print(mut sink_t& output, formatter_t value) -> void | std::io::write_failure {
+    fn print(mut sink_t& output, formatter_t value) -> discard void | std::io::write_failure {
         usize total = 0;
         value.render(@output, @total) ?? void;
     }
 
     export template<typename sink_t, typename formatter_t>
     requires std::io::byte_sink<sink_t> && formatter<formatter_t>
-    fn println(mut sink_t& output, formatter_t value) -> void | std::io::write_failure {
+    fn println(mut sink_t& output, formatter_t value) -> discard void | std::io::write_failure {
         usize total = 0;
         value.render(@output, @total) ?? void;
         write_format_text(@output, "\n", @total) ?? void;
     }
 
-    export template<typename formatter_t> requires formatter<formatter_t>
-    fn print(output_destination destination, formatter_t value) -> void | std::io::write_failure {
-        if (destination != out && destination != err) {
-            return std::io::write_failure(std::io::write_failure_kind::invalid_destination, 0, 0);
-        }
-        native_console_sink output(destination == err);
-        print(@output, $value) ?? void;
+    export template<typename sink_t, typename formatter_t>
+    requires std::io::readonly_byte_sink<sink_t> && formatter<formatter_t>
+    fn print(sink_t& output, formatter_t value) -> discard void | std::io::write_failure {
+        usize total = 0;
+        value.render(output, @total) ?? void;
     }
 
-    export template<typename formatter_t> requires formatter<formatter_t>
-    fn println(output_destination destination, formatter_t value) -> void | std::io::write_failure {
-        if (destination != out && destination != err) {
-            return std::io::write_failure(std::io::write_failure_kind::invalid_destination, 0, 0);
-        }
-        native_console_sink output(destination == err);
-        println(@output, $value) ?? void;
+    export template<typename sink_t, typename formatter_t>
+    requires std::io::readonly_byte_sink<sink_t> && formatter<formatter_t>
+    fn println(sink_t& output, formatter_t value) -> discard void | std::io::write_failure {
+        usize total = 0;
+        value.render(output, @total) ?? void;
+        write_format_text(output, "\n", @total) ?? void;
     }
 
     // Explicit length-bounded text output for code that already owns/rendered
@@ -64,22 +70,19 @@ namespace std {
         write_format_text(@output, "\n", @total) ?? void;
     }
 
-    export fn print_text(output_destination destination, string_view text) -> void | std::io::write_failure {
-        if (destination != out && destination != err) {
-            return std::io::write_failure(std::io::write_failure_kind::invalid_destination, 0, 0);
-        }
-        if (text.empty()) {
-            return;
-        }
-        native_console_sink output(destination == err);
-        print_text(@output, text) ?? void;
+    export template<typename sink_t> requires std::io::readonly_byte_sink<sink_t>
+    fn print_text(sink_t& output, string_view text) -> void | std::io::write_failure {
+        usize total = 0;
+        write_format_text(output, text, @total) ?? void;
     }
 
-    export fn println_text(output_destination destination, string_view text) -> void | std::io::write_failure {
-        if (destination != out && destination != err) {
-            return std::io::write_failure(std::io::write_failure_kind::invalid_destination, 0, 0);
+    export template<typename sink_t> requires std::io::readonly_byte_sink<sink_t>
+    fn println_text(sink_t& output, string_view text) -> void | std::io::write_failure {
+        if (text.size() == usize::max) {
+            return std::io::write_failure(std::io::write_failure_kind::invalid_count, 0, 0);
         }
-        native_console_sink output(destination == err);
-        println_text(@output, text) ?? void;
+        usize total = 0;
+        write_format_text(output, text, @total) ?? void;
+        write_format_text(output, "\n", @total) ?? void;
     }
 }

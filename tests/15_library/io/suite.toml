@@ -79,9 +79,9 @@ basis = "implementation"
 source = "print_destination_reject.cb"
 reject = "CAT1006"
 
-[print_failure_reject]
+[print_text_failure_reject]
 basis = "implementation"
-source = "print_failure_reject.cb"
+source = "print_text_failure_reject.cb"
 reject = "CAT1006"
 
 [arguments_duplicate_type]
@@ -91,3 +91,8 @@ reject = "CAT1006"
 [arguments_wrong_result]
 source = "arguments_wrong_result.cb"
 reject = "CAT1006"
+
+[writer_sinks]
+basis = "implementation"
+source = "writer_sinks.cb"
+run = { exit = 0, stdout = "direct:ok!\n", stderr = "error:ok\n" }

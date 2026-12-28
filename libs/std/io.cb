@@ -32,6 +32,13 @@ export namespace std::io {
         fn sink_t::write_bytes(mut this, void*, usize) -> usize | write_failure;
     }
 
+    // A readonly sink may write to an external resource without mutating
+    // the Cinnabar writer object's own identity or representation.
+    export template<typename sink_t>
+    concept readonly_byte_sink {
+        fn sink_t::write_bytes(this, void*, usize) -> usize | write_failure;
+    }
+
     // A zero-size operation returns zero. A nonzero read returns zero at EOF;
     // a short transfer is ordinary progress, not an error.
     export template<typename source_t>

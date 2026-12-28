@@ -1,0 +1,59 @@
+Concrete standard output writers
+================================
+
+Replace destination enum dispatch with readonly console_writer objects
+std::out and std::err. Each stores the process's native descriptor selector.
+Writes borrow the current handle on Windows and use the exact descriptor
+on Linux; the writer does not own, cache, close, copy, or mutate it. The
+ordinary readonly write_bytes member shares native transfer behavior with
+other sinks. The existing mutable byte_sink protocol remains unchanged;
+readonly_byte_sink permits a readonly writer with the same ordinary typed
+result. Generic formatting selects the accessor statically and shares one
+checked byte-progress loop. Files and mutable user sinks keep explicit @.
+
+Formatted std::print and std::println now declare discardable ordinary
+results. Callers may ignore the result, or explicitly handle the unchanged
+void | std::io::write_failure result. The separate already-rendered text
+helpers and direct writer operations retain non-discardable results.
+The invalid_destination failure kind's numeric position is unchanged.
+
+Source follow-up:
+The first generic access branch using a function-template meta condition
+was rejected by bootstrap dependency selection. Ordinary pointer overloads
+then built the std provider but were ambiguous on the dual-receiver mutable
+witness (CAT1008). The shared loop now uses explicitly selected private
+static access policy types and borrow-only pointer arguments, with no
+policy instance, sink copy, heap, or runtime access dispatch. The original
+mutable/readonly entry points select distinct policies. The new raw-text
+fixtures explicitly import the existing string-view conversion.
+
+Native Windows source verification:
+Exact source f8debb4 (tree 73bd891f) was built and run with the released
+2b36c97 compiler, SHA256
+de559924f3f0539dd73a3156c7111be82e68f96233a8442324484e7dce3e875c,
+using separate modified local std/clib providers and isolated build outputs.
+- The grouped writer_sinks case passed actual concrete imported globals,
+  direct readonly write_bytes on out/err, ordinary ignored print/println,
+  explicit dual-receiver selection for both formatted and raw text output,
+  and readonly partial failure with exact accepted prefix.
+- All 23 formatting cases passed, including UTF-8/NUL, formatted progress,
+  typed ownership, and rejection of raw input to formatted print.
+- 19/20 IO cases passed, including the writer proof, legacy output bytes,
+  progress, writable file output, and raw-text unhandled-result rejection.
+  The unrelated io/file fixture returned exit 28 with empty streams. The
+  identical fixture on exact unmodified release 2b36c97 (tree 5c761e16),
+  same compiler and native environment, also returned exit 28 with empty
+  streams. No regression in this existing Unicode file-attribute fixture.
+- The lexical_diagnostic fixture passed exact stderr. An actual native
+  self-host driver built successfully, 650240 bytes with SHA256
+  c89f854413d8f0201f76423cd5348ca56eae27b476525e3d9175813525b28feb.
+  It accepted input after 5000 spaces, with exact LF stdout and exit 0.
+  Malformed embedded NUL returned exit 1, empty stdout, and exact
+  escaped-path line 2/column 2/offset 4/length 1 diagnostic stderr.
+
+No bootstrap C++ rebuild or installed provider changes. The final
+static-access source does not have a new Linux execution result after
+the cloud interruption; the exact Windows source gate above passed.
+The independently verified typed native check changes introduce no
+overlapping source input to these writer tests. Combined compiler/native
+shell acceptance is a separate release gate.

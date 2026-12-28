@@ -7,9 +7,23 @@ import "io.cb";
 namespace std {
     // All lengths and failure counts are bytes, not Unicode scalar counts.
     // The total is the accepted prefix of the complete formatter.
-    export template<typename sink_t> requires std::io::byte_sink<sink_t>
-    fn write_format_text(
-        mut sink_t& output,
+    template<typename sink_t>
+    class mutable_format_access {
+        fn transfer(mut sink_t* output, void* data, usize count) -> usize | std::io::write_failure {
+            return @output->write_bytes(data, count) ?? usize;
+        }
+    }
+
+    template<typename sink_t>
+    class readonly_format_access {
+        fn transfer(sink_t* output, void* data, usize count) -> usize | std::io::write_failure {
+            return output->write_bytes(data, count) ?? usize;
+        }
+    }
+
+    template<typename access_t, typename pointer_t>
+    fn write_format_text_impl(
+        pointer_t output,
         string_view text,
         mut usize& total
     ) -> void | std::io::write_failure {
@@ -19,7 +33,7 @@ namespace std {
         usize offset = 0;
         while (offset < text.size()) {
             usize remaining = text.size() - offset;
-            usize written = @output.write_bytes((void*)(text.data() + offset), remaining) ?? {
+            usize written = access_t::transfer(output, (void*)(text.data() + offset), remaining) ?? {
                 case usize count: yield count;
                 case std::io::write_failure failure:
                     if (failure.written > remaining) {
@@ -38,6 +52,16 @@ namespace std {
         total += text.size();
     }
 
+    export template<typename sink_t> requires std::io::byte_sink<sink_t>
+    fn write_format_text(mut sink_t& output, string_view text, mut usize& total) -> void | std::io::write_failure {
+        write_format_text_impl<mutable_format_access<sink_t>, mut sink_t*>(&output, text, @total) ?? void;
+    }
+
+    export template<typename sink_t> requires std::io::readonly_byte_sink<sink_t>
+    fn write_format_text(sink_t& output, string_view text, mut usize& total) -> void | std::io::write_failure {
+        write_format_text_impl<readonly_format_access<sink_t>, sink_t*>(&output, text, @total) ?? void;
+    }
+
     export template<typename formatter_t>
     concept formatter {
         typename formatter_t::formatter_tag;
@@ -51,6 +75,9 @@ namespace std {
 
         template<typename sink_t>
         fn render(this, mut sink_t& output, mut usize& total) -> void | std::io::write_failure {}
+
+        template<typename sink_t>
+        fn render(this, sink_t& output, mut usize& total) -> void | std::io::write_failure {}
     }
 
     // Only the literal-prefix expansion constructs text leaves. The pointer
@@ -66,6 +93,11 @@ namespace std {
         template<typename sink_t> requires std::io::byte_sink<sink_t>
         fn render(this, mut sink_t& output, mut usize& total) -> void | std::io::write_failure {
             write_format_text(@output, string_view(this.data, this.length), @total) ?? void;
+        }
+
+        template<typename sink_t> requires std::io::readonly_byte_sink<sink_t>
+        fn render(this, sink_t& output, mut usize& total) -> void | std::io::write_failure {
+            write_format_text(output, string_view(this.data, this.length), @total) ?? void;
         }
 
       private:
@@ -85,6 +117,12 @@ namespace std {
         fn render(this, mut sink_t& output, mut usize& total) -> void | std::io::write_failure {
             decimal_text text = std::format(this.value);
             write_format_text(@output, text.view(), @total) ?? void;
+        }
+
+        template<typename sink_t> requires std::io::readonly_byte_sink<sink_t>
+        fn render(this, sink_t& output, mut usize& total) -> void | std::io::write_failure {
+            decimal_text text = std::format(this.value);
+            write_format_text(output, text.view(), @total) ?? void;
         }
 
       private:
@@ -107,6 +145,15 @@ namespace std {
             }
         }
 
+        template<typename sink_t> requires std::io::readonly_byte_sink<sink_t>
+        fn render(this, sink_t& output, mut usize& total) -> void | std::io::write_failure {
+            if (this.value) {
+                write_format_text(output, "true", @total) ?? void;
+            } else {
+                write_format_text(output, "false", @total) ?? void;
+            }
+        }
+
       private:
         bool value;
     }
@@ -124,6 +171,12 @@ namespace std {
         fn render(this, mut sink_t& output, mut usize& total) -> void | std::io::write_failure {
             this.left.render(@output, @total) ?? void;
             this.right.render(@output, @total) ?? void;
+        }
+
+        template<typename sink_t> requires std::io::readonly_byte_sink<sink_t>
+        fn render(this, sink_t& output, mut usize& total) -> void | std::io::write_failure {
+            this.left.render(output, @total) ?? void;
+            this.right.render(output, @total) ?? void;
         }
 
       private:

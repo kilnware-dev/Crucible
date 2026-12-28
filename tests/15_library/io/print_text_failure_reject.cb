@@ -1,8 +1,8 @@
 include <std>;
 import <std::io>;
-import <std::formatting>;
+import <std::string_view>;
 
 fn main(i32 argc, char** argv) -> i32 {
-    std::print(std::out, f"text");
+    std::print_text(std::out, "text");
     return 0;
 }

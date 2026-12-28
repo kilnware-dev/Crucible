@@ -28,8 +28,8 @@ namespace std {
     meta const u32 native_file_truncate_existing = 5;
     meta const u32 native_file_attribute_normal = 128;
     meta const u32 native_file_begin = 0;
-    meta const u32 native_standard_output_handle = 0xfffffff5;
-    meta const u32 native_standard_error_handle = 0xfffffff4;
+    export meta const u32 native_standard_output_selector = 0xfffffff5;
+    export meta const u32 native_standard_error_selector = 0xfffffff4;
     meta const u32 native_error_file_not_found = 2;
     meta const u32 native_error_path_not_found = 3;
     meta const u32 native_error_too_many_open_files = 4;
@@ -235,35 +235,19 @@ namespace std {
         };
     }
 
-    // Standard streams are borrowed from the process, never closed here.
-    // Redirection preserves the original bytes. Windows console rendering
-    // remains dependent on its active output code page.
-    export class native_console_sink {
-      public:
-        fn native_console_sink(bool diagnostic) : this.code = 0 {
-            u32 designation = native_standard_output_handle;
-            if (diagnostic) { designation = native_standard_error_handle; }
-            this.handle = win32::GetStdHandle(designation);
-            if ((usize)this.handle == usize::max) {
-                this.code = (u32)win32::GetLastError();
-                this.handle = nullptr;
-            }
+    // Borrow the current process standard handle for every actual write.
+    // Redirection preserves bytes and the writer never owns or closes it.
+    export fn write_native_console(u32 selector, void* buffer, usize count) -> usize | std::io::write_failure {
+        if (count == 0) { return (usize)0; }
+        mut void* handle = win32::GetStdHandle(selector);
+        if ((usize)handle == usize::max) {
+            u32 code = (u32)win32::GetLastError();
+            return std::io::write_failure(native_output_failure_kind(code), code, 0);
         }
-
-        fn write_bytes(mut this, void* buffer, usize count) -> usize | std::io::write_failure {
-            if (count == 0) { return (usize)0; }
-            if (this.handle == nullptr) {
-                if (this.code != 0) {
-                    return std::io::write_failure(native_output_failure_kind(this.code), this.code, 0);
-                }
-                return std::io::write_failure(std::io::write_failure_kind::unavailable, 0, 0);
-            }
-            return transfer_native_write(this.handle, buffer, count) ?? usize;
+        if (handle == nullptr) {
+            return std::io::write_failure(std::io::write_failure_kind::unavailable, 0, 0);
         }
-
-      private:
-        mut void* handle;
-        u32 code;
+        return transfer_native_write(handle, buffer, count) ?? usize;
     }
 
     export fn seek_native_file(mut void* handle, usize offset, string_view resource) ! not_found | permission_denied | interrupted | resource_exhausted | error | allocation_failure | overflow {
