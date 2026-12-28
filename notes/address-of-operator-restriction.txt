@@ -1,0 +1,26 @@
+Unary address-of operator declarations
+=====================================
+
+User rule: address-of (&expression) cannot be overloaded. Binary bitwise
+AND (left & right) remains overloadable under its existing rules; std
+bitfield traits and the scoped enum bitfield witness rely on that form.
+
+The prior parser accepted any member operator& declarator, including
+zero, one, or three written parameters. Unary member forms checked
+successfully despite unary expression lowering never selecting them.
+The existing free operator arity check already rejected one operand
+later during AST construction. Reject non-binary operator& declarators
+at the common parser declaration entry. The explicit receiver counts
+as one parameter. Ordinary unary address-of expressions, references,
+and binary operations are unchanged. No general pack/arity semantics
+or specification text is changed in this slice.
+
+Focused verification: compiled the modified parser and recursive
+descent regression against the exact frozen 02f05f6 shared lexer/core
+objects with system C++23 and Catch2. All 2296 assertions passed,
+including the existing operator&() rejection and new member/free,
+deleted, template, and positive binary/address-of parser cases.
+
+Full compilation-session regression and runtime address/bitfield
+witnesses are pending until the single shared LLVM22 build completes.
+This isolated work must not enter the frozen Windows release candidate.

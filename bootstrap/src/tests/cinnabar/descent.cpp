@@ -39,6 +39,10 @@ TEST_CASE("Recursive descent regression") {
         "class C { fn operator *(auto this) -> auto(this) i32& { return this.value; } i32 value; }",
         "class C { fn operator ->(this) -> C* { return this.ptr; } C* ptr; }",
         "class C { fn operator *(this) -> i32 { return 1; } fn operator *(this, i32 factor) -> i32 { return factor; } }",
+        "class C { fn operator&(this, i32 mask) -> i32 { return mask; } }",
+        "class C; fn operator&(C left, C right) -> C;",
+        "fn f(C& value) -> C* { return &value; }",
+        "fn f(i32 left, i32 right) -> i32 { return left & right; }",
         "class Proxy { fn operator ->(this) -> C& { return this.value; } C value; }",
         "class C { fn operator ->(auto this) -> auto(this) C* ! Missing { return this.ptr; } C* ptr; }",
         "fn f(mut i32& source) -> auto(source) i32& { auto(source) i32 local = 1; return source; }",
@@ -108,6 +112,23 @@ TEST_CASE("Recursive descent regression") {
     }) {
         auto result = parse(source);
         check(result.roots.empty() && result.failure && !result.failure->detail.empty(), source);
+    }
+    for (const auto* source : {
+        "class C { fn operator&() {} }",
+        "class C { fn operator&(this) -> i32 { return 1; } }",
+        "class C { fn operator&(mut this) -> i32 { return 1; } }",
+        "class C { fn operator&(C value) -> i32 { return 1; } }",
+        "class C { fn operator&(this, i32 first, i32 second) -> i32 { return first; } }",
+        "class C { delete fn operator&(this); }",
+        "class C; fn operator&(C value) -> i32;",
+        "class C; fn operator&(C value) -> i32 { return 1; }",
+        "template<typename T> fn operator&(T value) -> i32 { return 1; }"
+    }) {
+        auto result = parse(source);
+        INFO(source);
+        REQUIRE(result.roots.empty());
+        REQUIRE(result.failure);
+        CHECK(result.failure->detail.find("unary address-of cannot be overloaded") != std::string::npos);
     }
     for (const auto* source : {
         "meta const u32 u32 = 7;",

@@ -946,3 +946,43 @@ TEST_CASE("Explicit Linux linking fails closed without a provisioned target CRT"
     settings.linux_link->crt_directory.clear();
     REQUIRE_THROWS_AS(session.open_project(settings), std::invalid_argument);
 }
+
+TEST_CASE("Address-of cannot be overloaded but binary bitwise and remains valid") {
+    using namespace driver;
+    TempProject fixture;
+    const auto entry = fixture.dir / "main.cb";
+    const auto output = fixture.dir / "invalid";
+    CompilationSession session(&backend::compile);
+    session.open_project(ProjectSettings{.entry = entry});
+    for (const std::string declaration : {
+        "class C { fn operator&() {} }",
+        "class C { public: fn operator&(this) -> i32 { return 1; } }",
+        "class C { public: fn operator&(mut this) -> i32 { return 1; } }",
+        "class C {} fn operator&(C value) -> i32 { return 1; }",
+        "class C; fn operator&(C value) -> i32;"
+    }) {
+        session.update_document(entry, declaration + " fn main(i32 argc, char** argv) -> i32 { return 0; }");
+        const auto result = session.compile(CompileRequest{
+            .artifact = backend::ArtifactKind::executable, .output = output,
+            .validate_intermediate = true});
+        INFO(declaration << ": " << result.structured_diagnostics);
+        REQUIRE(result.status == CompilationStatus::diagnostics_error);
+        REQUIRE(result.structured_diagnostics.find("unary address-of cannot be overloaded") != std::string::npos);
+        REQUIRE_FALSE(result.artifact);
+        REQUIRE_FALSE(std::filesystem::exists(output));
+    }
+
+    session.update_document(entry,
+        "class C { public: i32 bits; fn C(i32 value) : this.bits = value {} "
+        "fn operator&(this, i32 mask) -> i32 { return this.bits & mask; } }\n"
+        "enum class Flags : i32 { First, Second } "
+        "fn operator&(Flags left, Flags right) -> Flags { return (Flags)((i32)left & (i32)right); }\n"
+        "fn identity(i32 number) -> i32 { return number; }\n"
+        "fn main(i32 argc, char** argv) -> i32 { C value(7); C* pointer = &value; "
+        "(fn(i32) -> i32)* call = &identity; "
+        "if ((value & 3) != 3 || pointer->bits != 7 || call(0) != 0) { return 1; } "
+        "if ((Flags::First & Flags::Second) != (Flags)0) { return 2; } return 0; }");
+    const auto valid = session.compile(CompileRequest{.validate_intermediate = true});
+    INFO(valid.structured_diagnostics);
+    REQUIRE(valid.status == CompilationStatus::success);
+}

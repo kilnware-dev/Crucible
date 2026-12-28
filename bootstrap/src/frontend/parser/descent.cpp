@@ -876,6 +876,7 @@ class descent {
         context_scope where(*this, "function declaration");
         std::vector<ID> p; if (templ) p.push_back(templ);
         p.push_back(take(K::kw_fn)); Rule rule = L::function; bool call_operator = false;
+        K operator_spelling = K::none;
         if (member && peek() == K::punc_tilde) { rule = L::destructor_function; p.push_back(take(K::punc_tilde)); p.push_back(take(K::identifier)); }
         else if (peek() == K::kw_operator) {
             rule = L::operator_function; p.push_back(take(K::kw_operator)); auto op = peek();
@@ -890,6 +891,7 @@ class descent {
                     fail({}, "unsupported operator overload");
                 if (!member && !is(op, {K::punc_ampersand, K::punc_pipe, K::punc_caret, K::punc_tilde}))
                     fail({}, "this free operator overload is not implemented");
+                operator_spelling = op;
                 p.push_back(take(op));
                 if (op == K::punc_lparen || op == K::punc_lbracket) { call_operator = op == K::punc_lparen; p.push_back(take(call_operator?K::punc_rparen:K::punc_rbracket)); }
             }
@@ -897,7 +899,13 @@ class descent {
             auto name = qualified(L::qualified_name);
             p.push_back(templ && peek() == K::punc_lchevron ? template_name(name) : name);
         }
-        p.push_back(take(K::punc_lparen)); p.push_back(parameters()); p.push_back(take(K::punc_rparen));
+        p.push_back(take(K::punc_lparen));
+        const auto operands = parameters();
+        if (operator_spelling == K::punc_ampersand && result.tree.get(operands).child_count != 2) {
+            fail({}, "operator & is only overloadable as a binary bitwise operator; unary address-of cannot be overloaded");
+        }
+        p.push_back(operands);
+        p.push_back(take(K::punc_rparen));
         if (member && !declaration_only && peek() == K::punc_equal) {
             p.push_back(take(K::punc_equal)); p.push_back(take(peek() == K::kw_default?K::kw_default:K::kw_delete)); p.push_back(take(K::punc_semicolon)); return make(L::deleted_function, p);
         }
