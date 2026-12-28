@@ -1,0 +1,8 @@
+meta inline fn q""(char* source) -> var {
+    source = #slice(source, 0, 0);
+    return #literal(#length(source));
+}
+fn main(i32 argc, char** argv) -> i32 {
+    discard q"";
+    return 0;
+}

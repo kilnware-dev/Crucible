@@ -1,0 +1,9 @@
+meta inline fn q""(char* source) -> var {
+    const usize value = 1;
+    value = 2;
+    return #literal(value);
+}
+fn main(i32 argc, char** argv) -> i32 {
+    discard q"";
+    return 0;
+}

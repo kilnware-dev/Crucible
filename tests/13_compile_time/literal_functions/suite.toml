@@ -17,3 +17,33 @@ reject = { code = "CAT1006", message = "literal meta function: meta identifier r
 basis = "implementation"
 source = "runtime_intrinsic.cb"
 reject = { code = "CAT1006", message = "meta intrinsic requires compile-time literal function execution" }
+
+[expanded_occurrence_budget]
+basis = "implementation"
+source = "expanded_occurrence_budget.cb"
+reject = { code = "CAT1006", message = "literal meta function: literal meta emitted expression occurrence budget exceeded" }
+
+[readonly_increment]
+basis = "implementation"
+source = "readonly_increment.cb"
+reject = { code = "CAT1006", message = "literal meta function: cannot modify readonly meta local" }
+
+[readonly_assignment]
+basis = "implementation"
+source = "readonly_assignment.cb"
+reject = { code = "CAT1006", message = "literal meta function: cannot modify readonly meta local" }
+
+[shared_text]
+basis = "implementation"
+source = "shared_text.cb"
+run = { exit = 0 }
+
+[readonly_parameter]
+basis = "implementation"
+source = "readonly_parameter.cb"
+reject = { code = "CAT1006", message = "literal meta function: cannot modify readonly meta local" }
+
+[text_creation_budget]
+basis = "implementation"
+source = "text_creation_budget.cb"
+reject = { code = "CAT1006", message = "literal meta function: literal meta text budget exceeded" }

@@ -1,0 +1,13 @@
+meta inline fn q""(char* source) -> var {
+    var text = #slice(source, 0, #length(source));
+    usize index = 0;
+    while (index < 10000) {
+        text = #slice(source, 0, #length(source));
+        ++index;
+    }
+    return #literal(#length(text));
+}
+fn main(i32 argc, char** argv) -> i32 {
+    discard q"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    return 0;
+}

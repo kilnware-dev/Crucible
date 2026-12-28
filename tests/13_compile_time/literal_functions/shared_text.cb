@@ -1,0 +1,16 @@
+meta inline fn q""(char* source) -> var {
+    const usize size = #length(source);
+    usize count = 0;
+    usize index = 0;
+    while (index < 10000) {
+        if (source[index % size] == 'a') { ++count; }
+        ++index;
+    }
+    return #literal(count);
+}
+fn main(i32 argc, char** argv) -> i32 {
+    if (q"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" != 10000) {
+        return 1;
+    }
+    return 0;
+}

@@ -37,3 +37,21 @@ Focused existing parser/rich-CBI tests passed 2340 assertions in 5 cases.
 The direct standard-library fixture uses `include <std>; import <std>;` and
 `std::println(std::out, f"Value: {value}")`, with explicit returned-failure
 handling. Its expected output is exactly `Value: 42\n`.
+
+Pre-release review tightened the resource contract: repeated use of one
+emitted handle counts every expanded occurrence, not merely unique AST nodes.
+The parent call is rejected before insertion above 4096 occurrences. Immutable
+meta text uses shared backing storage; only actual text creation, slicing and
+emission consume the byte budget. Explicit const locals retain readonly
+assignment and increment semantics. The regression fixtures exercise repeated
+handle expansion, both readonly mutation forms, and repeated scanning of one
+text value without recharging immutable references.
+The input parameter is readonly as well. The final limits are 200000 interpreter
+steps, 4096 emitted nodes, 4096 expanded occurrences, depth 64, 65536 bytes per
+meta text value and 1048576 bytes of actual text creation/emission. The 10000-read
+shared-text witness passes while repeated newly allocated slices reject.
+
+Hardened Linux verification: one changed C++ object and two relinks; 10/10 generic
+literal cases, 92/92 runnable library cases (10 platform skips), and the five
+focused parser/rich-CBI cases (2340 assertions) pass. The direct formatted print
+witness passes on this exact hardened binary. Windows verification is separate.

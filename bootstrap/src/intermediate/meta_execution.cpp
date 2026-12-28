@@ -6,6 +6,7 @@
 
 #include <functional>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <variant>
 
@@ -37,20 +38,21 @@ core::Result<frontend::ast::Expression::ID> ast_lowerer::expand_literal_function
     const auto declaration = *selected;
     struct ScopeToken {};
     struct Identifier { IdentifierTable::Symbol name; };
-    struct Emitted { E expression; usize depth; };
-    using MetaValue = std::variant<std::monostate, u64, bool, std::string, ScopeToken, Identifier, Emitted>;
-    struct Binding { IdentifierTable::Symbol name; MetaValue value; };
+    struct Emitted { E expression; usize depth, occurrences; };
+    using Text = std::shared_ptr<const std::string>;
+    using MetaValue = std::variant<std::monostate, u64, bool, Text, ScopeToken, Identifier, Emitted>;
+    struct Binding { IdentifierTable::Symbol name; MetaValue value; bool readonly{}; };
     std::vector<std::vector<Binding>> scopes(1);
-    scopes.back().push_back({declaration.parameter, std::move(*decoded)});
-    usize steps{}, emitted{}, text_bytes{};
+    usize steps{}, emitted{}, text_bytes = decoded->size();
+    scopes.back().push_back({declaration.parameter, std::make_shared<const std::string>(std::move(*decoded)), true});
     const auto fail = [](std::string message) -> void { throw std::runtime_error(std::move(message)); };
     const auto tick = [&]() {
         if (++steps > 200000 || cancellation.stop_requested()) fail("literal meta execution step limit or cancellation");
     };
-    const auto find = [&](IdentifierTable::Symbol name) -> MetaValue& {
+    const auto find = [&](IdentifierTable::Symbol name) -> Binding& {
         for (auto scope = scopes.rbegin(); scope != scopes.rend(); ++scope)
             for (auto binding = scope->rbegin(); binding != scope->rend(); ++binding)
-                if (binding->name == name) return binding->value;
+                if (binding->name == name) return *binding;
         throw std::runtime_error("unknown compile-time local: " + std::string(names.find(name)));
     };
     const auto integer = [&](const MetaValue& value) -> u64 {
@@ -62,7 +64,7 @@ core::Result<frontend::ast::Expression::ID> ast_lowerer::expand_literal_function
         throw std::runtime_error("meta condition requires a Boolean");
     };
     const auto text = [&](const MetaValue& value) -> const std::string& {
-        if (const auto* s = std::get_if<std::string>(&value)) return *s;
+        if (const auto* s = std::get_if<Text>(&value)) return **s;
         throw std::runtime_error("meta expression requires immutable text");
     };
     const auto handle = [&](const MetaValue& value) -> Emitted {
@@ -73,9 +75,17 @@ core::Result<frontend::ast::Expression::ID> ast_lowerer::expand_literal_function
         if (size > 65536 || size > 1'048'576 - text_bytes) fail("literal meta text budget exceeded");
         text_bytes += size;
     };
-    const auto emit = [&](E id, usize depth = 1) -> MetaValue {
-        if (++emitted > 4096 || depth > 64) fail("literal meta emitted expression budget exceeded");
-        return Emitted{id, depth};
+    // Bound the *expanded* expression tree, not merely unique handles. A
+    // meta function can reuse the same child in two argument slots; ordinary
+    // lowering visits both occurrences. Check before allocating the parent.
+    constexpr usize occurrence_limit = 4096;
+    const auto reserve_emission = [&](usize nodes, usize depth, usize occurrences) {
+        if (occurrences > occurrence_limit) fail("literal meta emitted expression occurrence budget exceeded");
+        if (nodes > occurrence_limit - emitted || depth > 64) fail("literal meta emitted expression budget exceeded");
+        emitted += nodes;
+    };
+    const auto emit = [](E id, usize depth = 1, usize occurrences = 1) -> MetaValue {
+        return Emitted{id, depth, occurrences};
     };
     const auto add = [&](u64 a, u64 b) -> u64 {
         if (b > std::numeric_limits<u64>::max() - a) fail("meta integer addition overflow");
@@ -100,10 +110,10 @@ core::Result<frontend::ast::Expression::ID> ast_lowerer::expand_literal_function
         if (id.kind == context.expressions.kind<expr::String>()) {
             auto s = frontend::decode_narrow_string(names.find(context.expressions.get<expr::String>(id).value));
             if (!s) fail("invalid meta narrow string");
-            account_text(s->size()); return std::move(*s);
+            account_text(s->size()); return std::make_shared<const std::string>(std::move(*s));
         }
         if (id.kind == context.expressions.kind<expr::Reference>())
-            return find(context.expressions.get<expr::Reference>(id).name);
+            return find(context.expressions.get<expr::Reference>(id).name).value;
         if (id.kind == context.expressions.kind<expr::Conversion>()) {
             const auto cast = context.expressions.get<expr::Conversion>(id);
             const auto& type = context.types.get(cast.target);
@@ -127,7 +137,9 @@ core::Result<frontend::ast::Expression::ID> ast_lowerer::expand_literal_function
             if (unary.operation == K::punc_exclamation) return !boolean(evaluate(unary.operand));
             if (unary.operation == K::punc_plusplus || unary.operation == K::punc_minusminus) {
                 if (unary.operand.kind != context.expressions.kind<expr::Reference>()) fail("meta increment requires a local");
-                auto& slot = find(context.expressions.get<expr::Reference>(unary.operand).name);
+                auto& binding = find(context.expressions.get<expr::Reference>(unary.operand).name);
+                if (binding.readonly) fail("cannot modify readonly meta local");
+                auto& slot = binding.value;
                 auto before = integer(slot);
                 auto after = unary.operation == K::punc_plusplus ? add(before, 1) : sub(before, 1);
                 slot = after; return unary.postfix ? before : after;
@@ -139,8 +151,10 @@ core::Result<frontend::ast::Expression::ID> ast_lowerer::expand_literal_function
             const auto op = binary.operation;
             if (op == K::punc_equal || op == K::punc_plusequal || op == K::punc_minusequal) {
                 if (binary.left.kind != context.expressions.kind<expr::Reference>()) fail("meta assignment requires a local");
+                auto& binding = find(context.expressions.get<expr::Reference>(binary.left).name);
+                if (binding.readonly) fail("cannot modify readonly meta local");
                 auto value = evaluate(binary.right);
-                auto& destination = find(context.expressions.get<expr::Reference>(binary.left).name);
+                auto& destination = binding.value;
                 if (destination.index() != value.index()) fail("meta assignment changes the local's type");
                 if (op == K::punc_plusequal) value = add(integer(destination), integer(value));
                 if (op == K::punc_minusequal) value = sub(integer(destination), integer(value));
@@ -181,7 +195,7 @@ core::Result<frontend::ast::Expression::ID> ast_lowerer::expand_literal_function
                 arity(3); auto s = evaluate(args[0]); const auto& source = text(s);
                 auto first = integer(evaluate(args[1])), count = integer(evaluate(args[2]));
                 if (first > source.size() || count > source.size() - first) fail("meta text slice out of bounds");
-                account_text(count); return source.substr(first,count);
+                account_text(count); return std::make_shared<const std::string>(source.substr(first,count));
             }
             case K::kw_identifier: {
                 arity(1); auto s = evaluate(args[0]); auto symbol = frontend::identifier_token(text(s), names);
@@ -198,19 +212,24 @@ core::Result<frontend::ast::Expression::ID> ast_lowerer::expand_literal_function
                 auto* binding = lookup_local(build.scopes, build.lookup_scope_floor, identifier->name, LocalLookupMode::read);
                 if (!binding) fail("literal interpolation does not name a visible caller local: " + std::string(names.find(identifier->name)));
                 if (binding->relocated) fail("literal interpolation names a relocated caller local");
+                reserve_emission(1, 1, 1);
                 return emit(context.expressions.emplace<expr::Reference>(expression.span, expr::Reference{identifier->name}));
             }
             case K::kw_literal: {
                 arity(1); auto value = evaluate(args[0]);
-                if (const auto* s = std::get_if<std::string>(&value)) {
-                    account_text(s->size());
-                    return emit(context.expressions.emplace<expr::String>(expression.span, expr::String{.decoded = *s}));
+                if (const auto* s = std::get_if<Text>(&value)) {
+                    account_text((*s)->size()); reserve_emission(1, 1, 1);
+                    return emit(context.expressions.emplace<expr::String>(expression.span, expr::String{.decoded = **s}));
                 }
-                if (const auto* b = std::get_if<bool>(&value))
+                if (const auto* b = std::get_if<bool>(&value)) {
+                    reserve_emission(1, 1, 1);
                     return emit(context.expressions.emplace<expr::Boolean>(expression.span, expr::Boolean{*b}));
-                E operand = context.expressions.emplace<expr::Integer>(expression.span, expr::Integer{names.intern(std::to_string(integer(value)))});
+                }
+                const auto n = integer(value);
+                reserve_emission(2, 2, 2);
+                E operand = context.expressions.emplace<expr::Integer>(expression.span, expr::Integer{names.intern(std::to_string(n))});
                 return emit(context.expressions.emplace<expr::Conversion>(expression.span,
-                    expr::Conversion{context.types.builtin_id(K::kw_usize), operand, expr::ConversionKind::Explicit}));
+                    expr::Conversion{context.types.builtin_id(K::kw_usize), operand, expr::ConversionKind::Explicit}), 2, 2);
             }
             case K::kw_call: {
                 if (args.empty() || args.front().kind != context.expressions.kind<expr::Reference>()) fail("meta call requires a statically named function");
@@ -220,13 +239,17 @@ core::Result<frontend::ast::Expression::ID> ast_lowerer::expand_literal_function
                 call.source_name = spelling.find("::") == std::string::npos ? names.intern(declaration.scope + spelling) : name;
                 if (spelling.find("::") == std::string::npos) { call.unqualified_name = name; call.lookup_scope = declaration.scope; }
                 call.lookup_span = id.span;
-                usize depth = 1;
+                usize depth = 1, occurrences = 1;
                 for (usize i=1; i<args.size(); ++i) {
                     const auto h = handle(evaluate(args[i]));
+                    if (h.occurrences > occurrence_limit - occurrences)
+                        fail("literal meta emitted expression occurrence budget exceeded");
+                    occurrences += h.occurrences;
                     if (h.depth >= depth) depth = h.depth + 1;
                     call.arguments.push_back(h.expression);
                 }
-                return emit(context.expressions.emplace<expr::Call>(expression.span, std::move(call)), depth);
+                reserve_emission(1, depth, occurrences);
+                return emit(context.expressions.emplace<expr::Call>(expression.span, std::move(call)), depth, occurrences);
             }
             case K::kw_error: { arity(1); auto s = evaluate(args[0]); fail(text(s)); break; }
             default: fail("unsupported meta intrinsic");
@@ -249,16 +272,22 @@ core::Result<frontend::ast::Expression::ID> ast_lowerer::expand_literal_function
             if (!variable.initializer.index || variable.has_constructor_initializer || variable.shared || variable.thread_local_storage)
                 fail("meta local requires a simple initializer");
             auto value = evaluate(variable.initializer);
+            bool readonly = false;
             if (variable.type) {
+                if (const auto* syntax = type_syntax(variable.type)) {
+                    if (syntax->qualifier != K::none && syntax->qualifier != K::kw_const)
+                        fail("unsupported explicit meta local qualifier");
+                    readonly = syntax->qualifier == K::kw_const;
+                }
                 auto type = resolve_body_type(build, variable.type, id.span);
                 if (!type) fail("unsupported explicit meta local type");
                 const bool valid = (*type == builtin_type(K::kw_usize) && std::holds_alternative<u64>(value)) ||
                     (*type == builtin_type(K::kw_bool) && std::holds_alternative<bool>(value)) ||
-                    (*type == builtin_type(K::kw_char,1) && std::holds_alternative<std::string>(value));
+                    (*type == builtin_type(K::kw_char,1) && std::holds_alternative<Text>(value));
                 if (!valid) fail("meta local initializer has an unsupported or mismatched type");
             }
             for (const auto& binding : scopes.back()) if (binding.name == variable.name) fail("duplicate meta local");
-            scopes.back().push_back({variable.name, std::move(value)}); return std::nullopt;
+            scopes.back().push_back({variable.name, std::move(value), readonly}); return std::nullopt;
         }
         if (id.kind == context.statements.kind<stmt::Expression>()) {
             evaluate(context.statements.get<stmt::Expression>(id).expression); return std::nullopt;

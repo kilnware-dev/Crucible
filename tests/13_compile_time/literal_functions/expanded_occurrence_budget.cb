@@ -1,0 +1,14 @@
+fn add(usize a, usize b) -> usize { return a + b; }
+meta inline fn q""(char* source) -> var {
+    var result = #literal(1);
+    usize count = 0;
+    while (count < 40) {
+        result = #call(add, result, result);
+        ++count;
+    }
+    return result;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    discard q"";
+    return 0;
+}
