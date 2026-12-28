@@ -1,5 +1,6 @@
 include <std>;
 import <std::io>;
+import <std::string_view>;
 import <std::bytes>;
 import <std::numbers>;
 
@@ -37,7 +38,8 @@ class scripted_sink {
                 return std::io::write_failure(std::io::write_failure_kind::native_error, 77, 1);
             }
         }
-        usize transferred = length < 2 ? length : 2;
+        usize transferred = length;
+        if (transferred > 2) { transferred = 2; }
         std::bytes::copy((mut void*)&this.captured[this.count], buffer, transferred);
         this.count += transferred;
         return transferred;

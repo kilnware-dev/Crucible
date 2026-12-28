@@ -1,4 +1,4 @@
-Portable explicit-destination output (WIP)
+Portable explicit-destination output
 =========================================
 
 This slice provides std::print/std::println with an explicit destination,
@@ -28,11 +28,32 @@ handles returned reporting failures without recursively writing another
 diagnostic to the failed stream. Read-only grep of known Cinnabar, Rutile,
 RTSL and Amalgam main/current checkpoint code found no old print callers.
 
-Tests staged: portable exact bytes/newline/stderr/embedded NUL/UTF-8,
-deterministic short/zero/invalid/partial/newline sink outcomes, explicit
-destination and unhandled-failure negative cases, Windows byte-only file
-negative and print-to-file positive, migrated lexer diagnostic witness.
-All are UNVERIFIED until a suitable compiler is available. Preserve this
-isolated WIP before building; do not merge or publish to main. Existing
-print proof guarantee/spec text still names prior API and raised outcomes;
-coordinate the narrow specification/proof clarification after API tests.
+Verification of WIP e5f8001 with the shared exact 66f56fe compiler:
+- First Linux IO suite: nine pass, one fixture failed to import the
+  string-view conversion. After adding that import and replacing the
+  fixture's unsupported conditional expression with a braced cap, the
+  complete IO suite passed 10/10 applicable tests (9 Windows skips).
+  Exact bytes/newline/stderr/embedded NUL/UTF-8, deterministic short/
+  zero/invalid/partial/newline sink outcomes and explicit-destination/
+  unhandled-failure compile-negative cases all pass.
+- Self-hosted lexer suite: five tests passed; the driver fixture had
+  not directly registered the current std target, falling back to baseline
+  std. Added explicit include <std>; corrected driver witness passes too.
+  All six self-hosted lexer cases pass.
+- Actual isolated root manifest check and native build of crucible pass;
+  linux_cli.py passes Unicode, chunk boundaries, embedded NUL, errno and
+  command-line flags. Ad hoc stdout and stderr writes to /dev/full both
+  exit 2 with no alternate-stream or recursive failure report.
+- True Windows foreign-target build cannot reach source analysis: current
+  compiler rejects cross-target Cinnabar library dependencies (CAT1007).
+  Windows-selected source semantic checks with host triple and interface-
+  only placeholders for unavailable SDK link dependencies: print, print_file,
+  print_progress and legacy file check successfully; file_text_reject gives
+  CAT1006 (write takes two arguments and no text overload). This is not a
+  Windows COFF/link/runtime verification.
+
+No main or installed compiler change. Existing print proof guarantee/spec
+text still names the prior API and raised outcomes; coordinate the narrow
+specification/proof clarification after this verified API review. Linux
+built-in filesystem and eventual specialized formatting remain future
+work.

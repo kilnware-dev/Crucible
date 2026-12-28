@@ -1,1 +1,2 @@
+include <std>;
 include "../../../src/main.cb";
