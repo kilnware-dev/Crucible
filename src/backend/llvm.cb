@@ -27,7 +27,7 @@ class llvm_operand {
     usize register;
     i128 constant;
 
-    fn llvm_operand(frontend::semantic_type type, usize register, i128 constant = 0)
+    fn llvm_operand(frontend::semantic_type type, usize register, i128 constant)
         : this.type = type, this.register = register, this.constant = constant {}
 }
 
@@ -269,7 +269,7 @@ class llvm_emitter {
 
     fn value(mut this, frontend::semantic_type type) -> llvm_operand {
         ++this.register_index;
-        return llvm_operand(type, this.register_index);
+        return llvm_operand(type, this.register_index, 0);
     }
 
     fn new_block(mut this) -> usize {
@@ -377,7 +377,7 @@ class llvm_emitter {
             if (function.result != frontend::semantic_type::void_value) {
                 return this.problem(llvm_emission_error_kind::internal_state, function.body.value());
             }
-            llvm_operand nothing(frontend::semantic_type::void_value, 0);
+            llvm_operand nothing(frontend::semantic_type::void_value, 0, 0);
             @this.returned(nothing) ?? void;
         }
         @this.text("}\n") ?? void;
@@ -519,7 +519,7 @@ class llvm_emitter {
             @this.operand(actual) ?? void;
         }
         @this.text(")\n") ?? void;
-        return llvm_operand(function.result, register);
+        return llvm_operand(function.result, register, 0);
     }
 
     fn prefix(mut this, usize id) -> llvm_value {
@@ -527,7 +527,7 @@ class llvm_emitter {
         llvm_operand operand = @this.expression(this.child(id, 0)) ?? llvm_operand;
         if (op == frontend::token_kind::punc_plus) { return $operand; }
         if (op == frontend::token_kind::punc_minus) {
-            llvm_operand zero(operand.type, 0);
+            llvm_operand zero(operand.type, 0, 0);
             return @this.binary_value(frontend::token_kind::punc_minus, zero, operand, operand.type);
         }
         if (op == frontend::token_kind::punc_exclamation) {
@@ -604,7 +604,7 @@ class llvm_emitter {
             llvm_operand value = @this.expression(initializer) ?? llvm_operand;
             return @this.store_binding(binding, value);
         }
-        llvm_operand zero(this.info(id).type, 0);
+        llvm_operand zero(this.info(id).type, 0, 0);
         return @this.store_binding(binding, zero);
     }
 
@@ -672,7 +672,7 @@ class llvm_emitter {
         if (kind == frontend::syntax_kind::return_statement) {
             usize operand = this.child(id, 0);
             if (operand == 0) {
-                llvm_operand value(frontend::semantic_type::void_value, 0);
+                llvm_operand value(frontend::semantic_type::void_value, 0, 0);
                 return @this.returned(value);
             }
             llvm_operand value = @this.expression(operand) ?? llvm_operand;

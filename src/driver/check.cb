@@ -174,8 +174,8 @@ fn write_llvm(
     frontend::checked_program& program
 ) -> i32 {
     emit_llvm(program) ?? {
-        case std::string module:
-            std::print_text(std::out, std::string_view(module)) ?? { case void: yield; default: return 2; };
+        case std::string ir:
+            std::print_text(std::out, std::string_view(ir)) ?? { case void: yield; default: return 2; };
             return 0;
         case llvm_emission_error failure:
             std::string_view category = "internal LLVM emission error";

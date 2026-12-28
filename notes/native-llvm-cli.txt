@@ -1,4 +1,4 @@
-Native LLVM emission CLI (unverified checkpoint)
+Native LLVM emission CLI
 
 The self-hosted compiler can request a complete textual LLVM module for the
 closed checked executable subset:
@@ -39,5 +39,15 @@ with different argc. The witness includes recursion, forward calls, mutable
 shadowing/default locals, signed/unsigned narrow operators, nested logical
 CFG and an infinite function that must not run through short-circuit RHS.
 It also verifies deterministic bytes and invalid/unsupported blank stdout.
-Prior --check/--lex process proofs remain applicable. Source and proof
-are currently unbuilt and unrun; this is a WIP, not a verified release.
+The exact Linux bootstrap at 28a7db56 and matching providers built the
+actual root cinnabar.yaml target crucible without a C++ rebuild. Two
+source compatibility corrections were necessary: use a non-keyword local
+name, and pass all three operand constructor arguments explicitly. The
+resulting native executable SHA256 is
+d39d0cd1ca5b57c12c5504309dc7e3999de9bc17b6c6b4406834985d8c713fbf.
+All three actual Linux process proofs passed: selfhost_checker/llvm_cli.py,
+selfhost_checker/cli.py and selfhost_lexer/linux_cli.py. LLVM 22.1.8 assembled,
+verified and emitted the object; the host linker produced a real executable
+that returned 42 with no extra argument and 43 with one. Both existing CLI
+modes preserve their diagnostics except the intentional mode-help update.
+Native Windows execution remains unverified.
