@@ -20,9 +20,8 @@ with tempfile.TemporaryDirectory() as directory:
                              b'134 5008 1 0 )\n131 5010 1 0 {\n132 5011 1 0 }\n'
                              b'0 5013 0 0 \n'), result.stdout
     # The first available descriptor may be zero: it is not the closed sentinel.
-    with open(os.devnull, "rb") as unused:
-        result = subprocess.run([executable, b"--lex", path], stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, preexec_fn=lambda: os.close(0))
+    result = subprocess.run([executable, b"--lex", path], stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, preexec_fn=lambda: os.close(0))
     assert result.returncode == 0 and result.stderr == b'', result
     assert result.stdout.startswith(b"32 5000 2 0 fn\n"), result.stdout
     Path(os.fsdecode(path)).write_bytes(b' \r\n\t\0')

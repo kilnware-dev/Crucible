@@ -47,7 +47,7 @@ fn exercise() -> i32 !
     @moved.read(&result[0], 1) ?? {
         case usize: return 8;
         case std::error failure:
-            if (std::string_view(failure.message) != "Read 'portable-é-file.tmp': file is closed") { return 9; }
+            if (!(std::string_view(failure.message) == "Read 'portable-é-file.tmp': file is closed")) { return 9; }
             yield;
         default: return 10;
     };
@@ -74,7 +74,7 @@ fn invalid_paths() -> i32 {
     std::string_view path(&bytes[0], 2);
     std::fs::file<std::fs::mode::read> bad(path) ?? {
         case std::invalid_path failure:
-            if (std::string_view(failure.reason) != "invalid UTF-8" || std::string_view(failure.resource) != path) { return 14; }
+            if (!(std::string_view(failure.reason) == "invalid UTF-8") || !(std::string_view(failure.resource) == path)) { return 14; }
             return 0;
         default: return 15;
     };
@@ -85,7 +85,7 @@ fn embedded_zero() -> i32 {
     std::string_view path("a\0b", 3);
     std::fs::file<std::fs::mode::read> bad(path) ?? {
         case std::invalid_path failure:
-            if (std::string_view(failure.reason) != "embedded zero" || std::string_view(failure.resource) != path) { return 17; }
+            if (!(std::string_view(failure.reason) == "embedded zero") || !(std::string_view(failure.resource) == path)) { return 17; }
             return 0;
         default: return 18;
     };
@@ -95,7 +95,7 @@ fn embedded_zero() -> i32 {
 fn missing() -> i32 {
     std::fs::file<std::fs::mode::read> absent("portable-file-does-not-exist.tmp") ?? {
         case std::not_found failure:
-            if (std::string_view(failure.resource) != "portable-file-does-not-exist.tmp") { return 20; }
+            if (!(std::string_view(failure.resource) == "portable-file-does-not-exist.tmp")) { return 20; }
             return 0;
         default: return 21;
     };
