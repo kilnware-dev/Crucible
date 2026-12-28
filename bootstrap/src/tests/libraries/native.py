@@ -202,42 +202,58 @@ if os.name == "nt":
             assert result.returncode == 42, (consumer, result.returncode, result.stdout, result.stderr)
         print("PASS Windows DLL exports, implicit linking, explicit typed address lookup and flat publication")
 
-# The executable target itself must define main (prov:executable-main-signature).
-# An archive can still supply an ordinary native helper that calls an
-# application-defined callback. Test both native-only archives and archives
-# with rich module interfaces.
+# The executable can obtain its validated native entry from a linked static
+# archive. Both a native-only archive and a rich CBI archive must work without
+# defining an application-side main.
 for rich in (False, True):
     with tempfile.TemporaryDirectory(prefix="crucible-library-main-") as name:
         root = pathlib.Path(name)
-        entry = 'extern "C" fn amalgam_main() -> i32; fn main(i32 argc, char** argv) -> i32 { return amalgam_main(); }'
+        entry = 'extern "C" fn amalgam_entry(i32 argc, char** argv) -> i32; fn main(i32 argc, char** argv) -> i32 { return amalgam_entry(argc, argv); }'
         if rich:
             entry += ' module startup { include "marker.cb"; import "marker.cb"; }'
             (root / "marker.cb").write_text('export class Marker {}')
         (root / "startup.cb").write_text(entry)
-        app = 'extern "C" fn amalgam_main() -> i32 { return 37; }'
+        app = 'extern "C" fn amalgam_entry(i32 argc, char** argv) -> i32 { return 36 + argc; }'
         if rich:
             app = 'include <startup>; import <startup>; ' + app
         (root / "app.cb").write_text(app)
         (root / "cinnabar.yaml").write_text(
             'version: "2026.12"\ndefault_target: app\ntargets:\n  startup:\n    type: static\n    entry: startup.cb\n'
             '  app:\n    entry: app.cb\n    link-targets:\n      - startup\n')
+        result = run_process([str(exe), "--batch", "build", str(root / "cinnabar.yaml"), "app"],
+                             cwd=root, capture_output=True, timeout=30)
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        output = root / ".build/debug"
+        archive = output / ("startup.lib" if os.name == "nt" else "startup.a")
+        assert archive.is_file()
+        executable = output / ("app.exe" if os.name == "nt" else "app")
+        launched = run_process([str(executable)], cwd=root, capture_output=True, timeout=30)
+        assert launched.returncode == 37, launched
+
+        # A local main must not shadow a linked entry.
+        (root / "app.cb").write_text(app + ' fn main(i32 argc, char** argv) -> i32 { return 0; }')
+        rejected = run_process([str(exe), "--batch", "check", str(root / "cinnabar.yaml"), "app"],
+                               cwd=root, capture_output=True, timeout=30)
+        assert rejected.returncode == 1 and b"multiple definitions of executable entry point" in rejected.stdout, rejected
+
+        # A regular archive and external callback declaration are not proof
+        # of an entry. Preserve the existing semantic diagnostic.
+        (root / "app.cb").write_text(app)
+        (root / "startup.cb").write_text(entry.replace(
+            'fn main(i32 argc, char** argv) -> i32', 'extern "C" fn startup_dispatch(i32 argc, char** argv) -> i32'))
         rejected = run_process([str(exe), "--batch", "check", str(root / "cinnabar.yaml"), "app"],
                                cwd=root, capture_output=True, timeout=30)
         assert rejected.returncode == 1 and b"error CAT1006: executable target must define main" in rejected.stdout, rejected
-        output = root / ".build/debug"
-        archive = output / ("startup.lib" if os.name == "nt" else "startup.a")
-        assert archive.is_file(), "native dependency must have built successfully"
-        assert not (output / ("app.exe" if os.name == "nt" else "app")).exists()
-        # Replace the archive's main with a regular native entry helper. The
-        # executable-owned main calls it; it resolves the callback in the app.
-        entry = entry.replace('fn main(i32 argc, char** argv) -> i32', 'extern "C" fn startup_dispatch() -> i32')
-        (root / "startup.cb").write_text(entry)
-        app += ' extern "C" fn startup_dispatch() -> i32; fn main(i32 argc, char** argv) -> i32 { return startup_dispatch(); }'
-        (root / "app.cb").write_text(app)
-        result = run_shell([str(exe)], cwd=root, input="build app\nrun --inline app\nexit\n",
-                                capture_output=True, text=True, timeout=30)
-        assert result.returncode == 0 and "Process exited with code 37\n" in result.stdout, (result.stdout, result.stderr)
-        print("PASS executable-owned main and static library callback", rich)
+
+        # A Cinnabar-defined static entry obeys the same signature contract
+        # as an application-defined one, before native linking.
+        (root / "startup.cb").write_text(entry.replace(
+            'fn main(i32 argc, char** argv) -> i32 { return amalgam_entry(argc, argv); }',
+            'fn main() -> i32 { return 0; }'))
+        rejected = run_process([str(exe), "--batch", "check", str(root / "cinnabar.yaml"), "app"],
+                               cwd=root, capture_output=True, timeout=30)
+        assert rejected.returncode != 0 and b"executable entry point must be fn main(i32, char**) -> i32" in rejected.stdout, rejected
+        print("PASS static archive supplies validated executable entry", rich)
 
 
 # A raised failure escaping global initialization terminates before main.
