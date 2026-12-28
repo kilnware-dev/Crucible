@@ -27,3 +27,53 @@ proofs = ["dynamic-binding-no-function-body"]
 source = "dynamic/wrong_abi_spelling.cb"
 reject = { code = "CAT1007", message = "unknown foreign ABI" }
 proofs = ["dynamic-binding-unsupported-abi"]
+
+[c_variadic_native_promotions]
+basis = "implementation"
+source = "c_variadic/main.cb"
+run = { exit = 0, stdout = "plain\n-17 255 1.5 1 text\n42\n" }
+
+[c_variadic_rich_interface]
+basis = "implementation"
+source = "c_variadic/interface/imported.cb"
+run = { exit = 0, stdout = "imported -8\n" }
+
+[c_variadic_untyped_argument]
+basis = "implementation"
+source = "c_variadic/untyped.cb"
+reject = { code = "CAT1006", message = "C variadic argument requires a typed supported scalar or object pointer value" }
+
+[c_variadic_wide_argument]
+basis = "implementation"
+source = "c_variadic/unsupported.cb"
+reject = { code = "CAT1006", message = "C variadic argument requires a typed supported scalar or object pointer value" }
+
+[c_variadic_ordinary_function]
+basis = "implementation"
+source = "c_variadic/not_external.cb"
+reject = { code = "CAT1007", message = "C variadic declarations require extern" }
+
+[c_variadic_empty_fixed_parameters]
+basis = "implementation"
+source = "c_variadic/no_fixed.cb"
+reject = { code = "CAT1001", message = "C variadic declaration requires a named fixed parameter" }
+
+[c_variadic_address]
+basis = "implementation"
+source = "c_variadic/address.cb"
+reject = { code = "CAT1006", message = "cannot take the address of a C variadic declaration" }
+
+[c_variadic_native_conflict]
+basis = "implementation"
+source = "c_variadic/conflict.cb"
+reject = { code = "CAT1006", message = "conflicting C variadic native function declaration" }
+
+[c_variadic_wrong_abi]
+basis = "implementation"
+source = "c_variadic/wrong_abi.cb"
+reject = { code = "CAT1007", message = "C variadic declarations require extern" }
+
+[c_variadic_fixed_narrow]
+basis = "implementation"
+source = "c_variadic/fixed_narrow.cb"
+reject = { code = "CAT1006", message = "unsupported fixed C variadic parameter type" }

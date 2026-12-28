@@ -397,6 +397,7 @@ private:
         std::vector<TemplateArgument> arguments;
     };
     std::vector<ExplicitFunctionSpecialization> function_specializations;
+    std::optional<Type> c_variadic_argument_type(Type source, bool promote) const;
     core::Result<std::vector<CandidateMatch>> visible_candidates(frontend::ast::Expression::ID expression,
                                                                   const frontend::ast::expr::Call& call,
                                                                   std::span<const Type> argument_types, std::span<const CallArgument> designations, FunctionBuild* caller = nullptr);

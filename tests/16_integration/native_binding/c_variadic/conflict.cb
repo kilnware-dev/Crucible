@@ -1,0 +1,13 @@
+extern "C" {
+    namespace one {
+        fn printf(char* format, ...) -> discard i32;
+    }
+    namespace two {
+        fn printf(char* format) -> discard i32;
+    }
+}
+fn main(i32 argc, char** argv) -> i32 {
+    one::printf("one");
+    two::printf("two");
+    return 0;
+}

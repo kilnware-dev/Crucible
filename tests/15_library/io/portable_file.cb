@@ -1,0 +1,113 @@
+include <std>;
+import <std::fs>;
+import <std::bitfield>;
+import <std::io>;
+import <std::numbers>;
+import <std::error>;
+import <std::string>;
+import <std::limits>;
+
+fn exercise() -> i32 !
+    std::invalid_path | std::not_found | std::permission_denied | std::interrupted |
+    std::resource_exhausted | std::error | std::allocation_failure | std::overflow {
+    std::string_view path("portable-é-file.tmp");
+    std::byte[3] bytes;
+    bytes[0] = (std::byte)65;
+    bytes[1] = (std::byte)0;
+    bytes[2] = (std::byte)66;
+    {
+        mut std::fs::file<std::fs::mode::write | std::fs::mode::create | std::fs::mode::truncate> output(path);
+        if (@output.write(nullptr, 0) != 0) { return 1; }
+        usize offset = 0;
+        while (offset < 3) {
+            usize count = @output.write(&bytes[0] + offset, 3 - offset);
+            if (count == 0) { return 2; }
+            offset += count;
+        }
+    }
+
+    // Create without truncate must preserve bytes already present.
+    {
+        std::fs::file<std::fs::mode::write | std::fs::mode::create> output(path);
+        bytes[0] = (std::byte)67;
+        if (@output.write(&bytes[0], 1) != 1) { return 3; }
+    }
+
+    std::fs::file<std::fs::mode::read> input(path);
+    std::fs::file<std::fs::mode::read> moved = $input;
+    mut std::byte[4] result;
+    if (@moved.read(nullptr, 0) != 0) { return 4; }
+    usize count = @moved.read(&result[0], 4);
+    if (count != 3 || result[0] != (std::byte)67 || result[1] != (std::byte)0 || result[2] != (std::byte)66) { return 5; }
+    if (@moved.read(&result[0], 1) != 0) { return 6; }
+    @moved.seek(2);
+    if (@moved.read(&result[0], 1) != 1 || result[0] != (std::byte)66) { return 7; }
+    @moved.close();
+    @moved.close();
+    @moved.read(&result[0], 1) ?? {
+        case usize: return 8;
+        case std::error failure:
+            if (!(std::string_view(failure.message) == "Read 'portable-é-file.tmp': file is closed")) { return 9; }
+            yield;
+        default: return 10;
+    };
+
+    {
+        std::fs::file<std::fs::mode::write | std::fs::mode::truncate> output(path);
+        @output.close();
+        @output.write_bytes(&bytes[0], 1) ?? {
+            case usize: return 11;
+            case std::io::write_failure failure:
+                if (failure.reason != std::io::write_failure_kind::closed || failure.written != 0) { return 12; }
+                yield;
+        };
+    }
+    std::fs::file<std::fs::mode::read> empty(path);
+    if (@empty.read(&result[0], 1) != 0) { return 13; }
+    return 0;
+}
+
+fn invalid_paths() -> i32 {
+    char[2] bytes;
+    bytes[0] = (char)0xc3;
+    bytes[1] = '(';
+    std::string_view path(&bytes[0], 2);
+    std::fs::file<std::fs::mode::read> bad(path) ?? {
+        case std::invalid_path failure:
+            if (!(std::string_view(failure.reason) == "invalid UTF-8") || !(std::string_view(failure.resource) == path)) { return 14; }
+            return 0;
+        default: return 15;
+    };
+    return 16;
+}
+
+fn embedded_zero() -> i32 {
+    std::string_view path("a\0b", 3);
+    std::fs::file<std::fs::mode::read> bad(path) ?? {
+        case std::invalid_path failure:
+            if (!(std::string_view(failure.reason) == "embedded zero") || !(std::string_view(failure.resource) == path)) { return 17; }
+            return 0;
+        default: return 18;
+    };
+    return 19;
+}
+
+fn missing() -> i32 {
+    std::fs::file<std::fs::mode::read> absent("portable-file-does-not-exist.tmp") ?? {
+        case std::not_found failure:
+            if (!(std::string_view(failure.resource) == "portable-file-does-not-exist.tmp")) { return 20; }
+            return 0;
+        default: return 21;
+    };
+    return 22;
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    i32 status = invalid_paths();
+    if (status != 0) { return status; }
+    status = embedded_zero();
+    if (status != 0) { return status; }
+    status = missing();
+    if (status != 0) { return status; }
+    return exercise() ?? { default: return 23; };
+}

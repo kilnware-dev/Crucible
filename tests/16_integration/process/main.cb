@@ -1,0 +1,39 @@
+include <std>;
+import <std>;
+
+class process_test_failure {}
+
+#[ "test" ]
+fn invalid_argument() -> void ! process_test_failure {
+    std::vector<std::string_view> values;
+    @values.push_back(std::string_view("a\0b", 3)) ?? { case void: yield; default: raise process_test_failure(); };
+    std::span<std::string_view> arguments(@values);
+    std::execute("/not/launched", $arguments) ?? {
+        case std::process_failure failure:
+            if (failure.kind != std::process_failure_kind::invalid_argument) { raise process_test_failure(); }
+            yield;
+        default: raise process_test_failure();
+    };
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    if (argc < 2) { return 2; }
+    std::vector<std::string_view> values;
+    for (i32 index = 2; index < argc; ++index) {
+        @values.push_back(std::string_view(argv[index])) ?? { case void: yield; default: return 2; };
+    }
+    std::span<std::string_view> arguments(@values);
+    std::execute(std::string_view(argv[1]), $arguments) ?? {
+        case std::process_result result:
+            bool exited = result.kind == std::process_exit_kind::exited;
+            u32 code = result.code;
+            discard std::println(std::out, f"result {exited} {code}");
+            return 0;
+        case std::process_failure failure:
+            u32 kind = (u32)failure.kind;
+            u32 code = failure.native_code;
+            discard std::println(std::out, f"failure {kind} {code}");
+            return 0;
+        default: return 2;
+    };
+}

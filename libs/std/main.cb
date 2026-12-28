@@ -8,6 +8,8 @@ meta if (Windows) {
     include "thread.cb";
     include "lib.cb";
     include "platform/desktop.cb";
+}
+meta if (Windows || Linux) {
     include "filesystem/main.cb";
 }
 
@@ -52,10 +54,12 @@ module std {
     module formatting {
         import "formatting.cb";
     }
-    meta if (Windows) {
+    meta if (Windows || Linux) {
         module fs {
             import "filesystem/main.cb";
         }
+    }
+    meta if (Windows) {
         module thread {
             import "thread.cb";
         }

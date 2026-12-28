@@ -1,0 +1,42 @@
+Portable std::fs::file source checkpoint (unverified).
+
+Linux now uses an owned native descriptor, with -1 as the closed sentinel
+and descriptor zero explicitly valid. The C ABI open declaration is truly
+variadic; its mode argument is a typed u32 with permissions 0666 filtered
+by the process umask. O_CLOEXEC avoids accidental inheritance. Open mode
+selection preserves existing files unless truncate is explicitly requested.
+Read and seek are single POSIX operations. Typed byte writes use the same
+checked transfer as console output. Errno is captured before other calls.
+Close clears the owner first and does not retry EINTR on Linux.
+
+The existing Windows HANDLE implementation remains behind the same private
+platform API. The common file class owns its resource name and its native
+handle; there is no OS-specific wrapper in the compiler. The single native
+driver source reader uses std::fs::file on both targets, with the original
+source byte and diagnostic semantics.
+
+New portable fixture and existing file concept/sink/print rejection cases
+cover the common API. Native Linux file, driver and Windows regression
+acceptance are pending at this source checkpoint.
+
+Linux acceptance with actual C ABI compiler eb0ccdce:
+- IO group: all 20 applicable cases passed. The pre-existing independent
+  Windows GetFileAttributesW test is skipped on Linux. Portable file covers
+  Unicode path, binary NUL bytes, generated move, scope cleanup, create
+  without truncate, truncate existing, single transfers/EOF, seek, explicit
+  idempotent close, typed closed writes, invalid UTF-8/embedded NUL/missing
+  failures and preserved resource diagnostics.
+- Selfhost lexer suite 6/6. Actual standalone native compiler source driver
+  built and linked; executable SHA256
+  3ef452c42f3b8a210f8554b77ce94e7c4759ea75aa15d53cb4e2b2b135d2d2f4.
+  linux_cli.py passed Unicode, a descriptor-zero input (stdin closed before
+  exec), 5000-byte boundary, NUL diagnostic, missing and malformed path,
+  directory errno, invalid option, and absent argument.
+- The previous Windows-only read loop stored its trivial scratch arrays as
+  thread_local shared; on Linux that attempted to link __tlregdtor. The
+  common reader now uses ordinary bounded 8 KiB per-call automatic storage,
+  preserving explicit byte-to-char conversion, without a platform-specific
+  branch or bootstrap TLS change.
+- The Windows-target source library build is not supported by this Linux
+  bootstrap's cross-target dependency path. Native Windows acceptance is
+  pending, not inferred from Linux or the ABI IR proof.

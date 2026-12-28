@@ -1,7 +1,11 @@
 include "memory.cb";
 include "chrono.cb";
 include "output.cb";
+include "file.cb";
+include "process.cb";
 
 export import "memory.cb";
 export import "chrono.cb";
 export import "output.cb";
+export import "file.cb";
+export import "process.cb";

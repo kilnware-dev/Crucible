@@ -207,6 +207,7 @@ for (const planned_function& function : functions) {
     payload.external = function.external;
     payload.function_abi = function.function_abi;
     payload.native_extern = function.native_extern;
+    payload.c_variadic = function.c_variadic;
     payload.discardable = function.discardable;
     payload.span = function.span;
     auto declaration = context.declarations.emplace<decl::Function>(function.span, std::move(payload));

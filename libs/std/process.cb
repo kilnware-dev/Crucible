@@ -1,8 +1,43 @@
+import <std::error>;
+import <std::limits>;
 import <clib>;
+import <std::string>;
+import <std::span>;
+include "process/types.cb";
+export import "process/types.cb";
+import "platform/main.cb";
 
 namespace std {
     // Terminate through the C runtime. Local Cinnabar identities are not unwound.
     export fn exit(i32 status) {
         clib::exit(status);
+    }
+
+    // Synchronous process execution. A child exit code is not an API error.
+    // The executable path is explicit, never resolved using PATH or a shell.
+    // Arguments exclude argv[0]; the selected backend supplies that element.
+    export fn execute(
+        string_view executable,
+        span<string_view> arguments
+    ) -> process_result | process_failure | allocation_failure | overflow {
+        if (executable.empty()) { return process_failure(process_failure_kind::invalid_executable, 0); }
+        if (arguments.size() > 4096 || executable.size() > 1024 * 1024) {
+            return process_failure(process_failure_kind::argument_limit, 0);
+        }
+        usize total = executable.size() + 1;
+        for (usize index = 0; index < executable.size(); ++index) {
+            if (executable.data()[index] == '\0') { return process_failure(process_failure_kind::invalid_executable, 0); }
+        }
+        for (usize index = 0; index < arguments.size(); ++index) {
+            string_view& text = arguments.data()[index];
+            if (total >= 1024 * 1024 || text.size() >= 1024 * 1024 - total) {
+                return process_failure(process_failure_kind::argument_limit, 0);
+            }
+            total += text.size() + 1;
+            for (usize byte = 0; byte < text.size(); ++byte) {
+                if (text.data()[byte] == '\0') { return process_failure(process_failure_kind::invalid_argument, 0); }
+            }
+        }
+        return execute_native(executable, $arguments);
     }
 }

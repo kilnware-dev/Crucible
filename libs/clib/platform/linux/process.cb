@@ -1,0 +1,15 @@
+export namespace clib {
+    // x86_64 glibc ABI. Spawn attributes and file actions are unused.
+    using process_argument = char*;
+    using process_vector = process_argument*;
+    extern "C" const process_vector environ;
+    extern "C" fn posix_spawn(
+        mut i32* pid,
+        char* path,
+        void* file_actions,
+        void* attributes,
+        process_vector argv,
+        process_vector environment
+    ) -> i32;
+    extern "C" fn waitpid(i32 pid, mut i32* status, i32 options) -> i32;
+}

@@ -36,7 +36,8 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
     const std::function<std::filesystem::path(const std::string&, const Message&)>& publish,
     const std::function<std::filesystem::path(const std::string&)>& artifact_destination,
     const std::function<bool(const std::string&)>& library_target,
-    const std::function<void()>& refresh_order, const std::function<std::vector<std::string>(const std::string&)>& dependency_order) {
+    const std::function<void()>& refresh_order, const std::function<std::vector<std::string>(const std::string&, bool)>& dependency_order,
+    bool strict_build_dependencies) {
     using lsp::Json;
     const auto inspection_epoch = inspection ? inspection->begin() : 0;
     struct InspectionGuard {
@@ -617,15 +618,25 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
         try {
             auto& build = *pending_build;
             if (configuration_generation != build.configuration || selected != build.target ||
-                dependency_order(build.target) != build.order) {
+                dependency_order(build.target, false) != build.order) {
                 cancel_build("Build prerequisites changed"); return;
             }
             // Never send a successful result from a superseded prerequisite.
-            for (const auto& [name, revision] : build.finished) {
-                auto state = request({"status", name});
-                if (state.fields[1] != revision || state.fields[2] != "ready") {
-                    cancel_build("Build prerequisite changed"); return;
+            const auto prerequisites_current = [&] {
+                for (const auto& [name, revision] : build.finished) {
+                    auto state = request({strict_build_dependencies ? "artifact" : "status", name});
+                    if (state.fields[1] != revision || state.fields[2] != "ready" ||
+                        (strict_build_dependencies && (state.fields[0] != "0" || state.fields[5].empty())))
+                        return false;
                 }
+                return true;
+            };
+            const auto manifest_current = [&] {
+                return !strict_build_dependencies ||
+                    (manifest_snapshot && capture_manifest(manifest) == manifest_snapshot);
+            };
+            if (!manifest_current() || !prerequisites_current()) {
+                cancel_build("Build prerequisite or manifest changed"); return;
             }
             while (build.next < build.order.size()) {
                 const auto& target = build.order[build.next];
@@ -657,6 +668,9 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                 const bool success = state.fields[0] == "0" && !state.fields[5].empty();
                 if (!success && structured.empty()) build.diagnostics.push_back({{"severity", "error"}, {"code", "CAT"},
                     {"message", state.fields[4].empty() ? "Build failed for " + target : state.fields[4]}});
+                if (strict_build_dependencies && (!manifest_current() || !prerequisites_current())) {
+                    cancel_build("Build prerequisite or manifest changed"); return;
+                }
                 auto output = success ? publish(target, state) : std::filesystem::path{};
                 if (state.fields[2] == "ready" && success) active.at(target) = state.fields[1];
                 if (!success || target == build.target) {
@@ -670,6 +684,11 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                     return;
                 }
                 build.finished.emplace(target, state.fields[1]);
+                if (strict_build_dependencies && dependency_order(build.target, true) != build.order) {
+                    // A published CBI can reveal additional prerequisites.
+                    // Cancel instead of continuing with an incomplete closure.
+                    cancel_build("Build prerequisites changed"); return;
+                }
                 build.waiting_revision.reset();
                 ++build.next;
             }
@@ -984,7 +1003,7 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                 refresh_order();
                 cancel_build("Build superseded by a newer request");
                 if (!message->contains("id")) continue;
-                pending_build = PendingBuild{message->at("id"), selected, dependency_order(selected), configuration_generation};
+                pending_build = PendingBuild{message->at("id"), selected, dependency_order(selected, true), configuration_generation};
                 advance_build();
                 continue; // The background continuation sends the response.
             } else if (method == "$/cancelRequest") {

@@ -96,6 +96,7 @@ struct Function {
     std::string function_abi;
     std::string native_symbol;
     bool native_extern{};
+    bool c_variadic{};
     std::vector<instantiation::TemplateArgument> template_arguments;
     std::vector<instantiation::TemplateArgument> owner_arguments;
     bool readonly_receiver{};

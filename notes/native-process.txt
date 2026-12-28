@@ -1,0 +1,30 @@
+Native synchronous process execution (verified Linux x86_64)
+
+The existing std process module exposes execute(executable, arguments).
+Explicit absolute executable paths only, no shell or PATH search. Arguments
+exclude argv[0], are length-bounded, reject embedded NUL, and preserve
+whitespace/empty/quote/backslash values. Return ordinary typed process exit
+or signal status, or a separately typed launch/wait/argument failure.
+No asynchronous process/handle identity escapes; waits are synchronous.
+Linux inherits cwd/environment and descriptors according to POSIX CLOEXEC
+policy; it uses posix_spawn and waitpid on the specific child, retries EINTR,
+and distinguishes final exit status from a terminating signal.
+Windows source uses CreateProcessW with explicit application name, mutable
+UTF-16 command line and CRT argv quoting. It inherits cwd/environment and
+selectively duplicates only standard handles, with a handle-list attribute,
+rather than mutating global handle-inheritance state. It has not been
+verified on Windows. The attempted x64 Windows-target semantic scratch
+build (SDK registrations excluded only in scratch) was rejected before
+checking process source: cross-target Cinnabar library dependencies are
+not supported. A real Windows host native gate is still required.
+
+Linux source-only build and actual typed check runner passed using native
+bootstrap 28a7db56 SHA256
+73d66d6bffb5ce183cb02be541a90b9eb0573aa0fbe51b1784cce0816a709365.
+The typed invalid_argument case rejected embedded zero before launch.
+The process CLI proof ran a real C child four times: exact empty, space,
+quote, trailing and pre-quote backslash, Unicode and literal shell
+metacharacter arguments, with no sentinel creation. It verified inherited
+stdin, stdout and stderr, exit 42 and signal 15 as distinct results,
+missing executable (ENOENT), permission denied (EACCES), relative path
+rejection. No C++ bootstrap rebuild. No linker or --build yet.

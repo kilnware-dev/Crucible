@@ -255,7 +255,7 @@ core::Result<void> llvm_lowerer::declare_functions() {
                                                "LLVM cannot represent this function result type"});
         }
 
-        llvm::FunctionType* signature = llvm::FunctionType::get(result, parameters, false);
+        llvm::FunctionType* signature = llvm::FunctionType::get(result, parameters, function.c_variadic);
         if (function.function_abi == core::intrinsic_binding) {
             using I = core::Intrinsic;
             const auto operation = core::find_intrinsic(identifiers.find(function.name));

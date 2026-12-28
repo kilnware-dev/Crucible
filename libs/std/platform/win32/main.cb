@@ -16,3 +16,5 @@ export import "memory.cb";
 export import "lib.cb";
 
 export import "io/main.cb";
+include "process.cb";
+export import "process.cb";

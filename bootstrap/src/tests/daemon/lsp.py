@@ -15,6 +15,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[4] / "tests"))
 from process_runner import Process, exit_description
 
 exe = pathlib.Path(sys.argv[1]).resolve()
+editor_mode = "--editor" in sys.argv[2:]
 
 with tempfile.TemporaryDirectory() as directory:
     root = pathlib.Path(directory)
@@ -64,7 +65,38 @@ targets:
     text = text.replace('import "api.cb";', 'import "api.cb"; include <dep>; import <Dep>;')
     text = text.replace("helper(2)", "helper(answer())")
     main.write_text(text)
-    process = Process([str(exe), str(manifest)],
+    if editor_mode:
+        # External wrapper CBI imports base. A local base target takes
+        # precedence and must be built from its current source rather than
+        # silently using the stale external archive.
+        producer = root / "producer"
+        producer.mkdir()
+        (producer / "base.cb").write_text('module base { include "base_api.cb"; import "base_api.cb"; }')
+        (producer / "base_api.cb").write_text('export fn base_value() -> i32 { return 6; }')
+        (producer / "wrapper.cb").write_text(
+            'include <base>; module wrapper { include "wrapper_api.cb"; import "wrapper_api.cb"; }')
+        (producer / "wrapper_api.cb").write_text(
+            'import <base>; export fn wrapped() -> i32 { return base_value() + 1; }')
+        producer_manifest = producer / "cinnabar.yaml"
+        producer_manifest.write_text(
+            'version: "2026.12"\ntargets:\n  wrapper:\n    type: static\n    entry: wrapper.cb\n'
+            '  base:\n    type: static\n    entry: base.cb\n')
+        produced = subprocess.run([str(exe), "--batch", "build", str(producer_manifest), "wrapper"],
+                                  cwd=producer, capture_output=True, timeout=30)
+        assert produced.returncode == 0, (produced.stdout, produced.stderr)
+        external = producer / ".build" / "debug"
+        external_base = external / "base.cbi"
+        assert external_base.is_file() and (external / "wrapper.cbi").is_file()
+        external_before = (external_base.read_bytes(), external_base.stat().st_mtime_ns)
+        (root / "base.cb").write_text('module base { export fn base_value() -> i32 { return true; } }')
+        (root / "transitive.cb").write_text(
+            'include <wrapper>; import <wrapper>; fn main(i32 argc, char** argv) -> i32 { return wrapped(); }')
+        manifest.write_text(manifest.read_text() +
+            '  base:\n    type: static\n    entry: base.cb\n'
+            '  transitive:\n    type: executable\n    entry: transitive.cb\n    library-paths:\n      - ' +
+            json.dumps(external.as_posix()) + '\n')
+    args = [str(exe), "--editor", str(manifest)] if editor_mode else [str(exe), str(manifest)]
+    process = Process(args,
                                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT)
     console = queue.Queue()
@@ -220,11 +252,20 @@ targets:
                 raise message
             if message.get("method") == "cinnabar/configurationsChanged" and message["params"]["target"] == "app":
                 break
+        if editor_mode:
+            send("cinnabar/launchArtifact", {}, 108)
+            not_built = response(108)
+            assert not not_built["success"] and not_built["runnable"] and not not_built["executable"], not_built
+            assert not (root / ".build" / "debug" / "dep.cbi").exists()
         send("cinnabar/build", {}, 102)
         built = response(102)
         assert built["success"] and built["runnable"], built
         artifact = pathlib.Path(built["executable"])
         assert artifact.is_file()
+        if editor_mode:
+            editor_interface = root / ".build" / "debug" / "dep.cbi"
+            assert editor_interface.is_file()
+            editor_interface_before = (editor_interface.read_bytes(), editor_interface.stat().st_mtime_ns)
         send("cinnabar/launchArtifact", {}, 103)
         launch = response(103)
         assert launch["success"] and pathlib.Path(launch["executable"]) == artifact, launch
@@ -430,6 +471,8 @@ targets:
         launch = response(104)
         assert launch["success"] and pathlib.Path(launch["executable"]) == artifact, launch
         assert artifact.read_bytes() == original_bytes and artifact.stat().st_mtime_ns == original_time
+        if editor_mode:
+            assert (editor_interface.read_bytes(), editor_interface.stat().st_mtime_ns) == editor_interface_before
         send("cinnabar/build", {}, 45)
         failed = response(45)
         assert not failed["success"] and failed["target"] == "dep", failed
@@ -437,6 +480,21 @@ targets:
         assert any(item["code"] == "CAT1001" and item["location"]["line"] == 0
                    and "unit.cb" in item["location"]["path"] for item in items), items
         send("textDocument/didClose", {"textDocument": {"uri": unit.as_uri()}})
+        if editor_mode:
+            send("cinnabar/configure", {"target": "transitive"}, 109)
+            assert response(109)["target"] == "transitive"
+            send("cinnabar/build", {}, 110)
+            rejected = response(110)
+            assert not rejected["success"] and rejected["target"] == "base", rejected
+            items = json.loads(rejected["diagnostics"])["diagnostics"]
+            assert any(item["code"] == "CAT1006" and "base.cb" in item["location"]["path"] for item in items), items
+            assert not (root / ".build" / "debug" / "base.cbi").exists()
+            assert (external_base.read_bytes(), external_base.stat().st_mtime_ns) == external_before
+            send("cinnabar/launchArtifact", {}, 111)
+            not_built = response(111)
+            assert not not_built["success"] and not_built["runnable"] and not not_built["executable"], not_built
+            send("cinnabar/configure", {"target": "app"}, 112)
+            assert response(112)["target"] == "app"
         # Configuration is read again on a saved manifest notification, not IDE restart.
         next_manifest = manifest.read_text() + "  second:\n    type: executable\n    entry: main.cb\n"
         manifest.write_text(next_manifest + "  missing:\n    type: executable\n    entry: broken.cb\n")

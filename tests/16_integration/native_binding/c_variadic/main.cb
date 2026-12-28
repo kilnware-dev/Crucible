@@ -1,0 +1,19 @@
+extern "C" fn printf(char* format, ...) -> discard i32;
+
+fn next(mut i32& calls) -> i16 {
+    calls += 1;
+    return -17;
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    mut i32 calls = 0;
+    u08 byte = 255;
+    f32 fraction = 1.5;
+    bool enabled = true;
+    char* text = "text";
+    printf("plain\n");
+    printf("%d %d %.1f %d %s\n", next(@calls), byte, fraction, enabled, text);
+    if (calls != 1) { return 1; }
+    printf("%d\n", (i32)42);
+    return 0;
+}

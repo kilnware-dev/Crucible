@@ -19,6 +19,10 @@ namespace win32 {
 }
 
 namespace std {
+    export using native_file_handle = mut void*;
+    export fn closed_native_file() -> native_file_handle { return nullptr; }
+    export fn native_file_is_open(native_file_handle handle) -> bool { return handle != nullptr; }
+
     meta const u32 native_file_access_read = 0x80000000;
     meta const u32 native_file_access_write = 0x40000000;
     meta const u32 native_file_share_read = 1;

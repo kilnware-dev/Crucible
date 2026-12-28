@@ -1,6 +1,7 @@
 #include "driver/daemon/detail.hpp"
 #include "driver/daemon/runtime.hpp"
 #include "driver/daemon/mcp/server.hpp"
+#include "driver/daemon/workspace_console.hpp"
 #include "driver/test_runner.hpp"
 #include <cwchar>
 #include <nlohmann/json.hpp>
@@ -254,6 +255,44 @@ void launch_console(const std::filesystem::path& path) {
 #endif
 
 namespace {
+#ifdef _WIN32
+int workspace_console(ArtifactEmitter emitter) {
+    int count{};
+    auto args = CommandLineToArgvW(GetCommandLineW(), &count);
+    if (!args || count != 4) {
+        if (args) { LocalFree(args); }
+        std::cerr << "invalid workspace console arguments\n";
+        return 2;
+    }
+    const std::wstring token(args[2]);
+    const std::filesystem::path manifest(args[3]);
+    LocalFree(args);
+    WorkspaceFailureEvent failure(token);
+    if (const auto* error = failure.error()) {
+        std::cerr << error << '\n';
+        return 2;
+    }
+    bool interactive_started = false;
+    int code = 2;
+    try {
+        if (manifest.extension() != ".yaml" && manifest.extension() != ".yml") {
+            throw std::runtime_error("expected a workspace manifest");
+        }
+        std::wstring executable(32768, L'\0');
+        const DWORD length = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
+        if (!length || length >= executable.size()) {
+            throw std::runtime_error("cannot locate Crucible executable");
+        }
+        executable.resize(length);
+        const auto installed = std::filesystem::path(executable).parent_path() / "libraries";
+        code = shell(manifest, emitter, installed, {}, {}, false, false, &interactive_started);
+    } catch (const std::exception& e) {
+        std::cerr << "Crucible manifest: " << e.what() << '\n';
+    }
+    return failure.finish(code, interactive_started);
+}
+#endif
+
 using WorkerMessage = nlohmann::json;
 
 // The protocol transports raw diagnostic bytes rather than assuming terminal
@@ -309,6 +348,11 @@ int batch_worker(ArtifactEmitter emitter, const std::filesystem::path& installed
 } // namespace
 
 int dispatch(int argc, char** argv, ArtifactEmitter emitter) {
+#ifdef _WIN32
+    if (argc >= 2 && std::string_view(argv[1]) == "--workspace-console") {
+        return workspace_console(emitter);
+    }
+#endif
     if (argc >= 2 && std::string_view(argv[1]) == "--library-test-child") {
         try {
 #ifdef _WIN32
@@ -356,15 +400,17 @@ int dispatch(int argc, char** argv, ArtifactEmitter emitter) {
     if (argc == 4 && std::string_view(argv[1]) == "--mcp" && std::string_view(argv[2]) == "--workspace")
         return run_mcp_proxy(argv[3]);
     const bool enable_mcp = argc == 3 && std::string_view(argv[1]) == "--enable-mcp";
+    const bool editor = argc == 3 && std::string_view(argv[1]) == "--editor";
     const bool batch = argc == 5 && std::string_view(argv[1]) == "--batch";
     const bool worker = argc == 2 && std::string_view(argv[1]) == "--batch-worker";
     const auto usage = [] {
         std::cerr << "Usage: crucible [cinnabar.yaml | --version]\n"
                      "       crucible --batch build|check <manifest> <target>\n"
+                     "       crucible --editor <manifest>\n"
                      "       crucible --enable-mcp <manifest>\n"
                      "       crucible --mcp --workspace <identity>\n";
     };
-    if (!batch && !worker && !enable_mcp && (argc > 2 || (argc == 2 && argv[1][0] == '-'))) {
+    if (!batch && !worker && !enable_mcp && !editor && (argc > 2 || (argc == 2 && argv[1][0] == '-'))) {
         usage(); return 2;
     }
     const std::string_view operation = batch ? std::string_view(argv[2]) : std::string_view{};
@@ -383,8 +429,8 @@ int dispatch(int argc, char** argv, ArtifactEmitter emitter) {
         if (worker) return batch_worker(emitter, installed);
         auto manifest_path = std::filesystem::current_path() / "cinnabar.yaml";
         std::string target;
-        if (argc == 2 || batch || enable_mcp) {
-            const int manifest_index = batch ? 3 : enable_mcp ? 2 : 1;
+        if (argc == 2 || batch || enable_mcp || editor) {
+            const int manifest_index = batch ? 3 : (enable_mcp || editor) ? 2 : 1;
 #ifdef _WIN32
             int count{};
             auto args = CommandLineToArgvW(GetCommandLineW(), &count);
@@ -401,7 +447,7 @@ int dispatch(int argc, char** argv, ArtifactEmitter emitter) {
             }
         }
         if (batch && target.empty()) { usage(); return 2; }
-        return shell(manifest_path, emitter, installed, operation, target, enable_mcp);
+        return shell(manifest_path, emitter, installed, operation, target, enable_mcp, !editor);
     } catch (const std::exception& e) { std::cerr << "Crucible manifest: " << e.what() << '\n'; return 2; }
 
 }

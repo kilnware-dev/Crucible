@@ -533,6 +533,33 @@ core::Result<Value::ID> ast_lowerer::lower_call_expression(FunctionBuild& build,
             auto gathered = gather_argument(build, index);
             if (!gathered) return std::unexpected(gathered.error());
         }
+        if (selected_function.c_variadic && index >= selected_parameters.types.size()) {
+            const auto target = c_variadic_argument_type(argument_types[index], true);
+            if (!target || designations[index].marked || designations[index].consuming)
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError, call.arguments[index].span,
+                    "C variadic argument requires a typed supported scalar or object pointer value"});
+            if (!arguments[index]) {
+                // A contextless Boolean meta expression already has Boolean
+                // type. Untyped numeric and nullptr arguments are rejected.
+                auto value = lower_expression(build, call.arguments[index], argument_types[index]);
+                if (!value) return std::unexpected(value.error());
+                arguments[index] = *value;
+            }
+            const auto source = build.value_types.at(arguments[index]);
+            if (source != *target) {
+                Function::Instruction promotion{};
+                promotion.kind = Function::Instruction::Kind::Conversion;
+                promotion.conversion = Function::Instruction::ConversionKind::NumericPromotion;
+                promotion.result = make_value(build, *target, call.arguments[index].span);
+                promotion.type = *target;
+                promotion.operand_type = source;
+                promotion.span = call.arguments[index].span;
+                promotion.arguments = {arguments[index]};
+                arguments[index] = promotion.result;
+                append_instruction(build, std::move(promotion));
+            }
+            continue;
+        }
         auto parameter_type = [&] {
             LookupGuard guard(instantiation_lookup, selected_template_parameters.empty() ? SourceSpan{} : usage_lookup(expression.span));
             return resolve_parameter_at(selected_parameters, index, substitution, selected_function.span);
