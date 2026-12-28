@@ -1,3 +1,6 @@
+include "process.cb";
+export import "process.cb";
+
 export namespace clib {
     // x86_64 Linux GNU ABI: time_t and long are signed 64-bit values.
     class timespec {

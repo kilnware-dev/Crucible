@@ -1,3 +1,5 @@
+import <std::error>;
+import <std::limits>;
 import <windows>;
 import <std::string>;
 import <std::vector>;
@@ -115,7 +117,7 @@ namespace std {
     fn process_wide_text(string_view text) -> vector<wchar> | process_failure | allocation_failure | overflow {
         i32 count = win32::MultiByteToWideChar(65001, 8, text.data(), (i32)text.size(), nullptr, 0);
         if (count == 0) { return process_failure(process_failure_kind::invalid_argument, (u32)win32::GetLastError()); }
-        if (count >= 32767) { return process_failure(process_failure_kind::argument_limit); }
+        if (count >= 32767) { return process_failure(process_failure_kind::argument_limit, 0); }
         vector<wchar> result;
         @result.resize((usize)count + 1) ?? void;
         i32 converted = win32::MultiByteToWideChar(65001, 8, text.data(), (i32)text.size(), @result.data(), count);
@@ -193,7 +195,7 @@ namespace std {
         span<string_view> arguments
     ) -> process_result | process_failure | allocation_failure | overflow {
         if (!windows_absolute_executable(executable)) {
-            return process_failure(process_failure_kind::invalid_executable);
+            return process_failure(process_failure_kind::invalid_executable, 0);
         }
         string command;
         @command.push_back('\x22') ?? void;
@@ -201,7 +203,7 @@ namespace std {
         @command.push_back('\x22') ?? void;
         for (usize index = 0; index < arguments.size(); ++index) {
             @command.push_back(' ') ?? void;
-            append_process_argument(@command, arguments[index]) ?? void;
+            append_process_argument(@command, arguments.data()[index]) ?? void;
         }
         vector<wchar> application = process_wide_text(executable) ?? {
             case vector<wchar> value: yield $value;

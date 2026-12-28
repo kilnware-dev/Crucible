@@ -5,3 +5,5 @@ include "output.cb";
 export import "memory.cb";
 export import "chrono.cb";
 export import "output.cb";
+include "process.cb";
+export import "process.cb";

@@ -25,7 +25,7 @@ namespace std {
         process_failure_kind kind;
         u32 native_code;
 
-        fn process_failure(process_failure_kind kind, u32 native_code = 0)
+        fn process_failure(process_failure_kind kind, u32 native_code)
             : this.kind = kind, this.native_code = native_code {}
     }
 }
