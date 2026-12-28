@@ -271,8 +271,15 @@ namespace std::desktop {
         fn resize(mut this, std::math::dim2 size) -> void | invalid_dimensions | resize_failed {
             if (!valid_size(size)) return invalid_dimensions();
             if (!on_desktop_thread()) return resize_failed(error_access_denied);
-            if (this.handle == nullptr || state_for(this.handle) != this.state.get())
+            if (this.handle == nullptr || win32::IsWindow(this.handle) == win32::BOOL::FALSE)
                 return resize_failed(error_invalid_handle);
+            win32::SetLastError((win32::DWORD)0);
+            window_state* current = state_for(this.handle);
+            if (current != this.state.get()) {
+                u32 code = (u32)win32::GetLastError();
+                if (current == nullptr && code != 0) return resize_failed(code);
+                return resize_failed(error_invalid_handle);
+            }
             set_client_size(this.handle, size) ?? {
                 case void: return;
                 case resize_failed failure: return failure;
@@ -284,9 +291,17 @@ namespace std::desktop {
             if (!on_desktop_thread()) return destroy_failed(error_access_denied);
             // A native handle can be recycled. Only destroy the identity
             // whose WndProc still points at this window's owned state.
-            if (state_for(this.handle) == this.state.get()) {
-                if (win32::DestroyWindow(this.handle) == win32::BOOL::FALSE)
-                    return destroy_failed((u32)win32::GetLastError());
+            if (win32::IsWindow(this.handle) != win32::BOOL::FALSE) {
+                win32::SetLastError((win32::DWORD)0);
+                window_state* current = state_for(this.handle);
+                u32 code = (u32)win32::GetLastError();
+                // A failed native query is not proof of destruction. Keep
+                // both HWND and callback storage intact until a retry.
+                if (current == nullptr && code != 0) return destroy_failed(code);
+                if (current == this.state.get()) {
+                    if (win32::DestroyWindow(this.handle) == win32::BOOL::FALSE)
+                        return destroy_failed((u32)win32::GetLastError());
+                }
             }
             this.handle = nullptr;
             @this.state.reset();
