@@ -1,6 +1,6 @@
-include "../../../libs/std/platform/win32/io/handle.cb";
+include <std>;
 include <windows>;
-import "../../../libs/std/platform/win32/io/handle.cb";
+import <std::memory>;
 import <windows>;
 
 extern "system" fn entry(mut void* context) -> u32 {
@@ -8,28 +8,24 @@ extern "system" fn entry(mut void* context) -> u32 {
 }
 
 fn main(i32 argc, char** argv) -> i32 {
-    std::handle empty;
-    if (!empty.empty() || empty.get() != nullptr) { return 1; }
+    std::view<win32::HANDLE> empty;
+    if (empty.get() != nullptr || #sizeof(std::view<win32::HANDLE>) != #sizeof(win32::HANDLE)) { return 1; }
 
     u32 id;
     win32::HANDLE raw = win32::CreateThread(nullptr, 0, &entry, nullptr, 0, &id);
     if (raw == nullptr) { return 2; }
     i32 status = 0;
-    {
-        std::handle observed(raw);
-        {
-            std::handle copy(observed);
-            if (copy.get() != raw || copy.empty()) { status = 3; }
-            @copy.set(nullptr);
-            if (!copy.empty() || observed.get() != raw) { status = 4; }
-        }
-        if (observed.get() != raw) { status = 5; }
-    }
-    // Both borrowed wrappers are gone; the originating owner can still wait
-    // and close the handle exactly once.
+    std::view<win32::HANDLE> observed = raw;
+    std::view<win32::HANDLE> copy = observed;
+    if (copy.get() != raw || observed.get() != raw) { status = 3; }
+    copy = empty;
+    if (copy.get() != nullptr || observed.get() != raw) { status = 4; }
+    discard $copy;
+    discard $observed;
+    // Discarding both views must leave the originating native handle valid.
     if (win32::WaitForSingleObject(raw, win32::INFINITE) != win32::WAIT_OBJECT_0) {
-        status = 6;
+        status = 5;
     }
-    if (win32::CloseHandle(raw) == win32::BOOL::FALSE) { status = 7; }
+    if (win32::CloseHandle(raw) == win32::BOOL::FALSE) { status = 6; }
     return status;
 }

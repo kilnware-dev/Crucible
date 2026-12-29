@@ -24,6 +24,18 @@ namespace std {
     }
 
 
+    // A view designates storage without assuming its cleanup or extending its
+    // lifetime. Ordinary views preserve read-only pointee access.
+    export template<typename value_t>
+    class view {
+      public:
+        fn view() {}
+        implicit fn view(value_t* ptr) : this.ptr = ptr {}
+        fn get(this) -> value_t* { return this.ptr; }
+      private:
+        value_t* ptr;
+    }
+
     export template<typename value_t>
     class default_deleter {
         fn operator()(this, mut value_t* ptr) {
@@ -73,6 +85,10 @@ namespace std {
             return this.ptr;
         }
 
+        implicit fn operator view<value_t>(this) {
+            return view<value_t>(this.get());
+        }
+
 
 
         fn release(mut this) -> mut value_t* {
@@ -111,6 +127,18 @@ namespace std {
         typename handle<value_t>::failure;
     }
 
+    // A native handle already designates its resource and carries its
+    // pointee qualification. A view stores the handle, not a pointer to it.
+    export template<typename value_t> requires is_handle<value_t>
+    class view<value_t> {
+      public:
+        fn view() {}
+        implicit fn view(value_t value) : this.value = value {}
+        fn get(this) -> value_t { return this.value; }
+      private:
+        value_t value;
+    }
+
     // A native handle already designates its resource. No allocation of a
     // second pointer object and no per-owner deleter are needed.
     export template<typename value_t> requires is_handle<value_t>
@@ -140,6 +168,10 @@ namespace std {
             return this.value;
         }
 
+        implicit fn operator view<value_t>(this) {
+            return view<value_t>(this.get());
+        }
+
         fn release(mut this) -> value_t {
             value_t result = this.value;
             this.value = nullptr;
@@ -165,5 +197,22 @@ namespace std {
 
       private:
         value_t value;
+    }
+}
+
+meta if (concept { typename std::platform::Windows; }) {
+    import <windows>;
+
+    namespace std {
+        // Win32 HANDLE is an opaque raw pointer alias, not a generic owning
+        // policy. Observing it does not imply CloseHandle or any other cleanup.
+        export template<> class view<win32::HANDLE> {
+          public:
+            fn view() {}
+            implicit fn view(win32::HANDLE value) : this.value = value {}
+            fn get(this) -> win32::HANDLE { return this.value; }
+          private:
+            win32::HANDLE value;
+        }
     }
 }
