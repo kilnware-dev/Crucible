@@ -89,6 +89,7 @@ def verify_save_build(root, manifest, process, console, send, response, opened, 
         send("cinnabar/launchArtifact", {}, request_id)
         result = response(request_id)
         assert result["success"] and result["runnable"], result
+        assert "awaitedBuild" in result and result["buildRevision"], result
         rpc_ms = (time.monotonic() - start) * 1000
         artifact = pathlib.Path(result["executable"])
         assert_value(artifact, value, result["workingDirectory"])
@@ -185,13 +186,45 @@ def verify_save_build(root, manifest, process, console, send, response, opened, 
     assert snapshot(artifact) == accepted
     assert requests("ttt_leaf") == prepared
 
+    # Run after the save notification waits for the automatic build, never
+    # submits a second artifact request. It must not launch the stale 45.
+    edit(leaf, 6, source(46))
+    leaf.write_text(source(46))
+    send("textDocument/didSave", {"textDocument": {"uri": leaf.as_uri()}})
+    artifact_path, pending_ms = launch(212, 46)
+    assert artifact_path == artifact
+    prepared += 1
+    assert requests("ttt_leaf") == prepared
+    assert launch(213, 46)[0] == artifact
+    print(f"Automatic save followed by Run: {pending_ms:.2f} ms; no duplicate artifact request", flush=True)
+
+    # Capture an in-flight failing saved revision without falling back to
+    # the previous executable. A larger parser workload ensures the request
+    # reaches the server while that saved pass is active.
+    broken = source(47) + "".join(f"fn pending_{i}() -> i32 {{ return {i}; }}\n" for i in range(1200)) + invalid
+    # Avoid a duplicate main diagnostic obscuring the actual syntax error.
+    broken = broken.replace(invalid, "fn invalid_result() -> i32 { return +; }")
+    edit(leaf, 7, broken)
+    leaf.write_text(broken)
+    send("textDocument/didSave", {"textDocument": {"uri": leaf.as_uri()}})
+    send("cinnabar/launchArtifact", {"target": "ttt_leaf"}, 214)
+    rejected_launch = response(214)
+    assert rejected_launch["awaitedBuild"] and not rejected_launch["success"] and not rejected_launch["executable"], rejected_launch
+    assert launch(215, 46)[0] == artifact
+    assert requests("ttt_leaf") == prepared
+
+    # A caller holding an obsolete acknowledged target must not launch.
+    send("cinnabar/launchArtifact", {"target": "ttt_other"}, 216)
+    mismatch = response(216)
+    assert not mismatch["success"] and not mismatch["executable"], mismatch
+
     # Explicit Build still uses the requested unsaved editing snapshot.
     # It must not compile an independent target's unsaved overlay.
-    edit(leaf, 6, source(46))
+    edit(leaf, 8, source(47))
     send("cinnabar/build", {}, 209)
     explicit = response(209)
     assert explicit["success"] and explicit["runnable"], explicit
-    assert launch(210, 46)[0] == artifact
+    assert launch(210, 47)[0] == artifact
     assert requests("ttt_leaf") == prepared + 1
     assert snapshot(other_artifact) == other_saved and requests("ttt_other") == other_before + 1
 
@@ -201,7 +234,7 @@ def verify_save_build(root, manifest, process, console, send, response, opened, 
     send("workspace/didChangeWatchedFiles", {"changes": [{"uri": other.as_uri(), "type": 2}]})
     wait_value(other_artifact, 74)
     assert requests("ttt_other") == other_before + 2
-    assert launch(211, 46)[0] == artifact
+    assert launch(211, 47)[0] == artifact
 
     print(f"TTT native workspace: startup {startup:.2f} ms, selected save {incremental:.2f} ms; "
           f"launch existing {first_launch:.2f}/{changed_launch:.2f} ms; "

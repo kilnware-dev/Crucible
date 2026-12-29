@@ -314,7 +314,8 @@ targets:
         launch = response(103)
         assert launch["success"] and pathlib.Path(launch["executable"]) == artifact, launch
         assert launch["workingDirectory"] == built["workingDirectory"], launch
-        # No independent launch request is needed to get the same artifact.
+        # The acknowledged destination is metadata; Run must still obtain
+        # readiness from the authoritative passive launch request.
         assert pathlib.Path(snapshot["launchArtifact"]) == artifact
         assert snapshot["launchWorkingDirectory"] == built["workingDirectory"]
         opened(main, text)
@@ -592,7 +593,7 @@ targets:
         assert not pathlib.Path(missing_configuration["launchArtifact"]).is_file()
         send("cinnabar/launchArtifact", {}, 106)
         missing = response(106)
-        assert not missing["success"] and missing["runnable"] and "Build it first" in missing["message"], missing
+        assert not missing["success"] and missing["runnable"] and not missing["executable"], missing
         manifest.write_text(next_manifest)
         send("workspace/didChangeWatchedFiles", {"changes": [{"uri": manifest.as_uri(), "type": 2}]})
         send("cinnabar/configure", {"target": "second"}, 107)
