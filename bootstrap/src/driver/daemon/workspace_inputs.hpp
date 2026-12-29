@@ -19,7 +19,8 @@ inline bool observes(const ProjectSettings& settings, const std::vector<Document
             (input.origin == DocumentOrigin::directory && within(path, input.path));
     })) return true;
     const auto source_root = [&](const auto& root) {
-        return path == root || (std::filesystem::is_directory(root) && within(path, root));
+        std::error_code error;
+        return path == root || (std::filesystem::is_directory(root, error) && !error && within(path, root));
     };
     return std::any_of(settings.sources.begin(), settings.sources.end(), source_root) ||
         std::any_of(settings.include_paths.begin(), settings.include_paths.end(), source_root);

@@ -39,7 +39,8 @@ public:
         auto state = request({"status", target});
         if (!coordinator.disk_build_revision(target, state.fields[1]))
             return state.fields[2] == "pending" ? Admission::editing : Admission::settled;
-        if (state.fields[2] == "cancelled") return Admission::settled;
+        if (state.fields[2] == "cancelled" ||
+            (state.fields[2] == "ready" && !coordinator.build_blocked(target))) return Admission::settled;
 
         const auto fail = [&](std::string message) {
             coordinator.block_build(target, std::move(message), graph.observed_inputs(target));

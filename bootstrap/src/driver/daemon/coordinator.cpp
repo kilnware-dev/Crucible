@@ -223,7 +223,7 @@ class Coordinator::Impl {
             return false;
         }
         p.last_timings = result.timings; p.timings_revision = p.revision;
-        p.checked = std::move(result); p.pending = false; return true;
+        p.checked = std::move(result); p.pending = false; p.saved_request = false; return true;
     }
     bool build(Project& p, std::stop_token stop = {}, const CompilationProgress& progress = {}) {
         // A no-change build can use the exact last successful revision.
@@ -268,7 +268,7 @@ class Coordinator::Impl {
         }
         p.checked->artifact.reset();
         p.checked->companions.clear();
-        p.pending = false;
+        p.pending = false; p.saved_request = false;
         p.last_timings = result.timings; p.timings_revision = p.revision;
         p.last_build = std::move(result);
         if (p.last_build->status == CompilationStatus::success && p.last_build->artifact &&
@@ -376,7 +376,7 @@ class Coordinator::Impl {
         p.last_build = std::move(snapshot.last_build);
         p.last_timings = std::move(snapshot.last_timings);
         p.timings_revision = snapshot.timings_revision;
-        p.pending = false;
+        p.pending = false; p.saved_request = false;
         if (!snapshot.last_good.empty()) {
             if (!p.last_good.empty()) { std::error_code ec; std::filesystem::remove_all(p.last_good.parent_path(), ec); }
             p.last_good = std::move(snapshot.last_good);
@@ -465,6 +465,19 @@ public:
     bool saved_build_requested(std::string_view target) const {
         const auto found = projects.find(std::string(target));
         return found != projects.end() && found->second->saved_request;
+    }
+    bool build_blocked(std::string_view target) const {
+        const auto found = projects.find(std::string(target));
+        return found != projects.end() && found->second->blocked;
+    }
+    bool explicit_build_current(std::string_view target, std::string_view revision) const {
+        const auto found = projects.find(std::string(target));
+        if (found == projects.end()) return false;
+        const auto& p = *found->second;
+        if (p.pending || p.cancelled || std::to_string(p.revision) != revision) return false;
+        if (!workspace_builds) return true;
+        const auto editing = wants_editing_snapshot(p);
+        return editing == p.editing_snapshot && (!editing || editing_inputs_current(p));
     }
     void request_disk_dependency(std::string_view target) {
         auto found = projects.find(std::string(target));
@@ -1034,6 +1047,8 @@ std::vector<std::string> Coordinator::notify_saved_document(const std::filesyste
 bool Coordinator::disk_build_revision(std::string_view target, std::string_view revision) const { return impl->disk_build_revision(target, revision); }
 bool Coordinator::editing_build_pending(std::string_view target) const { return impl->editing_build_pending(target); }
 bool Coordinator::saved_build_requested(std::string_view target) const { return impl->saved_build_requested(target); }
+bool Coordinator::build_blocked(std::string_view target) const { return impl->build_blocked(target); }
+bool Coordinator::explicit_build_current(std::string_view target, std::string_view revision) const { return impl->explicit_build_current(target, revision); }
 void Coordinator::request_disk_dependency(std::string_view target) { impl->request_disk_dependency(target); }
 void Coordinator::block_build(std::string_view target, std::string message, std::vector<DocumentSnapshot> inputs) { impl->block_build(target, std::move(message), std::move(inputs)); }
 void Coordinator::unblock_build(std::string_view target) { impl->unblock_build(target); }

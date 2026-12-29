@@ -34,6 +34,8 @@ public:
     bool disk_build_revision(std::string_view target, std::string_view revision) const;
     bool editing_build_pending(std::string_view target) const;
     bool saved_build_requested(std::string_view target) const;
+    bool build_blocked(std::string_view target) const;
+    bool explicit_build_current(std::string_view target, std::string_view revision) const;
     void request_disk_dependency(std::string_view target);
     // A blocked dependency cannot cause a pending target to starve unrelated work.
     void block_build(std::string_view target, std::string message, std::vector<DocumentSnapshot> inputs = {});
