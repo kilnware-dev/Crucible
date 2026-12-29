@@ -363,6 +363,10 @@ struct VisibilityCache::Impl {
     // contexts can import different declarations through the same module name.
     using Key = std::tuple<usize, usize, usize>;
     std::map<Key, Closure> closures;
+    // Bound closure storage even for many files with very broad imports.
+    // An entry costs one node plus each stored file/context membership.
+    static constexpr usize membership_budget = 1'048'576;
+    usize memberships{};
 };
 
 VisibilityCache::VisibilityCache(const SourceFileTable& sources) : impl(std::make_unique<Impl>(sources)) {}
@@ -396,6 +400,10 @@ bool VisibilityCache::visible_at(SourceSpan declaration, bool exported, SourceSp
     auto found = impl->closures.find(key);
     if (found == impl->closures.end()) {
         auto lookup = lookup_at(sources, use);
+        const auto cost = 1 + lookup.file_contexts.size() + lookup.contexts.size();
+        if (cost > Impl::membership_budget - impl->memberships)
+            return lookup.exposes(declaration, exported);
+        impl->memberships += cost;
         found = impl->closures.emplace(key, Impl::Closure{
             std::move(lookup.file_contexts), std::move(lookup.contexts)}).first;
     }
