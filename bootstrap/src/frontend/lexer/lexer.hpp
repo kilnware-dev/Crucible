@@ -13,6 +13,7 @@ namespace frontend {
     class LexicalCache {
     public:
         void update(std::string_view source);
+        bool matches(std::string_view source) const { return !previous_tokens.empty()&&source==previous; }
         const std::vector<Token>& tokens() const { return previous_tokens; }
         const std::vector<Token>& comments() const { return previous_comments; }
         usize relexed_tokens() const { return scanned; }
