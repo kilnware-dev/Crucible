@@ -292,6 +292,9 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         return publications.publication_current(target, state.fields[1],
             profile, platform, from_utf8(state.fields[5]));
     };
+    const auto explicit_publication_current = [&](const std::string& target, const Message& state) {
+        return coordinator.explicit_build_current(target, state.fields[1]) && publication_current(target, state);
+    };
     const auto help = [&](std::string_view command) {
         if (!print_shell_help(std::cout, command))
             throw std::runtime_error("unknown help topic: " + std::string(command) + "; type help");
@@ -589,10 +592,12 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                 }
                 // Ordinary Run selects the last published executable. It
                 // neither opens a closed target nor queues/publishes a build.
-                if (command == "run" && !test_run) {
+                if (command == "run") {
                     if (!manifest.targets.contains(target) ||
                         manifest.targets.at(target).kind != backend::ArtifactKind::executable)
-                        throw std::runtime_error("run requires an executable target");
+                        throw std::runtime_error(test_run ? "use check to run library tests" : "run requires an executable target");
+                    if (test_run && !tests_enabled(manifest, profile, backend::ArtifactKind::executable))
+                        throw std::runtime_error("test execution requires tests: true in the profile");
                     if (!core::native_target_matches(core::resolve_target_triple(manifest.platforms.at(platform).triple)))
                         throw std::runtime_error("cross-target execution is not supported");
                     run_path = artifact_destination(target);
@@ -604,11 +609,10 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                 } else {
                 open(target);
                 if (command == "build" || command == "await-build") {
-                    // In editor mode native prerequisites are not produced by
-                    // background checks. Explicit builds use the same strict
-                    // dependency discovery and revision fences as explicit tests.
+                    // Explicit Build selects the current editing snapshot and
+                    // its strict native dependency graph.
                     auto prepared = prepare_shell_target(manifest, manifest_snapshot, target, "build", editor_build_graph,
-                        request, publish, invalidate_foreign, publication_current, report_progress);
+                        request, publish, invalidate_foreign, explicit_publication_current, report_progress);
                     if (prepared.status == 0) active.at(target) = prepared.revision;
                     continue;
                 }
@@ -622,7 +626,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                     // dependency discovery of a batch operation, including
                     // an external descriptor consuming a local target.
                     auto prepared = prepare_shell_target(manifest, manifest_snapshot, target, "build", editor_build_graph,
-                        request, publish, invalidate_foreign, publication_current, report_progress);
+                        request, publish, invalidate_foreign, explicit_publication_current, report_progress);
                     if (prepared.status != 0) {
                         std::cout << "[crucible] Tests not run: target preparation failed\n";
                         continue;
@@ -669,52 +673,20 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                 } else {
                     if (command == "check")
                         std::cout << "[crucible] Tests not enabled for this target and profile; semantic check only\n";
-                    if (command == "run") {
-                        if (!core::native_target_matches(core::resolve_target_triple(manifest.platforms.at(platform).triple)))
-                            throw std::runtime_error("cross-target execution is not supported");
-                        static_test_run = test_run && manifest.targets.at(target).kind == backend::ArtifactKind::static_library;
-                        library_test_run = test_run && frontend::library::is_library(manifest.targets.at(target).kind);
-                        if (test_run && ((!library_test_run && manifest.targets.at(target).kind != backend::ArtifactKind::executable) ||
-                            !manifest.profile_tests.contains(profile) || !manifest.profile_tests.at(profile)))
-                            throw std::runtime_error("test execution requires an executable or library target and tests: true in the profile");
-                        refresh_order();
-                        for (const auto& dependency : dependency_order(target)) {
-                            if (dependency == target || source_contract(dependency)) continue;
-                            auto state = request({"artifact", dependency});
-                            if (state.fields[2] != "ready" || state.fields[0] != "0")
-                                throw std::runtime_error("dependency is not ready: " + dependency);
-                        }
-                    }
                     // The automated runner owns reporting for explicitly awaited targets.
                     // Background validation still publishes artifacts and reports dependencies.
                     if (command == "await-build" || command == "await-check") {
                         explicit_waits.insert(target);
                         command = command == "await-build" ? "build" : "check";
                     }
-                    const auto operation = command == "build" ? "queue-build" : command == "check" ? "queue-check" : command;
-                    auto result = request({library_test_run ? "artifact" : operation, target});
-                    if (library_test_run && (result.fields[2] != "ready" || result.fields[0] != "0"))
-                        throw std::runtime_error(static_test_run ? "static test artifact is not ready; build the target first" :
-                            "shared test artifact is not ready; build the target first");
-                    if (static_test_run) {
-                        auto image = request({"static-test-image", target, result.fields[1]});
-                        if (image.fields[0] != "0" || image.fields[5].empty())
-                            throw std::runtime_error("could not link transient static test image");
-                        check_image.path = from_utf8(image.fields[5]);
-                        check_image.directory = check_image.path.parent_path();
-                    }
+                    const auto operation = command == "check" ? "queue-check" : command;
+                    auto result = request({operation, target});
                     if (explicit_waits.contains(target) && result.fields[2] == "cancelled") explicit_waits.erase(target);
                     if (explicit_waits.contains(target) && result.fields[2] == "ready") {
-                        if (result.fields[0] == "0" && !result.fields[5].empty()) publish(target, result);
                         active.at(target) = result.fields[1];
                         explicit_waits.erase(target);
                     }
-                    if (command != "run" || result.fields[0] != "0")print(result, command == "stats");
-                    if (command == "build" || command == "run") {
-                        auto published = publish(target, result);
-                        if (result.fields[2] == "ready")active.at(target) = result.fields[1];
-                        if (command == "run")run_path = static_test_run ? check_image.path : std::move(published);
-                    }
+                    print(result, command == "stats");
                 }
                 }
             } catch (const std::exception& e) { std::cerr<<"Crucible: "<<e.what() << '\n'; }

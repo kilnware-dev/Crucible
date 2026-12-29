@@ -39,7 +39,7 @@ inline constexpr ShellCommandHelp shell_help[] = {
         "With tests: true and a native executable or library, prepares and runs the target's tests. Otherwise performs semantic checking.\n"
         "Examples: check rt_vulkan; check list", ShellCompletionKind::target_list},
     {"run", "run [--inline | --tests] [target]", "Launch an existing artifact without building.",
-        "Run defaults to the selected target. --inline runs in this console; --tests runs the embedded tests in a built test-enabled target.\n"
+        "Run defaults to the selected target. --inline runs in this console; --tests runs embedded tests in an already built test-enabled executable; use check for library tests.\n"
         "Both the shell and Visual Studio Run/F5 launch the last successful published build without recompiling.\n"
         "'run list' lists runnable executables.", ShellCompletionKind::run},
     {"list", "list", "List targets with their artifact kind and source entry.",
