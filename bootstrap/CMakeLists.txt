@@ -350,6 +350,9 @@ if(BUILD_TESTING)
     add_test(NAME daemon_native_incremental COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/native_incremental.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_native_incremental PROPERTIES LABELS integration TIMEOUT 90)
+    add_test(NAME daemon_semantic_replay COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/semantic_replay.py" $<TARGET_FILE:Crucible>)
+    set_tests_properties(daemon_semantic_replay PROPERTIES LABELS integration TIMEOUT 90)
     add_test(NAME manifest_shell COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/manifest/shell.py" $<TARGET_FILE:Crucible> --native)
     add_test(NAME native_libraries COMMAND "${Python3_EXECUTABLE}" -E -u

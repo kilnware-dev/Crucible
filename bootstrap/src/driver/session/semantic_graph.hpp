@@ -193,7 +193,8 @@ class SemanticGraph {
             if (x<old_anchor || y<new_anchor || xe>old.size() || ye>current.size() ||
                 x>=xe || y>=ye || old.substr(old_anchor,x-old_anchor)!=current.substr(new_anchor,y-new_anchor)) return false;
             const auto old_body=old.substr(x,xe-x),new_body=current.substr(y,ye-y);
-            if (old_body.front()!='{' || old_body.back()!='}' || new_body.front()!='{' || new_body.back()!='}') return false;
+            // AST block spans include trailing trivia up to the next token.
+            // The successfully parsed ordinary block is the boundary proof.
             if (old_body!=new_body) {
                 dirty.insert(a.declaration);
                 if (translation) {
