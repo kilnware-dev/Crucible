@@ -74,7 +74,7 @@ source = "mixed_integer_float_arithmetic_rejected.cb"
 reject = { code = "CAT1006", message = "binary operator operands must have the same scalar type" }
 
 [overloaded_inc_dec]
-proofs = ["overloaded-inc-dec", "overloaded-inc-dec-explicit-call"]
+proofs = ["overloaded-inc-dec", "overloaded-inc-dec-explicit-call", "overloaded-postfix-available-copy"]
 source = "overloaded_inc_dec.cb"
 run = { exit = 0 }
 
