@@ -4,13 +4,14 @@
 
 #include <llvm/ADT/APInt.h>
 #include <llvm/ADT/SmallVector.h>
+#include <llvm/ADT/SmallString.h>
 #include <llvm/Support/ConvertUTF.h>
 #include <llvm/TargetParser/Triple.h>
 #include <llvm/ADT/StringRef.h>
 #include <llvm/IR/BasicBlock.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/Function.h>
-#include <llvm/IR/Intrinsics.h>
+#include "backend/llvm/intrinsics.hpp"
 #include <llvm/IR/Verifier.h>
 #include <llvm/BinaryFormat/Dwarf.h>
 #include <llvm/Support/MD5.h>
@@ -336,7 +337,7 @@ core::Result<void> llvm_lowerer::lower_function(const intermediate::Function& fu
         }
 
         if (terminator.kind == intermediate::Function::BasicBlock::Terminator::Kind::Terminate) {
-            auto* trap = llvm::Intrinsic::getOrInsertDeclaration(&module, llvm::Intrinsic::trap);
+            auto* trap = intrinsic_declaration(module, llvm::Intrinsic::trap);
             builder.CreateCall(trap);
             builder.CreateUnreachable();
             continue;

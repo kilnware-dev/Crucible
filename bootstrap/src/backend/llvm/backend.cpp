@@ -15,6 +15,7 @@ LLD_HAS_DRIVER(coff);
 
 #include <llvm/ADT/SmallVector.h>
 #include <llvm/Bitcode/BitcodeWriter.h>
+#include <llvm/Config/llvm-config.h>
 #include <llvm/IR/LegacyPassManager.h>
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
@@ -42,6 +43,15 @@ LLD_HAS_DRIVER(coff);
 
 namespace backend {
 
+// LLVM 21 moved target registry and module interfaces from text to Triple.
+static decltype(auto) llvm_target_triple(const llvm::Triple& triple) {
+#if LLVM_VERSION_MAJOR < 21
+    return triple.str();
+#else
+    return (triple);
+#endif
+}
+
 static core::Result<std::unique_ptr<llvm::TargetMachine>> target_machine_for(const llvm::Triple& triple,
     std::string_view optimization) {
     const auto fail = [](std::string message) -> core::Result<std::unique_ptr<llvm::TargetMachine>> {
@@ -52,12 +62,12 @@ static core::Result<std::unique_ptr<llvm::TargetMachine>> target_machine_for(con
     llvm::InitializeNativeTargetAsmPrinter();
     llvm::InitializeNativeTargetAsmParser();
     std::string target_error;
-    const llvm::Target* target = llvm::TargetRegistry::lookupTarget(triple, target_error);
+    const llvm::Target* target = llvm::TargetRegistry::lookupTarget(llvm_target_triple(triple), target_error);
     if (!target) return fail("could not find LLVM target: " + target_error);
     llvm::TargetOptions options{};
     const auto cpu = core::native_target_matches(triple) ? llvm::sys::getHostCPUName() : llvm::StringRef{"generic"};
     std::unique_ptr<llvm::TargetMachine> machine{
-        target->createTargetMachine(triple, cpu, "", options, llvm::Reloc::PIC_, std::nullopt,
+        target->createTargetMachine(llvm_target_triple(triple), cpu, "", options, llvm::Reloc::PIC_, std::nullopt,
             optimization == "O0" ? llvm::CodeGenOptLevel::None : llvm::CodeGenOptLevel::Default)};
     if (!machine) return fail("could not create an LLVM target machine");
     return std::move(machine);
@@ -180,7 +190,7 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
     auto target_machine = std::move(*created);
     auto context = std::make_unique<llvm::LLVMContext>();
     auto module = std::make_unique<llvm::Module>("Cinnabar", *context);
-    module->setTargetTriple(triple);
+    module->setTargetTriple(llvm_target_triple(triple));
     module->setDataLayout(target_machine->createDataLayout());
     if (foreign_target && (module->getDataLayout().getPointerSize() != program.target_layout.pointer_size ||
         module->getDataLayout().getPointerABIAlignment(0).value() != program.target_layout.pointer_alignment ||
@@ -428,7 +438,7 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
             runtime_diagnostic.print("Crucible integer runtime", llvm::errs());
             return fail("could not parse the internal integer runtime");
         }
-        runtime->setTargetTriple(triple);
+        runtime->setTargetTriple(llvm_target_triple(triple));
         runtime->setDataLayout(target_machine->createDataLayout());
         if (llvm::verifyModule(*runtime, &llvm::errs())) {
             return fail("LLVM rejected the internal integer runtime");

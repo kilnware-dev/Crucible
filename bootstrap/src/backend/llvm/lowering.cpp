@@ -1,6 +1,6 @@
 #include "intermediate/native_symbol.hpp"
 #include "core/intrinsic.hpp"
-#include <llvm/IR/Intrinsics.h>
+#include "backend/llvm/intrinsics.hpp"
 #include <set>
 #include "backend/llvm/lowering.hpp"
 
@@ -266,7 +266,7 @@ core::Result<void> llvm_lowerer::declare_functions() {
                 auto* entry = llvm::BasicBlock::Create(context, "entry", implementation);
                 llvm::IRBuilder<> builder(entry);
                 if (operation == I::PopulationCount) {
-                    auto* intrinsic = llvm::Intrinsic::getOrInsertDeclaration(&module, llvm::Intrinsic::ctpop, {result});
+                    auto* intrinsic = intrinsic_declaration(module, llvm::Intrinsic::ctpop, {result});
                     builder.CreateRet(builder.CreateCall(intrinsic, {implementation->getArg(0)}));
                 } else {
                     using O = llvm::AtomicOrdering;
@@ -330,7 +330,7 @@ core::Result<void> llvm_lowerer::declare_functions() {
                         }
                     }
                     builder.SetInsertPoint(invalid);
-                    auto* trap = llvm::Intrinsic::getOrInsertDeclaration(&module, llvm::Intrinsic::trap);
+                    auto* trap = intrinsic_declaration(module, llvm::Intrinsic::trap);
                     builder.CreateCall(trap);
                     builder.CreateUnreachable();
                 }
