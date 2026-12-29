@@ -175,7 +175,8 @@ static core::Result<void> link_linux_executable(const intermediate::LinuxLinkSet
 
 static core::Result<void> compile_impl(const intermediate::Program& program, const std::filesystem::path& output,
                            ArtifactKind artifact, const IdentifierTable& identifiers, CompilationTimings& timings,
-                           NativeBuildCache* cache, std::unique_ptr<NativeIRState>* unpublished, std::stop_token stop) {
+                           NativeBuildCache* cache, std::unique_ptr<NativeIRState>* unpublished, std::stop_token stop,
+                           const core::ReclaimResident& reclaim = {}) {
     const auto fail = [](std::string message) {
         return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, {}, std::move(message)});
     };
@@ -217,7 +218,7 @@ static core::Result<void> compile_impl(const intermediate::Program& program, con
         module = owned.get();
         if (unpublished && certificate && certificate->generation) {
             auto state = std::make_unique<NativeIRState>();
-            if (state->reserve(program)) {
+            if (state->reserve(program, reclaim)) {
                 state->context = context;
                 state->module = std::move(owned);
                 state->generation = certificate->generation;
@@ -229,7 +230,7 @@ static core::Result<void> compile_impl(const intermediate::Program& program, con
     if (unpublished && certificate && previous && certificate->base &&
         certificate->base == previous->generation && previous->replays < NativeIRState::replay_limit &&
         llvm::Triple(previous->module->getTargetTriple()) == triple &&
-        previous->module->getDataLayout() == layout && previous->reserve(program)) {
+        previous->module->getDataLayout() == layout && previous->reserve(program, reclaim)) {
         context = previous->context;
         module = previous->module.get();
         *unpublished = std::move(previous);
@@ -391,7 +392,7 @@ static core::Result<void> compile_impl(const intermediate::Program& program, con
             if (revision.exact_dirty_inputs) revision.dirty = replay->dirty;
         }
         auto emitted = emit_native_units(*cache, *module, context, *target_machine, unit_archive.path,
-            timings, stop, program.optimization == "O2", certificate ? &revision : nullptr, graph_inline);
+            timings, stop, program.optimization == "O2", certificate ? &revision : nullptr, graph_inline, reclaim);
         if (!emitted && (!graph_inline || stop.stop_requested())) return std::unexpected(emitted.error());
         if (!emitted) timings.native_fallback = emitted.error().message();
         native_archive = emitted && *emitted;
@@ -650,10 +651,13 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
 
 core::Result<void> compile_incremental(const intermediate::Program& program, const std::filesystem::path& output,
     ArtifactKind artifact, const IdentifierTable& identifiers, CompilationTimings& timings,
-    NativeBuildCache& cache, std::stop_token stop) {
+    NativeBuildCache& cache, std::stop_token stop, const core::ReclaimResident& reclaim) {
     std::unique_ptr<NativeIRState> unpublished;
-    auto result = compile_impl(program, output, artifact, identifiers, timings, &cache, &unpublished, stop);
-    if (result && !stop.stop_requested()) cache.store_lowered_ir(std::move(unpublished));
+    auto result = compile_impl(program, output, artifact, identifiers, timings, &cache, &unpublished, stop, reclaim);
+    if (result && !stop.stop_requested()) {
+        timings.native_retained_ir_bytes = unpublished ? unpublished->charge : 0;
+        cache.store_lowered_ir(std::move(unpublished));
+    }
     return result;
 }
 

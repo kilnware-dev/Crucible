@@ -1,6 +1,7 @@
 #pragma once
 
 #include "backend/llvm/backend.hpp"
+#include "core/resident_budget.hpp"
 #include <memory>
 #include <span>
 
@@ -27,12 +28,13 @@ public:
     std::size_t last_materialized_units() const;
     std::unique_ptr<NativeIRState> take_lowered_ir();
     void store_lowered_ir(std::unique_ptr<NativeIRState>);
+    void clear_resident();
 private:
     struct Impl;
     std::unique_ptr<Impl> impl;
     friend core::Result<bool> emit_native_units(NativeBuildCache&, llvm::Module&,
         std::shared_ptr<llvm::LLVMContext>, llvm::TargetMachine&, const std::filesystem::path&,
-        CompilationTimings&, std::stop_token, bool, const NativeFragmentRevision*, bool);
+        CompilationTimings&, std::stop_token, bool, const NativeFragmentRevision*, bool, const core::ReclaimResident&);
 };
 
 // False means the canonical module is not safely partitionable; the caller
@@ -40,9 +42,10 @@ private:
 // of verified cached/new object members to be linked in whole-archive mode.
 core::Result<bool> emit_native_units(NativeBuildCache&, llvm::Module&,
     std::shared_ptr<llvm::LLVMContext>, llvm::TargetMachine&, const std::filesystem::path&,
-    CompilationTimings&, std::stop_token, bool optimize = true, const NativeFragmentRevision* = nullptr, bool expand_meta_inline = false);
+    CompilationTimings&, std::stop_token, bool optimize = true, const NativeFragmentRevision* = nullptr, bool expand_meta_inline = false,
+    const core::ReclaimResident& = {});
 
 core::Result<void> compile_incremental(const intermediate::Program&, const std::filesystem::path&,
-    ArtifactKind, const IdentifierTable&, CompilationTimings&, NativeBuildCache&, std::stop_token = {});
+    ArtifactKind, const IdentifierTable&, CompilationTimings&, NativeBuildCache&, std::stop_token = {}, const core::ReclaimResident& = {});
 
 } // namespace backend

@@ -26,6 +26,7 @@ struct CompilationTimings {
     std::chrono::nanoseconds native_archive{}, native_worker_wall{};
     usize native_units_total{}, native_units_reused{}, native_units_compiled{}, native_workers{};
     usize native_units_materialized{}, native_replayed_bodies{};
+    usize native_retained_ir_bytes{}, native_retained_fragment_bytes{};
     bool native_projection_used{};
     std::string native_fallback;
     std::chrono::nanoseconds artifact_output{};
