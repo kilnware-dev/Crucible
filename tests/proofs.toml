@@ -2831,3 +2831,8 @@ smoke = ["05_control_flow/loops/declaration_condition", "05_control_flow/loops/d
 anchor = "prov:no-implicit-bool"
 guarantee = "Explicitly marked class or qualified type-associated conversion functions, and implicit constructors, permit ordinary user-defined Boolean conversion; a nonimplicit qualified conversion function can be selected by an explicit cast."
 smoke = ["07_classes/conversions/implicit_bool_conversion_function", "07_classes/conversions/implicit_bool_class_conversion", "07_classes/conversions/qualified_boolean_conversion", "07_classes/conversions/explicit_primitive_conversion"]
+
+[claims.const-inferred-global-readonly]
+anchor = "prov:inferred-value-initialization"
+guarantee = "A const var declaration makes the inferred object const, including at namespace scope."
+smoke = ["05_control_flow/branching/const_inferred_global_readonly"]

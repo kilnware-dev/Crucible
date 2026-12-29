@@ -681,7 +681,8 @@ core::Result<std::optional<LValue>> ast_lowerer::lookup_global(FunctionBuild& bu
                 return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "global type is not yet known"});
             const auto& variable = context.declarations.get<frontend::ast::decl::Variable>(global.declaration);
             const auto* syntax = type_syntax(variable.type);
-            bool readonly = syntax && !syntax->pointer_depth && syntax->qualifier == frontend::Token::Kind::kw_const;
+            bool readonly = variable.readonly_inferred ||
+                (syntax && !syntax->pointer_depth && syntax->qualifier == frontend::Token::Kind::kw_const);
             if (syntax && !syntax->pointer_depth && syntax->qualifier == frontend::Token::Kind::kw_auto) {
                 auto mut = global_mutability(name, build.function.name, build.owner_class, span);
                 if (!mut) return std::unexpected(mut.error());
