@@ -3,6 +3,7 @@
 #include "intermediate/ast_lowerer.hpp"
 #include "intermediate/source_rebase.hpp"
 #include "driver/document_store.hpp"
+#include "driver/test_runner.hpp"
 #include "driver/session/semantic_ast.hpp"
 #include <algorithm>
 #include <atomic>
@@ -183,11 +184,12 @@ class SemanticGraph {
         DocumentStore::Capture inputs;
         usize charge{};
         std::vector<usize> function_charges;
+        std::vector<NativeTest> tests;
         Snapshot(std::shared_ptr<IdentifierTable> names, intermediate::Program&& program, Instantiator&& instances,
                  std::shared_ptr<const ReplayState> state, std::shared_ptr<const RetainedAST> ast, std::vector<Body> editable, std::vector<Source> sources,
-                 DocumentStore::Capture&& inputs, usize charge,std::vector<usize> function_charges):
+                 DocumentStore::Capture&& inputs, usize charge,std::vector<usize> function_charges,std::vector<NativeTest> tests):
             names(std::move(names)),program(std::move(program)),instances(std::move(instances)),state(std::move(state)),
-            ast(std::move(ast)),editable(std::move(editable)),sources(std::move(sources)),inputs(std::move(inputs)),charge(charge),function_charges(std::move(function_charges)) {}
+            ast(std::move(ast)),editable(std::move(editable)),sources(std::move(sources)),inputs(std::move(inputs)),charge(charge),function_charges(std::move(function_charges)),tests(std::move(tests)) {}
         ~Snapshot(){ retained.fetch_sub(charge, std::memory_order_relaxed); }
     };
     inline static std::atomic<usize> retained{};
@@ -271,6 +273,7 @@ class SemanticGraph {
 public:
     std::shared_ptr<IdentifierTable> identifiers() const { return last ? last->names : nullptr; }
     void clear() { last.reset(); }
+    const std::vector<NativeTest>* native_tests() const { return last ? &last->tests : nullptr; }
     u64 generation() const { return last && last->program.semantic_revision ? last->program.semantic_revision->generation : 0; }
     static u64 next_generation() { return generation_counter.fetch_add(1,std::memory_order_relaxed)+1; }
 
@@ -420,7 +423,7 @@ public:
     Retention publish(std::shared_ptr<IdentifierTable> names, intermediate::Program&& program,
         Instantiator&& instances, std::shared_ptr<const ReplayState> state,
         const Context& context, const frontend::SourceFileTable& sources, DocumentStore::Capture&& inputs,
-        std::shared_ptr<const RetainedAST> ast = {}, Result* replay = nullptr) {
+        std::shared_ptr<const RetainedAST> ast = {}, Result* replay = nullptr, std::vector<NativeTest> tests = {}) {
         if (!state) return {};
         auto editable=replay?std::move(replay->editable):bodies(context,sources);
         std::vector<Source> files;
@@ -442,6 +445,10 @@ public:
         }
         for(auto bytes:function_charges)charge+=bytes;
         charge+=function_charges.capacity()*sizeof(usize);
+        for (const auto& test : tests) {
+            charge += sizeof(NativeTest) + test.name.size();
+            for (const auto& type : test.raised_types) charge += sizeof(std::string) + type.size();
+        }
         charge+=program.classes.size()*sizeof(Class)+instances.requests().size()*sizeof(intermediate::instantiation::InstanceRequest);
         // Reserve headroom for maps, vectors, template argument identities and
         // retained symbol storage rather than treating raw IR bytes as total.
@@ -460,7 +467,7 @@ public:
         if (prior+charge>aggregate_limit) { retained.fetch_sub(charge,std::memory_order_relaxed); return {charge,false}; }
         try {
             last=std::make_shared<const Snapshot>(std::move(names),std::move(program),std::move(instances),std::move(state),std::move(ast),
-                std::move(editable),std::move(files),std::move(inputs),charge,std::move(function_charges));
+                std::move(editable),std::move(files),std::move(inputs),charge,std::move(function_charges),std::move(tests));
         } catch (...) { retained.fetch_sub(charge,std::memory_order_relaxed); return {charge,false}; }
         return {charge,true,ast_bytes};
     }

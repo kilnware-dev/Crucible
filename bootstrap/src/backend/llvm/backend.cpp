@@ -393,13 +393,17 @@ static core::Result<void> compile_impl(const intermediate::Program& program, con
         auto emitted = emit_native_units(*cache, *module, context, *target_machine, unit_archive.path,
             timings, stop, program.optimization == "O2", certificate ? &revision : nullptr, graph_inline);
         if (!emitted && (!graph_inline || stop.stop_requested())) return std::unexpected(emitted.error());
+        if (!emitted) timings.native_fallback = emitted.error().message();
         native_archive = emitted && *emitted;
+    }
+    if (native_eligible && !native_archive) {
+        // Partial work is not a successful fragment publication.
+        timings.native_units_total = timings.native_units_reused = timings.native_units_compiled = 0;
+        timings.native_units_materialized = timings.native_workers = 0;
     }
     if (!native_archive && explicit_inlining && !whole_inlined) {
         // A whole-module expansion is the authoritative fallback for
         // unsupported native fragments or an expansion that LLVM rejected.
-        timings.native_units_total = timings.native_units_reused = timings.native_units_compiled = 0;
-        timings.native_units_materialized = timings.native_workers = 0;
         auto forced = force_whole_inline();
         if (!forced) return std::unexpected(forced.error());
     }

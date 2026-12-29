@@ -42,6 +42,14 @@ void GeneratedInterfaces::bind_imports(frontend::SourceFileTable& sources) const
     }
 }
 
+void GeneratedInterfaces::bind_native_archives(intermediate::Program& program) const {
+    // Link only private copies of the exact validated captured archive bytes.
+    for (auto* links : {&program.native_links, &program.private_native_links})
+        for (auto& path : *links)
+            if (const auto found = native_archives.find(path); found != native_archives.end())
+                path = found->second;
+}
+
 core::Result<void> GeneratedInterfaces::bind_private_linkage(
     frontend::SourceFileTable& sources, intermediate::Program& program) const {
     if (entries.empty()) return {};
@@ -221,21 +229,36 @@ core::Result<GeneratedInterfaces> prepare_generated_interfaces(
                 *tool, target_triple, shared) : std::nullopt;
             std::unique_ptr<GeneratedInterfaceFiles> product;
             Bytes descriptor, archive;
-            if (passive) {
-                if (!snapshot) return prerequisite();
-                auto cached = read_cached(*snapshot, input);
-                if (!cached) return prerequisite();
-                // The normal library loader consumes captured byte snapshots.
-                // These logical paths exist only inside this compilation and
-                // never become project inputs or files written by analysis.
+            // On active builds, inspect optional cache before capturing it so
+            // creating a missing cache product is not an edit to our own input.
+            const auto read_disk_product = [](const Path& path) -> Bytes {
+                try { return read_product(path); } catch (const std::exception&) { return {}; }
+            };
+            std::optional<CachedProducts> cached;
+            if (snapshot && (passive || read_cached(*snapshot, read_disk_product)))
+                cached = read_cached(*snapshot, input);
+            if (passive && !cached) return prerequisite();
+            if (cached) {
                 product = std::make_unique<GeneratedInterfaceFiles>();
                 product->identity = identity;
                 const auto directory = snapshot->parent_path() / snapshot->stem();
                 product->interface_file = directory / (identity + ".cbi");
-                product->archive = directory / (identity +
-                    (core::resolve_target_triple(std::string(target_triple)).isOSWindows() ? ".lib" : ".a"));
+                const auto archive_name = identity +
+                    (core::resolve_target_triple(std::string(target_triple)).isOSWindows() ? ".lib" : ".a");
+                product->archive = directory / archive_name;
                 descriptor = std::move(cached->descriptor);
                 archive = std::move(cached->archive);
+                if (!passive) {
+                    llvm::SmallString<256> temporary;
+                    if (auto error = llvm::sys::fs::createUniqueDirectory("crucible-interface-cache", temporary))
+                        return fail("cannot allocate private generated archive: " + error.message());
+                    product->directory = from_utf8(temporary.str().str());
+                    product->archive = product->directory / archive_name;
+                    std::ofstream output(product->archive, std::ios::binary | std::ios::trunc);
+                    output.write(archive->data(), static_cast<std::streamsize>(archive->size()));
+                    output.close();
+                    if (!output) return fail("cannot materialize captured generated archive");
+                }
             } else {
                 auto files = generate_interface_files(*executable, source->canonical_path,
                     source->contents, target_triple, identity, input, request.cancellation);
@@ -286,8 +309,13 @@ core::Result<GeneratedInterfaces> prepare_generated_interfaces(
                 descriptor = read_product(product->interface_file);
                 archive = read_product(product->archive);
             }
-            const auto descriptor_path = frontend::SourceFileTable::canonicalize(product->interface_file);
-            const auto archive_path = frontend::SourceFileTable::canonicalize(product->archive);
+            // Source identities and semantic link metadata must not depend on
+            // the temporary producer directory. The cache key contains the
+            // exact source, tool, target, configuration and compiler image.
+            const auto directory = snapshot ? snapshot->parent_path() / snapshot->stem() : product->interface_file.parent_path();
+            const auto descriptor_path = frontend::SourceFileTable::canonicalize(directory / product->interface_file.filename());
+            const auto archive_path = frontend::SourceFileTable::canonicalize(directory / product->archive.filename());
+            if (!passive) generated.native_archives.emplace(archive_path, frontend::SourceFileTable::canonicalize(product->archive));
             auto interface = frontend::library::decode(*descriptor);
             if (interface.name != identity ||
                 frontend::SourceFileTable::canonicalize(descriptor_path.parent_path() / interface.link_file) != archive_path ||
@@ -297,7 +325,7 @@ core::Result<GeneratedInterfaces> prepare_generated_interfaces(
                 return passive ? prerequisite() : fail("generated CBI does not describe the materialized native payload");
             if (interface.sources.empty() && interface.functions.empty())
                 return passive ? prerequisite() : fail("generated CBI exposes no declarations");
-            if (!passive && snapshot && !request.cancellation.stop_requested()) {
+            if (!passive && snapshot && !cached && !request.cancellation.stop_requested()) {
                 // A receipt that restored an executable without its generated
                 // snapshot could leave analysis permanently deferred. Record the
                 // published cache product in the build receipt, but never treat
