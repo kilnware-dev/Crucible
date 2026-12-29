@@ -198,6 +198,14 @@ std::optional<StaticTestPlan> decode_plan(const Json& value) {
     return plan;
 }
 
+void validate_plan(const std::optional<StaticTestPlan>& plan, const std::set<fs::path>& verified) {
+    if (!plan) return;
+    // A cached test plan must not introduce a native link or runtime that
+    // the original successful build did not capture and verify.
+    for (const auto& path : plan->native_links) require(verified.contains(path));
+    for (const auto& path : plan->runtime_libraries) require(verified.contains(path));
+}
+
 std::shared_ptr<const std::string> read_snapshot(const DocumentSnapshot& input, std::size_t& total) {
     require(canonical_path(input.path));
     std::shared_ptr<const std::string> bytes;
@@ -313,10 +321,16 @@ bool write_receipt(const fs::path& path, const std::string& data) {
     }
     // Never unlink the old receipt before writing the new one. On failure,
     // only remove the uniquely created temporary, never another output.
-    const std::string temporary_name = temporary.str().str();
+    struct RemoveTemporary {
+        llvm::StringRef name;
+        bool active = true;
+        ~RemoveTemporary() { if (active) (void)llvm::sys::fs::remove(name); }
+    } cleanup{temporary.str()};
     if (wrote && canonical_path(path) && (missing_path(path) || regular_file(path)) &&
-        !llvm::sys::fs::rename(temporary_name, utf8(path))) return true;
-    (void)llvm::sys::fs::remove(temporary_name);
+        !llvm::sys::fs::rename(temporary, utf8(path))) {
+        cleanup.active = false;
+        return true;
+    }
     return false;
 }
 } // namespace
@@ -372,7 +386,9 @@ bool PersistentBuilds::store(const fs::path& receipt_path, std::string_view key,
         for (const auto& input : receipt.inputs) {
             require(observed.insert(input.path).second);
             inputs.push_back(encode_input(input, total));
+            if (input.origin == DocumentOrigin::disk) outputs.insert(input.path);
         }
+        validate_plan(receipt.static_test_plan, outputs);
         require(receipt.diagnostics.size() + receipt.structured_diagnostics.size() <= max_receipt_bytes &&
             receipt.validation_diagnostics.size() + receipt.validation_structured_diagnostics.size() <= max_receipt_bytes);
         Json document{{"version", format_version}, {"configuration", key}, {"primary_path", utf8(primary)},
@@ -424,9 +440,11 @@ std::optional<RestoredBuild> PersistentBuilds::load(const fs::path& receipt_path
         for (const auto& entry : inputs) {
             auto input = decode_input(entry, total);
             require(observed.insert(input.path).second);
+            if (input.origin == DocumentOrigin::disk) outputs.insert(input.path);
             restored.receipt.inputs.push_back(std::move(input));
         }
         restored.receipt.static_test_plan = decode_plan(document.at("static_test_plan"));
+        validate_plan(restored.receipt.static_test_plan, outputs);
         restored.receipt.diagnostics = field_string(document.at("diagnostics"), max_receipt_bytes);
         restored.receipt.structured_diagnostics = field_string(document.at("structured_diagnostics"), max_receipt_bytes);
         restored.receipt.validation_diagnostics = field_string(document.at("validation_diagnostics"), max_receipt_bytes);

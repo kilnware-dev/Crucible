@@ -212,7 +212,8 @@ TEST_CASE("Persistent build receipts reject unpersistable snapshots and unsafe o
         CHECK_FALSE(f.load());
     }
     SECTION("duplicate or truncated JSON") {
-        Fixture::write(f.receipt, "{\"version\":1,\"version\":1}");
+        const auto valid = f.json().dump();
+        Fixture::write(f.receipt, "{\"version\":1," + valid.substr(1));
         CHECK_FALSE(f.load());
         Fixture::write(f.receipt, "{");
         CHECK_FALSE(f.load());
@@ -245,6 +246,14 @@ TEST_CASE("Persistent build receipts reject unpersistable snapshots and unsafe o
 #ifndef _WIN32
         else FAIL(ec.message());
 #endif
+    }
+    SECTION("static test plan may not introduce an unverified native dependency") {
+        auto document = f.json();
+        document["static_test_plan"]["native_links"] = {f.private_primary.generic_string()};
+        Fixture::write(f.receipt, document.dump());
+        CHECK_FALSE(f.load());
+        f.build.static_test_plan->native_links.push_back(f.private_primary);
+        CHECK_FALSE(f.store());
     }
     SECTION("source products not aligned") {
         CHECK_FALSE(PersistentBuilds::store(f.receipt, f.key, f.build,
