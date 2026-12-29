@@ -523,7 +523,14 @@ core::Result<Value::ID> ast_lowerer::lower_expression_body(FunctionBuild& build,
             return lower_constructor_conversion(build, *operand, expected, *constructor, expression.span);
         }
     }
-    auto value = lower_expression_raw(build, expression, expected);
+    // Boolean literals already have the concrete type bool. When an
+    // ordinary user-defined conversion is available, lower the literal in
+    // that intrinsic type before converting, rather than asking the literal
+    // materializer to construct the destination type itself.
+    const bool convert_boolean_literal = expression.kind == context.expressions.kind<frontend::ast::expr::Boolean>() &&
+        expected != Type{} && !expected.reference_access &&
+        implicit_conversion_rank(boolean_type, expected, true, expression.span).has_value();
+    auto value = lower_expression_raw(build, expression, convert_boolean_literal ? Type{} : expected);
     if (!value || !*value || expected == Type{} || expected.reference_access) return value;
     Type designated = build.value_types.at(*value);
     if (!designated.reference_access) {
