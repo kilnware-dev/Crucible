@@ -16,11 +16,11 @@ namespace driver {
 struct GeneratedInterfaceFiles {
     std::filesystem::path directory;
     std::filesystem::path declarations;
-    std::filesystem::path payload;
+    std::filesystem::path object;
     std::filesystem::path archive;
     std::filesystem::path interface_file;
     std::string identity;
-    std::string native_compiler;
+    std::shared_ptr<const std::string> declaration_bytes, object_bytes;
 
     GeneratedInterfaceFiles() = default;
     GeneratedInterfaceFiles(const GeneratedInterfaceFiles&) = delete;
@@ -29,11 +29,11 @@ struct GeneratedInterfaceFiles {
 };
 
 // Invoke the explicitly configured generator on a captured source snapshot.
-// The generator writes a self-contained Cinnabar interface source and C native
-// payload. The ordinary static target pipeline then materializes CBI + archive.
+// The generator writes self-contained Cinnabar declarations and a target-native
+// relocatable object. The ordinary static target pipeline materializes CBI + archive.
 // Secondary generator inputs are not supported by this initial protocol.
 core::Result<std::unique_ptr<GeneratedInterfaceFiles>> generate_interface_files(
-    const std::string& generator, const std::string& native_compiler,
+    const std::string& generator,
     const std::filesystem::path& source, std::string_view contents,
     std::string_view target_triple, std::string_view identity,
     const frontend::library::Read& capture_input, std::stop_token stop);

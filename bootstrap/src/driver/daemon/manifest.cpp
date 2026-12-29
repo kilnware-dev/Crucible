@@ -317,8 +317,6 @@ static void validate_manifest(Manifest& manifest) {
         if (manifest.frontends.contains(extension))
             throw std::runtime_error("ambiguous external tool extension: " + extension);
     }
-    if (!manifest.interface_generators.empty() && !manifest.frontends.contains(".c"))
-        throw std::runtime_error("interface generators require a configured .c frontend for generated native payloads");
     if (manifest.targets.empty())throw std::runtime_error("project requires at least one target");
     const auto parent = manifest.manifest_files.front().parent_path();
     std::set<std::string> libraries;

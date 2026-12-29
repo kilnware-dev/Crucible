@@ -812,8 +812,6 @@ public:
             }
             for (const auto& [extension, generator] : settings.interface_generators)
                 if (settings.frontends.contains(extension))throw std::runtime_error("ambiguous external tool extension: " + extension);
-            if (!settings.interface_generators.empty() && !settings.frontends.contains(".c"))
-                throw std::runtime_error("interface generators require a configured .c frontend");
             if (!installed_provider.empty())settings.provider_paths.push_back(installed_provider);
             if (frontend::library::is_library(kind) || kind == backend::ArtifactKind::library_interface) {
                 if (!frontend::library::valid_library_name(target_name(id)))throw std::runtime_error("library target name must be a Cinnabar identifier");

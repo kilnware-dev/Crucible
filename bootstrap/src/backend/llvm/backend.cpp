@@ -1,5 +1,7 @@
 #include "backend/llvm/backend.hpp"
 #include "backend/llvm/process.hpp"
+#include "backend/llvm/archive.hpp"
+#include "backend/llvm/foreign.hpp"
 #include "backend/llvm/static_entry.hpp"
 #include "backend/llvm/lowering.hpp"
 #include "backend/llvm/integer_runtime.hpp"
@@ -181,7 +183,7 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
         if (artifact != ArtifactKind::object && artifact != ArtifactKind::assembly &&
             artifact != ArtifactKind::llvm_ir && artifact != ArtifactKind::bitcode && !explicit_linux_link)
             return fail("cross-target linking and library interfaces are not supported");
-        if (!program.foreign_sources.empty() || !program.native_links.empty() ||
+        if (!program.foreign_sources.empty() || !program.native_objects.empty() || !program.native_links.empty() ||
             !program.runtime_libraries.empty() || !program.library_name.empty())
             return fail("cross-target native dependencies are not supported");
     }
@@ -205,7 +207,6 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
         return std::unexpected(lowered.error());
     }
 
-
     if (stop.stop_requested()) return fail("compilation cancelled");
     const auto verification_begin = std::chrono::steady_clock::now();
     const bool invalid = llvm::verifyModule(*module, &llvm::errs());
@@ -213,7 +214,6 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
     if (invalid) {
         return fail("LLVM rejected the generated module");
     }
-
 
     std::error_code filesystem_error{};
     if (!output.parent_path().empty()) {
@@ -224,56 +224,17 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
         return fail("could not create output directory: " + filesystem_error.message());
     }
 
+    if (!program.native_objects.empty() && artifact != ArtifactKind::static_library)
+        return fail("generated native objects require a static library output");
     if (!program.foreign_sources.empty() && artifact != ArtifactKind::executable && !frontend::library::is_library(artifact))
         return fail("mixed-language targets require an executable, static or shared library output");
     if (stop.stop_requested()) return fail("compilation cancelled");
     const auto emission_begin = std::chrono::steady_clock::now();
-    struct ForeignCleanup {
-        std::vector<std::filesystem::path> paths;
-        ~ForeignCleanup() { for (const auto& path:paths) { std::error_code ec; std::filesystem::remove(path, ec); } }
-    } foreign_cleanup;
+    ForeignCleanup foreign_cleanup;
     std::vector<std::filesystem::path> foreign_objects;
     const auto foreign_begin = std::chrono::steady_clock::now();
-    for (const auto& source:program.foreign_sources) {
-        if (stop.stop_requested()) return fail("compilation cancelled");
-        auto executable = llvm::sys::findProgramByName(source.compiler);
-        if (!executable || !llvm::sys::fs::can_execute(*executable))
-            return fail("configured external compiler not found: "+source.compiler);
-        llvm::SmallVector<char, 128> temporary_source, temporary_object;
-        if (auto ec = llvm::sys::fs::createTemporaryFile("crucible-foreign", source.path.extension().string().substr(1), temporary_source))return fail(ec.message());
-        auto staged = std::filesystem::path(std::string(temporary_source.begin(), temporary_source.end())); foreign_cleanup.paths.push_back(staged);
-        if (auto ec = llvm::sys::fs::createTemporaryFile("crucible-foreign", "obj", temporary_object))return fail(ec.message());
-        auto object = std::filesystem::path(std::string(temporary_object.begin(), temporary_object.end())); foreign_cleanup.paths.push_back(object);
-        {std::ofstream out(staged, std::ios::binary); out.write(source.contents.data(), static_cast<std::streamsize>(source.contents.size())); out.close(); if (!out)return fail("cannot stage foreign source snapshot");}
-        auto compiler_name = std::filesystem::path(*executable).stem().string();
-        std::transform(compiler_name.begin(), compiler_name.end(), compiler_name.begin(),
-            [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-        std::vector<std::string> storage{*executable};
-        if (compiler_name == "cl") {
-            if (!triple.isWindowsMSVCEnvironment())return fail("MSVC frontend requires a Windows MSVC target");
-            // cl inherits the existing developer environment (INCLUDE, LIB, PATH).
-            // /MT matches the static CRT used by Crucible's native linker.
-            const bool c_source = source.path.extension() == ".c";
-            storage.insert(storage.end(), {"/nologo", "/c", "/MT", program.optimization == "O2" ? "/O2":"/Od",
-                c_source ? "/TC":"/TP", "/I"+source.path.parent_path().string(), "/Fo"+object.string()});
-            if (!c_source)storage.push_back("/EHsc");
-            for (const auto& path:program.native_include_paths)storage.push_back("/I"+path.string());
-            storage.push_back(staged.string());
-        } else {
-            // Clang accepts an explicit target; native cc/c++ (including GCC)
-            // use the host target selected by the existing build environment.
-            if (compiler_name.starts_with("clang"))storage.push_back("--target="+triple.str());
-            storage.insert(storage.end(), {"-c", program.optimization == "O2" ? "-O2":"-O0", "-iquote",
-                source.path.parent_path().string(), staged.string(), "-o", object.string()});
-            if (triple.isWindowsMSVCEnvironment()) storage.push_back("-fms-runtime-lib=static");
-            else storage.push_back("-fPIC");
-            for (const auto& path:program.native_include_paths) { storage.push_back("-I"); storage.push_back(path.string()); }
-        }
-        std::vector<llvm::StringRef> arguments; for (const auto& arg:storage)arguments.emplace_back(arg);
-        std::string error; bool failed{}; int code = execute_captured(*executable, arguments, 30, error, failed);
-        if (failed || code != 0)return fail("external compiler failed for "+source.path.string() + " (exit " + std::to_string(code) + "): "+error);
-        foreign_objects.push_back(std::move(object));
-    }
+    if (auto result = compile_foreign_sources(program, triple, foreign_cleanup.paths, foreign_objects, stop); !result)
+        return std::unexpected(result.error());
     if (stop.stop_requested()) return fail("compilation cancelled");
     if (!program.foreign_sources.empty()) timings.foreign_frontend = std::chrono::steady_clock::now() - foreign_begin;
     if (program.optimization == "O2") {
@@ -352,11 +313,7 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
         object_path = std::filesystem::path{std::string{temporary_path.begin(), temporary_path.end()}};
     }
 
-    struct ObjectCleanup {
-        std::filesystem::path path;
-        bool temporary;
-        ~ObjectCleanup() { if (temporary) { std::error_code ec; std::filesystem::remove(path, ec); } }
-    } object_cleanup{object_path, artifact == ArtifactKind::executable || library};
+    ObjectCleanup object_cleanup{object_path, artifact == ArtifactKind::executable || library};
     std::error_code object_error{};
     llvm::raw_fd_ostream native_output{object_path.string(), object_error, llvm::sys::fs::OF_None};
     if (object_error) {
@@ -384,39 +341,9 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
     timings.artifact_output = std::chrono::steady_clock::now() - output_begin;
     timings.artifact_emission = std::chrono::steady_clock::now() - emission_begin;
     if (stop.stop_requested()) return fail("compilation cancelled");
-    if (artifact == ArtifactKind::static_library) {
-        const auto archiving = std::chrono::steady_clock::now();
-#if defined(CRUCIBLE_ARCHIVER)
-        std::string archiver{CRUCIBLE_ARCHIVER};
-#else
-#ifdef _WIN32
-        auto tool = llvm::sys::findProgramByName("llvm-lib");
-#else
-        auto tool = llvm::sys::findProgramByName("llvm-ar");
-#endif
-        if (!tool) { std::error_code e; std::filesystem::remove(object_path, e); return fail("LLVM archive tool not found"); }
-        std::string archiver = *tool;
-#endif
-        auto temporary = output; temporary += ".new";
-        std::error_code cleanup; std::filesystem::remove(temporary, cleanup);
-#ifdef _WIN32
-        std::vector<std::string> storage{archiver, "/nologo", "/out:"+temporary.string(), object_path.string()};
-#else
-        std::vector<std::string> storage{archiver, "rcs", temporary.string(), object_path.string()};
-#endif
-        for (const auto& object:foreign_objects)storage.push_back(object.string());
-        std::vector<llvm::StringRef> arguments;
-        for (const auto& item:storage)arguments.emplace_back(item);
-        std::string error; bool failed{};
-        const int result = execute_captured(archiver, arguments, 0, error, failed);
-        std::filesystem::remove(object_path, cleanup);
-        timings.linking = std::chrono::steady_clock::now() - archiving;
-        if (failed || result != 0) { std::filesystem::remove(temporary, cleanup); return fail("LLVM archive creation failed: "+error); }
-        // Avoid retaining obsolete archive members on rebuild.
-        std::filesystem::rename(temporary, output, cleanup);
-        if (cleanup) { std::filesystem::remove(temporary, cleanup); return fail("cannot publish static library"); }
-        return {};
-    }
+    if (artifact == ArtifactKind::static_library)
+        return archive_objects(output, object_path, foreign_objects, program.native_objects,
+            triple.isOSWindows() ? "obj" : "o", timings, stop);
     if (artifact != ArtifactKind::executable && artifact != ArtifactKind::shared_library) return {};
     if (explicit_linux_link)
         return link_linux_executable(*program.linux_link, object_path, output, timings, stop);
