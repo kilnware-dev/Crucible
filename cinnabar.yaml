@@ -44,10 +44,6 @@ providers:
   # - type: vcpkg
   #   path: C:/path/to/vcpkg
 
-# External frontend executable by extension. Built-in .cb is implicit.
-frontends:
-  .c: clang
-  .cpp: clang++
 subfolders:
   - examples
 
