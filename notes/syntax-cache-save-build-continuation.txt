@@ -1,0 +1,97 @@
+Immutable syntax cache and exact-revision save-build continuation
+================================================================
+Reviewed source candidate:
+    d6855f14824e5d897698299f2bf45162e9d4d4e0
+    tree cae270cf27518e5c183c63e2e269ad893c96955c
+First parent 47db31ac0b7416ddc75befbd238d86e1659c27f2 preserves
+terminal clipboard and authored/unlocated diagnostic changes.
+Other parents 919bb7761f51b4684f50cbdcad5b9c2d9f919970 and
+8a00d301afd34b91c00498b1ac8580e42a16348c are the reviewed cache
+and save-build continuation patches. Twelve source/test paths changed.
+
+Native Linux evidence
+---------------------
+Release build: GNU C++ 14.2.0, LLVM 22.1.8, CMake 4.5.2, Ninja 1.13.2.
+Pinned toolchain archive and host/package digests verified.
+Grouped build: 101/101 actions, both compiler and test executable linked.
+Compiler: SHA256 8e3028d4f7bf17eb42414ec3e3e593b757f1974cb763672559e4bb6578554234
+Tests: SHA256 1d3e09e45f8db4b00664cfa39b28a6d06d1aef622122cd2ba98757f75ca6c2f1
+Matching providers derived from all 67 tracked files in libs at exact source.
+Private compiler/runtime archive SHA256:
+    648492b4e10a8bb848b7809c56980b6160106c94d988f0f600b4aa52fd2e4332
+Raw build/test evidence SHA256:
+    4074e0db90cebd7c48ec504d5895a2d5bff2b56eed9f1d5bed6a699e8031fd14
+
+Focused Cache tests: 1043 assertions / 2 cases PASS. Full native
+C++ suite: 133003 assertions / 102 cases PASS, including latest
+authored diagnostic rendering and terminal behavior. Manifest
+one-shot native suite PASS (9 reported groups), including source
+diagnostics, native prerequisites/CBI, raw debug checksums, lexical
+ranges and signedness/widths, actual executable exit results.
+
+Cache witness (140 authored source files, exact same session):
+                          cold     unchanged     one-line edit
+  files lexed/parsed       140         12             13
+  immutable syntax hits      0        128            127
+  admitted                 128          0              1
+  bypassed                  12         12             12
+  evicted                    0          0              1
+  retained entries         128        128            128
+  retained payload bytes 244154     244154         244154
+
+A warm scan does not evict admitted unchanged files when the working
+set exceeds the existing 128-entry limit. Changed source invalidates
+one admission; stable core remains reusable. Direct unit tests confirm
+shared identity, removal while borrowed result stays alive, eviction
+accounting after 200 alternating edits, oversized entry bypass, and no
+failure result cached. The changed raw lexical pass scans 2 tokens, 127
+final token cache hits remain, and the 12 uncached paths are explicit.
+The unchanged LLVM IR is byte-identical to cold; edited LLVM IR is
+byte-identical to the uncached independent oracle. Actual executable
+returns 43 from edited code.
+
+Cold/unchanged/edited cache lookup+retention wall time 430/206/170 us;
+parse work 712/64/36 us. Total fixture timings 1032.5/4.68/3.85 ms,
+with first process cold initialization dominating the first sample.
+These are not a controlled before/after comparison. No claim that
+this optimization has a particular speedup versus previous main.
+Payload accounting is not whole process RSS; existing 128-entry and
+32 MiB retained payload limits remain. A repeated unchanged scan over
+more than 128 files still bypasses extra entries. All 140 AST files,
+semantic instantiation and backend pass rebuild. Function-level
+semantic reuse is a separate ownership/invalidation problem.
+
+Time-to-test witness (real 62-file native coordinator)
+----------------------------------------------------
+Full suite measured cold compile+process execution 80.251 ms, edited
+semantic pass 3.515 ms (1 lex/1 parse/61 reused), saved native emission
+50.784 ms (0 lex/0 parse/62 reused), cached request 314 us and request
+plus actual native process execution 1.272 ms. Native prepared cache
+hit added neither validation nor artifact requests.
+
+Independent focused TTT run: 188 assertions / 3 cases PASS. Cold
+native compile+process execution 235.651 ms, edited semantic 4.781 ms,
+save native emission 70.194 ms, prepared cache request 336 us, request
+plus execution 2.315 ms. Timing variation reflects fixture/process
+conditions; these are candidate samples, not controlled comparator.
+
+Editor transport integration could not start in this cloud:
+  Crucible manifest: create daemon socket: Operation not permitted
+The actual editor LSP process exited 2 before exposing its endpoint.
+Native continuation and in-process compiler/Coordinator cases are
+verified, but no real editor RPC latency or Visual Studio F5 timing
+was measured. Windows native gate is still pending. No change was
+installed on the user's computer. No claim of desktop F5 completion.
+
+Reproduce with exact compiler/test build and matching providers:
+  crucible_test "Syntax cache*"
+  crucible_test
+  python -E -u bootstrap/src/tests/manifest/batch.py <compiler>
+  python -E -u bootstrap/src/tests/daemon/lsp.py <compiler> --editor
+
+Next practical optimization: retain an owned, exact-revision semantic
+preparation between authoritative check and native emission only once
+complete source graph/dependency/probe/overlay/target/profile ownership
+and invalidation can be proved. Do not persist raw semantic numeric IDs
+or pointers across different revisions. Measure actual F5/script launch
+latency with a native transport before claiming a TTT improvement.
