@@ -198,7 +198,7 @@ static core::Result<void> compile_impl(const intermediate::Program& program, con
     if (!created) return std::unexpected(created.error());
     auto target_machine = std::move(*created);
     const bool native_eligible = cache && artifact == ArtifactKind::executable &&
-        (program.optimization == "O0" || program.optimization == "O2") && !program.debug &&
+        (program.optimization == "O0" || (program.optimization == "O2" && !program.debug)) &&
         !foreign_target && !program.linux_link && program.foreign_sources.empty() &&
         (triple.isOSLinux() || triple.isWindowsMSVCEnvironment());
     const auto* certificate = native_eligible && program.semantic_revision ?

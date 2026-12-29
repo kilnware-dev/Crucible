@@ -3,6 +3,7 @@
 #include <llvm/ADT/SmallPtrSet.h>
 #include <llvm/ADT/SmallVector.h>
 #include <llvm/IR/Constants.h>
+#include <llvm/IR/DebugInfoMetadata.h>
 #include <llvm/IR/InlineAsm.h>
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/Module.h>
@@ -126,6 +127,7 @@ inline std::unique_ptr<llvm::Module> clone_native_unit(const llvm::Module& canon
             copy->copyAttributesFrom(function);
             copy->setCallingConv(function->getCallingConv());
             copy->setAttributes(function->getAttributes());
+            if (!definitions.contains(global)) copy->setSubprogram(nullptr);
             values[function] = copy;
             auto argument = copy->arg_begin();
             for (const auto& source : function->args()) {
@@ -159,17 +161,18 @@ inline std::unique_ptr<llvm::Module> clone_native_unit(const llvm::Module& canon
         }
     }
 
-    // DifferentModule can synthesize an empty debug CU list even when the
-    // input has no debug information. It is not a real module property.
-    if (auto* debug = unit->getNamedMetadata("llvm.dbg.cu")) {
+    // CloneFunctionInto(DifferentModule) remaps each function's debug
+    // subprogram, local records and compile-unit list. Retain the actual
+    // compile units produced for this shard; never duplicate an unrelated
+    // canonical module's debug scopes into every shard.
+    const bool debug_module = canonical.getNamedMetadata("llvm.dbg.cu") != nullptr;
+    if (auto* debug = unit->getNamedMetadata("llvm.dbg.cu"); debug && !debug_module) {
         if (debug->getNumOperands()) return nullptr;
         unit->eraseNamedMetadata(debug);
     }
 
-    // Only module flags and compiler identification survive the caller's
-    // named-metadata safety check. In particular linker directives and debug
-    // units must not be duplicated across native objects.
     for (const auto& metadata : canonical.named_metadata()) {
+        if (metadata.getName() == "llvm.dbg.cu") continue;
         auto* destination = unit->getOrInsertNamedMetadata(metadata.getName());
         for (const auto* operand : metadata.operands()) {
             auto* copy = llvm::MapMetadata(operand, values);
@@ -259,15 +262,19 @@ inline std::optional<NativeUnitPlan> plan_native_units(
     const llvm::Triple triple(module.getTargetTriple());
     if (!(triple.isOSLinux() && triple.isOSBinFormatELF()) &&
         !(triple.isOSWindows() && triple.isOSBinFormatCOFF())) return std::nullopt;
-    // Unsupported module-wide constructs remain on the existing monolithic
-    // codegen path. In particular PDB/DWARF unit emission needs its own proof.
+    // O0 debug metadata is kept in file-local shards, including LLVM's
+    // compile-unit, source-location and local-variable records. Optimized
+    // debug, unusual metadata, and other unsupported module-wide constructs
+    // stay on the established monolithic path.
+    const bool debug_module = module.getNamedMetadata("llvm.dbg.cu") != nullptr;
     if (stop.stop_requested() || !module.alias_empty() || !module.ifunc_empty() ||
-        !module.getModuleInlineAsm().empty() || module.getNamedMetadata("llvm.dbg.cu") ||
+        !module.getModuleInlineAsm().empty() || (debug_module && import_small_leaves) ||
         module.getSemanticInterposition())
         return std::nullopt;
 
     for (const auto& metadata : module.named_metadata())
-        if (metadata.getName() != "llvm.module.flags" && metadata.getName() != "llvm.ident")
+        if (metadata.getName() != "llvm.module.flags" && metadata.getName() != "llvm.ident" &&
+            !(debug_module && metadata.getName() == "llvm.dbg.cu"))
             return std::nullopt;
 
     // Restore every temporary symbol rewrite on all exits. The plan is
@@ -285,8 +292,14 @@ inline std::optional<NativeUnitPlan> plan_native_units(
         canonical_order.emplace(&global, canonical_order.size());
         if (global.isUsedByMetadata() || global.getName().starts_with("__cinnabar_native_unit_local_"))
             return std::nullopt;
-        if (const auto* object = llvm::dyn_cast<llvm::GlobalObject>(&global); object && object->hasMetadata())
-            return std::nullopt;
+        if (const auto* object = llvm::dyn_cast<llvm::GlobalObject>(&global); object && object->hasMetadata()) {
+            if (!debug_module || !llvm::isa<llvm::Function>(object)) return std::nullopt;
+            llvm::SmallVector<std::pair<unsigned, llvm::MDNode*>, 4> metadata;
+            object->getAllMetadata(metadata);
+            if (std::any_of(metadata.begin(), metadata.end(), [](const auto& item) {
+                    return item.first != llvm::LLVMContext::MD_dbg;
+                })) return std::nullopt;
+        }
         // The current Cinnabar executable lowering does not attach these
         // special function operands. Their cross-unit semantics need a
         // separate proof rather than an incomplete prototype clone.
@@ -307,7 +320,14 @@ inline std::optional<NativeUnitPlan> plan_native_units(
             plan.record(global);
             global.setDSOLocal(true);
         }
-        const auto bucket = global.hasAppendingLinkage() ? 0u : native_unit_bucket(global.getName());
+        auto bucket = global.hasAppendingLinkage() ? 0u : native_unit_bucket(global.getName());
+        // Debug function groups are file-local: a source checksum/line edit
+        // should not scatter every function from that file over all shards.
+        if (debug_module)
+            if (const auto* function = llvm::dyn_cast<llvm::Function>(&global))
+                if (const auto* subprogram = function->getSubprogram())
+                    if (const auto* file = subprogram->getFile())
+                        bucket = native_unit_bucket("debug-file:" + file->getDirectory().str() + "/" + file->getFilename().str());
         owners.emplace(&global, bucket);
         std::shared_ptr<const NativeDefinitionDependencies> dependencies;
         if (previous && !dirty.contains(&global)) {
@@ -360,6 +380,11 @@ inline std::optional<NativeUnitPlan> plan_native_units(
 
     for (auto& global : canonical->global_values())
         if (promote.contains(&global)) {
+            // Renaming a debug-bearing local function would also require
+            // rebuilding its debugger linkage identity. Fall back instead.
+            if (debug_module)
+                if (const auto* function = llvm::dyn_cast<llvm::Function>(&global); function && function->getSubprogram())
+                    return std::nullopt;
             const auto name = native_unit_local_name(global.getName());
             if (canonical->getNamedValue(name)) return std::nullopt;
             plan.record(global);
