@@ -68,13 +68,13 @@ std::optional<SemanticGraph::ASTResult> SemanticGraph::replay_frontend(frontend:
         const auto start=std::chrono::steady_clock::now();
         result.context=old.ast->context;
         result.environment=old.ast->environment;
-        result.revisions=old.ast->revisions+1;
+        result.revisions=old.ast->revisions+1;result.roots=old.ast->roots;
         for(auto& entry:result.environment)if(!translation.span(entry.span))return {};
         const std::function<bool(SourceSpan&)> map_span=[&](SourceSpan& span){return translation.span(span);};
         frontend::ast::RevisionRebaser rebaser(result.context,map_span,dirty);
         for(const auto& changed:changed_files) {
-            const auto roots=old.ast->roots.files.find(changed.id);
-            if(roots==old.ast->roots.files.end()||!rebaser.rebase(roots->second))return {};
+            const auto roots=old.ast->roots->files.find(changed.id);
+            if(roots==old.ast->roots->files.end()||!rebaser.rebase(roots->second))return {};
         }
         core::Diagnostics replay_diagnostics;
         frontend::ast::ast_builder builder(result.context,sources,replay_diagnostics);

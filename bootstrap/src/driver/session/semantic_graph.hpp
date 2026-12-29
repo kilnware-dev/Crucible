@@ -182,11 +182,12 @@ class SemanticGraph {
         std::vector<Source> sources;
         DocumentStore::Capture inputs;
         usize charge{};
+        std::vector<usize> function_charges;
         Snapshot(std::shared_ptr<IdentifierTable> names, intermediate::Program&& program, Instantiator&& instances,
                  std::shared_ptr<const ReplayState> state, std::shared_ptr<const RetainedAST> ast, std::vector<Body> editable, std::vector<Source> sources,
-                 const DocumentStore::Capture& inputs, usize charge):
+                 DocumentStore::Capture&& inputs, usize charge,std::vector<usize> function_charges):
             names(std::move(names)),program(std::move(program)),instances(std::move(instances)),state(std::move(state)),
-            ast(std::move(ast)),editable(std::move(editable)),sources(std::move(sources)),inputs(inputs),charge(charge) {}
+            ast(std::move(ast)),editable(std::move(editable)),sources(std::move(sources)),inputs(std::move(inputs)),charge(charge),function_charges(std::move(function_charges)) {}
         ~Snapshot(){ retained.fetch_sub(charge, std::memory_order_relaxed); }
     };
     inline static std::atomic<usize> retained{};
@@ -277,6 +278,7 @@ public:
         Context context;
         frontend::ast::ast_builder::Environment environment;
         usize revisions{},files_parsed{},files_reused{};
+        std::shared_ptr<const frontend::ast::RevisionRoots> roots;
         frontend::ParserStatistics statistics{};
         std::chrono::nanoseconds parsing{},construction{};
     };
@@ -289,6 +291,7 @@ public:
         std::shared_ptr<const ReplayState> state;
         usize reused{}, rebuilt{};
         std::vector<Function::ID> changed;
+        std::vector<Body> editable;
     };
     std::optional<Result> replay(Context& context, frontend::SourceFileTable& sources,
         const DocumentStore::Capture& inputs, const intermediate::Program& fresh, std::stop_token stop) const {
@@ -299,7 +302,7 @@ public:
             old.program.native_links!=fresh.native_links || old.program.private_native_links!=fresh.private_native_links ||
             old.program.runtime_libraries!=fresh.runtime_libraries || old.sources.size()!=sources.all().size() ||
             old.inputs.inputs.size()!=inputs.inputs.size()) return {};
-        const auto current_bodies=bodies(context,sources);
+        auto current_bodies=bodies(context,sources);
         // Editable declaration identities may not change. Exact bytes outside
         // their body spans (compared between stable anchors)
         // certify all positive and negative overload/import/layout inputs.
@@ -328,7 +331,7 @@ public:
         // declaration outside a certified ordinary function body changed.
         const auto bodies_count=static_cast<usize>(std::count_if(old.program.functions.begin(),old.program.functions.end(),
             [](const auto& fn) { return !fn.external && !fn.blocks.empty(); }));
-        if (dirty.empty()) return Result{old.program,old.instances,old.state,bodies_count,0};
+        if (dirty.empty()) return Result{old.program,old.instances,old.state,bodies_count,0,{},std::move(current_bodies)};
         // Metadata retaining local AST indices is not portable across a
         // body edit that changes expression/statement arena cardinalities.
         if (std::any_of(old.program.entity_attributes.begin(),old.program.entity_attributes.end(),[](const auto& entry) {
@@ -398,7 +401,17 @@ public:
         }
         // No other query's published product or dependency set was changed.
         // Keep the original reusable semantic maps, updating only body IR.
-        return Result{std::move(candidate),std::move(instances),state,bodies_count-rebuilt.size(),rebuilt.size(),std::move(rebuilt)};
+        return Result{std::move(candidate),std::move(instances),state,bodies_count-rebuilt.size(),rebuilt.size(),std::move(rebuilt),std::move(current_bodies)};
+    }
+
+    static usize function_charge(const Function& fn) {
+        usize charge=sizeof(Function)+fn.parameters.size()*sizeof(Function::Parameter);
+        for(const auto& block:fn.blocks) {
+            charge+=sizeof(Function::BasicBlock)+block.instructions.size()*sizeof(Function::Instruction);
+            for(const auto& op:block.instructions)
+                charge+=op.arguments.size()*sizeof(intermediate::Value::ID)+op.string_literal.size()+op.integer.size();
+        }
+        return charge;
     }
 
     // Retention is bounded across targets. Commit only from a successfully
@@ -406,10 +419,10 @@ public:
     struct Retention { usize bytes{}; bool stored{}; usize ast_bytes{}; };
     Retention publish(std::shared_ptr<IdentifierTable> names, intermediate::Program&& program,
         Instantiator&& instances, std::shared_ptr<const ReplayState> state,
-        const Context& context, const frontend::SourceFileTable& sources, const DocumentStore::Capture& inputs,
-        std::shared_ptr<const RetainedAST> ast = {}) {
+        const Context& context, const frontend::SourceFileTable& sources, DocumentStore::Capture&& inputs,
+        std::shared_ptr<const RetainedAST> ast = {}, Result* replay = nullptr) {
         if (!state) return {};
-        auto editable=bodies(context,sources);
+        auto editable=replay?std::move(replay->editable):bodies(context,sources);
         std::vector<Source> files;
         usize charge=0;
         for (const auto& file:sources.all()) {
@@ -418,14 +431,17 @@ public:
                 !file->imported_library_source&&!file->interface_only&&!file->private_generated_source&&!file->foreign_source,file->warning_suppressions});
         }
         for (const auto& [path,input]:inputs.inputs) if (input.contents) charge+=input.contents->size();
-        for (const auto& fn:program.functions) {
-            charge+=sizeof(Function)+fn.parameters.size()*sizeof(Function::Parameter);
-            for (const auto& block:fn.blocks) {
-                charge+=sizeof(Function::BasicBlock)+block.instructions.size()*sizeof(Function::Instruction);
-                for (const auto& op:block.instructions)
-                    charge+=op.arguments.size()*sizeof(intermediate::Value::ID)+op.string_literal.size()+op.integer.size();
-            }
+        std::vector<usize> function_charges;
+        if(replay&&last&&last->function_charges.size()==program.functions.size()) {
+            function_charges=last->function_charges;
+            for(auto id:replay->changed)if(id&&id.index()<program.functions.size())
+                function_charges[id.index()]=function_charge(program.functions[id.index()]);
+        } else {
+            function_charges.reserve(program.functions.size());
+            for(const auto& function:program.functions)function_charges.push_back(function_charge(function));
         }
+        for(auto bytes:function_charges)charge+=bytes;
+        charge+=function_charges.capacity()*sizeof(usize);
         charge+=program.classes.size()*sizeof(Class)+instances.requests().size()*sizeof(intermediate::instantiation::InstanceRequest);
         // Reserve headroom for maps, vectors, template argument identities and
         // retained symbol storage rather than treating raw IR bytes as total.
@@ -444,7 +460,7 @@ public:
         if (prior+charge>aggregate_limit) { retained.fetch_sub(charge,std::memory_order_relaxed); return {charge,false}; }
         try {
             last=std::make_shared<const Snapshot>(std::move(names),std::move(program),std::move(instances),std::move(state),std::move(ast),
-                std::move(editable),std::move(files),inputs,charge);
+                std::move(editable),std::move(files),std::move(inputs),charge,std::move(function_charges));
         } catch (...) { retained.fetch_sub(charge,std::memory_order_relaxed); return {charge,false}; }
         return {charge,true,ast_bytes};
     }
