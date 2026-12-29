@@ -85,7 +85,7 @@ def verify_save_build(root, manifest, process, console, send, response, opened, 
     before = requests()
     assert before == 1, before
 
-    # Typing does not build; F5 keeps running the last published executable.
+    # Typing does not build; launchArtifact explicitly runs the last publication.
     send("textDocument/didChange", {"textDocument": {"uri": leaf.as_uri(), "version": 2},
          "contentChanges": [{"text": source(43)}]})
     time.sleep(.5)
@@ -130,3 +130,8 @@ def verify_save_build(root, manifest, process, console, send, response, opened, 
 
     print(f"TTT native save-build: cold {cold:.2f} ms, incremental {incremental:.2f} ms; "
           f"launch existing {first_launch:.2f}/{changed_launch:.2f} ms; no native work on edit or run", flush=True)
+
+    # The actual VSIX F5/Run command uses cinnabar/build, not launchArtifact.
+    send("textDocument/didClose", {"textDocument": {"uri": leaf.as_uri()}})
+    from ttt_current_build import verify_current_build
+    verify_current_build(root, manifest, send, response, opened, next_message, source)
