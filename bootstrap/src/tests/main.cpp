@@ -2,6 +2,7 @@
 #undef NDEBUG
 #endif
 #include "core/noninteractive_crashes.hpp"
+#include "driver/daemon/terminal/view.hpp"
 #include <catch2/catch_session.hpp>
 #include <catch2/catch_test_case_info.hpp>
 #include <catch2/reporters/catch_reporter_event_listener.hpp>
@@ -22,6 +23,22 @@ CATCH_REGISTER_LISTENER(TestStartReporter)
 
 int main(int argc, char* argv[]) {
     configure_noninteractive_crashes();
+    if (argc == 2 && std::string_view(argv[1]) == "--crucible-terminal-probe") {
+        driver::daemon::TerminalView terminal(true);
+        if (!terminal.enabled()) return 2;
+        terminal.configure("TerminalTest", "app", "debug", "host", false,
+            {"app", "lib"}, {"app"}, {"debug", "release"}, {"host"});
+        terminal.target_state("lib", "failed");
+        terminal.target_state("app", "ready");
+        terminal.status("Build", 1, 2, "Ready", "app");
+        std::string command;
+        if (!terminal.read(command) || command != "build app") return 3;
+        std::cout << "Accepted build app\n";
+        if (!terminal.read(command) || command != "run app") return 4;
+        std::cout << "Accepted run app\n";
+        if (!terminal.read(command) || command != "exit") return 5;
+        return 0;
+    }
 #ifdef _MSC_VER
     // Exercised in a subprocess by the runner self-test: never a Catch case
     // which would intentionally abort the regular test run.

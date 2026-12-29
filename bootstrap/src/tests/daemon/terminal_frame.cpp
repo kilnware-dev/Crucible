@@ -1,3 +1,5 @@
+#include "driver/daemon/terminal/completion.hpp"
+#include "driver/daemon/terminal/theme.hpp"
 #include "driver/daemon/terminal/frame.hpp"
 #include "driver/daemon/terminal/log.hpp"
 #include <catch2/catch_test_macros.hpp>
@@ -46,4 +48,46 @@ TEST_CASE("Terminal word editing and wrapped diagnostic gutters preserve columns
     REQUIRE(output[1] == "    " + bar + " ghijk");
     REQUIRE(output[2] == "    " + bar + "  " + mark + mark);
     for (const auto& row : output) REQUIRE(characters(row) <= 12);
+}
+
+TEST_CASE("Terminal completion uses command metadata, workspace names and history") {
+    using namespace driver::daemon;
+    const std::vector<std::string> targets{"lib", "app", "another"};
+    const std::vector<std::string> runnable{"app", "another"};
+    const std::vector<std::string> profiles{"debug", "release"};
+    const std::vector<std::string> platforms{"host", "linux"};
+    const std::vector<std::string> history{"check lib", "check another"};
+    const TerminalCompletionContext context{"app", targets, runnable, profiles, platforms, history};
+    REQUIRE(terminal_completions("", context).empty());
+    REQUIRE(terminal_completions("bui", context) == std::vector<std::string>{"build "});
+    REQUIRE(terminal_completions("build ", context).front() == "build app");
+    const auto runs = terminal_completions("run ", context);
+    REQUIRE(std::find(runs.begin(), runs.end(), "run lib") == runs.end());
+    REQUIRE(runs.front() == "run app");
+    REQUIRE(terminal_completions("check ", context).front() == "check another");
+    REQUIRE(terminal_completions("profile re", context) == std::vector<std::string>{"profile release"});
+    REQUIRE(terminal_completions("platform li", context).front() == "platform linux");
+    REQUIRE(terminal_completions("trust fr", context) == std::vector<std::string>{"trust frontends"});
+    TerminalCompletionCycle cycle;
+    REQUIRE(cycle.accept("bui", 3, context) == "build ");
+    REQUIRE(cycle.accept("build ", 6, context) == "build app");
+    REQUIRE(cycle.accept("build app", 9, context) == "build lib");
+    REQUIRE(cycle.accept("build lib", 2, context).empty());
+}
+
+TEST_CASE("Terminal theme separates pane colors and preserves uncolored frame geometry") {
+    using namespace driver::daemon;
+    const TerminalFrame frame(76, 24);
+    const TerminalTheme monochrome{false}, palette{true};
+    REQUIRE(monochrome.top(frame, "Workspace", "Targets") == frame.top("Workspace", "Targets"));
+    REQUIRE(monochrome.pane(frame, "Error", TerminalTone::failure, "Ready", TerminalTone::success)
+        == frame.pane("Error", "Ready"));
+    REQUIRE(monochrome.command(frame, "bui", "ld ") == frame.command("build "));
+    const auto row = palette.pane(frame, "Error", TerminalTone::failure, "Ready", TerminalTone::success);
+    REQUIRE(row.find("\x1b[31mError") != std::string::npos);
+    REQUIRE(row.find("\x1b[32mReady") != std::string::npos);
+    REQUIRE(palette.command(frame, "bui", "ld ").find("\x1b[2;90mld \x1b[0m") != std::string::npos);
+    REQUIRE(target_tone("ready") == TerminalTone::success);
+    REQUIRE(target_tone("failed") == TerminalTone::failure);
+    REQUIRE(output_tone("error CAT1006: missing symbol") == TerminalTone::failure);
 }

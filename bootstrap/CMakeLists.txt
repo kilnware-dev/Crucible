@@ -319,6 +319,9 @@ if(BUILD_TESTING)
     add_test(NAME daemon_terminal COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/terminal.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_terminal PROPERTIES LABELS integration TIMEOUT 150)
+    add_test(NAME terminal_input_probe COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/terminal.py" "$<TARGET_FILE:CrucibleTest>" --probe)
+    set_tests_properties(terminal_input_probe PROPERTIES LABELS integration TIMEOUT 150)
     add_test(NAME lsp_editor COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/lsp.py" $<TARGET_FILE:Crucible>)
     add_test(NAME daemon_lsp_editor COMMAND "${Python3_EXECUTABLE}" -E -u

@@ -87,9 +87,15 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
     };
     const auto configure_terminal = [&] {
         if (!terminal.enabled()) return;
-        std::vector<std::string> targets;
-        for (const auto& [name, definition] : manifest.targets) targets.push_back(name);
-        terminal.configure(manifest.name, selected, profile, platform, automatic_builds, targets);
+        std::vector<std::string> targets, runnable, profiles, platforms;
+        for (const auto& [name, definition] : manifest.targets) {
+            targets.push_back(name);
+            if (definition.kind == backend::ArtifactKind::executable) runnable.push_back(name);
+        }
+        for (const auto& [name, settings] : manifest.profiles) profiles.push_back(name);
+        for (const auto& [name, settings] : manifest.platforms) platforms.push_back(name);
+        terminal.configure(manifest.name, selected, profile, platform, automatic_builds,
+            targets, runnable, profiles, platforms);
     };
     configure_terminal();
     std::mutex wake_mutex;

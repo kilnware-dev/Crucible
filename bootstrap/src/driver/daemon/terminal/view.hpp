@@ -15,7 +15,9 @@ public:
     ~TerminalView();
     bool enabled() const;
     void configure(std::string_view project, std::string_view selected, std::string_view profile,
-        std::string_view platform, bool automatic, const std::vector<std::string>& targets);
+        std::string_view platform, bool automatic, const std::vector<std::string>& targets,
+        const std::vector<std::string>& runnable, const std::vector<std::string>& profiles,
+        const std::vector<std::string>& platforms);
     void target_state(std::string_view target, std::string_view state);
     void status(std::string_view operation, std::size_t complete, std::size_t total,
         std::string_view stage, std::string_view target);

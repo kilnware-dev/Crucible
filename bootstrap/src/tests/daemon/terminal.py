@@ -8,6 +8,7 @@ import threading
 import time
 
 exe = pathlib.Path(sys.argv[1]).resolve()
+os.environ.pop("NO_COLOR", None)
 
 class TerminalSession:
     def __init__(self, command, cwd):
@@ -24,6 +25,7 @@ class TerminalSession:
             self.master, slave = pty.openpty()
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 110, 0, 0))
             env = dict(os.environ, TERM="xterm-256color")
+            env.pop("NO_COLOR", None)
             self.process = subprocess.Popen(command, cwd=cwd, stdin=slave, stdout=slave,
                                             stderr=slave, env=env)
             os.close(slave)
@@ -210,6 +212,47 @@ sys.exit(result.returncode)
             self.reader.join(timeout=3)
 
 
+
+if "--probe" in sys.argv:
+    with tempfile.TemporaryDirectory(prefix="crucible-terminal-probe-") as directory:
+        terminal = TerminalSession([str(exe), "--crucible-terminal-probe"], pathlib.Path(directory))
+        try:
+            terminal.wait_text(b"TARGETS")
+            terminal.wait_text(b"failed")
+            terminal.wait_text(b"ready")
+            before = len(terminal.snapshot())
+            terminal.resize(76, 24)
+            terminal.wait_text("\u252c".encode("utf-8"), since=before)
+            terminal.resize(110, 32)
+            before = len(terminal.snapshot())
+            terminal.send_raw(b"bui")
+            terminal.wait_text(b"ld ", since=before)
+            before = len(terminal.snapshot())
+            terminal.send_raw(b"\t")
+            terminal.wait_text(b"build ", since=before)
+            before = len(terminal.snapshot())
+            terminal.send_raw(b"\t")
+            terminal.wait_text(b"build app", since=before)
+            assert b"Accepted build app" not in terminal.snapshot()
+            terminal.send_raw(b"\r")
+            terminal.wait_text(b"Accepted build app")
+            before = len(terminal.snapshot())
+            terminal.send_raw(b"run ")
+            terminal.wait_text(b"app", since=before)
+            terminal.send_raw(b"\x1b[C\r")
+            terminal.wait_text(b"Accepted run app")
+            terminal.send("exit")
+            assert terminal.finish() == 0
+            if os.name != "nt":
+                output = terminal.snapshot()
+                assert b"\x1b[2;90mld " in output
+                assert b"\x1b[31m" in output and b"\x1b[32m" in output
+        finally:
+            terminal.close()
+    print("PASS native terminal input, completion, resize and palette without daemon dependency")
+    sys.exit(0)
+
+
 with tempfile.TemporaryDirectory(prefix="crucible-terminal-") as directory:
     root = pathlib.Path(directory)
     (root / "cinnabar.yaml").write_text(
@@ -233,9 +276,19 @@ with tempfile.TemporaryDirectory(prefix="crucible-terminal-") as directory:
         terminal.send_raw(b"help wrong\x17run\r")
         terminal.wait_text(b"Launch an existing artifact")
         terminal.send("view workspace")
-        terminal.send("build app")
-        terminal.wait_text(b"Ready app")
         artifact = root / ".build" / "debug" / ("app.exe" if os.name == "nt" else "app")
+        before_completion = len(terminal.snapshot())
+        terminal.send_raw(b"bui")
+        terminal.wait_text(b"ld ", since=before_completion)
+        before_accept = len(terminal.snapshot())
+        terminal.send_raw(b"\t")
+        terminal.wait_text(b"build ", since=before_accept)
+        before_target = len(terminal.snapshot())
+        terminal.send_raw(b"\t")
+        terminal.wait_text(b"build app", since=before_target)
+        assert not artifact.exists(), "completion must never execute commands"
+        terminal.send_raw(b"\r")
+        terminal.wait_text(b"Ready app")
         assert artifact.is_file()
         terminal.send("run --inline app")
         terminal.wait_text(b"Process exited with code 7")

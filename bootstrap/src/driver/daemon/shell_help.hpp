@@ -24,49 +24,52 @@ inline void print_usage(std::ostream& out) {
         "At the crucible> prompt, enter help for commands or help <command> for details.\n";
 }
 
+enum class ShellCompletionKind { none, target, target_list, run, profile, platform, frontends, view, command };
+
 struct ShellCommandHelp {
     std::string_view command, usage, summary, detail;
+    ShellCompletionKind completion{ShellCompletionKind::none};
 };
 
 inline constexpr ShellCommandHelp shell_help[] = {
     {"build", "build [target]", "Build a native artifact and its dependencies.",
         "With no target, builds the selected target. In a normal console it queues work; in editor mode it completes the explicit build.\n"
-        "Use 'build list' to list available targets. Reuses valid artifacts. Example: build 01_triangle"},
+        "Use 'build list' to list available targets. Reuses valid artifacts. Example: build 01_triangle", ShellCompletionKind::target_list},
     {"check", "check [target]", "Validate the target; run same-target tests when enabled.",
         "With tests: true and a native executable or library, prepares and runs the target's tests. Otherwise performs semantic checking.\n"
-        "Examples: check rt_vulkan; check list"},
+        "Examples: check rt_vulkan; check list", ShellCompletionKind::target_list},
     {"run", "run [--inline | --tests] [target]", "Launch an existing artifact without building.",
         "Run defaults to the selected target. --inline runs in this console; --tests runs the embedded tests in a built test-enabled target.\n"
         "The shell requires a current ready artifact. Visual Studio Run/F5 launches the last successful published build without recompiling.\n"
-        "'run list' lists runnable executables."},
+        "'run list' lists runnable executables.", ShellCompletionKind::run},
     {"list", "list", "List targets with their artifact kind and source entry.",
         "Use 'target <name>' to choose a default, or pass the name directly to build, check and run."},
     {"target", "target [name | list]", "Select a default target, or list targets.",
-        "Selecting also opens the target for background work. Example: target 08_voxel_renderer"},
+        "Selecting also opens the target for background work. Example: target 08_voxel_renderer", ShellCompletionKind::target_list},
     {"profile", "profile [name | list]", "Select a build profile, or list profiles.",
-        "Profiles control optimization, debug information and test inclusion. Changing profile reopens targets. Example: profile release"},
+        "Profiles control optimization, debug information and test inclusion. Changing profile reopens targets. Example: profile release", ShellCompletionKind::profile},
     {"platform", "platform [name | list]", "Select a target platform, or list platforms.",
-        "Lists the configured target triples. Changing platform reopens targets. Example: platform host"},
+        "Lists the configured target triples. Changing platform reopens targets. Example: platform host", ShellCompletionKind::platform},
     {"status", "status [target]", "Show the current revision's readiness or diagnostics.",
-        "Use 'stats' for detailed compiler work and cache counters."},
+        "Use 'stats' for detailed compiler work and cache counters.", ShellCompletionKind::target},
     {"stats", "stats [target]", "Show phase timings and incremental-work counters.",
         "Includes validation passes, artifact requests, cache hits, lexing, parsing, lowering, optimization, code generation and linking.\n"
-        "Example: stats rt_vulkan"},
+        "Example: stats rt_vulkan", ShellCompletionKind::target},
     {"open", "open <target>", "Keep another target active for background work.",
-        "The selected target is already open. Library targets remain active for the selected profile."},
+        "The selected target is already open. Library targets remain active for the selected profile.", ShellCompletionKind::target},
     {"close", "close <target>", "Close an active non-library target.",
-        "Closes the target's session; existing published output is not removed."},
+        "Closes the target's session; existing published output is not removed.", ShellCompletionKind::target},
     {"cancel", "cancel [target]", "Cancel queued work for an active non-library target.",
-        "Cancels the current revision, not future edits. Defaults to the selected target."},
+        "Cancels the current revision, not future edits. Defaults to the selected target.", ShellCompletionKind::target},
     {"trust", "trust frontends", "Authorize configured external tools for this session.",
-        "Use only for a trusted manifest. Enables external native frontends and interface generators; authorization expires with the session."},
+        "Use only for a trusted manifest. Enables external native frontends and interface generators; authorization expires with the session.", ShellCompletionKind::frontends},
     {"info", "info", "Show the open workspace and active configuration.",
         "Includes manifest path, target, profile, platform, and output directory."},
     {"view", "view [workspace | log | help]", "Switch the interactive terminal view.",
-        "Tab cycles the views; F1 opens help, F2 the workspace, F3 the log. PgUp/PgDn scroll logs and help. "
-        "Available only in the full-screen terminal."},
+        "Shift+Tab cycles views; F1 opens help, F2 the workspace, F3 the log. Tab completes commands and Right accepts ghost text. PgUp/PgDn scroll logs and help. "
+        "Available only in the full-screen terminal.", ShellCompletionKind::view},
     {"help", "help [command]", "Show this command reference or detailed help.",
-        "Example: help build"},
+        "Example: help build", ShellCompletionKind::command},
     {"exit", "exit | quit", "Close the workspace console.",
         "Stops background work and leaves published artifacts on disk."},
 };
