@@ -1,0 +1,69 @@
+mut i32 copies = 0;
+mut i32 designations = 0;
+mut i32 increments = 0;
+mut i32 decrements = 0;
+mut i32 receipts = 0;
+
+class receipt {
+    fn ~receipt() { ++receipts; }
+}
+
+class counter {
+    mut i32 number;
+    fn counter(i32 number) : this.number = number {}
+    fn counter(counter& source) {
+        ++copies;
+        this.number = source.number + 100;
+    }
+    fn operator++(mut this) -> mut counter& {
+        ++increments;
+        this.number += 2;
+        return @this;
+    }
+    fn operator--(mut this) -> receipt {
+        ++decrements;
+        this.number -= 3;
+        return receipt();
+    }
+}
+
+class defaulted {
+    mut i32 number;
+    default fn defaulted(defaulted& source);
+    fn operator++(mut this) { ++this.number; }
+}
+
+class noncopyable {
+    mut i32 number;
+    fn ~noncopyable() {}
+    fn operator++(mut this) { ++this.number; }
+}
+
+fn designate(mut counter& value) -> mut counter& {
+    ++designations;
+    return @value;
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    mut counter item(10);
+    mut counter& alias = ++designate(@item);
+    if (item.number != 12 || increments != 1 || designations != 1 || copies != 0) return 1;
+    alias.number = 20;
+    counter old = designate(@item)++;
+    if (old.number != 120 || item.number != 22 || increments != 2 || designations != 2 || copies != 1) return 2;
+    counter earlier(designate(@item)--);
+    if (earlier.number != 122 || item.number != 19 || decrements != 1 || copies != 2 || designations != 3 || receipts != 1) return 3;
+    discard @item.operator++();
+    if (item.number != 21 || increments != 3 || copies != 2) return 4;
+    --item;
+    if (item.number != 18 || decrements != 2 || copies != 2 || receipts != 2) return 5;
+    mut defaulted plain;
+    plain.number = 30;
+    defaulted previous = plain++;
+    if (previous.number != 30 || plain.number != 31) return 6;
+    mut noncopyable unique;
+    unique.number = 7;
+    ++unique;
+    if (unique.number != 8) return 7;
+    return 0;
+}

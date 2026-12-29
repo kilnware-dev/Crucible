@@ -1,0 +1,8 @@
+class counter {
+    fn operator++(mut this) {}
+}
+fn main(i32 argc, char** argv) -> i32 {
+    mut counter value;
+    value.operator++();
+    return 0;
+}

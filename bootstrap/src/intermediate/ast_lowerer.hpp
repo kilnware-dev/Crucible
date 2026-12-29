@@ -344,6 +344,8 @@ private:
     core::Result<std::optional<Value::ID>> lower_class_subscript(FunctionBuild& build, frontend::ast::Expression::ID expression,
         SubscriptReceiver& receiver);
     core::Result<LValue> operator_receiver(FunctionBuild& build, Value::ID value, SourceSpan span);
+    core::Result<Value::ID> lower_class_increment(FunctionBuild& build, const LValue& location,
+        frontend::Token::Kind operation, bool postfix, SourceSpan span);
     core::Result<Value::ID> lower_pointer_operator(FunctionBuild& build, Value::ID value, const char* name, SourceSpan span);
     core::Result<Value::ID> lower_dereference(FunctionBuild& build, Value::ID value, SourceSpan span);
     core::Result<LValue> lower_arrow_receiver(FunctionBuild& build, frontend::ast::Expression::ID expression, SourceSpan span);

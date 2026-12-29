@@ -448,7 +448,11 @@ core::Result<LValue> ast_lowerer::lower_lvalue(FunctionBuild& build,
         if (!unary.postfix && (unary.operation == frontend::Token::Kind::punc_plusplus || unary.operation == frontend::Token::Kind::punc_minusminus)) {
             auto value = lower_unary_expression(build, expression, {});
             if (!value) return std::unexpected(value.error());
-            return LValue {build.designated_values.at(*value), build.value_types.at(*value), false};
+            const auto location = build.designated_values.find(*value);
+            if (location == build.designated_values.end() || !location->second)
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
+                    "prefix operator does not return a reference"});
+            return LValue{location->second, build.value_types.at(*value), build.readonly_designations.contains(*value)};
         }
         if (unary.operation == frontend::Token::Kind::punc_star) {
             auto operand = lower_expression(build, unary.operand);

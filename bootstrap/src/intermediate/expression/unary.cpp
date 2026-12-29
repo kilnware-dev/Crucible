@@ -19,6 +19,72 @@
 
 namespace intermediate {
 
+// Both forms invoke the same declared prefix operation on the evaluated
+// designation. Postfix directly constructs its result before that call and
+// owns the copy through any failure edge until successful transfer of ownership.
+core::Result<Value::ID> ast_lowerer::lower_class_increment(FunctionBuild& build, const LValue& location,
+    frontend::Token::Kind operation, bool postfix, SourceSpan span) {
+    using K = frontend::Token::Kind;
+    frontend::ast::expr::Call call{};
+    call.source_name = sources.identifier_table().intern(operation == K::punc_plusplus ? "operator++" : "operator--");
+    if (!postfix) {
+        auto updated = lower_member_call(build, call, span, {}, {}, {}, false, location, true);
+        if (!updated) return updated;
+        return read_designation(build, *updated, span);
+    }
+
+    // The copy is explicit even if the constructor is not declared implicit.
+    // Allocate ordinary result storage: unlike a directly raised payload,
+    // a postfix result must still be destroyed if the prefix operation fails.
+    const auto address = allocate_construction_storage(build, location.type, span);
+    auto copied = copy_object(build, location.type, address, location.address, span, true);
+    if (!copied) return copied;
+    if (build.raised_outcomes.contains(*copied)) {
+        // Copy construction failed before the complete object came into
+        // existence. Continue only on the constructor's successful path.
+        build.constructor_outcomes.erase(*copied);
+        auto success = split_captured_arrow_outcome(build, *copied, span);
+        if (!success) return success;
+    }
+
+    const auto flag = register_expression_temporary(build, location.type, address, span);
+    const auto temporary = build.expression_temporaries.back();
+    auto updated = lower_member_call(build, call, span, {}, {}, {}, false, location, true);
+    if (!updated) return updated;
+    if (build.raised_outcomes.contains(*updated)) {
+        // A surrounding dispatch captures these failures rather than escaping
+        // the function. Destroy the now-live copy on each prefix failure edge
+        // before that edge transfers its failure to the enclosing dispatch.
+        const auto first_failure = build.captured_arrow_failures.size();
+        updated = split_captured_arrow_outcome(build, *updated, span);
+        if (!updated) return updated;
+        const auto success = build.current_block;
+        for (usize index = first_failure; index < build.captured_arrow_failures.size(); ++index) {
+            build.current_block = build.captured_arrow_failures[index].block;
+            auto cleanup = cleanup_expression_temporary(build, temporary, span);
+            if (!cleanup) return std::unexpected(cleanup.error());
+            build.captured_arrow_failures[index].block = build.current_block;
+        }
+        build.current_block = success;
+    }
+    auto discarded = destroy_unused_value(build, *updated, span);
+    if (!discarded) return std::unexpected(discarded.error());
+
+    // Reload after prefix, so mutations to the constructed result through a
+    // reference established by its copy constructor are observed as usual.
+    const auto value = make_value(build, location.type, span);
+    Function::Instruction load{};
+    load.kind = Function::Instruction::Kind::Load;
+    load.result = value;
+    load.type = location.type;
+    load.span = span;
+    load.arguments = {address};
+    append_instruction(build, std::move(load));
+    build.construction_storage.emplace(value, address);
+    set_destruction_flag(build, flag, false, span);
+    return value;
+}
+
 core::Result<Value::ID> ast_lowerer::lower_unary_expression(FunctionBuild& build, frontend::ast::Expression::ID expression, Type expected) {
     const auto reference_kind = context.expressions.kind<frontend::ast::expr::Reference>();
     const auto& unary = context.expressions.get<frontend::ast::expr::Unary>(expression);
@@ -73,10 +139,14 @@ core::Result<Value::ID> ast_lowerer::lower_unary_expression(FunctionBuild& build
         unary.operation == frontend::Token::Kind::punc_minusminus) {
         auto location = lower_lvalue(build, unary.operand);
         if (!location) return std::unexpected(location.error());
+        const auto operand_type = location->type;
+        const auto* cls = program.find(operand_type.class_type);
+        if (!operand_type.pointer_depth && cls && cls->builtin_type == frontend::Token::Kind::none &&
+            !cls->result_type && !cls->array_element.class_type && !cls->function_signature)
+            return lower_class_increment(build, *location, unary.operation, unary.postfix, expression.span);
         if (location->readonly)
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "increment through immutable designation"});
         const auto address = location->address;
-        const auto operand_type = location->type;
         if (!is_integer_type(operand_type))
             return std::unexpected(core::Error {core::ErrorCode::SemanticError, expression.span, "increment requires an integer designation"});
         auto operand = make_value(build, operand_type, expression.span);

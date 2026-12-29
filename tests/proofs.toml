@@ -766,6 +766,26 @@ anchor = "prov:integer-inc-dec"
 guarantee = "Increment of an immutable designation is rejected."
 smoke = ["03_expressions/arithmetic/increment_readonly_rejected"]
 
+[claims.overloaded-inc-dec]
+anchor = "prov:overloaded-inc-dec"
+guarantee = "User-defined prefix increment and decrement invoke the declared unary member overload; postfix evaluates the designation once, directly constructs the old value using a non-implicit or defaulted copy constructor, invokes prefix once, discards its ordinary result, and returns the copied object."
+smoke = ["03_expressions/arithmetic/overloaded_inc_dec", "03_expressions/arithmetic/overloaded_postfix_extra_operand"]
+
+[claims.overloaded-inc-dec-explicit-call]
+anchor = "prov:overloaded-inc-dec"
+guarantee = "An explicitly called increment operator uses ordinary receiver marker rules; operator notation invokes the same overload without the marker."
+smoke = ["03_expressions/arithmetic/overloaded_inc_dec", "03_expressions/arithmetic/overloaded_prefix_marker"]
+
+[claims.overloaded-postfix-available-copy]
+anchor = "prov:overloaded-inc-dec"
+guarantee = "Derived postfix requires an available copy constructor; a missing or deleted copy rejects postfix without preventing a valid prefix overload."
+smoke = ["03_expressions/arithmetic/overloaded_inc_dec", "03_expressions/arithmetic/overloaded_postfix_no_copy", "03_expressions/arithmetic/overloaded_postfix_deleted_copy"]
+
+[claims.overloaded-postfix-failure-cleanup]
+anchor = "prov:overloaded-inc-dec"
+guarantee = "Copy-construction failure skips prefix and never destroys the unconstructed result. Prefix failure destroys the completed copy before propagation or capture. Successful postfix destroys the old result exactly once if unused."
+smoke = ["03_expressions/arithmetic/overloaded_postfix_failure"]
+
 [claims.same-float-operators]
 anchor = "prov:concrete-numeric-conversion"
 guarantee = "Same-type f32 and f64 arithmetic and comparisons produce the tested numeric and Boolean values."

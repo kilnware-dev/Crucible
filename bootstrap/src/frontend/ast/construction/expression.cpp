@@ -396,9 +396,15 @@ Expression::ID ast_builder::build_state::build_expression(syntax_node::ID node_i
                 expr::Reference{sources.identifier_table().intern("this")});
         }
         auto arguments = build_arguments(match.at(arguments_capture).id);
+        const auto name_node = match.at(name_capture).id;
         const usize name_index = tree.position(match.at(name_capture).begin()).token_index;
         mark_token(name_index, SK::method);
-        expr::Call call{tokens[name_index].text, {}, std::move(arguments), receiver, mutable_call};
+        auto name = tokens[name_index].text;
+        if (tree.get(name_node).kind == syntax_kind::operator_name) {
+            const auto operation = tree.children(name_node).at(1).value.terminal;
+            name = sources.identifier_table().intern(operation == Token::Kind::punc_plusplus ? "operator++" : "operator--");
+        }
+        expr::Call call{name, {}, std::move(arguments), receiver, mutable_call};
         materialize_call_arguments(call, match.at(name_capture).id);
         call.indirect_receiver = match.at(receiver_capture + 1).value.terminal == Token::Kind::punc_arrow;
         return context.expressions.emplace<expr::Call>(span_of(node_id), std::move(call));

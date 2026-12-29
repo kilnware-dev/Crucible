@@ -260,7 +260,13 @@ core::Result<void> ast_lowerer::lower_object_construction(FunctionBuild& build,
     }
     Value::ID elided_value{};
     const auto call_kind = context.expressions.kind<frontend::ast::expr::Call>();
-    if (!variable.constructor_dispatch.kind && constructor_arguments.size() == 1 && (constructor_arguments.front().kind == call_kind ||
+    const bool increment_result = constructor_arguments.size() == 1 &&
+        constructor_arguments.front().kind == context.expressions.kind<frontend::ast::expr::Unary>() &&
+        [&] {
+            const auto operation = context.expressions.get<frontend::ast::expr::Unary>(constructor_arguments.front()).operation;
+            return operation == frontend::Token::Kind::punc_plusplus || operation == frontend::Token::Kind::punc_minusminus;
+        }();
+    if (!variable.constructor_dispatch.kind && constructor_arguments.size() == 1 && (increment_result || constructor_arguments.front().kind == call_kind ||
          constructor_arguments.front().kind == context.expressions.kind<frontend::ast::expr::ResultDispatch>() ||
          constructor_arguments.front().kind == context.expressions.kind<frontend::ast::expr::Conversion>() ||
          constructor_arguments.front().kind == context.expressions.kind<frontend::ast::expr::AssociatedBlock>())) {
