@@ -1,6 +1,6 @@
 """Real RTSLC shader/CBI editor regression (local Unix socket or Windows named pipe).
 
-Usage: generated_editor.py crucible rtslc path/to/01-triangle/shader.rtsl
+Usage: generated_editor.py crucible rtslc path/to/01-triangle/shader.rtsl [--point-only]
 No native window or graphics driver is needed. The test uses the real triangle
 shader and its Point interface, with a minimal executable consumer.
 """
@@ -17,10 +17,12 @@ import tempfile
 import time
 
 compiler, generator, original_shader = map(lambda value: pathlib.Path(value).resolve(), sys.argv[1:4])
+point_only = "--point-only" in sys.argv[4:]
 windows = os.name == 'nt'
+creationflags = subprocess.CREATE_NO_WINDOW if windows else 0
 
 with tempfile.TemporaryDirectory(prefix='generated-editor-') as directory:
-    root = pathlib.Path(directory)
+    root = pathlib.Path(directory).resolve()
     source = root / 'shader.rtsl'
     source.write_bytes(original_shader.read_bytes())
     counter = root / 'invocations'
@@ -43,11 +45,30 @@ with tempfile.TemporaryDirectory(prefix='generated-editor-') as directory:
     executable = root / '.build' / 'debug' / ('triangle.exe' if windows else 'triangle')
 
     def build():
-        built = subprocess.run([str(compiler), '--batch', 'build', str(manifest), 'triangle'],
-                               cwd=root, capture_output=True, timeout=60)
-        assert built.returncode == 0, (built.stdout, built.stderr)
+        # Batch builds deliberately do not persist workspace receipts. Start
+        # the same resident workspace scheduler used by the IDE, without LSP.
+        log = root / 'build.log'
+        with log.open('wb') as output:
+            process = subprocess.Popen([str(compiler), '--plain', '--no-lsp', str(manifest)], cwd=root,
+                                       stdin=subprocess.PIPE, stdout=output, stderr=subprocess.STDOUT,
+                                       creationflags=creationflags)
+        try:
+            deadline = time.monotonic() + 60
+            while True:
+                report = log.read_bytes()
+                assert b'[triangle] Build failed' not in report, report.decode(errors='replace')
+                if b'[triangle] Build succeeded' in report:
+                    break
+                assert process.poll() is None and time.monotonic() < deadline, report.decode(errors='replace')
+                time.sleep(.025)
+            process.stdin.write(b'exit\n'); process.stdin.flush()
+            assert process.wait(timeout=15) == 0, log.read_text()
+        finally:
+            if process.poll() is None:
+                process.terminate(); process.wait(timeout=10)
         assert executable.is_file()
-        assert subprocess.run([str(executable)], cwd=root, timeout=10).returncode == 0
+        assert list((root / '.build' / 'debug' / '.crucible-receipts').glob('*.json'))
+        assert subprocess.run([str(executable)], cwd=root, timeout=10, creationflags=creationflags).returncode == 0
 
     def count():
         return len(counter.read_bytes()) if counter.exists() else 0
@@ -61,11 +82,11 @@ with tempfile.TemporaryDirectory(prefix='generated-editor-') as directory:
 
     def inspect(overlay_test=False):
         log = root / 'console.log'
+        before = cache_state()
         with log.open('wb') as output:
             process = subprocess.Popen([str(compiler), '--editor', str(manifest)], cwd=root,
-                                       stdin=subprocess.PIPE, stdout=output, stderr=subprocess.STDOUT)
+                                       stdin=subprocess.PIPE, stdout=output, stderr=subprocess.STDOUT, creationflags=creationflags)
         stream = None
-        before = cache_state()
         try:
             deadline = time.monotonic() + 30
             if windows:
@@ -124,6 +145,12 @@ with tempfile.TemporaryDirectory(prefix='generated-editor-') as directory:
                 send('initialize', {'capabilities': {}}, 1)
                 legend = response(1)['capabilities']['semanticTokensProvider']['legend']['tokenTypes']
                 send('initialized', {})
+                send('cinnabar/configurations', {}, 11)
+                initial = response(11)
+                assert not initial['error'] and initial['target'] == 'triangle'
+                assert initial['profile'] == 'debug' and initial['platform'] == 'host'
+                assert initial['launchRunnable'] and pathlib.Path(initial['launchArtifact']) == executable
+                assert pathlib.Path(initial['launchWorkingDirectory']) == root
                 send('textDocument/didOpen', {'textDocument': {'uri':main.as_uri(), 'languageId':'cinnabar',
                      'version':1, 'text':main_text}})
 
@@ -146,6 +173,10 @@ with tempfile.TemporaryDirectory(prefix='generated-editor-') as directory:
                     assert not point_is_class(3), 'stale shader CBI exposed a Point type'
                     send('textDocument/didClose', {'textDocument': {'uri':source.as_uri()}})
                     assert point_is_class(4), log.read_text()
+                send('cinnabar/configurations', {}, 12)
+                latest = response(12)
+                assert latest['configurationRevision'] > initial['configurationRevision']
+                assert latest['launchArtifact'] == initial['launchArtifact'] and latest['launchWorkingDirectory'] == initial['launchWorkingDirectory']
                 send('shutdown', request_id=5); response(5); send('exit')
         finally:
             if stream is not None:
@@ -165,7 +196,10 @@ with tempfile.TemporaryDirectory(prefix='generated-editor-') as directory:
     assert len(snapshots) == 1, snapshots
     inspect(overlay_test=True)
     assert_count(1)
-    print('PASS real Triangle Point semantic classification across separate build and editor sessions; unsaved shader mismatch rejected without invoking RTSLC', flush=True)
+    print('PASS real Triangle Point semantic classification across separate build and editor sessions; unsaved shader mismatch rejected; passive snapshots unchanged', flush=True)
+    print('PASS cached launch metadata matches acknowledged configuration and revision', flush=True)
+    if point_only:
+        sys.exit(0)
 
     source.write_text(source.read_text() + '\n// saved shader edit\n')
     build()
