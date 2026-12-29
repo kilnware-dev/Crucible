@@ -74,6 +74,9 @@ void CompilationPhaseTimings::print(std::ostream& output) const {
            << "  syntax trees reused: " << files_reused << "\n"
            << "  AST files built: " << ast_files_built << "\n"
            << "  intermediate passes: " << intermediate_passes << "\n"
+           << "  semantic_bodies_reused=" << semantic_bodies_reused
+           << " semantic_bodies_rebuilt=" << semantic_bodies_rebuilt
+           << " semantic_replay_fallbacks=" << semantic_replay_fallbacks << "\n"
            << "  backend passes: " << backend_passes << "\n"
            << "  interner symbols: " << interner_symbols << "\n"
            << "  interner bytes: " << interner_bytes << "\n"

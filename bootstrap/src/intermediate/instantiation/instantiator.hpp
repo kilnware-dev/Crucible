@@ -87,6 +87,9 @@ struct InstanceRequest {
     ID parent{};
     SourceSpan use_span{};
     std::vector<SourceSpan> formation_context;
+    // The complete positive dependency set observed by this query, including
+    // requests served by an already-completed query.
+    std::vector<ID> dependencies;
 };
 
 class Instantiator {
@@ -95,6 +98,8 @@ public:
 
     std::pair<InstanceRequest::ID, bool> request(InstanceKey key, SourceSpan use_span = {}, std::vector<SourceSpan> formation_context = {});
     core::Result<void> run(std::span<const InstanceKey> roots, const Processor& process);
+    bool replay(InstanceRequest::ID id, const Processor& process);
+    void record_dependencies(bool enabled) { record_edges = enabled; }
     const InstanceRequest& get(InstanceRequest::ID id) const;
     const InstanceRequest* find(const InstanceKey& key) const noexcept {
         const auto found = by_key.find(key);
@@ -107,6 +112,8 @@ private:
     std::unordered_map<InstanceKey, InstanceRequest::ID, InstanceKey::Hash> by_key;
     std::deque<InstanceRequest::ID> pending;
     InstanceRequest::ID active{};
+    bool record_edges{};
+    void edge(InstanceRequest::ID target);
 };
 
 } // namespace intermediate::instantiation

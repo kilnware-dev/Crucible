@@ -113,6 +113,68 @@ ast_lowerer::ast_lowerer(frontend::ast::ast_context& context, frontend::SourceFi
       function_names(context.declarations.pool<frontend::ast::decl::Function>()),
       class_names(context.declarations.pool<frontend::ast::decl::Class>()), visibility(sources) {}
 
+struct ast_lowerer::ReplayState {
+    std::vector<Function::ID> functions;
+    ClassInstanceSlots classes;
+    std::vector<frontend::ast::decl::Class::ID> canonical;
+    std::vector<ClassSelection> selections;
+    std::vector<DependentMemberClass> dependent_members;
+    std::unordered_map<InstanceKey, FailureInference, InstanceKey::Hash> inferred;
+    std::vector<std::optional<EvaluatedConstant>> constants;
+    std::vector<SharedStorage> storage;
+    std::vector<ExplicitFunctionSpecialization> specializations;
+    usize lambda_count{};
+};
+
+std::shared_ptr<const ast_lowerer::ReplayState> ast_lowerer::capture_replay() const {
+    // Completed concept keys contain pointers into the revision-local AST;
+    // never transfer them. Synthetic closure AST handles are not portable
+    // across a regenerated AST and are excluded from dirty replay.
+    return std::make_shared<const ReplayState>(ReplayState{
+        instance_to_function, instance_to_class, canonical_classes, class_selections,
+        dependent_member_classes, inferred_failures, constant_values, shared_storage,
+        function_specializations, lambda_closures.size()});
+}
+
+bool ast_lowerer::replay_bodies(const ReplayState& previous,
+    std::span<const usize> dirty_declarations, std::stop_token stop,
+    std::vector<Function::ID>& rebuilt) {
+    cancellation = stop;
+    instance_to_function = previous.functions;
+    instance_to_class = previous.classes;
+    canonical_classes = previous.canonical;
+    class_selections = previous.selections;
+    dependent_member_classes = previous.dependent_members;
+    inferred_failures = previous.inferred;
+    constant_values = previous.constants;
+    evaluating_constants.resize(constant_values.size());
+    shared_storage = previous.storage;
+    function_specializations = previous.specializations;
+    if (stop.stop_requested()) return false;
+    const auto kind = context.declarations.kind<frontend::ast::decl::Function>();
+    const auto count = instantiator.requests().size();
+    std::vector<bool> found(dirty_declarations.size());
+    for (usize index = 0; index < count; ++index) {
+        const auto request = instantiator.requests().at(index);
+        if (request.key.declaration.kind != kind) continue;
+        auto at = std::find(dirty_declarations.begin(), dirty_declarations.end(), request.key.declaration.index.index());
+        if (at == dirty_declarations.end()) continue;
+        if (stop.stop_requested() || index >= instance_to_function.size() || !instance_to_function[index] ||
+            !request.key.owner_arguments.empty() || !request.key.template_arguments.empty()) return false;
+        found[static_cast<usize>(at - dirty_declarations.begin())] = true;
+        const auto slot = instance_to_function[index];
+        if (!instantiator.replay(request.id, [this](Instantiator&, InstanceRequest::ID id) {
+                return lower_instance(id);
+            })) return false;
+        rebuilt.push_back(slot);
+    }
+    // A changed graph is not yet a safe retained graph: preserve exact
+    // reachability and semantic instance identities by replaying in full.
+    return !stop.stop_requested() &&
+        std::all_of(found.begin(), found.end(), [](bool value) { return value; }) &&
+        shared_storage.size() == previous.storage.size() && lambda_closures.empty();
+}
+
 core::Result<void> ast_lowerer::index_class_identities() {
     const auto& classes = context.declarations.pool<frontend::ast::decl::Class>();
     auto identities = nominal_class_identities(context, sources);

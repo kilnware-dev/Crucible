@@ -51,6 +51,7 @@ struct CompilationPhaseTimings {
     usize files_reused{};
     usize ast_files_built{};
     usize intermediate_passes{};
+    usize semantic_bodies_reused{}, semantic_bodies_rebuilt{}, semantic_replay_fallbacks{};
     usize backend_passes{};
     usize interner_symbols{};
     usize interner_bytes{};
@@ -136,6 +137,7 @@ struct ParseCache {
     std::size_t bytes{};
 };
 
+class SemanticGraph;
 struct CompileRequest {
     core::DiagnosticOptions diagnostics;
     std::optional<backend::ArtifactKind> artifact;
@@ -153,6 +155,7 @@ struct CompileRequest {
     bool run_external_tools{};
     // Resident, target-local native cache; non-owning for this serialized pass.
     backend::NativeBuildCache* native_cache{};
+    SemanticGraph* semantic_cache{};
 };
 
 struct StaticTestPlan {

@@ -52,6 +52,12 @@ public:
     // may request further instances through ordinary lowering operations.
     using Finalize = std::function<core::Result<void>(ast_lowerer&, Program&)>;
     core::Result<Program> lower(std::stop_token stop = {}, const RootFilter& retain_root = {}, const Finalize& finalize = {});
+    // Owned, pointer-free query products. Source/AST arenas are revision-local.
+    struct ReplayState;
+    std::shared_ptr<const ReplayState> capture_replay() const;
+    bool replay_bodies(const ReplayState& previous, std::span<const usize> dirty_declarations,
+        std::stop_token stop, std::vector<Function::ID>& rebuilt);
+
 
     struct TestOutcomeAdapter {
         Function::ID status_function;
