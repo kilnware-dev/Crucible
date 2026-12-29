@@ -498,20 +498,12 @@ core::Result<Value::ID> ast_lowerer::lower_expression_body(FunctionBuild& build,
             ? builtin_type(frontend::Token::Kind::kw_void, 1) :
             expression.kind == context.expressions.kind<frontend::ast::expr::ResultDispatch>() ? boolean_type : Type{});
         if (!value || !*value) return value;
+        value = read_designation(build, *value, expression.span);
+        if (!value || !*value) return value;
         const Type source = build.value_types.at(*value);
         if (source == boolean_type) return value;
-        if (implicit_conversion_rank(source, boolean_type)) {
-            Function::Instruction conversion{};
-            conversion.kind = Function::Instruction::Kind::Conversion;
-            conversion.result = make_value(build, boolean_type, expression.span);
-            conversion.type = boolean_type;
-            conversion.operand_type = source;
-            conversion.span = expression.span;
-            conversion.arguments = {*value};
-            const auto result = conversion.result;
-            append_instruction(build, std::move(conversion));
-            return result;
-        }
+        if (implicit_conversion_rank(source, boolean_type, true, expression.span))
+            return convert_implicit(build, *value, boolean_type, expression.span);
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
                                            "operand cannot implicitly convert to bool"});
     }

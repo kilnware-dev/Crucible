@@ -147,7 +147,7 @@ class descent {
         for (;;) {
             auto kind = result.tree.get(target).kind;
             auto parts = result.tree.children(target);
-            if (kind == L::extern_context || kind == L::guarded_function)
+            if (kind == L::extern_context || kind == L::guarded_function || kind == L::implicit_function)
                 target = parts.back().id;
             else if (kind == L::statement && !parts.empty())
                 target = parts.back().id;
@@ -171,10 +171,10 @@ class descent {
         }
         return tail;
     }
-    ID qualified(Rule rule) {
+    ID qualified(Rule rule, bool conversion_qualifier = false) {
         auto first = take(rule == L::qualified_name && builtin(peek()) ? peek() : K::identifier);
         std::vector<std::vector<ID>> parts;
-        while (peek() == K::punc_coloncolon)
+        while (peek() == K::punc_coloncolon && !(conversion_qualifier && ahead() == K::kw_operator))
             parts.push_back({take(K::punc_coloncolon), take(K::identifier)});
         return make(rule, {first, list(L::qualified_name_tail, parts)});
     }
@@ -698,10 +698,14 @@ class descent {
         return make(L::qualified_constant, {meta, constant, value_type, name,
             take(K::punc_equal), expression(), take(K::punc_semicolon)});
     }
-    ID variable() {
+    ID variable(bool semicolon = true) {
         context_scope where(*this, "variable declaration");
         std::vector<ID> parts;
-        if (peek() == K::kw_var) parts = {take(K::kw_var), take(K::identifier), take(K::punc_equal), expression()};
+        if (peek() == K::kw_var || (peek() == K::kw_const && ahead() == K::kw_var)) {
+            if (peek() == K::kw_const) parts.push_back(take(K::kw_const));
+            for (auto item : {take(K::kw_var), take(K::identifier), take(K::punc_equal), expression()})
+                parts.push_back(item);
+        }
         else {
             parts = {declaration_type(), take(K::identifier)};
             if (peek() == K::punc_equal) {
@@ -725,7 +729,8 @@ class descent {
                 if (peek() == K::punc_questionquestion) { parts.push_back(take(K::punc_questionquestion)); parts.push_back(take(K::punc_lbrace)); parts.push_back(dispatch_branches()); parts.push_back(take(K::punc_rbrace)); }
             }
         }
-        parts.push_back(take(K::punc_semicolon)); return make(L::variable, parts);
+        if (semicolon) parts.push_back(take(K::punc_semicolon));
+        return make(L::variable, parts);
     }
     bool declaration_ahead() {
         if (peek() == K::kw_var || peek() == K::kw_mut || peek() == K::kw_const || peek() == K::kw_auto) return true;
@@ -805,6 +810,13 @@ class descent {
         return kind == L::variable || kind == L::class_declaration ||
             kind == L::scoped_enum || kind == L::type_alias;
     }
+    ID statement_condition() {
+        if (!declaration_ahead()) return expression();
+        auto declaration = variable(false);
+        if (peek() == K::punc_semicolon)
+            return make(L::condition_declaration, {declaration, take(K::punc_semicolon), expression()});
+        return make(L::condition_declaration, {declaration});
+    }
     ID statement_body() {
         nesting guard(*this); context_scope where(*this, "statement");
         ID value; auto k = peek();
@@ -826,11 +838,11 @@ class descent {
         }
         case K::kw_break: case K::kw_continue: case K::kw_fallthrough: value = make(k == K::kw_continue?L::continue_statement:L::break_statement, {take(k), take(K::punc_semicolon)}); break;
         case K::kw_if: {
-            auto kw = take(k), open = take(K::punc_lparen), cond = expression(), close = take(K::punc_rparen), body = statement();
+            auto kw = take(k), open = take(K::punc_lparen), cond = statement_condition(), close = take(K::punc_rparen), body = statement();
             auto otherwise = peek() == K::kw_else?make(L::else_clause, {take(K::kw_else), statement()}):make(L::else_clause, {});
             value = make(L::conditional_statement, {kw, open, cond, close, body, otherwise}); break;
         }
-        case K::kw_while: value = make(L::while_statement, {take(k), take(K::punc_lparen), expression(), take(K::punc_rparen), statement()}); break;
+        case K::kw_while: value = make(L::while_statement, {take(k), take(K::punc_lparen), statement_condition(), take(K::punc_rparen), statement()}); break;
         case K::kw_do: {
             auto kw = take(k), body = statement();
             value = make(L::while_statement, {kw, body, take(K::kw_while), take(K::punc_lparen), expression(), take(K::punc_rparen), take(K::punc_semicolon)});
@@ -916,8 +928,13 @@ class descent {
                 if (op == K::punc_lparen || op == K::punc_lbracket) { call_operator = op == K::punc_lparen; p.push_back(take(call_operator?K::punc_rparen:K::punc_rbracket)); }
             }
         } else {
-            auto name = qualified(L::qualified_name);
-            p.push_back(templ && peek() == K::punc_lchevron ? template_name(name) : name);
+            auto name = qualified(L::qualified_name, !member);
+            if (!member && peek() == K::punc_coloncolon && ahead() == K::kw_operator) {
+                rule = L::operator_function;
+                p.push_back(make(L::qualified_conversion_operator,
+                    {name, take(K::punc_coloncolon), take(K::kw_operator)}));
+                p.push_back(type());
+            } else p.push_back(templ && peek() == K::punc_lchevron ? template_name(name) : name);
         }
         p.push_back(take(K::punc_lparen));
         const auto operands = parameters(!member && rule == L::function);
@@ -1261,6 +1278,11 @@ class descent {
                     break;
                 case K::kw_virtual: item.push_back(make(L::virtual_function, {take(K::kw_virtual), function(templ)})); break;
                 case K::kw_fn: item.push_back(function(templ)); break;
+                case K::kw_implicit: {
+                    auto modifier = take(K::kw_implicit);
+                    item.push_back(make(L::implicit_function, {modifier, function(templ)}));
+                    break;
+                }
                 case K::kw_dynamic: item.push_back(dynamic_function()); break;
                 case K::kw_requires: {
                     // Preserve existing bare platform/entity guards. Parameterized

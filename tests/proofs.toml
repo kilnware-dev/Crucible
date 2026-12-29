@@ -243,12 +243,12 @@ smoke = ["02_values/literals/proof_smoke"]
 
 [claims.if-boolean-required]
 anchor = "prov:if-condition"
-guarantee = "An if condition requires bool; an integer or a pointer condition is rejected."
+guarantee = "An if condition uses ordinary implicit conversion to bool; without a user-defined conversion, integer and pointer conditions are rejected."
 smoke = ["05_control_flow/branching/pointer_condition", "05_control_flow/branching/integer_condition"]
 
 [claims.ternary-boolean-required]
 anchor = "prov:boolean-logic"
-guarantee = "The condition of ?: must have type bool; an integer condition is rejected."
+guarantee = "The condition of ?: uses ordinary implicit conversion to bool; an integer without an opt-in conversion is rejected."
 smoke = ["05_control_flow/branching/integer_conditional_expression"]
 
 [claims.nearest-else]
@@ -268,7 +268,7 @@ smoke = ["05_control_flow/loops/unbraced_local_scope"]
 
 [claims.loop-boolean-required]
 anchor = "prov:jump-targets"
-guarantee = "A while condition requires bool; an integer condition is rejected."
+guarantee = "A while condition uses ordinary implicit conversion to bool; an integer condition without an opt-in conversion is rejected."
 smoke = ["05_control_flow/loops/integer_loop_condition"]
 
 [claims.for-initializer-scope]
@@ -613,8 +613,8 @@ smoke = ["07_classes/conversions/implicit_constructor_chain"]
 
 [claims.no-boolean-implicit-conversion]
 anchor = "prov:no-implicit-bool"
-guarantee = "Implicit conversion to or from bool is forbidden, including class conversion operators and constructors."
-smoke = ["07_classes/conversions/implicit_truth_promotion", "07_classes/conversions/explicit_bool_implicit_assignment", "07_classes/conversions/explicit_bool_implicit_condition", "07_classes/conversions/implicit_bool_conversion_function", "07_classes/conversions/implicit_bool_class_conversion"]
+guarantee = "Built-in conversions to or from bool require a cast; an unmarked conversion function cannot implicitly convert to bool."
+smoke = ["07_classes/conversions/implicit_truth_promotion", "07_classes/conversions/explicit_bool_implicit_assignment", "07_classes/conversions/explicit_bool_implicit_condition"]
 
 [claims.explicit-class-bool-conversion]
 anchor = "prov:no-implicit-bool"
@@ -2816,3 +2816,18 @@ smoke = ["09_failures/dispatch/shared_payload_duplicate_pointer"]
 anchor = "prov:stdlib-optional-operations"
 guarantee = "value_or borrows the actual fallback when disengaged and actual payload when engaged; subsequent mutations are observed through the returned read-only reference."
 smoke = ["15_library/views/optional"]
+
+[claims.declaration-condition-scope]
+anchor = "prov:if-condition"
+guarantee = "A declaration condition initializes once, is visible in both controlled statements, has ordinary Boolean conversion, and is destroyed on scope exit including a raised failure."
+smoke = ["05_control_flow/branching/declaration_condition", "05_control_flow/branching/declaration_condition_scope", "05_control_flow/branching/const_condition_readonly", "05_control_flow/branching/condition_conversion_failure"]
+
+[claims.while-declaration-once]
+anchor = "prov:loop-execution"
+guarantee = "The while declaration is initialized before the first condition and persists through iterations and continue; break exits its scope."
+smoke = ["05_control_flow/loops/declaration_condition", "05_control_flow/loops/declaration_condition_scope"]
+
+[claims.opt-in-boolean-conversion]
+anchor = "prov:no-implicit-bool"
+guarantee = "Explicitly marked class or qualified type-associated conversion functions, and implicit constructors, permit ordinary user-defined Boolean conversion."
+smoke = ["07_classes/conversions/implicit_bool_conversion_function", "07_classes/conversions/implicit_bool_class_conversion", "07_classes/conversions/qualified_boolean_conversion"]

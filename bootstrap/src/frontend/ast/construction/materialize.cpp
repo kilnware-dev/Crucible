@@ -180,6 +180,7 @@ for (const planned_function& function : functions) {
     }
     payload.private_member = function.private_member;
     payload.implicit_constructor = function.implicit_constructor;
+    payload.qualified_conversion = function.qualified_conversion;
     payload.virtual_member = function.virtual_member;
     payload.override_member = function.override_member;
     payload.defaulted = function.defaulted;
@@ -295,6 +296,14 @@ for (const planned_class& parsed_class : classes) {
         attach_attributes(EntitySite{.kind = EntitySite::Kind::Enumerator, .declaration = declaration,
             .index = i, .name = parsed_class.enumerators[i].first, .span = parsed_class.enumerator_spans[i]},
             attribute_scope(), template_id);
+}
+// Qualified conversion declarations enter the established source type
+// just as an in-class declaration does. Selection separately checks their
+// declaration visibility.
+for (usize i = 0; i < functions.size(); ++i) {
+    const auto& function = functions[i];
+    if (function.qualified_conversion && function.owner_class)
+        context.declarations.pool<decl::Class>().at(function.owner_class.index()).methods.push_back(function_ids[i]);
 }
 return declarations_out;
 }

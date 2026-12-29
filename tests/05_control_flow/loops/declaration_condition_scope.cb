@@ -1,0 +1,5 @@
+fn main(i32 argc, char** argv) -> i32 {
+    while (bool local = true) break;
+    if (local) return 1;
+    return 0;
+}

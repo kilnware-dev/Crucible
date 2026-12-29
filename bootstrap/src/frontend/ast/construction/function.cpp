@@ -137,6 +137,39 @@ core::Result<planned_function> ast_builder::build_state::parse_function(syntax_n
     const bool dereference = operator_token == Token::Kind::punc_star;
     const bool arrow = operator_token == Token::Kind::punc_arrow;
     const bool conversion_operator = operation && !function.at(2 + shift).is_token();
+    const bool qualified_conversion = conversion_operator &&
+        function.at(1 + shift).value.kind == syntax_kind::qualified_conversion_operator;
+    plan.qualified_conversion = qualified_conversion;
+    if (qualified_conversion) {
+        const auto qualifier = tree.children(function.at(1 + shift).id).front().id;
+        const auto written = qualified_symbol(qualifier);
+        const auto spelling = sources.identifier_table().find(written);
+        const auto first = tree.children(qualifier).front();
+        const bool primitive = first.value.terminal != Token::Kind::identifier;
+        auto name = primitive ? written : qualify_symbol(written, enclosing_namespace);
+        if (!primitive) {
+            // The same declared owner identity is used for in-class and
+            // qualified conversion functions. No synthetic class is formed.
+            const auto select_owner = [&](IdentifierTable::Symbol candidate) -> decl::Class::ID {
+                for (usize i = 0; i < classes.size(); ++i)
+                    if (classes[i].name == candidate && !classes[i].incomplete && !classes[i].specialization)
+                        return decl::Class::ID{static_cast<u32>(context.declarations.pool<decl::Class>().size() + i + 1)};
+                for (const auto& cls : context.declarations.pool<decl::Class>())
+                    if (cls.name == candidate && !cls.incomplete && !cls.specialization &&
+                        frontend::declaration_visible_at(sources, cls.span, cls.exported, plan.span, true))
+                        return cls.id;
+                return {};
+            };
+            owner_class = select_owner(name);
+            if (!owner_class && name != written) { name = written; owner_class = select_owner(name); }
+            if (!owner_class)
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError, plan.span,
+                    "qualified conversion requires a declared source type"});
+            plan.owner_class = owner_class;
+        } else if (spelling == "void") return unsupported(qualifier, "void cannot be a conversion receiver");
+        namespace_prefix = std::string(sources.identifier_table().find(name)) + "::";
+        plan.namespace_prefix = enclosing_namespace;
+    }
     const bool pointer_operator = dereference || arrow;
     const bool increment_operator = operator_token == Token::Kind::punc_plusplus || operator_token == Token::Kind::punc_minusminus;
 
@@ -307,7 +340,7 @@ core::Result<planned_function> ast_builder::build_state::parse_function(syntax_n
 
     }
 
-    if (operation && !owner_class) {
+    if (operation && !owner_class && !conversion_operator) {
         const usize arity = operator_token == Token::Kind::punc_tilde ? 1 : 2;
         if (plan.has_receiver || plan.parameters.size() != arity)
             return unsupported(function_node, "free bitwise operator has the wrong number of operands");

@@ -131,6 +131,9 @@ enum class syntax_kind : u08 {
     meta_intrinsic,
     defaulted_function,
     operator_name,
+    condition_declaration,
+    qualified_conversion_operator,
+    implicit_function,
 };
 
 struct syntax_node {

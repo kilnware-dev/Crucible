@@ -37,3 +37,13 @@ reject = { code = "CAT1006", message = "unknown local name 'local'" }
 proofs = ["nearest-else", "unbraced-scope-cleanup", "do-while-for-order", "boolean-short-circuit", "loop-break-continue"]
 source = "proof_smoke.cb"
 run = { exit = 0 }
+
+[declaration_condition]
+proofs = ["while-declaration-once"]
+source = "declaration_condition.cb"
+run = { exit = 0 }
+
+[declaration_condition_scope]
+proofs = ["while-declaration-once"]
+source = "declaration_condition_scope.cb"
+reject = "CAT1006"

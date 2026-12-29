@@ -238,8 +238,6 @@ std::optional<usize> ast_lowerer::implicit_conversion_rank(Type source, Type tar
             }
         }
     }
-    const auto boolean = builtin_type(frontend::Token::Kind::kw_bool);
-    if (source == boolean || target == boolean) return std::nullopt;
     const auto* source_definition = program.find(source.class_type);
     if (!source.pointer_depth && source_definition && source_definition->unscoped_enum) {
         const auto* target_definition = program.find(target.class_type);
@@ -255,8 +253,7 @@ std::optional<usize> ast_lowerer::implicit_conversion_rank(Type source, Type tar
         if (!function_pointer && target.pointer_depth == 1 && builtin_kind(target) == frontend::Token::Kind::kw_void &&
             (!target.mutable_pointee() || source.mutable_pointee())) return 2;
     }
-    if (user_defined && !source.pointer_depth && source_definition && source_definition->declaration.index &&
-        source_definition->builtin_type == frontend::Token::Kind::none) {
+    if (user_defined && !source.pointer_depth && source_definition) {
         auto conversion = select_conversion_function(source, target, use.file ? use : source_definition->span, true);
         if ((conversion && *conversion) || (!conversion && conversion.error().code() == core::make_error_code(core::ErrorCode::AmbiguousSyntax))) return 3;
     }

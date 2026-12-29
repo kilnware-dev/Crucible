@@ -23,3 +23,23 @@ run = { exit = 0 }
 proofs = ["unbraced-scope-cleanup"]
 source = "unbraced_scope.cb"
 run = { exit = 0 }
+
+[declaration_condition]
+proofs = ["declaration-condition-scope"]
+source = "declaration_condition.cb"
+run = { exit = 0 }
+
+[declaration_condition_scope]
+proofs = ["declaration-condition-scope"]
+source = "declaration_condition_scope.cb"
+reject = "CAT1006"
+
+[const_condition_readonly]
+proofs = ["declaration-condition-scope"]
+source = "const_condition_readonly.cb"
+reject = "CAT1006"
+
+[condition_conversion_failure]
+proofs = ["declaration-condition-scope"]
+source = "condition_conversion_failure.cb"
+run = { exit = 0 }

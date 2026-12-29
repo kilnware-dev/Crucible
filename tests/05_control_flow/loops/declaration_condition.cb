@@ -1,0 +1,23 @@
+mut i32 created = 0;
+mut i32 destroyed = 0;
+mut i32 checked = 0;
+class Counter {
+    mut i32 left;
+    fn Counter() : this.left = 3 { ++created; }
+    fn ~Counter() { ++destroyed; }
+    implicit fn operator bool(this) { ++checked; return this.left != 0; }
+    fn operator==(this, bool desired) -> bool { ++checked; return (this.left != 0) == desired; }
+}
+fn main(i32 argc, char** argv) -> i32 {
+    mut i32 iterations = 0;
+    while (Counter counter; counter == true) {
+        if (created != 1 || destroyed != 0) return 1;
+        ++iterations;
+        --counter.left;
+        if (counter.left != 0) continue;
+    }
+    if (created != 1 || destroyed != 1 || checked != 4 || iterations != 3) return 2;
+    while (Counter another) { --another.left; break; }
+    if (created != 2 || destroyed != 2 || checked != 5) return 3;
+    return 0;
+}

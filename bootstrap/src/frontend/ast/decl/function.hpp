@@ -118,6 +118,7 @@ struct Function {
     bool forward_declaration{};
     bool private_member{};
     bool implicit_constructor{};
+    bool qualified_conversion{};
     bool virtual_member{};
     bool override_member{};
     bool defaulted{};
