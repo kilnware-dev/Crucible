@@ -1,0 +1,3 @@
+include <std>;
+include "definitions.cb";
+module resource { import "definitions.cb"; }

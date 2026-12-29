@@ -1,0 +1,31 @@
+import <std>;
+namespace test {
+    export template<typename T> class handle;
+    export template<typename T> concept has_handle { typename handle<T>::failure; }
+    export template<typename T> class owner { fn probe(this) -> i32 { return 1; } }
+    export template<typename T> requires has_handle<T>
+    class owner<T> {
+      public:
+        fn owner() {}
+        fn owner(T pointer) : this.pointer = pointer {}
+        template<typename... Args>
+        fn make(Args... args) -> owner<T> | handle<T>::failure {
+            T obj = handle<T>::create(args...) ?? { case T value: yield value; default failure: return $failure; };
+            return owner<T>(obj);
+        }
+        fn get(this) -> T { return this.pointer; }
+        fn probe(this) -> i32 { return 2; }
+      private:
+        T pointer;
+    }
+}
+export namespace rt { export class program_t; export using program = mut program_t*; export class fail {} }
+export fn make_program() -> rt::program | rt::fail { return (rt::program)nullptr; }
+export fn free_program(rt::program pointer) -> void | rt::fail { return; }
+namespace test {
+    export template<> class handle<rt::program> {
+        using failure = rt::fail;
+        fn create() -> rt::program | failure { return make_program(); }
+        fn destroy(rt::program value) -> void | failure { return free_program(value); }
+    }
+}

@@ -1,0 +1,4 @@
+template<typename T> class owner {}
+fn instantiate_before() { owner<i32> value; }
+template<> class owner<i32> {}
+fn main() -> i32 { owner<i32> value; return 0; }

@@ -2841,3 +2841,8 @@ smoke = ["05_control_flow/branching/const_inferred_global_readonly"]
 anchor = "prov:if-condition"
 guarantee = "Controlled bodies require compound statements except that else may directly contain if or while; result-dispatch labels are unaffected."
 smoke = ["05_control_flow/branching/braced_conditional", "05_control_flow/branching/reject_unbraced_if", "05_control_flow/branching/reject_unbraced_else", "05_control_flow/branching/reject_else_for", "05_control_flow/branching/reject_else_do", "05_control_flow/branching/reject_else_switch", "05_control_flow/loops/reject_unbraced_while", "05_control_flow/loops/reject_unbraced_do", "05_control_flow/loops/reject_unbraced_for", "05_control_flow/loops/reject_empty_while", "05_control_flow/switch/reject_unbraced_switch"]
+
+[claims.class-specialization-stable]
+anchor = "prov:class-specialization-redeclaration"
+guarantee = "A later specialization cannot replace a definition already instantiated for the same primary argument list in the target."
+smoke = ["12_generics/templates/class_specialization_changed"]

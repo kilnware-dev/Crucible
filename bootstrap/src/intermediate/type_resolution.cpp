@@ -1368,8 +1368,16 @@ core::Result<ast_lowerer::ClassSelection> ast_lowerer::select_class_specializati
     // Class constraints are evaluated at their declaration site but substituted
     // arguments retain the context where this actual class-id was formed.
     auto formation = formation_context(span);
+    // A dependent class-id can be formed while resolving a selected member's
+    // signature, before its function worklist request establishes a formation
+    // guard. Retain the actual use context before constraint evaluation changes
+    // the lexical lookup environment.
+    const auto use = usage_lookup(span);
+    if (dependent && use.file && std::none_of(formation.begin(), formation.end(), [&](SourceSpan point) {
+            return point.file == use.file && point.offset == use.offset;
+        })) formation.push_back(use);
     FormationContextGuard formation_guard(dependent_formation_context, formation);
-    LookupGuard lookup_guard(instantiation_lookup, usage_lookup(span));
+    LookupGuard lookup_guard(instantiation_lookup, use);
     DependentArgumentsGuard dependent_guard(active_dependent_arguments, arguments);
     auto primary_constraints = unsatisfied_requirements(base.constraint, {arguments, primary_parameters, primary});
     if (!primary_constraints) return std::unexpected(primary_constraints.error());
