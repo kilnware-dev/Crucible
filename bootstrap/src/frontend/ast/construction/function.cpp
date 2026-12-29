@@ -78,6 +78,8 @@ core::Result<void> ast_builder::build_state::parse_class_constraint(syntax_node:
 
 core::Result<planned_function> ast_builder::build_state::parse_function(syntax_node::ID function_node, const std::string& enclosing_namespace, bool exported, bool external, decl::Class::ID owner_class, const std::vector<planned_template_parameter>& enclosing_parameters) {
     const auto declaration_span = span_of(function_node);
+    const bool meta_inline = tree.get(function_node).kind == syntax_kind::meta_inline_function;
+    if (meta_inline) function_node = tree.children(function_node).back().id;
     const bool leading_delete = tree.get(function_node).kind == syntax_kind::deleted_function &&
         tree.children(function_node).front().value.terminal == Token::Kind::kw_delete;
     const bool defaulted = tree.get(function_node).kind == syntax_kind::defaulted_function;
@@ -94,6 +96,7 @@ core::Result<planned_function> ast_builder::build_state::parse_function(syntax_n
     plan.owner_class = owner_class;
     plan.exported = exported;
     plan.external = external;
+    plan.meta_inline = meta_inline;
     plan.namespace_prefix = namespace_prefix;
     plan.type_parameters = enclosing_parameters;
 

@@ -990,6 +990,12 @@ class descent {
             ? take(K::punc_semicolon) : block());
         return make(rule, p);
     }
+    ID meta_inline_function(ID templ = {}, bool member = false) {
+        auto meta = take(K::kw_meta), inl = take(K::kw_inline);
+        auto declaration = function(templ, member);
+        if (templ) return make(L::meta_inline_function, {templ, meta, inl, declaration});
+        return make(L::meta_inline_function, {meta, inl, declaration});
+    }
     ID deleted_declaration(bool member) {
         auto deletion = take(K::kw_delete);
         ID head;
@@ -1136,11 +1142,13 @@ class descent {
         ID templ;
         if (peek() == K::kw_template) {
             templ = template_head();
-            if (!is(peek(), {K::kw_fn, K::kw_class, K::kw_using})) fail({K::kw_fn, K::kw_class, K::kw_using});
+            if (!is(peek(), {K::kw_fn, K::kw_class, K::kw_using, K::kw_meta})) fail({K::kw_fn, K::kw_class, K::kw_using});
         } else if (peek() == K::kw_requires) {
             templ = requires_clause();
-            if (peek() != K::kw_fn) fail({K::kw_fn});
+            if (!is(peek(), {K::kw_fn, K::kw_meta})) fail({K::kw_fn, K::kw_meta});
         }
+        if (peek() == K::kw_meta && ahead() == K::kw_inline)
+            return make(L::class_field, {meta_inline_function(templ, true)});
         if (peek() == K::kw_using) return make(L::class_field, {alias_declaration(templ)});
         if (peek() == K::kw_enum && !templ) return make(L::class_field, {enumeration()});
         if (peek() == K::kw_fn && (templ || ahead() != K::punc_lparen)) return make(L::class_field, {function(templ, true)});
@@ -1262,7 +1270,7 @@ class descent {
                 item.push_back(directive(static_cast<bool>(exported), exported));
             } else {
                 if (exported) item.push_back(exported);
-                ID templ; if (peek() == K::kw_template) { templ = template_head(); if (!is(peek(), {K::kw_fn, K::kw_class, K::kw_using, K::kw_concept})) fail({K::kw_fn, K::kw_class, K::kw_using, K::kw_concept}); }
+                ID templ; if (peek() == K::kw_template) { templ = template_head(); if (!is(peek(), {K::kw_fn, K::kw_class, K::kw_using, K::kw_concept, K::kw_meta})) fail({K::kw_fn, K::kw_class, K::kw_using, K::kw_concept}); }
                 switch (peek()) {
                 case K::punc_lbrace:
                     if (!exported) fail({K::kw_fn, K::kw_class, K::kw_using});
@@ -1273,16 +1281,22 @@ class descent {
                 case K::kw_delete: item.push_back(deleted_declaration(false)); break;
                 case K::kw_meta:
                     if (ahead() == K::kw_inline) {
+                        if (ahead(2) != K::kw_fn) fail({K::kw_fn});
+                        if (ahead(3) != K::identifier || ahead(4) != K::string_literal) {
+                            item.push_back(meta_inline_function(templ)); break;
+                        }
                         if (templ) fail({}, "literal meta functions cannot be templates");
                         auto meta = take(K::kw_meta), inl = take(K::kw_inline), fn = take(K::kw_fn);
-                        if (peek() != K::identifier || ahead() != K::string_literal ||
-                            tokens[cursor].offset + tokens[cursor].length != tokens[cursor+1].offset)
+                        if (tokens[cursor].offset + tokens[cursor].length != tokens[cursor+1].offset)
                             fail({}, "literal name requires adjacent identifier and empty string");
                         auto name = take(K::identifier), literal = take(K::string_literal);
                         item.push_back(make(L::meta_literal_declaration, {meta, inl, fn, name, literal,
                             take(K::punc_lparen), take(K::kw_char), take(K::punc_star), take(K::identifier),
                             take(K::punc_rparen), take(K::punc_arrow), take(K::kw_var), block()}));
-                    } else item.push_back(qualified_constant());
+                    } else {
+                        if (templ) fail({}, "meta constants cannot have a template head");
+                        item.push_back(qualified_constant());
+                    }
                     break;
                 case K::kw_virtual: item.push_back(make(L::virtual_function, {take(K::kw_virtual), function(templ)})); break;
                 case K::kw_fn: item.push_back(function(templ)); break;
@@ -1299,17 +1313,17 @@ class descent {
                     ID clause;
                     // A bare entity predicate is a declaration-selection guard.
                     try { auto kw = take(K::kw_requires); (void)kw; auto guard = condition(false); (void)guard;
-                        if (peek() != K::kw_fn && peek() != K::kw_extern) fail({K::kw_fn});
+                        if (peek() != K::kw_fn && peek() != K::kw_extern && peek() != K::kw_meta) fail({K::kw_fn});
                         restore(saved);
                     } catch (const parse_abort&) {
                         restore(saved);
                         try { clause = requires_clause(); } catch (const parse_abort&) { restore(saved); }
                     }
-                    if (clause && peek() != K::kw_fn) { clause = {}; restore(saved); }
-                    if (clause) item.push_back(function(clause));
+                    if (clause && peek() != K::kw_fn && peek() != K::kw_meta) { clause = {}; restore(saved); }
+                    if (clause) item.push_back(peek() == K::kw_meta ? meta_inline_function(clause) : function(clause));
                     else {
                         auto kw = take(K::kw_requires), guard = condition(false);
-                        item.push_back(make(L::guarded_function, {kw, guard, peek() == K::kw_extern ? foreign_function() : function()}));
+                        item.push_back(make(L::guarded_function, {kw, guard, peek() == K::kw_extern ? foreign_function() : peek() == K::kw_meta ? meta_inline_function() : function()}));
                     }
                     break;
                 }

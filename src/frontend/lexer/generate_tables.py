@@ -15,7 +15,7 @@ abandon abstract auto bool break case char class
 concept const continue dchar default delete discard do
 dynamic else enum export extern f32 f64 fallthrough
 false final fn for friend i08 i128 i16
-i32 i64 if implicit import include initializer_list meta module
+i32 i64 if implicit import include initializer_list inline meta module
 mut namespace new nullptr operator override private protected
 ptrdiff public raise requires return shared switch template
 this thread_local true typename u08 u128 u16 u32
@@ -105,8 +105,9 @@ KEYWORD_LOOKUP = """
 """
 TRIE_HEADER = 'import <std::string_view>;\nimport "frontend/shared/token.cb";\n\nnamespace frontend {\n    // Fixed operator trie. Node i owns edges [edge_begin[i], edge_begin[i + 1]).\n    // Immutable program-storage arrays; no per-lexer construction or allocation.\n'
 TRIE_LOOKUP = """    export fn match_operator(std::string_view source, usize position) -> token {
-        if (position >= source.size())
+        if (position >= source.size()) {
             return token(token_kind::end_of_file, position, 0);
+        }
         usize node = 0;
         usize cursor = position;
         token_kind result = token_kind::illegal;
@@ -114,10 +115,12 @@ TRIE_LOOKUP = """    export fn match_operator(std::string_view source, usize pos
         while (cursor < source.size()) {
             usize edge = (usize)edge_begin[node];
             usize end = (usize)edge_begin[node + 1];
-            while (edge < end && edge_character[edge] != source.data()[cursor])
+            while (edge < end && edge_character[edge] != source.data()[cursor]) {
                 ++edge;
-            if (edge == end)
+            }
+            if (edge == end) {
                 break;
+            }
             node = (usize)edge_child[edge];
             ++cursor;
             if (terminal_kind[node] != token_kind::illegal) {

@@ -55,7 +55,7 @@ inline std::unordered_set<std::string> public_static_symbols(const intermediate:
             for (const auto method : type.methods) public_methods.insert(method.index());
     std::unordered_set<std::string> symbols;
     for (const auto& function : program.functions) {
-        if (function.external) continue;
+        if (function.external || function.inline_imported) continue;
         const bool public_method = function.declaration.index &&
             public_methods.contains(function.declaration.index.index());
         if (!function.exported && !public_method && !function.native_extern && function.function_abi.empty()) continue;

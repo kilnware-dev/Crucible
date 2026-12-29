@@ -113,6 +113,14 @@ namespace frontend {
         if (current == token_kind::kw_fn) {
             return parse_function(@state, begin, exported, depth + 1);
         }
+        if (current == token_kind::kw_meta && state.at(state.cursor + 1) == token_kind::kw_inline) {
+            if (state.at(state.cursor + 4) == token_kind::string_literal) {
+                return state.omitted();
+            }
+            @state.advance();
+            @state.advance();
+            return parse_function(@state, begin, exported, depth + 1);
+        }
         if (current == token_kind::kw_namespace) {
             syntax_node_id id = @state.start(syntax_kind::namespace_declaration, begin, state.cursor + 1, exported) ?? syntax_node_id;
             @state.advance();

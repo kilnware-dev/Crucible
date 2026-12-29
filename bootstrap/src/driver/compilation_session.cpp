@@ -334,7 +334,12 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
                     continue;
                 }
             }
-            fn.external = true; fn.native_symbol = symbol->second; fn.dynamic_import = source.library_dynamic;
+            // Source-backed inline definitions are available for consumer
+            // call expansion, but their ordinary callable identity stays in
+            // the producing library (including when taking their address).
+            fn.inline_imported = fn.meta_inline && !fn.forward_declaration && fn.body.kind && !fn.external;
+            fn.external = !fn.inline_imported;
+            fn.native_symbol = symbol->second; fn.dynamic_import = source.library_dynamic;
         }
     }
     frontend::validate_module_imports(sources, diagnostics);

@@ -47,6 +47,7 @@ namespace frontend {
         kw_import,
         kw_include,
         kw_initializer_list,
+        kw_inline,
         kw_meta,
         kw_module,
         kw_mut,

@@ -59,6 +59,8 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
     build.function.span = declaration.span;
     build.function.exported = declaration.exported;
     build.function.external = declaration.external;
+    build.function.meta_inline = declaration.meta_inline;
+    build.function.inline_imported = declaration.inline_imported;
     build.function.function_abi = declaration.function_abi;
     build.function.native_symbol = declaration.native_symbol;
     build.function.native_extern = declaration.native_extern;

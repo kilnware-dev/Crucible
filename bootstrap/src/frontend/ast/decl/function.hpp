@@ -120,6 +120,8 @@ struct Function {
     bool implicit_constructor{};
     bool qualified_conversion{};
     bool virtual_member{};
+    bool meta_inline{};
+    bool inline_imported{};
     bool override_member{};
     bool defaulted{};
     Statement::ID body;
