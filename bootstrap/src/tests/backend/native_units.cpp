@@ -201,6 +201,9 @@ TEST_CASE("Projected native records retain actual imports, prototype changes, an
     auto projection = backend::project_native_records(*before->canonical, nullptr);
     REQUIRE(projection);
     const auto original = projection->symbols;
+    before.reset();
+    REQUIRE_FALSE(module->getFunction("leaf")->isDSOLocal());
+    REQUIRE(module->getNamedGlobal("cell")->hasLocalLinkage());
 
     auto* unrelated = llvm::cast<llvm::ReturnInst>(module->getFunction("other")->getEntryBlock().getTerminator());
     unrelated->setOperand(0, llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 9));
@@ -213,6 +216,7 @@ TEST_CASE("Projected native records retain actual imports, prototype changes, an
     REQUIRE(changed->symbols.at("other").prototype == original.at("other").prototype);
     REQUIRE(changed->symbols.at("leaf").definition == original.at("leaf").definition);
     REQUIRE(changed->symbols.at("caller").definition == original.at("caller").definition);
+    after.reset();
 
     auto& add = module->getFunction("leaf")->getEntryBlock().front();
     add.setOperand(1, llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 8));
@@ -227,6 +231,8 @@ TEST_CASE("Projected native records retain actual imports, prototype changes, an
         return unit.imports.contains(leaf_plan->canonical->getFunction("leaf"));
     }));
 
+    leaf_plan.reset();
+
     // A changed calling convention cannot be treated as an unchanged prototype.
     module->getFunction("other")->setCallingConv(llvm::CallingConv::Fast);
     auto signature_plan = backend::plan_native_units(*module);
@@ -234,6 +240,7 @@ TEST_CASE("Projected native records retain actual imports, prototype changes, an
     auto signature = backend::project_native_records(*signature_plan->canonical, &*leaf_changed);
     REQUIRE(signature);
     REQUIRE(signature->symbols.at("other").prototype != leaf_changed->symbols.at("other").prototype);
+    signature_plan.reset();
 
     module->getFunction("other")->eraseFromParent();
     auto deletion_plan = backend::plan_native_units(*module);
@@ -245,5 +252,6 @@ TEST_CASE("Projected native records retain actual imports, prototype changes, an
     std::stop_source cancelled;
     cancelled.request_stop();
     REQUIRE_FALSE(backend::project_native_records(*deletion_plan->canonical, &*deletion, cancelled.get_token()));
+    deletion_plan.reset();
     REQUIRE_FALSE(backend::plan_native_units(*module, cancelled.get_token()));
 }
