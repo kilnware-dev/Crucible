@@ -23,24 +23,31 @@ with tempfile.TemporaryDirectory(prefix="crucible-shell-test-") as directory:
         (root / name).write_bytes((source / name).read_bytes())
     env = os.environ.copy()
     env.update(TMPDIR=str(root), TEMP=str(root), TMP=str(root))
-    commands = "list\nrun list\ncheck app\ncheck app-ir\nstats app\n"
-    if "--native" in sys.argv[2:]:
-        commands += "build app-ir\nbuild app\nrun --inline app\n"
-    commands += "exit\n"
-    result = run_shell([str(exe), str(root / "cinnabar.yaml")], input=commands,
-                            capture_output=True, text=True, env=env, timeout=30)
-    assert result.returncode == 0, (result.stdout, result.stderr)
-    assert "Crucible" in result.stdout and "Example 0.1.0" in result.stdout
-    assert "app-ir  llvm-ir" in result.stdout
-    assert "Build succeeded" in result.stdout
-    assert "validation_count=1" in result.stdout
-    assert "Crucible:" not in result.stderr, result.stderr
-    if "--native" in sys.argv[2:]:
-        assert (root / ".build/debug/app-ir.ll").is_file()
-        assert (root / ".build/debug" / ("app.exe" if os.name == "nt" else "app")).is_file()
-        assert "Process exited with code 0\n" in result.stdout
-    print("PASS manifest shell: target listing, checking, cached status" +
-          (", native build and run" if "--native" in sys.argv[2:] else ""))
+    # Wait for the workspace's own startup pass before any explicit
+    # requests: both the selected executable and its nonselected IR target
+    # are usable and should settle without Build.
+    native = "--native" in sys.argv[2:]
+    completion = "Build succeeded" if native or "--marker" in sys.argv[2:] else "Check succeeded"
+    with Shell([str(exe), str(root / "cinnabar.yaml")], cwd=root, env=env, timeout=30) as shell:
+        shell.wait_for(lambda data: all(f"[{name}] {completion}".encode() in data for name in ("app", "app-ir")))
+        listed = shell.command("list")
+        assert b"app-ir  llvm-ir" in listed, listed
+        assert b"app  executable" in shell.command("run list")
+        assert STATUS.findall(shell.complete("check", "app"))[-1] == b"Build succeeded"
+        assert STATUS.findall(shell.complete("check", "app-ir"))[-1] == b"Build succeeded"
+        stats = shell.command("stats app")
+        assert b"validation_count=1" in stats, stats
+        if native:
+            assert (root / ".build/debug/app-ir.ll").is_file()
+            assert (root / ".build/debug" / ("app.exe" if os.name == "nt" else "app")).is_file()
+            launched = shell.command("run --inline app")
+            assert b"Process exited with code 0" in launched, launched
+        result = shell.finish()
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        assert b"Crucible" in result.stdout and b"Example 0.1.0" in result.stdout
+        assert b"Crucible:" not in result.stderr, result.stderr
+    print("PASS manifest shell: automatic startup, target listing, checking, cached status" +
+          (", native products and launch-only Run" if native else ""))
 
     # Keep stdin open like a real interactive shell, then edit on disk.
     log = root / "shell.log"
@@ -102,13 +109,14 @@ with tempfile.TemporaryDirectory(prefix="crucible-explicit-native-") as director
         "binding.cb": 'module compression { include "api.cb"; import "api.cb"; }',
         "api.cb": 'export extern "C" fn compressBound(u32 length) -> u32;',
         "main.cb": 'include <zlib>; import <compression>; fn main(i32 argc, char** argv) -> i32 { return (i32)compressBound(1); }',
-        "cinnabar.yaml": 'version: "12-2026"\ndefault_target: zlib\ntargets:\n  app:\n    entry: main.cb\n  zlib:\n    type: library-interface\n    entry: binding.cb\n    native-library: native/lib/zlib.lib\n    runtime-library: native/bin/zlib1.dll\n',
+        "cinnabar.yaml": 'version: "12-2026"\ndefault_target: zlib\ntargets:\n  app:\n    type: object\n    entry: main.cb\n  zlib:\n    type: library-interface\n    entry: binding.cb\n    native-library: native/lib/zlib.lib\n    runtime-library: native/bin/zlib1.dll\n',
     }.items():
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(contents)
-    # The fixture contains marker bytes, not real native libraries. Only
-    # check the application; the binding itself must produce a real CBI.
+    # The fixture contains marker bytes, not real native libraries. The
+    # automatic consumer is an object target, so it may validate/import the
+    # binding without trying to link placeholder native bytes.
     result = run_shell([str(exe)], cwd=root, input="build zlib\ncheck app\nexit\n", capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result
     assert (root / ".build/debug/zlib.cbi").is_file(), result
@@ -246,12 +254,13 @@ if "--native" in sys.argv[2:]:
         main.write_text(valid)
         executable = root / ".build" / "debug" / ("app.exe" if os.name == "nt" else "app")
         with Shell([str(exe)], cwd=root, timeout=60) as shell:
+            shell.wait_for(lambda data: b"[app] Build succeeded" in data)
+            assert executable.is_file()
+            original = executable.read_bytes(), executable.stat().st_mtime_ns
             checked = shell.complete("check", "app")
             assert STATUS.findall(checked)[-1] == b"Build succeeded", checked
-            assert not executable.exists(), checked
-            built = shell.complete("build", "app")
-            assert STATUS.findall(built)[-1] == b"Build succeeded", built
-            assert executable.is_file()
+            # Check does not replace the automatically published executable.
+            assert (executable.read_bytes(), executable.stat().st_mtime_ns) == original
             # Copy only the native executable: no .blob, .cbi or native object.
             standalone = root / "standalone"
             standalone.mkdir()
