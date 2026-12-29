@@ -267,6 +267,7 @@ if(BUILD_TESTING)
 
     add_executable(CrucibleTest
         src/tests/main.cpp
+        src/tests/backend/native_units.cpp
         src/tests/cinnabar/ast.cpp
         src/tests/cinnabar/descent.cpp
         src/tests/cinnabar/diagnostics.cpp
@@ -346,6 +347,9 @@ if(BUILD_TESTING)
     add_test(NAME manifest_shell_no_lsp COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/manifest/no_lsp.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(manifest_shell_no_lsp PROPERTIES LABELS integration TIMEOUT 90)
+    add_test(NAME daemon_native_incremental COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/native_incremental.py" $<TARGET_FILE:Crucible>)
+    set_tests_properties(daemon_native_incremental PROPERTIES LABELS integration TIMEOUT 90)
     add_test(NAME manifest_shell COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/manifest/shell.py" $<TARGET_FILE:Crucible> --native)
     add_test(NAME native_libraries COMMAND "${Python3_EXECUTABLE}" -E -u
