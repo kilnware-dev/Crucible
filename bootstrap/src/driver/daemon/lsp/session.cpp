@@ -4,6 +4,7 @@
 #include "driver/daemon/lsp/semantic.hpp"
 #include "driver/daemon/lsp/refactoring.hpp"
 #include "driver/daemon/lsp/current_build.hpp"
+#include "driver/daemon/shell_graph.hpp"
 #include <sstream>
 #include <mutex>
 #include <utility>
@@ -50,8 +51,6 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
     struct EditorDocument {
         std::string text;
         int version;
-        std::shared_ptr<const std::string> saved_text;
-        bool dirty() const { return saved_text && text != *saved_text; }
     };
     using Documents = std::map<std::string, EditorDocument>;
     Documents documents;
@@ -64,6 +63,43 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
     bool visual_studio_tokens = false;
     bool document_changes_supported = false;
     const auto workspace_root = frontend::SourceFileTable::canonicalize(manifest.file.parent_path());
+    // Use the same selected-first, compatibility-filtered target order as
+    // the shell's auto build scheduler.
+    const auto open_workspace = [&] {
+        const auto desired = workspace_targets(manifest, selected, profile, platform, max_projects);
+        if (!active.contains(selected) && active.size() >= max_projects) {
+            // A selection outside a capped workspace needs a slot. Preserve
+            // the selected target's preferred workspace order and release
+            // only a target excluded from the new desired set.
+            const auto victim = std::find_if(active.begin(), active.end(), [&](const auto& entry) {
+                return std::find(desired.begin(), desired.end(), entry.first) == desired.end();
+            });
+            if (victim != active.end()) {
+                const auto name = victim->first;
+                const auto state = request({"status", name});
+                const auto closed = request({"close", name, state.fields[1]});
+                if (closed.fields[0] != "0") throw std::runtime_error("could not release target slot: " + name);
+                active.erase(name);
+                versions.erase(name);
+            }
+        }
+        open(selected);
+        for (const auto& name : desired) {
+            if (active.size() >= max_projects) return;
+            if (active.contains(name)) continue;
+            try { open(name); }
+            catch (const std::exception& e) {
+                transport.notify("window/logMessage", {{"type", 2},
+                    {"message", "Could not open target " + name + ": " + e.what()}});
+            }
+        }
+    };
+    const auto editor_matches_disk = [&] {
+        return std::all_of(documents.begin(), documents.end(), [](const auto& item) {
+            const auto bytes = read_disk(path_field(lsp::uri_path(item.first)));
+            return bytes && *bytes == item.second.text;
+        });
+    };
     const auto update_target = [&](const std::string& name, const std::string& uri, const EditorDocument& doc, bool close) {
         const auto path = path_field(lsp::uri_path(uri));
         auto& version = versions[name][path];
@@ -342,30 +378,10 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
     const auto schedule = [&](bool invalidate = true, bool full_workspace = false) {
         if (!initialized || workspace_only || shutdown) return;
         if (invalidate) invalidate_analysis();
-        // Full-workspace scanning is on demand only. Snapshot temporarily
-        // opened targets under the workspace mutex and close them before
-        // allowing the background native build worker to run again.
+        // Workspace initialization now opens all usable targets. A full
+        // editor scan snapshots those sessions without creating temporary
+        // native projects beyond the same compatibility and capacity limits.
         open(selected);
-        std::vector<std::string> temporary_targets;
-        const auto close_temporary = [&] {
-            for (const auto& name : temporary_targets) {
-                if (!active.contains(name)) continue;
-                auto state = request({"status", name});
-                request({"close", name, state.fields[1]});
-                active.erase(name);
-                versions.erase(name);
-            }
-            temporary_targets.clear();
-        };
-        struct TemporaryTargets {
-            std::function<void()> close;
-            ~TemporaryTargets() { try { close(); } catch (...) {} }
-        } temporary_guard {close_temporary};
-        if (full_workspace) for (const auto& [name, target] : manifest.targets) {
-            if (active.contains(name)) continue;
-            temporary_targets.push_back(name);
-            open(name);
-        }
         auto session = coordinator.editor_session(selected);
         // The run target is not necessarily the owner of every open source
         // file (e.g. a dynamically loaded backend). Snapshot other active
@@ -396,7 +412,6 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
         std::vector<std::unique_ptr<CompilationSession>> other_sessions;
         for (const auto& [score, name] : candidates)
             other_sessions.push_back(coordinator.editor_session(name));
-        close_temporary();
         std::lock_guard lock(analysis_mutex);
         pending = Analysis {std::move(session), documents, generation, refresh_supported, visual_studio_tokens, selected, profile, platform,
                             std::move(other_sessions), {}, full_workspace};
@@ -570,6 +585,8 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
     } guard {worker, analysis_mutex, analysis_ready, cancellation, stopping};
     std::string configuration_error;
     std::uint64_t configuration_generation{};
+    auto observed_profile = profile, observed_platform = platform;
+    std::function<void(std::string)> cancel_saves;
     const auto configurations = [&] {
         Json result = {{"targets", Json::array()}, {"profiles", Json::array()}, {"platforms", Json::array()},
                        {"target", selected}, {"profile", profile}, {"platform", platform}, {"error", configuration_error}};
@@ -584,14 +601,26 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
         // candidate manifest and selections have been validated.
         if (!candidate.targets.contains(next_target) || !candidate.profiles.contains(next_profile))
             throw std::runtime_error("unknown configuration");
+        // Selecting another already-open target does not change the build
+        // variant, discard its publications, or supersede unrelated saves.
+        if (next_profile == profile && next_platform == platform && configuration_error.empty() &&
+            manifest_snapshot && capture_manifest(candidate) == manifest_snapshot) {
+            selected = std::move(next_target);
+            open_workspace();
+            schedule();
+            transport.notify("cinnabar/configurationsChanged", configurations());
+            return;
+        }
+        if (cancel_saves) cancel_saves("Build configuration changed");
         for (const auto& [name, unused] : active) {
             auto state = request({"status", name}); request({"close", name, state.fields[1]});
         }
         active.clear(); versions.clear(); manifest = std::move(candidate);
         ++configuration_generation;
         selected = std::move(next_target); profile = std::move(next_profile); platform = std::move(next_platform);
-        for (const auto& [name, target] : manifest.targets) if (library_target(name)) open(name);
-        open(selected);
+        observed_profile = profile;
+        observed_platform = platform;
+        open_workspace();
         configuration_error.clear();
         schedule();
         transport.notify("cinnabar/configurationsChanged", configurations());
@@ -608,6 +637,7 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
             manifest_snapshot = capture_manifest(manifest);
         } catch (const std::exception& e) {
             configuration_error = e.what();
+            if (cancel_saves) cancel_saves(configuration_error);
             transport.notify("cinnabar/configurationsChanged", configurations());
             transport.notify("window/logMessage", {{"type", 1}, {"message", configuration_error}});
         }
@@ -622,45 +652,76 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
         std::optional<std::string> waiting_revision;
         std::map<std::string, std::string> finished;
         Json diagnostics = Json::array();
-        bool save_triggered{};
-        unsigned save_attempt{};
     };
-    struct SaveBuild {
-        std::string target;
+    struct SaveWatch {
         std::uint64_t configuration{};
         Clock::time_point due;
-        unsigned attempt{};
+        Clock::time_point deadline;
     };
     std::optional<PendingBuild> pending_build;
-    std::optional<SaveBuild> pending_save;
+    // Multiple saved files can affect different targets. This map observes
+    // the shared disk scheduler; it never compiles or publishes anything.
+    std::map<std::string, SaveWatch> pending_save;
     const auto send_build_result = [&](const PendingBuild& build, Json result) {
-        if (build.save_triggered) {
-            transport.notify("cinnabar/saveBuild", std::move(result));
-        } else transport.send({{"jsonrpc", "2.0"}, {"id", build.id}, {"result", std::move(result)}});
+        transport.send({{"jsonrpc", "2.0"}, {"id", build.id}, {"result", std::move(result)}});
     };
-    const auto save_failure = [&](const std::string& target, std::string message, bool deferred = false) {
+    const auto save_result = [&](const std::string& target, bool success, std::string message,
+                                 std::string diagnostics, std::filesystem::path output = {}, bool superseded = false) {
         const auto definition = manifest.targets.find(target);
         const auto working = definition == manifest.targets.end()
             ? manifest.file.parent_path() : definition->second.manifest_file.parent_path();
-        transport.notify("cinnabar/saveBuild", {{"success", false}, {"runnable", false},
-            {"executable", ""}, {"workingDirectory", path_text(working)},
+        transport.notify("cinnabar/saveBuild", {{"success", success},
+            {"runnable", success && definition != manifest.targets.end() &&
+                definition->second.kind == backend::ArtifactKind::executable},
+            {"executable", path_text(output)}, {"workingDirectory", path_text(working)},
             {"target", target}, {"message", std::move(message)},
-            {"diagnostics", Json{{"diagnostics", Json::array()}}.dump()}, {"deferred", deferred}});
+            {"diagnostics", diagnostics.empty() ? Json{{"diagnostics", Json::array()}}.dump() : std::move(diagnostics)},
+            {"deferred", superseded}});
+    };
+    cancel_saves = [&](std::string message) {
+        for (const auto& [target, watch] : pending_save)
+            save_result(target, false, message, {});
+        pending_save.clear();
+    };
+    const auto advance_saves = [&] {
+        if (!initialized || shutdown || pending_editor_inputs.load(std::memory_order_acquire) != 0) return;
+        const auto now = Clock::now();
+        for (auto it = pending_save.begin(); it != pending_save.end();) {
+            const auto& target = it->first;
+            const auto& watch = it->second;
+            if (now < watch.due) { ++it; continue; }
+            try {
+                if (watch.configuration != configuration_generation || !active.contains(target)) {
+                    save_result(target, false, "Build configuration changed", {});
+                } else {
+                    auto state = request({"artifact", target});
+                    if (!coordinator.disk_build_revision(target, state.fields[1])) {
+                        save_result(target, false, "Saved build superseded by an explicit editor build", {}, {}, true);
+                    } else if (state.fields[2] == "ready" && state.fields[0] != "0") {
+                        // The scheduler also settles dependency-blocked
+                        // targets and publication errors as ready failures.
+                        auto diagnostics = coordinator.build_diagnostics(target, state.fields[1]);
+                        save_result(target, false, state.fields[4].empty() ? "Saved build failed" : state.fields[4],
+                            std::move(diagnostics));
+                    } else if (state.fields[2] == "ready" && !state.fields[5].empty() &&
+                               publication_current(target, state)) {
+                        auto diagnostics = coordinator.build_diagnostics(target, state.fields[1]);
+                        save_result(target, true, state.fields[4], std::move(diagnostics), artifact_destination(target));
+                    } else if (state.fields[2] == "cancelled") {
+                        save_result(target, false, "Saved build cancelled", {});
+                    } else if (now >= watch.deadline) {
+                        save_result(target, false, "Saved build did not settle or publish before the deadline", {});
+                    } else { ++it; continue; }
+                }
+            } catch (const std::exception& e) {
+                save_result(target, false, e.what(), {});
+            }
+            it = pending_save.erase(it);
+        }
     };
     const auto cancel_build = [&](std::string message) {
         if (!pending_build) return;
-        const auto& build = *pending_build;
-        if (!build.save_triggered) error_reply(build.id, -32801, message);
-        else if (message == "Build prerequisites changed" || message == "Build revision changed" ||
-            message == "Build prerequisite or manifest changed") {
-            // Dependency publication can reveal a new graph in the middle of
-            // a saved build. Retry an exact saved revision at most twice;
-            // subsequent user edits or configuration changes supersede it.
-            if (!pending_save && build.save_attempt < 2 && !shutdown && selected == build.target &&
-                configuration_generation == build.configuration)
-                pending_save = SaveBuild{build.target, build.configuration, Clock::now() + 50ms, build.save_attempt + 1};
-            else if (!pending_save) save_failure(build.target, message);
-        }
+        error_reply(pending_build->id, -32801, message);
         pending_build.reset();
     };
     const auto advance_build = [&] {
@@ -690,8 +751,11 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
             // entire graph in linear passes instead of repeatedly polling
             // all earlier prerequisites and republishing each binary.
             if (strict_build_dependencies && build.next == 0 && !build.waiting_revision &&
-                pending_editor_inputs.load(std::memory_order_acquire) == 0 && manifest_current()) {
-                auto ready = current_build_graph(build.order, request, publication_current);
+                pending_editor_inputs.load(std::memory_order_acquire) == 0 && manifest_current() && editor_matches_disk()) {
+                const auto current_disk_publication = [&](const std::string& target, const Message& state) {
+                    return coordinator.disk_build_revision(target, state.fields[1]) && publication_current(target, state);
+                };
+                auto ready = current_build_graph(build.order, request, current_disk_publication);
                 if (ready && ready->back().first == build.target) {
                     Json diagnostics = Json::array();
                     for (const auto& [name, state] : *ready) {
@@ -777,10 +841,7 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                 ++build.next;
             }
         } catch (const std::exception& e) {
-            if (pending_build) {
-                if (pending_build->save_triggered) save_failure(pending_build->target, e.what());
-                else error_reply(pending_build->id, -32603, e.what());
-            }
+            if (pending_build) error_reply(pending_build->id, -32603, e.what());
             pending_build.reset();
         }
     };
@@ -836,37 +897,19 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
         build_progress = [&] {
             advance_build();
             publish_builds();
-            // Save All often delivers a burst of didSave notifications.
-            // Start one native graph build after the quiet interval; edits
-            // alone never queue native output.
-            if (!strict_build_dependencies || !initialized || shutdown || pending_build || !pending_save ||
-                Clock::now() < pending_save->due ||
-                pending_editor_inputs.load(std::memory_order_acquire) != 0) return;
-            auto save = std::move(*pending_save);
-            pending_save.reset();
-            if (save.configuration != configuration_generation || save.target != selected) return;
-            if (std::any_of(documents.begin(), documents.end(), [](const auto& item) { return item.second.dirty(); })) {
-                // A saved build must not unexpectedly incorporate unrelated
-                // unsaved editor buffers. Save All or explicitly Build to
-                // select the current editing snapshot.
-                save_failure(selected, "Other editor changes remain unsaved. Save all or Build explicitly.", true);
-                return;
-            }
-            try {
-                open(selected);
-                refresh_order();
-                pending_build = PendingBuild{nullptr, selected, dependency_order(selected, true), configuration_generation};
-                pending_build->save_triggered = true;
-                pending_build->save_attempt = save.attempt;
-                advance_build();
-            } catch (const std::exception& error) {
-                pending_build.reset();
-                save_failure(selected, error.what());
-            }
+            advance_saves();
         };
+        // The console can change profile/platform without an LSP request.
+        // Selection changes alone leave the disk build variant intact.
         configuration_changed = [&] {
             cancel_build("Build configuration changed");
-            pending_save.reset();
+            if (profile != observed_profile || platform != observed_platform) {
+                cancel_saves("Build configuration changed");
+                ++configuration_generation;
+                observed_profile = profile;
+                observed_platform = platform;
+            }
+            open_workspace();
             schedule();
             if (initialized && !shutdown) transport.notify("cinnabar/configurationsChanged", configurations());
         };
@@ -887,7 +930,7 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                 const bool editor_input = is_editor_input(*message);
                 if (editor_input) {
                     pending_editor_inputs.fetch_add(1, std::memory_order_acq_rel);
-                    if (message->value("method", "") == "textDocument/didChange") coordinator.interrupt_active_build();
+                    if (message->value("method", "") == "textDocument/didChange") coordinator.interrupt_editor_build();
                     std::lock_guard lock(analysis_mutex);
                     cancellation.request_stop();
                 }
@@ -932,7 +975,6 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                 input_ready.notify_all();
             }
             std::map<std::string, EditorDocument> touched;
-            bool text_changed = false;
             for (const auto& edit : batch) {
                 try {
                     if (shutdown) continue;
@@ -949,20 +991,16 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                     }
                     const auto version = doc.at("version").get<int>();
                     std::string text;
-                    std::shared_ptr<const std::string> saved_text;
                     if (method == "textDocument/didOpen") {
                         text = doc.at("text").get<std::string>();
-                        saved_text = std::make_shared<const std::string>(text);
                         log_lsp(std::cout, "[LSP] Opened ", lsp::uri_path(uri));
                     } else {
                         if (!documents.contains(uri)) throw std::runtime_error("change for an unopened document");
                         if (version <= documents.at(uri).version) continue;
                         text = documents.at(uri).text;
-                        saved_text = documents.at(uri).saved_text;
                         lsp::apply_changes(text, params.at("contentChanges"));
-                        text_changed |= text != documents.at(uri).text;
                     }
-                    EditorDocument entry{std::move(text), version, std::move(saved_text)};
+                    EditorDocument entry{std::move(text), version};
                     touched.insert_or_assign(uri, entry);
                     documents.insert_or_assign(uri, std::move(entry));
                 } catch (const std::exception& e) {
@@ -971,7 +1009,6 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
             }
             if (!touched.empty()) {
                 invalidate_analysis();
-                if (text_changed) pending_save.reset();
                 cancel_build("Build superseded by editor change");
             }
             for (const auto& [uri, doc] : touched) {
@@ -1015,9 +1052,7 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
         try {
             if (method == "exit") return shutdown ? 0 : 1;
             if (method == "initialize") {
-                for (const auto& [name, target] : manifest.targets)
-                    if (library_target(name)) open(name);
-                open(selected);
+                open_workspace();
                 const auto initialization = params.value("initializationOptions", Json{});
                 visual_studio_tokens = initialization.is_object() && initialization.value("cinnabarVisualStudio", false);
                 workspace_only = initialization.is_object() && initialization.value("cinnabarWorkspaceOnly", false);
@@ -1038,7 +1073,7 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
             } else if (method == "shutdown") {
                 shutdown = true;
                 if (inspection) { inspection->disconnect(inspection_epoch); }
-                pending_save.reset();
+                pending_save.clear();
                 cancel_build("Server shutting down");
                 { std::lock_guard lock(analysis_mutex);
                   stopping = true; cancellation.request_stop();
@@ -1097,11 +1132,18 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                 continue;
             } else if (method == "workspace/didChangeWatchedFiles" || method == "textDocument/didSave") {
                 if (!reload_if_changed() && configuration_error.empty()) schedule();
-                if (method == "textDocument/didSave" && strict_build_dependencies && initialized && configuration_error.empty()) {
-                    auto uri = lsp::file_uri(path_text(path_field(lsp::uri_path(params.at("textDocument").at("uri").get<std::string>()))));
-                    if (auto document = documents.find(uri); document != documents.end())
-                        document->second.saved_text = std::make_shared<const std::string>(document->second.text);
-                    pending_save = SaveBuild{selected, configuration_generation, Clock::now() + 50ms};
+                if (initialized && configuration_error.empty()) {
+                    if (method == "textDocument/didSave") {
+                        const auto path = path_field(lsp::uri_path(params.at("textDocument").at("uri").get<std::string>()));
+                        const auto now = Clock::now();
+                        for (const auto& target : coordinator.notify_saved_document(path))
+                            pending_save.insert_or_assign(target, SaveWatch{configuration_generation, now + 50ms, now + 180s});
+                    } else for (const auto& change : params.value("changes", Json::array())) {
+                        const auto path = path_field(lsp::uri_path(change.at("uri").get<std::string>()));
+                        // Filesystem changes affect disk scheduling, not save
+                        // notifications addressed to explicit editor saves.
+                        coordinator.notify_saved_document(path);
+                    }
                 }
             } else if (method == "cinnabar/configurations") {
                 reload_if_changed();
@@ -1132,7 +1174,6 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                 if (!configuration_error.empty()) throw std::runtime_error(configuration_error);
                 open(selected);
                 refresh_order();
-                pending_save.reset();
                 cancel_build("Build superseded by a newer request");
                 if (!message->contains("id")) continue;
                 pending_build = PendingBuild{message->at("id"), selected, dependency_order(selected, true), configuration_generation};
@@ -1141,7 +1182,7 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
             } else if (method == "$/cancelRequest") {
                 std::lock_guard lock(analysis_mutex);
                 auto id = params.at("id");
-                if (pending_build && !pending_build->save_triggered && pending_build->id == id) {
+                if (pending_build && pending_build->id == id) {
                     error_reply(id, -32800, "Request cancelled"); pending_build.reset(); continue;
                 }
                 for (auto it = editor_requests.begin(); it != editor_requests.end(); ++it) {
