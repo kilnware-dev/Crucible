@@ -145,7 +145,7 @@ TerminalKey TerminalInput::read_key() {
         const bool control = (key.dwControlKeyState & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)) != 0;
         switch (key.wVirtualKeyCode) {
         case VK_RETURN: return {K::enter, {}};
-        case VK_BACK: return {control ? K::erase_word : K::backspace, {}};
+        case VK_BACK: return {(control || key.uChar.UnicodeChar == 127) ? K::erase_word : K::backspace, {}};
         case VK_DELETE: return {control ? K::erase_next_word : K::erase, {}};
         case VK_LEFT: return {control ? K::word_left : K::left, {}};
         case VK_RIGHT: return {control ? K::word_right : K::right, {}};
@@ -155,7 +155,7 @@ TerminalKey TerminalInput::read_key() {
         case VK_END: return {K::end, {}};
         case VK_PRIOR: return {K::page_up, {}};
         case VK_NEXT: return {K::page_down, {}};
-        case VK_TAB: return {K::tab, {}};
+        case VK_TAB: return {(key.dwControlKeyState & SHIFT_PRESSED) ? K::cycle_view : K::tab, {}};
         case VK_F1: return {K::help, {}};
         case VK_F2: return {K::workspace, {}};
         case VK_F3: return {K::log, {}};
@@ -221,6 +221,7 @@ TerminalKey TerminalInput::read_key() {
         if (escape == "[B") return {K::down, {}};
         if (escape == "[C") return {K::right, {}};
         if (escape == "[D") return {K::left, {}};
+        if (escape == "[Z") return {K::cycle_view, {}};
         if (escape == "[1;5D" || escape == "[5D") return {K::word_left, {}};
         if (escape == "[1;5C" || escape == "[5C") return {K::word_right, {}};
         if (escape == "[127;5u" || escape == "[27;5;127~") return {K::erase_word, {}};

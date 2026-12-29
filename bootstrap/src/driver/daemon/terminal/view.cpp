@@ -1,6 +1,8 @@
 #include "driver/daemon/terminal/view.hpp"
 #include "driver/daemon/terminal/input.hpp"
 #include "driver/daemon/terminal/frame.hpp"
+#include "driver/daemon/terminal/completion.hpp"
+#include "driver/daemon/terminal/theme.hpp"
 #include "driver/daemon/terminal/log.hpp"
 #include "driver/daemon/shell_help.hpp"
 #include "driver/daemon/shell_progress.hpp"
@@ -36,6 +38,8 @@ struct TerminalView::Impl {
     };
 
     TerminalInput terminal;
+    TerminalTheme theme;
+    TerminalCompletionCycle completion;
     bool enabled{}, active{};
     std::mutex mutex;
     LogBuffer output, error, logging;
@@ -43,6 +47,7 @@ struct TerminalView::Impl {
     std::vector<std::string> help_lines, history, displayed_rows, wrapped_log;
     std::size_t log_width{}, log_generation{}, wrapped_generation{}, displayed_width{};
     std::map<std::string, std::string> targets;
+    std::vector<std::string> target_names, runnable_targets, profiles, platforms;
     std::string project, selected, profile, platform, stage_text, working_target, input;
     std::string operation{"workspace"};
     std::size_t complete{}, total{}, cursor{}, history_index{}, scroll{};
@@ -109,6 +114,24 @@ struct TerminalView::Impl {
         return wrapped_log;
     }
 
+    TerminalCompletionContext completion_context() const {
+        return {selected, target_names, runnable_targets, profiles, platforms, history};
+    }
+
+    std::string ghost() const {
+        if (cursor != input.size()) return {};
+        auto suggestions = terminal_completions(input, completion_context());
+        if (suggestions.empty()) return {};
+        return suggestions.front().substr(input.size());
+    }
+
+    TerminalTone progress_tone() const {
+        if (stage_text.starts_with("Failed")) return TerminalTone::failure;
+        if (stage_text.starts_with("Ready") || stage_text.starts_with("Settled") ||
+            stage_text.starts_with("Reused")) return TerminalTone::success;
+        return stage_text.empty() ? TerminalTone::subdued : TerminalTone::accent;
+    }
+
     void draw() {
         if (!active) return;
         auto [columns, rows] = terminal.size();
@@ -120,31 +143,38 @@ struct TerminalView::Impl {
         // Layout the entire logical screen, then update only dirty terminal
         // rows. Editing a command should not redraw the log or status panes.
         std::vector<std::string> screen(height);
-        const auto row = [&](std::size_t y, std::string_view text, std::string_view color = {}) {
-            screen.at(y - 1) = std::string(color) + clipped(text, width) + "\x1b[0m";
+        const auto row = [&](std::size_t y, std::string text) {
+            screen.at(y - 1) = std::move(text);
         };
         TerminalFrame layout(width, height);
-        row(1, layout.top("Crucible / " + project, "TARGETS"), "\x1b[1;36m");
+        row(1, theme.top(layout, "Crucible / " + project, "TARGETS"));
         const auto body = height - 4;
         std::string tabs = mode == Mode::workspace ? " [WORKSPACE] " : " Workspace ";
         tabs += mode == Mode::log ? " [LOG] " : " Log ";
         tabs += mode == Mode::help ? " [HELP]" : " Help";
-        std::vector<std::string> side;
-        side.push_back(" " + selected);
-        side.push_back(" " + profile + " / " + platform + (automatic ? " / build" : " / editor"));
-        side.emplace_back();
+        struct Line { std::string text; TerminalTone tone; };
+        std::vector<Line> side;
+        const auto side_line = [&](std::string text, TerminalTone tone = TerminalTone::text) {
+            side.push_back({std::move(text), tone});
+        };
+        side_line(" " + selected, TerminalTone::selected);
+        side_line(" " + profile + " / " + platform + (automatic ? " / build" : " / editor"), TerminalTone::subdued);
+        side_line("");
+        const auto tone = progress_tone();
         if (!stage_text.empty()) {
-            side.push_back(" " + operation + (total ? " " + std::to_string(complete) + "/" + std::to_string(total) : ""));
+            side_line(" " + operation + (total ? " " + std::to_string(complete) + "/" + std::to_string(total) : ""), tone);
             if (total && layout.split && layout.right > 4) {
                 const auto bar_width = std::min<std::size_t>(layout.right - 2, 20);
                 const auto filled = std::min(complete, total) * bar_width / total;
-                side.push_back(" " + repeat_glyph(utf8_text(u8"\u2501"), filled) +
-                    repeat_glyph(utf8_text(u8"\u2500"), bar_width - filled));
+                side_line(" " + repeat_glyph(utf8_text(u8"\u2501"), filled) +
+                    repeat_glyph(utf8_text(u8"\u2500"), bar_width - filled), tone);
             }
-            append_wrapped(side, " " + stage_text + " " + working_target,
+            std::vector<std::string> stages;
+            append_wrapped(stages, " " + stage_text + " " + working_target,
                 layout.split ? layout.right : layout.left);
-        } else side.push_back(" Idle");
-        side.emplace_back();
+            for (auto& stage : stages) side_line(std::move(stage), tone);
+        } else side_line(" Idle", TerminalTone::subdued);
+        side_line("");
         const auto space_for_targets = body > side.size() ? body - side.size() : 0;
         auto target = targets.begin();
         if (auto active_target = targets.find(selected); active_target != targets.end() && space_for_targets) {
@@ -155,10 +185,10 @@ struct TerminalView::Impl {
             const auto side_width = layout.split ? layout.right : layout.left;
             const auto name_width = side_width > 12 ? side_width - 12 : side_width;
             auto entry = (target->first == selected ? "> " : "  ") + target->first;
-            side.push_back(padded(entry, name_width) + " " + target->second);
+            side_line(padded(entry, name_width) + " " + target->second, target_tone(target->second));
         }
 
-        std::vector<std::string> left{tabs, " F1 Help  F2 Workspace  F3 Log"};
+        std::vector<std::string> left{tabs, " Tab complete  Shift+Tab views  F1 Help  F2 Workspace  F3 Log"};
         if (!layout.split) {
             left.push_back(" " + selected + " / " + profile + " / " + platform);
             if (!stage_text.empty()) append_wrapped(left, " " + stage_text + " " + working_target, layout.left);
@@ -177,20 +207,20 @@ struct TerminalView::Impl {
             left.push_back(content[start + i]);
         for (std::size_t i = 0; i < body; ++i) {
             const auto first = i < left.size() ? std::string_view(left[i]) : std::string_view{};
-            const auto second = i < side.size() ? std::string_view(side[i]) : std::string_view{};
-            const auto color = i == 0 ? "\x1b[1m" :
-                first.find(": error CAT") != std::string_view::npos ? "\x1b[31m" : "";
-            row(i + 2, layout.pane(first, second), color);
+            const auto second = i < side.size() ? std::string_view(side[i].text) : std::string_view{};
+            const auto first_tone = i == 0 ? TerminalTone::accent : i == 1 ? TerminalTone::subdued : output_tone(first);
+            const auto second_tone = i < side.size() ? side[i].tone : TerminalTone::text;
+            row(i + 2, theme.pane(layout, first, first_tone, second, second_tone));
         }
-        row(height - 2, layout.separator(), "\x1b[36m");
+        row(height - 2, theme.border(layout.separator()));
         const auto offset = [&] {
             std::size_t start = 0;
             while (characters(std::string_view(input).substr(start, cursor - start)) + 6 >= width && start < cursor)
                 start = next_character(input, start);
             return start;
         }();
-        row(height - 1, layout.command(input.substr(offset)), "\x1b[1m");
-        row(height, layout.bottom(), "\x1b[36m");
+        row(height - 1, theme.command(layout, std::string_view(input).substr(offset), ghost()));
+        row(height, theme.border(layout.bottom()));
         std::ostringstream frame;
         const bool full = displayed_rows.size() != screen.size() || displayed_width != width;
         displayed_width = width;
@@ -224,6 +254,7 @@ struct TerminalView::Impl {
         for (;;) {
             const auto key = terminal.read_key();
             std::lock_guard lock(mutex);
+            if (key.kind != K::tab && key.kind != K::resize && key.kind != K::ignored) completion.reset();
             switch (key.kind) {
             case K::eof: return false;
             case K::enter:
@@ -253,7 +284,13 @@ struct TerminalView::Impl {
             case K::word_left: cursor = previous_word(input, cursor); break;
             case K::word_right: cursor = next_word(input, cursor); break;
             case K::left: cursor = previous_character(input, cursor); break;
-            case K::right: cursor = next_character(input, cursor); break;
+            case K::right:
+                if (cursor == input.size()) {
+                    const auto suffix = ghost();
+                    input += suffix;
+                    cursor = input.size();
+                } else cursor = next_character(input, cursor);
+                break;
             case K::home: cursor = 0; break;
             case K::end: cursor = input.size(); break;
             case K::up:
@@ -271,7 +308,14 @@ struct TerminalView::Impl {
                 if (mode == Mode::help) scroll += 5;
                 else scroll = scroll > 5 ? scroll - 5 : 0;
                 break;
-            case K::tab: choose(mode == Mode::workspace ? Mode::log : mode == Mode::log ? Mode::help : Mode::workspace); break;
+            case K::tab: {
+                const auto chosen = completion.accept(input, cursor, completion_context());
+                if (!chosen.empty()) { input.assign(chosen); cursor = input.size(); }
+                break;
+            }
+            case K::cycle_view:
+                choose(mode == Mode::workspace ? Mode::log : mode == Mode::log ? Mode::help : Mode::workspace);
+                break;
             case K::help: choose(Mode::help); break;
             case K::workspace: choose(Mode::workspace); break;
             case K::log: choose(Mode::log); break;
@@ -288,7 +332,9 @@ TerminalView::~TerminalView() = default;
 bool TerminalView::enabled() const { return impl->enabled; }
 
 void TerminalView::configure(std::string_view project, std::string_view selected, std::string_view profile,
-    std::string_view platform, bool automatic, const std::vector<std::string>& targets) {
+    std::string_view platform, bool automatic, const std::vector<std::string>& targets,
+    const std::vector<std::string>& runnable, const std::vector<std::string>& profiles,
+    const std::vector<std::string>& platforms) {
     if (!enabled()) return;
     std::lock_guard lock(impl->mutex);
     if (impl->profile != profile || impl->platform != platform) {
@@ -299,6 +345,11 @@ void TerminalView::configure(std::string_view project, std::string_view selected
     }
     impl->project = project; impl->selected = selected; impl->profile = profile;
     impl->platform = platform; impl->automatic = automatic;
+    impl->target_names = targets;
+    impl->runnable_targets = runnable;
+    impl->profiles = profiles;
+    impl->platforms = platforms;
+    impl->completion.reset();
     for (const auto& target : targets) impl->targets.try_emplace(target, "idle");
     impl->draw();
 }
