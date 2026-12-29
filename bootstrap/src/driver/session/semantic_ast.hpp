@@ -15,7 +15,7 @@ namespace driver {
 struct RetainedAST {
     frontend::ast::ast_context context;
     frontend::ast::ast_builder::Environment environment;
-    frontend::ast::RevisionRoots roots;
+    std::shared_ptr<const frontend::ast::RevisionRoots> roots;
     usize revisions{},charge{};
     static constexpr usize max_charge=48*1024*1024;
     static constexpr usize max_revisions=16;
@@ -23,8 +23,10 @@ struct RetainedAST {
     static usize estimate(const frontend::ast::ast_context& context,const frontend::ast::ast_builder::Environment& environment) {
         return 2*(frontend::ast::ast_storage_bytes(context)+environment.size()*sizeof(frontend::ast::ast_builder::EnvironmentEntry));
     }
-    RetainedAST(frontend::ast::ast_context context,frontend::ast::ast_builder::Environment environment,usize revisions,usize charge)
-        :context(std::move(context)),environment(std::move(environment)),roots(this->context),revisions(revisions),charge(charge) {}
+    RetainedAST(frontend::ast::ast_context context,frontend::ast::ast_builder::Environment environment,usize revisions,usize charge,
+        std::shared_ptr<const frontend::ast::RevisionRoots> previous_roots={})
+        :context(std::move(context)),environment(std::move(environment)),
+         roots(previous_roots?std::move(previous_roots):std::make_shared<const frontend::ast::RevisionRoots>(this->context)),revisions(revisions),charge(charge) {}
     static bool admissible(const frontend::ast::ast_context& context,usize revisions,usize charge) {
         return revisions<max_revisions&&charge<=max_charge&&context.resolved_references.empty()&&context.resolved_calls.empty();
     }
@@ -35,10 +37,11 @@ struct RetainedAST {
         return std::make_shared<const RetainedAST>(context,environment,revisions,charge);
     }
     static std::shared_ptr<const RetainedAST> capture_moved(frontend::ast::ast_context&& context,
-        const frontend::ast::ast_builder::Environment& environment,usize revisions) {
+        const frontend::ast::ast_builder::Environment& environment,usize revisions,
+        std::shared_ptr<const frontend::ast::RevisionRoots> roots) {
         const auto charge=estimate(context,environment);
         if(!admissible(context,revisions,charge))return {};
-        return std::make_shared<const RetainedAST>(std::move(context),environment,revisions,charge);
+        return std::make_shared<const RetainedAST>(std::move(context),environment,revisions,charge,std::move(roots));
     }
 
 };

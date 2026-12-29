@@ -325,6 +325,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     std::optional<SemanticGraph::Result> replay;
     bool early_semantic_attempted=false,frontend_accepted=false;
     usize frontend_revisions{};
+    std::shared_ptr<const frontend::ast::RevisionRoots> frontend_roots;
     std::chrono::nanoseconds early_semantic_time{};
     std::shared_ptr<const RetainedAST> retained_ast;
     if(retain_semantics&&!diagnostics.has_warnings()&&!diagnostics.has_information()) {
@@ -339,7 +340,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
                 replay.emplace(std::move(*attempt));
                 context=std::move(frontend->context);
                 builder.restore_environment(std::move(frontend->environment));
-                frontend_revisions=frontend->revisions;frontend_accepted=true;
+                frontend_revisions=frontend->revisions;frontend_roots=std::move(frontend->roots);frontend_accepted=true;
                 phase_timings.parsing+=frontend->parsing;
                 phase_timings.ast_construction+=std::chrono::steady_clock::now()-started-early_semantic_time-frontend->parsing;
                 phase_timings.files_parsed=frontend->files_parsed;
@@ -626,11 +627,11 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         // The accepted frontend path leaves its AST untouched by replay
         // lowering (which owns a private candidate). Move it into the next
         // immutable AST snapshot instead of copying that aggregate again.
-        if(frontend_accepted)retained_ast=RetainedAST::capture_moved(std::move(context),builder.indexed_environment(),frontend_revisions);
+        if(frontend_accepted)retained_ast=RetainedAST::capture_moved(std::move(context),builder.indexed_environment(),frontend_revisions,std::move(frontend_roots));
         const auto& retained_context=frontend_accepted&&retained_ast?retained_ast->context:context;
         auto retention=request.semantic_cache->publish(identifiers,std::move(*program),
             replay ? std::move(replay->instances) : std::move(instantiator),std::move(semantic_state),
-            retained_context,sources,semantic_inputs,std::move(retained_ast));
+            retained_context,sources,std::move(semantic_inputs),std::move(retained_ast),replay?&*replay:nullptr);
         phase_timings.ast_cache_bytes=retention.ast_bytes;
         phase_timings.semantic_cache_bytes=retention.bytes;
         phase_timings.semantic_cache_retained=retention.stored;
