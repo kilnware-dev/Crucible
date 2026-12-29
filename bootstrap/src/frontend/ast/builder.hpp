@@ -31,8 +31,6 @@ public:
     void record_resolved_reference(Expression::ID expression, Declaration::ID declaration);
     void record_resolved_call(Expression::ID expression, decl::FunctionInstance::ID instance);
 
-private:
-    struct build_state;
     struct EnvironmentEntry {
         std::string name;
         SourceSpan span;
@@ -42,7 +40,14 @@ private:
         bool namespace_declaration{};
         std::vector<std::string> requirements;
     };
-    std::vector<EnvironmentEntry> environment;
+    using Environment = std::vector<EnvironmentEntry>;
+    const Environment& indexed_environment() const noexcept { return environment; }
+    void restore_environment(Environment value) { environment=std::move(value); }
+    core::Result<Statement::ID> rebuild_ordinary_body(const syntax_tree& tree, syntax_node::ID block,
+        SourceFile::ID source,const decl::Function& function);
+private:
+    struct build_state;
+    Environment environment;
     ast_context& context;
     SourceFileTable& sources;
     core::Diagnostics& diagnostics;

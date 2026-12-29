@@ -121,6 +121,7 @@ set(CRUCIBLE_COMPILER_SOURCES
     src/frontend/library/build.cpp
     src/driver/session/timings.cpp
     src/driver/session/parsing.cpp
+    src/driver/session/semantic_ast.cpp
     src/driver/session/state.cpp
     src/frontend/ast/environment.cpp
     src/intermediate/type_resolution.cpp

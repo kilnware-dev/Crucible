@@ -3,6 +3,7 @@
 #include "intermediate/ast_lowerer.hpp"
 #include "intermediate/source_rebase.hpp"
 #include "driver/document_store.hpp"
+#include "driver/session/semantic_ast.hpp"
 #include <algorithm>
 #include <atomic>
 #include <memory>
@@ -31,6 +32,7 @@ class SemanticGraph {
         std::filesystem::path path;
         std::string contents;
         bool editable{};
+        std::vector<frontend::SourceFile::WarningSuppression> warnings;
     };
     static bool span_equal(SourceSpan lhs, SourceSpan rhs) {
         return lhs.file == rhs.file && lhs.offset == rhs.offset && lhs.length == rhs.length;
@@ -175,15 +177,16 @@ class SemanticGraph {
         intermediate::Program program;
         Instantiator instances;
         std::shared_ptr<const ReplayState> state;
+        std::shared_ptr<const RetainedAST> ast;
         std::vector<Body> editable;
         std::vector<Source> sources;
         DocumentStore::Capture inputs;
         usize charge{};
         Snapshot(std::shared_ptr<IdentifierTable> names, intermediate::Program&& program, Instantiator&& instances,
-                 std::shared_ptr<const ReplayState> state, std::vector<Body> editable, std::vector<Source> sources,
+                 std::shared_ptr<const ReplayState> state, std::shared_ptr<const RetainedAST> ast, std::vector<Body> editable, std::vector<Source> sources,
                  const DocumentStore::Capture& inputs, usize charge):
             names(std::move(names)),program(std::move(program)),instances(std::move(instances)),state(std::move(state)),
-            editable(std::move(editable)),sources(std::move(sources)),inputs(inputs),charge(charge) {}
+            ast(std::move(ast)),editable(std::move(editable)),sources(std::move(sources)),inputs(inputs),charge(charge) {}
         ~Snapshot(){ retained.fetch_sub(charge, std::memory_order_relaxed); }
     };
     inline static std::atomic<usize> retained{};
@@ -269,6 +272,16 @@ public:
     void clear() { last.reset(); }
     u64 generation() const { return last && last->program.semantic_revision ? last->program.semantic_revision->generation : 0; }
     static u64 next_generation() { return generation_counter.fetch_add(1,std::memory_order_relaxed)+1; }
+
+    struct ASTResult {
+        Context context;
+        frontend::ast::ast_builder::Environment environment;
+        usize revisions{},files_parsed{},files_reused{};
+        frontend::ParserStatistics statistics{};
+        std::chrono::nanoseconds parsing{},construction{};
+    };
+    std::optional<ASTResult> replay_frontend(frontend::SourceFileTable& sources,
+        const DocumentStore::Capture& inputs,std::stop_token stop) const;
 
     struct Result {
         intermediate::Program program;
@@ -390,17 +403,19 @@ public:
 
     // Retention is bounded across targets. Commit only from a successfully
     // validated, uncancelled pass. Input snapshots remain immutable.
-    struct Retention { usize bytes{}; bool stored{}; };
+    struct Retention { usize bytes{}; bool stored{}; usize ast_bytes{}; };
     Retention publish(std::shared_ptr<IdentifierTable> names, intermediate::Program&& program,
         Instantiator&& instances, std::shared_ptr<const ReplayState> state,
-        const Context& context, const frontend::SourceFileTable& sources, const DocumentStore::Capture& inputs) {
+        const Context& context, const frontend::SourceFileTable& sources, const DocumentStore::Capture& inputs,
+        std::shared_ptr<const RetainedAST> ast = {}) {
         if (!state) return {};
+        auto editable=bodies(context,sources);
         std::vector<Source> files;
         usize charge=0;
         for (const auto& file:sources.all()) {
             charge+=file->contents.size();
             files.push_back({file->canonical_path,file->contents,
-                !file->imported_library_source&&!file->interface_only&&!file->private_generated_source&&!file->foreign_source});
+                !file->imported_library_source&&!file->interface_only&&!file->private_generated_source&&!file->foreign_source,file->warning_suppressions});
         }
         for (const auto& [path,input]:inputs.inputs) if (input.contents) charge+=input.contents->size();
         for (const auto& fn:program.functions) {
@@ -416,14 +431,22 @@ public:
         // retained symbol storage rather than treating raw IR bytes as total.
         if (charge>project_limit/2) { clear(); return {charge*2,false}; }
         charge*=2;
+        if(ast&&ast->charge>project_limit-charge)ast.reset();
+        usize ast_bytes=ast?ast->charge:0;
+        charge+=ast_bytes;
         clear();
-        const auto prior=retained.fetch_add(charge,std::memory_order_relaxed);
+        auto prior=retained.fetch_add(charge,std::memory_order_relaxed);
+        if(prior+charge>aggregate_limit&&ast) {
+            retained.fetch_sub(charge,std::memory_order_relaxed);
+            charge-=ast_bytes;ast_bytes=0;ast.reset();
+            prior=retained.fetch_add(charge,std::memory_order_relaxed);
+        }
         if (prior+charge>aggregate_limit) { retained.fetch_sub(charge,std::memory_order_relaxed); return {charge,false}; }
         try {
-            last=std::make_shared<const Snapshot>(std::move(names),std::move(program),std::move(instances),std::move(state),
-                bodies(context,sources),std::move(files),inputs,charge);
+            last=std::make_shared<const Snapshot>(std::move(names),std::move(program),std::move(instances),std::move(state),std::move(ast),
+                std::move(editable),std::move(files),inputs,charge);
         } catch (...) { retained.fetch_sub(charge,std::memory_order_relaxed); return {charge,false}; }
-        return {charge,true};
+        return {charge,true,ast_bytes};
     }
 };
 

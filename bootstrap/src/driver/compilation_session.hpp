@@ -25,6 +25,7 @@ struct CompilationPhaseTimings {
     std::chrono::nanoseconds builtin_registration{};
     std::chrono::nanoseconds lexing{};
     std::chrono::nanoseconds source_registration{};
+    std::chrono::nanoseconds library_resolution{}, environment_indexing{};
     std::chrono::nanoseconds parsing{};
     frontend::ParserStatistics parser_statistics{};
     std::chrono::nanoseconds ast_construction{};
@@ -50,7 +51,7 @@ struct CompilationPhaseTimings {
     usize tokens_lexed{};
     usize files_parsed{};
     usize files_reused{};
-    usize ast_files_built{};
+    usize ast_files_built{}, ast_files_reused{}, ast_cache_bytes{};
     usize intermediate_passes{};
     usize semantic_bodies_reused{}, semantic_bodies_rebuilt{}, semantic_replay_fallbacks{}, semantic_cache_bytes{};
     bool semantic_cache_retained{};

@@ -65,6 +65,21 @@ public:
         return pool<T>().at(id.index.index());
     }
 
+    template <typename Visitor>
+    bool visit(ID id, Visitor&& visitor) {
+        if (!contains(id)) return false;
+        usize position=0;
+        return std::apply([&](auto&... pool) {
+            return ((position++ == id.kind.index() && visitor(pool.at(id.index.index()))) || ...);
+        },pools);
+    }
+
+    usize storage_bytes() const noexcept {
+        return std::apply([](const auto&... pool) {
+            return (usize{} + ... + (pool.size()*sizeof(typename std::remove_cvref_t<decltype(pool)>::value_type)));
+        },pools);
+    }
+
     bool contains(ID id) const noexcept {
         if (!id.kind || !id.index || id.kind.index() >= sizeof...(Payloads)) {
             return false;
