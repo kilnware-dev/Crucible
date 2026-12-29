@@ -43,11 +43,25 @@ export namespace std::cli {
         };
     }
 
+    fn option_spelling(string_view text) -> bool {
+        return text.starts_with("-") && text.size() > 1;
+    }
+
+    fn option_alias(char* alias) -> string_view {
+        if (alias == nullptr)
+            return string_view();
+        return string_view(alias);
+    }
+
+    fn matches_option(string_view text, string_view name, string_view alternate) -> bool {
+        return text == name || (!alternate.empty() && text == alternate);
+    }
+
     // A boolean flag denotes presence. Other flag value semantics have not yet
     // been defined; it does not parse a following argument implicitly.
     // The option spelling must be a non-null terminated command-line string;
     // argv cannot contain an embedded zero code unit.
-    export template<typename value_t, char* option, char* binding, bool required = false>
+    export template<typename value_t, char* option, char* binding, bool required = false, char* alias = nullptr>
     requires same_as<value_t, bool>
     class flag {
         value_t #identifier(binding);
@@ -56,9 +70,10 @@ export namespace std::cli {
 
         fn cli_name(this) -> string_view { return option; }
         fn cli_binding(this) -> string_view { return binding; }
+        fn cli_alias(this) -> string_view { return option_alias(alias); }
 
-        fn cli_accept_option(mut this, string_view text, mut bool& supplied) -> bool ! duplicate_option {
-            if (!(text == option))
+        fn cli_accept_option(mut this, string_view text, string_view value, bool has_value, mut bool& supplied, mut bool& consumed_value) -> bool ! duplicate_option {
+            if (!matches_option(text, option, this.cli_alias()))
                 return false;
             if (supplied)
                 raise duplicate_option(text);
@@ -77,7 +92,46 @@ export namespace std::cli {
         }
     }
 
-    export template<typename value_t, char* binding>
+    // A named value consumes exactly one following non-option argument.
+    // The value parser is the same one used by a positional descriptor.
+    export template<typename value_t, char* spelling, char* binding, bool required = false, char* alias = nullptr>
+    requires default_constructible<value_t::parser> && default_constructible<value_t>
+    class option {
+        value_t #identifier(binding);
+
+        fn option() {}
+
+        fn cli_name(this) -> string_view { return spelling; }
+        fn cli_binding(this) -> string_view { return binding; }
+        fn cli_alias(this) -> string_view { return option_alias(alias); }
+
+        fn cli_accept_option(mut this, string_view text, string_view value, bool has_value, mut bool& supplied, mut bool& consumed_value)
+            -> bool ! duplicate_option | missing_argument | error | allocation_failure | overflow {
+            if (!matches_option(text, spelling, this.cli_alias()))
+                return false;
+            if (supplied)
+                raise duplicate_option(text);
+            if (!has_value)
+                raise missing_argument(spelling);
+            value_t::parser parser;
+            value_t parsed = parse_value<value_t>(parser, value);
+            this.#identifier(binding) = $parsed;
+            supplied = true;
+            consumed_value = true;
+            return true;
+        }
+
+        fn cli_accept_positional(mut this, string_view text, mut bool& supplied) -> bool {
+            return false;
+        }
+
+        fn cli_validate(this, bool supplied) ! missing_argument {
+            if (required && !supplied)
+                raise missing_argument(spelling);
+        }
+    }
+
+    export template<typename value_t, char* binding, bool required = true>
     requires default_constructible<value_t::parser> && default_constructible<value_t>
     class positional {
         value_t #identifier(binding);
@@ -86,8 +140,9 @@ export namespace std::cli {
 
         fn cli_name(this) -> string_view { return binding; }
         fn cli_binding(this) -> string_view { return binding; }
+        fn cli_alias(this) -> string_view { return string_view(); }
 
-        fn cli_accept_option(mut this, string_view text, mut bool& supplied) -> bool {
+        fn cli_accept_option(mut this, string_view text, string_view value, bool has_value, mut bool& supplied, mut bool& consumed_value) -> bool {
             return false;
         }
 
@@ -102,7 +157,7 @@ export namespace std::cli {
         }
 
         fn cli_validate(this, bool supplied) ! missing_argument {
-            if (!supplied)
+            if (required && !supplied)
                 raise missing_argument(binding);
         }
     }
@@ -136,12 +191,20 @@ export namespace std::cli {
             usize outer_index = 0;
             meta for (typename left_t : descriptors) {
                 left_t& left = this;
+                string_view left_alias = left.cli_alias();
+                if (!left_alias.empty() && left_alias == left.cli_name())
+                    raise duplicate_descriptor(left_alias);
                 usize inner_index = 0;
                 meta for (typename right_t : descriptors) {
                     if (inner_index < outer_index) {
                         right_t& right = this;
                         if (left.cli_name() == right.cli_name())
                             raise duplicate_descriptor(left.cli_name());
+                        string_view right_alias = right.cli_alias();
+                        if (!left_alias.empty() && matches_option(left_alias, right.cli_name(), right_alias))
+                            raise duplicate_descriptor(left_alias);
+                        if (!right_alias.empty() && left.cli_name() == right_alias)
+                            raise duplicate_descriptor(right_alias);
                         if (left.cli_binding() == right.cli_binding())
                             raise duplicate_descriptor(left.cli_binding());
                     }
@@ -158,14 +221,21 @@ export namespace std::cli {
                     options_enabled = false;
                     continue;
                 }
-                bool is_option = options_enabled && text.starts_with("-") && text.size() > 1;
+                bool is_option = options_enabled && option_spelling(text);
+                string_view value;
+                bool has_value = false;
+                bool consumed_value = false;
+                if (is_option && argument_index + 1 < argc) {
+                    value = argv[argument_index + 1];
+                    has_value = !option_spelling(value);
+                }
                 bool accepted = false;
                 usize index = 0;
                 meta for (typename descriptor_t : descriptors) {
                     if (!accepted) {
                         mut descriptor_t& descriptor = @this;
                         if (is_option)
-                            accepted = @descriptor.cli_accept_option(text, @supplied[index]);
+                            accepted = @descriptor.cli_accept_option(text, value, has_value, @supplied[index], @consumed_value);
                         else
                             accepted = @descriptor.cli_accept_positional(text, @supplied[index]);
                     }
@@ -176,6 +246,8 @@ export namespace std::cli {
                         raise unknown_option(text);
                     raise unexpected_argument(text);
                 }
+                if (consumed_value)
+                    ++argument_index;
             }
 
             usize index = 0;

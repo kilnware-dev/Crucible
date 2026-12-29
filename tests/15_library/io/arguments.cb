@@ -168,6 +168,140 @@ fn span_parse_errors() -> bool ! var {
     return span_required(std::span<std::string_view>(&views[0], 3));
 }
 
+using help_flag = std::cli::flag<bool, "--help", "help", false, "-h">;
+using output_option = std::cli::option<std::string_view, "--output", "output", false, "-o">;
+using number_option = std::cli::option<number, "--number", "count", true>;
+using optional_path = std::cli::positional<std::string_view, "source", false>;
+using named_command = std::cli::command<help_flag, output_option, optional_path>;
+
+fn named_arguments() -> bool ! var {
+    char*[5] native;
+    native[0] = "crucible";
+    native[1] = "-o";
+    native[2] = "with spaces.cbi";
+    native[3] = "--help";
+    native[4] = "input.cb";
+    std::string_view[5] views;
+    for (usize index = 0; index < 5; ++index)
+        views[index] = native[index];
+
+    named_command from_native(5, &native[0]);
+    named_command from_views(std::span<std::string_view>(&views[0], 5));
+    if (!from_native.help || !from_views.help || !(from_native.output == "with spaces.cbi") ||
+        !from_views.output.equals(from_native.output) || !(from_views.source == "input.cb") ||
+        !from_native.source.equals(from_views.source) || from_views.output.data() != views[2].data())
+        return false;
+
+    views[1] = "-h";
+    named_command help_only(std::span<std::string_view>(&views[0], 2));
+    if (!help_only.help || !help_only.output.empty() || !help_only.source.empty())
+        return false;
+
+    views[1] = "--output";
+    views[2] = "";
+    views[3] = "--";
+    views[4] = "-input.cb";
+    named_command terminated(std::span<std::string_view>(&views[0], 5));
+    return !terminated.help && terminated.output.empty() && terminated.source == "-input.cb";
+}
+
+fn parse_named(std::span<std::string_view> arguments) -> bool ! var {
+    named_command parsed(arguments);
+    return parsed.help;
+}
+
+fn named_errors() -> bool ! var {
+    std::string_view[4] views;
+    views[0] = "crucible";
+    views[1] = "--output";
+    bool missing_value = parse_named(std::span<std::string_view>(&views[0], 2)) ?? {
+        case std::cli::missing_argument failure: yield failure.name == "--output";
+        default: yield false;
+    };
+    if (!missing_value) return false;
+
+    views[2] = "--help";
+    bool option_as_value = parse_named(std::span<std::string_view>(&views[0], 3)) ?? {
+        case std::cli::missing_argument failure: yield failure.name == "--output";
+        default: yield false;
+    };
+    if (!option_as_value) return false;
+
+    views[2] = "--";
+    bool separator_as_value = parse_named(std::span<std::string_view>(&views[0], 3)) ?? {
+        case std::cli::missing_argument failure: yield failure.name == "--output";
+        default: yield false;
+    };
+    if (!separator_as_value) return false;
+
+    views[2] = "out.cbi";
+    views[3] = "-o";
+    bool duplicate_value = parse_named(std::span<std::string_view>(&views[0], 4)) ?? {
+        case std::cli::duplicate_option failure: yield failure.spelling == "-o";
+        default: yield false;
+    };
+    if (!duplicate_value) return false;
+
+    views[1] = "--help";
+    views[2] = "-h";
+    bool duplicate_flag = parse_named(std::span<std::string_view>(&views[0], 3)) ?? {
+        case std::cli::duplicate_option failure: yield failure.spelling == "-h";
+        default: yield false;
+    };
+    if (!duplicate_flag) return false;
+
+    views[1] = "--unknown";
+    return parse_named(std::span<std::string_view>(&views[0], 2)) ?? {
+        case std::cli::unknown_option failure: yield failure.spelling == "--unknown";
+        default: yield false;
+    };
+}
+
+fn parse_number_option(std::span<std::string_view> arguments) -> i32 ! var {
+    std::cli::command<number_option> parsed(arguments);
+    return parsed.count.value;
+}
+
+fn typed_named_arguments() -> bool ! var {
+    std::string_view[3] views;
+    views[0] = "crucible";
+    views[1] = "--number";
+    views[2] = "7";
+    if (parse_number_option(std::span<std::string_view>(&views[0], 3)) != 7)
+        return false;
+    i32 missing = parse_number_option(std::span<std::string_view>(&views[0], 1)) ?? {
+        case std::cli::missing_argument failure: {
+            if (!(failure.name == "--number")) yield (i32)0;
+            yield (i32)1;
+        }
+        default: yield (i32)0;
+    };
+    if (missing != 1) return false;
+
+    views[2] = "bad";
+    i32 invalid = parse_number_option(std::span<std::string_view>(&views[0], 3)) ?? {
+        case std::error failure: {
+            if (!(std::string_view(failure.message) == "invalid number: bad")) yield (i32)0;
+            yield (i32)1;
+        }
+        default: yield (i32)0;
+    };
+    return invalid == 1;
+}
+
+using colliding_alias = std::cli::option<std::string_view, "--other", "other", false, "-h">;
+fn parse_colliding_alias() ! var {
+    std::cli::command<help_flag, colliding_alias> parsed(0, nullptr);
+}
+
+fn duplicate_alias() -> bool {
+    parse_colliding_alias() ?? {
+        case std::cli::duplicate_descriptor failure: return failure.name == "-h";
+        default: return false;
+    };
+    return false;
+}
+
 fn main(i32 argc, char** argv) -> i32 {
     number::parser number_probe;
     std::string_view::parser view_probe;
@@ -219,5 +353,9 @@ fn main(i32 argc, char** argv) -> i32 {
     if (!(required_presence(3, &synthetic[0]) ?? { default: return 13; })) { return 13; }
     if (!(argument_views_match_native() ?? { default: return 14; })) return 14;
     if (!(span_parse_errors() ?? { default: return 15; })) return 15;
+    if (!(named_arguments() ?? { default: return 16; })) return 16;
+    if (!(named_errors() ?? { default: return 17; })) return 17;
+    if (!(typed_named_arguments() ?? { default: return 18; })) return 18;
+    if (!duplicate_alias()) return 19;
     return 0;
 }
