@@ -156,15 +156,11 @@ def library_requirements(source):
 
 def append_providers(manifest, repo):
     if os.name == "nt":
-        providers = (
-            repo / "libraries",
-            Path(r"C:\Program Files (x86)\Windows Kits\10\Lib\10.0.26100.0\um\x64"),
-        )
+        # Built-in Windows packages and the CRT use the host SDK/toolchain
+        # discovery, not a version-specific directory provider.
+        provider = json.dumps((repo / "libraries").resolve().as_posix(), ensure_ascii=False)
         with manifest.open("a", encoding="utf-8") as out:
-            out.write("providers:\n")
-            for provider in providers:
-                path = json.dumps(provider.resolve().as_posix(), ensure_ascii=False)
-                out.write(f"  - type: directory\n    path: {path}\n")
+            out.write(f"providers:\n  - type: directory\n    path: {provider}\n")
 
 
 def file_identity(path):
