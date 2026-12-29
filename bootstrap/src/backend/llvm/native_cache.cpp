@@ -164,7 +164,8 @@ std::string target_key(const llvm::Module& module, const llvm::TargetMachine& ma
     return llvm::Triple(module.getTargetTriple()).str() + '\n' + module.getDataLayout().getStringRepresentation() + '\n' +
         machine.getTargetCPU().str() + '\n' + machine.getTargetFeatureString().str() + '\n' +
         std::to_string(static_cast<unsigned>(machine.getRelocationModel())) + '\n' +
-        std::to_string(static_cast<unsigned>(machine.getCodeModel())) + '\n' + (optimize ? "O2" : "O0");
+        std::to_string(static_cast<unsigned>(machine.getCodeModel())) + '\n' + (optimize ? "O2" : "O0") +
+        (module.getNamedMetadata("llvm.dbg.cu") ? ":debug" : ":plain");
 }
 } // namespace
 
