@@ -281,11 +281,11 @@ static core::Result<void> compile_impl(const intermediate::Program& program, con
     };
 
     if (stop.stop_requested()) return fail("compilation cancelled");
-    const auto verification_begin = std::chrono::steady_clock::now();
-    const bool invalid = llvm::verifyModule(*module, &llvm::errs());
-    timings.verification = std::chrono::steady_clock::now() - verification_begin;
-    if (invalid) {
-        return fail("LLVM rejected the generated module");
+    if (!replay || replay->verify_whole_module) {
+        const auto verification_begin = std::chrono::steady_clock::now();
+        const bool invalid = llvm::verifyModule(*module, &llvm::errs());
+        timings.verification = std::chrono::steady_clock::now() - verification_begin;
+        if (invalid) return fail("LLVM rejected the generated module");
     }
 
     std::error_code filesystem_error{};

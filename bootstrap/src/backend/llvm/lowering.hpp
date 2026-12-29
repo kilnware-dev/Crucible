@@ -26,17 +26,27 @@ llvm::CallingConv::ID calling_convention(const llvm::Module& module, std::string
 // These maps index the immutable LLVM declaration/storage frontier. A
 // semantically certified body replay may keep them and replace only those
 // function bodies, never re-create class layouts or native signatures.
+struct NativeLiteralSlot {
+    llvm::GlobalVariable* global{};
+    bool symbolic{};
+};
+using NativeLiteralSlots = std::unordered_map<intermediate::Value::ID, NativeLiteralSlot, intermediate::Value::ID::Hash>;
+using NativeFunctionLiterals = std::unordered_map<intermediate::Function::ID, NativeLiteralSlots,
+    intermediate::Function::ID::Hash>;
+
 struct RetainedLoweringState {
     std::vector<llvm::GlobalVariable*> storage;
     std::unordered_map<intermediate::PointerConstant, llvm::GlobalVariable*, intermediate::PointerConstant::Hash> pointer_literals;
     std::unordered_map<intermediate::Function::ID, llvm::Function*, intermediate::Function::ID::Hash> functions;
     std::unordered_map<intermediate::Class::ID, llvm::StructType*, intermediate::Class::ID::Hash> classes;
     std::unordered_set<llvm::GlobalVariable*> literal_globals;
+    NativeFunctionLiterals literal_slots;
+    bool complete_literal_slots = true;
 };
 
 struct LoweredBodyReplay {
     std::vector<const llvm::GlobalValue*> dirty;
-    bool stable_fragment_inputs{};
+    bool stable_fragment_inputs{}, verify_whole_module = true;
 };
 
 class llvm_lowerer {
@@ -63,6 +73,12 @@ private:
     void debug_location(llvm::IRBuilder<>& builder, SourceSpan span, SourceSpan owner);
     RetainedLoweringState local_state;
     RetainedLoweringState& state;
+    const bool retain_literals;
+    bool replaying{};
+    intermediate::Function::ID current_function;
+    NativeFunctionLiterals previous_literals;
+    std::unordered_map<llvm::GlobalVariable*, intermediate::PointerConstant> assigned_symbolic;
+    std::unordered_set<const llvm::GlobalValue*> literal_changes;
     decltype(RetainedLoweringState::storage)& storage;
     decltype(RetainedLoweringState::pointer_literals)& pointer_literals;
     decltype(RetainedLoweringState::functions)& functions;
@@ -80,6 +96,9 @@ private:
     core::Result<void> lower_classes();
     core::Result<void> declare_functions();
     core::Result<void> lower_function(const intermediate::Function& function);
+    llvm::GlobalVariable* reuse_literal(const intermediate::Function::Instruction&, llvm::Constant*, bool symbolic);
+    void remember_literal(const intermediate::Function::Instruction&, llvm::GlobalVariable*, bool symbolic);
+    bool bind_symbolic(const intermediate::PointerConstant&, llvm::GlobalVariable*);
     core::Result<llvm::Value*> lower_instruction(const intermediate::Function::Instruction& instruction,
                                                  llvm::IRBuilder<>& builder);
 };

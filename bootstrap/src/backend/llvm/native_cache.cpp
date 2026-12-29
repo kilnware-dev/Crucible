@@ -250,7 +250,8 @@ core::Result<bool> emit_native_units(NativeBuildCache& cache, llvm::Module& cano
                 NativeRecordRole::declaration;
             unit.symbols.push_back({global->getName().str(), role, global->getLinkage(),
                 global->getVisibility(), global->isDSOLocal()});
-            if (role != NativeRecordRole::declaration && dirty_values.contains(global))
+            if (dirty_values.contains(global) && (role != NativeRecordRole::declaration ||
+                llvm::isa<llvm::GlobalVariable>(global)))
                 dirty_definition = true;
             if (projection) {
                 auto record = projection->symbols.find(global->getName().str());

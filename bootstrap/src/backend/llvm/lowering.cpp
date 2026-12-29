@@ -24,7 +24,7 @@ namespace backend {
 llvm_lowerer::llvm_lowerer(const intermediate::Program& program, llvm::Module& module, llvm::LLVMContext& context,
                            const IdentifierTable& identifiers, RetainedLoweringState* retained)
     : program(program), module(module), context(context), identifiers(identifiers),
-      state(retained ? *retained : local_state), storage(state.storage),
+      state(retained ? *retained : local_state), retain_literals(retained != nullptr), storage(state.storage),
       pointer_literals(state.pointer_literals), functions(state.functions), classes(state.classes) {}
 
 frontend::Token::Kind llvm_lowerer::builtin_kind(const intermediate::Type& type) const noexcept {
