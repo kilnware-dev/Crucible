@@ -62,6 +62,9 @@ class TerminalSession:
         k.CreatePseudoConsole.argtypes = [COORD, w.HANDLE, w.HANDLE, w.DWORD, c.POINTER(w.HANDLE)]
         k.CreatePseudoConsole.restype = c.c_long
         k.ClosePseudoConsole.argtypes = [w.HANDLE]
+        k.ResizePseudoConsole.argtypes = [w.HANDLE, COORD]
+        k.ResizePseudoConsole.restype = c.c_long
+        self.COORD = COORD
         k.InitializeProcThreadAttributeList.argtypes = [c.c_void_p, w.DWORD, w.DWORD, c.POINTER(c.c_size_t)]
         k.UpdateProcThreadAttribute.argtypes = [c.c_void_p, w.DWORD, c.c_size_t, c.c_void_p,
                                                  c.c_size_t, c.c_void_p, c.c_void_p]
@@ -151,16 +154,28 @@ sys.exit(result.returncode)
         with self.lock:
             return bytes(self.output)
 
-    def wait_text(self, text, timeout=30):
+    def wait_text(self, text, timeout=30, since=0):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            if text in self.snapshot():
+            if text in self.snapshot()[since:]:
                 return
             time.sleep(.025)
         raise AssertionError(f"Missing terminal content {text!r}; output tail: {self.snapshot()[-12000:]!r}")
 
+    def resize(self, columns, rows):
+        if os.name == "nt":
+            result = self.k.ResizePseudoConsole(self.pty, self.COORD(columns, rows))
+            assert result == 0, result
+        else:
+            import fcntl
+            import struct
+            import termios
+            fcntl.ioctl(self.master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
+
     def send(self, command):
-        data = command.encode("utf-8") + b"\r"
+        self.send_raw(command.encode("utf-8") + b"\r")
+
+    def send_raw(self, data):
         if os.name == "nt":
             count = self.w.DWORD()
             if not self.k.WriteFile(self.write_handle, data, len(data), self.c.byref(count), None) or count.value != len(data):
@@ -205,10 +220,17 @@ with tempfile.TemporaryDirectory(prefix="crucible-terminal-") as directory:
         terminal.wait_text(b"WORKSPACE")
         terminal.wait_text(b"TerminalTest")
         terminal.wait_text(b"TARGETS")
+        for glyph in ("\u256d", "\u252c", "\u2534", "\u256f"):
+            terminal.wait_text(glyph.encode("utf-8"))
+        # Resize with no command input: the terminal must repaint itself.
+        before_resize = len(terminal.snapshot())
+        terminal.resize(76, 24)
+        terminal.wait_text("\u252c".encode("utf-8"), since=before_resize)
+        terminal.resize(110, 32)
         terminal.send("view help")
         terminal.wait_text(b"Workspace commands")
         terminal.send("view log")
-        terminal.send("help run")
+        terminal.send_raw(b"help wrong\x17run\r")
         terminal.wait_text(b"Launch an existing artifact")
         terminal.send("view workspace")
         terminal.send("build app")
@@ -217,6 +239,12 @@ with tempfile.TemporaryDirectory(prefix="crucible-terminal-") as directory:
         assert artifact.is_file()
         terminal.send("run --inline app")
         terminal.wait_text(b"Process exited with code 7")
+        (root / "main.cb").write_text(
+            "fn main(i32 argc, char** argv) -> i32 { " + " " * 85 + "return +; }")
+        before_error = len(terminal.snapshot())
+        terminal.send("build app")
+        terminal.wait_text(b"error CAT", since=before_error)
+        terminal.wait_text("\u203e".encode("utf-8"), since=before_error)
         terminal.send("exit")
         assert terminal.finish() == 0
         assert b"crucible> " not in terminal.snapshot(), "line-mode prompt leaked into interactive terminal"

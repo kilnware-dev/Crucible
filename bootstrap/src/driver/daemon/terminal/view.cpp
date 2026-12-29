@@ -1,5 +1,7 @@
 #include "driver/daemon/terminal/view.hpp"
 #include "driver/daemon/terminal/input.hpp"
+#include "driver/daemon/terminal/frame.hpp"
+#include "driver/daemon/terminal/log.hpp"
 #include "driver/daemon/shell_help.hpp"
 #include "driver/daemon/shell_progress.hpp"
 
@@ -12,36 +14,6 @@
 #include <streambuf>
 
 namespace driver::daemon {
-
-static std::size_t previous_character(std::string_view text, std::size_t offset) {
-    if (!offset) return 0;
-    do { --offset; } while (offset && (static_cast<unsigned char>(text[offset]) & 0xc0) == 0x80);
-    return offset;
-}
-
-static std::size_t next_character(std::string_view text, std::size_t offset) {
-    if (offset >= text.size()) return text.size();
-    do { ++offset; } while (offset < text.size() && (static_cast<unsigned char>(text[offset]) & 0xc0) == 0x80);
-    return offset;
-}
-
-static std::size_t characters(std::string_view text) {
-    return static_cast<std::size_t>(std::count_if(text.begin(), text.end(),
-        [](unsigned char ch) { return (ch & 0xc0) != 0x80; }));
-}
-
-static std::string clipped(std::string_view text, std::size_t width) {
-    std::size_t end = 0;
-    for (std::size_t count = 0; end < text.size() && count < width; ++count)
-        end = next_character(text, end);
-    return std::string(text.substr(0, end));
-}
-
-static std::string padded(std::string_view text, std::size_t width) {
-    auto result = clipped(text, width);
-    result.append(width - std::min(width, characters(result)), ' ');
-    return result;
-}
 
 struct TerminalView::Impl {
     enum class Mode { workspace, log, help };
@@ -71,7 +43,7 @@ struct TerminalView::Impl {
     std::vector<std::string> help_lines, history, displayed_rows, wrapped_log;
     std::size_t log_width{}, log_generation{}, wrapped_generation{}, displayed_width{};
     std::map<std::string, std::string> targets;
-    std::string project, selected, profile, platform, progress_text, input;
+    std::string project, selected, profile, platform, stage_text, working_target, input;
     std::string operation{"workspace"};
     std::size_t complete{}, total{}, cursor{}, history_index{}, scroll{};
     bool automatic{};
@@ -133,18 +105,8 @@ struct TerminalView::Impl {
         if (width == log_width && wrapped_generation == log_generation) return wrapped_log;
         log_width = width;
         wrapped_generation = log_generation;
-        wrapped_log.clear();
-        auto& result = wrapped_log;
-        for (const auto& line : lines) {
-            if (line.empty()) { result.emplace_back(); continue; }
-            std::string_view rest(line);
-            while (!rest.empty()) {
-                auto part = clipped(rest, std::max<std::size_t>(width, 1));
-                rest.remove_prefix(part.size());
-                result.push_back(std::move(part));
-            }
-        }
-        return result;
+        wrapped_log = wrap_terminal_log(lines, width);
+        return wrapped_log;
     }
 
     void draw() {
@@ -161,67 +123,74 @@ struct TerminalView::Impl {
         const auto row = [&](std::size_t y, std::string_view text, std::string_view color = {}) {
             screen.at(y - 1) = std::string(color) + clipped(text, width) + "\x1b[0m";
         };
-        row(1, " CRUCIBLE  /  " + project + "  |  " + selected + "  |  " + profile + " / " + platform +
-            (automatic ? "  |  build" : "  |  editor"), "\x1b[1;36m");
-        std::string tabs = mode == Mode::workspace ? " [WORKSPACE] " : "  Workspace  ";
-        tabs += mode == Mode::log ? " [LOG] " : "  Log  ";
-        tabs += mode == Mode::help ? " [HELP] " : "  Help  ";
-        row(2, tabs, "\x1b[1m");
-        row(3, progress_text.empty() ? " Idle" : progress_text, "\x1b[36m");
-        const auto body = height - 5;
-        if (mode == Mode::workspace && width >= 72) {
-            const auto left_width = std::min<std::size_t>(36, width / 3);
-            const auto& logs = log_rows(width - left_width - 3);
-            scroll = std::min(scroll, logs.size() > body - 1 ? logs.size() - (body - 1) : 0);
-            const auto log_end = logs.size() - scroll;
-            const auto log_start = log_end > body - 1 ? log_end - (body - 1) : 0;
-            row(4, padded(" TARGETS", left_width) + " | RECENT OUTPUT", "\x1b[1m");
-            auto target = targets.begin();
-            if (auto active_target = targets.find(selected); active_target != targets.end()) {
-                const auto index = static_cast<std::size_t>(std::distance(targets.begin(), active_target));
-                if (index >= body - 1) std::advance(target, index - (body - 2));
+        TerminalFrame layout(width, height);
+        row(1, layout.top("Crucible / " + project, "TARGETS"), "\x1b[1;36m");
+        const auto body = height - 4;
+        std::string tabs = mode == Mode::workspace ? " [WORKSPACE] " : " Workspace ";
+        tabs += mode == Mode::log ? " [LOG] " : " Log ";
+        tabs += mode == Mode::help ? " [HELP]" : " Help";
+        std::vector<std::string> side;
+        side.push_back(" " + selected);
+        side.push_back(" " + profile + " / " + platform + (automatic ? " / build" : " / editor"));
+        side.emplace_back();
+        if (!stage_text.empty()) {
+            side.push_back(" " + operation + (total ? " " + std::to_string(complete) + "/" + std::to_string(total) : ""));
+            if (total && layout.split && layout.right > 4) {
+                const auto bar_width = std::min<std::size_t>(layout.right - 2, 20);
+                const auto filled = std::min(complete, total) * bar_width / total;
+                side.push_back(" " + repeat_glyph(utf8_text(u8"\u2501"), filled) +
+                    repeat_glyph(utf8_text(u8"\u2500"), bar_width - filled));
             }
-            for (std::size_t i = 0; i < body - 1; ++i) {
-                std::string entry;
-                if (target != targets.end()) {
-                    entry = (target->first == selected ? "> " : "  ") + target->first + "  " + target->second;
-                    ++target;
-                }
-                std::string log_line;
-                if (log_start + i < log_end) log_line = logs[log_start + i];
-                row(5 + i, padded(entry, left_width) + " | " + log_line);
-            }
-        } else if (mode == Mode::workspace) {
-            auto target = targets.begin();
-            for (std::size_t i = 0; i < body; ++i) {
-                std::string entry;
-                if (target != targets.end()) {
-                    entry = (target->first == selected ? "> " : "  ") + target->first + "  " + target->second;
-                    ++target;
-                }
-                row(4 + i, entry);
-            }
-        } else {
-            const auto& content = mode == Mode::help ? help_lines : log_rows(width);
-            std::size_t start{}, end = content.size();
-            const auto max_scroll = content.size() > body ? content.size() - body : 0;
-            scroll = std::min(scroll, max_scroll);
-            if (mode == Mode::help) start = scroll;
-            else {
-                end -= scroll;
-                start = end > body ? end - body : 0;
-            }
-            for (std::size_t i = 0; i < body; ++i)
-                row(4 + i, start + i < end ? std::string_view(content[start + i]) : std::string_view{});
+            append_wrapped(side, " " + stage_text + " " + working_target,
+                layout.split ? layout.right : layout.left);
+        } else side.push_back(" Idle");
+        side.emplace_back();
+        const auto space_for_targets = body > side.size() ? body - side.size() : 0;
+        auto target = targets.begin();
+        if (auto active_target = targets.find(selected); active_target != targets.end() && space_for_targets) {
+            const auto index = static_cast<std::size_t>(std::distance(targets.begin(), active_target));
+            if (index >= space_for_targets) std::advance(target, index - (space_for_targets - 1));
         }
-        row(height - 1, " Tab views  F1 help  F2 workspace  F3 log  PgUp/PgDn scroll  Enter command", "\x1b[90m");
+        for (std::size_t i = 0; i < space_for_targets && target != targets.end(); ++i, ++target) {
+            const auto side_width = layout.split ? layout.right : layout.left;
+            const auto name_width = side_width > 12 ? side_width - 12 : side_width;
+            auto entry = (target->first == selected ? "> " : "  ") + target->first;
+            side.push_back(padded(entry, name_width) + " " + target->second);
+        }
+
+        std::vector<std::string> left{tabs, " F1 Help  F2 Workspace  F3 Log"};
+        if (!layout.split) {
+            left.push_back(" " + selected + " / " + profile + " / " + platform);
+            if (!stage_text.empty()) append_wrapped(left, " " + stage_text + " " + working_target, layout.left);
+        }
+        const auto& content = mode == Mode::help ? help_lines : log_rows(layout.left);
+        const auto available = body > left.size() ? body - left.size() : 0;
+        const auto max_scroll = content.size() > available ? content.size() - available : 0;
+        scroll = std::min(scroll, max_scroll);
+        std::size_t start{}, end = content.size();
+        if (mode == Mode::help) start = scroll;
+        else {
+            end -= scroll;
+            start = end > available ? end - available : 0;
+        }
+        for (std::size_t i = 0; i < available && start + i < end; ++i)
+            left.push_back(content[start + i]);
+        for (std::size_t i = 0; i < body; ++i) {
+            const auto first = i < left.size() ? std::string_view(left[i]) : std::string_view{};
+            const auto second = i < side.size() ? std::string_view(side[i]) : std::string_view{};
+            const auto color = i == 0 ? "\x1b[1m" :
+                first.find(": error CAT") != std::string_view::npos ? "\x1b[31m" : "";
+            row(i + 2, layout.pane(first, second), color);
+        }
+        row(height - 2, layout.separator(), "\x1b[36m");
         const auto offset = [&] {
             std::size_t start = 0;
-            while (characters(std::string_view(input).substr(start, cursor - start)) + 4 >= width && start < cursor)
+            while (characters(std::string_view(input).substr(start, cursor - start)) + 6 >= width && start < cursor)
                 start = next_character(input, start);
             return start;
         }();
-        row(height, " > " + input.substr(offset), "\x1b[1m");
+        row(height - 1, layout.command(input.substr(offset)), "\x1b[1m");
+        row(height, layout.bottom(), "\x1b[36m");
         std::ostringstream frame;
         const bool full = displayed_rows.size() != screen.size() || displayed_width != width;
         displayed_width = width;
@@ -233,7 +202,7 @@ struct TerminalView::Impl {
             frame << "\x1b[" << i + 1 << ";1H\x1b[2K" << screen[i];
         }
         displayed_rows = std::move(screen);
-        frame << "\x1b[" << height << ';' << (4 + characters(std::string_view(input).substr(offset, cursor - offset))) << 'H';
+        frame << "\x1b[" << height - 1 << ';' << (5 + characters(std::string_view(input).substr(offset, cursor - offset))) << 'H';
         if (repaint) frame << "\x1b[?25h";
         terminal.write(frame.str());
     }
@@ -245,10 +214,8 @@ struct TerminalView::Impl {
         operation = op;
         complete = finished;
         total = count;
-        std::ostringstream text;
-        write_progress(text, op, finished, count, stage, target);
-        progress_text = text.str();
-        if (!progress_text.empty() && progress_text.back() == '\n') progress_text.pop_back();
+        stage_text = stage;
+        working_target = target;
         draw();
     }
 
@@ -276,6 +243,15 @@ struct TerminalView::Impl {
             case K::erase:
                 if (cursor < input.size()) input.erase(cursor, next_character(input, cursor) - cursor);
                 break;
+            case K::erase_word: {
+                const auto previous = previous_word(input, cursor);
+                input.erase(previous, cursor - previous);
+                cursor = previous;
+                break;
+            }
+            case K::erase_next_word: input.erase(cursor, next_word(input, cursor) - cursor); break;
+            case K::word_left: cursor = previous_word(input, cursor); break;
+            case K::word_right: cursor = next_word(input, cursor); break;
             case K::left: cursor = previous_character(input, cursor); break;
             case K::right: cursor = next_character(input, cursor); break;
             case K::home: cursor = 0; break;
@@ -317,7 +293,9 @@ void TerminalView::configure(std::string_view project, std::string_view selected
     std::lock_guard lock(impl->mutex);
     if (impl->profile != profile || impl->platform != platform) {
         impl->targets.clear();
-        impl->progress_text.clear();
+        impl->stage_text.clear();
+        impl->working_target.clear();
+        impl->complete = impl->total = 0;
     }
     impl->project = project; impl->selected = selected; impl->profile = profile;
     impl->platform = platform; impl->automatic = automatic;

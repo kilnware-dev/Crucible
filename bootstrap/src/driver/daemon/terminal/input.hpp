@@ -8,7 +8,8 @@
 namespace driver::daemon {
 
 enum class TerminalKeyKind {
-    text, enter, backspace, erase, left, right, up, down, home, end,
+    text, enter, backspace, erase, erase_word, erase_next_word, left, right, word_left, word_right,
+    up, down, home, end,
     page_up, page_down, tab, workspace, log, help, escape, interrupt, eof, resize, ignored
 };
 

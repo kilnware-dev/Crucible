@@ -286,6 +286,7 @@ if(BUILD_TESTING)
         src/tests/cinnabar/storage.cpp
         src/tests/daemon/coordinator.cpp
         src/tests/daemon/editor_build.cpp
+        src/tests/daemon/terminal_frame.cpp
         src/tests/lexer/cache.cpp
         src/tests/semantic/completion.cpp
         src/tests/semantic/navigation.cpp

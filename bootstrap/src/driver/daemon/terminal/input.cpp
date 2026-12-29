@@ -21,6 +21,7 @@ namespace driver::daemon {
 
 struct TerminalInput::Impl {
     bool available{}, active{};
+    std::pair<int, int> last_size{};
 #ifdef _WIN32
     HANDLE in = GetStdHandle(STD_INPUT_HANDLE), out = GetStdHandle(STD_OUTPUT_HANDLE);
     DWORD in_mode{}, out_mode{};
@@ -70,6 +71,7 @@ bool TerminalInput::enter() {
     }
 #endif
     impl->active = true;
+    impl->last_size = size();
     write("\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H");
     return true;
 }
@@ -129,18 +131,24 @@ TerminalKey TerminalInput::read_key() {
     using K = TerminalKeyKind;
 #ifdef _WIN32
     for (;;) {
+        const auto dimensions = size();
+        if (dimensions != impl->last_size) { impl->last_size = dimensions; return {K::resize, {}}; }
+        const auto ready = WaitForSingleObject(impl->in, 100);
+        if (ready == WAIT_TIMEOUT) continue;
+        if (ready != WAIT_OBJECT_0) return {K::eof, {}};
         INPUT_RECORD event{};
         DWORD count{};
         if (!ReadConsoleInputW(impl->in, &event, 1, &count) || !count) return {K::eof, {}};
         if (event.EventType == WINDOW_BUFFER_SIZE_EVENT) return {K::resize, {}};
         if (event.EventType != KEY_EVENT || !event.Event.KeyEvent.bKeyDown) continue;
         const auto& key = event.Event.KeyEvent;
+        const bool control = (key.dwControlKeyState & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)) != 0;
         switch (key.wVirtualKeyCode) {
         case VK_RETURN: return {K::enter, {}};
-        case VK_BACK: return {K::backspace, {}};
-        case VK_DELETE: return {K::erase, {}};
-        case VK_LEFT: return {K::left, {}};
-        case VK_RIGHT: return {K::right, {}};
+        case VK_BACK: return {control ? K::erase_word : K::backspace, {}};
+        case VK_DELETE: return {control ? K::erase_next_word : K::erase, {}};
+        case VK_LEFT: return {control ? K::word_left : K::left, {}};
+        case VK_RIGHT: return {control ? K::word_right : K::right, {}};
         case VK_UP: return {K::up, {}};
         case VK_DOWN: return {K::down, {}};
         case VK_HOME: return {K::home, {}};
@@ -155,6 +163,7 @@ TerminalKey TerminalInput::read_key() {
         }
         const wchar_t value = key.uChar.UnicodeChar;
         if (value == 3) return {K::interrupt, {}};
+        if (value == 23 || value == 127) return {K::erase_word, {}};
         if (value == 4 || value == 26) return {K::eof, {}};
         if (value < 32) continue;
         if (value >= 0xd800 && value <= 0xdbff) { impl->high_surrogate = value; continue; }
@@ -180,12 +189,23 @@ TerminalKey TerminalInput::read_key() {
             return -1;
         }
     };
+    for (;;) {
+        const auto dimensions = size();
+        if (dimensions != impl->last_size) { impl->last_size = dimensions; return {K::resize, {}}; }
+        pollfd ready{STDIN_FILENO, POLLIN, 0};
+        const auto count = poll(&ready, 1, 100);
+        if (count < 0 && errno == EINTR) continue;
+        if (count < 0 || (ready.revents & (POLLERR | POLLHUP | POLLNVAL))) return {K::eof, {}};
+        if (count > 0) break;
+    }
     int ch = byte();
     switch (ch) {
     case -1: case 4: return {K::eof, {}};
     case 3: return {K::interrupt, {}};
     case '\r': case '\n': return {K::enter, {}};
-    case 8: case 127: return {K::backspace, {}};
+    case 23: return {K::erase_word, {}};
+    case 8: return {impl->original.c_cc[VERASE] == 8 ? K::backspace : K::erase_word, {}};
+    case 127: return {K::backspace, {}};
     case '\t': return {K::tab, {}};
     case 27: {
         std::string escape;
@@ -201,6 +221,10 @@ TerminalKey TerminalInput::read_key() {
         if (escape == "[B") return {K::down, {}};
         if (escape == "[C") return {K::right, {}};
         if (escape == "[D") return {K::left, {}};
+        if (escape == "[1;5D" || escape == "[5D") return {K::word_left, {}};
+        if (escape == "[1;5C" || escape == "[5C") return {K::word_right, {}};
+        if (escape == "[127;5u" || escape == "[27;5;127~") return {K::erase_word, {}};
+        if (escape == "[3;5~") return {K::erase_next_word, {}};
         if (escape == "[H" || escape == "OH") return {K::home, {}};
         if (escape == "[F" || escape == "OF") return {K::end, {}};
         if (escape == "[3~") return {K::erase, {}};
