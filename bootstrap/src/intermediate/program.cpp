@@ -1,4 +1,5 @@
 #include "intermediate/ast_lowerer.hpp"
+#include "intermediate/type/class_identity.hpp"
 #include "frontend/ast/decl/variable.hpp"
 #include <algorithm>
 #include "intermediate/instantiation/instantiator.hpp"
@@ -112,29 +113,9 @@ ast_lowerer::ast_lowerer(frontend::ast::ast_context& context, frontend::SourceFi
 
 core::Result<void> ast_lowerer::index_class_identities() {
     const auto& classes = context.declarations.pool<frontend::ast::decl::Class>();
-    canonical_classes.resize(classes.size());
-    for (usize i = 0; i < classes.size(); ++i) {
-        usize canonical = i;
-        if (classes[i].specialization) {
-            canonical_classes[i] = classes[i].id;
-            continue;
-        }
-        for (usize j = 0; j < classes.size(); ++j) {
-            if (classes[j].specialization || classes[i].name != classes[j].name) continue;
-            if (classes[i].enum_base != classes[j].enum_base || classes[i].unscoped_enum != classes[j].unscoped_enum)
-                return std::unexpected(core::Error{core::ErrorCode::SemanticError, classes[j].span,
-                    "conflicting type declarations"});
-            if (i != j && !classes[i].incomplete && !classes[j].incomplete) {
-                core::Error error{core::ErrorCode::SemanticError, classes[j].span,
-                    "multiple definitions of " + std::string(classes[i].enum_base == frontend::Token::Kind::none ? "class '" : "enum '") + std::string(sources.identifier_table().find(classes[j].name)) + "'"};
-                error.add_label(classes[i].span, "previous definition");
-                return std::unexpected(std::move(error));
-            }
-            if ((!classes[j].incomplete && classes[canonical].incomplete) ||
-                (classes[j].incomplete == classes[canonical].incomplete && j < canonical)) canonical = j;
-        }
-        canonical_classes[i] = frontend::ast::decl::Class::ID{static_cast<u32>(canonical + 1)};
-    }
+    auto identities = nominal_class_identities(context, sources);
+    if (!identities) return std::unexpected(identities.error());
+    canonical_classes = std::move(*identities);
     // Only qualified class declarations whose parent spelling names a type
     // can be associated types. Most compilations have no competing member
     // spellings at all, so do not allocate a speculative semantic registry.
@@ -238,8 +219,10 @@ core::Result<void> ast_lowerer::index_class_identities() {
                 (candidate.span.file == spec.span.file && candidate.span.offset >= spec.span.offset)) continue;
             if (declaration_is_visible({kind, frontend::ast::Declaration::Index{static_cast<u32>(candidate.id.index() + 1)}, candidate.span},
                                        spec.span.file, spec.span.offset)) {
-                primary = &candidate;
-                break;
+                if (primary && canonical_classes[primary->id.index()] != canonical_classes[candidate.id.index()])
+                    return std::unexpected(core::Error{core::ErrorCode::AmbiguousSyntax, spec.span,
+                        "class specialization has ambiguous primary declarations"});
+                if (!primary) primary = &candidate;
             }
         }
         const auto error = [&](std::string message) -> core::Result<void> {
@@ -326,6 +309,8 @@ core::Result<void> ast_lowerer::index_class_identities() {
                 if (!prior.specialization || prior.incomplete || prior.name != spec.name ||
                     !context.template_parameter_lists.at(prior.template_parameters.index()).parameters.empty() ||
                     prior.specialization_arguments.size() != arguments.size()) continue;
+                auto family = lookup_class(prior.name, prior.span, false);
+                if (!family || *family != canonical_classes[primary->id.index()]) continue;
                 bool same = true;
                 for (usize n = 0; n < arguments.size(); ++n) {
                     if (arguments[n].kind == TemplateArgument::Kind::Type) {

@@ -790,7 +790,11 @@ core::Result<Type> ast_lowerer::resolve_storage_type(frontend::ast::Type::ID typ
                     const auto candidate = sources.identifier_table().intern(scope + spelling);
                     const bool alias_visible = std::any_of(context.type_aliases.begin(), context.type_aliases.end(),
                         [&](const auto& alias) { return alias.name == candidate && alias_is_visible(alias, use_span); });
-                    if (alias_visible || lookup_class(candidate, use_span, false)) { name = candidate; break; }
+                    if (alias_visible) { name = candidate; break; }
+                    auto visible_class = lookup_class(candidate, use_span, false);
+                    if (visible_class) { name = candidate; break; }
+                    if (visible_class.error().code() == core::make_error_code(core::ErrorCode::AmbiguousSyntax))
+                        return std::unexpected(visible_class.error());
                     if (scope.empty()) break;
                     scope.resize(scope.size() - 2);
                     const auto parent = scope.rfind("::");
@@ -917,6 +921,8 @@ core::Result<Type> ast_lowerer::resolve_storage_type(frontend::ast::Type::ID typ
             const auto& classes = context.declarations.pool<frontend::ast::decl::Class>();
             const auto class_kind = context.declarations.kind<frontend::ast::decl::Class>();
             auto selected = lookup_class(name, use_span, !syntax.pointer_depth);
+            if (!selected && selected.error().code() == core::make_error_code(core::ErrorCode::AmbiguousSyntax))
+                return std::unexpected(selected.error());
             if (syntax.template_arguments.empty()) {
                 const std::string spelling(sources.identifier_table().find(name));
                 const auto separator = spelling.rfind("::");
@@ -1553,6 +1559,8 @@ core::Result<ast_lowerer::ClassSelection> ast_lowerer::select_class_specializati
         const bool lexical_visibility = declaration_is_visible(declaration, span.file, span.offset) &&
             (spec.span.file != span.file || spec.span.offset <= span.offset);
         if (!lexical_visibility && !(dependent && specialization_visible_at_formation(declaration))) continue;
+        const auto family = lookup_class(spec.name, spec.span, false);
+        if (!family || *family != primary) continue;
         const auto& params = context.template_parameter_lists.at(spec.template_parameters.index()).parameters;
         const auto pattern_of = [&](auto&& self, frontend::ast::Type::ID id, const Pattern* example, const P& expected)
                 -> core::Result<std::optional<Pattern>> {
