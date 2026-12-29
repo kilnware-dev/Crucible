@@ -94,6 +94,7 @@ public:
     const Manifest manifest;
     const std::string selected, profile, platform;
     const std::optional<std::string> manifest_snapshot;
+    const fs::path installed_provider;
     Coordinator coordinator;
     std::map<std::string, std::string> active;
     PublishedBuilds published;
@@ -105,9 +106,9 @@ public:
         : manifest(read_manifest(files.root / "cinnabar.yaml")), selected(manifest.default_target),
           profile(manifest.default_profile), platform(manifest.default_platform),
           manifest_snapshot(capture_manifest(manifest)),
-          coordinator(&backend::compile, files.scratch(scratch_name), {},
+          coordinator(&backend::compile, files.scratch(scratch_name), installed_provider,
               {core::DiagnosticFormat::json}, {}, false, {}, true),
-          persistent(true, {}), graph(manifest, coordinator, active, profile, platform, {}, true, true) {
+          persistent(true, installed_provider), graph(manifest, coordinator, active, profile, platform, installed_provider, true, true) {
         REQUIRE(manifest_snapshot);
         fs::create_directories(build_root());
         for (const auto& name : workspace_targets(manifest, selected, profile, platform)) open(name);
