@@ -1176,6 +1176,9 @@ Class::ID ast_lowerer::ensure_class_slot(InstanceRequest::ID request) {
     }
     program.classes.push_back(std::move(definition));
     instance_to_class.ids[request.index()] = id;
+    if (instance_to_class.requests.size() <= id.index())
+        instance_to_class.requests.resize(id.index() + 1);
+    instance_to_class.requests[id.index()] = request;
     return id;
 }
 

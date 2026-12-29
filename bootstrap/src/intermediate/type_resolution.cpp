@@ -373,11 +373,20 @@ core::Result<void> ast_lowerer::complete_class(Type type, SourceSpan span) {
     if (definition && definition->incomplete && !type.pointer_depth)
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "incomplete class has no object layout"});
     if (!definition || type.pointer_depth || definition->builtin_type != frontend::Token::Kind::none ||
-        definition->result_type || definition->layout_complete) return {};
-    for (usize index = 0; index < instance_to_class.ids.size(); ++index) {
-        if (instance_to_class.ids[index] == type.class_type)
-            return ClassInstance::lower(*this, InstanceRequest::ID{static_cast<u32>(index + 1)});
+        definition->result_type) return {};
+    const auto index = type.class_type.index();
+    const auto request = index < instance_to_class.requests.size() ? instance_to_class.requests[index] : InstanceRequest::ID{};
+    if (request) {
+        // Both cold and cached layout access observes the class identity and
+        // the evidence from its lazy formation. Otherwise a cold caller that
+        // first completed a class sees edges a replayed caller never records.
+        instantiator.observe_dependencies(std::span<const InstanceRequest::ID>{&request, 1});
+        if (!definition->layout_complete) return ClassInstance::lower(*this, request);
+        if (request.index() < instance_to_class.layout_dependencies.size())
+            instantiator.observe_dependencies(instance_to_class.layout_dependencies[request.index()]);
+        return {};
     }
+    if (definition->layout_complete) return {};
     return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "class layout is unavailable"});
 }
 
