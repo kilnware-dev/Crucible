@@ -147,7 +147,6 @@ namespace std {
         }
 
         fn reset(mut this) -> void | handle<value_t>::failure {
-            if (this.value == nullptr) { return; }
             handle<value_t>::destroy(this.value) ?? {
                 case void: yield;
                 default failure: return $failure;
