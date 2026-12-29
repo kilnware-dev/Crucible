@@ -14,6 +14,7 @@
 #include "intermediate/instantiation/instantiator.hpp"
 #include "intermediate/ast_lowerer.hpp"
 #include "driver/session/semantic_diagnostics.hpp"
+#include "driver/session/semantic_graph.hpp"
 
 #include <algorithm>
 #include <set>
@@ -83,8 +84,15 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
 
     // A published editor index owns its previous source/token interner. Never
     // mutate it from another revision. Otherwise reclaim only at policy limits.
-    if (identifiers.use_count() > 1 || identifiers->storage_bytes() > project->interner_byte_limit ||
+    const bool retain_semantics = request.semantic_cache && request.artifact == backend::ArtifactKind::executable &&
+        !request.semantic_highlighting && !project->target.debug && project->tests != true &&
+        project->frontends.empty() && project->interface_generators.empty() && !project->editor_only;
+    auto cached_names = retain_semantics ? request.semantic_cache->identifiers() : nullptr;
+    if (cached_names) identifiers = cached_names;
+    if ((!cached_names && identifiers.use_count() > 1) || identifiers->storage_bytes() > project->interner_byte_limit ||
         identifiers->size() > project->interner_symbol_limit) {
+        if (retain_semantics) request.semantic_cache->clear();
+        cached_names.reset();
         identifiers = std::make_shared<IdentifierTable>();
         phase_timings.interner_reclaimed = true;
     }
@@ -205,8 +213,8 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         }
     }
 
-    // Preserve the original registration/AST/lowering ordering and fresh
-    // Program per invocation. Intermediate and AST storage are not cached.
+    // Registration and AST are fresh revision-local observations. Semantic
+    // products may be reused only after proving the whole lookup frontier.
     const auto builtin_registration_started = std::chrono::steady_clock::now();
     intermediate::Program intermediate_program{interner};
     intermediate_program.optimization = project->target.optimization;
@@ -351,7 +359,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     const auto intermediate_started = std::chrono::steady_clock::now();
     intermediate::instantiation::Instantiator instantiator{};
     intermediate::ast_lowerer lowerer{context, sources, diagnostics, instantiator, intermediate_program};
-    ++phase_timings.intermediate_passes;
+    instantiator.record_dependencies(retain_semantics);
     intermediate::ast_lowerer::RootFilter retain_root;
     if (project->tests == false)
         retain_root = [&context](const intermediate::Program& candidate, const auto& root) {
@@ -382,7 +390,32 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             return {};
         };
     }
-    auto program = lowerer.lower(request.cancellation, retain_root, finalize);
+    std::optional<SemanticGraph::Result> replay;
+    if (retain_semantics && !diagnostics.has_warnings() && !diagnostics.has_information()) {
+        auto attempt = request.semantic_cache->replay(context, sources, capture, intermediate_program, request.cancellation);
+        if (attempt) replay.emplace(std::move(*attempt));
+        if (!replay && cached_names) ++phase_timings.semantic_replay_fallbacks;
+    }
+    core::Result<intermediate::Program> program = replay ?
+        core::Result<intermediate::Program>(std::move(replay->program)) :
+        lowerer.lower(request.cancellation, retain_root, finalize);
+    if (replay) {
+        phase_timings.semantic_bodies_reused = replay->reused;
+        phase_timings.semantic_bodies_rebuilt = replay->rebuilt;
+    } else {
+        ++phase_timings.intermediate_passes;
+        if (program) phase_timings.semantic_bodies_rebuilt = std::count_if(program->functions.begin(),program->functions.end(),
+            [](const auto& function) { return !function.external && !function.blocks.empty(); });
+    }
+    std::optional<intermediate::Program> semantic_candidate;
+    std::shared_ptr<const intermediate::ast_lowerer::ReplayState> semantic_state;
+    DocumentStore::Capture semantic_inputs;
+    if (retain_semantics && program && !request.cancellation.stop_requested() &&
+        !diagnostics.has_errors() && !diagnostics.has_warnings() && !diagnostics.has_information()) {
+        semantic_candidate.emplace(*program);
+        semantic_state = replay ? replay->state : lowerer.capture_replay();
+        semantic_inputs = capture;
+    }
     phase_timings.intermediate_lowering = std::chrono::steady_clock::now() - intermediate_started;
     if (request.cancellation.stop_requested()) return finish(CompilationStatus::cancelled);
     if (!program) {
@@ -535,6 +568,11 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         result.static_test_plan = StaticTestPlan{program->library_name, program->target_triple,
             program->native_links, program->runtime_libraries};
     report(CompilationStage::finalizing);
+    if (semantic_candidate && !request.cancellation.stop_requested()) {
+        request.semantic_cache->publish(identifiers,*semantic_candidate,
+            replay ? replay->instances : instantiator,std::move(semantic_state),
+            context,sources,semantic_inputs);
+    }
     result.artifact = output;
     return finish(CompilationStatus::success);
 }

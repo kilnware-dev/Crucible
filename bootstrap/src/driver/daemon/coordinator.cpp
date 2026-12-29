@@ -1,5 +1,6 @@
 #include "driver/daemon/detail.hpp"
 #include "backend/llvm/native_cache.hpp"
+#include "driver/session/semantic_graph.hpp"
 #include "driver/session/static_test_image.hpp"
 #include "driver/daemon/workspace_inputs.hpp"
 #include "driver/daemon/persistent_builds.hpp"
@@ -30,6 +31,7 @@ struct BuildCache {
     frontend::SourceFileTable::LexicalCaches lexical;
     ParseCache syntax;
     std::shared_ptr<backend::NativeBuildCache> native;
+    SemanticGraph semantic;
 };
 struct Project {
     explicit Project(ProjectSettings settings, ArtifactEmitter emitter, std::uint64_t revision, backend::ArtifactKind kind)
@@ -248,7 +250,7 @@ class Coordinator::Impl {
         auto result = p.session.compile(CompileRequest{.diagnostics = diagnostic_options, .artifact = p.kind, .output = candidate,
             .cancellation = stop, .validate_intermediate = true, .lexical_caches = &p.cache->lexical,
             .parse_cache = &p.cache->syntax, .progress = progress, .run_external_tools = p.run_external_tools,
-            .native_cache = p.cache->native.get()});
+            .native_cache = p.cache->native.get(), .semantic_cache = p.cache->native ? &p.cache->semantic : nullptr});
         // Count requests that passed semantic validation, even if emission failed.
         if (result.validated || result.timings.backend_passes) ++p.artifact_requests;
         if (result.timings.lexical_cache_cleared) ++p.lexical_cache_clears;

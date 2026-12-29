@@ -1,6 +1,7 @@
 #include "intermediate/instantiation/instantiator.hpp"
 
 #include <limits>
+#include <algorithm>
 #include <stdexcept>
 #include <utility>
 
@@ -56,8 +57,16 @@ usize InstanceKey::Hash::operator()(const InstanceKey& key) const noexcept {
     return result;
 }
 
+void Instantiator::edge(InstanceRequest::ID target) {
+    if (!record_edges || !active) return;
+    auto& dependencies = instances.at(active.index()).dependencies;
+    if (std::find(dependencies.begin(), dependencies.end(), target) == dependencies.end())
+        dependencies.push_back(target);
+}
+
 std::pair<InstanceRequest::ID, bool> Instantiator::request(InstanceKey key, SourceSpan use_span, std::vector<SourceSpan> formation_context) {
     if (const auto found = by_key.find(key); found != by_key.end()) {
+        edge(found->second);
         return {found->second, false};
     }
     if (instances.size() >= std::numeric_limits<u32>::max()) {
@@ -68,6 +77,7 @@ std::pair<InstanceRequest::ID, bool> Instantiator::request(InstanceKey key, Sour
     instances.push_back(InstanceRequest{id, std::move(key), InstanceRequest::State::Queued, active, use_span, std::move(formation_context)});
     by_key.emplace(instances.back().key, id);
     pending.push_back(id);
+    edge(id);
     return {id, true};
 }
 
@@ -92,6 +102,26 @@ core::Result<void> Instantiator::run(std::span<const InstanceKey> roots, const P
         instances.at(id.index()).state = InstanceRequest::State::Complete;
     }
     return {};
+}
+
+bool Instantiator::replay(InstanceRequest::ID id, const Processor& process) {
+    if (active || !pending.empty() || !id || get(id).state != InstanceRequest::State::Complete)
+        return false;
+    auto previous = get(id).dependencies;
+    const auto count = instances.size();
+    instances.at(id.index()).dependencies.clear();
+    instances.at(id.index()).state = InstanceRequest::State::Processing;
+    active = id;
+    auto result = process(*this, id);
+    active = {};
+    if (!result || instances.size() != count || !pending.empty()) return false;
+    auto current = get(id).dependencies;
+    const auto less = [](auto a, auto b) { return a.index() < b.index(); };
+    std::sort(previous.begin(), previous.end(), less);
+    std::sort(current.begin(), current.end(), less);
+    if (previous != current) return false;
+    instances.at(id.index()).state = InstanceRequest::State::Complete;
+    return true;
 }
 
 const InstanceRequest& Instantiator::get(InstanceRequest::ID id) const {
