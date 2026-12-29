@@ -16,6 +16,7 @@
 #include <llvm/Target/TargetMachine.h>
 #include <llvm/TargetParser/Triple.h>
 #include <llvm/Transforms/Utils/Cloning.h>
+#include <llvm/Transforms/IPO/AlwaysInliner.h>
 
 #include <atomic>
 #include <chrono>
@@ -39,10 +40,49 @@ std::string canonical_bytes(const llvm::Module& module) {
     return {bytes.data(), bytes.size()};
 }
 
+// Mandatory direct calls are expanded in the disposable unit, at O0 as
+// well as O2. Required names are certified by the complete native call graph
+// before slicing; even a surviving prototype-only call is a failure.
+core::Result<void> expand_required_inline(llvm::Module& module, llvm::TargetMachine& machine,
+    const std::vector<std::string>& required, CompilationTimings& timings, std::stop_token stop) {
+    if (required.empty()) return {};
+    if (stop.stop_requested()) return std::unexpected(failure("compilation cancelled"));
+    const auto start = Clock::now();
+    llvm::LoopAnalysisManager loops;
+    llvm::FunctionAnalysisManager functions;
+    llvm::CGSCCAnalysisManager cgscc;
+    llvm::ModuleAnalysisManager modules;
+    llvm::PassBuilder passes(&machine);
+    passes.registerModuleAnalyses(modules); passes.registerCGSCCAnalyses(cgscc);
+    passes.registerFunctionAnalyses(functions); passes.registerLoopAnalyses(loops);
+    passes.crossRegisterProxies(loops, functions, cgscc, modules);
+    llvm::ModulePassManager forced;
+    forced.addPass(llvm::AlwaysInlinerPass());
+    (void)forced.run(module, modules);
+    timings.optimization += Clock::now() - start;
+    if (stop.stop_requested()) return std::unexpected(failure("compilation cancelled"));
+    const auto verification = Clock::now();
+    for (const auto& caller : module)
+        for (const auto& block : caller)
+            for (const auto& instruction : block)
+                if (const auto* call = llvm::dyn_cast<llvm::CallBase>(&instruction))
+                    if (const auto* callee = call->getCalledFunction();
+                        callee && std::binary_search(required.begin(), required.end(), callee->getName().str()))
+                        return std::unexpected(failure("could not expand non-recursive meta inline function: " +
+                            callee->getName().str()));
+    if (llvm::verifyModule(module, &llvm::errs()))
+        return std::unexpected(failure("LLVM rejected explicit inline native unit"));
+    timings.optimized_verification += Clock::now() - verification;
+    return {};
+}
+
 // Optimize only a disposable copy. The resident canonical unit is never
 // destructively optimized or fed into the target's mutable machine pipeline.
 core::Result<UnitBytes> emit_owned_unit(std::unique_ptr<llvm::Module> module, llvm::TargetMachine& machine,
-    CompilationTimings& timings, std::stop_token stop, bool optimize) {
+    CompilationTimings& timings, std::stop_token stop, bool optimize,
+    const std::vector<std::string>& required_inline) {
+    auto forced = expand_required_inline(*module, machine, required_inline, timings, stop);
+    if (!forced) return std::unexpected(forced.error());
     if (optimize) {
         auto optimized = optimize_native_module(*module, machine, timings, stop);
         if (!optimized) return std::unexpected(optimized.error());
@@ -64,6 +104,7 @@ struct DirtyUnit {
     const llvm::Module* canonical;
     std::string_view bitcode;
     std::string identifier;
+    const std::vector<std::string>* required_inline;
 };
 
 // Each parallel worker has a private LLVM context, target machine and pass
@@ -82,7 +123,7 @@ core::Result<std::vector<UnitBytes>> emit_dirty_units(const std::vector<DirtyUni
     if (count == 1) {
         for (std::size_t i = 0; i < work.size(); ++i) {
             if (stop.stop_requested()) return std::unexpected(failure("compilation cancelled"));
-            auto object = emit_owned_unit(llvm::CloneModule(*work[i].canonical), machine, timings, stop, optimize);
+            auto object = emit_owned_unit(llvm::CloneModule(*work[i].canonical), machine, timings, stop, optimize, *work[i].required_inline);
             if (!object) return std::unexpected(object.error());
             objects[i] = std::move(*object);
         }
@@ -133,7 +174,7 @@ core::Result<std::vector<UnitBytes>> emit_dirty_units(const std::vector<DirtyUni
                         errors[i] = failure("native unit worker data layout mismatch");
                         failed.store(true, std::memory_order_release); break;
                     }
-                    auto result = emit_owned_unit(std::move(*parsed), *native, per_unit[i], stop, optimize);
+                    auto result = emit_owned_unit(std::move(*parsed), *native, per_unit[i], stop, optimize, *work[i].required_inline);
                     if (!result) {
                         errors[i] = std::move(result.error());
                         failed.store(true, std::memory_order_release); break;
@@ -160,12 +201,13 @@ core::Result<std::vector<UnitBytes>> emit_dirty_units(const std::vector<DirtyUni
     return objects;
 }
 
-std::string target_key(const llvm::Module& module, const llvm::TargetMachine& machine, bool optimize) {
+std::string target_key(const llvm::Module& module, const llvm::TargetMachine& machine, bool optimize, bool expand_meta_inline) {
     return llvm::Triple(module.getTargetTriple()).str() + '\n' + module.getDataLayout().getStringRepresentation() + '\n' +
         machine.getTargetCPU().str() + '\n' + machine.getTargetFeatureString().str() + '\n' +
         std::to_string(static_cast<unsigned>(machine.getRelocationModel())) + '\n' +
         std::to_string(static_cast<unsigned>(machine.getCodeModel())) + '\n' + (optimize ? "O2" : "O0") +
-        (module.getNamedMetadata("llvm.dbg.cu") ? ":debug" : ":plain");
+        (module.getNamedMetadata("llvm.dbg.cu") ? ":debug" : ":plain") +
+        (expand_meta_inline ? ":meta-inline" : ":ordinary");
 }
 } // namespace
 
@@ -183,6 +225,7 @@ struct NativeBuildCache::Impl {
         UnitBytes object;
         std::vector<NativeUnitRecord> records;
         std::vector<Symbol> symbols;
+        std::vector<std::string> required_inline;
     };
     std::map<std::string, Unit> units;
     std::string target;
@@ -203,11 +246,11 @@ void NativeBuildCache::store_lowered_ir(std::unique_ptr<NativeIRState> ir) { imp
 core::Result<bool> emit_native_units(NativeBuildCache& cache, llvm::Module& canonical,
     std::shared_ptr<llvm::LLVMContext> context, llvm::TargetMachine& machine,
     const std::filesystem::path& archive, CompilationTimings& timings, std::stop_token stop,
-    bool optimize, const NativeFragmentRevision* revision) {
+    bool optimize, const NativeFragmentRevision* revision, bool expand_meta_inline) {
     (void)context;
     const auto partition_start = Clock::now();
     auto& state = *cache.impl;
-    auto target = target_key(canonical, machine, optimize);
+    auto target = target_key(canonical, machine, optimize, expand_meta_inline);
     if (state.target != target) {
         state.units.clear(); state.projection.reset(); state.dependencies.clear(); state.bytes = 0;
         state.native_generation = 0; state.target = std::move(target);
@@ -217,7 +260,7 @@ core::Result<bool> emit_native_units(NativeBuildCache& cache, llvm::Module& cano
     std::unordered_set<const llvm::GlobalValue*> dirty_values;
     if (direct) dirty_values.insert(revision->dirty.begin(), revision->dirty.end());
     auto plan = plan_native_units(canonical, stop, optimize,
-        direct ? &state.dependencies : nullptr, dirty_values);
+        direct ? &state.dependencies : nullptr, dirty_values, expand_meta_inline);
     if (stop.stop_requested()) return std::unexpected(failure("compilation cancelled"));
     if (!plan || plan->units.empty()) return false;
     std::optional<NativeProjection> projection;
@@ -244,6 +287,7 @@ core::Result<bool> emit_native_units(NativeBuildCache& cache, llvm::Module& cano
         auto key = description.identifier;
         if (!identities.insert(key).second) return std::unexpected(failure("duplicate native unit identity"));
         Unit unit;
+        unit.required_inline = description.required_inline;
         bool dirty_definition = false;
         for (const auto* global : description.ordered) {
             const auto role = description.imports.contains(global) ? NativeRecordRole::imported :
@@ -264,9 +308,9 @@ core::Result<bool> emit_native_units(NativeBuildCache& cache, llvm::Module& cano
         ++timings.native_units_total;
         auto old = state.units.find(key);
         const bool unchanged_graph = direct && !dirty_definition && old != state.units.end() &&
-            unit.symbols == old->second.symbols;
+            unit.symbols == old->second.symbols && unit.required_inline == old->second.required_inline;
         const bool unchanged_projection = comparable && old != state.units.end() && !unit.records.empty() &&
-            unit.records == old->second.records;
+            unit.records == old->second.records && unit.required_inline == old->second.required_inline;
         if (old != state.units.end() && old->second.object && (unchanged_graph || unchanged_projection)) {
             // Certified unchanged semantic declarations/bodies plus exact
             // native dependency membership are sufficient on the retained
@@ -286,7 +330,8 @@ core::Result<bool> emit_native_units(NativeBuildCache& cache, llvm::Module& cano
         // Keep exact bitcode equality as an additional conservative hit path
         // when a context/record change affected more units than necessary or
         // the projection encountered an unsupported IR form.
-        if (old != state.units.end() && old->second.bitcode && *old->second.bitcode == *unit.bitcode && old->second.object) {
+        if (old != state.units.end() && old->second.bitcode && *old->second.bitcode == *unit.bitcode && old->second.object &&
+            unit.required_inline == old->second.required_inline) {
             unit.object = old->second.object;
             ++timings.native_units_reused;
             part.reset();
@@ -301,7 +346,7 @@ core::Result<bool> emit_native_units(NativeBuildCache& cache, llvm::Module& cano
     dirty.reserve(dirty_indices.size());
     for (const auto index : dirty_indices) {
         const auto& item = planned[index];
-        dirty.push_back({item.dirty.get(), *item.unit.bitcode, item.key});
+        dirty.push_back({item.dirty.get(), *item.unit.bitcode, item.key, &item.unit.required_inline});
     }
     auto generated = emit_dirty_units(dirty, machine, timings, stop, optimize);
     if (!generated) return std::unexpected(generated.error());
