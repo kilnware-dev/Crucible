@@ -5,7 +5,7 @@ include(CTest)
 
 # The compiler release is independent of the Cinnabar language edition,
 # the manifest schema and the library interface formats.
-set(CRUCIBLE_RELEASE "2026.12B4")
+set(CRUCIBLE_RELEASE "2026.12B5")
 configure_file(src/core/version.hpp.in generated/core/version.hpp @ONLY)
 
 option(CRUCIBLE_ENABLE_ASAN "Build Crucible with AddressSanitizer" OFF)

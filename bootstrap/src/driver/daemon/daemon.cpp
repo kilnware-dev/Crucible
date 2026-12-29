@@ -287,7 +287,8 @@ int workspace_console(ArtifactEmitter emitter) {
         }
         executable.resize(length);
         const auto installed = std::filesystem::path(executable).parent_path() / "libraries";
-        code = shell(manifest, emitter, installed, {}, {}, false, false, &interactive_started);
+        // The IDE workspace keeps the semantic and native fragment graph resident.
+        code = shell(manifest, emitter, installed, {}, {}, false, false, &interactive_started, false, true, true);
     } catch (const std::exception& e) {
         std::cerr << "Crucible manifest: " << e.what() << '\n';
     }
