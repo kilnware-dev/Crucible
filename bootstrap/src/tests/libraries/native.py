@@ -178,12 +178,12 @@ if os.name == "nt":
             'std::lib dll("plugin.dll") ?? { default: return 1; }; '
             'std::lib by_name("plugin") ?? { default: return 6; }; '
             'callback from_name = nullptr; '
-            'by_name.get_address(@from_name, "answer") ?? { default: return 7; }; '
+            'by_name.get_address(@from_name, "answer") ?? { case void: yield; default: return 7; }; '
             'if (from_name() != 42) { return 8; } '
             'callback function = nullptr; '
-            'dll.get_address(@function, "answer") ?? { default: return 2; }; '
+            'dll.get_address(@function, "answer") ?? { case void: yield; default: return 2; }; '
             'if (function() != 42) { return 3; } '
-            'dll.get_address(@function, "missing_symbol") ?? { default: return function(); }; '
+            'dll.get_address(@function, "missing_symbol") ?? { case void: yield; case std::not_found: return function(); default: return 9; }; '
             'return 4; }')
         manifest = 'version: "2026.12"\ndefault_target: implicit\nplatforms:\n  host:\n    triple: host\n    types:\n      - std::platform::Windows\ntargets:\n'
         for target, kind in (("clib", "interface"), ("windows", "static"), ("std", "static")):

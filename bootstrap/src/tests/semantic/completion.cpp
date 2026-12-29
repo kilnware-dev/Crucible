@@ -19,7 +19,9 @@ TEST_CASE("Semantic completion and hover") {
         "fn hidden() -> i32 { return 0; }\n"
         "export concept Marker { typename Vector; }\n"
         "}\n";
-    std::ofstream(api) << library;
+    // Hover offsets below are byte offsets in the exact fixture text.
+    // Avoid Windows text-mode CRLF conversion of this LF string.
+    std::ofstream(api, std::ios::binary) << library;
     std::ofstream(modules) << "include \"api.cb\"; module std { module vector { import \"api.cb\"; } }";
     auto build = [&](const std::string& code) {
         auto ids = std::make_shared<IdentifierTable>();
