@@ -407,12 +407,20 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         program->semantic_revision = intermediate::Program::SemanticRevision{
             replay ? request.semantic_cache->generation() : 0, SemanticGraph::next_generation(),
             replay ? replay->changed : std::vector<intermediate::Function::ID>{}};
-    std::optional<intermediate::Program> semantic_candidate;
+    // The emitter consumes a const Program. Preserve only the small link
+    // metadata changed by finalization, and move the successfully validated
+    // semantic Program into its snapshot instead of copying every body.
+    struct SemanticLinkMetadata {
+        std::vector<std::shared_ptr<const std::string>> native_objects;
+        std::vector<std::filesystem::path> native_include_paths, native_links;
+    };
+    std::optional<SemanticLinkMetadata> semantic_candidate;
     std::shared_ptr<const intermediate::ast_lowerer::ReplayState> semantic_state;
     DocumentStore::Capture semantic_inputs;
     if (retain_semantics && program && !request.cancellation.stop_requested() &&
         !diagnostics.has_errors() && !diagnostics.has_warnings() && !diagnostics.has_information()) {
-        semantic_candidate.emplace(*program);
+        semantic_candidate.emplace(SemanticLinkMetadata{program->native_objects,
+            program->native_include_paths, program->native_links});
         semantic_state = replay ? replay->state : lowerer.capture_replay();
         semantic_inputs = capture;
     }
@@ -570,7 +578,13 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     report(CompilationStage::finalizing);
     if (semantic_candidate && !request.cancellation.stop_requested()) {
         const auto started=std::chrono::steady_clock::now();
-        auto retention=request.semantic_cache->publish(identifiers,std::move(*semantic_candidate),
+        // This lane excludes debug information, external frontends, generated
+        // interfaces and test-entry rewriting, so only these link fields
+        // were augmented after semantic lowering.
+        program->native_objects=std::move(semantic_candidate->native_objects);
+        program->native_include_paths=std::move(semantic_candidate->native_include_paths);
+        program->native_links=std::move(semantic_candidate->native_links);
+        auto retention=request.semantic_cache->publish(identifiers,std::move(*program),
             replay ? std::move(replay->instances) : std::move(instantiator),std::move(semantic_state),
             context,sources,semantic_inputs);
         phase_timings.semantic_cache_bytes=retention.bytes;
