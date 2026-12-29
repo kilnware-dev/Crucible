@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/diagnostic.hpp"
+#include "core/retained_cache.hpp"
 #include "frontend/lexer/lexer.hpp"
 #include "frontend/preprocessor.hpp"
 #include "frontend/meta_selection.hpp"
@@ -151,7 +152,11 @@ namespace frontend {
 
         // A compiler worker may retain raw lexical caches across immutable snapshots.
         // Separate preprocessing and final token streams; never reuse semantic IDs.
-        using LexicalCaches = std::map<std::filesystem::path, std::pair<LexicalCache, LexicalCache>>;
+        struct LexicalEntry {
+            LexicalCache raw, final;
+            usize retained_bytes() const { return raw.retained_bytes() + final.retained_bytes(); }
+        };
+        using LexicalCaches = RetainedCache<LexicalEntry>;
         LexicalCaches* lexical_caches{};
         std::stop_token cancellation;
         void check_cancelled() const {
@@ -170,17 +175,20 @@ namespace frontend {
                 throw std::filesystem::filesystem_error("Could not canonicalize a source path", absolute, error);
             }
 
-            auto* cache = lexical_caches && !has_foreign_frontend(canonical) && contents.size() <= 1024 * 1024 &&
-                (lexical_caches->contains(canonical) || lexical_caches->size() < 128) ?
-                &(*lexical_caches)[canonical] : nullptr;
+            std::optional<LexicalEntry> cached;
+            if (lexical_caches && !has_foreign_frontend(canonical) && contents.size() <= 1024 * 1024) {
+                cached = lexical_caches->take(canonical);
+                if (!cached) cached.emplace();
+            } else if (lexical_caches) lexical_caches->remove(canonical);
+            auto* cache = cached ? &*cached : nullptr;
             if (!already_preprocessed && !has_foreign_frontend(canonical)) {
                 const auto started = std::chrono::steady_clock::now();
-                try { contents = select_meta_dependencies(preprocess(contents, defines), interner, defines, cache ? &cache->first : nullptr); }
+                try { contents = select_meta_dependencies(preprocess(contents, defines), interner, defines, cache ? &cache->raw : nullptr); }
                 catch (const std::exception& e) { throw std::runtime_error(canonical.string() + ": "+e.what()); }
                 preprocess_duration += std::chrono::steady_clock::now() - started;
                 ++raw_pass_count;
                 if (cache) {
-                    const auto scanned = cache->first.relexed_tokens();
+                    const auto scanned = cache->raw.relexed_tokens();
                     if (scanned) ++raw_relex_count;
                     raw_scanned_count += scanned;
                 } else ++raw_uncached_count;
@@ -190,6 +198,7 @@ namespace frontend {
                 if (existing.contents != contents) {
                     throw std::logic_error("A canonical source path cannot identify different source contents");
                 }
+                if (cached && !cancellation.stop_requested()) lexical_caches->insert(canonical, std::move(*cached));
                 return found->second;
             }
             if (files.size() >= std::numeric_limits<u32>::max()) {
@@ -199,12 +208,12 @@ namespace frontend {
             const SourceFile::ID id{static_cast<u32>(files.size() + 1)};
             const auto lex_started = std::chrono::steady_clock::now();
             const bool foreign = has_foreign_frontend(canonical);
-            if (cache) cache->second.update(contents);
+            if (cache) cache->final.update(contents);
             TokenBuffer tokens = foreign ? TokenBuffer(interner) :
-                cache ? cache->second.copy_tokens(interner) : lex(contents, interner);
+                cache ? cache->final.copy_tokens(interner) : lex(contents, interner);
             if (!foreign) {
                 lex_duration += std::chrono::steady_clock::now() - lex_started;
-                const auto scanned = cache ? cache->second.relexed_tokens() : tokens.size();
+                const auto scanned = cache ? cache->final.relexed_tokens() : tokens.size();
                 if (scanned) ++lexed_file_count;
                 if (!cache) ++final_uncached_count;
                 else if (!scanned) ++final_cached_count;
@@ -213,6 +222,7 @@ namespace frontend {
             files.push_back(std::make_unique<SourceFile>(SourceFile{id, canonical, std::move(contents), std::move(tokens), {}, {}, {}}));
             files.back()->foreign_source = foreign;
             files_by_path.emplace(canonical, id);
+            if (cached && !cancellation.stop_requested()) lexical_caches->insert(canonical, std::move(*cached));
             return id;
         }
 

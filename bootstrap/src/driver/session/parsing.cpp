@@ -35,9 +35,9 @@ CompilationStatus parse_target_sources(frontend::SourceFileTable& sources,
     if (cache) {
         for (usize index = 0; index < parse_inputs.size(); ++index) {
             const auto& file = *parse_inputs[index];
-            auto found = cache->files.find(file.canonical_path);
-            if (found != cache->files.end() && found->second.contents == file.contents) {
-                parallel_results[index] = found->second.parsed;
+            auto* found = cache->find(file.canonical_path);
+            if (found && found->contents == file.contents) {
+                parallel_results[index] = found->parsed;
                 reused[index] = true;
             }
         }
@@ -80,19 +80,9 @@ CompilationStatus parse_target_sources(frontend::SourceFileTable& sources,
             phase_timings.parser_statistics.tokens += parsed.statistics.tokens;
             phase_timings.parser_statistics.descent_files += parsed.statistics.descent_files;
             phase_timings.parser_statistics.descent_nodes += parsed.statistics.descent_nodes;
-            if (cache && !parsed.roots.empty()) {
-                const auto bytes = source_file.contents.size() + parsed.tree.nodes.size() * sizeof(frontend::syntax_node)
-                    + parsed.tree.edges.size() * sizeof(frontend::syntax_node::ID)
-                    + parsed.tree.split_positions.size() * sizeof(frontend::split_position);
-                constexpr std::size_t limit = 32 * 1024 * 1024;
-                if (bytes <= limit) {
-                    if (cache->files.size() >= 128 || cache->bytes > limit - bytes) {
-                        cache->files.clear(); cache->bytes = 0;
-                    }
-                    cache->files.insert_or_assign(source_file.canonical_path, ParseCache::Entry{source_file.contents, parsed});
-                    // Conservative accounting: replacement may overcount, causing early eviction only.
-                    cache->bytes += bytes;
-                }
+            if (cache && !request.cancellation.stop_requested()) {
+                if (!parsed.roots.empty()) cache->insert(source_file.canonical_path, ParseCacheEntry{source_file.contents, parsed});
+                else cache->remove(source_file.canonical_path);
             }
         }
         if (parsed.roots.empty()) {

@@ -481,7 +481,6 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
             lock.unlock();
             CompilationResult result;
             try {
-                if (compiler_lexical_cache.size() > 128) compiler_lexical_cache.clear();
                 const CompileRequest compile_request {.diagnostics = options, .cancellation = token,
                     .validate_intermediate = true, .semantic_highlighting = true,
                     .lexical_caches = &compiler_lexical_cache, .parse_cache = &compiler_parse_cache};

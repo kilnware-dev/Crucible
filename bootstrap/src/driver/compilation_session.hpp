@@ -45,6 +45,7 @@ struct CompilationPhaseTimings {
     usize lexical_cache_bytes_before{};
     usize lexical_cache_entries_after{};
     usize lexical_cache_bytes_after{};
+    usize lexical_cache_evictions{};
     usize files_lexed{};
     usize tokens_lexed{};
     usize files_parsed{};
@@ -128,14 +129,21 @@ inline std::string_view compilation_stage_name(CompilationStage stage) {
     return "Compiling";
 }
 
-struct ParseCache {
-    struct Entry {
-        std::string contents;
-        frontend::parse_result parsed;
-    };
-    std::map<std::filesystem::path, Entry> files;
-    std::size_t bytes{};
+struct ParseCacheEntry {
+    std::string contents;
+    frontend::parse_result parsed;
+    std::size_t retained_bytes() const {
+        const auto& tree = parsed.tree;
+        return contents.capacity() +
+            tree.nodes.capacity() * sizeof(frontend::syntax_node) +
+            tree.edges.capacity() * sizeof(frontend::syntax_node::ID) +
+            tree.split_positions.capacity() * sizeof(frontend::split_position) +
+            tree.warning_suppressions.capacity() * sizeof(frontend::syntax_tree::WarningSuppression) +
+            tree.attributes.capacity() * sizeof(frontend::syntax_tree::Attribute) +
+            parsed.roots.capacity() * sizeof(frontend::syntax_node::ID);
+    }
 };
+using ParseCache = RetainedCache<ParseCacheEntry>;
 
 class SemanticGraph;
 struct CompileRequest {
