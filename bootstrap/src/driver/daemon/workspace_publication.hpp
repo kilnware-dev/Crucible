@@ -49,7 +49,7 @@ public:
     bool restore(const std::string& target, const Message& state, const std::string& key,
         const std::filesystem::path& receipt_path, const std::filesystem::path& destination,
         const std::string& profile, const std::string& platform, Coordinator& coordinator,
-        PublishedBuilds& published) {
+        PublishedBuilds& published, bool defer_publication = false) {
         if (attempted_revision(target, state)) return false;
         attempted.insert_or_assign(target, state.fields[1]);
         auto restored = PersistentBuilds::load(receipt_path, key, destination);
@@ -57,8 +57,9 @@ public:
             restored->companions, restored->output_hashes)) return false;
         auto ready = coordinator.handle({0, {"artifact", target}});
         if (ready.fields[0] != "0" || ready.fields[5].empty()) return false;
+        if (defer_publication) return true;
         auto private_artifact = from_utf8(ready.fields[5]);
-        PublishedBuilds::Publication receipt{ready.fields[1], profile, platform, {{private_artifact, destination}}};
+        PublishedBuilds::Publication receipt{ready.fields[1], profile, platform, {{private_artifact, destination}}, {}, destination};
         for (const auto& companion : restored->companions)
             receipt.files.emplace_back(private_artifact.parent_path() / companion.filename(), companion);
         published.record(target, std::move(receipt));
@@ -72,7 +73,7 @@ public:
         if (!receipt) return;
         std::vector<std::filesystem::path> companions, sources{from_utf8(state.fields[5])};
         for (const auto& [source, destination] : publication.files) {
-            if (destination == primary) continue;
+            if (source == sources.front()) continue;
             sources.push_back(source); companions.push_back(destination);
         }
         (void)PersistentBuilds::store(receipt_path, key, *receipt, primary, companions, sources);

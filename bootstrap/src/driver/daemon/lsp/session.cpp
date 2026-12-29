@@ -27,7 +27,7 @@ void log_lsp(std::ostream& output, Parts&&... parts) {
 int run_language_server(const std::filesystem::path& file, Manifest& manifest,
     std::string& selected, std::string& profile, std::string& platform, const core::DiagnosticOptions& options,
     Connection& connection, std::stop_token stop, std::mutex& workspace_mutex,
-    std::atomic_uint& pending_editor_inputs, EditorInspectionStore* inspection,
+    std::atomic_uint& pending_editor_inputs, EditorInspectionStore* inspection, EditorResidentCache& resident_cache,
     std::optional<std::string>& manifest_snapshot,
     std::map<std::string, std::map<std::filesystem::path, std::uint64_t>>& versions,
     std::function<void(const std::string&)>& target_opened, std::function<void()>& configuration_changed,
@@ -37,6 +37,10 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
     const std::function<void(const std::string&)>& open,
     const std::function<std::filesystem::path(const std::string&, const Message&)>& publish,
     const std::function<std::filesystem::path(const std::string&)>& artifact_destination,
+    const std::function<std::filesystem::path(const std::string&, const Message&)>& published_output,
+    const std::function<LaunchObservation(const std::string&)>& observe_launch,
+    const std::function<LaunchImage(const std::string&, const std::string&, const std::filesystem::path&)>& acquire_launch,
+    const std::function<bool(const std::string&)>& release_launch,
     const std::function<bool(const std::string&, const Message&)>& publication_current,
     const std::function<bool(const std::string&)>& library_target,
     const std::function<void()>& refresh_order, const std::function<std::vector<std::string>(const std::string&, bool)>& dependency_order,
@@ -117,6 +121,8 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
         bool refresh{};
         bool push_tokens{};
         std::string target, profile, platform;
+        std::optional<std::string> manifest;
+        std::vector<std::string> supplemental_targets;
         std::vector<std::unique_ptr<CompilationSession>> other_sessions;
         std::vector<CompilationResult> other_results;
         bool full_workspace{};
@@ -126,8 +132,8 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
         bool refactor() const { return method == "textDocument/prepareRename" || method == "textDocument/rename"; }
     };
     std::map<std::string, frontend::LexicalCache> lexical_cache;
-    frontend::SourceFileTable::LexicalCaches compiler_lexical_cache;
-    ParseCache compiler_parse_cache;
+    auto& compiler_lexical_cache = resident_cache.lexical;
+    auto& compiler_parse_cache = resident_cache.parsing;
     std::mutex analysis_mutex;
     std::condition_variable analysis_ready;
     std::optional<Analysis> pending;
@@ -410,10 +416,14 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
         // source membership, never a guess based on a filename.
         std::sort(candidates.begin(), candidates.end(), std::greater<>());
         std::vector<std::unique_ptr<CompilationSession>> other_sessions;
-        for (const auto& [score, name] : candidates)
+        std::vector<std::string> supplemental_targets;
+        for (const auto& [score, name] : candidates) {
+            supplemental_targets.push_back(name);
             other_sessions.push_back(coordinator.editor_session(name));
+        }
         std::lock_guard lock(analysis_mutex);
-        pending = Analysis {std::move(session), documents, generation, refresh_supported, visual_studio_tokens, selected, profile, platform,
+        pending = Analysis {std::move(session), documents, generation, refresh_supported, visual_studio_tokens,
+                            selected, profile, platform, manifest_snapshot, std::move(supplemental_targets),
                             std::move(other_sessions), {}, full_workspace};
         if (inspection) { inspection->pending(inspection_epoch, generation); }
         scheduled_full = full_workspace;
@@ -480,33 +490,53 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
             auto token = cancellation.get_token();
             lock.unlock();
             CompilationResult result;
+            bool reused_editor_snapshot = false;
+            const auto analysis_start = Clock::now();
             try {
-                const CompileRequest compile_request {.diagnostics = options, .cancellation = token,
-                    .validate_intermediate = true, .semantic_highlighting = true,
-                    .lexical_caches = &compiler_lexical_cache, .parse_cache = &compiler_parse_cache};
-                job.other_results.clear();
-                result = job.session->compile(compile_request);
-                std::set<std::filesystem::path> missing;
-                for (const auto& [uri, doc] : job.documents) {
-                    auto path = path_field(lsp::uri_path(uri));
-                    if (!result.direct_semantic.contains(path)) missing.insert(std::move(path));
-                }
-                for (auto& session : job.other_sessions) {
-                    if ((!job.full_workspace && missing.empty()) || token.stop_requested()) break;
-                    CompilationResult other;
-                    try { other = session->compile(compile_request); }
-                    catch (const std::exception& e) {
-                        log_lsp(std::cerr, "[LSP] Supplemental target analysis failed: ", e.what());
-                        if (job.full_workspace) job.other_results.push_back(CompilationResult{});
-                        continue;
+                if (auto& saved = resident_cache.retained; saved && saved->target == job.target &&
+                    saved->profile == job.profile && saved->platform == job.platform &&
+                    saved->manifest && saved->manifest == job.manifest && saved->full_workspace == job.full_workspace &&
+                    saved->supplemental_targets == job.supplemental_targets &&
+                    saved->documents.size() == job.documents.size() &&
+                    std::all_of(job.documents.begin(), job.documents.end(), [&](const auto& item) {
+                        auto found = saved->documents.find(item.first);
+                        return found != saved->documents.end() && found->second == item.second.text;
+                    }) && current_inputs(saved->primary.inputs, token)) {
+                    // Exact editor content and exact on-disk input snapshots
+                    // are required. Reuse semantic/navigation ownership, but
+                    // publish against the new connection's document versions.
+                    result = std::move(saved->primary);
+                    job.other_results = std::move(saved->supplemental);
+                    saved.reset();
+                    reused_editor_snapshot = true;
+                } else {
+                    const CompileRequest compile_request {.diagnostics = options, .cancellation = token,
+                        .validate_intermediate = true, .semantic_highlighting = true,
+                        .lexical_caches = &compiler_lexical_cache, .parse_cache = &compiler_parse_cache};
+                    job.other_results.clear();
+                    result = job.session->compile(compile_request);
+                    std::set<std::filesystem::path> missing;
+                    for (const auto& [uri, doc] : job.documents) {
+                        auto path = path_field(lsp::uri_path(uri));
+                        if (!result.direct_semantic.contains(path)) missing.insert(std::move(path));
                     }
-                    // Cache validity also depends on the supplemental target's
-                    // sources, including when an include is added on disk.
-                    result.inputs.insert(result.inputs.end(), other.inputs.begin(), other.inputs.end());
-                    bool useful = false;
-                    for (const auto& path : other.direct_semantic)
-                        if (missing.erase(path)) useful = true;
-                    if (useful || job.full_workspace) job.other_results.push_back(std::move(other));
+                    for (auto& session : job.other_sessions) {
+                        if ((!job.full_workspace && missing.empty()) || token.stop_requested()) break;
+                        CompilationResult other;
+                        try { other = session->compile(compile_request); }
+                        catch (const std::exception& e) {
+                            log_lsp(std::cerr, "[LSP] Supplemental target analysis failed: ", e.what());
+                            if (job.full_workspace) job.other_results.push_back(CompilationResult{});
+                            continue;
+                        }
+                        // Cache validity also depends on the supplemental target's
+                        // sources, including when an include is added on disk.
+                        result.inputs.insert(result.inputs.end(), other.inputs.begin(), other.inputs.end());
+                        bool useful = false;
+                        for (const auto& path : other.direct_semantic)
+                            if (missing.erase(path)) useful = true;
+                        if (useful || job.full_workspace) job.other_results.push_back(std::move(other));
+                    }
                 }
             } catch (const std::exception& e) { result.message = e.what(); }
             const bool inputs_current = !token.stop_requested() && current_inputs(result.inputs, token);
@@ -538,9 +568,10 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
             next_disk_poll = Clock::now() + disk_poll_interval;
             if (!current->documents.empty()) {
                 log_lsp(std::cout, "[LSP] ", current->target, " editor analysis ",
-                    cached->status == CompilationStatus::success ? "succeeded" : "failed",
+                    reused_editor_snapshot ? "reused exact resident snapshot" :
+                        (cached->status == CompilationStatus::success ? "succeeded" : "failed"),
                     " (revision ", current->revision, ", ", current->documents.size(),
-                    " open files, ", std::chrono::duration_cast<std::chrono::milliseconds>(cached->timings.total).count(),
+                    " open files, ", std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - analysis_start).count(),
                     " ms)");
             }
             try {
@@ -575,13 +606,35 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
         std::condition_variable& ready;
         std::stop_source& cancellation;
         bool& stopping;
+        std::function<void()> retain;
         ~WorkerGuard() {
             { std::lock_guard lock(mutex); stopping = true; cancellation.request_stop(); }
             ready.notify_all();
             worker.request_stop();
             worker.join();
+            try { retain(); } catch (...) { /* A reuse cache is optional. */ }
         }
-    } guard {worker, analysis_mutex, analysis_ready, cancellation, stopping};
+    } guard {worker, analysis_mutex, analysis_ready, cancellation, stopping, [&] {
+        if (!current || !cached || current->documents.empty() ||
+            cached->status != CompilationStatus::success || cached->external_work_deferred || cached->inputs.empty() ||
+            std::any_of(current->other_results.begin(), current->other_results.end(), [](const auto& other) {
+                return other.status != CompilationStatus::success || other.external_work_deferred || other.inputs.empty();
+            })) return;
+        for (const auto& [uri, doc] : current->documents) {
+            const auto path = path_field(lsp::uri_path(uri));
+            if (!cached->direct_semantic.contains(path) &&
+                std::none_of(current->other_results.begin(), current->other_results.end(), [&](const auto& other) {
+                    return other.direct_semantic.contains(path);
+                })) return;
+        }
+        EditorResidentCache::Snapshot snapshot;
+        snapshot.target = current->target; snapshot.profile = current->profile; snapshot.platform = current->platform;
+        snapshot.manifest = current->manifest; snapshot.supplemental_targets = std::move(current->supplemental_targets);
+        snapshot.full_workspace = current->full_workspace;
+        for (auto& [uri, doc] : current->documents) snapshot.documents.emplace(uri, std::move(doc.text));
+        snapshot.primary = std::move(*cached); snapshot.supplemental = std::move(current->other_results);
+        resident_cache.retained = std::move(snapshot);
+    }};
     std::string configuration_error;
     std::uint64_t configuration_generation{};
     std::uint64_t configuration_snapshot_revision{};
@@ -595,17 +648,18 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
         for (const auto& [name, target] : manifest.targets) result["targets"].push_back(name);
         for (const auto& [name, value] : manifest.profiles) result["profiles"].push_back(name);
         for (const auto& [name, value] : manifest.platforms) result["platforms"].push_back(name);
-        // Return the launch destination with the acknowledged configuration,
-        // not an existence-dependent snapshot. Run/F5 may use these immutable
-        // fields even while the next build or editor analysis is running.
+        // A configuration snapshot is not a launch authorization. Only an
+        // exact build-revision lease can be passed to a delayed launcher.
+        result["launchRequiresLease"] = true;
         result["launchArtifact"] = "";
+        result["launchOutputDirectory"] = "";
         result["launchWorkingDirectory"] = "";
         result["launchRunnable"] = false;
         if (configuration_error.empty() && manifest.targets.contains(selected)) {
             const auto& target = manifest.targets.at(selected);
             if (target.kind == backend::ArtifactKind::executable) {
                 try {
-                    result["launchArtifact"] = path_text(std::filesystem::absolute(artifact_destination(selected)).lexically_normal());
+                    result["launchOutputDirectory"] = path_text(std::filesystem::absolute(artifact_destination(selected).parent_path()).lexically_normal());
                     result["launchWorkingDirectory"] = path_text(std::filesystem::absolute(target.manifest_file.parent_path()).lexically_normal());
                     result["launchRunnable"] = true;
                 } catch (const std::exception& e) {
@@ -687,55 +741,80 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
     struct PendingLaunch {
         Json id;
         std::string target, profile, platform, revision;
-        std::uint64_t configuration{};
+        std::uint64_t configuration{}, input_epoch{};
+        std::map<std::string, std::string> prerequisites;
+        bool waiting_prerequisites{};
+    };
+    std::map<std::string, std::uint64_t> launch_input_epochs;
+    const auto notify_launch_save = [&](const std::filesystem::path& path) {
+        std::map<std::string, std::string> before;
+        for (const auto& [target, unused] : active)
+            before.emplace(target, coordinator.launch_state(target).revision);
+        auto owners = coordinator.notify_saved_document(path);
+        for (const auto& target : owners)
+            if (before[target] != coordinator.launch_state(target).revision)
+                ++launch_input_epochs[target];
+        return owners;
     };
     std::vector<PendingLaunch> pending_launches;
     using LaunchPhase = Coordinator::LaunchState::Phase;
-    const auto launch_result = [&](const PendingLaunch& launch, bool awaited, bool allow, std::string message = {}) {
+    const auto launch_result = [&](const PendingLaunch& launch, bool awaited, LaunchImage image = {}, std::string message = {}) {
         const auto definition = manifest.targets.find(launch.target);
         const bool runnable = definition != manifest.targets.end() &&
             definition->second.kind == backend::ArtifactKind::executable;
-        auto executable = runnable && allow ? artifact_destination(launch.target) : std::filesystem::path{};
-        const bool exists = runnable && allow && std::filesystem::is_regular_file(executable);
+        const bool exists = runnable && !image.executable.empty() && !image.lease.empty();
         if (message.empty()) message = !runnable ? "The selected target is not a runnable executable."
-            : exists ? "Launching the existing executable." : "No built executable for the selected target, profile and platform. Build it first.";
+            : exists ? "Launching the exact published executable." : "No ready executable for the selected target, profile and platform. Build it first.";
         return Json{{"success", exists}, {"runnable", runnable},
-            {"executable", exists ? path_text(executable) : std::string{}},
+            {"executable", exists ? path_text(image.executable) : std::string{}},
+            {"launchLease", exists ? std::move(image.lease) : std::string{}},
             {"workingDirectory", definition == manifest.targets.end() ? std::string{} : path_text(definition->second.manifest_file.parent_path())},
             {"target", launch.target}, {"profile", launch.profile}, {"platform", launch.platform},
             {"awaitedBuild", awaited}, {"buildRevision", launch.revision}, {"message", std::move(message)}};
     };
-    const auto reply_launch = [&](const PendingLaunch& launch, bool allow, std::string message = {}) {
+    const auto reply_launch = [&](const PendingLaunch& launch, LaunchImage image = {}, std::string message = {}) {
         transport.send({{"jsonrpc", "2.0"}, {"id", launch.id},
-            {"result", launch_result(launch, true, allow, std::move(message))}});
+            {"result", launch_result(launch, true, std::move(image), std::move(message))}});
     };
     cancel_launches = [&](std::string message) {
-        for (const auto& launch : pending_launches) reply_launch(launch, false, message);
+        for (const auto& launch : pending_launches) reply_launch(launch, {}, message);
         pending_launches.clear();
     };
     const auto advance_launches = [&] {
         if (shutdown || pending_launches.empty()) return;
         for (auto it = pending_launches.begin(); it != pending_launches.end();) {
-            const auto& launch = *it;
+            auto& launch = *it;
             try {
                 if (launch.configuration != configuration_generation || launch.target != selected ||
-                    launch.profile != profile || launch.platform != platform || !configuration_error.empty()) {
-                    reply_launch(launch, false, "Run configuration changed");
+                    launch.profile != profile || launch.platform != platform ||
+                    launch.input_epoch != launch_input_epochs[launch.target] || !configuration_error.empty()) {
+                    reply_launch(launch, {}, "Run configuration changed");
                 } else {
-                    const auto state = coordinator.launch_state(launch.target);
-                    if (state.phase == LaunchPhase::failed) {
-                        reply_launch(launch, false, state.message.empty() ? "Automatic build failed." : state.message);
-                    } else if (state.revision != launch.revision || state.phase == LaunchPhase::cancelled ||
-                               state.phase == LaunchPhase::idle) {
-                        reply_launch(launch, false, "Automatic build superseded or cancelled.");
-                    } else if (state.phase == LaunchPhase::pending) {
+                    const auto observed = observe_launch(launch.target);
+                    const auto& state = observed.state;
+                    if (observed.prerequisites != launch.prerequisites) {
+                        reply_launch(launch, {}, "Required build superseded or cancelled.");
+                    } else if (!observed.failure.empty()) {
+                        reply_launch(launch, {}, observed.failure);
+                    } else if (observed.waiting_prerequisites) {
                         ++it; continue;
                     } else {
-                        // Only the captured automatic publication may satisfy
-                        // this Run; never fall back to an older executable.
-                        Message published{0, {"0", state.revision, "ready", "", "", path_text(state.artifact)}};
-                        if (!publication_current(launch.target, published)) { ++it; continue; }
-                        reply_launch(launch, true);
+                        if (launch.waiting_prerequisites) {
+                            launch.revision = state.revision;
+                            launch.waiting_prerequisites = false;
+                        }
+                        if (state.revision != launch.revision || state.phase == LaunchPhase::cancelled ||
+                            state.phase == LaunchPhase::idle) {
+                            reply_launch(launch, {}, "Build superseded or cancelled.");
+                        } else if (state.phase == LaunchPhase::failed) {
+                            reply_launch(launch, {}, state.message.empty() ? "Build failed." : state.message);
+                        } else if (state.phase == LaunchPhase::pending) {
+                            ++it; continue;
+                        } else {
+                            auto image = acquire_launch(launch.target, launch.revision, state.artifact);
+                            if (image.executable.empty()) { ++it; continue; }
+                            reply_launch(launch, std::move(image));
+                        }
                     }
                 }
             } catch (const std::exception& e) { error_reply(launch.id, -32603, e.what()); }
@@ -754,7 +833,10 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
         const auto definition = manifest.targets.find(target);
         const auto working = definition == manifest.targets.end()
             ? manifest.file.parent_path() : definition->second.manifest_file.parent_path();
-        transport.notify("cinnabar/saveBuild", {{"success", success},
+        const auto elapsed = pending_save.contains(target) ?
+            std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() -
+                (pending_save.at(target).due - 50ms)).count() / 1000.0 : 0.0;
+        transport.notify("cinnabar/saveBuild", {{"success", success}, {"serverElapsedMs", elapsed},
             {"runnable", success && definition != manifest.targets.end() &&
                 definition->second.kind == backend::ArtifactKind::executable},
             {"executable", path_text(output)}, {"workingDirectory", path_text(working)},
@@ -790,7 +872,7 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                     } else if (state.fields[2] == "ready" && !state.fields[5].empty() &&
                                publication_current(target, state)) {
                         auto diagnostics = coordinator.build_diagnostics(target, state.fields[1]);
-                        save_result(target, true, state.fields[4], std::move(diagnostics), artifact_destination(target));
+                        save_result(target, true, state.fields[4], std::move(diagnostics), published_output(target, state));
                     } else if (state.fields[2] == "cancelled") {
                         save_result(target, false, "Saved build cancelled", {});
                     } else if (now >= watch.deadline) {
@@ -854,7 +936,7 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                         dependency_order(build.target, false) == build.order &&
                         publication_current(target, state) &&
                         pending_editor_inputs.load(std::memory_order_acquire) == 0) {
-                        const auto output = artifact_destination(target);
+                        const auto output = published_output(target, state);
                         Json result = {{"success", true}, {"executable", path_text(output)},
                             {"runnable", manifest.targets.at(target).kind == backend::ArtifactKind::executable},
                             {"workingDirectory", path_text(manifest.targets.at(target).manifest_file.parent_path())},
@@ -979,8 +1061,8 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
             for (const auto& [uri, doc] : documents) update_target(name, uri, doc, false);
         };
         build_progress = [&] {
-            advance_launches();
             advance_build();
+            advance_launches();
             publish_builds();
             advance_saves();
         };
@@ -1223,13 +1305,14 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                     if (method == "textDocument/didSave") {
                         const auto path = path_field(lsp::uri_path(params.at("textDocument").at("uri").get<std::string>()));
                         const auto now = Clock::now();
-                        for (const auto& target : coordinator.notify_saved_document(path))
+                        for (const auto& target : notify_launch_save(path)) {
                             pending_save.insert_or_assign(target, SaveWatch{configuration_generation, now + 50ms, now + 180s});
+                        }
                     } else for (const auto& change : params.value("changes", Json::array())) {
                         const auto path = path_field(lsp::uri_path(change.at("uri").get<std::string>()));
                         // Filesystem changes affect disk scheduling, not save
                         // notifications addressed to explicit editor saves.
-                        coordinator.notify_saved_document(path);
+                        (void)notify_launch_save(path);
                     }
                 }
             } else if (method == "cinnabar/configurations") {
@@ -1243,27 +1326,48 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                 reload_configuration(read_manifest(file), next_target, next_profile, next_platform);
                 result = configurations();
             } else if (method == "cinnabar/launchArtifact") {
-                // Run observes the existing scheduler. An idle target
-                // launches its published artifact; a pending saved-disk
-                // build is awaited without scheduling or polling anything.
+                // Capture the existing revision; no pipeline is triggered by
+                // Run. A superseding save or failed build cannot select the
+                // canonical output from an older revision.
                 if (!message->contains("id")) continue;
                 if (!configuration_error.empty()) throw std::runtime_error(configuration_error);
-                PendingLaunch launch{message->at("id"), selected, profile, platform, {}, configuration_generation};
+                PendingLaunch launch{message->at("id"), selected, profile, platform, {}, configuration_generation,
+                    launch_input_epochs[selected], {}, false};
                 if (params.value("target", selected) != selected ||
                     params.value("profile", profile) != profile || params.value("platform", platform) != platform) {
-                    result = launch_result(launch, false, false, "Run configuration changed");
+                    result = launch_result(launch, false, {}, "Run configuration changed");
                 } else if (manifest.targets.at(selected).kind != backend::ArtifactKind::executable) {
-                    result = launch_result(launch, false, false);
+                    result = launch_result(launch, false);
                 } else {
-                    const auto state = coordinator.launch_state(selected);
+                    const auto observed = observe_launch(selected);
+                    const auto& state = observed.state;
                     launch.revision = state.revision;
-                    if (state.phase == LaunchPhase::pending) {
+                    launch.prerequisites = observed.prerequisites;
+                    launch.waiting_prerequisites = observed.waiting_prerequisites;
+                    if (!observed.failure.empty()) {
+                        result = launch_result(launch, false, {}, observed.failure);
+                        if (message->contains("id")) transport.send({{"jsonrpc", "2.0"}, {"id", message->at("id")}, {"result", result}});
+                        continue;
+                    }
+                    LaunchImage image;
+                    if (!observed.waiting_prerequisites && state.phase == LaunchPhase::succeeded)
+                        image = acquire_launch(selected, state.revision, state.artifact);
+                    if (observed.waiting_prerequisites || state.phase == LaunchPhase::pending ||
+                        (state.phase == LaunchPhase::succeeded && image.executable.empty())) {
                         if (pending_launches.size() >= 64) throw std::runtime_error("Too many pending Run requests");
                         pending_launches.push_back(std::move(launch));
                         continue;
                     }
-                    result = launch_result(launch, false, true);
+                    if (state.phase == LaunchPhase::failed)
+                        result = launch_result(launch, false, {}, state.message.empty() ? "Build failed." : state.message);
+                    else if (state.phase == LaunchPhase::cancelled)
+                        result = launch_result(launch, false, {}, "Build cancelled.");
+                    else
+                        result = launch_result(launch, false, std::move(image));
                 }
+            } else if (method == "cinnabar/releaseLaunch") {
+                const auto lease = params.value("lease", std::string{});
+                result = {{"released", !lease.empty() && release_launch(lease)}};
             } else if (method == "cinnabar/build") {
                 reload_if_changed();
                 if (!configuration_error.empty()) throw std::runtime_error(configuration_error);

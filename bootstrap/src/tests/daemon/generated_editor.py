@@ -149,7 +149,8 @@ with tempfile.TemporaryDirectory(prefix='generated-editor-') as directory:
                 initial = response(11)
                 assert not initial['error'] and initial['target'] == 'triangle'
                 assert initial['profile'] == 'debug' and initial['platform'] == 'host'
-                assert initial['launchRunnable'] and pathlib.Path(initial['launchArtifact']) == executable
+                assert initial['launchRunnable'] and initial['launchRequiresLease'] and not initial['launchArtifact']
+                assert pathlib.Path(initial['launchOutputDirectory']) == executable.parent
                 assert pathlib.Path(initial['launchWorkingDirectory']) == root
                 send('textDocument/didOpen', {'textDocument': {'uri':main.as_uri(), 'languageId':'cinnabar',
                      'version':1, 'text':main_text}})

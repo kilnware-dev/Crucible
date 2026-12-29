@@ -1,3 +1,4 @@
+#include "driver/daemon/executable_generations.hpp"
 #include "driver/daemon/detail.hpp"
 #include "backend/llvm/native_cache.hpp"
 #include "driver/session/semantic_graph.hpp"
@@ -242,6 +243,8 @@ class Coordinator::Impl {
         // Preserve the actual filename: Windows import libraries encode DLL names.
         auto candidate = candidate_dir / ((p.settings.target.debug && !p.target_name.empty() ? p.target_name : "artifact")+artifact_extension(p.kind, p.settings.target.triple));
         if (frontend::library::is_library(p.kind) || p.kind == backend::ArtifactKind::library_interface)candidate = candidate_dir / (p.settings.library_name + artifact_extension(p.kind, p.settings.target.triple));
+        if (workspace_builds && p.kind == backend::ArtifactKind::executable)
+            candidate = candidate_dir / executable_generation_name(random_id(), artifact_extension(p.kind, p.settings.target.triple));
         struct CandidateCleanup {
             std::filesystem::path path;
             ~CandidateCleanup() { if (!path.empty()) { std::error_code ec; std::filesystem::remove_all(path, ec); } }
@@ -465,7 +468,7 @@ public:
         const auto& p = *found->second;
         LaunchState result;
         result.revision = std::to_string(p.revision);
-        if (!workspace_builds || p.editing_snapshot || p.check_only) return result;
+        if (!workspace_builds || p.check_only) return result;
         if (p.cancelled) result.phase = LaunchState::Phase::cancelled;
         else if (p.pending) result.phase = LaunchState::Phase::pending;
         else if (p.last_build) {

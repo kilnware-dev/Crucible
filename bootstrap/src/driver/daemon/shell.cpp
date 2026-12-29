@@ -43,7 +43,8 @@ void publish_artifact(const std::filesystem::path& source, const std::filesystem
         std::filesystem::copy_file(source, temp);
 #ifdef _WIN32
         if (!MoveFileExW(temp.c_str(), destination.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-            throw std::runtime_error("could not publish build output (it may be in use)");
+            throw std::system_error(static_cast<int>(GetLastError()), std::system_category(),
+                "could not publish build output (it may be in use)");
 #else
         std::filesystem::rename(temp, destination);
 #endif
@@ -115,6 +116,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
     std::mutex mutex;
     std::atomic_uint pending_editor_inputs{};
     EditorInspectionStore inspection;
+    EditorResidentCache editor_cache;
     bool inline_running = false;
     std::ostringstream deferred;
     std::map<std::string, std::string> active; // last announced ready revision
@@ -128,6 +130,12 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         if (configuration_changed) configuration_changed();
     };
     PublishedBuilds publications;
+#ifdef _WIN32
+    struct ConsoleLeases {
+        std::map<std::string, HANDLE> processes;
+        ~ConsoleLeases() { for (const auto& [lease, process] : processes) CloseHandle(process); }
+    } console_leases;
+#endif
     WorkspacePublicationCache persistent(workspace_builds, installed_provider, incremental_native);
     const auto request = [&](std::vector<std::string> fields) {
         const auto command = fields.front();
@@ -244,6 +252,8 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
             return std::optional<std::string>{};
         return persistent.key(manifest_snapshot, manifest.file, profile, platform, target);
     };
+    std::function<LaunchObservation(const std::string&)> observe_dependencies;
+    std::map<std::string, std::map<std::string, std::string>> published_dependency_fences;
     const auto publish = [&](const std::string& target, const Message& result)->std::filesystem::path{
         if (result.fields[0] != "0" || result.fields[5].empty())return {};
         auto source = from_utf8(result.fields[5]);
@@ -251,49 +261,115 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         if (publications.publication_current(target, result.fields[1],
             profile, platform, source)) {
             terminal.target_state(target, "ready");
-            return destination;
+            return publications.find(target, result.fields[1], profile, platform)->output;
         }
-        publications.forget(target);
-        PublishedBuilds::Publication receipt {result.fields[1], profile, platform, {}};
+        PublishedBuilds::Publication receipt {result.fields[1], profile, platform, {}, {}, destination};
         const auto publish_file = [&](const std::filesystem::path& input, const std::filesystem::path& output) {
             publish_artifact(input, output);
             receipt.files.emplace_back(input, output);
         };
         const auto kind = manifest.targets.at(target).kind;
         const auto triple = core::resolve_target_triple(manifest.platforms.at(platform).triple);
-        if (manifest.profile_debug.contains(profile) && manifest.profile_debug.at(profile) &&
+        const bool debug_pdb = manifest.profile_debug.contains(profile) && manifest.profile_debug.at(profile) &&
             triple.isWindowsMSVCEnvironment() &&
-            (kind == backend::ArtifactKind::executable || kind == backend::ArtifactKind::shared_library)) {
-            auto pdb = source; pdb += ".pdb";
-            auto published_pdb = destination; published_pdb += ".pdb";
-            if (!std::filesystem::is_regular_file(pdb) || pdb.filename() != published_pdb.filename())
-                throw std::runtime_error("missing or mismatched debug PDB for artifact");
-            publish_file(pdb, safe_output(published_pdb));
+            (kind == backend::ArtifactKind::executable || kind == backend::ArtifactKind::shared_library);
+        const bool generation = workspace_builds && kind == backend::ArtifactKind::executable;
+        std::filesystem::path private_pdb;
+        if (debug_pdb) {
+            private_pdb = source; private_pdb += ".pdb";
+            if (generation && !std::filesystem::is_regular_file(private_pdb)) {
+                // A verified persistent restore copies the canonical primary
+                // under its canonical name, but keeps the generation PDB's
+                // original basename (the one recorded in the executable).
+                private_pdb.clear();
+                for (const auto& entry : std::filesystem::directory_iterator(source.parent_path())) {
+                    if (entry.is_regular_file() && entry.path().extension() == ".pdb" &&
+                        executable_generation_file(entry.path())) {
+                        if (!private_pdb.empty()) throw std::runtime_error("ambiguous restored debug PDB");
+                        private_pdb = entry.path();
+                    }
+                }
+            }
+            if (!std::filesystem::is_regular_file(private_pdb))
+                throw std::runtime_error("missing debug PDB for artifact");
         }
-        publish_file(source, destination);
+        struct UnpublishedImage {
+            PublishedBuilds& publications;
+            std::filesystem::path path;
+            ~UnpublishedImage() { if (!path.empty()) publications.discard_image(path); }
+        } rollback{publications, {}};
+        if (generation) {
+            auto reused = publications.reuse_image(target, profile, platform, source, private_pdb);
+            auto image = reused ? *reused : publications.create_image(source, destination, private_pdb);
+            if (!reused) rollback.path = image.executable;
+            receipt.generation = safe_output(image.executable);
+            if (!image.symbol.empty()) receipt.files.emplace_back(private_pdb, safe_output(image.symbol));
+            receipt.files.emplace_back(source, receipt.generation);
+            try {
+                // The normal product remains visible for callers outside the
+                // workspace. It is not the path handed to a delayed launcher.
+                publish_artifact(source, destination);
+                publications.mirrored(destination, image.symbol);
+#ifdef _WIN32
+            } catch (const std::system_error& error) {
+                if (error.code().category() != std::system_category() ||
+                    (error.code().value() != ERROR_SHARING_VIOLATION && error.code().value() != ERROR_LOCK_VIOLATION &&
+                     error.code().value() != ERROR_ACCESS_DENIED && error.code().value() != ERROR_USER_MAPPED_FILE))
+                    throw;
+                receipt.output = receipt.generation;
+                std::cout << "[crucible] Canonical executable is in use; published exact generation instead: "
+                          << path_text(receipt.generation) << '\n';
+#else
+            } catch (...) { throw;
+#endif
+            }
+        } else {
+            if (debug_pdb) {
+                auto published_pdb = destination; published_pdb += ".pdb";
+                if (private_pdb.filename() != published_pdb.filename())
+                    throw std::runtime_error("mismatched debug PDB for artifact");
+                publish_file(private_pdb, safe_output(published_pdb));
+            }
+            publish_file(source, destination);
+        }
         std::vector<std::filesystem::path> companions;
         for (const auto& entry:std::filesystem::directory_iterator(source.parent_path()))
-            if (entry.is_regular_file() && entry.path() != source) {
-                auto linked_pdb = source; linked_pdb += ".pdb";
-                if (manifest.profile_debug.contains(profile) && manifest.profile_debug.at(profile) &&
-                    triple.isWindowsMSVCEnvironment() && entry.path() == linked_pdb) continue;
+            if (entry.is_regular_file() && entry.path() != source && entry.path() != private_pdb)
                 companions.push_back(entry.path());
-            }
         std::stable_sort(companions.begin(), companions.end(), [](const auto& a, const auto& b) {
             return (a.extension() == ".cbi")<(b.extension() == ".cbi");
         });
         for (const auto& companion:companions)publish_file(companion, safe_output(destination.parent_path() / companion.filename()));
         try {
-            if (auto key = receipt_key(target))
-                persistent.store(target, result, *key, safe_output(WorkspacePublicationCache::receipt_path(destination)),
-                    destination, receipt, coordinator);
+            if (receipt.output == destination) {
+                if (auto key = receipt_key(target))
+                    persistent.store(target, result, *key, safe_output(WorkspacePublicationCache::receipt_path(destination)),
+                        destination, receipt, coordinator);
+            }
         } catch (const std::exception&) {
             // Receipt persistence is optional; the artifact is already public.
         }
+        const auto outcome = receipt.output;
         publications.record(target, std::move(receipt));
+        rollback.path.clear();
+        if (generation && observe_dependencies) {
+            const auto observed = observe_dependencies(target);
+            if (!observed.waiting_prerequisites && observed.failure.empty())
+                published_dependency_fences.insert_or_assign(target, observed.prerequisites);
+            else published_dependency_fences.erase(target);
+        }
         terminal.target_state(target, "ready");
-        return destination;
+        return outcome;
     };
+    const auto published_output = [&](const std::string& target, const Message& state) {
+        const auto* receipt = publications.find(target, state.fields[1], profile, platform);
+        return receipt ? receipt->output : std::filesystem::path{};
+    };
+    const auto acquire_launch = [&](const std::string& target, const std::string& revision,
+                                   const std::filesystem::path& artifact) {
+        return publications.acquire(target, revision, profile, platform, artifact);
+    };
+    const auto release_launch = [&](const std::string& lease) { return publications.release(lease); };
     const auto publication_current = [&](const std::string& target, const Message& state) {
         return publications.publication_current(target, state.fields[1],
             profile, platform, from_utf8(state.fields[5]));
@@ -323,6 +399,44 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
     };
     const auto refresh_order = [&] { graph.refresh(); };
     const auto dependency_order = [&](const std::string& target) { return graph.dependency_order(target); };
+    observe_dependencies = [&](const std::string& target) {
+        LaunchObservation result;
+        result.state = coordinator.launch_state(target);
+        using Phase = Coordinator::LaunchState::Phase;
+        try {
+            for (const auto& dependency : graph.dependency_order(target)) {
+                if (dependency == target || graph.source_contract(dependency)) continue;
+                const auto state = coordinator.launch_state(dependency);
+                result.prerequisites.emplace(dependency, state.revision);
+                if (state.phase == Phase::failed || state.phase == Phase::cancelled || state.phase == Phase::idle) {
+                    result.failure = "Required build is not ready: " + dependency;
+                    if (!state.message.empty()) result.failure += " (" + state.message + ")";
+                    break;
+                }
+                if (state.phase == Phase::pending ||
+                    !publications.publication_present(dependency, state.revision, profile, platform, state.artifact))
+                    result.waiting_prerequisites = true;
+            }
+        } catch (const std::exception& error) { result.failure = error.what(); }
+        return result;
+    };
+    const auto observe_launch = [&](const std::string& target) {
+        auto observed = observe_dependencies(target);
+        // No disk polling on an unchanged, ready graph. If a rebuilt library
+        // just became public before its consumer was rescheduled, observe
+        // that existing saved-input change now; do not queue a native build.
+        if (!observed.waiting_prerequisites && observed.failure.empty() &&
+            observed.state.phase == Coordinator::LaunchState::Phase::succeeded) {
+            const auto previous = published_dependency_fences.find(target);
+            if (previous == published_dependency_fences.end() || previous->second != observed.prerequisites) {
+                (void)request({"artifact", target});
+                observed.state = coordinator.launch_state(target);
+                if (observed.state.phase == Coordinator::LaunchState::Phase::succeeded)
+                    published_dependency_fences.insert_or_assign(target, observed.prerequisites);
+            }
+        }
+        return observed;
+    };
     // Explicit editor builds discover the complete native dependency
     // closure, including local libraries referenced through external CBIs.
     // Keep this graph separate from ordinary semantic/background discovery.
@@ -382,9 +496,10 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
             try {
                 if (auto connection = endpoint->accept(250ms)) {
                     run_language_server(file, manifest, selected, profile, platform,
-                        core::DiagnosticOptions{core::DiagnosticFormat::json}, *connection, stop, mutex, pending_editor_inputs, enable_mcp ? &inspection : nullptr, manifest_snapshot,
+                        core::DiagnosticOptions{core::DiagnosticFormat::json}, *connection, stop, mutex, pending_editor_inputs, enable_mcp ? &inspection : nullptr, editor_cache, manifest_snapshot,
                         versions, target_opened, configuration_changed, build_progress, coordinator, active,
-                        request, open, publish, artifact_destination, publication_current, library_target, refresh_order, lsp_dependency_order, true);
+                        request, open, publish, artifact_destination, published_output, observe_launch, acquire_launch, release_launch,
+                        publication_current, library_target, refresh_order, lsp_dependency_order, true);
                 }
             } catch (const std::exception& e) {
                 std::lock_guard lock(mutex);
@@ -408,6 +523,14 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
             {
                 std::lock_guard lock(mutex);
                 try {
+#ifdef _WIN32
+                    for (auto it = console_leases.processes.begin(); it != console_leases.processes.end();) {
+                        if (WaitForSingleObject(it->second, 0) != WAIT_OBJECT_0) { ++it; continue; }
+                        CloseHandle(it->second);
+                        publications.release(it->first);
+                        it = console_leases.processes.erase(it);
+                    }
+#endif
                     if (pending_editor_inputs.load(std::memory_order_acquire) == 0) {
                         refresh_order();
                         auto order = WorkspaceScheduler::order(graph, coordinator, active, selected);
@@ -432,7 +555,8 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                                             auto destination = artifact_destination(name);
                                             persistent.restore(name, state, *key,
                                                 safe_output(WorkspacePublicationCache::receipt_path(destination)),
-                                                destination, profile, platform, coordinator, publications);
+                                                destination, profile, platform, coordinator, publications,
+                                                manifest.targets.at(name).kind == backend::ArtifactKind::executable);
                                         }
                                     } catch (const std::exception&) {
                                         // Cache absence must never prevent an ordinary build.
@@ -514,6 +638,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         if (command.empty())continue;
         if (command == "exit" || command == "quit")break;
         std::filesystem::path run_path;
+        std::string run_lease;
         PrivateCheckImage check_image;
         bool inline_run = false, test_run = false, library_test_run = false, check_run = false;
         bool static_test_run = false;
@@ -601,8 +726,8 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                     std::cout << request({"stats", target}).fields[7] << std::flush;
                     continue;
                 }
-                // Ordinary Run selects the last published executable. It
-                // neither opens a closed target nor queues/publishes a build.
+                // Ordinary Run waits for the captured active build only.
+                // It never opens a closed target or queues/publishes a build.
                 if (command == "run") {
                     if (!manifest.targets.contains(target) ||
                         manifest.targets.at(target).kind != backend::ArtifactKind::executable)
@@ -611,12 +736,41 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                         throw std::runtime_error("test execution requires tests: true in the profile");
                     if (!core::native_target_matches(core::resolve_target_triple(manifest.platforms.at(platform).triple)))
                         throw std::runtime_error("cross-target execution is not supported");
-                    run_path = artifact_destination(target);
-                    if (!std::filesystem::is_regular_file(run_path)) {
-                        run_path.clear();
-                        throw std::runtime_error("no built executable; build the target first");
+                    const auto launch_profile = profile, launch_platform = platform;
+                    auto observation = observe_launch(target);
+                    const auto prerequisites = observation.prerequisites;
+                    auto revision = observation.state.revision;
+                    bool waiting_prerequisites = observation.waiting_prerequisites;
+                    const auto deadline = Clock::now() + 5min;
+                    for (;;) {
+                        observation = observe_launch(target);
+                        const auto& state = observation.state;
+                        using Phase = Coordinator::LaunchState::Phase;
+                        if (profile != launch_profile || platform != launch_platform ||
+                            observation.prerequisites != prerequisites || state.phase == Phase::cancelled)
+                            throw std::runtime_error("Run build superseded or cancelled");
+                        if (!observation.failure.empty()) throw std::runtime_error(observation.failure);
+                        if (!observation.waiting_prerequisites) {
+                            if (waiting_prerequisites) { revision = state.revision; waiting_prerequisites = false; }
+                            if (state.revision != revision) throw std::runtime_error("Run build superseded or cancelled");
+                            if (state.phase == Phase::failed)
+                                throw std::runtime_error(state.message.empty() ? "Run build failed" : state.message);
+                            if (state.phase == Phase::idle)
+                                throw std::runtime_error("no ready executable; build the target first");
+                            if (state.phase == Phase::succeeded) {
+                                auto image = acquire_launch(target, revision, state.artifact);
+                                if (!image.executable.empty()) {
+                                    run_path = std::move(image.executable);
+                                    run_lease = std::move(image.lease);
+                                    break;
+                                }
+                            }
+                        }
+                        if (Clock::now() >= deadline) throw std::runtime_error("Run build did not settle or publish");
+                        lock.unlock();
+                        std::this_thread::sleep_for(10ms);
+                        lock.lock();
                     }
-                    // Release the workspace lock before launch as for other runs.
                 } else {
                 open(target);
                 if (command == "build" || command == "await-build") {
@@ -679,7 +833,13 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                     if (!manifest_snapshot || capture_manifest(manifest) != manifest_snapshot)
                         throw std::runtime_error("manifest changed during check preparation");
                     active.at(target) = current.fields[1];
-                    run_path = library_test_run ? check_image.path : std::move(prepared.artifact);
+                    if (library_test_run) run_path = check_image.path;
+                    else {
+                        auto image = acquire_launch(target, current.fields[1], from_utf8(current.fields[5]));
+                        if (image.executable.empty()) throw std::runtime_error("no exact test executable");
+                        run_path = std::move(image.executable);
+                        run_lease = std::move(image.lease);
+                    }
                     check_launch_lock = std::move(lock);
                 } else {
                     if (command == "check")
@@ -705,8 +865,15 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         if (!run_path.empty()) {
 #ifdef _WIN32
             if (!inline_run) {
-                try { launch_console(run_path); }
-                catch (const std::exception& e) { std::lock_guard lock(mutex); std::cerr<<e.what() << '\n'; }
+                try {
+                    auto process = static_cast<HANDLE>(launch_console(run_path));
+                    std::lock_guard lock(mutex);
+                    console_leases.processes.emplace(run_lease, process);
+                } catch (const std::exception& e) {
+                    std::lock_guard lock(mutex);
+                    publications.release(run_lease); // process creation failed
+                    std::cerr<<e.what() << '\n';
+                }
                 continue;
             }
 #endif
@@ -724,6 +891,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                 auto code = library_test_run ? execute_library_tests(run_path, std::filesystem::absolute(file).parent_path(), started) :
                     test_run ? execute_tests(run_path, started) : execute(run_path);
                 finish();
+                if (!run_lease.empty()) publications.release(run_lease);
                 terminal.resume();
                 std::cout << "\n\n----------------------------------------\n[crucible] Process exited with code " << code << "\n";
                 if (check_run) std::cout << "[crucible] " << (code == 0 ? "Check passed" : "Check failed") << "\n";

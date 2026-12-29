@@ -280,6 +280,7 @@ if(BUILD_TESTING)
         src/tests/daemon/persistent_builds.cpp
         src/tests/daemon/editor_build.cpp
         src/tests/daemon/workspace_scheduler.cpp
+        src/tests/daemon/executable_generations.cpp
         src/tests/daemon/terminal_frame.cpp
         src/tests/lexer/cache.cpp
         src/tests/semantic/completion.cpp
@@ -370,6 +371,9 @@ if(BUILD_TESTING)
     add_test(NAME daemon_native_literal_identity COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/native_literal_identity.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_native_literal_identity PROPERTIES LABELS integration TIMEOUT 120)
+    add_test(NAME daemon_executable_generations COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/executable_generation_shell.py" $<TARGET_FILE:Crucible>)
+    set_tests_properties(daemon_executable_generations PROPERTIES LABELS integration TIMEOUT 90)
     add_test(NAME manifest_shell COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/manifest/shell.py" $<TARGET_FILE:Crucible> --native)
     add_test(NAME native_libraries COMMAND "${Python3_EXECUTABLE}" -E -u
