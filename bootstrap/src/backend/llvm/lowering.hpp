@@ -16,17 +16,37 @@
 #include <stop_token>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
+#include <span>
 
 namespace backend {
 
 llvm::CallingConv::ID calling_convention(const llvm::Module& module, std::string_view abi);
 
+// These maps index the immutable LLVM declaration/storage frontier. A
+// semantically certified body replay may keep them and replace only those
+// function bodies, never re-create class layouts or native signatures.
+struct RetainedLoweringState {
+    std::vector<llvm::GlobalVariable*> storage;
+    std::unordered_map<intermediate::PointerConstant, llvm::GlobalVariable*, intermediate::PointerConstant::Hash> pointer_literals;
+    std::unordered_map<intermediate::Function::ID, llvm::Function*, intermediate::Function::ID::Hash> functions;
+    std::unordered_map<intermediate::Class::ID, llvm::StructType*, intermediate::Class::ID::Hash> classes;
+    std::unordered_set<llvm::GlobalVariable*> literal_globals;
+};
+
+struct LoweredBodyReplay {
+    std::vector<const llvm::GlobalValue*> dirty;
+    bool stable_fragment_inputs{};
+};
+
 class llvm_lowerer {
 public:
     llvm_lowerer(const intermediate::Program& program, llvm::Module& module, llvm::LLVMContext& context,
-                 const IdentifierTable& identifiers);
+                 const IdentifierTable& identifiers, RetainedLoweringState* retained = nullptr);
 
     core::Result<void> lower(std::stop_token stop = {});
+    core::Result<LoweredBodyReplay> replay(std::span<const intermediate::Function::ID> dirty,
+        std::stop_token stop = {});
 
 private:
     const intermediate::Program& program;
@@ -41,10 +61,12 @@ private:
     void initialize_debug();
     void begin_debug_function(const intermediate::Function& function, llvm::Function& generated);
     void debug_location(llvm::IRBuilder<>& builder, SourceSpan span, SourceSpan owner);
-    std::vector<llvm::GlobalVariable*> storage;
-    std::unordered_map<intermediate::PointerConstant, llvm::GlobalVariable*, intermediate::PointerConstant::Hash> pointer_literals;
-    std::unordered_map<intermediate::Function::ID, llvm::Function*, intermediate::Function::ID::Hash> functions;
-    std::unordered_map<intermediate::Class::ID, llvm::StructType*, intermediate::Class::ID::Hash> classes;
+    RetainedLoweringState local_state;
+    RetainedLoweringState& state;
+    decltype(RetainedLoweringState::storage)& storage;
+    decltype(RetainedLoweringState::pointer_literals)& pointer_literals;
+    decltype(RetainedLoweringState::functions)& functions;
+    decltype(RetainedLoweringState::classes)& classes;
     std::unordered_map<intermediate::Function::BasicBlock::ID, llvm::BasicBlock*, intermediate::Function::BasicBlock::ID::Hash> blocks;
     std::unordered_map<intermediate::Value::ID, llvm::Value*, intermediate::Value::ID::Hash> values;
 
@@ -63,6 +85,7 @@ private:
 };
 
 core::Result<void> lower_to_llvm(const intermediate::Program& program, llvm::Module& module,
-                                 llvm::LLVMContext& context, const IdentifierTable& identifiers, std::stop_token stop = {});
+                                 llvm::LLVMContext& context, const IdentifierTable& identifiers, std::stop_token stop = {},
+                                 RetainedLoweringState* retained = nullptr);
 
 } // namespace backend

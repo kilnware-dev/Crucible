@@ -97,6 +97,7 @@ core::Result<llvm::Value*> llvm_lowerer::lower_instruction(const intermediate::F
             if (auto found = pointer_literals.find(literal); found != pointer_literals.end()) return found->second;
             auto* object = builder.CreateGlobalString(literal.code_units, "constant.string", 0, &module);
             pointer_literals.emplace(literal, object);
+            state.literal_globals.insert(object);
             return object;
         }
         const std::string_view spelling = instruction.string_literal;
@@ -126,9 +127,12 @@ core::Result<llvm::Value*> llvm_lowerer::lower_instruction(const intermediate::F
             auto* global = new llvm::GlobalVariable(module, data->getType(), true,
                 llvm::GlobalValue::PrivateLinkage, data, "wstring");
             global->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+            state.literal_globals.insert(global);
             return global;
         }
-        return builder.CreateGlobalString(value, "string", 0, &module);
+        auto* global = builder.CreateGlobalString(value, "string", 0, &module);
+        state.literal_globals.insert(global);
+        return global;
     }
 
     if (instruction.kind == intermediate::Function::Instruction::Kind::Parameter) {

@@ -194,6 +194,18 @@ struct NativeUnitDescription {
     }
 };
 
+// Keep direct native dependencies for unchanged retained definitions.
+// The semantic certificate must match the exact raw LLVM revision before
+// these pointer identities may be consulted. Records are immutable and
+// shared across revisions; removed/replaced definitions are never reused.
+struct NativeDefinitionDependencies {
+    std::vector<const llvm::GlobalValue*> references;
+    std::vector<const llvm::Function*> direct_calls;
+    bool leaf{};
+};
+using NativeDependencyScan = std::unordered_map<const llvm::GlobalValue*,
+    std::shared_ptr<const NativeDefinitionDependencies>>;
+
 // A plan is an exclusive, temporary view of the caller's unoptimized IR.
 // Executable-local linkage normalization is reversible. Keeping the caller's
 // module avoids cloning every function and global solely to partition it.
@@ -209,6 +221,7 @@ struct NativeUnitPlan {
     };
     llvm::Module* canonical{};
     std::vector<NativeUnitDescription> units;
+    NativeDependencyScan dependencies;
     std::vector<Rewrite> rewrites;
 
     explicit NativeUnitPlan(llvm::Module& module) : canonical(&module) {}
@@ -216,7 +229,7 @@ struct NativeUnitPlan {
     NativeUnitPlan& operator=(const NativeUnitPlan&) = delete;
     NativeUnitPlan(NativeUnitPlan&& other) noexcept :
         canonical(std::exchange(other.canonical, nullptr)), units(std::move(other.units)),
-        rewrites(std::move(other.rewrites)) {}
+        dependencies(std::move(other.dependencies)), rewrites(std::move(other.rewrites)) {}
     NativeUnitPlan& operator=(NativeUnitPlan&&) = delete;
 
     ~NativeUnitPlan() {
@@ -236,7 +249,9 @@ struct NativeUnitPlan {
 };
 
 inline std::optional<NativeUnitPlan> plan_native_units(
-    llvm::Module& module, std::stop_token stop = {}) {
+    llvm::Module& module, std::stop_token stop = {}, bool import_small_leaves = true,
+    const NativeDependencyScan* previous = nullptr,
+    const std::unordered_set<const llvm::GlobalValue*>& dirty = {}) {
     // This partitioner is exclusively for the host executable link. Strong
     // definitions in a main ELF or PE executable bind locally; DLL imports,
     // semantic interposition, unusual visibility and other formats are not
@@ -262,7 +277,6 @@ inline std::optional<NativeUnitPlan> plan_native_units(
     using Global = const llvm::GlobalValue*;
     std::unordered_map<Global, unsigned> owners;
     std::unordered_map<Global, size_t> canonical_order;
-    std::unordered_map<Global, std::vector<Global>> references;
     std::unordered_set<Global> leaves;
     std::array<std::unordered_set<Global>, native_unit_bucket_count> imports;
 
@@ -295,24 +309,40 @@ inline std::optional<NativeUnitPlan> plan_native_units(
         }
         const auto bucket = global.hasAppendingLinkage() ? 0u : native_unit_bucket(global.getName());
         owners.emplace(&global, bucket);
-        auto& refs = references[&global];
-        if (!native_unit_references(global, [&](Global value) { refs.push_back(value); }))
-            return std::nullopt;
-        if (const auto* function = llvm::dyn_cast<llvm::Function>(&global);
-            function && native_unit_leaf(*function)) leaves.insert(function);
+        std::shared_ptr<const NativeDefinitionDependencies> dependencies;
+        if (previous && !dirty.contains(&global)) {
+            const auto old = previous->find(&global);
+            if (old != previous->end()) dependencies = old->second;
+        }
+        if (!dependencies) {
+            auto record = std::make_shared<NativeDefinitionDependencies>();
+            if (!native_unit_references(global, [&](Global value) { record->references.push_back(value); }))
+                return std::nullopt;
+            if (const auto* function = llvm::dyn_cast<llvm::Function>(&global); import_small_leaves && function) {
+                record->leaf = record->references.empty() && native_unit_leaf(*function);
+                for (const auto& block : *function)
+                    for (const auto& instruction : block)
+                        if (const auto* call = llvm::dyn_cast<llvm::CallBase>(&instruction))
+                            if (const auto* callee = call->getCalledFunction())
+                                record->direct_calls.push_back(callee);
+            }
+            dependencies = std::move(record);
+        }
+        if (dependencies->leaf) leaves.insert(&global);
+        plan.dependencies.emplace(&global, std::move(dependencies));
     }
 
     // Keep appending lists and their direct referenced definitions in one
     // native object, preserving ctor ordering and llvm.used retention.
-    for (const auto& [global, refs] : references)
+    for (const auto& [global, record] : plan.dependencies)
         if (global->hasAppendingLinkage())
-            for (const auto* ref : refs)
+            for (const auto* ref : record->references)
                 if (auto owner = owners.find(ref); owner != owners.end()) owner->second = 0;
 
     // Cross-unit local references require a single real, named definition.
     std::unordered_set<Global> promote;
-    for (const auto& [global, refs] : references)
-        for (const auto* ref : refs) {
+    for (const auto& [global, record] : plan.dependencies)
+        for (const auto* ref : record->references) {
             const auto target = owners.find(ref);
             if (target == owners.end() || target->second == owners.at(global)) continue;
             if (const auto* storage = llvm::dyn_cast<llvm::GlobalVariable>(ref);
@@ -323,16 +353,10 @@ inline std::optional<NativeUnitPlan> plan_native_units(
 
     // Only actual direct calls cause body import. Taking a function's address
     // continues to reference its single native owner.
-    for (const auto& [global, bucket] : owners) {
-        const auto* function = llvm::dyn_cast<llvm::Function>(global);
-        if (!function) continue;
-        for (const auto& block : *function)
-            for (const auto& instruction : block)
-                if (const auto* call = llvm::dyn_cast<llvm::CallBase>(&instruction))
-                    if (const auto* callee = call->getCalledFunction();
-                        callee && leaves.contains(callee) && owners.at(callee) != bucket)
-                        imports[bucket].insert(callee);
-    }
+    for (const auto& [global, bucket] : owners)
+        for (const auto* callee : plan.dependencies.at(global)->direct_calls)
+            if (leaves.contains(callee) && owners.at(callee) != bucket)
+                imports[bucket].insert(callee);
 
     for (auto& global : canonical->global_values())
         if (promote.contains(&global)) {
@@ -355,7 +379,7 @@ inline std::optional<NativeUnitPlan> plan_native_units(
         definitions.insert(imports[bucket].begin(), imports[bucket].end());
         auto required = definitions;
         for (const auto* definition : definitions) {
-            const auto& refs = references.at(definition);
+            const auto& refs = plan.dependencies.at(definition)->references;
             required.insert(refs.begin(), refs.end());
         }
         // Only this shard's actual definitions and prototype references are
