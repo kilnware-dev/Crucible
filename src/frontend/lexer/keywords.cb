@@ -45,6 +45,7 @@ namespace frontend {
         keyword_entry("import", token_kind::kw_import),
         keyword_entry("include", token_kind::kw_include),
         keyword_entry("initializer_list", token_kind::kw_initializer_list),
+        keyword_entry("inline", token_kind::kw_inline),
         keyword_entry("meta", token_kind::kw_meta),
         keyword_entry("module", token_kind::kw_module),
         keyword_entry("mut", token_kind::kw_mut),

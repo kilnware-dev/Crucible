@@ -423,7 +423,7 @@ for (;;) {
         function_rule = tree.get(function_node).kind;
     }
     const bool external = function_rule == syntax_kind::foreign_function;
-    if (function_rule != syntax_kind::function && function_rule != syntax_kind::fallible_function && function_rule != syntax_kind::operator_function &&
+    if (function_rule != syntax_kind::meta_inline_function && function_rule != syntax_kind::function && function_rule != syntax_kind::fallible_function && function_rule != syntax_kind::operator_function &&
         function_rule != syntax_kind::deleted_function && !external) {
         continue;
     }

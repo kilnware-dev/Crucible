@@ -134,6 +134,7 @@ enum class syntax_kind : u08 {
     condition_declaration,
     qualified_conversion_operator,
     implicit_function,
+    meta_inline_function,
 };
 
 struct syntax_node {

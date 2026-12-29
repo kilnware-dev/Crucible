@@ -120,7 +120,8 @@ core::Result<void> ast_builder::build_state::parse_class(syntax_node::ID declara
                 field.front().value.terminal == Token::Kind::kw_virtual);
             const auto& method_capture = field.at(implicit_constructor || virtual_member ? 1 : 0);
             if ((field.size() == 1 || implicit_constructor || virtual_member) && method_capture.is_token() == false &&
-                (tree.get(method_capture.id).kind == syntax_kind::function ||
+                (tree.get(method_capture.id).kind == syntax_kind::meta_inline_function ||
+                 tree.get(method_capture.id).kind == syntax_kind::function ||
                  tree.get(method_capture.id).kind == syntax_kind::constructor_function ||
                  tree.get(method_capture.id).kind == syntax_kind::fallible_function ||
                  tree.get(method_capture.id).kind == syntax_kind::destructor_function ||

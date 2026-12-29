@@ -21,8 +21,10 @@ LLD_HAS_DRIVER(coff);
 #include <llvm/IR/LegacyPassManager.h>
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
+#include <llvm/IR/Instructions.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/Passes/PassBuilder.h>
+#include <llvm/Transforms/IPO/AlwaysInliner.h>
 #include <llvm/MC/TargetRegistry.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/TargetParser/Host.h>
@@ -42,6 +44,7 @@ LLD_HAS_DRIVER(coff);
 #include <string>
 #include <system_error>
 #include <vector>
+#include <unordered_set>
 
 namespace backend {
 
@@ -237,7 +240,9 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
         return std::unexpected(result.error());
     if (stop.stop_requested()) return fail("compilation cancelled");
     if (!program.foreign_sources.empty()) timings.foreign_frontend = std::chrono::steady_clock::now() - foreign_begin;
-    if (program.optimization == "O2") {
+    const bool explicit_inlining = std::any_of(program.functions.begin(), program.functions.end(),
+        [](const auto& function) { return function.meta_inline && !function.external; });
+    if (program.optimization == "O2" || explicit_inlining) {
         const auto optimization_begin = std::chrono::steady_clock::now();
         llvm::LoopAnalysisManager loops;
         llvm::FunctionAnalysisManager functions;
@@ -247,8 +252,41 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
         passes.registerModuleAnalyses(modules); passes.registerCGSCCAnalyses(cgscc);
         passes.registerFunctionAnalyses(functions); passes.registerLoopAnalyses(loops);
         passes.crossRegisterProxies(loops, functions, cgscc, modules);
-        auto pipeline = passes.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O2);
-        (void)pipeline.run(*module, modules);
+        if (explicit_inlining) {
+            llvm::ModulePassManager forced;
+            forced.addPass(llvm::AlwaysInlinerPass());
+            (void)forced.run(*module, modules);
+            // Calls on recursive cycles must retain an ordinary callable
+            // boundary. A non-recursive direct call to a definition marked
+            // AlwaysInline must not silently survive explicit expansion.
+            const auto recursive = [](const llvm::Function* target) {
+                std::vector<const llvm::Function*> work{target};
+                std::unordered_set<const llvm::Function*> seen{target};
+                while (!work.empty()) {
+                    auto* current = work.back(); work.pop_back();
+                    for (const auto& block : *current)
+                        for (const auto& instruction : block)
+                            if (const auto* call = llvm::dyn_cast<llvm::CallBase>(&instruction))
+                                if (const auto* next = call->getCalledFunction()) {
+                                    if (next == target) return true;
+                                    if (!next->isDeclaration() && seen.insert(next).second) work.push_back(next);
+                                }
+                }
+                return false;
+            };
+            for (const auto& caller : *module)
+                for (const auto& block : caller)
+                    for (const auto& instruction : block)
+                        if (const auto* call = llvm::dyn_cast<llvm::CallBase>(&instruction))
+                            if (const auto* callee = call->getCalledFunction();
+                                callee && !callee->isDeclaration() &&
+                                callee->hasFnAttribute(llvm::Attribute::AlwaysInline) && !recursive(callee))
+                                return fail("could not expand non-recursive meta inline function: " + callee->getName().str());
+        }
+        if (program.optimization == "O2") {
+            auto pipeline = passes.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O2);
+            (void)pipeline.run(*module, modules);
+        }
         timings.optimization = std::chrono::steady_clock::now() - optimization_begin;
         const auto optimized_verification_begin = std::chrono::steady_clock::now();
         const bool optimized_invalid = llvm::verifyModule(*module, &llvm::errs());
@@ -411,7 +449,7 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
         argument_storage.push_back("/dll");
         argument_storage.push_back("/implib:"+frontend::library::link_path(output, artifact).string());
         for (const auto& function:program.functions)
-            if (!function.external && !function.native_symbol.empty())argument_storage.push_back("/export:"+function.native_symbol);
+            if (!function.external && !function.inline_imported && !function.native_symbol.empty())argument_storage.push_back("/export:"+function.native_symbol);
         for (usize index = 0; index < program.named_storage.size(); ++index) {
             const auto& global = program.named_storage[index];
             if (!program.thread_local_accessors.contains(index) && global.import_library.empty() && !global.external)

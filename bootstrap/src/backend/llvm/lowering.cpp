@@ -338,7 +338,8 @@ core::Result<void> llvm_lowerer::declare_functions() {
             functions.emplace(function.id, implementation);
             continue;
         }
-        auto linkage = (function.program_lifetime_helper || function.anonymous_lambda) ? llvm::GlobalValue::InternalLinkage : (!program.library_name.empty() && !function.external && function.native_symbol.empty() && function.function_abi.empty())
+        auto linkage = function.inline_imported ? llvm::GlobalValue::AvailableExternallyLinkage :
+            (function.program_lifetime_helper || function.anonymous_lambda) ? llvm::GlobalValue::InternalLinkage : (!program.library_name.empty() && !function.external && function.native_symbol.empty() && function.function_abi.empty())
             ? llvm::GlobalValue::InternalLinkage:llvm::GlobalValue::ExternalLinkage;
         const auto symbol = function_name(function);
         if (!function.external && !definitions.insert(symbol).second)
@@ -359,7 +360,9 @@ core::Result<void> llvm_lowerer::declare_functions() {
         }
 
         generated->setCallingConv(calling_convention(module, function.function_abi));
-        if (llvm::Triple(module.getTargetTriple()).isOSWindows() && function.external && function.dynamic_import)
+        if (function.meta_inline && !function.external)
+            generated->addFnAttr(llvm::Attribute::AlwaysInline);
+        if (llvm::Triple(module.getTargetTriple()).isOSWindows() && (function.external || function.inline_imported) && function.dynamic_import)
             generated->setDLLStorageClass(llvm::GlobalValue::DLLImportStorageClass);
         functions.emplace(function.id, generated);
     }

@@ -103,6 +103,8 @@ struct Function {
     bool dynamic_import{};
     bool program_lifetime_helper{};
     bool anonymous_lambda{};
+    bool meta_inline{};
+    bool inline_imported{};
 };
 
 } // namespace intermediate
