@@ -53,6 +53,9 @@ RevisionID CompilationSession::open_project(ProjectSettings settings) {
     frontend::select_test_build(settings.defines, settings.tests == true);
     if (settings.target.triple != "host") settings.target.triple = triple.str();
     settings.entry = frontend::SourceFileTable::canonicalize(settings.entry);
+    if (settings.generated_interface_cache.empty())
+        settings.generated_interface_cache = settings.entry.parent_path() / ".build" / ".crucible-generated";
+    settings.generated_interface_cache = frontend::SourceFileTable::canonicalize(settings.generated_interface_cache);
     for (auto& directory : settings.source_paths)
         directory = frontend::SourceFileTable::canonicalize(directory);
     for (auto& path:settings.sources)path = frontend::SourceFileTable::canonicalize(path);

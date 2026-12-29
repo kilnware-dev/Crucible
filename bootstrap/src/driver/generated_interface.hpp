@@ -28,6 +28,10 @@ struct GeneratedInterfaceFiles {
     ~GeneratedInterfaceFiles();
 };
 
+// Resolve and capture the actual tool without executing it (also used by passive analysis).
+core::Result<std::string> resolve_interface_tool(const std::string& generator,
+    const frontend::library::Read& capture_input);
+
 // Invoke the explicitly configured generator on a captured source snapshot.
 // The generator writes self-contained Cinnabar declarations and a target-native
 // relocatable object. The ordinary static target pipeline materializes CBI + archive.

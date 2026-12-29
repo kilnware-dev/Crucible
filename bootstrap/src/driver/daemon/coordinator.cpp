@@ -660,6 +660,7 @@ public:
         auto session = std::make_unique<CompilationSession>();
         auto settings = project.settings;
         settings.editor_only = true;
+        settings.editor_target = project.kind;
         for (const auto& [name, dependency] : projects) {
             if (name == target || (!frontend::library::is_library(dependency->kind) &&
                 dependency->kind != backend::ArtifactKind::library_interface)) continue;
@@ -728,12 +729,17 @@ public:
                 throw std::runtime_error("open requires a new project id, entry path, and available project slot");
             const auto kind = command == "open-target" ? parse_artifact_kind(f[2]):backend::ArtifactKind::executable;
             ProjectSettings settings{.entry = path_field(f[entry_index])};
+            settings.generated_interface_cache = root / ".crucible-generated";
             bool library_paths = false, providers = false, debug_setting = false;
             for (std::size_t i = entry_index + 1; i<f.size(); ++i) {
                 if (f[i] == "--source" || f[i] == "--include-path") {
                     const bool source = f[i] == "--source";
                     if (++i >= f.size())throw std::runtime_error("missing source or include path");
                     (source ? settings.sources:settings.include_paths).push_back(path_field(f[i])); continue;
+                }
+                if (f[i] == "--generated-interface-cache") {
+                    if (++i >= f.size())throw std::runtime_error("missing generated interface cache path");
+                    settings.generated_interface_cache = path_field(f[i]); continue;
                 }
                 if (f[i] == "--frontend") {
                     if (i + 2 >= f.size())throw std::runtime_error("missing frontend settings");
