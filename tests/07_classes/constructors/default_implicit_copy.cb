@@ -1,0 +1,20 @@
+mut i32 destructions = 0;
+class Value {
+    i32 number;
+    default fn Value();
+    default implicit fn Value(Value& source);
+    fn ~Value() { ++destructions; }
+}
+fn consume(Value value) -> i32 { return value.number; }
+fn main(i32 argc, char** argv) -> i32 {
+    {
+        Value original;
+        original.number = 42;
+        Value direct(original);
+        Value copied = original;
+        var inferred = original;
+        if (direct.number != 42 || copied.number != 42 || inferred.number != 42) return 1;
+        if (consume(original) != 42 || destructions != 1) return 2;
+    }
+    return destructions == 5 ? 0 : 3;
+}

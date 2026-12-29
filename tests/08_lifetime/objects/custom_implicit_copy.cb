@@ -1,7 +1,7 @@
 mut i32 destroyed = 0;
 class Value {
     i32 n;
-    fn Value() = default;
+    default fn Value();
     implicit fn Value(Value& source) { this.n = source.n + 1; }
     fn ~Value() { destroyed = destroyed + 1; }
 }

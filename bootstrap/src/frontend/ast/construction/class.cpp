@@ -125,6 +125,7 @@ core::Result<void> ast_builder::build_state::parse_class(syntax_node::ID declara
                  tree.get(method_capture.id).kind == syntax_kind::fallible_function ||
                  tree.get(method_capture.id).kind == syntax_kind::destructor_function ||
                  tree.get(method_capture.id).kind == syntax_kind::operator_function ||
+                 tree.get(method_capture.id).kind == syntax_kind::defaulted_function ||
                  (tree.get(method_capture.id).kind == syntax_kind::deleted_function &&
                   tree.children(method_capture.id).at(1).is_token() == false))) {
                 auto method = parse_function(method_capture.id, class_scope, exported_declaration,
@@ -195,7 +196,7 @@ core::Result<void> ast_builder::build_state::parse_class(syntax_node::ID declara
                     // Empty direct initialization uses the same constructor as omitted default initialization.
                     initializer = method->constructor_initializers.erase(initializer);
                 }
-                method->implicit_constructor = implicit_constructor;
+                method->implicit_constructor = method->implicit_constructor || implicit_constructor;
                 method->namespace_prefix = namespace_prefix;
                 method->private_member = private_member;
                 plan.method_indices.push_back(functions.size());

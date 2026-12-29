@@ -1,6 +1,6 @@
 class Value {
     i32 value;
-    fn Value() = default;
+    default fn Value();
     fn Value(Value& source) { this.value = source.value + 1; }
     fn ~Value() {}
 }

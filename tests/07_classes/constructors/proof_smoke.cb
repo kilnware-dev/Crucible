@@ -1,8 +1,8 @@
-class copy_only { i32 number; fn copy_only(copy_only& source) = default; }
-class move_only { i32 number; fn move_only(move_only$ source) = default; }
-class both { i32 number; fn both(both& source) = default; fn both(both$ source) = default; }
-class inner { i32 number; fn inner(i32 n) { this.number = n; } fn inner() = default; }
-class outer { inner member; fn outer() = default; }
+class copy_only { i32 number; default fn copy_only(copy_only& source); }
+class move_only { i32 number; default fn move_only(move_only$ source); }
+class both { i32 number; default fn both(both& source); default fn both(both$ source); }
+class inner { i32 number; fn inner(i32 n) { this.number = n; } default fn inner(); }
+class outer { inner member; default fn outer(); }
 class defaults { i32 number; fn defaults(i32 number = 7) { this.number = number; } }
 class custom {
     i32 number;

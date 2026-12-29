@@ -24,5 +24,8 @@ fn main(i32 argc, char** argv) -> i32 {
     if (count != 3) return 3;
     if (false) ; else count = 7;
     if (count != 7) return 4;
+    if (false) count = 0;
+    else while (count < 9) ++count;
+    if (count != 9) return 5;
     return 0;
 }

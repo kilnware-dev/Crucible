@@ -1,6 +1,6 @@
 class Item {
     i32 n;
-    fn Item(Item$ source) = default;
+    default fn Item(Item$ source);
 }
 fn main(i32 argc, char** argv) -> i32 {
     Item first;
