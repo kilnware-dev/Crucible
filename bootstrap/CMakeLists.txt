@@ -270,9 +270,11 @@ if(BUILD_TESTING)
         src/tests/cinnabar/grammar.cpp
         src/tests/cinnabar/libraries.cpp
         src/tests/cinnabar/session.cpp
+        src/tests/cinnabar/prepared_program.cpp
         src/tests/cinnabar/storage.cpp
         src/tests/daemon/coordinator.cpp
         src/tests/daemon/editor_build.cpp
+        src/tests/daemon/prepared_state.cpp
         src/tests/daemon/terminal_frame.cpp
         src/tests/lexer/cache.cpp
         src/tests/semantic/completion.cpp
@@ -282,6 +284,8 @@ if(BUILD_TESTING)
     set_target_properties(CrucibleTest PROPERTIES OUTPUT_NAME crucible_test)
     crucible_configure_compiler(CrucibleTest)
     target_link_libraries(CrucibleTest PRIVATE Catch2::Catch2)
+    target_compile_definitions(CrucibleTest PRIVATE
+        CRUCIBLE_TEST_SOURCE_PROVIDERS="${CMAKE_CURRENT_SOURCE_DIR}/../libs")
 
     include(Catch)
     catch_discover_tests(CrucibleTest DISCOVERY_MODE PRE_TEST

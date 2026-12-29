@@ -54,6 +54,7 @@ struct Provider {
     enum class Kind { directory };
     Kind kind{Kind::directory};
     std::filesystem::path path;
+    bool operator==(const Provider&) const = default;
 };
 // Source configurations are copied from the owning target, not inherited
 // from the consumer. These snapshots are for editor analysis only.
@@ -64,6 +65,7 @@ struct ProjectSource {
     std::map<std::string, std::string> frontends;
     GlobalDefines defines;
     std::map<std::string, std::string> interface_generators;
+    bool operator==(const ProjectSource&) const = default;
 };
 struct Search {
     std::vector<std::filesystem::path> library_paths;

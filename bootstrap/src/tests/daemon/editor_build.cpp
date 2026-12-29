@@ -75,6 +75,7 @@ TEST_CASE("Editor save-triggered native preparation reuses a 62-file revision wi
     REQUIRE(checked.fields[7].find("files parsed: 1\n") != std::string::npos);
     REQUIRE(checked.fields[7].find("syntax trees reused: 61\n") != std::string::npos);
     REQUIRE(checked.fields[7].find("artifact_requests=1") != std::string::npos);
+    REQUIRE(checked.fields[7].find("prepared semantics: retained") != std::string::npos);
     std::cout << "62-file real native edited semantic pass: " << elapsed(checked_at) << " us\n" << checked.fields[7];
 
     // A semantic edit does not produce native output merely by going idle.
@@ -89,6 +90,9 @@ TEST_CASE("Editor save-triggered native preparation reuses a 62-file revision wi
     const auto prepared = request({"artifact", selected});
     REQUIRE(prepared.fields[0] == "0");
     REQUIRE(prepared.fields[7].find("artifact_requests=2") != std::string::npos);
+    REQUIRE(prepared.fields[7].find("prepared semantics: hit") != std::string::npos);
+    REQUIRE(prepared.fields[7].find("intermediate passes: 0") != std::string::npos);
+    REQUIRE(prepared.fields[7].find("AST files built: 0") != std::string::npos);
     REQUIRE_FALSE(std::filesystem::exists(public_output));
     std::cout << "62-file real native save-triggered emission: " << elapsed(prepared_at) << " us\n" << prepared.fields[7];
 

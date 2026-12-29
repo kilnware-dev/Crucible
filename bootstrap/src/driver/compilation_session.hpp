@@ -48,6 +48,8 @@ struct CompilationPhaseTimings {
     usize files_parsed{};
     usize files_reused{};
     usize ast_files_built{};
+    std::string prepared_semantics{"not requested"};
+    usize prepared_semantic_bytes{};
     usize intermediate_passes{};
     usize backend_passes{};
     usize interner_symbols{};
@@ -97,6 +99,7 @@ struct ProjectSettings {
     bool editor_only{};
     // Unspecified preserves ordinary compilation; profiles can explicitly include/exclude test roots.
     std::optional<bool> tests;
+    bool operator==(const ProjectSettings&) const = default;
 };
 
 enum class CompilationStatus { success, diagnostics_error, input_error, cancelled };
@@ -129,6 +132,8 @@ struct ParseCache {
     std::size_t bytes{};
 };
 
+struct PreparedProgram;
+
 struct CompileRequest {
     core::DiagnosticOptions diagnostics;
     std::optional<backend::ArtifactKind> artifact;
@@ -144,6 +149,9 @@ struct CompileRequest {
     CompilationProgress progress;
     // Explicit build/check or save-triggered build, never background analysis.
     bool run_external_tools{};
+    // Opt into the authoritative native target validation/emission handoff.
+    bool prepare_semantics{};
+    std::shared_ptr<const PreparedProgram> prepared;
 };
 
 struct StaticTestPlan {
@@ -174,6 +182,7 @@ struct CompilationResult {
     std::optional<std::filesystem::path> artifact;
     std::vector<std::filesystem::path> companions;
     std::optional<StaticTestPlan> static_test_plan;
+    std::shared_ptr<const PreparedProgram> prepared;
     CompilationPhaseTimings timings;
     int exit_code() const noexcept {
         switch (status) {

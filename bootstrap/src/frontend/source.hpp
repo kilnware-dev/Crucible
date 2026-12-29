@@ -38,12 +38,14 @@ namespace frontend {
             ID target;
             usize offset{};
             bool exported{};
+            bool operator==(const Import&) const = default;
         };
 
         struct ModuleImport {
             std::string name;
             usize offset{};
             bool exported{};
+            bool operator==(const ModuleImport&) const = default;
         };
 
         struct ModuleDefinition {
@@ -52,6 +54,7 @@ namespace frontend {
             std::vector<Import> imports;
             std::vector<ModuleImport> modules;
             usize end{};
+            bool operator==(const ModuleDefinition&) const = default;
         };
 
         ID id;

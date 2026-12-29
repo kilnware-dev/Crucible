@@ -1,6 +1,7 @@
 #include "driver/session/parsing.hpp"
 #include "driver/session/native_entry.hpp"
 #include "driver/session/native_output.hpp"
+#include "driver/session/prepared_program.hpp"
 #include "driver/session/native_symbols.hpp"
 #include "driver/compilation_session.hpp"
 #include "driver/generated_materialization.hpp"
@@ -47,6 +48,8 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     phase_timings.optimization = project->target.optimization;
     phase_timings.debug = project->target.debug;
     phase_timings.artifact_requested = request.artifact.has_value();
+    const bool wants_prepared = request.prepare_semantics || request.prepared != nullptr;
+    if (wants_prepared) phase_timings.prepared_semantics = "ineligible configuration";
     const bool foreign_target = !core::native_target_matches(triple);
     const auto requested_target = request.artifact ? request.artifact : request.validation_target;
     if (project->tests == true && requested_target && *requested_target != backend::ArtifactKind::executable &&
@@ -312,6 +315,33 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     if (!libraries) { diagnostics.errors.push_back(libraries.error()); return finish(CompilationStatus::diagnostics_error); }
     generated->bind_imports(sources);
     if (request.cancellation.stop_requested()) return finish(CompilationStatus::cancelled);
+    const bool eligible_prepared = wants_prepared &&
+        prepared_configuration(*project, request, foreign_target) &&
+        prepared_source_graph(sources, intermediate_program);
+    if (wants_prepared && prepared_configuration(*project, request, foreign_target))
+        phase_timings.prepared_semantics = eligible_prepared ? "no candidate" : "ineligible source graph";
+    // Discovery and exact registration are never skipped. In the initial
+    // plain executable slice the validated program needs no live AST or
+    // source storage for the backend; its original interner stays owned.
+    if (eligible_prepared && request.artifact && request.prepared) {
+        if (!prepared_clean_diagnostics(diagnostics)) {
+            phase_timings.prepared_semantics = "discovery diagnostics";
+        } else if (!request.prepared->graph.matches(*project, capture, sources)) {
+            phase_timings.prepared_semantics = "input or graph mismatch";
+        } else {
+            if (request.cancellation.stop_requested()) return finish(CompilationStatus::cancelled);
+            result.validated = true;
+            phase_timings.prepared_semantics = "hit";
+            phase_timings.prepared_semantic_bytes = request.prepared->charged_bytes;
+            auto output = native_output_path(request.output, project->entry, *request.artifact, false, false);
+            const auto emitted = emit_native_program(emitter, request.prepared->program,
+                *request.prepared->identifiers, output, request, phase_timings, diagnostics);
+            if (emitted != CompilationStatus::success) return finish(emitted);
+            report(CompilationStage::finalizing);
+            result.artifact = output;
+            return finish(CompilationStatus::success);
+        }
+    }
     report(CompilationStage::parsing);
     frontend::ast::ast_builder builder(context, sources, diagnostics);
     const auto parsed = parse_target_sources(sources, builder, request, diagnostics, phase_timings);
@@ -453,7 +483,24 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         }
     }
     result.validated = !request.artifact || project->foreign_link.empty();
-    if (!request.artifact) return finish(CompilationStatus::success);
+    if (!request.artifact) {
+        const bool retain = eligible_prepared && request.prepare_semantics &&
+            prepared_clean_diagnostics(diagnostics) && prepared_source_graph(sources, *program);
+        if (eligible_prepared && request.prepare_semantics && !retain)
+            phase_timings.prepared_semantics = "validation diagnostics or native inputs";
+        auto completed = finish(CompilationStatus::success);
+        if (retain && completed.status == CompilationStatus::success && !request.cancellation.stop_requested()) {
+            try {
+                completed.prepared = prepare_program(identifiers, std::move(*program), *project, completed.inputs, sources);
+                completed.timings.prepared_semantics = completed.prepared ? "retained" : "retained limit";
+                if (completed.prepared) completed.timings.prepared_semantic_bytes = completed.prepared->charged_bytes;
+            } catch (const std::bad_alloc&) {
+                completed.timings.prepared_semantics = "retention unavailable";
+            }
+            completed.timings.total = std::chrono::steady_clock::now() - compilation_started;
+        }
+        return completed;
+    }
     if (diagnostics.has_warnings() || diagnostics.has_information()) {
         result.validation_diagnostics = frontend::render_source_diagnostics(sources, diagnostics, request.diagnostics);
         auto structured = request.diagnostics;
@@ -499,14 +546,8 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     // into private storage and discards cancelled or superseded results.
     if (request.cancellation.stop_requested()) return finish(CompilationStatus::cancelled);
     if (project->target.debug) capture_debug_sources(*program, sources, capture);
-    report(CompilationStage::emitting_native);
-    ++phase_timings.backend_passes;
-    auto compiled = emitter(*program, output, *request.artifact, interner, phase_timings.backend, request.cancellation);
-    if (request.cancellation.stop_requested()) return finish(CompilationStatus::cancelled);
-    if (!compiled) {
-        diagnostics.errors.push_back(compiled.error());
-        return finish(CompilationStatus::diagnostics_error);
-    }
+    const auto emitted = emit_native_program(emitter, *program, interner, output, request, phase_timings, diagnostics);
+    if (emitted != CompilationStatus::success) return finish(emitted);
     try {
         if (interface) {
             auto link = frontend::library::link_path(output, kind);

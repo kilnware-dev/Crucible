@@ -45,6 +45,23 @@ inline std::filesystem::path native_output_path(std::filesystem::path output,
     return output;
 }
 
+// Both full lowering and exact prepared-state emission use the same
+// backend path and cancellation/diagnostic accounting.
+inline CompilationStatus emit_native_program(ArtifactEmitter emitter, const intermediate::Program& program,
+    const IdentifierTable& identifiers, const std::filesystem::path& output, const CompileRequest& request,
+    CompilationPhaseTimings& timings, core::Diagnostics& diagnostics) {
+    if (request.cancellation.stop_requested()) return CompilationStatus::cancelled;
+    if (request.progress) request.progress(CompilationStage::emitting_native);
+    ++timings.backend_passes;
+    auto compiled = emitter(program, output, *request.artifact, identifiers, timings.backend, request.cancellation);
+    if (request.cancellation.stop_requested()) return CompilationStatus::cancelled;
+    if (!compiled) {
+        diagnostics.errors.push_back(compiled.error());
+        return CompilationStatus::diagnostics_error;
+    }
+    return CompilationStatus::success;
+}
+
 inline void capture_debug_sources(intermediate::Program& program, const frontend::SourceFileTable& sources,
     const DocumentStore::Capture& capture) {
     program.debug = true;

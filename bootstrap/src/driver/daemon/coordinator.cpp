@@ -46,6 +46,8 @@ struct Project {
     std::uint64_t timings_revision{};
     std::optional<CompilationResult> checked;
     std::optional<CompilationResult> last_build;
+    // Private worker handoff only; accepted prepared ownership lives in Impl.
+    std::shared_ptr<const PreparedProgram> prepared;
     std::vector<DocumentSnapshot> watched;
     std::map<std::filesystem::path, FileStamp> disk_stamps;
     Clock::time_point last_full_poll{};
@@ -85,11 +87,35 @@ class Coordinator::Impl {
     std::unique_ptr<BuildJob> job;
     std::mutex interrupt_mutex;
     std::stop_source active_build_stop{std::nostopstate};
+    struct AcceptedPrepared {
+        std::uint64_t revision;
+        std::shared_ptr<const PreparedProgram> program;
+    };
+    // One bounded accepted candidate for the entire coordinator, not one
+    // retained whole program per opened target.
+    std::optional<AcceptedPrepared> prepared;
+    std::shared_ptr<const PreparedProgram> take_prepared(const Project& p) {
+        if (!prepared || prepared->revision != p.revision) return {};
+        auto program = std::move(prepared->program);
+        prepared.reset();
+        return program;
+    }
+    void discard_prepared(const Project& p) {
+        if (prepared && prepared->revision == p.revision) prepared.reset();
+    }
+    void accept_prepared(Project& p) {
+        if (p.prepared && !stopped && p.checked && p.checked->validated &&
+            p.checked->status == CompilationStatus::success && !p.last_build)
+            prepared = AcceptedPrepared{p.revision, std::move(p.prepared)};
+        else p.prepared.reset();
+    }
     std::uint64_t next() { return ++sequence; }
     void stop_job(const Project& p) {
         if (job && job->snapshot->revision == p.revision) job->worker.request_stop();
     }
     void dirty(Project& p) {
+        discard_prepared(p);
+        p.prepared.reset();
         stop_job(p);
         p.revision = next(); p.pending = true; p.cancelled = false; p.check_only = !automatic_builds; p.run_external_tools = false; p.checked.reset(); p.last_build.reset();
     }
@@ -116,10 +142,12 @@ class Coordinator::Impl {
     }
     bool check(Project& p, std::stop_token stop = {}, const CompilationProgress& progress = {}) {
         p.pending = true; p.cancelled = false; p.checked.reset(); p.last_build.reset();
+        p.prepared.reset();
         ++p.validation_count;
         auto result = p.session.compile(CompileRequest{.diagnostics = diagnostic_options, .cancellation = stop,
             .validate_intermediate = true, .lexical_caches = &p.cache->lexical, .parse_cache = &p.cache->syntax,
-            .validation_target = p.kind, .progress = progress, .run_external_tools = p.run_external_tools});
+            .validation_target = p.kind, .progress = progress, .run_external_tools = p.run_external_tools,
+            .prepare_semantics = p.kind == backend::ArtifactKind::executable});
         if (result.timings.lexical_cache_cleared) ++p.lexical_cache_clears;
         if (stop.stop_requested() || result.status == CompilationStatus::cancelled) return false;
         p.watched = result.inputs;
@@ -127,6 +155,7 @@ class Coordinator::Impl {
             return false;
         }
         p.last_timings = result.timings; p.timings_revision = p.revision;
+        p.prepared = std::move(result.prepared);
         p.checked = std::move(result); p.pending = false; return true;
     }
     bool build(Project& p, std::stop_token stop = {}, const CompilationProgress& progress = {}) {
@@ -149,7 +178,8 @@ class Coordinator::Impl {
         ++p.validation_count;
         auto result = p.session.compile(CompileRequest{.diagnostics = diagnostic_options, .artifact = p.kind, .output = candidate,
             .cancellation = stop, .validate_intermediate = true, .lexical_caches = &p.cache->lexical,
-            .parse_cache = &p.cache->syntax, .progress = progress, .run_external_tools = p.run_external_tools});
+            .parse_cache = &p.cache->syntax, .progress = progress, .run_external_tools = p.run_external_tools,
+            .prepare_semantics = p.kind == backend::ArtifactKind::executable, .prepared = std::move(p.prepared)});
         // Count requests that passed semantic validation, even if emission failed.
         if (result.validated || result.timings.backend_passes) ++p.artifact_requests;
         if (result.timings.lexical_cache_cleared) ++p.lexical_cache_clears;
@@ -200,6 +230,8 @@ class Coordinator::Impl {
         snapshot.cache = p.cache;
         snapshot.check_only = p.check_only;
         snapshot.run_external_tools = p.run_external_tools;
+        if (!snapshot.check_only && (emitter || p.kind == backend::ArtifactKind::library_interface))
+            snapshot.prepared = take_prepared(p);
         for (const auto& [path, overlay] : snapshot.overlays) {
             if (overlay.kind == Overlay::Kind::editor) snapshot.session.update_document(path, overlay.contents);
             if (overlay.kind == Overlay::Kind::deleted) snapshot.session.remove_document(path);
@@ -269,6 +301,9 @@ class Coordinator::Impl {
         p.watched = std::move(snapshot.watched);
         p.last_full_poll = {};
         p.disk_stamps.clear();
+        // The worker never writes the accepted slot. Transfer only after
+        // revision, exact inputs, overlays and cancellation all passed.
+        accept_prepared(snapshot);
         p.checked = std::move(snapshot.checked);
         p.last_build = std::move(snapshot.last_build);
         p.last_timings = std::move(snapshot.last_timings);
@@ -437,7 +472,7 @@ public:
     Message handle(const Message& m, bool editor = false) {
         if (m.fields.empty())throw std::runtime_error("empty daemon request");
         const auto& f = m.fields; const auto& command = f[0];
-        if (command == "stop") { size_is(m, 1); stopped = true; if (job) job->worker.request_stop(); return {m.id, {"0", "0", "stopped", "", "", "", "0", ""}}; }
+        if (command == "stop") { size_is(m, 1); stopped = true; prepared.reset(); if (job) job->worker.request_stop(); return {m.id, {"0", "0", "stopped", "", "", "", "0", ""}}; }
         if (command == "status"&&f.size() == 1) {
             std::string list; for (const auto& [name, p]:projects)list += name + " "+std::to_string(p->revision) + "\n";
             return {m.id, {"0", "0", "running", "", list, "", "0", ""}};
@@ -600,7 +635,14 @@ public:
             if (!p.pending && (explicit_link || p.cancelled || !p.checked || p.checked->external_work_deferred ||
                 (wants_build && p.checked->status == CompilationStatus::success &&
                  (p.last_good_revision != p.revision || !std::filesystem::is_regular_file(p.last_good))))) {
+                // poll(p, true) already verified the captured bytes. Only
+                // promotion of an accepted current check carries the
+                // candidate across the existing scheduling revision bump.
+                auto promoted = wants_build && !explicit_link && !p.cancelled && p.checked &&
+                    p.checked->status == CompilationStatus::success && !p.checked->external_work_deferred
+                    ? take_prepared(p) : nullptr;
                 dirty(p);
+                if (promoted) prepared = AcceptedPrepared{p.revision, std::move(promoted)};
                 p.check_only = !wants_build;
             } else if (p.pending && !wants_build && (!job || job->snapshot->revision != p.revision)) {
                 p.check_only = true;
@@ -640,17 +682,25 @@ public:
                 };
                 p.run_external_tools = true;
                 if (command == "check") {
-                    if (p.pending || !p.checked || p.checked->external_work_deferred || p.cancelled) if (!check(p, {}, progress)) dirty(p);
-                } else if (!build(p, {}, progress)) dirty(p);
+                    if (p.pending || !p.checked || p.checked->external_work_deferred || p.cancelled) {
+                        discard_prepared(p);
+                        if (!check(p, {}, progress)) dirty(p);
+                        else accept_prepared(p);
+                    }
+                } else {
+                    p.prepared = take_prepared(p);
+                    if (!build(p, {}, progress)) dirty(p);
+                    p.prepared.reset();
+                }
             }
             // run only selects the current published artifact; it never compiles.
             return describe(m.id, p, command != "check", command == "build" && !needs_build);
         }
         if (f.size()<3)throw std::runtime_error("mutation requires the current project revision");
         if (!editor) expect_revision(p, f[2]);
-        if (command == "close") { size_is(m, 3); stop_job(p); projects.erase(found); return {m.id, {"0", "0", "closed", "", "", "", "0", ""}}; }
+        if (command == "close") { size_is(m, 3); discard_prepared(p); stop_job(p); projects.erase(found); return {m.id, {"0", "0", "closed", "", "", "", "0", ""}}; }
         if (command == "cancel") {
-            size_is(m, 3); stop_job(p); p.pending = false; p.cancelled = true; p.checked.reset(); p.last_build.reset();
+            size_is(m, 3); discard_prepared(p); p.prepared.reset(); stop_job(p); p.pending = false; p.cancelled = true; p.checked.reset(); p.last_build.reset();
             // Cancel this queued revision, not future changes. Keep a fresh
             // disk baseline for the next polling observation.
             if (p.watched.empty())p.watched.push_back(DocumentSnapshot{p.settings.entry, DocumentOrigin::missing, {}});
@@ -709,6 +759,7 @@ public:
                     break;
                 }
             }
+            discard_prepared(p);
             p.overlays.insert_or_assign(path, std::move(overlay));
             // The editor sends overlays to every open target. Only a target
             // that actually observed this input needs a new build revision.
