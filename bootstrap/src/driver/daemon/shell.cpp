@@ -134,13 +134,19 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         if (terminal.enabled() && manifest.targets.contains(name) && reply.fields.size() >= 6) {
             const auto& state = reply.fields[2];
             if (command == "open-target") terminal.target_state(name, "queued");
-            else if (command == "close" && reply.fields[0] == "0") terminal.target_state(name, "idle");
+            else if (command == "close" && reply.fields[0] == "0") terminal.target_state(name, "not built");
             else if (command == "cancel" && state == "cancelled") terminal.target_state(name, "cancelled");
             else if (state == "pending" && (command == "queue-build" || command == "queue-check"))
                 terminal.target_state(name, "queued");
-            else if (state == "ready" && (command == "status" || command == "build" || command == "check"))
-                terminal.target_state(name, reply.fields[0] == "0"
-                    ? (reply.fields[5].empty() ? "checked" : "ready") : "failed");
+            else if (state == "ready" && (command == "status" || command == "build" || command == "queue-build")) {
+                if (reply.fields[0] != "0")
+                    terminal.target_state(name, command == "status" && reply.fields[5].empty() &&
+                        !automatic_builds ? "errors" : "failed");
+                else if (reply.fields[5].empty())
+                    terminal.target_state(name, "not built");
+                // A private artifact is not a published build. Only publish()
+                // can mark the target ready, after all output files are copied.
+            }
         }
         if (!closing.empty() && reply.fields[0] == "0") publications.forget(closing);
         if (command == "update" || command == "delete" || command == "close-document" ||
@@ -228,7 +234,10 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         auto source = from_utf8(result.fields[5]);
         auto destination = artifact_destination(target);
         if (!automatic_builds && publications.publication_current(target, result.fields[1],
-            profile, platform, source)) return destination;
+            profile, platform, source)) {
+            terminal.target_state(target, "ready");
+            return destination;
+        }
         publications.forget(target);
         PublishedBuilds::Publication receipt {result.fields[1], profile, platform, {}};
         const auto publish_file = [&](const std::filesystem::path& input, const std::filesystem::path& output) {
@@ -260,6 +269,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         });
         for (const auto& companion:companions)publish_file(companion, safe_output(destination.parent_path() / companion.filename()));
         if (!automatic_builds) publications.record(target, std::move(receipt));
+        terminal.target_state(target, "ready");
         return destination;
     };
     const auto publication_current = [&](const std::string& target, const Message& state) {
@@ -390,12 +400,12 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                             if (work != announced_work) {
                                 announced_work = work;
                                 if (work) {
-                                    const auto stage = std::string(work->check_only ? "Checking: " : "Building: ") +
+                                    const auto stage = std::string(work->check_only ? "Analyzing: " : "Building: ") +
                                         std::string(compilation_stage_name(work->stage));
                                     const auto ready = coordinator.ready_build_revisions().size();
                                     if (terminal.enabled()) {
                                         terminal.status("workspace", ready, active.size(), stage, work->target);
-                                        terminal.target_state(work->target, work->check_only ? "checking" : "building");
+                                        terminal.target_state(work->target, work->check_only ? "analyzing" : "building");
                                     } else {
                                         auto& out = inline_running ? static_cast<std::ostream&>(deferred) : std::cout;
                                         out << '\n';
@@ -418,11 +428,14 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                                 out << '\n';
                                 if (terminal.enabled()) {
                                     terminal.status("workspace", coordinator.ready_build_revisions().size(),
-                                        active.size(), state.fields[0] == "0" ? "Settled" : "Failed", name);
+                                        active.size(), state.fields[0] == "0" ? (state.fields[5].empty() ? "Analysis complete" : "Settled") : "Failed", name);
                                 } else write_progress(out, "workspace", coordinator.ready_build_revisions().size(), active.size(),
-                                    state.fields[0] == "0" ? "Settled" : "Failed", name);
+                                    state.fields[0] == "0" ? (state.fields[5].empty() ? "Analysis complete" : "Settled") : "Failed", name);
                                 out<<"["<<name<<"] "
-                                   <<(state.fields[0] == "0" ? (state.fields[5].empty() ? "Check succeeded" : automatic_builds ? "Build succeeded" : "Private build ready"):"Build failed") << "\n";
+                                   <<(state.fields[0] == "0" ?
+                                       (state.fields[5].empty() ? (terminal.enabled() ? "Analysis succeeded (not built)" : "Check succeeded") :
+                                        automatic_builds ? "Build succeeded" : "Private build ready") :
+                                       terminal.enabled() && !automatic_builds && state.fields[5].empty() ? "Analysis failed" : "Build failed") << "\n";
                                 if (!state.fields[4].empty())out<<state.fields[4] << '\n';
                                 if (!state.fields[3].empty())out<<state.fields[3] << '\n';
                                 if (!inline_running && !terminal.enabled())out<<"crucible> "<<std::flush;

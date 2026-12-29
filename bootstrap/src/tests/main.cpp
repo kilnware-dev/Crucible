@@ -27,9 +27,12 @@ int main(int argc, char* argv[]) {
         driver::daemon::TerminalView terminal(true);
         if (!terminal.enabled()) return 2;
         terminal.configure("TerminalTest", "app", "debug", "host", false,
-            {"app", "lib"}, {"app"}, {"debug", "release"}, {"host"});
+            {"app", "lib", "pending", "unbuilt"}, {"app"}, {"debug", "release"}, {"host"});
         terminal.target_state("lib", "failed");
         terminal.target_state("app", "ready");
+        terminal.target_state("pending", "building");
+        std::cout << "error CAT1006: this message wraps multiple times and remains red until the final continuation\n"
+                     "────╮\n 1  │ abcdefghijklmnopqrstuvwxyz\n    │  ‾‾‾‾‾‾‾‾\n────╯\nordinary output\n";
         terminal.status("Build", 1, 2, "Ready", "app");
         std::string command;
         if (!terminal.read(command) || command != "build app") return 3;

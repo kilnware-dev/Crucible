@@ -218,8 +218,9 @@ if "--probe" in sys.argv:
         terminal = TerminalSession([str(exe), "--crucible-terminal-probe"], pathlib.Path(directory))
         try:
             terminal.wait_text(b"TARGETS")
-            terminal.wait_text(b"failed")
-            terminal.wait_text(b"ready")
+            for glyph in ("\u00d7", "\u25cf", "\u25d0", "\u25cb"):
+                terminal.wait_text(glyph.encode("utf-8"))
+            terminal.wait_text(b"ordinary output")
             before = len(terminal.snapshot())
             terminal.resize(76, 24)
             terminal.wait_text("\u252c".encode("utf-8"), since=before)
@@ -246,7 +247,12 @@ if "--probe" in sys.argv:
             if os.name != "nt":
                 output = terminal.snapshot()
                 assert b"\x1b[2;90mld " in output
-                assert b"\x1b[31m" in output and b"\x1b[32m" in output
+                for style, glyph in ((31, "×"), (32, "●"), (36, "◐"), (33, "○")):
+                    assert f"\x1b[{style}m{glyph}\x1b[0m".encode("utf-8") in output
+                assert b"\x1b[31merror CAT1006" in output
+                assert b"\x1b[31m" + "‾‾‾‾‾‾‾‾".encode("utf-8") in output or b"\x1b[31m " + "‾‾‾‾‾‾‾‾".encode("utf-8") in output
+                assert b"\x1b[0mabcdefghijklmnopqrstuvwxyz" in output
+                assert b"\x1b[31mordinary output" not in output
         finally:
             terminal.close()
     print("PASS native terminal input, completion, resize and palette without daemon dependency")
