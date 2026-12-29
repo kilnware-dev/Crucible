@@ -1,6 +1,5 @@
 #include "frontend/library/interface.hpp"
 #include <algorithm>
-#include <cstdlib>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
@@ -84,6 +83,11 @@ std::vector<Path> versions(const Path& root) {
     return result;
 }
 
+bool has_directory(const Path& path) {
+    std::error_code ec;
+    return std::filesystem::is_directory(path, ec);
+}
+
 bool has_file(const Path& path) {
     std::error_code ec;
     return std::filesystem::is_regular_file(path, ec);
@@ -112,7 +116,7 @@ void discover_sdk(std::vector<Path>& result, const Path& root) {
     for (const auto& version : versions(root / L"Lib")) {
         auto um = version / L"um" / msvc_architecture();
         auto ucrt = version / L"ucrt" / msvc_architecture();
-        if (!has_file(um / L"kernel32.lib") || !has_file(um / L"user32.lib") || !has_file(ucrt / L"libucrt.lib")) continue;
+        if (!has_directory(um) || !has_file(ucrt / L"libucrt.lib")) continue;
         append_unique(result, um);
         append_unique(result, ucrt);
         break;
@@ -180,7 +184,6 @@ std::vector<Path> installed_msvc_paths() {
     if (program_files.empty()) program_files = environment_path(L"ProgramFiles");
     discover_sdk(result, environment_path(L"WindowsSdkDir"));
     discover_sdk(result, registry_path(L"SOFTWARE\\Microsoft\\Windows Kits\\Installed Roots", L"KitsRoot10"));
-    if (!program_files.empty()) discover_sdk(result, program_files / L"Windows Kits" / L"10");
     discover_msvc(result, environment_path(L"VCINSTALLDIR"));
     if (!program_files.empty()) {
         auto installation = visual_studio_installation(program_files / L"Microsoft Visual Studio" / L"Installer");
@@ -195,47 +198,33 @@ std::vector<Path> installed_msvc_paths() {
 std::vector<std::filesystem::path> msvc_library_paths() {
     std::vector<std::filesystem::path> result;
 #ifdef _WIN32
-    auto add = [&](const char* value, char separator) {
-        if (!value) return;
-        std::istringstream input(value); std::string path;
-        while (std::getline(input, path, separator)) {
-            if (path.size() >= 2 && path.front() == '"' && path.back() == '"') path = path.substr(1, path.size() - 2);
-            std::error_code ec;
-            if (!path.empty() && target_library_directory(Path(path)) &&
-                std::filesystem::is_directory(path, ec)) append_unique(result, path);
-        }
-    };
+    // Honor the selected Visual Studio developer environment when provided.
+    // Otherwise discover native library directories from the installed toolchain.
+    std::wistringstream input(environment_path(L"LIB").native());
+    std::wstring path;
+    while (std::getline(input, path, L';')) {
+        if (path.size() >= 2 && path.front() == L'"' && path.back() == L'"')
+            path = path.substr(1, path.size() - 2);
+        Path directory(path);
+        if (directory.is_absolute() && target_library_directory(directory) && has_directory(directory))
+            append_unique(result, directory);
+    }
     static const auto installed = installed_msvc_paths();
     for (const auto& path : installed) append_unique(result, path);
-    add(std::getenv("LIB"), ';');
-#ifdef CRUCIBLE_MSVC_LIBRARY_PATHS
-    add(CRUCIBLE_MSVC_LIBRARY_PATHS, '|');
-#endif
 #endif
     return result;
 }
 std::optional<NativePackage> find_native_package(const std::string& name) {
     if (!valid_native_package_name(name))throw std::runtime_error("invalid native package identifier: "+name);
 #ifdef _WIN32
-    if (name == "kernel32" || name == "user32" || name == "gdi32" ||
-        name == "shell32" || name == "Synchronization" || name == "windows-sdk") {
-        const auto paths = msvc_library_paths();
+    // A native include or binding names the import/static library directly.
+    // Only the discovered architecture-specific toolchain directories are searched.
+    for (const auto& directory : msvc_library_paths()) {
+        auto candidate = directory / (name + ".lib");
+        if (!has_file(candidate)) continue;
         NativePackage result;
-        const auto libraries = name == "windows-sdk"
-            ? std::vector<std::string>{"kernel32.lib", "user32.lib"}
-            : std::vector<std::string>{name + ".lib"};
-        for (const auto& library : libraries) {
-            bool found = false;
-            for (const auto& directory : paths) {
-                auto candidate = directory / library;
-                if (!has_file(candidate)) continue;
-                append_unique(result.links, candidate);
-                found = true;
-                break;
-            }
-            if (!found) throw std::runtime_error(std::string("Windows SDK import library not found: ") + library + "; install the Windows SDK for the host architecture");
-        }
-        // The system DLLs are supplied by Windows and must not be copied.
+        append_unique(result.links, candidate);
+        // Import libraries do not carry redistributable runtime DLLs.
         return result;
     }
 #endif

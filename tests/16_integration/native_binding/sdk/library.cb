@@ -1,0 +1,9 @@
+include <shlwapi>;
+
+extern "system" fn PathIsRelativeA(char* path) -> i32;
+
+fn main(i32 argc, char** argv) -> i32 {
+    if (PathIsRelativeA("relative.txt") == 0) { return 1; }
+    if (PathIsRelativeA("C:\\absolute.txt") != 0) { return 2; }
+    return 0;
+}
