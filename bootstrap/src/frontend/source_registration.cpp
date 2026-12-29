@@ -1,4 +1,5 @@
 #include "frontend/source_registration.hpp"
+#include "frontend/visibility_cache.hpp"
 #include "frontend/parser/parser.hpp"
 
 #include <algorithm>
@@ -8,6 +9,7 @@
 #include <system_error>
 #include <vector>
 #include <set>
+#include <tuple>
 #include <functional>
 
 namespace frontend {
@@ -348,6 +350,58 @@ bool declaration_visible_at(const SourceFileTable& sources, SourceSpan declarati
         symbol_context(sources.get(use.file), declaration.offset) == symbol_context(sources.get(use.file), use.offset))
         return allow_forward || declaration.offset <= use.offset;
     return lookup_at(sources, use).exposes(declaration, exported);
+}
+
+struct VisibilityCache::Impl {
+    explicit Impl(const SourceFileTable& sources) : sources(sources) {}
+    const SourceFileTable& sources;
+    struct Closure {
+        std::set<usize> files;
+        std::set<const SourceFile::ModuleDefinition*> contexts;
+    };
+    // Use file + module ordinal, not a module spelling; different lexical
+    // contexts can import different declarations through the same module name.
+    using Key = std::tuple<usize, usize, usize>;
+    std::map<Key, Closure> closures;
+};
+
+VisibilityCache::VisibilityCache(const SourceFileTable& sources) : impl(std::make_unique<Impl>(sources)) {}
+VisibilityCache::~VisibilityCache() = default;
+
+bool VisibilityCache::visible_at(SourceSpan declaration, bool exported, SourceSpan use, bool allow_forward) const {
+    const auto& sources = impl->sources;
+    if (!sources.contains(declaration.file) || !sources.contains(use.file)) return false;
+    const auto& file = sources.get(use.file);
+    const auto* use_context = symbol_context(file, use.offset);
+    const auto* declaration_context = symbol_context(sources.get(declaration.file), declaration.offset);
+    if (declaration.file == use.file && declaration_context == use_context)
+        return allow_forward || declaration.offset <= use.offset;
+
+    // Equal greatest visible edge offsets imply exactly the same set of
+    // admitted edges, including ties and unsorted edge vectors. No closure
+    // is needed before the first edge, so entry count is bounded by the
+    // number of actual import edges across all file/module contexts.
+    std::optional<usize> frontier;
+    const auto consider = [&](const auto& edges) {
+        for (const auto& edge : edges)
+            if (edge.offset <= use.offset && (!frontier || edge.offset > *frontier))
+                frontier = edge.offset;
+    };
+    consider(use_context ? use_context->imports : file.imports);
+    consider(use_context ? use_context->modules : file.module_imports);
+    if (!frontier) return false;
+
+    const usize context_index = use_context ? static_cast<usize>(use_context - file.modules.data()) : file.modules.size();
+    const Impl::Key key{use.file.index(), context_index, *frontier};
+    auto found = impl->closures.find(key);
+    if (found == impl->closures.end()) {
+        auto lookup = lookup_at(sources, use);
+        found = impl->closures.emplace(key, Impl::Closure{
+            std::move(lookup.file_contexts), std::move(lookup.contexts)}).first;
+    }
+    const auto& closure = found->second;
+    return declaration_context ? closure.contexts.contains(declaration_context)
+        : exported && closure.files.contains(declaration.file.index());
 }
 
 std::vector<bool> declarations_visible_at(const SourceFileTable& sources, std::span<const VisibilityCandidate> candidates, SourceSpan use) {

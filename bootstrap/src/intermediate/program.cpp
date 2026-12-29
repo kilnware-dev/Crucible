@@ -111,7 +111,7 @@ ast_lowerer::ast_lowerer(frontend::ast::ast_context& context, frontend::SourceFi
                          core::Diagnostics& diagnostics, Instantiator& instantiator, Program& program)
     : context(context), sources(sources), diagnostics(diagnostics), instantiator(instantiator), program(program),
       function_names(context.declarations.pool<frontend::ast::decl::Function>()),
-      class_names(context.declarations.pool<frontend::ast::decl::Class>()) {}
+      class_names(context.declarations.pool<frontend::ast::decl::Class>()), visibility(sources) {}
 
 core::Result<void> ast_lowerer::index_class_identities() {
     const auto& classes = context.declarations.pool<frontend::ast::decl::Class>();

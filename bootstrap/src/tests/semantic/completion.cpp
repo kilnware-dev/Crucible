@@ -1,3 +1,4 @@
+#include "frontend/visibility_cache.hpp"
 #include "frontend/completion.hpp"
 #include "frontend/source_registration.hpp"
 #include "frontend/ast/builder.hpp"
@@ -94,4 +95,52 @@ TEST_CASE("Semantic completion and hover") {
     INFO((declaration_hover ? declaration_hover->text : "<no hover>"));
     REQUIRE((declaration_hover && declaration_hover->text.find("fn std::helper(i32 n) -> i32") != std::string::npos));
     std::cout << "Completion visibility, context, members, scopes, replacement and hover passed.\n";
+}
+
+TEST_CASE("Visibility cache matches exact import frontiers and lexical contexts") {
+    TempProject fixture;
+    IdentifierTable identifiers;
+    frontend::SourceFileTable sources(identifiers);
+    const auto main = sources.add(fixture.dir / "main.cb", std::string(256, ' '));
+    const auto first = sources.add(fixture.dir / "first.cb", std::string(256, ' '));
+    const auto second = sources.add(fixture.dir / "second.cb", std::string(256, ' '));
+    const auto third = sources.add(fixture.dir / "third.cb", std::string(256, ' '));
+    // Deliberately unsorted and tied edges, including zero as a real offset.
+    sources.get(main).imports = {{second, 40, false}, {first, 0, false}, {third, 40, false}};
+    sources.get(first).imports = {{third, 8, true}};
+    sources.get(second).modules.push_back({"Shared", 10, {}, {}, 90});
+    auto& modules = sources.get(main).modules;
+    modules.push_back({"Outer", 100, {{second, 150, false}, {first, 120, false}},
+        {{"Shared", 150, false}}, 210});
+    modules.push_back({"Inner", 160, {{second, 180, false}}, {}, 190});
+
+    frontend::VisibilityCache cache(sources);
+    const auto visible = [&](SourceSpan declaration, bool exported, usize offset, bool forward = false) {
+        const SourceSpan use{offset, 0, main};
+        const bool actual = cache.visible_at(declaration, exported, use, forward);
+        CHECK(actual == frontend::declaration_visible_at(sources, declaration, exported, use, forward));
+        return actual;
+    };
+    CHECK(visible({1, 0, first}, true, 0));
+    CHECK_FALSE(visible({1, 0, second}, true, 39));
+    CHECK(visible({1, 0, third}, true, 1)); // exported transitive file edge
+    CHECK(visible({1, 0, second}, true, 40));
+    CHECK_FALSE(visible({1, 0, first}, false, 40));
+    CHECK_FALSE(visible({1, 0, first}, true, 101));
+    CHECK(visible({1, 0, first}, true, 120));
+    CHECK(visible({20, 0, second}, false, 150)); // module context allows non-exported declaration
+    CHECK_FALSE(visible({20, 0, second}, false, 161)); // nested context has its own edges
+    CHECK(visible({1, 0, second}, true, 180));
+    CHECK_FALSE(visible({20, 0, second}, false, 180)); // ordinary file import is not module import
+    CHECK(visible({20, 0, second}, false, 200));
+    CHECK_FALSE(visible({130, 0, main}, false, 125));
+    CHECK(visible({130, 0, main}, false, 125, true)); // same-context direct order remains live
+    CHECK(visible({130, 0, main}, false, 140));
+    // Visit every frontier in reverse order after warming earlier keys.
+    for (usize offset : {220, 200, 190, 189, 180, 179, 161, 160, 150, 149, 120, 119, 101, 100, 40, 39, 0}) {
+        for (auto file : {main, first, second, third})
+            for (usize declaration_offset : {1, 20, 130, 170})
+                for (bool exported : {false, true})
+                    (void)visible({declaration_offset, 0, file}, exported, offset);
+    }
 }
