@@ -47,7 +47,7 @@ static std::shared_ptr<const std::string> read_product(const std::filesystem::pa
 core::Result<GeneratedInterfaces> prepare_generated_interfaces(
     const ProjectSettings& project, const CompileRequest& request,
     frontend::SourceFileTable& sources, frontend::library::Search& search,
-    const frontend::library::Read& input, std::string_view target_triple) {
+    const frontend::library::Read& input, std::string_view target_triple, bool& deferred) {
     GeneratedInterfaces generated;
     for (const auto& source : sources.all()) {
         if (!source->foreign_source || !sources.has_interface_generator(source->canonical_path)) continue;
@@ -61,8 +61,10 @@ core::Result<GeneratedInterfaces> prepare_generated_interfaces(
             return fail("generated interface linkage is currently supported for executable targets only");
         if (!core::native_target_matches(core::resolve_target_triple(std::string(target_triple))))
             return fail("cross-target generated interface linkage is not yet supported");
-        if (!project.external_frontends_authorized)
-            return fail("external interface generator not authorized; use trust frontends in the live shell");
+        if (!request.run_external_tools || project.editor_only || request.semantic_highlighting) {
+            deferred = true;
+            return fail("generated interface required; build or check the target first");
+        }
         const auto native = project.frontends.find(".c");
         if (native == project.frontends.end())
             return fail("generated native payload requires a configured .c frontend");
@@ -80,7 +82,7 @@ core::Result<GeneratedInterfaces> prepare_generated_interfaces(
 
             auto files = generate_interface_files(
                 project.interface_generators.at(source->canonical_path.extension().string()),
-                native->second, project.external_frontends_authorized, source->canonical_path,
+                native->second, source->canonical_path,
                 source->contents, target_triple, identity, input, request.cancellation);
             if (!files) return fail(files.error().message());
             auto product = std::move(*files);
@@ -105,7 +107,6 @@ core::Result<GeneratedInterfaces> prepare_generated_interfaces(
             settings.target = project.target;
             settings.defines = project.defines;
             settings.frontends.emplace(".c", product->native_compiler);
-            settings.external_frontends_authorized = true;
             settings.library_name = identity;
             CompilationSession producer(backend::compile);
             producer.open_project(std::move(settings));

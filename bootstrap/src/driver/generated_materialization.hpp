@@ -22,6 +22,6 @@ struct GeneratedInterfaces {
 core::Result<GeneratedInterfaces> prepare_generated_interfaces(
     const ProjectSettings& project, const CompileRequest& request,
     frontend::SourceFileTable& sources, frontend::library::Search& search,
-    const frontend::library::Read& input, std::string_view target_triple);
+    const frontend::library::Read& input, std::string_view target_triple, bool& deferred);
 
 } // namespace driver

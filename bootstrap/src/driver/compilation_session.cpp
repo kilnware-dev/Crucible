@@ -306,7 +306,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
                 sources.add_library_dependency(name);
         }
     }
-    auto generated = prepare_generated_interfaces(*project, request, sources, search, reader, triple.str());
+    auto generated = prepare_generated_interfaces(*project, request, sources, search, reader, triple.str(), result.external_work_deferred);
     if (!generated) { diagnostics.errors.push_back(generated.error()); return finish(CompilationStatus::diagnostics_error); }
     auto libraries = frontend::library::load(search, generated->reader(reader), sources, context, intermediate_program);
     if (!libraries) { diagnostics.errors.push_back(libraries.error()); return finish(CompilationStatus::diagnostics_error); }
@@ -413,7 +413,12 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
                 "cross-target external frontend inputs are not supported");
             return finish(CompilationStatus::diagnostics_error);
         }
-        if (request.artifact && !project->external_frontends_authorized) { diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature, SourceSpan{0, 0, file->id}, "external frontend not authorized; use trust frontends in the live shell"); return finish(CompilationStatus::diagnostics_error); }
+        if (request.artifact && (!request.run_external_tools || project->editor_only || request.semantic_highlighting)) {
+            result.external_work_deferred = true;
+            diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature, SourceSpan{0, 0, file->id},
+                "external frontend required; build the target first");
+            return finish(CompilationStatus::diagnostics_error);
+        }
         program->foreign_sources.push_back({file->canonical_path, file->contents, project->frontends.at(file->canonical_path.extension().string())});
     }
     if (!search.editor_only) for (const auto& link:project->native_links) {

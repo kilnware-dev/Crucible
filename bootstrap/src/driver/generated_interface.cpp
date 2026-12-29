@@ -147,13 +147,11 @@ GeneratedInterfaceFiles::~GeneratedInterfaceFiles() {
 }
 
 core::Result<std::unique_ptr<GeneratedInterfaceFiles>> generate_interface_files(
-    const std::string& generator, const std::string& native_compiler, bool authorized,
+    const std::string& generator, const std::string& native_compiler,
     const Path& source, std::string_view contents, std::string_view target_triple,
     std::string_view identity, const frontend::library::Read& capture_input, std::stop_token stop) {
     try {
         cancelled(stop);
-        require(authorized,
-            "external interface generator not authorized; use trust frontends in the live shell");
         require(static_cast<bool>(capture_input), "missing interface generator input capture");
         require(valid_identity(identity), "invalid generated interface identity");
         require(source.is_absolute() && frontend::valid_foreign_extension(source.extension().string()),

@@ -54,7 +54,6 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
     auto manifest = read_manifest(file);
     auto manifest_snapshot = capture_manifest(manifest);
     std::string selected = manifest.default_target, profile = manifest.default_profile, platform = manifest.default_platform;
-    bool trusted_frontends = false;
     const auto build_root = [&]{
         auto root = manifest.output_directory / profile;
         return platform == "host" ? root : root / platform;
@@ -178,7 +177,6 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         for (const auto& [extension, generator]:manifest.interface_generators) {
             fields.push_back("--interface-generator"); fields.push_back(extension); fields.push_back(generator);
         }
-        if (trusted_frontends)fields.push_back("--trusted-frontends");
         for (const auto& type:manifest.platforms.at(platform).types) { fields.push_back("--target-type"); fields.push_back(type); }
         for (const auto& define:manifest.platforms.at(platform).defines) { fields.push_back("--define"); fields.push_back(define); }
         fields.push_back("--target-triple"); fields.push_back(manifest.platforms.at(platform).triple);
@@ -493,15 +491,6 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                     if (target == profile)continue;
                     for (const auto& [name, announced]:active) { auto state = request({"status", name}); request({"close", name, state.fields[1]}); }
                     active.clear(); explicit_waits.clear(); profile = target; start_profile(); announce_configuration(); continue;
-                }
-                if (command == "trust"&&target == "frontends") {
-                    if (trusted_frontends)continue;
-                    if (manifest.frontends.empty() && manifest.interface_generators.empty()) { std::cout<<"No external frontends configured\n"; continue; }
-                    for (const auto& [extension, compiler]:manifest.frontends)std::cout<<"Authorizing "<<extension<<" -> "<<compiler<<" for this session\n";
-                    for (const auto& [extension, generator]:manifest.interface_generators)
-                        std::cout << "Authorizing interface generator " << extension << " -> " << generator << " for this session\n";
-                    for (const auto& [name, announced]:active) { auto state = request({"status", name}); request({"close", name, state.fields[1]}); }
-                    active.clear(); explicit_waits.clear(); trusted_frontends = true; start_profile(); announce_configuration(); continue;
                 }
                 if (command == "platform") {
                     if (target.empty() || target == "list") { for (const auto& [name, settings]:manifest.platforms)std::cout<<name<<" "<<settings.triple<<(name == platform ? " [active]":"") << '\n'; continue; }

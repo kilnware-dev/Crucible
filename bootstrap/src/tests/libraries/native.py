@@ -66,7 +66,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-native-c-") as name:
     (root/"main.cb").write_text('include "native.c"; extern "C" fn answer() -> i32; fn main(i32 argc, char** argv) -> i32 { return answer(); }')
     (root/"native.c").write_text('int answer(void) { return 7; }')
     (root/"cinnabar.yaml").write_text(f'version: "2026.12"\nfrontends:\n  .c: {c_frontend}\ntargets:\n  app:\n    entry: main.cb\n')
-    result=run_shell([str(exe)],cwd=root,input="trust frontends\nbuild app\nrun --inline app\nexit\n",capture_output=True,text=True,timeout=30)
+    result=run_shell([str(exe)],cwd=root,input="build app\nrun --inline app\nexit\n",capture_output=True,text=True,timeout=30)
     assert result.returncode==0 and "Process exited with code 7\n" in result.stdout,(result.stdout,result.stderr)
     print(f"PASS native registered C source compiled by {c_frontend}")
 
@@ -81,7 +81,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-native-mixed-") as name:
     (root/"api.cb").write_text('extern "C" fn c_value() -> i32; extern "C" fn cpp_value() -> i32; export fn value() -> i32 { return c_value() + cpp_value(); }')
     (root/"app.cb").write_text('include <mixed>; import <mixed>; fn main(i32 argc, char** argv) -> i32 { return value(); }')
     (root/"cinnabar.yaml").write_text(f'version: "2026.12"\nfrontends:\n  .c: {c_frontend}\n  .cpp: {cpp_frontend}\ndefault_target: app\ntargets:\n  mixed:\n    type: static\n    entry: library.cb\n    sources:\n      - native\n    include-paths:\n      - native\n  app:\n    entry: app.cb\n')
-    result=run_shell([str(exe)],cwd=root,input="trust frontends\nbuild mixed\nbuild app\nrun --inline app\nexit\n",capture_output=True,text=True,timeout=30)
+    result=run_shell([str(exe)],cwd=root,input="build mixed\nbuild app\nrun --inline app\nexit\n",capture_output=True,text=True,timeout=30)
     assert result.returncode==0 and "Process exited with code 8\n" in result.stdout,(result.stdout,result.stderr)
     print("PASS native C/C++ sources in static Cinnabar library, consumed by CBI")
 

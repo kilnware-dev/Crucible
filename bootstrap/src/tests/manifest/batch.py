@@ -120,10 +120,11 @@ with tempfile.TemporaryDirectory(prefix="crucible-batch-frontend-") as directory
     (root / "main.cb").write_text('include "foreign.c"; extern "C" fn answer() -> i32; fn main(i32 argc, char** argv) -> i32 { return answer(); }', encoding="utf-8")
     (root / "cinnabar.yaml").write_text('version: "2026.12"\nfrontends:\n  .c: ' +
         ('cl' if os.name == "nt" else 'cc') + '\ntargets:\n  app:\n    type: executable\n    entry: main.cb\n', encoding="utf-8")
-    result = batch(root, "build", "app", 1)
-    assert b"external frontend not authorized" in result.stdout
+    assert b"Build succeeded" in batch(root, "check", "app", 0).stdout
     assert not output(root, "app").exists()
-    print("PASS one-shot frontend trust remains disabled")
+    assert b"Build succeeded" in batch(root, "build", "app", 0).stdout
+    assert run_process([str(output(root, "app"))], cwd=root, timeout=30).returncode == 7
+    print("PASS one-shot frontend resolution without session trust")
 
 # Debug information is independent of optimization and opt-in per profile.
 with tempfile.TemporaryDirectory(prefix="crucible-batch-debug-") as directory:

@@ -67,7 +67,7 @@ TEST_CASE("Terminal completion uses command metadata, workspace names and histor
     REQUIRE(terminal_completions("check ", context).front() == "check another");
     REQUIRE(terminal_completions("profile re", context) == std::vector<std::string>{"profile release"});
     REQUIRE(terminal_completions("platform li", context).front() == "platform linux");
-    REQUIRE(terminal_completions("trust fr", context) == std::vector<std::string>{"trust frontends"});
+    REQUIRE(terminal_completions("trust fr", context).empty());
     TerminalCompletionCycle cycle;
     REQUIRE(cycle.accept("bui", 3, context) == "build ");
     REQUIRE(cycle.accept("build ", 6, context) == "build app");
