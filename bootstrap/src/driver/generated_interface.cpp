@@ -53,7 +53,8 @@ std::string resolve_tool(const std::string& configured, const frontend::library:
     require(!configured.empty() && configured.find_first_of("\r\n\0", 0, 3) == std::string::npos,
             "invalid configured interface tool");
     auto found = llvm::sys::findProgramByName(configured);
-    if (!found) throw std::runtime_error("configured interface tool not found: " + configured);
+    if (!found || !llvm::sys::fs::can_execute(*found))
+        throw std::runtime_error("configured interface tool not found: " + configured);
     auto path = std::filesystem::canonical(from_utf8(*found));
     require(std::filesystem::is_regular_file(path), "configured interface tool is not a regular file");
     // Preserve the actual resolved tool, including binary contents, as a

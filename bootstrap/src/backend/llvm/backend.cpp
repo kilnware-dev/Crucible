@@ -237,7 +237,8 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
     for (const auto& source:program.foreign_sources) {
         if (stop.stop_requested()) return fail("compilation cancelled");
         auto executable = llvm::sys::findProgramByName(source.compiler);
-        if (!executable)return fail("configured external compiler not found: "+source.compiler);
+        if (!executable || !llvm::sys::fs::can_execute(*executable))
+            return fail("configured external compiler not found: "+source.compiler);
         llvm::SmallVector<char, 128> temporary_source, temporary_object;
         if (auto ec = llvm::sys::fs::createTemporaryFile("crucible-foreign", source.path.extension().string().substr(1), temporary_source))return fail(ec.message());
         auto staged = std::filesystem::path(std::string(temporary_source.begin(), temporary_source.end())); foreign_cleanup.paths.push_back(staged);
