@@ -443,9 +443,85 @@ core::Result<void> llvm_lowerer::lower(std::stop_token stop) {
     return {};
 }
 
+core::Result<LoweredBodyReplay> llvm_lowerer::replay(
+    std::span<const intermediate::Function::ID> dirty, std::stop_token stop) {
+    const auto fail = [](std::string message) -> core::Result<LoweredBodyReplay> {
+        return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, {}, std::move(message)});
+    };
+    if (program.debug || debug_builder || stop.stop_requested())
+        return fail("retained LLVM body replay unavailable");
+
+    struct Body { const intermediate::Function* source; llvm::Function* native; };
+    std::vector<Body> bodies;
+    std::unordered_set<const llvm::Function*> seen;
+    bool string_operands = false;
+    for (auto id : dirty) {
+        const auto* source = program.find(id);
+        const auto at = functions.find(id);
+        if (!source || source->external || source->blocks.empty() || at == functions.end() ||
+            at->second->getParent() != &module || at->second->isDeclaration() ||
+            !seen.insert(at->second).second || source->inline_imported ||
+            source->program_lifetime_helper || source->anonymous_lambda)
+            return fail("retained LLVM body identity changed");
+        for (const auto& block : *at->second) {
+            if (block.hasAddressTaken()) return fail("retained LLVM block address");
+            for (const auto& op : block)
+                for (const auto& operand : op.operands())
+                    if (const auto* global = llvm::dyn_cast<llvm::GlobalVariable>(operand.get());
+                        global && state.literal_globals.contains(const_cast<llvm::GlobalVariable*>(global)))
+                        string_operands = true;
+        }
+        for (const auto& block : source->blocks)
+            for (const auto& op : block.instructions)
+                if (op.kind == intermediate::Function::Instruction::Kind::String)
+                    string_operands = true;
+        bodies.push_back({source, at->second});
+    }
+
+    const auto original_globals = module.global_size();
+    const auto original_functions = module.size();
+    // The caller owns an unpublished exclusive retained revision. Any error
+    // discards this whole LLVM state, never exposes partially replayed code.
+    for (const auto& body : bodies) {
+        const auto linkage = body.native->getLinkage();
+        const auto visibility = body.native->getVisibility();
+        const auto local = body.native->isDSOLocal();
+        body.native->deleteBody();
+        body.native->setLinkage(linkage);
+        body.native->setVisibility(visibility);
+        body.native->setDSOLocal(local);
+    }
+
+    LoweredBodyReplay result;
+    for (const auto& body : bodies) {
+        if (stop.stop_requested()) return fail("compilation cancelled");
+        auto lowered = lower_function(*body.source);
+        if (!lowered) return std::unexpected(lowered.error());
+        result.dirty.push_back(body.native);
+    }
+    // Ordinary literals are private native globals. Remove only tracked
+    // literal storage that no remaining LLVM value uses, bounding memory
+    // over repeated string edits without disturbing shared symbolic literals.
+    if (string_operands) {
+        std::unordered_set<llvm::GlobalVariable*> dead;
+        for (auto* global : state.literal_globals) {
+            global->removeDeadConstantUsers();
+            if (global->use_empty()) dead.insert(global);
+        }
+        std::erase_if(pointer_literals, [&](const auto& item) { return dead.contains(item.second); });
+        for (auto* global : dead) {
+            state.literal_globals.erase(global);
+            global->eraseFromParent();
+        }
+    }
+    result.stable_fragment_inputs = !string_operands && module.global_size() == original_globals &&
+        module.size() == original_functions;
+    return result;
+}
+
 core::Result<void> lower_to_llvm(const intermediate::Program& program, llvm::Module& module,
-                                 llvm::LLVMContext& context, const IdentifierTable& identifiers, std::stop_token stop) {
-    return llvm_lowerer{program, module, context, identifiers}.lower(stop);
+                                 llvm::LLVMContext& context, const IdentifierTable& identifiers, std::stop_token stop, RetainedLoweringState* retained) {
+    return llvm_lowerer{program, module, context, identifiers, retained}.lower(stop);
 }
 
 } // namespace backend

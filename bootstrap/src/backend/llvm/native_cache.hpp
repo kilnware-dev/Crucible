@@ -2,10 +2,18 @@
 
 #include "backend/llvm/backend.hpp"
 #include <memory>
+#include <span>
 
-namespace llvm { class LLVMContext; class Module; class TargetMachine; }
+namespace llvm { class LLVMContext; class Module; class TargetMachine; class GlobalValue; }
 
 namespace backend {
+
+struct NativeIRState;
+struct NativeFragmentRevision {
+    u64 base{}, generation{};
+    bool exact_dirty_inputs{}, retained_module{};
+    std::span<const llvm::GlobalValue* const> dirty;
+};
 
 // Private, per-target resident state. Exact projected IR records (with
 // full canonical bitcode as a conservative fallback) and native products
@@ -17,12 +25,14 @@ public:
     NativeBuildCache(const NativeBuildCache&) = delete;
     NativeBuildCache& operator=(const NativeBuildCache&) = delete;
     std::size_t last_materialized_units() const;
+    std::unique_ptr<NativeIRState> take_lowered_ir();
+    void store_lowered_ir(std::unique_ptr<NativeIRState>);
 private:
     struct Impl;
     std::unique_ptr<Impl> impl;
     friend core::Result<bool> emit_native_units(NativeBuildCache&, llvm::Module&,
         std::shared_ptr<llvm::LLVMContext>, llvm::TargetMachine&, const std::filesystem::path&,
-        CompilationTimings&, std::stop_token);
+        CompilationTimings&, std::stop_token, bool, const NativeFragmentRevision*);
 };
 
 // False means the canonical module is not safely partitionable; the caller
@@ -30,7 +40,7 @@ private:
 // of verified cached/new object members to be linked in whole-archive mode.
 core::Result<bool> emit_native_units(NativeBuildCache&, llvm::Module&,
     std::shared_ptr<llvm::LLVMContext>, llvm::TargetMachine&, const std::filesystem::path&,
-    CompilationTimings&, std::stop_token);
+    CompilationTimings&, std::stop_token, bool optimize = true, const NativeFragmentRevision* = nullptr);
 
 core::Result<void> compile_incremental(const intermediate::Program&, const std::filesystem::path&,
     ArtifactKind, const IdentifierTable&, CompilationTimings&, NativeBuildCache&, std::stop_token = {});

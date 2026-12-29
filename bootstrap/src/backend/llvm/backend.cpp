@@ -5,6 +5,7 @@
 #include "backend/llvm/static_entry.hpp"
 #include "backend/llvm/lowering.hpp"
 #include "backend/llvm/native_cache.hpp"
+#include "backend/llvm/native_ir.hpp"
 #include "backend/llvm/native_emit.hpp"
 #include "backend/llvm/integer_runtime.hpp"
 #include "frontend/library/interface.hpp"
@@ -27,6 +28,7 @@ LLD_HAS_DRIVER(coff);
 #include <llvm/IR/Verifier.h>
 #include <llvm/Passes/PassBuilder.h>
 #include <llvm/Transforms/IPO/AlwaysInliner.h>
+#include <llvm/Transforms/Utils/Cloning.h>
 #include <llvm/MC/TargetRegistry.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/TargetParser/Host.h>
@@ -173,7 +175,7 @@ static core::Result<void> link_linux_executable(const intermediate::LinuxLinkSet
 
 static core::Result<void> compile_impl(const intermediate::Program& program, const std::filesystem::path& output,
                            ArtifactKind artifact, const IdentifierTable& identifiers, CompilationTimings& timings,
-                           NativeBuildCache* cache, std::stop_token stop) {
+                           NativeBuildCache* cache, std::unique_ptr<NativeIRState>* unpublished, std::stop_token stop) {
     const auto fail = [](std::string message) {
         return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, {}, std::move(message)});
     };
@@ -195,10 +197,47 @@ static core::Result<void> compile_impl(const intermediate::Program& program, con
     auto created = target_machine_for(triple, program.optimization);
     if (!created) return std::unexpected(created.error());
     auto target_machine = std::move(*created);
-    auto context = std::make_shared<llvm::LLVMContext>();
-    auto module = std::make_unique<llvm::Module>("Cinnabar", *context);
-    module->setTargetTriple(llvm_target_triple(triple));
-    module->setDataLayout(target_machine->createDataLayout());
+    const bool native_eligible = cache && artifact == ArtifactKind::executable &&
+        (program.optimization == "O0" || program.optimization == "O2") && !program.debug &&
+        !foreign_target && !program.linux_link && program.foreign_sources.empty() &&
+        (triple.isOSLinux() || triple.isWindowsMSVCEnvironment());
+    const auto* certificate = native_eligible && program.semantic_revision ?
+        &*program.semantic_revision : nullptr;
+    auto previous = cache ? cache->take_lowered_ir() : nullptr;
+    const auto layout = target_machine->createDataLayout();
+    std::shared_ptr<llvm::LLVMContext> context;
+    std::unique_ptr<llvm::Module> owned;
+    llvm::Module* module = nullptr;
+
+    const auto start_fresh = [&] {
+        context = std::make_shared<llvm::LLVMContext>();
+        owned = std::make_unique<llvm::Module>("Cinnabar", *context);
+        owned->setTargetTriple(llvm_target_triple(triple));
+        owned->setDataLayout(layout);
+        module = owned.get();
+        if (unpublished && certificate && certificate->generation) {
+            auto state = std::make_unique<NativeIRState>();
+            if (state->reserve(program)) {
+                state->context = context;
+                state->module = std::move(owned);
+                state->generation = certificate->generation;
+                *unpublished = std::move(state);
+            }
+        }
+    };
+    bool retained = false;
+    if (unpublished && certificate && previous && certificate->base &&
+        certificate->base == previous->generation && previous->replays < NativeIRState::replay_limit &&
+        llvm::Triple(previous->module->getTargetTriple()) == triple &&
+        previous->module->getDataLayout() == layout && previous->reserve(program)) {
+        context = previous->context;
+        module = previous->module.get();
+        *unpublished = std::move(previous);
+        retained = true;
+    } else {
+        previous.reset();
+        start_fresh();
+    }
     if (foreign_target && (module->getDataLayout().getPointerSize() != program.target_layout.pointer_size ||
         module->getDataLayout().getPointerABIAlignment(0).value() != program.target_layout.pointer_alignment ||
         module->getDataLayout().getABITypeAlign(llvm::Type::getInt128Ty(*context)).value() != program.target_layout.integer128_alignment))
@@ -206,11 +245,40 @@ static core::Result<void> compile_impl(const intermediate::Program& program, con
     timings.llvm_setup = std::chrono::steady_clock::now() - begin;
 
     const auto lowering_begin = std::chrono::steady_clock::now();
-    auto lowered = lower_to_llvm(program, *module, *context, identifiers, stop);
-    timings.ir_lowering = std::chrono::steady_clock::now() - lowering_begin;
-    if (!lowered) {
-        return std::unexpected(lowered.error());
+    std::optional<LoweredBodyReplay> replay;
+    if (retained) {
+        auto updated = llvm_lowerer{program, *module, *context, identifiers, &(*unpublished)->lowering}
+            .replay(certificate->rebuilt, stop);
+        if (stop.stop_requested()) return fail("compilation cancelled");
+        if (updated) {
+            replay = std::move(*updated);
+            (*unpublished)->generation = certificate->generation;
+            ++(*unpublished)->replays;
+            timings.native_replayed_bodies = replay->dirty.size();
+        } else {
+            // A partial LLVM replay is unpublished and cannot be retained.
+            // Recreate the exact full lowering rather than letting an
+            // optimization opportunity change compilation correctness.
+            unpublished->reset();
+            start_fresh();
+        }
     }
+    if (!replay) {
+        auto lowered = lower_to_llvm(program, *module, *context, identifiers, stop,
+            unpublished && *unpublished ? &(*unpublished)->lowering : nullptr);
+        if (!lowered) return std::unexpected(lowered.error());
+    }
+    timings.ir_lowering = std::chrono::steady_clock::now() - lowering_begin;
+
+    // A cached raw LLVM revision must never be destructively optimized.
+    // The usual fragment path needs no full clone; explicit whole-module
+    // meta-inline expansion and unsupported monolithic paths use a copy.
+    const auto isolate = [&] {
+        if (unpublished && *unpublished && module == (*unpublished)->module.get()) {
+            owned = llvm::CloneModule(*module);
+            module = owned.get();
+        }
+    };
 
     if (stop.stop_requested()) return fail("compilation cancelled");
     const auto verification_begin = std::chrono::steady_clock::now();
@@ -245,6 +313,7 @@ static core::Result<void> compile_impl(const intermediate::Program& program, con
     const bool explicit_inlining = std::any_of(program.functions.begin(), program.functions.end(),
         [](const auto& function) { return function.meta_inline && !function.external; });
     if (explicit_inlining) {
+        isolate();
         const auto optimization_begin = std::chrono::steady_clock::now();
         llvm::LoopAnalysisManager loops;
         llvm::FunctionAnalysisManager functions;
@@ -296,19 +365,27 @@ static core::Result<void> compile_impl(const intermediate::Program& program, con
     // established whole-module path unchanged.
     ObjectCleanup unit_archive{{}, false};
     bool native_archive = false;
-    if (cache && artifact == ArtifactKind::executable && program.optimization == "O2" &&
-        !program.debug && !foreign_target && !program.linux_link && program.foreign_sources.empty() &&
-        (triple.isOSLinux() || triple.isWindowsMSVCEnvironment())) {
+    if (native_eligible) {
         llvm::SmallVector<char, 128> temporary_archive;
         if (auto error = llvm::sys::fs::createTemporaryFile("crucible-units", triple.isOSWindows() ? "lib" : "a", temporary_archive))
             return fail("could not create native unit archive: " + error.message());
         unit_archive.path = std::filesystem::path{std::string{temporary_archive.begin(), temporary_archive.end()}};
         unit_archive.temporary = true;
-        auto emitted = emit_native_units(*cache, *module, context, *target_machine, unit_archive.path, timings, stop);
+        NativeFragmentRevision revision;
+        if (certificate) {
+            revision.base = certificate->base;
+            revision.generation = certificate->generation;
+            revision.retained_module = unpublished && *unpublished && module == (*unpublished)->module.get();
+            revision.exact_dirty_inputs = replay && replay->stable_fragment_inputs && revision.retained_module;
+            if (revision.exact_dirty_inputs) revision.dirty = replay->dirty;
+        }
+        auto emitted = emit_native_units(*cache, *module, context, *target_machine, unit_archive.path,
+            timings, stop, program.optimization == "O2", certificate ? &revision : nullptr);
         if (!emitted) return std::unexpected(emitted.error());
         native_archive = *emitted;
     }
     if (!native_archive && program.optimization == "O2") {
+        isolate();
         auto optimized = optimize_native_module(*module, *target_machine, timings, stop);
         if (!optimized) return std::unexpected(optimized.error());
     }
@@ -372,6 +449,7 @@ static core::Result<void> compile_impl(const intermediate::Program& program, con
 
     ObjectCleanup object_cleanup{object_path, !native_archive && (artifact == ArtifactKind::executable || library)};
     if (!native_archive) {
+        isolate();
         auto emitted = emit_single_object(*module, *target_machine, artifact, object_path, timings, stop);
         if (!emitted) return std::unexpected(emitted.error());
     }
@@ -539,13 +617,16 @@ static core::Result<void> compile_impl(const intermediate::Program& program, con
 
 core::Result<void> compile(const intermediate::Program& program, const std::filesystem::path& output,
     ArtifactKind artifact, const IdentifierTable& identifiers, CompilationTimings& timings, std::stop_token stop) {
-    return compile_impl(program, output, artifact, identifiers, timings, nullptr, stop);
+    return compile_impl(program, output, artifact, identifiers, timings, nullptr, nullptr, stop);
 }
 
 core::Result<void> compile_incremental(const intermediate::Program& program, const std::filesystem::path& output,
     ArtifactKind artifact, const IdentifierTable& identifiers, CompilationTimings& timings,
     NativeBuildCache& cache, std::stop_token stop) {
-    return compile_impl(program, output, artifact, identifiers, timings, &cache, stop);
+    std::unique_ptr<NativeIRState> unpublished;
+    auto result = compile_impl(program, output, artifact, identifiers, timings, &cache, &unpublished, stop);
+    if (result && !stop.stop_requested()) cache.store_lowered_ir(std::move(unpublished));
+    return result;
 }
 
 } // namespace backend

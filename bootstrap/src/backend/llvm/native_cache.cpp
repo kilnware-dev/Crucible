@@ -1,6 +1,7 @@
 #include "backend/llvm/native_cache.hpp"
 #include "backend/llvm/native_units.hpp"
 #include "backend/llvm/native_projection.hpp"
+#include "backend/llvm/native_ir.hpp"
 #include "backend/llvm/native_emit.hpp"
 
 #include <llvm/ADT/SmallVector.h>
@@ -41,9 +42,11 @@ std::string canonical_bytes(const llvm::Module& module) {
 // Optimize only a disposable copy. The resident canonical unit is never
 // destructively optimized or fed into the target's mutable machine pipeline.
 core::Result<UnitBytes> emit_owned_unit(std::unique_ptr<llvm::Module> module, llvm::TargetMachine& machine,
-    CompilationTimings& timings, std::stop_token stop) {
-    auto optimized = optimize_native_module(*module, machine, timings, stop);
-    if (!optimized) return std::unexpected(optimized.error());
+    CompilationTimings& timings, std::stop_token stop, bool optimize) {
+    if (optimize) {
+        auto optimized = optimize_native_module(*module, machine, timings, stop);
+        if (!optimized) return std::unexpected(optimized.error());
+    }
     llvm::SmallVector<char, 0> bytes;
     llvm::raw_svector_ostream stream(bytes);
     const auto start = Clock::now();
@@ -66,7 +69,7 @@ struct DirtyUnit {
 // Each parallel worker has a private LLVM context, target machine and pass
 // managers. No worker touches a shared module or mutates the resident cache.
 core::Result<std::vector<UnitBytes>> emit_dirty_units(const std::vector<DirtyUnit>& work,
-    llvm::TargetMachine& machine, CompilationTimings& timings, std::stop_token stop) {
+    llvm::TargetMachine& machine, CompilationTimings& timings, std::stop_token stop, bool optimize) {
     std::vector<UnitBytes> objects(work.size());
     if (work.empty()) return objects;
     const auto start = Clock::now();
@@ -79,7 +82,7 @@ core::Result<std::vector<UnitBytes>> emit_dirty_units(const std::vector<DirtyUni
     if (count == 1) {
         for (std::size_t i = 0; i < work.size(); ++i) {
             if (stop.stop_requested()) return std::unexpected(failure("compilation cancelled"));
-            auto object = emit_owned_unit(llvm::CloneModule(*work[i].canonical), machine, timings, stop);
+            auto object = emit_owned_unit(llvm::CloneModule(*work[i].canonical), machine, timings, stop, optimize);
             if (!object) return std::unexpected(object.error());
             objects[i] = std::move(*object);
         }
@@ -130,7 +133,7 @@ core::Result<std::vector<UnitBytes>> emit_dirty_units(const std::vector<DirtyUni
                         errors[i] = failure("native unit worker data layout mismatch");
                         failed.store(true, std::memory_order_release); break;
                     }
-                    auto result = emit_owned_unit(std::move(*parsed), *native, per_unit[i], stop);
+                    auto result = emit_owned_unit(std::move(*parsed), *native, per_unit[i], stop, optimize);
                     if (!result) {
                         errors[i] = std::move(result.error());
                         failed.store(true, std::memory_order_release); break;
@@ -157,23 +160,35 @@ core::Result<std::vector<UnitBytes>> emit_dirty_units(const std::vector<DirtyUni
     return objects;
 }
 
-std::string target_key(const llvm::Module& module, const llvm::TargetMachine& machine) {
+std::string target_key(const llvm::Module& module, const llvm::TargetMachine& machine, bool optimize) {
     return llvm::Triple(module.getTargetTriple()).str() + '\n' + module.getDataLayout().getStringRepresentation() + '\n' +
         machine.getTargetCPU().str() + '\n' + machine.getTargetFeatureString().str() + '\n' +
         std::to_string(static_cast<unsigned>(machine.getRelocationModel())) + '\n' +
-        std::to_string(static_cast<unsigned>(machine.getCodeModel()));
+        std::to_string(static_cast<unsigned>(machine.getCodeModel())) + '\n' + (optimize ? "O2" : "O0");
 }
 } // namespace
 
 struct NativeBuildCache::Impl {
+    struct Symbol {
+        std::string name;
+        NativeRecordRole role{};
+        llvm::GlobalValue::LinkageTypes linkage{};
+        llvm::GlobalValue::VisibilityTypes visibility{};
+        bool dso_local{};
+        bool operator==(const Symbol&) const = default;
+    };
     struct Unit {
         UnitBytes bitcode;
         UnitBytes object;
         std::vector<NativeUnitRecord> records;
+        std::vector<Symbol> symbols;
     };
     std::map<std::string, Unit> units;
     std::string target;
     std::optional<NativeProjection> projection;
+    std::unique_ptr<NativeIRState> lowered_ir;
+    NativeDependencyScan dependencies;
+    u64 native_generation{};
     std::size_t bytes{}, last_materialized{};
     static constexpr std::size_t byte_limit = 192 * 1024 * 1024;
 };
@@ -181,23 +196,33 @@ struct NativeBuildCache::Impl {
 NativeBuildCache::NativeBuildCache() : impl(std::make_unique<Impl>()) {}
 NativeBuildCache::~NativeBuildCache() = default;
 std::size_t NativeBuildCache::last_materialized_units() const { return impl->last_materialized; }
+std::unique_ptr<NativeIRState> NativeBuildCache::take_lowered_ir() { return std::move(impl->lowered_ir); }
+void NativeBuildCache::store_lowered_ir(std::unique_ptr<NativeIRState> ir) { impl->lowered_ir = std::move(ir); }
 
 core::Result<bool> emit_native_units(NativeBuildCache& cache, llvm::Module& canonical,
     std::shared_ptr<llvm::LLVMContext> context, llvm::TargetMachine& machine,
-    const std::filesystem::path& archive, CompilationTimings& timings, std::stop_token stop) {
+    const std::filesystem::path& archive, CompilationTimings& timings, std::stop_token stop,
+    bool optimize, const NativeFragmentRevision* revision) {
     (void)context;
     const auto partition_start = Clock::now();
-    auto plan = plan_native_units(canonical, stop);
+    auto& state = *cache.impl;
+    auto target = target_key(canonical, machine, optimize);
+    if (state.target != target) {
+        state.units.clear(); state.projection.reset(); state.dependencies.clear(); state.bytes = 0;
+        state.native_generation = 0; state.target = std::move(target);
+    }
+    const bool direct = revision && revision->exact_dirty_inputs && revision->base &&
+        revision->base == state.native_generation;
+    std::unordered_set<const llvm::GlobalValue*> dirty_values;
+    if (direct) dirty_values.insert(revision->dirty.begin(), revision->dirty.end());
+    auto plan = plan_native_units(canonical, stop, optimize,
+        direct ? &state.dependencies : nullptr, dirty_values);
     if (stop.stop_requested()) return std::unexpected(failure("compilation cancelled"));
     if (!plan || plan->units.empty()) return false;
-
-    auto& state = *cache.impl;
-    auto target = target_key(canonical, machine);
-    if (state.target != target) {
-        state.units.clear(); state.projection.reset(); state.bytes = 0; state.target = std::move(target);
-    }
-    auto projection = project_native_records(*plan->canonical,
+    std::optional<NativeProjection> projection;
+    if (!direct) projection = project_native_records(*plan->canonical,
         state.projection ? &*state.projection : nullptr, stop);
+    timings.native_projection_used = static_cast<bool>(projection);
     if (stop.stop_requested()) return std::unexpected(failure("compilation cancelled"));
     const bool comparable = projection && state.projection &&
         projection->context == state.projection->context;
@@ -218,24 +243,33 @@ core::Result<bool> emit_native_units(NativeBuildCache& cache, llvm::Module& cano
         auto key = description.identifier;
         if (!identities.insert(key).second) return std::unexpected(failure("duplicate native unit identity"));
         Unit unit;
-        if (projection) {
-            for (const auto* global : description.ordered) {
+        bool dirty_definition = false;
+        for (const auto* global : description.ordered) {
+            const auto role = description.imports.contains(global) ? NativeRecordRole::imported :
+                description.definitions.contains(global) ? NativeRecordRole::definition :
+                NativeRecordRole::declaration;
+            unit.symbols.push_back({global->getName().str(), role, global->getLinkage(),
+                global->getVisibility(), global->isDSOLocal()});
+            if (role != NativeRecordRole::declaration && dirty_values.contains(global))
+                dirty_definition = true;
+            if (projection) {
                 auto record = projection->symbols.find(global->getName().str());
                 if (record == projection->symbols.end()) return false;
-                const auto role = description.imports.contains(global) ? NativeRecordRole::imported :
-                    description.definitions.contains(global) ? NativeRecordRole::definition :
-                    NativeRecordRole::declaration;
                 unit.records.push_back({role, role == NativeRecordRole::declaration ?
                     record->second.prototype : record->second.definition});
             }
         }
         ++timings.native_units_total;
         auto old = state.units.find(key);
-        if (comparable && old != state.units.end() && old->second.object && !unit.records.empty() &&
-            unit.records == old->second.records) {
-            // Complete projected IR equality was established during one
-            // module traversal, including selected imported bodies. No LLVM
-            // shard, verifier, or bitcode encoder is touched on this hit.
+        const bool unchanged_graph = direct && !dirty_definition && old != state.units.end() &&
+            unit.symbols == old->second.symbols;
+        const bool unchanged_projection = comparable && old != state.units.end() && !unit.records.empty() &&
+            unit.records == old->second.records;
+        if (old != state.units.end() && old->second.object && (unchanged_graph || unchanged_projection)) {
+            // Certified unchanged semantic declarations/bodies plus exact
+            // native dependency membership are sufficient on the retained
+            // path. Otherwise use complete projected IR equality. No LLVM
+            // shard, verifier, or bitcode encoder is touched on either hit.
             unit.bitcode = old->second.bitcode;
             unit.object = old->second.object;
             ++timings.native_units_reused;
@@ -260,13 +294,14 @@ core::Result<bool> emit_native_units(NativeBuildCache& cache, llvm::Module& cano
         planned.push_back({std::move(key), std::move(unit), std::move(part)});
     }
     timings.native_partition = Clock::now() - partition_start;
+    timings.native_units_materialized = materialized;
     std::vector<DirtyUnit> dirty;
     dirty.reserve(dirty_indices.size());
     for (const auto index : dirty_indices) {
         const auto& item = planned[index];
         dirty.push_back({item.dirty.get(), *item.unit.bitcode, item.key});
     }
-    auto generated = emit_dirty_units(dirty, machine, timings, stop);
+    auto generated = emit_dirty_units(dirty, machine, timings, stop, optimize);
     if (!generated) return std::unexpected(generated.error());
     timings.native_units_compiled = generated->size();
     for (std::size_t i = 0; i < dirty_indices.size(); ++i)
@@ -307,6 +342,8 @@ core::Result<bool> emit_native_units(NativeBuildCache& cache, llvm::Module& cano
     state.projection = std::move(projection);
     state.bytes = next_bytes;
     state.last_materialized = materialized;
+    state.native_generation = revision ? revision->generation : 0;
+    state.dependencies = revision && revision->retained_module ? std::move(plan->dependencies) : NativeDependencyScan{};
     return true;
 }
 
