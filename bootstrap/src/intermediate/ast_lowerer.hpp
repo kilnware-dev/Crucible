@@ -6,6 +6,7 @@
 #include "frontend/ast/expr/new.hpp"
 #include "frontend/ast/expr/result_dispatch.hpp"
 #include "frontend/source_registration.hpp"
+#include "frontend/visibility_cache.hpp"
 #include "intermediate/expression_lowering.hpp"
 #include "intermediate/function_instance.hpp"
 #include "intermediate/lvalue_lowering.hpp"
@@ -183,6 +184,7 @@ private:
         }
     };
     const DeclarationNames function_names, class_names;
+    const frontend::VisibilityCache visibility;
 
     // Canonical declaration per target-wide class identity; visibility remains file-local.
     std::vector<frontend::ast::decl::Class::ID> canonical_classes;

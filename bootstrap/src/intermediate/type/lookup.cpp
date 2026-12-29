@@ -168,7 +168,7 @@ bool ast_lowerer::declaration_is_visible(frontend::ast::Declaration::ID declarat
         exported = cls.exported;
         allow_forward = true;
     } else return false;
-    return frontend::declaration_visible_at(sources, declaration.span, exported,
+    return visibility.visible_at(declaration.span, exported,
         SourceSpan{use_offset, 0, use_file}, allow_forward);
 }
 
@@ -176,7 +176,7 @@ core::Result<const frontend::ast::NamedConcept*> ast_lowerer::lookup_concept(Ide
     const frontend::ast::NamedConcept* result = nullptr;
     for (const auto& entry : context.concepts) {
         if (entry.name != name) continue;
-        if (!frontend::declaration_visible_at(sources, entry.span, entry.exported, span, true)) continue;
+        if (!visibility.visible_at(entry.span, entry.exported, span, true)) continue;
         if (result) return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "ambiguous concept"});
         result = &entry;
     }

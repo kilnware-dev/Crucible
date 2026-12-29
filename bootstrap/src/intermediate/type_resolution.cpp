@@ -164,7 +164,7 @@ bool ast_lowerer::alias_is_visible(const frontend::ast::TypeAlias& alias, Source
     if (alias.private_owner.file &&
         (span.file != alias.private_owner.file || span.offset < alias.private_owner.offset ||
          span.offset - alias.private_owner.offset >= alias.private_owner.length)) return false;
-    return frontend::declaration_visible_at(sources, alias.span, alias.exported, span);
+    return visibility.visible_at(alias.span, alias.exported, span);
 }
 
 Type ast_lowerer::builtin_type(frontend::Token::Kind type, u32 pointer_depth) const {
