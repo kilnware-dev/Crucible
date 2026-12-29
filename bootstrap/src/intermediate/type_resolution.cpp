@@ -1809,9 +1809,13 @@ core::Result<void> ast_lowerer::include_inferred_failure(FunctionBuild& build, T
 }
 
 core::Result<void> ast_lowerer::probe_failure_set(const InstanceKey& key, FailureInference& state, SourceSpan span) {
-    if (state.active || state.stable || state.round == inference_round) return {};
+    if (state.active || state.stable || state.round == inference_round) {
+        instantiator.observe_dependencies(state.dependencies);
+        return {};
+    }
     if (cancellation.stop_requested())
         return std::unexpected(core::Error {core::ErrorCode::UnsupportedFeature, span, "compilation cancelled"});
+    auto dependencies = instantiator.capture_dependencies(state.dependencies);
     state.active = true;
     state.round = inference_round;
     struct Active {
@@ -1894,7 +1898,10 @@ core::Result<ast_lowerer::FailureInference*> ast_lowerer::infer_interfaces(const
     }
 
     auto& state = inferred_failures[key];
-    if (state.active || state.stable) return &state;
+    if (state.active || state.stable) {
+        instantiator.observe_dependencies(state.dependencies);
+        return &state;
+    }
     if (inference_running) {
         auto result = probe_failure_set(key, state, span);
         if (!result) return std::unexpected(result.error());

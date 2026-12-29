@@ -3,6 +3,7 @@
 
 #include <limits>
 #include <algorithm>
+#include <iterator>
 #include <stdexcept>
 #include <utility>
 
@@ -58,11 +59,26 @@ usize InstanceKey::Hash::operator()(const InstanceKey& key) const noexcept {
     return result;
 }
 
+Instantiator::DependencyCapture::DependencyCapture(Instantiator& instantiator,
+    std::vector<InstanceRequest::ID>& dependencies) {
+    if (!instantiator.record_edges) return;
+    instantiator.dependency_captures.push_back(&dependencies);
+    owner = &instantiator;
+}
+Instantiator::DependencyCapture::~DependencyCapture() {
+    if (owner) owner->dependency_captures.pop_back();
+}
+void Instantiator::observe_dependencies(std::span<const InstanceRequest::ID> dependencies) {
+    for (const auto dependency : dependencies) edge(dependency);
+}
 void Instantiator::edge(InstanceRequest::ID target) {
-    if (!record_edges || !active) return;
-    auto& dependencies = instances.at(active.index()).dependencies;
-    if (std::find(dependencies.begin(), dependencies.end(), target) == dependencies.end())
-        dependencies.push_back(target);
+    if (!record_edges) return;
+    const auto record = [&](auto& dependencies) {
+        if (std::find(dependencies.begin(), dependencies.end(), target) == dependencies.end())
+            dependencies.push_back(target);
+    };
+    for (auto* capture : dependency_captures) record(*capture);
+    if (active) record(instances.at(active.index()).dependencies);
 }
 
 std::pair<InstanceRequest::ID, bool> Instantiator::request(InstanceKey key, SourceSpan use_span, std::vector<SourceSpan> formation_context) {
@@ -125,7 +141,22 @@ bool Instantiator::replay(InstanceRequest::ID id, const Processor& process, std:
     const auto less = [](auto a, auto b) { return a.index() < b.index(); };
     std::sort(previous.begin(), previous.end(), less);
     std::sort(current.begin(), current.end(), less);
-    if (previous != current) return reject("instance dependency edges changed");
+    if (previous != current) {
+        std::vector<InstanceRequest::ID> removed, added;
+        std::set_difference(previous.begin(), previous.end(), current.begin(), current.end(), std::back_inserter(removed), less);
+        std::set_difference(current.begin(), current.end(), previous.begin(), previous.end(), std::back_inserter(added), less);
+        const auto describe = [&](auto& edges) {
+            std::string text;
+            for (usize index = 0; index < std::min<usize>(edges.size(), 8); ++index) {
+                const auto& edge = get(edges[index]);
+                text += " #" + std::to_string(edge.id.index() + 1) + ":" +
+                    std::to_string(edge.key.declaration.index.index() + 1);
+            }
+            return text;
+        };
+        return reject("instance dependency edges changed: removed=" + std::to_string(removed.size()) + describe(removed) +
+            ", added=" + std::to_string(added.size()) + describe(added));
+    }
     instances.at(id.index()).state = InstanceRequest::State::Complete;
     return true;
 }

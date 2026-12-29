@@ -199,8 +199,13 @@ core::Result<ast_lowerer::EvaluatedConstant> ast_lowerer::evaluate_constant(usiz
         constant_values.resize(context.qualified_constants.size());
         evaluating_constants.resize(context.qualified_constants.size(), false);
     }
-    if (constant_values.at(index)) return *constant_values[index];
+    if (constant_values.at(index)) {
+        instantiator.observe_dependencies(constant_values[index]->dependencies);
+        return *constant_values[index];
+    }
     if (evaluating_constants.at(index)) return error("cyclic qualified constant initializer");
+    std::vector<InstanceRequest::ID> dependencies;
+    auto capture = instantiator.capture_dependencies(dependencies);
     evaluating_constants[index] = true;
     struct Reset {
         std::vector<bool>& flags;
@@ -211,7 +216,10 @@ core::Result<ast_lowerer::EvaluatedConstant> ast_lowerer::evaluate_constant(usiz
     if (!target) return std::unexpected(target.error());
 
     auto result = evaluate_constant_expression(constant.initializer, *target, constant.name, {}, constant.span);
-    if (result) constant_values[index] = *result;
+    if (result) {
+        result->dependencies = dependencies;
+        constant_values[index] = *result;
+    }
     return result;
 }
 

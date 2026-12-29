@@ -225,6 +225,7 @@ private:
     struct FailureInference {
         std::vector<Type> inferred;
         std::vector<Type> ordinary;
+        std::vector<InstanceRequest::ID> dependencies;
         usize round {};
         bool active {};
         bool stable {};
@@ -256,7 +257,12 @@ private:
     core::Result<void> lower_variable_body(FunctionBuild& build, const frontend::ast::decl::Variable& variable, SourceSpan span);
     core::Result<void> lower_shared_variable(FunctionBuild& build, const frontend::ast::decl::Variable& variable, SourceSpan span);
     core::Result<void> lower_global_variables();
-    struct EvaluatedConstant { Type type; std::string integer; std::optional<PointerConstant> pointer; };
+    struct EvaluatedConstant {
+        Type type;
+        std::string integer;
+        std::optional<PointerConstant> pointer;
+        std::vector<InstanceRequest::ID> dependencies;
+    };
     usize constant_operator_depth{};
     core::Result<std::optional<EvaluatedConstant>> lookup_enum_constant(IdentifierTable::Symbol name,
         IdentifierTable::Symbol enclosing, SourceSpan span);
