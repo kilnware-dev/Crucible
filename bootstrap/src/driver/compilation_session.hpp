@@ -58,6 +58,7 @@ struct CompilationPhaseTimings {
     usize intermediate_passes{};
     usize semantic_bodies_reused{}, semantic_bodies_rebuilt{}, semantic_replay_fallbacks{}, semantic_cache_bytes{};
     bool semantic_cache_retained{};
+    std::string frontend_replay_failure, semantic_replay_failure;
     std::chrono::nanoseconds semantic_cache_commit{};
     usize backend_passes{};
     usize interner_symbols{};

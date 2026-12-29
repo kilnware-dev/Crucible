@@ -97,4 +97,6 @@ void CompilationPhaseTimings::print(std::ostream& output) const {
            << "  interner symbols: " << interner_symbols << "\n"
            << "  interner bytes: " << interner_bytes << "\n"
            << "  interner reclaimed: " << (interner_reclaimed ? "yes" : "no") << "\n";
+    if (!frontend_replay_failure.empty()) output << "  AST replay fallback: " << frontend_replay_failure << '\n';
+    if (!semantic_replay_failure.empty()) output << "  semantic replay fallback: " << semantic_replay_failure << '\n';
 }
