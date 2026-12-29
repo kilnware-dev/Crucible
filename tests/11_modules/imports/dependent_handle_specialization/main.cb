@@ -1,0 +1,14 @@
+include <std>;
+import <std>;
+include <resource>;
+import <resource>;
+fn main(i32 argc, char** argv) -> i32 {
+    test::owner<i32> heap;
+    if (heap.probe() != 1) { return 3; }
+    test::owner<rt::program>::make() ?? {
+        case test::owner<rt::program> owner:
+            if (owner.get() != nullptr || owner.probe() != 2) { return 1; }
+            return 0;
+        default: return 2;
+    };
+}

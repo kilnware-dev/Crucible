@@ -534,3 +534,8 @@ run = { exit = 0 }
 proofs = ["pack-cardinality", "pack-indexing", "pack-zip", "function-pack-forwarding", "meta-type-pack-expansion", "function-parameter-pack-expansion"]
 source = "proof_pack_smoke.cb"
 run = { exit = 0 }
+
+[class_specialization_changed]
+source = "class_specialization_changed.cb"
+reject = { code = "CAT1006", message = "class template specialization changed after instantiation" }
+proofs = ["class-specialization-stable"]

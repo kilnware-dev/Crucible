@@ -464,3 +464,8 @@ reject = { code = "CAT1006", message = "undefined type 'caller_only'" }
 source = "visibility/dependent_owner_incomplete/main.cb"
 reject = { code = "CAT1006", message = "class definition is not visible" }
 proofs = ["class-definition-visible"]
+
+[dependent_handle_specialization]
+source = "dependent_handle_specialization/main.cb"
+run = { exit = 0 }
+proofs = ["dependent-associated-formation-visibility", "class-specialization-constrained"]
