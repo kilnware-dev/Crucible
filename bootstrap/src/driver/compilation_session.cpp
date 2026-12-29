@@ -311,6 +311,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
                 sources.add_library_dependency(name);
         }
     }
+    const auto library_resolution_started=std::chrono::steady_clock::now();
     auto generated = prepare_generated_interfaces(*project, request, sources, search, reader, triple.str(), result.external_work_deferred);
     if (!generated) { diagnostics.errors.push_back(generated.error()); return finish(CompilationStatus::diagnostics_error); }
     auto libraries = frontend::library::load(search, generated->reader(reader), sources, context, intermediate_program);
@@ -318,38 +319,77 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     generated->bind_imports(sources);
     if (auto linked = generated->bind_private_linkage(sources, intermediate_program); !linked) { diagnostics.errors.push_back(linked.error()); return finish(CompilationStatus::diagnostics_error); }
     if (request.cancellation.stop_requested()) return finish(CompilationStatus::cancelled);
+    phase_timings.library_resolution=std::chrono::steady_clock::now()-library_resolution_started;
     report(CompilationStage::parsing);
     frontend::ast::ast_builder builder(context, sources, diagnostics);
-    const auto parsed = parse_target_sources(sources, builder, request, diagnostics, phase_timings);
-    if (parsed != CompilationStatus::success) {
-        return finish(parsed);
-    }
-    std::unordered_map<frontend::SourceFile::ID, usize, frontend::SourceFile::ID::Hash> ordinals;
-    for (auto& fn:context.declarations.pool<frontend::ast::decl::Function>()) {
-        auto ordinal = ordinals[fn.span.file]++;
-        const auto& source = sources.get(fn.span.file);
-        if (!source.imported_library_source)continue;
-        if (auto symbol = source.library_symbols.find(ordinal); symbol != source.library_symbols.end()) {
-            if (!fn.function_abi.empty()) {
-                const auto name = interner.find(fn.name);
-                const auto separator = name.rfind("::");
-                const auto native = separator == std::string_view::npos ? name : name.substr(separator + 2);
-                if (native != symbol->second) {
-                    diagnostics.errors.emplace_back(core::ErrorCode::SemanticError, fn.span, "CBI foreign symbol does not match declaration");
-                    continue;
-                }
+    std::optional<SemanticGraph::Result> replay;
+    bool early_semantic_attempted=false,frontend_accepted=false;
+    usize frontend_revisions{};
+    std::chrono::nanoseconds early_semantic_time{};
+    std::shared_ptr<const RetainedAST> retained_ast;
+    if(retain_semantics&&!diagnostics.has_warnings()&&!diagnostics.has_information()) {
+        const auto started=std::chrono::steady_clock::now();
+        auto frontend=request.semantic_cache->replay_frontend(sources,capture,request.cancellation);
+        if(frontend) {
+            early_semantic_attempted=true;
+            const auto semantic_started=std::chrono::steady_clock::now();
+            auto attempt=request.semantic_cache->replay(frontend->context,sources,capture,intermediate_program,request.cancellation);
+            early_semantic_time=std::chrono::steady_clock::now()-semantic_started;
+            if(attempt) {
+                replay.emplace(std::move(*attempt));
+                context=std::move(frontend->context);
+                builder.restore_environment(std::move(frontend->environment));
+                frontend_revisions=frontend->revisions;frontend_accepted=true;
+                phase_timings.parsing+=frontend->parsing;
+                phase_timings.ast_construction+=std::chrono::steady_clock::now()-started-early_semantic_time-frontend->parsing;
+                phase_timings.files_parsed=frontend->files_parsed;
+                phase_timings.files_reused=frontend->files_reused;
+                phase_timings.ast_files_built=frontend->files_parsed;
+                phase_timings.ast_files_reused=frontend->files_reused;
+                phase_timings.parser_statistics=frontend->statistics;
+            } else {
+                phase_timings.ast_construction+=std::chrono::steady_clock::now()-started-early_semantic_time;
+                if(cached_names)++phase_timings.semantic_replay_fallbacks;
             }
-            // Source-backed inline definitions are available for consumer
-            // call expansion, but their ordinary callable identity stays in
-            // the producing library (including when taking their address).
-            fn.inline_imported = fn.meta_inline && !fn.forward_declaration && fn.body.kind && !fn.external;
-            fn.external = !fn.inline_imported;
-            fn.native_symbol = symbol->second; fn.dynamic_import = source.library_dynamic;
+        } else if(cached_names) phase_timings.ast_construction+=std::chrono::steady_clock::now()-started;
+    }
+    if(!frontend_accepted) {
+        const auto parsed = parse_target_sources(sources, builder, request, diagnostics, phase_timings);
+        if (parsed != CompilationStatus::success) {
+            return finish(parsed);
+        }
+        std::unordered_map<frontend::SourceFile::ID, usize, frontend::SourceFile::ID::Hash> ordinals;
+        for (auto& fn:context.declarations.pool<frontend::ast::decl::Function>()) {
+            auto ordinal = ordinals[fn.span.file]++;
+            const auto& source = sources.get(fn.span.file);
+            if (!source.imported_library_source)continue;
+            if (auto symbol = source.library_symbols.find(ordinal); symbol != source.library_symbols.end()) {
+                if (!fn.function_abi.empty()) {
+                    const auto name = interner.find(fn.name);
+                    const auto separator = name.rfind("::");
+                    const auto native = separator == std::string_view::npos ? name : name.substr(separator + 2);
+                    if (native != symbol->second) {
+                        diagnostics.errors.emplace_back(core::ErrorCode::SemanticError, fn.span, "CBI foreign symbol does not match declaration");
+                        continue;
+                    }
+                }
+                // Source-backed inline definitions are available for consumer
+                // call expansion, but their ordinary callable identity stays in
+                // the producing library (including when taking their address).
+                fn.inline_imported = fn.meta_inline && !fn.forward_declaration && fn.body.kind && !fn.external;
+                fn.external = !fn.inline_imported;
+                fn.native_symbol = symbol->second; fn.dynamic_import = source.library_dynamic;
+            }
         }
     }
     frontend::validate_module_imports(sources, diagnostics);
     if (diagnostics.has_errors())return finish(CompilationStatus::diagnostics_error);
     if (!request.artifact && !request.validate_intermediate) return finish(CompilationStatus::success);
+    if(retain_semantics&&!frontend_accepted&&!diagnostics.has_warnings()&&!diagnostics.has_information()) {
+        const auto started=std::chrono::steady_clock::now();
+        retained_ast=RetainedAST::capture(context,builder.indexed_environment());
+        phase_timings.ast_construction+=std::chrono::steady_clock::now()-started;
+    }
 
     report(CompilationStage::semantic_analysis);
     const auto intermediate_started = std::chrono::steady_clock::now();
@@ -386,8 +426,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             return {};
         };
     }
-    std::optional<SemanticGraph::Result> replay;
-    if (retain_semantics && !diagnostics.has_warnings() && !diagnostics.has_information()) {
+    if (!replay&&!early_semantic_attempted&&retain_semantics&&!diagnostics.has_warnings()&&!diagnostics.has_information()) {
         auto attempt = request.semantic_cache->replay(context, sources, capture, intermediate_program, request.cancellation);
         if (attempt) replay.emplace(std::move(*attempt));
         if (!replay && cached_names) ++phase_timings.semantic_replay_fallbacks;
@@ -424,7 +463,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         semantic_state = replay ? replay->state : lowerer.capture_replay();
         semantic_inputs = capture;
     }
-    phase_timings.intermediate_lowering = std::chrono::steady_clock::now() - intermediate_started;
+    phase_timings.intermediate_lowering = std::chrono::steady_clock::now() - intermediate_started + early_semantic_time;
     if (request.cancellation.stop_requested()) return finish(CompilationStatus::cancelled);
     if (!program) {
         diagnostics.errors.push_back(program.error());
@@ -584,9 +623,15 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         program->native_objects=std::move(semantic_candidate->native_objects);
         program->native_include_paths=std::move(semantic_candidate->native_include_paths);
         program->native_links=std::move(semantic_candidate->native_links);
+        // The accepted frontend path leaves its AST untouched by replay
+        // lowering (which owns a private candidate). Move it into the next
+        // immutable AST snapshot instead of copying that aggregate again.
+        if(frontend_accepted)retained_ast=RetainedAST::capture_moved(std::move(context),builder.indexed_environment(),frontend_revisions);
+        const auto& retained_context=frontend_accepted&&retained_ast?retained_ast->context:context;
         auto retention=request.semantic_cache->publish(identifiers,std::move(*program),
             replay ? std::move(replay->instances) : std::move(instantiator),std::move(semantic_state),
-            context,sources,semantic_inputs);
+            retained_context,sources,semantic_inputs,std::move(retained_ast));
+        phase_timings.ast_cache_bytes=retention.ast_bytes;
         phase_timings.semantic_cache_bytes=retention.bytes;
         phase_timings.semantic_cache_retained=retention.stored;
         phase_timings.semantic_cache_commit=std::chrono::steady_clock::now()-started;

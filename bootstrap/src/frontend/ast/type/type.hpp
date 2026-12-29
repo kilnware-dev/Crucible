@@ -92,6 +92,7 @@ public:
     Type::ID add_function(FunctionType type);
     Type::ID add_dependent(DependentType type);
 
+    usize storage_bytes() const noexcept;
     const TypeRecord& get(Type::ID id) const;
     const BuiltinType& builtin(Type::ID id) const;
     const FunctionType& function(Type::ID id) const;
@@ -113,6 +114,8 @@ class TypeSyntaxStorage {
 public:
     TypeSyntax::ID add(TypeSyntax syntax);
     const TypeSyntax& get(TypeSyntax::ID id) const;
+    TypeSyntax& mutable_get(TypeSyntax::ID id);
+    usize storage_bytes() const noexcept { return records.size()*sizeof(TypeSyntaxRecord); }
 
 private:
     std::vector<TypeSyntaxRecord> records;

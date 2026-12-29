@@ -1,4 +1,5 @@
 #include "frontend/ast/type/type.hpp"
+#include <utility>
 
 #include <algorithm>
 #include <array>
@@ -89,6 +90,11 @@ Type::ID TypeStorage::add_dependent(DependentType type) {
     return Type::ID{static_cast<u32>(records.size())};
 }
 
+usize TypeStorage::storage_bytes() const noexcept {
+    return records.size()*sizeof(TypeRecord)+builtins.size()*sizeof(BuiltinType)+
+        functions.size()*sizeof(FunctionType)+dependents.size()*sizeof(DependentType);
+}
+
 const TypeRecord& TypeStorage::get(Type::ID id) const {
     if (!id || id.index() >= records.size()) {
         throw std::out_of_range("invalid semantic type ID");
@@ -124,6 +130,10 @@ TypeSyntax::ID TypeSyntaxStorage::add(TypeSyntax syntax) {
     const TypeSyntax::ID id{static_cast<u32>(records.size() + 1)};
     records.push_back(TypeSyntaxRecord{id, std::move(syntax)});
     return id;
+}
+
+TypeSyntax& TypeSyntaxStorage::mutable_get(TypeSyntax::ID id) {
+    return const_cast<TypeSyntax&>(std::as_const(*this).get(id));
 }
 
 const TypeSyntax& TypeSyntaxStorage::get(TypeSyntax::ID id) const {

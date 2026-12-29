@@ -280,7 +280,9 @@ CompilationStatus parse_target_sources(frontend::SourceFileTable& sources,
             continue;
         }
         if (request.cancellation.stop_requested()) return CompilationStatus::cancelled;
+        const auto environment_started=std::chrono::steady_clock::now();
         auto indexed = builder.index_environment(parsed.tree, parsed.roots.front(), source_file.id);
+        phase_timings.environment_indexing+=std::chrono::steady_clock::now()-environment_started;
         if (!indexed) diagnostics.errors.push_back(indexed.error());
         parsed_files.emplace_back(source_file.id, std::move(parsed));
     }

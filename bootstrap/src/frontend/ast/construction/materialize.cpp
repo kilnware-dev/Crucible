@@ -163,6 +163,8 @@ for (const planned_function& function : functions) {
         result_types.push_back(materialize_type(result_type, function.type_parameters));
     }
     const decl::Function::ID function_id{static_cast<u32>(context.declarations.pool<decl::Function>().size() + 1)};
+    context.function_body_scopes.resize(function_id.index()+1);
+    context.function_body_scopes[function_id.index()]=function.namespace_prefix;
     decl::Function payload{};
     payload.id = function_id;
     payload.owner_class = function.owner_class;

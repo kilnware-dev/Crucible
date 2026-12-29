@@ -30,6 +30,8 @@ void CompilationPhaseTimings::print(std::ostream& output) const {
     print_phase(output, "lexing", lexing);
     print_phase(output, "preprocessing and dependency token preparation (overlaps other phases)", preprocessing);
     print_phase(output, "include and import registration", source_registration);
+    print_phase(output, "library interface resolution", library_resolution);
+    print_phase(output, "AST environment indexing", environment_indexing);
     print_phase(output, "parsing", parsing);
     output << "Parser statistics:\n";
     output << "  tokens: " << parser_statistics.tokens << '\n';
@@ -78,6 +80,8 @@ void CompilationPhaseTimings::print(std::ostream& output) const {
            << "  files parsed: " << files_parsed << "\n"
            << "  syntax trees reused: " << files_reused << "\n"
            << "  AST files built: " << ast_files_built << "\n"
+           << "  AST files reused: " << ast_files_reused << "\n"
+           << "  ast_cache_bytes=" << ast_cache_bytes << "\n"
            << "  intermediate passes: " << intermediate_passes << "\n"
            << "  semantic_bodies_reused=" << semantic_bodies_reused
            << " semantic_bodies_rebuilt=" << semantic_bodies_rebuilt

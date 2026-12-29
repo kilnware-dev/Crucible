@@ -28,4 +28,22 @@ core::Result<std::vector<Declaration::ID>> ast_builder::build(const syntax_tree&
     return declarations;
 }
 
+core::Result<Statement::ID> ast_builder::rebuild_ordinary_body(const syntax_tree& tree,
+    syntax_node::ID block, SourceFile::ID source_id,const decl::Function& function) {
+    auto& source=sources.get(source_id);
+    build_state state{context,sources,diagnostics,environment,tree,source_id,source,source.tokens};
+    if (!function.id || function.id.index()>=context.function_body_scopes.size())
+        return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature,function.span,"missing retained body construction scope"});
+    state.active_namespace_prefix=context.function_body_scopes[function.id.index()];
+    state.active_type_scope=state.active_namespace_prefix;
+    auto planned=state.plan_block(block);
+    if (!planned) return std::unexpected(planned.error());
+    // The dependency certificate forbids attributes and declaration-shaping
+    // constructs in the changed ordinary body. No signatures or other
+    // declarations are recreated by this operation.
+    auto body=state.build_block(state.span_of(block),*planned);
+    if (state.attribute_error) return std::unexpected(*state.attribute_error);
+    return body;
+}
+
 } // namespace frontend::ast

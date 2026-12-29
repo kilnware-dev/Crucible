@@ -14,8 +14,9 @@ with tempfile.TemporaryDirectory(prefix="crucible-semantic-replay-") as temporar
     root = pathlib.Path(temporary)
     manifest=root/'cinnabar.yaml'; source=root/'main.cb'
     manifest.write_text('version: "2026.12"\ndefault_target: app\nprofiles:\n  debug:\n    optimization: O2\n    debug: false\n    tests: false\ntargets:\n  app:\n    type: executable\n    entry: main.cb\n')
+    (root/'helper.cb').write_text('export fn helper(i32 x) -> i32 { return x + 7; }\n')
     def text(body,interface='i32'):
-        return ('fn helper(i32 x) -> i32 { return x + 7; }\n'
+        return ('include "helper.cb"; import "helper.cb";\n'
                 'meta inline fn leaf(i32 x) -> '+interface+' { '+body+' }\n'
                 'fn other(i32 x) -> i32 { return x + 4; }\n'
                 'fn main(i32 argc, char** argv) -> i32 { return leaf(argc) + other(argc); }\n')
@@ -30,17 +31,23 @@ with tempfile.TemporaryDirectory(prefix="crucible-semantic-replay-") as temporar
         def stats():
             t=shell.command('stats app').decode(errors='replace'); print(t,flush=True)
             m=re.search(r'semantic_bodies_reused=(\d+) semantic_bodies_rebuilt=(\d+) semantic_replay_fallbacks=(\d+)',t)
-            assert m,t;return tuple(map(int,m.groups()))
+            ast=re.search(r'AST files reused: (\d+)',t)
+            charge=re.search(r'ast_cache_bytes=(\d+)',t)
+            assert m and ast and charge,t
+            return (*map(int,m.groups()),int(ast.group(1)),int(charge.group(1)))
         assert wait()
         artifact=root/'.build/debug'/('app.exe' if sys.platform=='win32' else 'app')
-        verify(7); print('COLD',stats())
-        for name,body,expected in [('literal','return x + 2;',8),('expression','return (x + 1) + 2;',9),('control-flow','if (x == 1) { return x + 4; } return x + 3;',10)]:
+        verify(7); cold=stats(); print('COLD',cold); assert cold[4]>0,cold
+        for name,body,expected in [('literal','return x + 2;',8),('expression','return (x + 1) + 2;',9),('control-flow','if (x == 1) { return x + 4; } return x + 3;',10),
+            ('new-local','i32 value = x + 3; return value;',9),
+            ('two-locals','i32 first = x + 1;\n i32 second = x + 2; return first + second;',10),
+            ('reordered-lines','i32 second = x + 2;\n i32 first = x + 1; return first + second;',10)]:
             offset=len(shell.output());start=time.monotonic();source.write_text(text(body));assert wait(offset); verify(expected);counts=stats()
             print(name,time.monotonic()-start,counts,flush=True)
-            assert counts[0]>=3 and counts[1]==1 and counts[2]==0,(name,counts)
+            assert counts[0]>=3 and counts[1]==1 and counts[2]==0 and counts[3]>=1 and counts[4]>0,(name,counts)
         # A new graph dependency must conservatively perform a full replay.
         offset=len(shell.output());source.write_text(text('return helper(x);'));assert wait(offset);verify(13)
-        counts=stats();assert counts[0]==0 and counts[2]==1,counts
+        counts=stats();assert counts[0]==0 and counts[2]==1 and counts[3]==0,counts
         # Invalid source cannot publish a replacement.
         old=artifact.read_bytes();offset=len(shell.output());source.write_text(text('return +;'));assert not wait(offset)
         assert artifact.read_bytes()==old;verify(13)

@@ -48,6 +48,8 @@ struct ast_context {
     TypeSyntaxStorage type_syntax;
     std::vector<TemplateParameterList> template_parameter_lists;
     std::vector<ParameterList> parameter_lists;
+    // Exact lexical body construction scope, indexed by function declaration.
+    std::vector<std::string> function_body_scopes;
     std::vector<ResolvedReference> resolved_references;
     std::vector<ResolvedCall> resolved_calls;
     std::vector<TypeAlias> type_aliases;
