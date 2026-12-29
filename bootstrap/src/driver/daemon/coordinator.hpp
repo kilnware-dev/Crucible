@@ -9,10 +9,19 @@ class Coordinator {
 public:
     Coordinator(ArtifactEmitter emitter, std::filesystem::path artifact_directory, std::filesystem::path installed_provider = {},
                 core::DiagnosticOptions options = {core::DiagnosticFormat::json},
-                std::function<void()> wake = {}, bool automatic_builds = true);
+                std::function<void()> wake = {}, bool automatic_builds = true,
+                std::function<void(std::string_view, CompilationStage)> foreground_progress = {});
     ~Coordinator();
     bool shutdown() const;
     bool idle() const;
+    struct ActiveWork {
+        std::string target;
+        std::uint64_t revision;
+        bool check_only;
+        CompilationStage stage;
+        bool operator==(const ActiveWork&) const = default;
+    };
+    std::optional<ActiveWork> active_work() const;
     void tick(std::string_view target = {});
     void defer(std::string_view target);
     void collect();

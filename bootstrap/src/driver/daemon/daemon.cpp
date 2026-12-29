@@ -1,5 +1,6 @@
 #include "driver/daemon/detail.hpp"
 #include "driver/daemon/runtime.hpp"
+#include "driver/daemon/shell_help.hpp"
 #include "driver/daemon/mcp/server.hpp"
 #include "driver/daemon/workspace_console.hpp"
 #include "driver/test_runner.hpp"
@@ -348,6 +349,10 @@ int batch_worker(ArtifactEmitter emitter, const std::filesystem::path& installed
 } // namespace
 
 int dispatch(int argc, char** argv, ArtifactEmitter emitter) {
+    if (argc == 2 && (std::string_view(argv[1]) == "--help" || std::string_view(argv[1]) == "-h")) {
+        print_usage(std::cout);
+        return 0;
+    }
 #ifdef _WIN32
     if (argc >= 2 && std::string_view(argv[1]) == "--workspace-console") {
         return workspace_console(emitter);
@@ -403,13 +408,7 @@ int dispatch(int argc, char** argv, ArtifactEmitter emitter) {
     const bool editor = argc == 3 && std::string_view(argv[1]) == "--editor";
     const bool batch = argc == 5 && std::string_view(argv[1]) == "--batch";
     const bool worker = argc == 2 && std::string_view(argv[1]) == "--batch-worker";
-    const auto usage = [] {
-        std::cerr << "Usage: crucible [cinnabar.yaml | --version]\n"
-                     "       crucible --batch build|check <manifest> <target>\n"
-                     "       crucible --editor <manifest>\n"
-                     "       crucible --enable-mcp <manifest>\n"
-                     "       crucible --mcp --workspace <identity>\n";
-    };
+    const auto usage = [] { print_usage(std::cerr); };
     if (!batch && !worker && !enable_mcp && !editor && (argc > 2 || (argc == 2 && argv[1][0] == '-'))) {
         usage(); return 2;
     }

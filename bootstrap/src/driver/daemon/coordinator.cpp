@@ -63,6 +63,7 @@ struct BuildJob {
     std::unique_ptr<Project> snapshot;
     bool complete_pass{};
     std::atomic<bool> done{};
+    std::atomic<CompilationStage> stage{CompilationStage::reading_inputs};
     // Destroy the thread before the snapshot it uses.
     std::jthread worker;
 };
@@ -79,6 +80,7 @@ class Coordinator::Impl {
     bool automatic_builds;
     core::DiagnosticOptions diagnostic_options;
     std::function<void()> wake;
+    std::function<void(std::string_view, CompilationStage)> foreground_progress;
     std::unique_ptr<BuildJob> job;
     std::mutex interrupt_mutex;
     std::stop_source active_build_stop{std::nostopstate};
@@ -111,12 +113,12 @@ class Coordinator::Impl {
             }
         }
     }
-    bool check(Project& p, std::stop_token stop = {}) {
+    bool check(Project& p, std::stop_token stop = {}, const CompilationProgress& progress = {}) {
         p.pending = true; p.cancelled = false; p.checked.reset(); p.last_build.reset();
         ++p.validation_count;
         auto result = p.session.compile(CompileRequest{.diagnostics = diagnostic_options, .cancellation = stop,
             .validate_intermediate = true, .lexical_caches = &p.cache->lexical, .parse_cache = &p.cache->syntax,
-            .validation_target = p.kind});
+            .validation_target = p.kind, .progress = progress});
         if (result.timings.lexical_cache_cleared) ++p.lexical_cache_clears;
         if (stop.stop_requested() || result.status == CompilationStatus::cancelled) return false;
         p.watched = result.inputs;
@@ -126,7 +128,7 @@ class Coordinator::Impl {
         p.last_timings = result.timings; p.timings_revision = p.revision;
         p.checked = std::move(result); p.pending = false; return true;
     }
-    bool build(Project& p, std::stop_token stop = {}) {
+    bool build(Project& p, std::stop_token stop = {}, const CompilationProgress& progress = {}) {
         // A no-change build can use the exact last successful revision.
         const bool explicit_link = p.kind == backend::ArtifactKind::executable && p.settings.linux_link.has_value();
         if (!explicit_link && !p.pending && p.checked && p.checked->status == CompilationStatus::success &&
@@ -145,7 +147,8 @@ class Coordinator::Impl {
         } cleanup{candidate_dir};
         ++p.validation_count;
         auto result = p.session.compile(CompileRequest{.diagnostics = diagnostic_options, .artifact = p.kind, .output = candidate,
-            .cancellation = stop, .validate_intermediate = true, .lexical_caches = &p.cache->lexical, .parse_cache = &p.cache->syntax});
+            .cancellation = stop, .validate_intermediate = true, .lexical_caches = &p.cache->lexical,
+            .parse_cache = &p.cache->syntax, .progress = progress});
         // Count requests that passed semantic validation, even if emission failed.
         if (result.validated || result.timings.backend_passes) ++p.artifact_requests;
         if (result.timings.lexical_cache_cleared) ++p.lexical_cache_clears;
@@ -202,10 +205,14 @@ class Coordinator::Impl {
         auto* task = work.get();
         work->worker = std::jthread([this, task](std::stop_token stop) {
             auto& p = *task->snapshot;
+            const auto progress = [&](CompilationStage stage) {
+                task->stage.store(stage, std::memory_order_release);
+                if (wake) wake();
+            };
             try {
                 if (!p.check_only && (emitter || p.kind == backend::ArtifactKind::library_interface))
-                    task->complete_pass = build(p, stop);
-                else task->complete_pass = check(p, stop);
+                    task->complete_pass = build(p, stop, progress);
+                else task->complete_pass = check(p, stop, progress);
             } catch (const std::exception& e) {
                 CompilationResult error; error.message = e.what();
                 p.checked = std::move(error); p.last_build.reset();
@@ -318,9 +325,20 @@ class Coordinator::Impl {
         if (number(value) != p.revision)throw std::runtime_error("stale project revision; query status and resynchronize");
     }
 public:
-    Impl(ArtifactEmitter emitter, std::filesystem::path root, std::filesystem::path installed, core::DiagnosticOptions options, std::function<void()> wake, bool automatic_builds):emitter(emitter), root(std::move(root)), installed_provider(std::move(installed)), automatic_builds(automatic_builds), diagnostic_options(options), wake(std::move(wake)) {}
+    Impl(ArtifactEmitter emitter, std::filesystem::path root, std::filesystem::path installed,
+        core::DiagnosticOptions options, std::function<void()> wake, bool automatic_builds,
+        std::function<void(std::string_view, CompilationStage)> foreground_progress)
+        : emitter(emitter), root(std::move(root)), installed_provider(std::move(installed)),
+          automatic_builds(automatic_builds), diagnostic_options(options), wake(std::move(wake)),
+          foreground_progress(std::move(foreground_progress)) {}
     bool shutdown()const{return stopped;}
     bool idle() const { return !job; }
+    std::optional<ActiveWork> active_work() const {
+        if (!job) return {};
+        return ActiveWork{job->target, job->snapshot->revision,
+            job->snapshot->check_only || (!emitter && job->snapshot->kind != backend::ArtifactKind::library_interface),
+            job->stage.load(std::memory_order_acquire)};
+    }
     void interrupt_active_build() {
         std::lock_guard lock(interrupt_mutex);
         active_build_stop.request_stop();
@@ -600,9 +618,12 @@ public:
                 if (job && job->target != id) job->worker.request_stop();
                 settle_job();
                 if (f.size() == 3) expect_revision(p, f[2]);
+                const auto progress = [&](CompilationStage stage) {
+                    if (foreground_progress) foreground_progress(id, stage);
+                };
                 if (command == "check") {
-                    if (p.pending || !p.checked || p.cancelled) if (!check(p)) dirty(p);
-                } else if (!build(p)) dirty(p);
+                    if (p.pending || !p.checked || p.cancelled) if (!check(p, {}, progress)) dirty(p);
+                } else if (!build(p, {}, progress)) dirty(p);
             }
             // run only selects the current published artifact; it never compiles.
             return describe(m.id, p, command != "check", command == "build" && !needs_build);
@@ -698,11 +719,15 @@ public:
     }
 };
 
-Coordinator::Coordinator(ArtifactEmitter emitter, std::filesystem::path artifact_directory, std::filesystem::path installed_provider, core::DiagnosticOptions options, std::function<void()> wake, bool automatic_builds)
-    :impl(std::make_unique<Impl>(emitter, std::move(artifact_directory), std::move(installed_provider), options, std::move(wake), automatic_builds)) {}
+Coordinator::Coordinator(ArtifactEmitter emitter, std::filesystem::path artifact_directory,
+    std::filesystem::path installed_provider, core::DiagnosticOptions options, std::function<void()> wake,
+    bool automatic_builds, std::function<void(std::string_view, CompilationStage)> foreground_progress)
+    : impl(std::make_unique<Impl>(emitter, std::move(artifact_directory), std::move(installed_provider),
+        options, std::move(wake), automatic_builds, std::move(foreground_progress))) {}
 Coordinator::~Coordinator() = default;
 bool Coordinator::shutdown()const{return impl->shutdown();}
 bool Coordinator::idle() const { return impl->idle(); }
+std::optional<Coordinator::ActiveWork> Coordinator::active_work() const { return impl->active_work(); }
 void Coordinator::tick(std::string_view target) { impl->tick(target); }
 void Coordinator::defer(std::string_view target) { impl->defer(target); }
 void Coordinator::collect() { impl->collect(); }

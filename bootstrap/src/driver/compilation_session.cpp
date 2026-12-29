@@ -25,6 +25,10 @@ namespace driver {
 CompilationResult CompilationSession::compile(CompileRequest request) {
     std::lock_guard lock(mutex);
     const auto compilation_started = std::chrono::steady_clock::now();
+    const auto report = [&](CompilationStage stage) {
+        if (request.progress) request.progress(stage);
+    };
+    report(CompilationStage::reading_inputs);
     CompilationResult result;
     result.revision = documents.revision();
     auto& phase_timings = result.timings;
@@ -243,6 +247,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     // Source discovery watches source/header additions, not generated object,
     // library or executable filenames. Editor project discovery may use
     // different frontend settings, so its shared reader stays conservative.
+    report(CompilationStage::resolving_dependencies);
     const auto registration_started = std::chrono::steady_clock::now();
     const auto pre_registration_lex = sources.lexing_duration();
     const auto pre_registration_input = phase_timings.input_read;
@@ -307,6 +312,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     if (!libraries) { diagnostics.errors.push_back(libraries.error()); return finish(CompilationStatus::diagnostics_error); }
     generated->bind_imports(sources);
     if (request.cancellation.stop_requested()) return finish(CompilationStatus::cancelled);
+    report(CompilationStage::parsing);
     frontend::ast::ast_builder builder(context, sources, diagnostics);
     const auto parsed = parse_target_sources(sources, builder, request, diagnostics, phase_timings);
     if (parsed != CompilationStatus::success) {
@@ -334,6 +340,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     if (diagnostics.has_errors())return finish(CompilationStatus::diagnostics_error);
     if (!request.artifact && !request.validate_intermediate) return finish(CompilationStatus::success);
 
+    report(CompilationStage::semantic_analysis);
     intermediate::instantiation::Instantiator instantiator{};
     intermediate::ast_lowerer lowerer{context, sources, diagnostics, instantiator, intermediate_program};
     const auto intermediate_started = std::chrono::steady_clock::now();
@@ -456,6 +463,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     std::optional<frontend::library::Interface> interface;
     const auto kind = *request.artifact;
     if (frontend::library::is_library(kind) || kind == backend::ArtifactKind::library_interface) {
+        report(CompilationStage::building_interface);
         auto name = project->library_name.empty() ? output.stem().string():project->library_name;
         auto built = frontend::library::build(name, kind, output, sources, context, *program, project->foreign_link, project->foreign_runtime);
         if (!built) { diagnostics.errors.push_back(built.error()); return finish(CompilationStatus::diagnostics_error); }
@@ -486,6 +494,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     // into private storage and discards cancelled or superseded results.
     if (request.cancellation.stop_requested()) return finish(CompilationStatus::cancelled);
     if (project->target.debug) capture_debug_sources(*program, sources, capture);
+    report(CompilationStage::emitting_native);
     ++phase_timings.backend_passes;
     auto compiled = emitter(*program, output, *request.artifact, interner, phase_timings.backend, request.cancellation);
     if (request.cancellation.stop_requested()) return finish(CompilationStatus::cancelled);
@@ -509,6 +518,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     if (native_test_target && kind == backend::ArtifactKind::static_library)
         result.static_test_plan = StaticTestPlan{program->library_name, program->target_triple,
             program->native_links, program->runtime_libraries};
+    report(CompilationStage::finalizing);
     result.artifact = output;
     return finish(CompilationStatus::success);
 }

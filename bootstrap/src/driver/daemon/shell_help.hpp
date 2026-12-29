@@ -1,0 +1,93 @@
+#pragma once
+
+#include <ostream>
+#include <string_view>
+
+namespace driver::daemon {
+
+inline void print_usage(std::ostream& out) {
+    out << "Crucible -- Cinnabar workspace compiler\n\n"
+        "Usage:\n"
+        "  crucible [cinnabar.yaml]                 Open a workspace console.\n"
+        "  crucible --editor <manifest>             Open an editor session; build on save or explicit build.\n"
+        "  crucible --batch build <manifest> <target>  Build a target and its prerequisites, then exit.\n"
+        "  crucible --batch check <manifest> <target>  Validate a target (run configured static checks).\n"
+        "  crucible --enable-mcp <manifest>         Expose an MCP workspace endpoint.\n"
+        "  crucible --mcp --workspace <identity>    Connect to an existing MCP workspace.\n"
+        "  crucible --version                       Show compiler, language and CBI versions.\n"
+        "  crucible --help                          Show this help and exit.\n\n"
+        "Examples:\n"
+        "  crucible\n"
+        "  crucible ../Rutile/cinnabar.yaml\n"
+        "  crucible --batch build cinnabar.yaml 01_triangle\n\n"
+        "At the crucible> prompt, enter help for commands or help <command> for details.\n";
+}
+
+struct ShellCommandHelp {
+    std::string_view command, usage, summary, detail;
+};
+
+inline constexpr ShellCommandHelp shell_help[] = {
+    {"build", "build [target]", "Build a native artifact and its dependencies.",
+        "With no target, builds the selected target. In a normal console it queues work; in editor mode it completes the explicit build.\n"
+        "Use 'build list' to list available targets. Reuses valid artifacts. Example: build 01_triangle"},
+    {"check", "check [target]", "Validate the target; run same-target tests when enabled.",
+        "With tests: true and a native executable or library, prepares and runs the target's tests. Otherwise performs semantic checking.\n"
+        "Examples: check rt_vulkan; check list"},
+    {"run", "run [--inline | --tests] [target]", "Launch an existing artifact without building.",
+        "Run defaults to the selected target. --inline runs in this console; --tests runs the embedded tests in a built test-enabled target.\n"
+        "The shell requires a current ready artifact. Visual Studio Run/F5 launches the last successful published build without recompiling.\n"
+        "'run list' lists runnable executables."},
+    {"list", "list", "List targets with their artifact kind and source entry.",
+        "Use 'target <name>' to choose a default, or pass the name directly to build, check and run."},
+    {"target", "target [name | list]", "Select a default target, or list targets.",
+        "Selecting also opens the target for background work. Example: target 08_voxel_renderer"},
+    {"profile", "profile [name | list]", "Select a build profile, or list profiles.",
+        "Profiles control optimization, debug information and test inclusion. Changing profile reopens targets. Example: profile release"},
+    {"platform", "platform [name | list]", "Select a target platform, or list platforms.",
+        "Lists the configured target triples. Changing platform reopens targets. Example: platform host"},
+    {"status", "status [target]", "Show the current revision's readiness or diagnostics.",
+        "Use 'stats' for detailed compiler work and cache counters."},
+    {"stats", "stats [target]", "Show phase timings and incremental-work counters.",
+        "Includes validation passes, artifact requests, cache hits, lexing, parsing, lowering, optimization, code generation and linking.\n"
+        "Example: stats rt_vulkan"},
+    {"open", "open <target>", "Keep another target active for background work.",
+        "The selected target is already open. Library targets remain active for the selected profile."},
+    {"close", "close <target>", "Close an active non-library target.",
+        "Closes the target's session; existing published output is not removed."},
+    {"cancel", "cancel [target]", "Cancel queued work for an active non-library target.",
+        "Cancels the current revision, not future edits. Defaults to the selected target."},
+    {"trust", "trust frontends", "Authorize configured external tools for this session.",
+        "Use only for a trusted manifest. Enables external native frontends and interface generators; authorization expires with the session."},
+    {"info", "info", "Show the open workspace and active configuration.",
+        "Includes manifest path, target, profile, platform, and output directory."},
+    {"help", "help [command]", "Show this command reference or detailed help.",
+        "Example: help build"},
+    {"exit", "exit | quit", "Close the workspace console.",
+        "Stops background work and leaves published artifacts on disk."},
+};
+
+inline bool print_shell_help(std::ostream& out, std::string_view command) {
+    if (command == "quit") command = "exit";
+    if (!command.empty()) {
+        for (const auto& entry : shell_help) {
+            if (entry.command != command) continue;
+            out << entry.usage << "\n  " << entry.summary << "\n\n" << entry.detail << '\n';
+            return true;
+        }
+        return false;
+    }
+    out << "\nWorkspace commands\n"
+        "Optional [target] arguments default to the selected target.\n\n"
+        "Build and test\n";
+    for (const auto& entry : shell_help) {
+        if (entry.command == "list") out << "\nWorkspace configuration\n";
+        if (entry.command == "status") out << "\nInspect and control\n";
+        if (entry.command == "help") out << "\nHelp and exit\n";
+        out << "  " << entry.usage << '\n' << "    " << entry.summary << '\n';
+    }
+    out << "\nFor details and examples: help <command>\n\n";
+    return true;
+}
+
+} // namespace driver::daemon

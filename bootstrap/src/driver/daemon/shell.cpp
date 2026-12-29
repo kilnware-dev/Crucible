@@ -4,6 +4,8 @@
 #include "driver/daemon/lsp/session.hpp"
 #include "driver/daemon/shell_batch.hpp"
 #include "driver/daemon/shell_graph.hpp"
+#include "driver/daemon/shell_help.hpp"
+#include "driver/daemon/shell_progress.hpp"
 #include "driver/daemon/shell_publication.hpp"
 #include "driver/daemon/mcp/workspace.hpp"
 #include "driver/daemon/editor_inspection.hpp"
@@ -82,7 +84,10 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         { std::lock_guard lock(wake_mutex); ++wake_generation; }
         background_wake.notify_one();
     };
-    Coordinator coordinator(emitter, scratch.path, installed_provider, options, wake_background, automatic_builds);
+    Coordinator coordinator(emitter, scratch.path, installed_provider, options, wake_background, automatic_builds,
+        [&](std::string_view name, CompilationStage stage) {
+            write_progress(std::cout, "compile", 0, 0, compilation_stage_name(stage), name);
+        });
     std::mutex mutex;
     std::atomic_uint pending_editor_inputs{};
     EditorInspectionStore inspection;
@@ -224,9 +229,12 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         return !automatic_builds && publications.publication_current(target, state.fields[1],
             profile, platform, from_utf8(state.fields[5]));
     };
-    const auto help = []{
-        std::cout<<"list | run list | info | status [target] | stats [target] | check [target] | build [target] | run [--inline | --tests] [target]\n"
-                   "open <target> | close <target> | cancel [target] | target [name] | profile [name] | platform [name] | trust frontends | help | exit\n";
+    const auto help = [&](std::string_view command) {
+        if (!print_shell_help(std::cout, command))
+            throw std::runtime_error("unknown help topic: " + std::string(command) + "; type help");
+        if (command.empty())
+            std::cout << "Selected: " << selected << " | " << profile << " / " << platform
+                << (automatic_builds ? " | background builds" : " | editor (build on save)") << "\n";
     };
     std::cout<<"Crucible — "<<manifest.name<<" "<<manifest.version<<"\n";
     if (!manifest.description.empty())std::cout<<manifest.description<<"\n";
@@ -310,6 +318,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
     // Interactive CLI is a local host of the same coordinator used by IPC.
     // The background worker and command reader serialize all state changes.
     std::jthread background([&](std::stop_token stop) {
+        std::optional<Coordinator::ActiveWork> announced_work;
         while (!stop.stop_requested()) {
             std::uint64_t observed;
             { std::lock_guard lock(wake_mutex); observed = wake_generation; }
@@ -339,6 +348,19 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                             if (blocked) { coordinator.defer(name); continue; }
                             if (pending_editor_inputs.load(std::memory_order_acquire) != 0) break;
                             coordinator.tick(name);
+                            auto work = coordinator.active_work();
+                            if (work != announced_work) {
+                                announced_work = work;
+                                if (work) {
+                                    auto& out = inline_running ? static_cast<std::ostream&>(deferred) : std::cout;
+                                    out << '\n';
+                                    const auto stage = std::string(work->check_only ? "Checking: " : "Building: ") +
+                                        std::string(compilation_stage_name(work->stage));
+                                    write_progress(out, "workspace", coordinator.ready_build_revisions().size(),
+                                        active.size(), stage, work->target);
+                                    if (!inline_running) out << "crucible> " << std::flush;
+                                }
+                            }
                             if (pending_editor_inputs.load(std::memory_order_acquire) != 0) break;
                             auto state = request({"status", name});
                             if (state.fields[2] == "ready"&&state.fields[1] != announced) {
@@ -350,7 +372,10 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                                 announced = state.fields[1];
                                 if (explicit_waits.contains(name)) continue;
                                 auto& out = inline_running ? static_cast<std::ostream&>(deferred):std::cout;
-                                out<<"\n["<<name<<"] "
+                                out << '\n';
+                                write_progress(out, "workspace", coordinator.ready_build_revisions().size(), active.size(),
+                                    state.fields[0] == "0" ? "Settled" : "Failed", name);
+                                out<<"["<<name<<"] "
                                    <<(state.fields[0] == "0" ? (state.fields[5].empty() ? "Check succeeded" : automatic_builds ? "Build succeeded" : "Private build ready"):"Build failed") << "\n";
                                 if (!state.fields[4].empty())out<<state.fields[4] << '\n';
                                 if (!state.fields[3].empty())out<<state.fields[3] << '\n';
@@ -391,7 +416,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
             std::unique_lock lock(mutex);
             try {
                 if (!extra.empty())throw std::runtime_error("expected a command and optional target name");
-                if (command == "help") { help(); continue; }
+                if (command == "help") { help(target); continue; }
                 if (command == "sync") { std::cout << "[crucible] synchronized\n"; continue; }
                 if (command == "profile") {
                     if (target.empty() || target == "list") { for (const auto& [name, opt]:manifest.profiles)std::cout<<name<<" "<<opt<<(name == profile ? " [active]":"") << '\n'; continue; }
@@ -417,7 +442,13 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                     for (const auto& [name, announced]:active) { auto state = request({"status", name}); request({"close", name, state.fields[1]}); }
                     active.clear(); explicit_waits.clear(); manifest = std::move(candidate); platform = target; start_profile(); announce_configuration(); continue;
                 }
-                if (command == "info") { std::cout<<manifest.name<<" "<<manifest.version<<"\n"<<manifest.description<<"\n"; continue; }
+                if (command == "info") {
+                    std::cout << manifest.name << ' ' << manifest.version << '\n' << manifest.description
+                        << "\nManifest: " << path_text(manifest.file) << "\nTarget: " << selected
+                        << "\nProfile: " << profile << "\nPlatform: " << platform
+                        << "\nOutput: " << path_text(build_root()) << '\n';
+                    continue;
+                }
                 if (command == "list" || ((command == "run" || command == "build" || command == "check") && target == "list")) {
                     list(command == "run"); continue;
                 }

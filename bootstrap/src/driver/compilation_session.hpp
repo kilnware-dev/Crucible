@@ -7,6 +7,7 @@
 #include "driver/document_store.hpp"
 
 #include <chrono>
+#include <functional>
 #include <mutex>
 #include <ostream>
 #include <stop_token>
@@ -101,6 +102,25 @@ struct ProjectSettings {
 
 enum class CompilationStatus { success, diagnostics_error, input_error, cancelled };
 
+enum class CompilationStage {
+    reading_inputs, resolving_dependencies, parsing, semantic_analysis,
+    building_interface, emitting_native, finalizing
+};
+using CompilationProgress = std::function<void(CompilationStage)>;
+
+inline std::string_view compilation_stage_name(CompilationStage stage) {
+    switch (stage) {
+    case CompilationStage::reading_inputs: return "Reading inputs";
+    case CompilationStage::resolving_dependencies: return "Resolving includes and imports";
+    case CompilationStage::parsing: return "Parsing and constructing AST";
+    case CompilationStage::semantic_analysis: return "Lowering and validating semantics";
+    case CompilationStage::building_interface: return "Building CBI interface";
+    case CompilationStage::emitting_native: return "Emitting native artifact";
+    case CompilationStage::finalizing: return "Finalizing artifact";
+    }
+    return "Compiling";
+}
+
 struct ParseCache {
     struct Entry {
         std::string contents;
@@ -121,6 +141,8 @@ struct CompileRequest {
     ParseCache* parse_cache{};
     // The target being checked, without requesting artifact emission.
     std::optional<backend::ArtifactKind> validation_target;
+    // Observes real phase transitions; never controls compilation.
+    CompilationProgress progress;
 };
 
 struct StaticTestPlan {

@@ -15,6 +15,7 @@ exe = pathlib.Path(sys.argv[1]).resolve()
 def build(shell):
     report = shell.complete("build", "app")
     assert STATUS.findall(report)[-1] == b"Build succeeded", report
+    return report
 
 def run(executable, code):
     # Execute a copy so Windows process image locks do not interfere with
@@ -61,11 +62,22 @@ targets:
     executable = product / ("app.exe" if sys.platform == "win32" else "app")
     interface = product / "support.cbi"
     with Shell([str(exe), "--editor", str(root / "cinnabar.yaml")], root, 30) as shell:
-        build(shell)
+        help_text = shell.command("help")
+        assert b"Workspace commands" in help_text and b"help <command>" in help_text
+        run_help = shell.command("help run")
+        assert b"--inline" in run_help and b"without recompiling" in run_help
+        info = shell.command("info")
+        assert b"Target: app" in info and b"Profile: debug" in info
+        cold = build(shell)
+        for text in (b"Resolving dependencies for app", b"Building dependency support",
+                     b"Emitting native artifact", b"2/2 | Ready app"):
+            assert text in cold, cold
         run(executable, 7)
         pristine = {path: snapshot(path) for path in (executable, interface)}
         counts = {name: counters(shell, name) for name in ("app", "support")}
-        build(shell)
+        warm = build(shell)
+        assert b"Reused support" in warm and b"2/2 | Ready app" in warm, warm
+        assert b"[compile] Emitting native artifact" not in warm, warm
         for path, state in pristine.items():
             assert snapshot(path) == state
         for name, count in counts.items():
