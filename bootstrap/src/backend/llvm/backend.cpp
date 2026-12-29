@@ -312,7 +312,7 @@ static core::Result<void> compile_impl(const intermediate::Program& program, con
     if (!program.foreign_sources.empty()) timings.foreign_frontend = std::chrono::steady_clock::now() - foreign_begin;
     const bool explicit_inlining = std::any_of(program.functions.begin(), program.functions.end(),
         [](const auto& function) { return function.meta_inline && !function.external; });
-    if (explicit_inlining) {
+    const auto force_whole_inline = [&]() -> core::Result<void> {
         isolate();
         const auto optimization_begin = std::chrono::steady_clock::now();
         llvm::LoopAnalysisManager loops;
@@ -354,11 +354,22 @@ static core::Result<void> compile_impl(const intermediate::Program& program, con
                                 callee->hasFnAttribute(llvm::Attribute::AlwaysInline) && !recursive(callee))
                                 return fail("could not expand non-recursive meta inline function: " + callee->getName().str());
         }
-        timings.optimization = std::chrono::steady_clock::now() - optimization_begin;
+        timings.optimization += std::chrono::steady_clock::now() - optimization_begin;
         const auto optimized_verification_begin = std::chrono::steady_clock::now();
         const bool optimized_invalid = llvm::verifyModule(*module, &llvm::errs());
-        timings.optimized_verification = std::chrono::steady_clock::now() - optimized_verification_begin;
+        timings.optimized_verification += std::chrono::steady_clock::now() - optimized_verification_begin;
         if (optimized_invalid) return fail("LLVM rejected optimized IR");
+        return {};
+    };
+    // O0 debug metadata uses the already-proven whole-module inline path.
+    // Ordinary native fragments instead import and expand required bodies
+    // directly, without cloning the entire raw LLVM revision.
+    const bool graph_inline = native_eligible && explicit_inlining && !program.debug;
+    bool whole_inlined = false;
+    if (explicit_inlining && !graph_inline) {
+        auto forced = force_whole_inline();
+        if (!forced) return std::unexpected(forced.error());
+        whole_inlined = true;
     }
     // Opt-in resident executable emission uses private native unit products.
     // Other artifact types/debug/cross-target or mixed-language work keep the
@@ -380,9 +391,17 @@ static core::Result<void> compile_impl(const intermediate::Program& program, con
             if (revision.exact_dirty_inputs) revision.dirty = replay->dirty;
         }
         auto emitted = emit_native_units(*cache, *module, context, *target_machine, unit_archive.path,
-            timings, stop, program.optimization == "O2", certificate ? &revision : nullptr);
-        if (!emitted) return std::unexpected(emitted.error());
-        native_archive = *emitted;
+            timings, stop, program.optimization == "O2", certificate ? &revision : nullptr, graph_inline);
+        if (!emitted && (!graph_inline || stop.stop_requested())) return std::unexpected(emitted.error());
+        native_archive = emitted && *emitted;
+    }
+    if (!native_archive && explicit_inlining && !whole_inlined) {
+        // A whole-module expansion is the authoritative fallback for
+        // unsupported native fragments or an expansion that LLVM rejected.
+        timings.native_units_total = timings.native_units_reused = timings.native_units_compiled = 0;
+        timings.native_units_materialized = timings.native_workers = 0;
+        auto forced = force_whole_inline();
+        if (!forced) return std::unexpected(forced.error());
     }
     if (!native_archive && program.optimization == "O2") {
         isolate();

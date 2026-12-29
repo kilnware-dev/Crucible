@@ -32,7 +32,7 @@ private:
     std::unique_ptr<Impl> impl;
     friend core::Result<bool> emit_native_units(NativeBuildCache&, llvm::Module&,
         std::shared_ptr<llvm::LLVMContext>, llvm::TargetMachine&, const std::filesystem::path&,
-        CompilationTimings&, std::stop_token, bool, const NativeFragmentRevision*);
+        CompilationTimings&, std::stop_token, bool, const NativeFragmentRevision*, bool);
 };
 
 // False means the canonical module is not safely partitionable; the caller
@@ -40,7 +40,7 @@ private:
 // of verified cached/new object members to be linked in whole-archive mode.
 core::Result<bool> emit_native_units(NativeBuildCache&, llvm::Module&,
     std::shared_ptr<llvm::LLVMContext>, llvm::TargetMachine&, const std::filesystem::path&,
-    CompilationTimings&, std::stop_token, bool optimize = true, const NativeFragmentRevision* = nullptr);
+    CompilationTimings&, std::stop_token, bool optimize = true, const NativeFragmentRevision* = nullptr, bool expand_meta_inline = false);
 
 core::Result<void> compile_incremental(const intermediate::Program&, const std::filesystem::path&,
     ArtifactKind, const IdentifierTable&, CompilationTimings&, NativeBuildCache&, std::stop_token = {});

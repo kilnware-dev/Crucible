@@ -191,6 +191,7 @@ struct NativeUnitDescription {
     std::vector<Global> ordered;
     std::unordered_set<Global> definitions;
     std::unordered_set<Global> imports;
+    std::vector<std::string> required_inline;
 
     std::unique_ptr<llvm::Module> clone(const llvm::Module& canonical) const {
         return clone_native_unit(canonical, identifier, ordered, definitions, imports);
@@ -208,6 +209,56 @@ struct NativeDefinitionDependencies {
 };
 using NativeDependencyScan = std::unordered_map<const llvm::GlobalValue*,
     std::shared_ptr<const NativeDefinitionDependencies>>;
+
+// Find recursive direct-call components once, not once per candidate
+// meta-inline call. Iterative Kosaraju avoids a C++ stack proportional to the
+// source program's call depth. Calls to recursive definitions may retain
+// their ordinary callable boundary under the B4 language contract.
+inline std::unordered_set<const llvm::Function*> recursive_native_functions(
+    const NativeDependencyScan& definitions) {
+    using Function = const llvm::Function*;
+    std::unordered_map<Function, std::vector<Function>> reverse;
+    for (const auto& [value, deps] : definitions)
+        if (const auto* function = llvm::dyn_cast<llvm::Function>(value)) {
+            reverse.try_emplace(function);
+            for (const auto* callee : deps->direct_calls)
+                if (definitions.contains(callee)) reverse[callee].push_back(function);
+        }
+    std::unordered_set<Function> visited;
+    std::vector<Function> order;
+    using Frame = std::pair<Function, std::size_t>;
+    for (const auto& [function, _] : reverse) {
+        if (!visited.insert(function).second) continue;
+        std::vector<Frame> stack{{function, 0}};
+        while (!stack.empty()) {
+            auto& [current, index] = stack.back();
+            const auto& callees = definitions.at(current)->direct_calls;
+            if (index == callees.size()) {
+                order.push_back(current); stack.pop_back(); continue;
+            }
+            const auto* callee = callees[index++];
+            if (definitions.contains(callee) && visited.insert(callee).second)
+                stack.emplace_back(callee, 0);
+        }
+    }
+    visited.clear();
+    std::unordered_set<Function> recursive;
+    for (auto it = order.rbegin(); it != order.rend(); ++it) {
+        if (!visited.insert(*it).second) continue;
+        std::vector<Function> component, pending{*it};
+        while (!pending.empty()) {
+            const auto* current = pending.back(); pending.pop_back();
+            component.push_back(current);
+            for (const auto* caller : reverse.at(current))
+                if (visited.insert(caller).second) pending.push_back(caller);
+        }
+        const auto* function = component.front();
+        const auto& calls = definitions.at(function)->direct_calls;
+        if (component.size() > 1 || std::find(calls.begin(), calls.end(), function) != calls.end())
+            recursive.insert(component.begin(), component.end());
+    }
+    return recursive;
+}
 
 // A plan is an exclusive, temporary view of the caller's unoptimized IR.
 // Executable-local linkage normalization is reversible. Keeping the caller's
@@ -254,7 +305,7 @@ struct NativeUnitPlan {
 inline std::optional<NativeUnitPlan> plan_native_units(
     llvm::Module& module, std::stop_token stop = {}, bool import_small_leaves = true,
     const NativeDependencyScan* previous = nullptr,
-    const std::unordered_set<const llvm::GlobalValue*>& dirty = {}) {
+    const std::unordered_set<const llvm::GlobalValue*>& dirty = {}, bool expand_meta_inline = false) {
     // This partitioner is exclusively for the host executable link. Strong
     // definitions in a main ELF or PE executable bind locally; DLL imports,
     // semantic interposition, unusual visibility and other formats are not
@@ -268,7 +319,7 @@ inline std::optional<NativeUnitPlan> plan_native_units(
     // stay on the established monolithic path.
     const bool debug_module = module.getNamedMetadata("llvm.dbg.cu") != nullptr;
     if (stop.stop_requested() || !module.alias_empty() || !module.ifunc_empty() ||
-        !module.getModuleInlineAsm().empty() || (debug_module && import_small_leaves) ||
+        !module.getModuleInlineAsm().empty() || (debug_module && (import_small_leaves || expand_meta_inline)) ||
         module.getSemanticInterposition())
         return std::nullopt;
 
@@ -338,8 +389,9 @@ inline std::optional<NativeUnitPlan> plan_native_units(
             auto record = std::make_shared<NativeDefinitionDependencies>();
             if (!native_unit_references(global, [&](Global value) { record->references.push_back(value); }))
                 return std::nullopt;
-            if (const auto* function = llvm::dyn_cast<llvm::Function>(&global); import_small_leaves && function) {
-                record->leaf = record->references.empty() && native_unit_leaf(*function);
+            if (const auto* function = llvm::dyn_cast<llvm::Function>(&global);
+                (import_small_leaves || expand_meta_inline) && function) {
+                record->leaf = import_small_leaves && record->references.empty() && native_unit_leaf(*function);
                 for (const auto& block : *function)
                     for (const auto& instruction : block)
                         if (const auto* call = llvm::dyn_cast<llvm::CallBase>(&instruction))
@@ -371,12 +423,47 @@ inline std::optional<NativeUnitPlan> plan_native_units(
             if (ref->hasLocalLinkage()) promote.insert(ref);
         }
 
-    // Only actual direct calls cause body import. Taking a function's address
-    // continues to reference its single native owner.
-    for (const auto& [global, bucket] : owners)
-        for (const auto* callee : plan.dependencies.at(global)->direct_calls)
-            if (leaves.contains(callee) && owners.at(callee) != bucket)
-                imports[bucket].insert(callee);
+    const auto recursive = expand_meta_inline ? recursive_native_functions(plan.dependencies) :
+        std::unordered_set<const llvm::Function*>{};
+    const auto mandatory = [&](const llvm::Function* function) {
+        return expand_meta_inline && owners.contains(function) && !recursive.contains(function) &&
+            function->hasFnAttribute(llvm::Attribute::AlwaysInline);
+    };
+
+    // The owner retains one callable definition. Import mandatory nonrecursive
+    // meta-inline bodies transitively wherever they are directly called;
+    // ordinary calls still use their stable native symbol. Optional small
+    // leaves remain independent O2 imports, not a language requirement.
+    std::array<std::unordered_set<Global>, native_unit_bucket_count> owned;
+    for (const auto& [global, bucket] : owners) owned[bucket].insert(global);
+    for (unsigned bucket = 0; bucket < native_unit_bucket_count; ++bucket) {
+        if (stop.stop_requested()) return std::nullopt;
+        std::vector<Global> pending(owned[bucket].begin(), owned[bucket].end());
+        std::unordered_set<Global> visited;
+        while (!pending.empty()) {
+            const auto* definition = pending.back(); pending.pop_back();
+            if (!visited.insert(definition).second) continue;
+            for (const auto* callee : plan.dependencies.at(definition)->direct_calls) {
+                if (mandatory(callee)) {
+                    if (owners.at(callee) != bucket) imports[bucket].insert(callee);
+                    pending.push_back(callee);
+                } else if (leaves.contains(callee) && owners.at(callee) != bucket) {
+                    imports[bucket].insert(callee);
+                }
+            }
+        }
+        // Importing a body introduces new cross-unit references even if the
+        // original callee and its private storage/helper were co-located.
+        for (const auto* body : imports[bucket])
+            for (const auto* ref : plan.dependencies.at(body)->references) {
+                const auto target = owners.find(ref);
+                if (target == owners.end() || target->second == bucket) continue;
+                if (const auto* storage = llvm::dyn_cast<llvm::GlobalVariable>(ref);
+                    storage && storage->isThreadLocal()) return std::nullopt;
+                if (ref->hasAppendingLinkage()) return std::nullopt;
+                if (ref->hasLocalLinkage()) promote.insert(ref);
+            }
+    }
 
     for (auto& global : canonical->global_values())
         if (promote.contains(&global)) {
@@ -394,8 +481,6 @@ inline std::optional<NativeUnitPlan> plan_native_units(
             global.setDSOLocal(true);
         }
 
-    std::array<std::unordered_set<Global>, native_unit_bucket_count> owned;
-    for (const auto& [global, bucket] : owners) owned[bucket].insert(global);
     std::vector<NativeUnitDescription> parts;
     for (unsigned bucket = 0; bucket < native_unit_bucket_count; ++bucket) {
         if (stop.stop_requested()) return std::nullopt;
@@ -414,8 +499,16 @@ inline std::optional<NativeUnitPlan> plan_native_units(
         std::sort(ordered.begin(), ordered.end(), [&](Global a, Global b) {
             return canonical_order.at(a) < canonical_order.at(b);
         });
+        std::vector<std::string> required_inline;
+        if (expand_meta_inline) {
+            for (const auto* definition : definitions)
+                for (const auto* callee : plan.dependencies.at(definition)->direct_calls)
+                    if (mandatory(callee)) required_inline.push_back(callee->getName().str());
+            std::sort(required_inline.begin(), required_inline.end());
+            required_inline.erase(std::unique(required_inline.begin(), required_inline.end()), required_inline.end());
+        }
         parts.push_back({module.getModuleIdentifier() + ".unit." + std::to_string(bucket),
-            std::move(ordered), std::move(definitions), std::move(imports[bucket])});
+            std::move(ordered), std::move(definitions), std::move(imports[bucket]), std::move(required_inline)});
     }
     if (parts.empty()) return std::nullopt;
     plan.units = std::move(parts);
