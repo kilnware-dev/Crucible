@@ -7,6 +7,7 @@
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/Support/SHA256.h>
+#include <llvm/TargetParser/Triple.h>
 #include <llvm/Transforms/Utils/Cloning.h>
 
 #include <array>
@@ -120,10 +121,18 @@ inline void prune_native_unit_declarations(llvm::Module& unit) {
 
 inline std::optional<std::vector<std::unique_ptr<llvm::Module>>> partition_native_units(
     llvm::Module& module, std::stop_token stop = {}) {
+    // This partitioner is exclusively for the host executable link. Strong
+    // definitions in a main ELF or PE executable bind locally; DLL imports,
+    // semantic interposition, unusual visibility and other formats are not
+    // covered by that policy.
+    const llvm::Triple triple(module.getTargetTriple());
+    if (!(triple.isOSLinux() && triple.isOSBinFormatELF()) &&
+        !(triple.isOSWindows() && triple.isOSBinFormatCOFF())) return std::nullopt;
     // Unsupported module-wide constructs remain on the existing monolithic
     // codegen path. In particular PDB/DWARF unit emission needs its own proof.
     if (stop.stop_requested() || !module.alias_empty() || !module.ifunc_empty() ||
-        !module.getModuleInlineAsm().empty() || module.getNamedMetadata("llvm.dbg.cu"))
+        !module.getModuleInlineAsm().empty() || module.getNamedMetadata("llvm.dbg.cu") ||
+        module.getSemanticInterposition())
         return std::nullopt;
 
     // Perform all rewriting on one canonical clone, never mutate the caller's
@@ -141,10 +150,14 @@ inline std::optional<std::vector<std::unique_ptr<llvm::Module>>> partition_nativ
             return std::nullopt;
         if (global.isDeclaration()) continue;
         if (!global.hasName() || global.hasComdat() || global.hasPartition() || global.hasSection() ||
-            global.hasDLLImportStorageClass() || global.hasDLLExportStorageClass()) return std::nullopt;
+            global.hasDLLImportStorageClass() || global.hasDLLExportStorageClass() ||
+            global.hasProtectedVisibility()) return std::nullopt;
         if (!(global.hasLocalLinkage() || global.hasExternalLinkage() ||
             (global.hasAppendingLinkage() && native_unit_appending(global.getName()))))
             return std::nullopt;
+        // Never apply this assumption to an unresolved declaration. Only
+        // actual strong definitions in this executable may be body-imported.
+        if (global.hasExternalLinkage()) global.setDSOLocal(true);
         const auto bucket = global.hasAppendingLinkage() ? 0u : native_unit_bucket(global.getName());
         owners.emplace(&global, bucket);
         auto& refs = references[&global];
