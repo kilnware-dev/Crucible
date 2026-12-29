@@ -4,6 +4,8 @@
 #include "backend/llvm/foreign.hpp"
 #include "backend/llvm/static_entry.hpp"
 #include "backend/llvm/lowering.hpp"
+#include "backend/llvm/native_cache.hpp"
+#include "backend/llvm/native_emit.hpp"
 #include "backend/llvm/integer_runtime.hpp"
 #include "frontend/library/interface.hpp"
 #include "core/native_target.hpp"
@@ -169,9 +171,9 @@ static core::Result<void> link_linux_executable(const intermediate::LinuxLinkSet
     return {};
 }
 
-core::Result<void> compile(const intermediate::Program& program, const std::filesystem::path& output,
+static core::Result<void> compile_impl(const intermediate::Program& program, const std::filesystem::path& output,
                            ArtifactKind artifact, const IdentifierTable& identifiers, CompilationTimings& timings,
-                           std::stop_token stop) {
+                           NativeBuildCache* cache, std::stop_token stop) {
     const auto fail = [](std::string message) {
         return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, {}, std::move(message)});
     };
@@ -193,7 +195,7 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
     auto created = target_machine_for(triple, program.optimization);
     if (!created) return std::unexpected(created.error());
     auto target_machine = std::move(*created);
-    auto context = std::make_unique<llvm::LLVMContext>();
+    auto context = std::make_shared<llvm::LLVMContext>();
     auto module = std::make_unique<llvm::Module>("Cinnabar", *context);
     module->setTargetTriple(llvm_target_triple(triple));
     module->setDataLayout(target_machine->createDataLayout());
@@ -242,7 +244,7 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
     if (!program.foreign_sources.empty()) timings.foreign_frontend = std::chrono::steady_clock::now() - foreign_begin;
     const bool explicit_inlining = std::any_of(program.functions.begin(), program.functions.end(),
         [](const auto& function) { return function.meta_inline && !function.external; });
-    if (program.optimization == "O2" || explicit_inlining) {
+    if (explicit_inlining) {
         const auto optimization_begin = std::chrono::steady_clock::now();
         llvm::LoopAnalysisManager loops;
         llvm::FunctionAnalysisManager functions;
@@ -283,15 +285,32 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
                                 callee->hasFnAttribute(llvm::Attribute::AlwaysInline) && !recursive(callee))
                                 return fail("could not expand non-recursive meta inline function: " + callee->getName().str());
         }
-        if (program.optimization == "O2") {
-            auto pipeline = passes.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O2);
-            (void)pipeline.run(*module, modules);
-        }
         timings.optimization = std::chrono::steady_clock::now() - optimization_begin;
         const auto optimized_verification_begin = std::chrono::steady_clock::now();
         const bool optimized_invalid = llvm::verifyModule(*module, &llvm::errs());
         timings.optimized_verification = std::chrono::steady_clock::now() - optimized_verification_begin;
         if (optimized_invalid) return fail("LLVM rejected optimized IR");
+    }
+    // Opt-in resident executable emission uses private native unit products.
+    // Other artifact types/debug/cross-target or mixed-language work keep the
+    // established whole-module path unchanged.
+    ObjectCleanup unit_archive{{}, false};
+    bool native_archive = false;
+    if (cache && artifact == ArtifactKind::executable && program.optimization == "O2" &&
+        !program.debug && !foreign_target && !program.linux_link && program.foreign_sources.empty() &&
+        (triple.isOSLinux() || triple.isWindowsMSVCEnvironment())) {
+        llvm::SmallVector<char, 128> temporary_archive;
+        if (auto error = llvm::sys::fs::createTemporaryFile("crucible-units", triple.isOSWindows() ? "lib" : "a", temporary_archive))
+            return fail("could not create native unit archive: " + error.message());
+        unit_archive.path = std::filesystem::path{std::string{temporary_archive.begin(), temporary_archive.end()}};
+        unit_archive.temporary = true;
+        auto emitted = emit_native_units(*cache, *module, context, *target_machine, unit_archive.path, timings, stop);
+        if (!emitted) return std::unexpected(emitted.error());
+        native_archive = *emitted;
+    }
+    if (!native_archive && program.optimization == "O2") {
+        auto optimized = optimize_native_module(*module, *target_machine, timings, stop);
+        if (!optimized) return std::unexpected(optimized.error());
     }
 
     if (stop.stop_requested()) return fail("compilation cancelled");
@@ -338,9 +357,9 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
         if (!separated) return std::unexpected(separated.error());
     }
 
-    std::filesystem::path object_path = output;
+    std::filesystem::path object_path = native_archive ? unit_archive.path : output;
     const bool library = frontend::library::is_library(artifact);
-    if (artifact == ArtifactKind::executable || library) {
+    if (!native_archive && (artifact == ArtifactKind::executable || library)) {
         llvm::SmallVector<char, 128> temporary_path;
         const llvm::StringRef suffix = "obj";
         const std::error_code temporary_error = llvm::sys::fs::createTemporaryFile("crucible", suffix, temporary_path);
@@ -351,32 +370,11 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
         object_path = std::filesystem::path{std::string{temporary_path.begin(), temporary_path.end()}};
     }
 
-    ObjectCleanup object_cleanup{object_path, artifact == ArtifactKind::executable || library};
-    std::error_code object_error{};
-    llvm::raw_fd_ostream native_output{object_path.string(), object_error, llvm::sys::fs::OF_None};
-    if (object_error) {
-        return fail("could not open native artifact output: " + object_error.message());
+    ObjectCleanup object_cleanup{object_path, !native_archive && (artifact == ArtifactKind::executable || library)};
+    if (!native_archive) {
+        auto emitted = emit_single_object(*module, *target_machine, artifact, object_path, timings, stop);
+        if (!emitted) return std::unexpected(emitted.error());
     }
-
-    const auto codegen_begin = std::chrono::steady_clock::now();
-    llvm::legacy::PassManager pipeline{};
-    const llvm::CodeGenFileType file_type = artifact == ArtifactKind::assembly
-        ? llvm::CodeGenFileType::AssemblyFile : llvm::CodeGenFileType::ObjectFile;
-    if (target_machine->addPassesToEmitFile(pipeline, native_output, nullptr, file_type)) {
-        return fail("LLVM cannot emit the requested native artifact for this target");
-    }
-
-    if (stop.stop_requested()) return fail("compilation cancelled");
-    pipeline.run(*module);
-    timings.native_codegen = std::chrono::steady_clock::now() - codegen_begin;
-    const auto output_begin = std::chrono::steady_clock::now();
-    native_output.flush();
-    if (native_output.has_error()) {
-        return fail("failed while writing native artifact");
-    }
-
-    native_output.close();
-    timings.artifact_output = std::chrono::steady_clock::now() - output_begin;
     timings.artifact_emission = std::chrono::steady_clock::now() - emission_begin;
     if (stop.stop_requested()) return fail("compilation cancelled");
     if (artifact == ArtifactKind::static_library)
@@ -438,7 +436,8 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
 
     std::vector<std::string> argument_storage{
         "lld-link", "/lldignoreenv", machine, "/nologo", "/subsystem:console", "/out:" + output.string(),
-        "/defaultlib:libcmt", "/defaultlib:oldnames", object_path.string()};
+        "/defaultlib:libcmt", "/defaultlib:oldnames"};
+    argument_storage.push_back(native_archive ? "/wholearchive:" + object_path.string() : object_path.string());
     if (program.debug) {
         auto pdb = output; pdb += ".pdb";
         argument_storage.push_back("/DEBUG:FULL");
@@ -487,7 +486,9 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
 #elif defined(CRUCIBLE_LINKER_DRIVER)
     std::string linker{CRUCIBLE_LINKER_DRIVER};
     std::vector<std::string> argument_storage{linker};
+    if (native_archive) argument_storage.push_back("-Wl,--whole-archive");
     argument_storage.push_back(object_path.string());
+    if (native_archive) argument_storage.push_back("-Wl,--no-whole-archive");
     if (artifact == ArtifactKind::shared_library) {
 #ifdef __APPLE__
         argument_storage.push_back("-dynamiclib");
@@ -534,6 +535,17 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
     std::filesystem::remove(object_path, remove_error);
     return fail("executable linking requires a configured system linker driver");
 #endif
+}
+
+core::Result<void> compile(const intermediate::Program& program, const std::filesystem::path& output,
+    ArtifactKind artifact, const IdentifierTable& identifiers, CompilationTimings& timings, std::stop_token stop) {
+    return compile_impl(program, output, artifact, identifiers, timings, nullptr, stop);
+}
+
+core::Result<void> compile_incremental(const intermediate::Program& program, const std::filesystem::path& output,
+    ArtifactKind artifact, const IdentifierTable& identifiers, CompilationTimings& timings,
+    NativeBuildCache& cache, std::stop_token stop) {
+    return compile_impl(program, output, artifact, identifiers, timings, &cache, stop);
 }
 
 } // namespace backend

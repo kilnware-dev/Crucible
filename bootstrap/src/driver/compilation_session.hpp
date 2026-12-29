@@ -13,6 +13,8 @@
 #include <stop_token>
 #include <set>
 
+namespace backend { class NativeBuildCache; }
+
 struct CompilationPhaseTimings {
     std::string target_triple;
     std::string build_variant;
@@ -149,6 +151,8 @@ struct CompileRequest {
     CompilationProgress progress;
     // Explicit build/check or save-triggered build, never background analysis.
     bool run_external_tools{};
+    // Resident, target-local native cache; non-owning for this serialized pass.
+    backend::NativeBuildCache* native_cache{};
 };
 
 struct StaticTestPlan {

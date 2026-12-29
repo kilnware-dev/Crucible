@@ -125,6 +125,7 @@ set(CRUCIBLE_COMPILER_SOURCES
     src/frontend/ast/environment.cpp
     src/intermediate/type_resolution.cpp
     src/backend/llvm/backend.cpp
+    src/backend/llvm/native_cache.cpp
     src/backend/llvm/lowering.cpp
     src/frontend/library/interface.cpp
     src/frontend/library/native.cpp

@@ -45,6 +45,11 @@ void CompilationPhaseTimings::print(std::ostream& output) const {
     print_phase(output, "  LLVM optimization", backend.optimization);
     print_phase(output, "  optimized IR verification", backend.optimized_verification);
     print_phase(output, "  native codegen (includes object writing)", backend.native_codegen);
+    print_phase(output, "  native partition", backend.native_partition);
+    print_phase(output, "  native_archive", backend.native_archive);
+    output << "  native_units_reused=" << backend.native_units_reused
+           << " native_units_compiled=" << backend.native_units_compiled
+           << " native_units_total=" << backend.native_units_total << '\n';
     print_phase(output, "  output write/flush", backend.artifact_output);
     print_phase(output, "integer runtime emission", backend.integer_runtime_emission);
     print_phase(output, "linking", backend.linking);

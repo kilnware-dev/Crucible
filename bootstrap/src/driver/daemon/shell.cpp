@@ -52,7 +52,7 @@ void publish_artifact(const std::filesystem::path& source, const std::filesystem
 } // namespace
 
 int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std::filesystem::path& installed_provider,
-          std::string_view batch_operation, std::string_view batch_target, bool enable_mcp, bool automatic_builds, bool* interactive_started, bool plain, bool enable_lsp) {
+          std::string_view batch_operation, std::string_view batch_target, bool enable_mcp, bool automatic_builds, bool* interactive_started, bool plain, bool enable_lsp, bool incremental_native) {
     auto manifest = read_manifest(file);
     auto manifest_snapshot = capture_manifest(manifest);
     std::string selected = manifest.default_target, profile = manifest.default_profile, platform = manifest.default_platform;
@@ -111,7 +111,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         [&](std::string_view name, CompilationStage stage) {
             if (terminal.enabled()) terminal.phase(compilation_stage_name(stage), name);
             else write_progress(std::cout, "compile", 0, 0, compilation_stage_name(stage), name);
-        }, workspace_builds);
+        }, workspace_builds, incremental_native);
     std::mutex mutex;
     std::atomic_uint pending_editor_inputs{};
     EditorInspectionStore inspection;
@@ -128,7 +128,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         if (configuration_changed) configuration_changed();
     };
     PublishedBuilds publications;
-    WorkspacePublicationCache persistent(workspace_builds, installed_provider);
+    WorkspacePublicationCache persistent(workspace_builds, installed_provider, incremental_native);
     const auto request = [&](std::vector<std::string> fields) {
         const auto command = fields.front();
         const auto name = fields.size() > 1 ? fields[1] : std::string{};
@@ -565,6 +565,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                     std::cout << manifest.name << ' ' << manifest.version << '\n' << manifest.description
                         << "\nManifest: " << path_text(manifest.file) << "\nTarget: " << selected
                         << "\nProfile: " << profile << "\nPlatform: " << platform
+                        << "\nNative mode: " << (incremental_native ? "incremental (--incremental-native)" : "whole-program")
                         << "\nOutput: " << path_text(build_root()) << '\n';
                     continue;
                 }

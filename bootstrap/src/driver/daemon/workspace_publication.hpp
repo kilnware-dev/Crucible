@@ -15,10 +15,12 @@ class WorkspacePublicationCache {
     std::map<std::string, std::string> attempted;
 
 public:
-    WorkspacePublicationCache(bool enabled, const std::filesystem::path& provider) {
+    WorkspacePublicationCache(bool enabled, const std::filesystem::path& provider, bool incremental_native = false) {
         if (!enabled) return;
         compiler = PersistentBuilds::compiler_fingerprint();
         context = path_text(provider);
+        context += '\0';
+        context += incremental_native ? "native-mode=incremental" : "native-mode=whole-program";
         for (const auto* name : {"PATH", "INCLUDE", "LIB", "LIBPATH", "CPATH", "LD_LIBRARY_PATH"}) {
             context += '\0'; context += name; context += '=';
             if (const auto* value = std::getenv(name)) context += value;
