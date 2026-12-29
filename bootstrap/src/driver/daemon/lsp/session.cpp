@@ -1,3 +1,4 @@
+#include "driver/daemon/file_notifications.hpp"
 #include "driver/daemon/detail.hpp"
 #include "driver/daemon/lsp/session.hpp"
 #include "driver/daemon/lsp/server.hpp"
@@ -136,6 +137,21 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
     auto& compiler_parse_cache = resident_cache.parsing;
     std::mutex analysis_mutex;
     std::condition_variable analysis_ready;
+    FileNotifications file_notifications([&] {
+        // Pair with the worker's condition-variable wait so a filesystem
+        // signal cannot be lost between the predicate and sleeping.
+        std::lock_guard lock(analysis_mutex);
+        analysis_ready.notify_one();
+    });
+    std::shared_ptr<FileNotifications::Subscription> disk_watch;
+    const auto watch_inputs = [&](const std::vector<DocumentSnapshot>& inputs) {
+        std::vector<FileNotifications::Input> paths;
+        paths.reserve(inputs.size());
+        for (const auto& input : inputs)
+            if (input.origin != DocumentOrigin::editor && input.origin != DocumentOrigin::deleted)
+                paths.push_back({input.path, input.origin == DocumentOrigin::directory});
+        return file_notifications.subscribe(paths);
+    };
     std::optional<Analysis> pending;
     std::optional<CompilationResult> cached;
     std::optional<Analysis> current;
@@ -147,7 +163,7 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
     // Edits supersede work immediately, but background semantic analysis
     // starts after a short quiet interval. Explicit editor requests bypass it.
     constexpr auto edit_debounce = 75ms;
-    constexpr auto disk_poll_interval = 250ms;
+    constexpr auto disk_recovery_interval = 500ms;
     Clock::time_point analysis_not_before{};
     Clock::time_point next_disk_poll{};
     const auto error_reply = [&](const Json& id, int code, const std::string& message) {
@@ -441,26 +457,34 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                 continue;
             }
             if (!pending) {
-                // Poll exact on-disk input contents periodically (including
-                // same-size/same-timestamp changes), not once for every hover,
-                // completion, or semantic-token request against a valid cache.
-                analysis_ready.wait_until(lock, cached ? next_disk_poll : Clock::now() + disk_poll_interval, [&] {
-                    return stopping || pending.has_value() || (cached.has_value() && !editor_requests.empty());
-                });
+                const auto ready = [&] {
+                    return stopping || stop.stop_requested() || pending.has_value() ||
+                        (cached.has_value() && (!editor_requests.empty() || (disk_watch && disk_watch->changed())));
+                };
+                if (cached && (!disk_watch || !disk_watch->reliable.load(std::memory_order_acquire)))
+                    analysis_ready.wait_until(lock, next_disk_poll, ready);
+                else analysis_ready.wait(lock, ready);
                 if (stopping || stop.stop_requested()) break;
                 if (!pending && current && cached) {
                     bool unchanged = true;
-                    if (Clock::now() >= next_disk_poll || std::any_of(editor_requests.begin(), editor_requests.end(),
+                    const bool disk_changed = disk_watch && disk_watch->consume();
+                    const bool recovery = !disk_watch || (!disk_watch->reliable.load(std::memory_order_acquire) &&
+                        Clock::now() >= next_disk_poll);
+                    if (disk_changed || recovery || std::any_of(editor_requests.begin(), editor_requests.end(),
                         [](const auto& item) { return item.refactor(); })) {
                         auto inputs = cached->inputs;
                         const auto observed = generation;
                         auto token = cancellation.get_token();
                         lock.unlock();
+                        auto next_watch = (recovery || (disk_changed && disk_watch->refresh_required()))
+                            ? watch_inputs(inputs) : disk_watch;
                         unchanged = current_inputs(inputs, token);
                         lock.lock();
                         if (stopping || stop.stop_requested()) break;
                         if (generation != observed || token.stop_requested() || pending_editor_inputs.load(std::memory_order_acquire) != 0) continue;
-                        next_disk_poll = Clock::now() + disk_poll_interval;
+                        disk_watch = std::move(next_watch);
+                        file_notifications.prune();
+                        next_disk_poll = Clock::now() + disk_recovery_interval;
                     }
                     if (pending_editor_inputs.load(std::memory_order_acquire) != 0) continue;
                     if (!unchanged) {
@@ -539,6 +563,7 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                     }
                 }
             } catch (const std::exception& e) { result.message = e.what(); }
+            auto next_watch = watch_inputs(result.inputs);
             const bool inputs_current = !token.stop_requested() && current_inputs(result.inputs, token);
             std::vector<EditorDiagnostic> reports;
             std::shared_ptr<const EditorInspection> inspected;
@@ -564,8 +589,10 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
             if (!inputs_current) { pending = std::move(job); continue; }
             current = std::move(job);
             cached = std::move(result);
+            disk_watch = std::move(next_watch);
+            file_notifications.prune();
             if (inspection) { inspection->publish(inspection_epoch, current->revision, std::move(inspected)); }
-            next_disk_poll = Clock::now() + disk_poll_interval;
+            next_disk_poll = Clock::now() + disk_recovery_interval;
             if (!current->documents.empty()) {
                 log_lsp(std::cout, "[LSP] ", current->target, " editor analysis ",
                     reused_editor_snapshot ? "reused exact resident snapshot" :
