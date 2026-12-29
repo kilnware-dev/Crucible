@@ -16,7 +16,8 @@ ShellPreparedTarget prepare_shell_target(const Manifest& manifest,
     std::string_view operation, ShellDependencyGraph& graph,
     const std::function<Message(std::vector<std::string>)>& request,
     const std::function<std::filesystem::path(const std::string&, const Message&)>& publish,
-    const std::function<void(const std::string&)>& invalidate_foreign);
+    const std::function<void(const std::string&)>& invalidate_foreign,
+    const std::function<bool(const std::string&, const Message&)>& publication_current = {});
 
 int run_shell_batch(const Manifest& manifest, const std::optional<std::string>& manifest_snapshot,
     const std::string& selected, std::string_view operation, ShellDependencyGraph& graph,

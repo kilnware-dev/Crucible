@@ -9,7 +9,8 @@ ShellPreparedTarget prepare_shell_target(const Manifest& manifest, const std::op
     const std::string& selected, std::string_view operation, ShellDependencyGraph& graph,
     const std::function<Message(std::vector<std::string>)>& request,
     const std::function<std::filesystem::path(const std::string&, const Message&)>& publish,
-    const std::function<void(const std::string&)>& invalidate_foreign) {
+    const std::function<void(const std::string&)>& invalidate_foreign,
+    const std::function<bool(const std::string&, const Message&)>& publication_current) {
     const auto ensure_manifest = [&] {
         if (!manifest_snapshot || capture_manifest(manifest) != manifest_snapshot)
             throw std::runtime_error("manifest changed during batch compilation");
@@ -17,7 +18,7 @@ ShellPreparedTarget prepare_shell_target(const Manifest& manifest, const std::op
     ensure_manifest();
     std::map<std::string, std::string> built;
     for (;;) {
-        graph.refresh();
+        graph.refresh(selected, true);
         const auto prerequisites = graph.dependency_order(selected);
         bool published = false;
         for (const auto& name : prerequisites) {
@@ -27,6 +28,14 @@ ShellPreparedTarget prepare_shell_target(const Manifest& manifest, const std::op
                 if (state.fields[2] != "ready" || state.fields[0] != "0" || state.fields[1] != existing->second)
                     throw std::runtime_error("dependency inputs changed during batch compilation: " + name);
                 continue;
+            }
+            if (publication_current) {
+                auto state = request({"artifact", name});
+                if (state.fields[2] == "ready" && state.fields[0] == "0" &&
+                    !state.fields[5].empty() && publication_current(name, state)) {
+                    built.emplace(name, state.fields[1]);
+                    continue;
+                }
             }
             auto result = request({"build", name});
             if (result.fields[2] == "ready" && result.fields[0] == "0")
@@ -43,7 +52,6 @@ ShellPreparedTarget prepare_shell_target(const Manifest& manifest, const std::op
             built.emplace(name, result.fields[1]);
             // A new CBI may reveal further prerequisites. Never depend on
             // stale discovery results from before it was published.
-            graph.invalidate_revisions();
             published = true;
             break;
         }

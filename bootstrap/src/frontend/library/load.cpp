@@ -12,7 +12,8 @@ core::Result<void> discover_sources(const Search& search, const Read& read, Sour
             auto name = sources.library_dependencies()[i];
             if (!checked.insert(name).second)continue;
             if (checked.size()>256)throw std::runtime_error("library dependency limit exceeded");
-            if (name == search.current_library || search.project_contracts.contains(name) || search.editor_projects.contains(name)) continue;
+            if (name == search.current_library || search.project_contracts.contains(name) ||
+                search.editor_projects.contains(name) || search.project_libraries.contains(name)) continue;
             auto candidate = locate(search, read, name);
             if (!candidate || !candidate->source)continue;
             sources.add(candidate->path, *candidate->data); sources.add_source_library(name);

@@ -310,6 +310,9 @@ if(BUILD_TESTING)
         "${CRUCIBLE_TEST_ROOT}/test_runner.py" ${CRUCIBLE_CRASH_PROBE_ARGS})
     add_test(NAME daemon_integration COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/integration.py" $<TARGET_FILE:Crucible> --native)
+    add_test(NAME daemon_incremental_build COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/incremental_build.py" $<TARGET_FILE:Crucible>)
+    set_tests_properties(daemon_incremental_build PROPERTIES LABELS integration TIMEOUT 120)
     add_test(NAME lsp_editor COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/lsp.py" $<TARGET_FILE:Crucible>)
     add_test(NAME daemon_lsp_editor COMMAND "${Python3_EXECUTABLE}" -E -u

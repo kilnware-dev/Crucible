@@ -1,6 +1,7 @@
 #pragma once
 
 #include "driver/daemon/detail.hpp"
+#include <array>
 #include <fstream>
 
 namespace driver::daemon {
@@ -9,8 +10,15 @@ inline bool same_artifact(const std::filesystem::path& source, const std::filesy
     if (!std::filesystem::is_regular_file(source) || !std::filesystem::is_regular_file(destination) ||
         std::filesystem::file_size(source) != std::filesystem::file_size(destination)) return false;
     std::ifstream a(source, std::ios::binary), b(destination, std::ios::binary);
-    return a && b && std::equal(std::istreambuf_iterator<char>(a), std::istreambuf_iterator<char>(),
-                                std::istreambuf_iterator<char>(b), std::istreambuf_iterator<char>());
+    if (!a || !b) return false;
+    std::array<char, 65536> left, right;
+    while (a && b) {
+        a.read(left.data(), left.size());
+        b.read(right.data(), right.size());
+        const auto count = a.gcount();
+        if (count != b.gcount() || !std::equal(left.data(), left.data() + count, right.data())) return false;
+    }
+    return a.eof() && b.eof() && !a.bad() && !b.bad();
 }
 
 // Records exact successful public artifacts for the current editor session.

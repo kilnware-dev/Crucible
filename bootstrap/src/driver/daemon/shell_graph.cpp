@@ -30,23 +30,47 @@ bool ShellDependencyGraph::source_contract(const std::string& name) const {
     return definition.kind == backend::ArtifactKind::library_interface && definition.foreign_link.empty();
 }
 
-void ShellDependencyGraph::refresh() {
-    bool order_dirty = false;
+void ShellDependencyGraph::refresh(std::string_view root, bool verify_inputs) {
+    // Strict operations only need the requested dependency closure. Unrelated
+    // active libraries remain checked by the ordinary background graph.
+    bool order_dirty = !root.empty();
     for (auto it = edges.begin(); it != edges.end();) {
-        if (!active.contains(it->first)) { graph_revisions.erase(it->first); it = edges.erase(it); order_dirty = true; }
-        else ++it;
+        if (!active.contains(it->first)) {
+            graph_revisions.erase(it->first);
+            discovery_inputs.erase(it->first);
+            batch_discovery_errors.erase(it->first);
+            it = edges.erase(it);
+            order_dirty = true;
+        } else ++it;
     }
     frontend::library::Search search;
     for (const auto& [name, target]:manifest.targets)if (library_target(name))search.project_libraries.emplace(target_name(name), build_root());
     search.configured_providers = manifest.platforms.at(platform).providers;
     search.configured_providers.insert(search.configured_providers.end(), manifest.providers.begin(), manifest.providers.end());
     if (!installed_provider.empty())search.providers.push_back(installed_provider);
-    for (const auto& [name, announced] : active) {
+    const auto refresh_target = [&](const std::string& name) {
         const auto& target = manifest.targets.at(name);
         const auto revision = coordinator.handle({random_id(), {"status", name}}).fields[1];
-        if (graph_revisions[name] == revision) continue;
+        if (graph_revisions[name] == revision) {
+            if (!verify_inputs) return;
+            auto at = discovery_inputs.find(name);
+            if (at != discovery_inputs.end()) {
+                const auto unchanged = [&](const auto& input) {
+                    auto current = coordinator.read_input(name, input.first);
+                    return static_cast<bool>(current) == static_cast<bool>(input.second) &&
+                        (!current || *current == *input.second);
+                };
+                if (std::all_of(at->second.begin(), at->second.end(), unchanged)) return;
+            }
+        }
+        discovery_inputs.erase(name);
+        DiscoveryInputs inputs;
         auto read = [&](const std::filesystem::path& path) {
-            return coordinator.read_input(name, frontend::SourceFileTable::canonicalize(path));
+            auto canonical = frontend::SourceFileTable::canonicalize(path);
+            if (auto at = inputs.find(canonical); at != inputs.end()) return at->second;
+            auto contents = coordinator.read_input(name, canonical);
+            inputs.emplace(std::move(canonical), contents);
+            return contents;
         };
         order_dirty = true;
         auto& dependencies = edges[name];
@@ -62,7 +86,8 @@ void ShellDependencyGraph::refresh() {
             dependencies.clear();
             graph_revisions[name] = revision;
             order_dirty |= dependencies != previous;
-            continue;
+            if (batch) discovery_inputs.insert_or_assign(name, std::move(inputs));
+            return;
         }
         try {
             IdentifierTable identifiers;
@@ -73,7 +98,11 @@ void ShellDependencyGraph::refresh() {
             search.defines = defines;
             search.current_library = library_target(name) ? target_name(name) : std::string{};
             frontend::SourceFileTable files{identifiers, read, manifest.frontends, std::move(defines), manifest.interface_generators}; core::Diagnostics diagnostics;
-            if (!files.source_exists(target.entry)) { graph_revisions[name] = revision; order_dirty |= dependencies != previous; continue; }
+            if (!files.source_exists(target.entry)) {
+                graph_revisions[name] = revision;
+                order_dirty |= dependencies != previous;
+                return;
+            }
             auto entry = files.load(target.entry);
             auto selected_sources = target.sources;
             const auto& platform_sources = manifest.platforms.at(platform).sources;
@@ -87,7 +116,7 @@ void ShellDependencyGraph::refresh() {
             }
             frontend::register_source_closure(files, entry, target.source_paths, diagnostics);
             search.library_paths = target.library_paths;
-            frontend::library::discover_sources(search, read, files, entry, target.source_paths, diagnostics);
+            auto discovered = frontend::library::discover_sources(search, read, files, entry, target.source_paths, diagnostics);
             const auto append_dependency = [&](const std::string& library) {
                 for (const auto& [id, definition] : manifest.targets)
                     if (id != name && library_target(id) && target_name(id) == library) dependencies.push_back(id);
@@ -100,6 +129,12 @@ void ShellDependencyGraph::refresh() {
             }
             std::sort(dependencies.begin(), dependencies.end());
             dependencies.erase(std::unique(dependencies.begin(), dependencies.end()), dependencies.end());
+            // Explicit source lists can introduce directories that must be
+            // enumerated again, not just compared against old file contents.
+            // Failed/incomplete scans are also never cached as complete.
+            if (batch && selected_sources.empty() && discovered && !diagnostics.has_errors() &&
+                !batch_discovery_errors.contains(name))
+                discovery_inputs.insert_or_assign(name, std::move(inputs));
         } catch (const std::exception&) {
             // Incomplete/invalid source can still be compiled to produce a
             // diagnostic. Preserve previously known prerequisites until it recovers.
@@ -109,6 +144,23 @@ void ShellDependencyGraph::refresh() {
         }
         graph_revisions[name] = revision;
         order_dirty |= dependencies != previous;
+    };
+    std::set<std::string> scope;
+    if (root.empty()) {
+        for (const auto& [name, announced] : active) {
+            refresh_target(name);
+            scope.insert(name);
+        }
+    } else {
+        std::vector<std::string> pending{std::string(root)};
+        while (!pending.empty()) {
+            auto name = std::move(pending.back());
+            pending.pop_back();
+            if (!active.contains(name) || !scope.insert(name).second) continue;
+            refresh_target(name);
+            const auto& dependencies = edges.at(name);
+            pending.insert(pending.end(), dependencies.begin(), dependencies.end());
+        }
     }
     if (!order_dirty) return;
     std::vector<std::string> sorted;
@@ -143,8 +195,8 @@ void ShellDependencyGraph::refresh() {
             for (const auto& name : closure) if (emitted.insert(name).second) sorted.push_back(name);
         } catch (const std::exception& e) { errors[root] = e.what(); }
     };
-    for (const auto& [name, dependencies] : edges) if (library_target(name)) add_target(name);
-    for (const auto& [name, dependencies] : edges) if (!library_target(name)) add_target(name);
+    for (const auto& name : scope) if (library_target(name)) add_target(name);
+    for (const auto& name : scope) if (!library_target(name)) add_target(name);
     for (const auto& [name, error] : errors)
         if (!graph_errors.contains(name) || graph_errors.at(name) != error) std::cerr << error << '\n';
     graph_errors = std::move(errors);

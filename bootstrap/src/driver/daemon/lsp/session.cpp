@@ -745,6 +745,7 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                 if (strict_build_dependencies && (!manifest_current() || !prerequisites_current())) {
                     cancel_build("Build prerequisite or manifest changed"); return;
                 }
+                const bool already_published = success && strict_build_dependencies && publication_current(target, state);
                 auto output = success ? publish(target, state) : std::filesystem::path{};
                 if (state.fields[2] == "ready" && success) active.at(target) = state.fields[1];
                 if (!success || target == build.target) {
@@ -758,7 +759,7 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                     return;
                 }
                 build.finished.emplace(target, state.fields[1]);
-                if (strict_build_dependencies && dependency_order(build.target, true) != build.order) {
+                if (strict_build_dependencies && !already_published && dependency_order(build.target, true) != build.order) {
                     // A published CBI can reveal additional prerequisites.
                     // Cancel instead of continuing with an incomplete closure.
                     cancel_build("Build prerequisites changed"); return;

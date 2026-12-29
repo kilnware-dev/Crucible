@@ -18,7 +18,7 @@ public:
     bool library_target(const std::string& name) const;
     bool source_contract(const std::string& name) const;
     bool static_tests_enabled(const std::string& name) const;
-    void refresh();
+    void refresh(std::string_view root = {}, bool verify_inputs = false);
     std::vector<std::string> dependency_order(const std::string& target) const;
     void invalidate_revisions() { graph_revisions.clear(); }
     const std::vector<std::string>& ordered_targets() const { return library_order; }
@@ -35,6 +35,10 @@ private:
     bool batch;
     std::vector<std::string> library_order;
     std::map<std::string, std::vector<std::string>> edges;
+    // Exact bytes (including absent candidates) from strict discovery. A
+    // pending revision or a changed external descriptor must not reuse edges.
+    using DiscoveryInputs = std::map<std::filesystem::path, std::shared_ptr<const std::string>>;
+    std::map<std::string, DiscoveryInputs> discovery_inputs;
     std::map<std::string, std::string> graph_revisions;
     std::map<std::string, std::string> graph_errors;
     std::map<std::string, std::string> batch_discovery_errors;

@@ -185,6 +185,8 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         if (result.fields[0] != "0" || result.fields[5].empty())return {};
         auto source = from_utf8(result.fields[5]);
         auto destination = artifact_destination(target);
+        if (!automatic_builds && publications.publication_current(target, result.fields[1],
+            profile, platform, source)) return destination;
         publications.forget(target);
         PublishedBuilds::Publication receipt {result.fields[1], profile, platform, {}};
         const auto publish_file = [&](const std::filesystem::path& input, const std::filesystem::path& output) {
@@ -246,8 +248,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
     ShellDependencyGraph editor_build_graph(manifest, coordinator, active, profile, platform, installed_provider, true);
     const auto lsp_dependency_order = [&](const std::string& target, bool rediscover) {
         if (automatic_builds) return dependency_order(target);
-        if (rediscover) editor_build_graph.invalidate_revisions();
-        editor_build_graph.refresh();
+        editor_build_graph.refresh(target, rediscover);
         return editor_build_graph.dependency_order(target);
     };
     const auto start_profile = [&]{
@@ -453,10 +454,8 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                     // In editor mode native prerequisites are not produced by
                     // background checks. Explicit builds use the same strict
                     // dependency discovery and revision fences as explicit tests.
-                    ShellDependencyGraph build_graph(manifest, coordinator, active, profile, platform, installed_provider, true);
-                    graph.invalidate_revisions();
-                    auto prepared = prepare_shell_target(manifest, manifest_snapshot, target, "build", build_graph,
-                        request, publish, invalidate_foreign);
+                    auto prepared = prepare_shell_target(manifest, manifest_snapshot, target, "build", editor_build_graph,
+                        request, publish, invalidate_foreign, publication_current);
                     if (prepared.status == 0) active.at(target) = prepared.revision;
                     continue;
                 }
@@ -469,10 +468,8 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                     // Explicit test preparation needs the transitive CBI
                     // dependency discovery of a batch operation, including
                     // an external descriptor consuming a local target.
-                    ShellDependencyGraph check_graph(manifest, coordinator, active, profile, platform, installed_provider, true);
-                    graph.invalidate_revisions();
-                    auto prepared = prepare_shell_target(manifest, manifest_snapshot, target, "build", check_graph,
-                        request, publish, invalidate_foreign);
+                    auto prepared = prepare_shell_target(manifest, manifest_snapshot, target, "build", editor_build_graph,
+                        request, publish, invalidate_foreign, publication_current);
                     if (prepared.status != 0) {
                         std::cout << "[crucible] Tests not run: target preparation failed\n";
                         continue;
