@@ -132,13 +132,15 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         auto reply = coordinator.handle({random_id(), std::move(fields)});
         if (terminal.enabled() && manifest.targets.contains(name) && reply.fields.size() >= 6) {
             const auto& state = reply.fields[2];
+            if (state == "ready") terminal.diagnostics(name, reply.fields[3] + (reply.fields[4].empty() ? "" : "\n" + reply.fields[4]));
             if (command == "open-target") terminal.target_state(name, "queued");
             else if (command == "close" && reply.fields[0] == "0") terminal.target_state(name, "not built");
             else if (command == "cancel" && state == "cancelled") terminal.target_state(name, "cancelled");
             else if (state == "pending" && (command == "queue-build" || command == "queue-check"))
                 terminal.target_state(name, "queued");
             else if (state == "ready" && (command == "status" || command == "build" || command == "queue-build")) {
-                if (reply.fields[0] != "0")
+                if (coordinator.external_work_pending(name, reply.fields[1])) terminal.target_state(name, "not built");
+                else if (reply.fields[0] != "0")
                     terminal.target_state(name, command == "status" && reply.fields[5].empty() &&
                         !automatic_builds ? "errors" : "failed");
                 else if (reply.fields[5].empty() || !publications.publication_present(name, reply.fields[1],
@@ -425,13 +427,14 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                                 if (explicit_waits.contains(name)) continue;
                                 auto& out = inline_running ? static_cast<std::ostream&>(deferred):std::cout;
                                 out << '\n';
+                                const bool generation_pending = coordinator.external_work_pending(name, state.fields[1]);
                                 if (terminal.enabled()) {
                                     terminal.status("workspace", coordinator.ready_build_revisions().size(),
-                                        active.size(), state.fields[0] == "0" ? (state.fields[5].empty() ? "Analysis complete" : "Settled") : "Failed", name);
+                                        active.size(), generation_pending ? "Build required" : state.fields[0] == "0" ? (state.fields[5].empty() ? "Analysis complete" : "Settled") : "Failed", name);
                                 } else write_progress(out, "workspace", coordinator.ready_build_revisions().size(), active.size(),
                                     state.fields[0] == "0" ? (state.fields[5].empty() ? "Analysis complete" : "Settled") : "Failed", name);
                                 out<<"["<<name<<"] "
-                                   <<(state.fields[0] == "0" ?
+                                   <<(generation_pending && terminal.enabled() ? "Build required" : state.fields[0] == "0" ?
                                        (state.fields[5].empty() ? (terminal.enabled() ? "Analysis succeeded (not built)" : "Check succeeded") :
                                         automatic_builds ? "Build succeeded" : "Private build ready") :
                                        terminal.enabled() && !automatic_builds && state.fields[5].empty() ? "Analysis failed" : "Build failed") << "\n";
@@ -478,6 +481,11 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                     if (target.empty() && terminal.set_mode("help")) continue;
                     if (terminal.enabled()) terminal.set_mode("log");
                     help(target); continue;
+                }
+                if (command == "copy") {
+                    if (!terminal.copy(target.empty() ? "diagnostics" : target))
+                        throw std::runtime_error("copy requires the interactive terminal; choose diagnostics or log");
+                    continue;
                 }
                 if (command == "view") {
                     if (!terminal.set_mode(target.empty() ? "workspace" : target))

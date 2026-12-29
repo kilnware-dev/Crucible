@@ -39,6 +39,8 @@ std::string render_diagnostics(std::string_view source, std::string_view filenam
     const std::string reset = color ? "\x1b[0m" : "";
 
     const auto render_one = [&](std::string_view heading, SourceSpan span, bool include_code) {
+        if (!span.file || (!sources.empty() && std::none_of(sources.begin(), sources.end(),
+                [&](const auto& entry) { return entry.id == span.file; }))) { output << heading << '\n'; return; }
         auto text_source = source;
         auto text_filename = filename;
         for (const auto& entry : sources) {
@@ -185,7 +187,7 @@ std::string render_diagnostics_json(std::span<const DiagnosticSource> sources, c
         first = false;
         output << "{\"severity\":\"" << severity << "\",\"code\":\"" << code << "\",\"message\":\"" << json_escape(message) << '"';
         for (const DiagnosticSource& source : sources) {
-            if (span.file && source.id != span.file) {
+            if (!span.file || source.id != span.file) {
                 continue;
             }
             // Visual Studio and LSP use zero-based lines and UTF-16 columns.

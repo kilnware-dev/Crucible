@@ -409,14 +409,14 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     for (const auto& path:project->include_paths)if (std::find(program->native_include_paths.begin(), program->native_include_paths.end(), path) == program->native_include_paths.end())program->native_include_paths.push_back(path);
     for (const auto& file:sources.all())if (file->foreign_source && !sources.has_interface_generator(file->canonical_path)) {
         if (foreign_target || project->linux_link) {
-            diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature, SourceSpan{0, 0, file->id},
-                "cross-target external frontend inputs are not supported");
+            diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature, SourceSpan{},
+                "cross-target external frontend input is not supported: " + frontend::source_path_to_utf8(file->canonical_path));
             return finish(CompilationStatus::diagnostics_error);
         }
         if (request.artifact && (!request.run_external_tools || project->editor_only || request.semantic_highlighting)) {
             result.external_work_deferred = true;
-            diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature, SourceSpan{0, 0, file->id},
-                "external frontend required; build the target first");
+            diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature, SourceSpan{},
+                "external frontend required; build the target first: " + frontend::source_path_to_utf8(file->canonical_path));
             return finish(CompilationStatus::diagnostics_error);
         }
         program->foreign_sources.push_back({file->canonical_path, file->contents, project->frontends.at(file->canonical_path.extension().string())});

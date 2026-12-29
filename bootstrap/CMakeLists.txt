@@ -189,6 +189,7 @@ function(crucible_configure_compiler target)
         target_link_libraries(${target} PRIVATE
             advapi32
             shell32
+            user32
         )
     endif()
 

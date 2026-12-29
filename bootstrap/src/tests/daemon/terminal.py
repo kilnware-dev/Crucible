@@ -221,6 +221,13 @@ if "--probe" in sys.argv:
             for glyph in ("\u00d7", "\u25cf", "\u25d0", "\u25cb"):
                 terminal.wait_text(glyph.encode("utf-8"))
             terminal.wait_text(b"ordinary output")
+            if os.name != "nt":
+                import base64
+                sequence = b"\x1b]52;c;" + base64.b64encode("error CAT1006: copy this Unicode diagnostic: ─‾\n".encode()) + b"\x07"
+                assert sequence not in terminal.snapshot()
+                terminal.send_raw(b"\x1b[99;6u")
+                terminal.wait_text(sequence)
+                terminal.wait_text(b"Clipboard requested")
             before = len(terminal.snapshot())
             terminal.resize(76, 24)
             terminal.wait_text("\u252c".encode("utf-8"), since=before)
@@ -253,6 +260,10 @@ if "--probe" in sys.argv:
                 assert b"\x1b[31m" + "‾‾‾‾‾‾‾‾".encode("utf-8") in output or b"\x1b[31m " + "‾‾‾‾‾‾‾‾".encode("utf-8") in output
                 assert b"\x1b[0mabcdefghijklmnopqrstuvwxyz" in output
                 assert b"\x1b[31mordinary output" not in output
+                import re
+                plain = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", output)
+                assert "├─────╮".encode() in plain
+                assert "│ ordinary output ".encode() in plain
         finally:
             terminal.close()
     print("PASS native terminal input, completion, resize and palette without daemon dependency")

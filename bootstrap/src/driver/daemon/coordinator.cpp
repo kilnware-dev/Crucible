@@ -352,6 +352,14 @@ public:
                 result.emplace(name, std::to_string(project->revision));
         return result;
     }
+    bool external_work_pending(std::string_view target, std::string_view revision) const {
+        const auto found = projects.find(std::string(target));
+        if (found == projects.end()) return false;
+        const auto& p = *found->second;
+        const auto* result = p.last_build ? &*p.last_build : p.checked ? &*p.checked : nullptr;
+        return !p.pending && !p.cancelled && !p.run_external_tools && std::to_string(p.revision) == revision &&
+            result && result->external_work_deferred;
+    }
     std::string build_diagnostics(std::string_view target, std::string_view revision) {
         auto& p = *projects.at(std::string(target));
         poll(p, true);
@@ -751,6 +759,7 @@ void Coordinator::update_editor_document(std::string_view target, const std::fil
     impl->handle({0, std::move(fields)}, true);
 }
 std::map<std::string, std::string> Coordinator::ready_build_revisions() const { return impl->ready_build_revisions(); }
+bool Coordinator::external_work_pending(std::string_view target, std::string_view revision) const { return impl->external_work_pending(target, revision); }
 std::string Coordinator::build_diagnostics(std::string_view target, std::string_view revision) { return impl->build_diagnostics(target, revision); }
 std::shared_ptr<const std::string> Coordinator::read_input(std::string_view target, const std::filesystem::path& path) const { return impl->read_input(target, path); }
 std::unique_ptr<CompilationSession> Coordinator::editor_session(std::string_view target) const { return impl->editor_session(target); }

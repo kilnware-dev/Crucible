@@ -47,7 +47,7 @@ struct TerminalView::Impl {
     std::vector<std::string> help_lines, history, displayed_rows;
     std::vector<TerminalLogRow> wrapped_log;
     std::size_t log_width{}, log_generation{}, wrapped_generation{}, displayed_width{};
-    std::map<std::string, std::string> targets;
+    std::map<std::string, std::string> targets, diagnostic_text;
     std::vector<std::string> target_names, runnable_targets, profiles, platforms;
     std::string project, selected, profile, platform, stage_text, working_target, input;
     std::string operation{"workspace"};
@@ -150,7 +150,9 @@ struct TerminalView::Impl {
         TerminalFrame layout(width, height);
         row(1, theme.top(layout, "Crucible / " + project, "TARGETS"));
         const auto body = height - 4;
-        std::string tabs = mode == Mode::workspace ? " [WORKSPACE] " : " Workspace ";
+        const auto left_width = layout.left - 2;
+        const auto right_width = layout.split ? layout.right - 2 : left_width;
+        std::string tabs = mode == Mode::workspace ? "[WORKSPACE] " : "Workspace ";
         tabs += mode == Mode::log ? " [LOG] " : " Log ";
         tabs += mode == Mode::help ? " [HELP]" : " Help";
         struct Line { std::string text; TerminalTone tone; std::string glyph; };
@@ -158,25 +160,25 @@ struct TerminalView::Impl {
         const auto side_line = [&](std::string text, TerminalTone tone = TerminalTone::text) {
             side.push_back({std::move(text), tone, {}});
         };
-        side_line(" " + selected, TerminalTone::selected);
-        side_line(" " + profile + " / " + platform + (automatic ? " / build" : " / editor"), TerminalTone::subdued);
+        side_line(selected, TerminalTone::selected);
+        side_line(profile + " / " + platform + (automatic ? " / build" : " / editor"), TerminalTone::subdued);
         side_line("");
         const auto tone = progress_tone();
         if (!stage_text.empty()) {
-            side_line(" " + operation + (total ? " " + std::to_string(complete) + "/" + std::to_string(total) : ""), tone);
+            side_line(operation + (total ? " " + std::to_string(complete) + "/" + std::to_string(total) : ""), tone);
             if (total && layout.split && layout.right > 4) {
-                const auto bar_width = std::min<std::size_t>(layout.right - 2, 20);
+                const auto bar_width = std::min<std::size_t>(right_width, 20);
                 const auto filled = std::min(complete, total) * bar_width / total;
-                side_line(" " + repeat_glyph(utf8_text(u8"\u2501"), filled) +
+                side_line(repeat_glyph(utf8_text(u8"\u2501"), filled) +
                     repeat_glyph(utf8_text(u8"\u2500"), bar_width - filled), tone);
             }
             std::vector<std::string> stages;
-            append_wrapped(stages, " " + stage_text + " " + working_target,
-                layout.split ? layout.right : layout.left);
+            append_wrapped(stages, stage_text + " " + working_target,
+                right_width);
             for (auto& stage : stages) side_line(std::move(stage), tone);
-        } else side_line(" Idle", TerminalTone::subdued);
-        side_line(" " + target_glyph("ready") + " built  " + target_glyph("not built") + " unbuilt", TerminalTone::subdued);
-        side_line(" " + target_glyph("building") + " work   " + target_glyph("failed") + " error", TerminalTone::subdued);
+        } else side_line("Idle", TerminalTone::subdued);
+        side_line(target_glyph("ready") + " built " + target_glyph("not built") + " none", TerminalTone::subdued);
+        side_line(target_glyph("building") + " work " + target_glyph("failed") + " error", TerminalTone::subdued);
         const auto space_for_targets = body > side.size() ? body - side.size() : 0;
         auto target = targets.begin();
         if (auto active_target = targets.find(selected); active_target != targets.end() && space_for_targets) {
@@ -188,13 +190,17 @@ struct TerminalView::Impl {
             side.push_back({marker + target->first, target_tone(target->second), target_glyph(target->second)});
         }
 
-        std::vector<std::string> left{tabs, " Tab complete  Shift+Tab views  F1 Help  F2 Workspace  F3 Log"};
+        std::vector<std::string> left{tabs};
+        append_wrapped(left, left_width < 30 ? "F1 Help F2 Workspace F3 Log" :
+            "Tab complete  Shift+Tab views  F1 Help  F2 Workspace  F3 Log  Copy log", left_width);
         if (!layout.split) {
-            left.push_back(" " + selected + " / " + profile + " / " + platform);
-            if (!stage_text.empty()) append_wrapped(left, " " + stage_text + " " + working_target, layout.left);
+            left.push_back(selected + " / " + profile + " / " + platform);
+            if (!stage_text.empty()) append_wrapped(left, stage_text + " " + working_target, left_width);
         }
-        const auto& log = log_rows(layout.left);
-        const auto content_size = mode == Mode::help ? help_lines.size() : log.size();
+        const auto& log = log_rows(left_width);
+        std::vector<std::string> wrapped_help;
+        if (mode == Mode::help) for (const auto& line : help_lines) append_wrapped(wrapped_help, line, left_width);
+        const auto content_size = mode == Mode::help ? wrapped_help.size() : log.size();
         const auto available = body > left.size() ? body - left.size() : 0;
         const auto max_scroll = content_size > available ? content_size - available : 0;
         scroll = std::min(scroll, max_scroll);
@@ -206,26 +212,26 @@ struct TerminalView::Impl {
         }
         for (std::size_t i = 0; i < body; ++i) {
             const auto index = i >= left.size() ? start + i - left.size() : end;
-            const auto bar = theme.border(utf8_text(u8"\u2502"));
             std::string right;
             if (layout.split) {
                 if (i < side.size() && !side[i].glyph.empty()) {
                     const auto& entry = side[i];
                     const auto selected_tone = entry.text.starts_with("> ") ? TerminalTone::selected : TerminalTone::text;
-                    right = " " + theme.paint(entry.glyph, entry.tone) + " " +
-                        theme.paint(padded(entry.text, layout.right - 3), selected_tone);
-                } else right = i < side.size() ? theme.paint(padded(side[i].text, layout.right), side[i].tone) :
-                    std::string(layout.right, ' ');
+                    right = theme.paint(entry.glyph, entry.tone) + " " +
+                        theme.paint(padded(entry.text, right_width - 2), selected_tone);
+                } else right = i < side.size() ? theme.paint(padded(side[i].text, right_width), side[i].tone) :
+                    std::string(right_width, ' ');
             }
             std::string first;
-            if (mode != Mode::help && index < end) first = log[index].paint(theme, layout.left);
+            const bool connection = mode != Mode::help && index < end && log[index].connect_left;
+            if (mode != Mode::help && index < end) first = log[index].paint(theme, left_width);
             else {
                 const auto value = i < left.size() ? std::string_view(left[i]) :
-                    index < end ? std::string_view(help_lines[index]) : std::string_view{};
+                    index < end ? std::string_view(wrapped_help[index]) : std::string_view{};
                 const auto tone = i == 0 ? TerminalTone::accent : i == 1 ? TerminalTone::subdued : TerminalTone::text;
-                first = theme.paint(padded(value, layout.left), tone);
+                first = theme.paint(padded(value, left_width), tone);
             }
-            row(i + 2, bar + first + (layout.split ? bar + right : std::string{}) + bar);
+            row(i + 2, theme.inset_panes(layout, first, right, connection));
         }
         row(height - 2, theme.border(layout.separator()));
         const auto offset = [&] {
@@ -261,6 +267,15 @@ struct TerminalView::Impl {
         total = count;
         stage_text = stage;
         working_target = target;
+        draw();
+    }
+
+    void copy(std::string_view what) {
+        std::string text;
+        if (what == "log") {
+            for (const auto& line : lines) text += line + '\n';
+        } else if (auto at = diagnostic_text.find(selected); at != diagnostic_text.end()) text = at->second;
+        push(terminal.copy_text(text));
         draw();
     }
 
@@ -331,6 +346,7 @@ struct TerminalView::Impl {
             case K::cycle_view:
                 choose(mode == Mode::workspace ? Mode::log : mode == Mode::log ? Mode::help : Mode::workspace);
                 break;
+            case K::copy: copy(mode == Mode::log ? "log" : "diagnostics"); break;
             case K::help: choose(Mode::help); break;
             case K::workspace: choose(Mode::workspace); break;
             case K::log: choose(Mode::log); break;
@@ -354,6 +370,7 @@ void TerminalView::configure(std::string_view project, std::string_view selected
     std::lock_guard lock(impl->mutex);
     if (impl->profile != profile || impl->platform != platform) {
         impl->targets.clear();
+        impl->diagnostic_text.clear();
         impl->stage_text.clear();
         impl->working_target.clear();
         impl->complete = impl->total = 0;
@@ -390,6 +407,20 @@ void TerminalView::phase(std::string_view stage, std::string_view target) {
     std::lock_guard lock(impl->mutex);
     const auto operation = impl->operation;
     impl->progress(operation, impl->complete, impl->total, stage, target);
+}
+
+void TerminalView::diagnostics(std::string_view target, std::string_view text) {
+    if (!enabled() || text.empty()) return;
+    std::lock_guard lock(impl->mutex);
+    if (auto old = impl->diagnostic_text.find(std::string(target)); old != impl->diagnostic_text.end() && old->second == text) return;
+    impl->diagnostic_text.insert_or_assign(std::string(target), std::string(text));
+}
+
+bool TerminalView::copy(std::string_view what) {
+    if (!enabled() || (what != "log" && what != "diagnostics")) return false;
+    std::lock_guard lock(impl->mutex);
+    impl->copy(what);
+    return true;
 }
 
 bool TerminalView::set_mode(std::string_view name) {

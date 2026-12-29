@@ -32,6 +32,7 @@ public:
     void update_editor_document(std::string_view target, const std::filesystem::path& path,
         std::uint64_t version, const std::optional<std::string>& contents);
     std::map<std::string, std::string> ready_build_revisions() const;
+    bool external_work_pending(std::string_view target, std::string_view revision) const;
     std::string build_diagnostics(std::string_view target, std::string_view revision);
     std::shared_ptr<const std::string> read_input(std::string_view target, const std::filesystem::path& path) const;
     std::unique_ptr<CompilationSession> editor_session(std::string_view target) const;

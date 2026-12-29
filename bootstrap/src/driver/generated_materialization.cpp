@@ -51,9 +51,9 @@ core::Result<GeneratedInterfaces> prepare_generated_interfaces(
     GeneratedInterfaces generated;
     for (const auto& source : sources.all()) {
         if (!source->foreign_source || !sources.has_interface_generator(source->canonical_path)) continue;
-        const SourceSpan span{0, 0, source->id};
+        const auto source_name = frontend::source_path_to_utf8(source->canonical_path);
         const auto fail = [&](std::string message) -> core::Result<GeneratedInterfaces> {
-            return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, span, std::move(message)});
+            return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, SourceSpan{}, std::move(message) + " (" + source_name + ")"});
         };
         if (request.cancellation.stop_requested()) return fail("compilation cancelled");
         const auto target = request.artifact ? request.artifact : request.validation_target;

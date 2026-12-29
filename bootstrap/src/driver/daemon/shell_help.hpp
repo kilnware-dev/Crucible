@@ -24,7 +24,7 @@ inline void print_usage(std::ostream& out) {
         "At the crucible> prompt, enter help for commands or help <command> for details.\n";
 }
 
-enum class ShellCompletionKind { none, target, target_list, run, profile, platform, view, command };
+enum class ShellCompletionKind { none, target, target_list, run, profile, platform, view, copy, command };
 
 struct ShellCommandHelp {
     std::string_view command, usage, summary, detail;
@@ -66,6 +66,8 @@ inline constexpr ShellCommandHelp shell_help[] = {
     {"view", "view [workspace | log | help]", "Switch the interactive terminal view.",
         "Shift+Tab cycles views; F1 opens help, F2 the workspace, F3 the log. Tab completes commands and Right accepts ghost text. PgUp/PgDn scroll logs and help. "
         "Available only in the full-screen terminal.", ShellCompletionKind::view},
+    {"copy", "copy [diagnostics | log]", "Copy the selected target diagnostic or full terminal log.",
+        "Ctrl+Shift+C copies diagnostics (or the log when viewing it) when the terminal forwards the shortcut. Use copy log to copy all retained output. Full-screen terminal only.", ShellCompletionKind::copy},
     {"help", "help [command]", "Show this command reference or detailed help.",
         "Example: help build", ShellCompletionKind::command},
     {"exit", "exit | quit", "Close the workspace console.",
