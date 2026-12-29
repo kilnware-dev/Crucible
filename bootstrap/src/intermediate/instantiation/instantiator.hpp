@@ -102,6 +102,21 @@ public:
     bool replay(InstanceRequest::ID id, const Processor& process, std::string* rejection = nullptr);
     bool rebase(const SourceRebase& translation);
     void record_dependencies(bool enabled) { record_edges = enabled; }
+    // Memoized semantic queries must preserve the evidence they observed.
+    // Collect requests independently of the active instance's deduplication.
+    class DependencyCapture {
+    public:
+        DependencyCapture(Instantiator& owner, std::vector<InstanceRequest::ID>& dependencies);
+        DependencyCapture(const DependencyCapture&) = delete;
+        DependencyCapture& operator=(const DependencyCapture&) = delete;
+        ~DependencyCapture();
+    private:
+        Instantiator* owner{};
+    };
+    DependencyCapture capture_dependencies(std::vector<InstanceRequest::ID>& dependencies) {
+        return DependencyCapture(*this, dependencies);
+    }
+    void observe_dependencies(std::span<const InstanceRequest::ID> dependencies);
     const InstanceRequest& get(InstanceRequest::ID id) const;
     const InstanceRequest* find(const InstanceKey& key) const noexcept {
         const auto found = by_key.find(key);
@@ -115,6 +130,7 @@ private:
     std::deque<InstanceRequest::ID> pending;
     InstanceRequest::ID active{};
     bool record_edges{};
+    std::vector<std::vector<InstanceRequest::ID>*> dependency_captures;
     void edge(InstanceRequest::ID target);
 };
 
