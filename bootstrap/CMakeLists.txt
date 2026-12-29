@@ -114,6 +114,11 @@ set(CRUCIBLE_COMPILER_SOURCES
     src/intermediate/loop_lowering.cpp
     src/intermediate/lvalue_lowering.cpp
     src/intermediate/program.cpp
+    src/intermediate/proof/domain.cpp
+    src/intermediate/proof/engine.cpp
+    src/intermediate/proof/instructions.cpp
+    src/intermediate/proof/primitives.cpp
+    src/intermediate/proof/transfer.cpp
     src/intermediate/program_storage.cpp
     src/intermediate/result_dispatch_lowering.cpp
     src/intermediate/statement_lowering.cpp
@@ -314,6 +319,9 @@ if(BUILD_TESTING)
     add_test(NAME daemon_incremental_build COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/incremental_build.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_incremental_build PROPERTIES LABELS integration TIMEOUT 120)
+    add_test(NAME daemon_state_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/state_proofs.py" $<TARGET_FILE:Crucible>)
+    set_tests_properties(daemon_state_proofs PROPERTIES LABELS integration TIMEOUT 120)
     add_test(NAME daemon_terminal COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/terminal.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_terminal PROPERTIES LABELS integration TIMEOUT 150)

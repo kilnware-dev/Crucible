@@ -1,0 +1,129 @@
+# Inferred state contracts: experimental first slice
+
+This is implemented compiler work, not a finished memory-safety specification.
+Enable it for a workspace profile with:
+
+```yaml
+profiles:
+  proof:
+    optimization: O0
+    proofs: true
+```
+
+A successful proof profile build emits the ordinary native program. There are
+no inserted null checks, bounds checks, locks or automatic resource releases.
+An operation that cannot be justified produces CAT1010 before native emission.
+Normal profiles are unchanged.
+
+## State model
+
+A pointer address is not proof of memory access. A state consists of symbolic
+value facts and resource identities. The latter distinguish two allocations
+or lifetimes even when an underlying address may eventually be reused.
+
+- An allocation establishes a region and an extent. An IR stack allocation
+  establishes local scalar/array storage; initialization is tracked separately.
+- A dereference requires a live, suitably typed, in-bounds region; a read
+  additionally requires initialization. Raw allocated resources support byte
+  access in this first slice, not arbitrary constructed-object access.
+- An explicit conditional refines the corresponding parameter or numeric
+  range in each reachable path. At a call, the callee's transition graph is
+  instantiated with the caller's actual symbolic state. An unguarded access
+  through a symbolic parameter becomes an inferred live-region requirement.
+- A scope exit invalidates local storage. All pointers and references derived
+  from that storage refer to the same identity, so later access is rejected.
+- Whole-region release requires the correct provenance, base address and,
+  where appropriate, exact length. Release invalidates all aliases. Returning
+  the base of an owned region transfers responsibility; a scope that leaves a
+  live owned region without release or transfer is rejected. Passing the same
+  resource to a function that frees one argument and accesses the other is
+  rejected; separately proven allocations are accepted.
+- Tagged-union success/error paths carry their actual alternative and payload.
+  A proven payload's address is tied to the parent's live alternative and
+  generation, rather than to an arbitrary byte offset.
+- A known direct function pointer applies its target's transition graph.
+  Unknown dynamic dispatch is rejected until a verified interface carries a
+  sufficient state contract.
+
+The abstract domain deliberately preserves unknowns. A numeric range may have
+unknown endpoints. A null test does not manufacture provenance. Numeric
+pointer casts can produce raw addresses or sentinels but cannot establish
+allocated memory.
+
+## Trusted foreign primitives
+
+Only foreign fixed-signature functions may provide the experimental trusted
+metadata. These attributes describe contracts that Crucible cannot prove from
+foreign implementation bodies. A false annotation can invalidate a guarantee;
+this is the trust boundary, not a general unsafe switch.
+
+For example, the allocation request and release use the same user-selected
+family. No function or library names are hard-coded into the proof engine.
+
+```cinnabar
+#[ "state.operation": "acquire" ]
+#[ "state.family": "heap" ]
+#[ "state.extent": 0 ]
+#[ "state.failure": "null" ]
+#[ "state.writable": true ]
+extern "C" fn malloc(usize bytes) -> mut void*;
+
+#[ "state.operation": "release" ]
+#[ "state.family": "heap" ]
+#[ "state.address": 0 ]
+#[ "state.failure": "none" ]
+extern "C" fn free(mut void* pointer);
+```
+
+Indices are zero-based parameter positions. On success, acquire establishes a
+fresh owned region of the specified byte extent. `state.failure` is `null`,
+`minus_one` or `none`. Writable storage is explicit; `state.readable`
+defaults to true and `state.zero_initialized` defaults to false. A minus-one
+sentinel does not imply a non-null success address unless the foreign contract
+also establishes that fact (`state.nonnull`). The caller must handle failure
+explicitly. Release consumes a live matching allocation, and `state.failure:
+"nonzero"` models a conditional i32 result: the allocation stays live on any
+nonzero result. Partial unmapping has deliberately not been accepted.
+
+The same metadata can describe the restricted POSIX anonymous-mapping
+primitive. Its `state.argument.N` conditions constrain address=null,
+protection=read|write, anonymous/private flags (no MAP_FIXED), fd=-1 and offset=0
+in the Linux fixture. This is important: an unrestricted mmap contract claiming
+every call creates independent writable storage would be wrong. The explicit
+`state.operation: "terminate"` contract describes a foreign void function
+that never returns; a program may explicitly use such a function for an
+unrecoverable error. The compiler does not generate termination calls.
+
+## Daemon inspection
+
+After a completed build or check of a proof-enabled profile, use
+`proofs <target>` in the workspace shell. The revision-owned JSON report
+contains function dependencies, path conditions, inferred requirements,
+effects, return facts, trusted primitives and before/after facts at source
+offsets. The MCP `state_proofs` read-only query accepts a target and optional
+revision, function, workspace-relative file and byte offset. A stale/pending
+revision is never reported as current. This is an inspection of the completed
+proof snapshot, not an automatic test run.
+
+## Boundaries of the current experiment
+
+This is not yet a whole-language soundness result or Rust-equivalent safety
+guarantee. Unsupported operations are rejected in the experimental profile,
+not treated as proved. The slice supports scalar and pointer state, small
+bounded paths and loops, local scalar-array storage, pointer-only/result
+payloads, and explicitly trusted raw-memory resource contracts. General class
+construction/destruction, placement/reconstruction, physical relocation,
+arbitrary dynamic calls, recursive fixed points, wide/floating arithmetic,
+globals and thread interference need additional semantics. The full standard
+unique/vector/arena implementations are not claimed verified. Function
+contracts are inferred, reported and instantiated from local semantic bodies;
+incremental contract caching and CBI export/import of proof certificates are
+not yet implemented. Semantic replay and persistent artifact restoration are
+disabled only for this experimental profile to prevent reuse of missing proof
+metadata. The profile does not silently weaken errors or insert fallback checks.
+
+The next steps are a formally specified proof vocabulary and verifier for object
+lifetime transitions; region-based access/interference summaries with reusable
+function-granular evidence; and CBI contracts whose validity is bound to the
+actual foreign or Cinnabar implementation. General user-defined states should
+use that same checked vocabulary, not compiler special cases.

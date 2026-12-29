@@ -1,0 +1,321 @@
+#include "intermediate/proof/engine.hpp"
+
+#include <algorithm>
+#include <charconv>
+#include <stdexcept>
+#include <magic_enum/magic_enum.hpp>
+
+namespace intermediate::proof {
+
+[[noreturn]] void Engine::fail(SourceSpan span, std::string message) const {
+    core::Error error{core::ErrorCode::StateProofFailed, span, std::move(message)};
+    for (auto it = call_stack.rbegin(); it != call_stack.rend(); ++it)
+        if (const auto* fn = program.find(*it))
+            error.add_note("while establishing state contract of " + std::string(identifiers.find(fn->name)));
+    error.add_help("Establish the missing state explicitly; Crucible will not insert a runtime check.");
+    throw Failure(std::move(error));
+}
+
+void Engine::budget(SourceSpan span) {
+    if (stop.stop_requested()) fail(span,"state verification cancelled");
+    if (++steps > 200000 || paths > 4096 || call_stack.size() > 64)
+        fail(span,"state exploration budget exhausted; no proof was established");
+}
+
+Engine::Json Engine::location(SourceSpan span) const {
+    Json result{{"offset",span.offset},{"length",span.length}};
+    if (span.file) result["file"] = frontend::source_path_to_utf8(sources.get(span.file).canonical_path);
+    return result;
+}
+
+Engine::Json Engine::value_fact(const State& state, const Value& value) const {
+    const auto interval = [](Interval r) {
+        return Json{{"minimum",r.low_known ? Json(r.low) : Json(nullptr)},
+            {"maximum",r.high_known ? Json(r.high) : Json(nullptr)}};
+    };
+    Json fact{{"description",describe(state,value)}};
+    if (value.address.kind==AddressKind::Region) {
+        const auto& region=state.regions.at(value.address.region);
+        fact["kind"]="region";
+        fact["identity"]=value.address.region;
+        fact["lifetime"]=region.alive==Liveness::Live?"live":region.alive==Liveness::Dead?"ended":"unproved";
+        fact["offset"]=interval(value.address.offset);
+        fact["extent"]=interval(state.extent(region));
+        fact["family"]=region.family;
+        fact["ownerFrame"]=region.owner_frame;
+        fact["nullness"]=region.nullness==Nullness::Null?"null":region.nullness==Nullness::NonNull?"non_null":"unproved";
+        if (region.parameter) fact["parameter"]=*region.parameter+1;
+    } else if (value.function) { fact["kind"]="function";fact["target"]=value.function.index()+1; }
+    else if (value.alternative) {
+        fact["kind"]="result"; fact["alternative"]=*value.alternative;
+        if (value.payload) fact["payload"]=value_fact(state,*value.payload);
+    } else if (value.type.pointer_depth) fact["kind"]=value.address.kind==AddressKind::Null?"null":
+        value.address.kind==AddressKind::Sentinel?"failure_sentinel":"unproved_address";
+    else { fact["kind"]="numeric";fact["range"]=interval(state.interval(value)); }
+    return fact;
+}
+void Engine::point(const Function& fn, const State& state, const Frame& frame, const I& ins, bool after) {
+    if (!record_points || call_stack.size() != 1 || points.size() >= 2048 || !ins.span.file) return;
+    Json facts = Json::array();
+    const auto append=[&](intermediate::Value::ID id) {
+        if (!id) return;
+        auto fact=value_fact(state,lookup(frame,id));
+        fact["value"]=id.index()+1;
+        facts.push_back(std::move(fact));
+    };
+    for (auto id : ins.arguments) append(id);
+    if (after) append(ins.result);
+    points.push_back({{"function",identifiers.find(fn.name)},{"location",location(ins.span)},
+        {"operation",magic_enum::enum_name(ins.kind)},{"phase",after?"after":"before"},{"facts",std::move(facts)},
+        {"assumptions",state.assumptions},{"requirements",state.requirements}});
+}
+
+Value Engine::symbolic_parameter(State& state, const Function::Parameter& parameter, usize index) {
+    Value value;
+    value.type = parameter.type;
+    if (parameter.type.pointer_depth) {
+        const auto id = state.fresh();
+        Region region;
+        region.kind = RegionKind::Parameter;
+        region.parameter = index;
+        state.regions.emplace(id,std::move(region));
+        value.address = {AddressKind::Region,id,{0,0}};
+    } else {
+        value.range = numeric_type_range(parameter.type);
+        if (!scalar(parameter.type) || builtin(parameter.type)==K::kw_f32 || builtin(parameter.type)==K::kw_f64)
+            fail(parameter.span,"aggregate, tagged-union or floating-point parameter needs a refined input model");
+    }
+    return state.remember(value);
+}
+
+void Engine::leave_frame(State& state, Id frame, Id caller, const Value& result, SourceSpan span, bool terminated) {
+    const Value* transferred = &result;
+    while (transferred->payload) transferred = transferred->payload.get();
+    for (auto& [id, region] : state.regions) {
+        if (region.owner_frame != frame) continue;
+        if (region.kind == RegionKind::Stack) {
+            region.alive = Liveness::Dead;
+            region.cells.clear();
+        } else if (region.kind == RegionKind::Resource && region.alive == Liveness::Live && !terminated) {
+            if (transferred->address.kind == AddressKind::Region && transferred->address.region == id &&
+                transferred->address.offset.exact() && transferred->address.offset.low == 0) {
+                region.owner_frame = caller;
+                state.effects.push_back("transfer ownership of " + describe_region(state,id));
+            } else fail(span,"scope exit leaves an owned resource unreleased: " + describe_region(state,id));
+        }
+    }
+    if (transferred->type.reference_access && transferred->address.kind == AddressKind::Region &&
+        state.regions.at(transferred->address.region).alive == Liveness::Dead)
+        fail(span,"returned reference designates an ended lifetime");
+}
+
+std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::vector<Value>& args,
+    Id caller_frame, SourceSpan call_span) {
+    budget(call_span);
+    if (fn.external) return primitive_call(fn,std::move(state),args,caller_frame,call_span);
+    if (fn.inline_imported) fail(call_span,"imported function needs a verified state contract in its CBI");
+    if (std::find(call_stack.begin(),call_stack.end(),fn.id) != call_stack.end())
+        fail(call_span,"recursive function requires a converged recursive state summary");
+    if (fn.blocks.empty() || args.size() != fn.parameters.size()) fail(call_span,"function body or parameter contract is incomplete");
+    call_stack.push_back(fn.id);
+    struct Pop { std::vector<Function::ID>& stack; ~Pop(){stack.pop_back();} } pop{call_stack};
+    Frame frame;
+    frame.id = state.fresh();
+    frame.arguments = args;
+    // References require live storage even before their first use.
+    for (usize index = 0; index < args.size(); ++index) {
+        if (!fn.parameters[index].type.reference_access) continue;
+        auto type = fn.parameters[index].type;
+        type.remove_pointers(); type.reference_access = 0;
+        access(state,args[index],type,fn.parameters[index].type.reference_access == 2,call_span);
+    }
+    const auto frame_id = frame.id;
+    auto outcomes = execute(fn,std::move(state),std::move(frame),fn.blocks.front().id,0);
+    for (auto& outcome : outcomes) {
+        if (fn.return_type.reference_access) {
+            auto type = fn.return_type;
+            type.remove_pointers(); type.reference_access = 0;
+            if (!outcome.terminated) access(outcome.state,outcome.result,type,fn.return_type.reference_access == 2,fn.span);
+        }
+        leave_frame(outcome.state,frame_id,caller_frame,outcome.result,fn.span,outcome.terminated);
+    }
+    return outcomes;
+}
+
+std::vector<Outcome> Engine::call(const Function& fn, State state, const std::vector<Value>& args, Id caller, SourceSpan span) {
+    // The local semantic body is the executable transition relation for now.
+    // Summaries expose its requirements and effects; a future fixed-point
+    // summary cache can replace this bounded instantiation, not weaken it.
+    return invoke(fn,std::move(state),args,caller,span);
+}
+
+std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame frame, Function::BasicBlock::ID block_id, usize begin) {
+    for (;;) {
+        budget(fn.span);
+        if (!block_id || block_id.index() >= fn.blocks.size()) fail(fn.span,"invalid state transition target");
+        if (begin == 0 && ++frame.visits[block_id.index()] > 64)
+            fail(fn.span,"loop did not converge within bounded exploration; an inductive invariant is required");
+        const auto& block = fn.blocks.at(block_id.index());
+        for (usize index = begin; index <= block.instructions.size(); ++index) {
+            budget(fn.span);
+            for (const auto& event : fn.lifetime_ends) {
+                if (event.block != block_id || event.before_instruction != index) continue;
+                if (!event.address) fail(fn.span,
+                    "physical relocation, explicit destruction or placement construction needs an object-lifetime transition proof");
+                auto address = lookup(frame,event.address);
+                if (address.address.kind != AddressKind::Region)
+                    fail(fn.span,"scope exit lacks storage provenance");
+                auto& region = state.regions.at(address.address.region);
+                if (region.kind != RegionKind::Stack || region.owner_frame != frame.id)
+                    fail(fn.span,"scope cleanup is not a local storage endpoint");
+                region.alive = Liveness::Dead;
+                region.cells.clear();
+            }
+            if (index == block.instructions.size()) break;
+            const auto& ins = block.instructions[index];
+            point(fn,state,frame,ins);
+            if (ins.kind == I::Kind::Call || ins.kind == I::Kind::IndirectCall) {
+                Function::ID target = ins.callee;
+                usize first = 0;
+                if (ins.kind == I::Kind::IndirectCall) {
+                    const auto pointer = lookup(frame,ins.arguments.at(0));
+                    target = pointer.function; first = 1;
+                    if (!target) fail(ins.span,"indirect call has no proven state-transition contract");
+                    const auto* signature = program.find(ins.operand_type.class_type);
+                    const auto* definition = program.find(target);
+                    if (!signature || !signature->function_signature || !definition ||
+                        signature->signature_types.size() != definition->parameters.size()+1 ||
+                        signature->signature_types.front() != definition->return_type ||
+                        signature->function_abi != definition->function_abi)
+                        fail(ins.span,"indirect call ABI contract does not match its known target");
+                    for (usize i=0;i<definition->parameters.size();++i)
+                        if (signature->signature_types[i+1] != definition->parameters[i].type)
+                            fail(ins.span,"indirect call parameter contract mismatch");
+                }
+                const auto* callee = program.find(target);
+                if (!callee) fail(ins.span,"call has no state transition graph");
+                std::vector<Value> args;
+                for (usize i=first;i<ins.arguments.size();++i) args.push_back(lookup(frame,ins.arguments[i]));
+                auto outcomes = call(*callee,std::move(state),args,frame.id,ins.span);
+                if (outcomes.empty()) return {};
+                if (outcomes.size() == 1 && !outcomes.front().terminated) {
+                    state = std::move(outcomes.front().state);
+                    assign(frame,ins.result,std::move(outcomes.front().result));
+                    point(fn,state,frame,ins,true);
+                    continue;
+                }
+                std::vector<Outcome> all;
+                for (auto& outcome : outcomes) {
+                    if (outcome.terminated) { all.push_back(std::move(outcome)); continue; }
+                    ++paths;
+                    auto next_frame = frame;
+                    assign(next_frame,ins.result,std::move(outcome.result));
+                    point(fn,outcome.state,next_frame,ins,true);
+                    auto remaining = execute(fn,std::move(outcome.state),std::move(next_frame),block_id,index+1);
+                    all.insert(all.end(), std::make_move_iterator(remaining.begin()), std::make_move_iterator(remaining.end()));
+                }
+                return all;
+            }
+            instruction(fn,ins,state,frame);
+            point(fn,state,frame,ins,true);
+        }
+        const auto& term = block.terminator;
+        switch (term.kind) {
+        case Term::Kind::Return: return {{std::move(state),lookup(frame,term.value),false}};
+        case Term::Kind::Terminate: return {{std::move(state),{},true}};
+        case Term::Kind::Unreachable:
+            // Unreachable is a compiler assertion, not a way to make an
+            // unknown path disappear from the proof.
+            fail(term.span,"reachable path reaches an unproved unreachable terminator");
+        case Term::Kind::Branch: block_id=term.target; begin=0; break;
+        case Term::Kind::ConditionalBranch: {
+            auto condition = lookup(frame,term.condition);
+            auto left = state;
+            const bool yes = assume(left,condition,true,term.span);
+            const bool no = assume(state,condition,false,term.span);
+            if (yes && no) {
+                ++paths;
+                auto lhs = execute(fn,std::move(left),frame,term.target,0);
+                auto rhs = execute(fn,std::move(state),std::move(frame),term.alternate_target,0);
+                lhs.insert(lhs.end(),std::make_move_iterator(rhs.begin()),std::make_move_iterator(rhs.end()));
+                return lhs;
+            }
+            if (!yes && !no) return {};
+            if (yes) { state=std::move(left); block_id=term.target; }
+            else block_id=term.alternate_target;
+            begin=0; break;
+        }
+        default: fail(term.span,"unterminated state graph");
+        }
+    }
+}
+
+Verification Engine::run() {
+    try { register_primitives(); }
+    catch (Failure& error) { output.diagnostics.push_back(std::move(error.error)); }
+    if (!output.diagnostics.empty()) {
+        output.report = R"({"status":"rejected","reason":"invalid trusted primitive contract"})";
+        return std::move(output);
+    }
+    for (const auto& fn : program.functions) {
+        if (!fn.id || fn.external || fn.blocks.empty()) continue;
+        if (stop.stop_requested()) { output.cancelled=true; break; }
+        steps=0; paths=0; record_points=true;
+        Json entry{{"function",identifiers.find(fn.name)},{"id",fn.id.index()+1},{"location",location(fn.span)}};
+        std::set<std::string> dependencies;
+        for (const auto& block : fn.blocks) for (const auto& ins : block.instructions)
+            if (ins.callee) if (const auto* callee=program.find(ins.callee))
+                dependencies.insert(std::string(identifiers.find(callee->name)));
+        entry["dependencies"]=dependencies;
+        try {
+            State state;
+            std::vector<Value> arguments;
+            for (usize i=0;i<fn.parameters.size();++i) arguments.push_back(symbolic_parameter(state,fn.parameters[i],i));
+            // An unannotated externally callable root cannot silently acquire
+            // a new precondition. Native consumers cannot be checked here.
+            state.infer_requirements = !(fn.exported || fn.native_extern || identifiers.find(fn.name) == "main" || fn.program_lifetime_helper);
+            auto results=invoke(fn,std::move(state),arguments,0,fn.span);
+            entry["paths"]=Json::array();
+            for (const auto& result : results) {
+                entry["paths"].push_back({{"conditions",result.state.assumptions},{"requires",result.state.requirements},
+                    {"effects",result.state.effects},{"return",result.terminated?"termination":describe(result.state,result.result)},
+                    {"returnFact",result.terminated?Json(nullptr):value_fact(result.state,result.result)}});
+            }
+            entry["status"]="proved_under_requirements";
+        } catch (Failure& error) {
+            if (stop.stop_requested()) { output.cancelled=true; break; }
+            entry["status"]="unproved";
+            entry["diagnostic"]=error.error.message();
+            output.diagnostics.push_back(std::move(error.error));
+        } catch (const std::exception& error) {
+            entry["status"]="unproved";
+            entry["diagnostic"]="state engine could not establish a proof";
+            output.diagnostics.emplace_back(core::ErrorCode::StateProofFailed,fn.span,
+                std::string("state engine could not establish a proof: ")+error.what());
+        }
+        summaries.push_back(std::move(entry));
+        if (output.diagnostics.size() >= 32) break;
+    }
+    Json trusted=Json::array();
+    for (const auto& [id,p]:primitives) {
+        const auto* fn=program.find(Function::ID{static_cast<u32>(id+1)});
+        trusted.push_back({{"function",fn ? identifiers.find(fn->name) : std::string_view{}},
+            {"operation",p.kind==Primitive::Kind::Acquire?"acquire":p.kind==Primitive::Kind::Release?"release":"terminate"},
+            {"family",p.family},{"location",fn ? location(fn->span) : Json{}}});
+    }
+    Json root{{"version",1},{"trustedPrimitives",std::move(trusted)},{"status",output.cancelled?"cancelled":output.diagnostics.empty()?"proved":"unproved"},
+        {"scope","experimental scalar, pointer and explicitly trusted region contracts"},
+        {"functions",std::move(summaries)},{"points",std::move(points)}};
+    output.report=root.dump(-1,' ',false,Json::error_handler_t::replace);
+    // Never return a truncated JSON statement as if it were a proof.
+    if (output.report.size() > 900000)
+        output.report=R"({"status":"report_limit","reason":"proof report exceeds bounded inspection capacity"})";
+    return std::move(output);
+}
+
+Verification verify(const Program& program, const frontend::SourceFileTable& sources,
+                    const IdentifierTable& identifiers, std::stop_token stop) {
+    return Engine(program,sources,identifiers,stop).run();
+}
+
+} // namespace intermediate::proof

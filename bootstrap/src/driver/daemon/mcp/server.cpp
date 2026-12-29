@@ -21,6 +21,14 @@ int run_mcp_proxy(std::string_view workspace) {
         {"required", Json::array({"target"})}, {"properties", {
             {"target", {{"type", "string"}, {"maxLength", 128}}},
             {"revision", {{"type", "string"}, {"maxLength", 20}}}}}};
+    const Json proof_schema = {{"type","object"},{"additionalProperties",false},
+        {"required",Json::array({"target"})},{"properties",{
+            {"target",{{"type","string"},{"maxLength",128}}},
+            {"revision",{{"type","string"},{"maxLength",20}}},
+            {"function",{{"type","string"},{"maxLength",256}}},
+            {"file",{{"type","string"},{"maxLength",1024}}},
+            {"offset",{{"type","integer"},{"minimum",0}}}
+        }}};
     const Json editor_schema = {{"type", "object"}, {"additionalProperties", false},
         {"required", Json::array({"target"})}, {"properties", {
             {"target", {{"type", "string"}, {"maxLength", 128}}},
@@ -35,6 +43,8 @@ int run_mcp_proxy(std::string_view workspace) {
             {"inputSchema", target_schema}, {"annotations", {{"readOnlyHint", true}}}},
         {{"name", "diagnostics"}, {"description", "Current revision completed build/check diagnostics only; not live editor analysis."},
             {"inputSchema", target_schema}, {"annotations", {{"readOnlyHint", true}}}},
+        {{"name", "state_proofs"}, {"description", "Inspect inferred state requirements, transitions and facts for a current target, optionally at a function or source byte offset."},
+            {"inputSchema", proof_schema}, {"annotations", {{"readOnlyHint", true}}}},
         {{"name", "editor_analysis"}, {"description", "Inspect the accepted LSP editor analysis of open workspace documents; no new compilation."},
             {"inputSchema", editor_schema}, {"annotations", {{"readOnlyHint", true}}}}
     });
@@ -103,6 +113,24 @@ int run_mcp_proxy(std::string_view workspace) {
         std::vector<std::string> fields{std::string(workspace), name.get<std::string>()};
         if (name == "workspace") {
             if (!args.empty()) { error(id, -32602, "Unexpected arguments"); continue; }
+        } else if (name == "state_proofs") {
+            const auto target = args.value("target",Json{});
+            const auto revision = args.value("revision",Json(""));
+            const auto function = args.value("function",Json(""));
+            const auto file = args.value("file",Json(""));
+            const auto offset = args.value("offset",Json(nullptr));
+            const auto valid_string=[](const Json& value,usize limit) {
+                return value.is_string() && value.get_ref<const std::string&>().size()<=limit;
+            };
+            const auto count=usize{1}+args.contains("revision")+args.contains("function")+args.contains("file")+args.contains("offset");
+            if (!valid_string(target,128) || target.get_ref<const std::string&>().empty() ||
+                !valid_string(revision,20) || revision.get_ref<const std::string&>().find_first_not_of("0123456789")!=std::string::npos ||
+                !valid_string(function,256) || !valid_string(file,1024) ||
+                (!offset.is_null() && (!offset.is_number_unsigned() || file.get_ref<const std::string&>().empty())) ||
+                args.size()!=count) { error(id,-32602,"Invalid proof target, revision or source position");continue; }
+            fields.push_back(target.get<std::string>());fields.push_back(revision.get<std::string>());
+            fields.push_back(function.get<std::string>());fields.push_back(file.get<std::string>());
+            fields.push_back(offset.is_null() ? "" : std::to_string(offset.get<u64>()));
         } else if (name == "status" || name == "diagnostics") {
             const auto target = args.value("target", Json{});
             const auto revision = args.value("revision", Json(""));

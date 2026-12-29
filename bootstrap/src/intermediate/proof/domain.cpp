@@ -1,0 +1,263 @@
+#include "intermediate/proof/engine.hpp"
+#include <charconv>
+#include <limits>
+
+namespace intermediate::proof {
+
+K Engine::builtin(Type type) const {
+    if (type.pointer_depth) return K::none;
+    const auto* cls = program.find(type.class_type);
+    return cls ? cls->builtin_type : K::none;
+}
+
+std::optional<i64> Engine::size(Type type) const {
+    if (type.pointer_depth) return static_cast<i64>(program.target_layout.pointer_size);
+    const auto* cls = program.find(type.class_type);
+    if (!cls) return {};
+    if (cls->array_element.class_type) {
+        auto element = size(cls->array_element);
+        if (!element || cls->array_count > static_cast<usize>(std::numeric_limits<i64>::max())) return {};
+        return multiply_nonnegative(*element, static_cast<i64>(cls->array_count));
+    }
+    switch (builtin(type)) {
+    case K::kw_bool: case K::kw_i08: case K::kw_u08: case K::kw_char: return 1;
+    case K::kw_i16: case K::kw_u16: case K::kw_wchar: return 2;
+    case K::kw_i32: case K::kw_u32: case K::kw_f32: case K::kw_dchar: return 4;
+    case K::kw_i64: case K::kw_u64: case K::kw_f64: return 8;
+    case K::kw_i128: case K::kw_u128: return 16;
+    case K::kw_ptrdiff: case K::kw_usize: return static_cast<i64>(program.target_layout.pointer_size);
+    default: return {};
+    }
+}
+
+bool Engine::scalar(Type type) const {
+    if (type.pointer_depth) return true;
+    const auto* cls = program.find(type.class_type);
+    return cls && !cls->array_element.class_type && size(type).has_value();
+}
+bool Engine::byte_type(Type type) const {
+    return !type.pointer_depth && (builtin(type) == K::kw_u08 || builtin(type) == K::kw_i08 || builtin(type) == K::kw_char);
+}
+
+Interval Engine::numeric_type_range(Type type) const {
+    switch (builtin(type)) {
+    case K::kw_bool: return {0, 1};
+    case K::kw_i08: return {-128, 127};
+    case K::kw_u08: case K::kw_char: return {0, 255};
+    case K::kw_i16: return {-32768, 32767};
+    case K::kw_u16: case K::kw_wchar: return {0, 65535};
+    case K::kw_i32: return {std::numeric_limits<i32>::min(), std::numeric_limits<i32>::max()};
+    case K::kw_i64: return {std::numeric_limits<i64>::min(), std::numeric_limits<i64>::max()};
+    case K::kw_ptrdiff: return program.target_layout.pointer_size == 8
+        ? Interval{std::numeric_limits<i64>::min(),std::numeric_limits<i64>::max()}
+        : Interval{std::numeric_limits<i32>::min(),std::numeric_limits<i32>::max()};
+    case K::kw_u32: case K::kw_dchar: return {0, std::numeric_limits<u32>::max()};
+    case K::kw_usize: case K::kw_u64: case K::kw_u128: return {0, std::numeric_limits<i64>::max(), true, false};
+    default: return {};
+    }
+}
+
+std::string Engine::describe_region(const State& state, Id id) const {
+    const auto& region = state.regions.at(id);
+    if (region.parameter) return "parameter " + std::to_string(*region.parameter + 1);
+    const char* kind = region.kind == RegionKind::Stack ? "stack" :
+        region.kind == RegionKind::Resource ? "resource" : region.kind == RegionKind::Global ? "global" : "literal";
+    return std::string(kind) + " #" + std::to_string(id) +
+        (region.family.empty() ? "" : " (" + region.family + ")");
+}
+
+std::string Engine::describe(const State& state, const Value& value) const {
+    if (value.alternative) return "result alternative " + std::to_string(*value.alternative) +
+        (value.payload ? ": " + describe(state,*value.payload) : "");
+    if (value.function) return "known function " + std::string(identifiers.find(program.find(value.function)->name));
+    if (value.type.pointer_depth) {
+        switch (value.address.kind) {
+        case AddressKind::Null: return "null";
+        case AddressKind::Sentinel: return "failure sentinel (-1)";
+        case AddressKind::Unknown: return "unproven address";
+        case AddressKind::Region: {
+            const auto& region = state.regions.at(value.address.region);
+            const auto live = region.alive == Liveness::Live ? "live" :
+                region.alive == Liveness::Dead ? "dead" : "lifetime unknown";
+            const auto offset = value.address.offset;
+            return describe_region(state, value.address.region) + " " + live +
+                " offset [" + std::to_string(offset.low) + ", " + std::to_string(offset.high) +
+                "], extent [" + std::to_string(state.extent(region).low) + ", " +
+                std::to_string(state.extent(region).high) + "]";
+        }
+        }
+    }
+    const auto interval = state.interval(value);
+    return interval.exact() ? std::to_string(interval.low) :
+        "[" + (interval.low_known ? std::to_string(interval.low) : std::string("?")) + ", " +
+        (interval.high_known ? std::to_string(interval.high) : std::string("?")) + "]";
+}
+
+void Engine::access(State& state, const Value& pointer, Type type, bool write, SourceSpan span) {
+    const auto width = size(type);
+    if (!width || !scalar(type)) fail(span, "memory access has no supported object-lifetime proof");
+    if (pointer.address.kind != AddressKind::Region)
+        fail(span, "memory access requires a live region; " + describe(state, pointer) + " has no such proof");
+    auto& region = state.regions.at(pointer.address.region);
+    const auto offset = pointer.address.offset;
+    const auto end = add(offset.high, *width);
+    if (!offset.bounded() || offset.low < 0 || !end) fail(span, "memory access range is not proven to be in bounds");
+    if (region.alive == Liveness::Dead)
+        fail(span, "memory access uses an invalidated lifetime: " + describe_region(state, pointer.address.region));
+    if (region.nullness == Nullness::Null && region.kind == RegionKind::Parameter)
+        fail(span, "memory access on a path proven to contain a null pointer with no live region");
+    if (region.kind == RegionKind::Parameter) {
+        if (!state.infer_requirements || !region.parameter) fail(span, "caller has not established a live region");
+        for (const auto killed : region.possible_releases) {
+            if (state.disjoint.contains(pair(killed, pointer.address.region))) continue;
+            state.require("distinct allocation identities: " + describe_region(state, killed) + " and " +
+                describe_region(state, pointer.address.region));
+            state.disjoint.insert(pair(killed, pointer.address.region));
+        }
+        state.require(describe_region(state, pointer.address.region) +
+            " requires live " + (write ? "writable" : "readable and initialized") +
+            " bytes [" + std::to_string(offset.low) + ", " + std::to_string(*end) + ")");
+        region.alive = Liveness::Live;
+        region.nullness = Nullness::NonNull;
+        return;
+    }
+    if (region.alive != Liveness::Live) fail(span, "region lifetime is not proven");
+    if (*end > state.extent(region).low) fail(span, "access ends at byte " + std::to_string(*end) +
+        " but only " + std::to_string(state.extent(region).low) + " bytes are proven available");
+    if (write && region.read_only) fail(span, "write requires writable storage");
+    if (!write && !region.readable) fail(span, "read requires readable storage");
+    if ((region.kind == RegionKind::Resource || region.kind == RegionKind::Literal) && !byte_type(type))
+        fail(span, "allocated bytes do not establish a typed object lifetime; only byte access is supported in this proof slice");
+    if (region.kind == RegionKind::Stack) {
+        auto object = region.object_type;
+        const auto* cls = program.find(object.class_type);
+        if (!object.pointer_depth && cls && cls->array_element.class_type) object = cls->array_element;
+        if (!same_object_type(object, type)) fail(span, "memory access lacks a live object of the requested type");
+        if (*width > 0 && (offset.low % *width != 0 || (offset.exact() == false && *width != 1)))
+            fail(span, "memory access alignment is not proven");
+    }
+}
+
+Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan span) {
+    const auto* cls=program.find(type.class_type);
+    if (!type.pointer_depth && cls && cls->array_element.class_type && scalar(cls->array_element)) {
+        if (pointer.address.kind!=AddressKind::Region || !pointer.address.offset.exact() ||
+            pointer.address.offset.low!=0) fail(span,"array value requires its designated storage");
+        auto& storage=state.regions.at(pointer.address.region);
+        if (storage.kind!=RegionKind::Stack || storage.alive!=Liveness::Live ||
+            !same_object_type(storage.object_type,type)) fail(span,"array value has no live object");
+        if (!storage.initialized_all) {
+            if (cls->array_count>4096) fail(span,"array initialization coverage exceeds proof budget");
+            const auto width=*size(cls->array_element);
+            for (usize i=0;i<cls->array_count;++i) {
+                auto at=storage.cells.find(static_cast<i64>(i)*width);
+                if (at==storage.cells.end() || !same_object_type(at->second.type,cls->array_element))
+                    fail(span,"array value includes uninitialized elements");
+            }
+        }
+        Value value;value.type=type;value.array_initialized=true;
+        value.array_elements=std::make_shared<std::map<i64,Value>>();
+        for (const auto& [offset,cell]:storage.cells)
+            value.array_elements->emplace(offset,cell.value);
+        return state.remember(value);
+    }
+    access(state, pointer, type, false, span);
+    auto& region = state.regions.at(pointer.address.region);
+    if (pointer.address.offset.exact()) {
+        auto at = region.cells.find(pointer.address.offset.low);
+        if (at != region.cells.end() && same_object_type(at->second.type, type)) {
+            auto value = at->second.value;
+            value.type = type;
+            return value;
+        }
+    }
+    if (!region.initialized_all && region.kind != RegionKind::Parameter) {
+        const auto offsets=pointer.address.offset;
+        // A variable byte index can read a set of initialized elements.
+        // Establish every member of that bounded range; never infer that
+        // writing one element initialized the whole allocation.
+        if (!offsets.bounded() || !byte_type(type) ||
+            offsets.high-offsets.low > 4096)
+            fail(span, "load requires initialized bytes; storage exists but the object or byte has not been initialized");
+        Interval contents;
+        bool first=true;
+        for (auto offset=offsets.low;;++offset) {
+            const auto at=region.cells.find(offset);
+            if (at==region.cells.end() || !same_object_type(at->second.type,type))
+                fail(span,"load requires initialized bytes throughout the proven index range");
+            const auto r=state.interval(at->second.value);
+            if (first) { contents=r;first=false; }
+            else {
+                contents.low_known&=r.low_known;contents.high_known&=r.high_known;
+                contents.low=std::min(contents.low,r.low);
+                contents.high=std::max(contents.high,r.high);
+            }
+            if (offset==offsets.high) break;
+        }
+        Value value;value.type=type;value.range=contents;
+        return state.remember(value);
+    }
+    // Previously initialized bytes are not proof of pointer provenance.
+    Value value;
+    value.type = type;
+    value.range = numeric_type_range(type);
+    return state.remember(value);
+}
+
+void Engine::store(State& state, const Value& pointer, const Value& value, Type type, SourceSpan span) {
+    // Array initialization stores a complete array value. The only supported
+    // aggregate initialization is its compiler-generated zero initialization.
+    if (!scalar(type)) {
+        const auto* cls = program.find(type.class_type);
+        if (!cls || !cls->array_element.class_type || !scalar(cls->array_element) ||
+            pointer.address.kind != AddressKind::Region || !pointer.address.offset.exact() ||
+            pointer.address.offset.low != 0 || !size(type) ||
+            (!value.array_initialized && (!value.range.exact() || value.range.low != 0)))
+            fail(span, "aggregate store is outside the proof slice");
+        auto& region = state.regions.at(pointer.address.region);
+        if (region.kind != RegionKind::Stack || region.alive != Liveness::Live ||
+            !same_object_type(region.object_type, type)) fail(span, "array initialization requires its live stack storage");
+        region.initialized_all = true;
+        region.cells.clear();
+        if (value.array_elements)
+            for (const auto& [offset,element]:*value.array_elements)
+                region.cells.emplace(offset,Cell{cls->array_element,element});
+        // Pointer elements of zero-initialized arrays are null, but a load
+        // of untracked bytes never manufactures provenance.
+        return;
+    }
+    access(state, pointer, type, true, span);
+    auto& region = state.regions.at(pointer.address.region);
+    // Symbolic parameters may alias. An unknown write invalidates knowledge
+    // of all other parameter cells, even when the names differ.
+    if (region.kind == RegionKind::Parameter)
+        for (auto& [id, other] : state.regions)
+            if (id != pointer.address.region && other.kind == RegionKind::Parameter &&
+                !state.disjoint.contains(pair(id, pointer.address.region))) other.cells.clear();
+    const auto written_end = *add(pointer.address.offset.high, *size(type));
+    for (auto at = region.cells.begin(); at != region.cells.end();) {
+        auto last = add(at->first, size(at->second.type).value_or(0));
+        if (!last || (*last > pointer.address.offset.low && at->first < written_end)) at = region.cells.erase(at);
+        else ++at;
+    }
+    if (pointer.address.offset.exact())
+        region.cells.insert_or_assign(pointer.address.offset.low, Cell{type, value});
+    if (region.kind == RegionKind::Parameter)
+        state.effects.push_back("write " + describe_region(state, pointer.address.region));
+}
+
+void Engine::invalidate(State& state, Id id, SourceSpan span) {
+    auto& region = state.regions.at(id);
+    if (region.alive == Liveness::Dead) fail(span, "lifetime already invalidated: " + describe_region(state, id));
+    region.alive = Liveness::Dead;
+    region.cells.clear();
+    if (region.kind == RegionKind::Parameter) {
+        for (auto& [other_id, other] : state.regions)
+            if (other_id != id && other.kind == RegionKind::Parameter && !state.disjoint.contains(pair(id, other_id))) {
+                other.possible_releases.insert(id);
+                other.cells.clear();
+            }
+    }
+    state.effects.push_back("invalidate " + describe_region(state, id));
+}
+} // namespace intermediate::proof

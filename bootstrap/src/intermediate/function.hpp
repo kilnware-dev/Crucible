@@ -120,6 +120,15 @@ struct Function {
     std::vector<DebugScope> debug_scopes;
     std::vector<DebugBinding> debug_bindings;
 
+    // Proof-only source lifetime endpoints. They are indexed by IR position
+    // and never emitted as runtime guards or instructions.
+    struct LifetimeEnd {
+        BasicBlock::ID block;
+        usize before_instruction{};
+        Value::ID address;
+    };
+    std::vector<LifetimeEnd> lifetime_ends;
+
     ID id;
     frontend::ast::Declaration::ID declaration;
     IdentifierTable::Symbol name;

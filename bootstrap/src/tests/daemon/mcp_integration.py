@@ -34,7 +34,7 @@ rc, responses = protocol("0", [
 assert rc == 0
 assert [r.get("error", {}).get("code") for r in responses[:2]] == [-32700, -32600]
 assert responses[2]["result"]["protocolVersion"] == "2025-11-25"
-assert [t["name"] for t in responses[3]["result"]["tools"]] == ["workspace", "status", "diagnostics", "editor_analysis"]
+assert [t["name"] for t in responses[3]["result"]["tools"]] == ["workspace", "status", "diagnostics", "state_proofs", "editor_analysis"]
 assert responses[4]["id"] == "id"
 assert responses[5]["error"]["code"] == responses[6]["error"]["code"] == -32602
 assert responses[7]["result"]["isError"]
@@ -65,7 +65,7 @@ else:
             async with ClientSession(read_stream, write_stream) as client:
                 await client.initialize()
                 listed = await client.list_tools()
-                assert {tool.name for tool in listed.tools} == {"workspace", "status", "diagnostics", "editor_analysis"}
+                assert {tool.name for tool in listed.tools} == {"workspace", "status", "diagnostics", "state_proofs", "editor_analysis"}
                 result = await client.call_tool("workspace", {})
                 assert result.isError
     anyio.run(protocol_sdk)
@@ -220,7 +220,7 @@ with tempfile.TemporaryDirectory() as directory:
                     async with ClientSession(read_stream, write_stream) as client:
                         await client.initialize()
                         listed = await client.list_tools()
-                        assert {tool.name for tool in listed.tools} == {"workspace", "status", "diagnostics", "editor_analysis"}
+                        assert {tool.name for tool in listed.tools} == {"workspace", "status", "diagnostics", "state_proofs", "editor_analysis"}
                         result = await client.call_tool("workspace", {})
                         assert not result.isError and json.loads(result.content[0].text)["workspace"] == identity
             anyio.run(sdk)

@@ -729,6 +729,13 @@ public:
         return !p.pending && !p.cancelled && !p.run_external_tools && std::to_string(p.revision) == revision &&
             result && result->external_work_deferred;
     }
+    std::string state_proofs(std::string_view target, std::string_view revision) {
+        auto& p = *projects.at(std::string(target));
+        poll(p, true);
+        if (p.pending || p.cancelled || std::to_string(p.revision) != revision) return {};
+        const auto* result = p.last_build ? &*p.last_build : p.checked ? &*p.checked : nullptr;
+        return result ? result->state_proofs : std::string{};
+    }
     std::string build_diagnostics(std::string_view target, std::string_view revision) {
         auto& p = *projects.at(std::string(target));
         poll(p, true);
@@ -874,6 +881,7 @@ public:
                     debug_setting = true;
                     settings.target.debug = f[i] == "true"; continue;
                 }
+                if (f[i] == "--state-proofs") { settings.state_proofs = true; continue; }
                 if (f[i] == "--tests") {
                     if (++i >= f.size() || (f[i] != "true" && f[i] != "false") || settings.tests.has_value())
                         throw std::runtime_error("expected one Boolean tests setting");
@@ -1171,6 +1179,7 @@ void Coordinator::update_editor_document(std::string_view target, const std::fil
 }
 std::map<std::string, std::string> Coordinator::ready_build_revisions() const { return impl->ready_build_revisions(); }
 bool Coordinator::external_work_pending(std::string_view target, std::string_view revision) const { return impl->external_work_pending(target, revision); }
+std::string Coordinator::state_proofs(std::string_view target, std::string_view revision) { return impl->state_proofs(target, revision); }
 std::string Coordinator::build_diagnostics(std::string_view target, std::string_view revision) { return impl->build_diagnostics(target, revision); }
 std::shared_ptr<const std::string> Coordinator::read_input(std::string_view target, const std::filesystem::path& path, bool disk_only) const { return impl->read_input(target, path, disk_only); }
 std::unique_ptr<CompilationSession> Coordinator::editor_session(std::string_view target) const { return impl->editor_session(target); }
