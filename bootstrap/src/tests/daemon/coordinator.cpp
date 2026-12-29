@@ -137,15 +137,21 @@ TEST_CASE("Configured generator executable runs only when explicitly requested")
     fixture.write("payload.blob", "7");
     // Unique executable name, not a built-in or allowlisted frontend. It
     // deliberately fails after recording actual process execution.
-    fixture.write("arbitrary-generator", "#!/bin/sh\nprintf x >> '" + fixture.path("invocations") + "'\nexit 42\n");
-    std::filesystem::permissions(fixture.root / "arbitrary-generator",
-        std::filesystem::perms::owner_exec | std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
     Coordinator coordinator(&observer, fixture.root, {}, {}, {}, false);
     REQUIRE(request(coordinator, {"open-target", "p", "executable", fixture.path("main.cb"),
         "--frontend", ".c", "cc", "--interface-generator", ".blob", fixture.path("arbitrary-generator")}).fields[0] == "0");
     settle(coordinator);
     REQUIRE_FALSE(std::filesystem::exists(fixture.root / "invocations"));
     auto checked = request(coordinator, {"check-result", "p"});
+    REQUIRE(request(coordinator, {"queue-check", "p"}).fields[2] == "pending");
+    settle(coordinator);
+    REQUIRE(request(coordinator, {"check-result", "p"}).fields[3].find("configured interface tool not found") != std::string::npos);
+
+    // Installing the generator changes no source or manifest. Another
+    // explicit check must discover it rather than cache the missing-tool error.
+    fixture.write("arbitrary-generator", "#!/bin/sh\nprintf x >> '" + fixture.path("invocations") + "'\nexit 42\n");
+    std::filesystem::permissions(fixture.root / "arbitrary-generator",
+        std::filesystem::perms::owner_exec | std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
     REQUIRE(request(coordinator, {"queue-check", "p"}).fields[2] == "pending");
     settle(coordinator);
     REQUIRE(std::filesystem::file_size(fixture.root / "invocations") == 1);
