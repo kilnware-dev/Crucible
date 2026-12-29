@@ -14,7 +14,8 @@ namespace driver::daemon {
 
 int serve(ArtifactEmitter emitter, const std::filesystem::path& installed_provider) {
     Listener listener;
-    Coordinator coordinator(emitter, listener.artifact_directory(), installed_provider);
+    Coordinator coordinator(emitter, listener.artifact_directory(), installed_provider,
+        {core::DiagnosticFormat::json}, [] {});
     std::cout<<"Crucible daemon ready (foreground). Stop with 'Crucible daemon stop'.\n"<<std::flush;
     struct PendingRequest {
         Connection connection;

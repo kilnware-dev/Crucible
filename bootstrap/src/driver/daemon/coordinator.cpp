@@ -1,5 +1,6 @@
 #include "driver/daemon/executable_generations.hpp"
 #include "driver/daemon/detail.hpp"
+#include "driver/daemon/file_notifications.hpp"
 #include "backend/llvm/native_cache.hpp"
 #include "driver/session/semantic_graph.hpp"
 #include "driver/session/static_test_image.hpp"
@@ -65,6 +66,8 @@ struct Project {
     std::vector<DocumentSnapshot> watched;
     std::map<std::filesystem::path, FileStamp> disk_stamps;
     Clock::time_point last_full_poll{};
+    std::shared_ptr<FileNotifications::Subscription> disk_watch;
+    std::uint64_t watch_notifications{}, watch_reconciliations{}, watch_recovery_scans{};
     std::filesystem::path last_good;
     std::uint64_t last_good_revision{};
     std::uint64_t validation_count{};
@@ -100,6 +103,7 @@ class Coordinator::Impl {
     bool incremental_native;
     core::DiagnosticOptions diagnostic_options;
     std::function<void()> wake;
+    FileNotifications notifications;
     std::function<void(std::string_view, CompilationStage)> foreground_progress;
     std::unique_ptr<BuildJob> job;
     std::mutex interrupt_mutex;
@@ -171,7 +175,7 @@ class Coordinator::Impl {
             // Saving the exact bytes that were explicitly built makes that
             // artifact a saved-disk product without recompilation.
             if (auto inputs = workspace_inputs::disk_equivalent(p.watched)) {
-                p.watched = std::move(*inputs); p.editing_snapshot = false;
+                p.watched = std::move(*inputs); p.disk_watch.reset(); p.editing_snapshot = false;
             }
         }
         if (p.blocked || editing != p.editing_snapshot ||
@@ -193,29 +197,58 @@ class Coordinator::Impl {
             if (overlay.kind == Overlay::Kind::deleted) p.session.remove_document(path);
         }
     }
+    void subscribe_disk(Project& p) {
+        std::vector<FileNotifications::Input> inputs;
+        inputs.reserve(p.watched.size() + 1);
+        inputs.push_back({p.settings.entry, false});
+        for (const auto& input : p.watched)
+            if (input.origin != DocumentOrigin::editor && input.origin != DocumentOrigin::deleted)
+                inputs.push_back({input.path, input.origin == DocumentOrigin::directory});
+        // Install before checking bytes. Events during reconciliation stay
+        // pending on the replacement subscription.
+        p.disk_watch = notifications.subscribe(inputs);
+        notifications.prune();
+    }
     void poll(Project& p, bool exact = false) {
         if (!p.pending) {
-            std::map<std::filesystem::path, FileStamp> stamps;
-            for (const auto& input : p.watched)
-                if (input.origin != DocumentOrigin::editor && input.origin != DocumentOrigin::deleted)
-                    stamps.emplace(input.path, file_stamp(input.path));
             const auto now = Clock::now();
-            if (exact || stamps != p.disk_stamps || now - p.last_full_poll >= 500ms) {
-                if (!current_inputs(p.watched)) {
-                    const bool source_edit = workspace_builds && std::any_of(p.watched.begin(), p.watched.end(), [&](const auto& input) {
-                        if (input.origin == DocumentOrigin::editor || input.origin == DocumentOrigin::deleted) return false;
-                        const bool product = workspace_inputs::project_product(p.settings, input.path);
-                        return !product && !current_inputs({input});
-                    });
-                    dirty(p, source_edit); return;
-                }
-                p.disk_stamps = std::move(stamps);
-                p.last_full_poll = now;
+            if (!p.disk_watch) { subscribe_disk(p); exact = true; }
+            const bool changed = p.disk_watch->consume();
+            if (changed) {
+                ++p.watch_notifications;
+                if (p.disk_watch->refresh_required()) subscribe_disk(p);
+                exact = true;
             }
-        }
-        else if (p.pending && job && job->snapshot->revision == p.revision) {
-            // Metadata only requests early cancellation; exact captured bytes
-            // are still checked before publishing the finished pass.
+            // Normal idle state performs no disk I/O. Only a failed native
+            // watch falls back to the original metadata/content reconciliation.
+            if (!p.disk_watch->reliable.load(std::memory_order_acquire)) {
+                ++p.watch_recovery_scans;
+                std::map<std::filesystem::path, FileStamp> stamps;
+                for (const auto& input : p.watched)
+                    if (input.origin != DocumentOrigin::editor && input.origin != DocumentOrigin::deleted)
+                        stamps.emplace(input.path, file_stamp(input.path));
+                if (stamps != p.disk_stamps || now - p.last_full_poll >= 500ms) exact = true;
+                p.disk_stamps = std::move(stamps);
+                if (exact && wake && now - p.last_full_poll >= 500ms) subscribe_disk(p);
+            }
+            if (!exact) return;
+            p.last_full_poll = now;
+            ++p.watch_reconciliations;
+            if (!current_inputs(p.watched)) {
+                const bool source_edit = workspace_builds && std::any_of(p.watched.begin(), p.watched.end(), [&](const auto& input) {
+                    if (input.origin == DocumentOrigin::editor || input.origin == DocumentOrigin::deleted) return false;
+                    return !workspace_inputs::project_product(p.settings, input.path) && !current_inputs({input});
+                });
+                dirty(p, source_edit);
+            }
+        } else if (job && job->snapshot->revision == p.revision) {
+            if (!p.disk_watch) subscribe_disk(p);
+            const bool changed = p.disk_watch->consume();
+            if (changed) ++p.watch_notifications;
+            if (changed && p.disk_watch->refresh_required()) subscribe_disk(p);
+            if (!changed && p.disk_watch->reliable.load(std::memory_order_acquire) && !exact) return;
+            // A notification only requests early cancellation; the exact
+            // captured bytes are checked again before publication.
             for (const auto& [path, stamp] : job->disk_stamps) {
                 if (file_stamp(path) != stamp) { dirty(p); break; }
             }
@@ -229,7 +262,7 @@ class Coordinator::Impl {
             .validation_target = p.kind, .progress = progress, .run_external_tools = p.run_external_tools});
         if (result.timings.lexical_cache_cleared) ++p.lexical_cache_clears;
         if (stop.stop_requested() || result.status == CompilationStatus::cancelled) return false;
-        p.watched = result.inputs;
+        p.watched = result.inputs; p.disk_watch.reset();
         if (!current_inputs(p.watched)) {
             return false;
         }
@@ -268,7 +301,7 @@ class Coordinator::Impl {
         if (stop.stop_requested() || result.status == CompilationStatus::cancelled) return false;
         // A single captured input graph drives validation and emission.
         // Never publish if it changed while the compiler was running.
-        p.watched = result.inputs;
+        p.watched = result.inputs; p.disk_watch.reset();
         if (!current_inputs(p.watched)) return false;
         if (result.status == CompilationStatus::success &&
             (!result.artifact || !std::filesystem::is_regular_file(candidate))) {
@@ -311,9 +344,10 @@ class Coordinator::Impl {
             }
         };
     }
-    void start_job(const std::string& name, const Project& p) {
+    void start_job(const std::string& name, Project& p) {
         auto work = std::make_unique<BuildJob>();
         work->target = name;
+        if (!p.disk_watch) subscribe_disk(p);
         const auto watch_disk = [&](const std::filesystem::path& path) {
             auto overlay = p.overlays.find(path);
             if ((workspace_builds && !p.editing_snapshot) || overlay == p.overlays.end() || overlay->second.kind == Overlay::Kind::closed)
@@ -403,6 +437,7 @@ class Coordinator::Impl {
             return;
         }
         p.watched = std::move(snapshot.watched);
+        p.disk_watch.reset();
         p.last_full_poll = {};
         p.disk_stamps.clear();
         p.checked = std::move(snapshot.checked);
@@ -446,6 +481,10 @@ class Coordinator::Impl {
               << " artifact_requests=" << p.artifact_requests
               << " artifact_cache_hits=" << p.artifact_cache_hits
               << " lexical_cache_clears=" << p.lexical_cache_clears << '\n';
+        stats << "file_watch=" << (p.disk_watch && p.disk_watch->reliable.load(std::memory_order_acquire) ? "native" : "recovery")
+              << " watch_notifications=" << p.watch_notifications
+              << " watch_reconciliations=" << p.watch_reconciliations
+              << " watch_recovery_scans=" << p.watch_recovery_scans << '\n';
         stats << "Current revision: " << p.revision << " (" << state << ")\n";
         if (p.last_timings) {
             stats << "Last completed pass" << (p.timings_revision != p.revision || p.pending || p.cancelled ? " (stale)" : "") << ":\n";
@@ -469,7 +508,7 @@ public:
         : emitter(emitter), root(std::move(root)), installed_provider(std::move(installed)),
           automatic_builds(automatic_builds), workspace_builds(workspace_builds),
           incremental_native(workspace_builds && incremental_native && emitter == &backend::compile),
-          diagnostic_options(options), wake(std::move(wake)),
+          diagnostic_options(options), wake(std::move(wake)), notifications(this->wake),
           foreground_progress(std::move(foreground_progress)) {}
     bool shutdown()const{return stopped;}
     bool idle() const { return !job; }
@@ -555,7 +594,7 @@ public:
             if (p.editing_snapshot) {
                 if (!p.pending && p.last_build && p.last_build->status == CompilationStatus::success && !any_unsaved(p)) {
                     if (auto inputs = workspace_inputs::disk_equivalent(p.watched)) {
-                        p.watched = std::move(*inputs); p.editing_snapshot = false;
+                        p.watched = std::move(*inputs); p.disk_watch.reset(); p.editing_snapshot = false;
                         continue;
                     }
                 }
@@ -597,7 +636,7 @@ public:
             p.watched.clear();
             p.watched.push_back(workspace_inputs::disk_snapshot({p.settings.entry, DocumentOrigin::missing, {}}));
         }
-        p.disk_stamps.clear(); p.last_full_poll = {};
+        p.disk_stamps.clear(); p.last_full_poll = {}; p.disk_watch.reset();
     }
     void unblock_build(std::string_view target) {
         auto found = projects.find(std::string(target));
@@ -669,7 +708,7 @@ public:
             p.last_build = std::move(result);
             p.last_good = candidate; p.last_good_revision = p.revision;
             p.pending = false; p.cancelled = false; p.check_only = false; p.editing_snapshot = false; p.saved_request = false;
-            p.disk_stamps.clear(); p.last_full_poll = {};
+            p.disk_stamps.clear(); p.last_full_poll = {}; p.disk_watch.reset();
             ++p.artifact_cache_hits;
             cleanup.path.clear();
             return true;
@@ -892,7 +931,7 @@ public:
         auto found = projects.find(id);
         if (found == projects.end())throw std::runtime_error("unknown project");
         auto& p = *found->second;
-        if (!editor) poll(p);
+        if (!editor) poll(p, !workspace_builds && (command == "status" || command == "stats"));
         if (command == "status" || command == "stats") { size_is(m, 2); return describe(m.id, p, p.last_build.has_value()); }
         if (command == "artifact") { size_is(m, 2); poll(p, true); return describe(m.id, p, true); }
         if (command == "static-test-image" && !editor) {
@@ -992,7 +1031,7 @@ public:
         }
         if (f.size()<3)throw std::runtime_error("mutation requires the current project revision");
         if (!editor) expect_revision(p, f[2]);
-        if (command == "close") { size_is(m, 3); stop_job(p); projects.erase(found); return {m.id, {"0", "0", "closed", "", "", "", "0", ""}}; }
+        if (command == "close") { size_is(m, 3); stop_job(p); projects.erase(found); notifications.prune(); return {m.id, {"0", "0", "closed", "", "", "", "0", ""}}; }
         if (command == "cancel") {
             size_is(m, 3); stop_job(p); p.pending = false; p.cancelled = true; p.checked.reset(); p.last_build.reset();
             // Cancel this queued revision, not future changes. Keep a fresh
@@ -1008,7 +1047,7 @@ public:
                 input.origin = bytes ? DocumentOrigin::disk:DocumentOrigin::missing;
                 input.contents = bytes ? std::make_shared<const std::string>(std::move(*bytes)):nullptr;
             }
-            p.last_full_poll = {}; p.disk_stamps.clear();
+            p.last_full_poll = {}; p.disk_stamps.clear(); p.disk_watch.reset();
             auto reply = describe(m.id, p); reply.fields[0] = "0"; return reply;
         }
         if (command == "update" || command == "delete" || command == "close-document") {
@@ -1056,6 +1095,7 @@ public:
                         input.origin = overlay.kind == Overlay::Kind::editor ? DocumentOrigin::editor :
                             overlay.kind == Overlay::Kind::deleted ? DocumentOrigin::deleted :
                             bytes ? DocumentOrigin::disk : DocumentOrigin::missing;
+                        p.disk_watch.reset();
                         changed = false;
                     }
                     break;
@@ -1079,7 +1119,7 @@ public:
             p.session.open_project(settings); p.settings = std::move(settings);
             p.cache = std::make_shared<BuildCache>();
             if (incremental_native) p.cache->native = std::make_shared<backend::NativeBuildCache>();
-            p.watched.clear(); p.disk_stamps.clear();
+            p.watched.clear(); p.disk_stamps.clear(); p.disk_watch.reset();
             if (!workspace_builds) for (const auto& [path, overlay]:p.overlays) {
                 if (overlay.kind == Overlay::Kind::editor)p.session.update_document(path, overlay.contents);
                 if (overlay.kind == Overlay::Kind::deleted)p.session.remove_document(path);
