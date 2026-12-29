@@ -404,14 +404,24 @@ int dispatch(int argc, char** argv, ArtifactEmitter emitter) {
 #endif
     if (argc == 4 && std::string_view(argv[1]) == "--mcp" && std::string_view(argv[2]) == "--workspace")
         return run_mcp_proxy(argv[3]);
-    const bool enable_mcp = argc == 3 && std::string_view(argv[1]) == "--enable-mcp";
-    const bool editor = argc == 3 && std::string_view(argv[1]) == "--editor";
-    const bool plain = (argc == 2 || argc == 3) && std::string_view(argv[1]) == "--plain";
     const bool batch = argc == 5 && std::string_view(argv[1]) == "--batch";
     const bool worker = argc == 2 && std::string_view(argv[1]) == "--batch-worker";
     const auto usage = [] { print_usage(std::cerr); };
-    if (!batch && !worker && !enable_mcp && !editor && !plain && (argc > 2 || (argc == 2 && argv[1][0] == '-'))) {
-        usage(); return 2;
+    bool enable_mcp = false, editor = false, plain = false, no_lsp = false;
+    int manifest_index = batch ? 3 : 0;
+    if (!batch && !worker) {
+        for (int i = 1; i < argc; ++i) {
+            const std::string_view arg(argv[i]);
+            if (arg == "--plain" && !plain) plain = true;
+            else if (arg == "--no-lsp" && !no_lsp) no_lsp = true;
+            else if (arg == "--enable-mcp" && !enable_mcp) enable_mcp = true;
+            else if (arg == "--editor" && !editor) editor = true;
+            else if (!arg.starts_with('-') && !manifest_index) manifest_index = i;
+            else { usage(); return 2; }
+        }
+        if ((enable_mcp && !manifest_index) || (editor && (!manifest_index || no_lsp || enable_mcp || plain))) {
+            usage(); return 2;
+        }
     }
     const std::string_view operation = batch ? std::string_view(argv[2]) : std::string_view{};
     if (batch && operation != "build" && operation != "check") { usage(); return 2; }
@@ -429,8 +439,7 @@ int dispatch(int argc, char** argv, ArtifactEmitter emitter) {
         if (worker) return batch_worker(emitter, installed);
         auto manifest_path = std::filesystem::current_path() / "cinnabar.yaml";
         std::string target;
-        if ((argc == 2 && !plain) || batch || enable_mcp || editor || (plain && argc == 3)) {
-            const int manifest_index = batch ? 3 : (enable_mcp || editor || plain) ? 2 : 1;
+        if (manifest_index) {
 #ifdef _WIN32
             int count{};
             auto args = CommandLineToArgvW(GetCommandLineW(), &count);
@@ -447,7 +456,7 @@ int dispatch(int argc, char** argv, ArtifactEmitter emitter) {
             }
         }
         if (batch && target.empty()) { usage(); return 2; }
-        return shell(manifest_path, emitter, installed, operation, target, enable_mcp, !editor, nullptr, plain);
+        return shell(manifest_path, emitter, installed, operation, target, enable_mcp, !editor, nullptr, plain, !no_lsp);
     } catch (const std::exception& e) { std::cerr << "Crucible manifest: " << e.what() << '\n'; return 2; }
 
 }

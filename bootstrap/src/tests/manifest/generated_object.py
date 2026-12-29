@@ -8,6 +8,7 @@ import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[4] / "tests"))
 from process_runner import run_process
+from shell_runner import Shell
 
 compiler = pathlib.Path(sys.argv[1]).resolve()
 fixture = pathlib.Path(__file__).with_name("generator_object.c")
@@ -81,6 +82,11 @@ with tempfile.TemporaryDirectory(prefix="crucible-generated-object-") as tempora
         'if (actual() != 9) raise test_failure(); }', encoding="utf-8")
     command(root, "check", 0, "library")
     command(root, "build", 0, "library")
+    with Shell([str(compiler), "--plain", "--no-lsp", str(manifest)], cwd=root, timeout=30) as shell:
+        checked = shell.command("check library")
+        assert b"PASS embedded" in checked and b"Check passed" in checked, checked
+        result = shell.finish()
+        assert result.returncode == 0 and b"LSP endpoint:" not in result.stdout, result
     published = root / ".build/debug"
     binary = published / ("library.dll" if os.name == "nt" else "library.so")
     descriptor = published / "library.cbi"
@@ -91,8 +97,10 @@ with tempfile.TemporaryDirectory(prefix="crucible-generated-object-") as tempora
     assert not list(published.glob("generated_*"))
     standalone_library = standalone / binary.name
     shutil.copyfile(binary, standalone_library)
-    result = run_process([str(compiler), "--library-test-child", str(standalone_library)],
-                         cwd=standalone, timeout=30, capture_output=True)
+    child = [str(compiler), "--library-test-child", str(standalone_library)]
+    if os.name != "nt":
+        child.append(str(standalone))
+    result = run_process(child, cwd=standalone, timeout=30, capture_output=True)
     assert result.returncode == 0 and b"PASS embedded" in result.stdout, (result.stdout, result.stderr)
     # The generated data symbol must not be a public DLL or ELF dynamic export.
     spelling = str(payload.resolve()).encode("utf-8")
