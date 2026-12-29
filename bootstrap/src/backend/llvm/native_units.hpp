@@ -305,14 +305,18 @@ struct NativeUnitPlan {
 inline std::optional<NativeUnitPlan> plan_native_units(
     llvm::Module& module, std::stop_token stop = {}, bool import_small_leaves = true,
     const NativeDependencyScan* previous = nullptr,
-    const std::unordered_set<const llvm::GlobalValue*>& dirty = {}, bool expand_meta_inline = false) {
+    const std::unordered_set<const llvm::GlobalValue*>& dirty = {}, bool expand_meta_inline = false, std::string* fallback = nullptr) {
+    const auto unsupported = [&](std::string reason) -> std::optional<NativeUnitPlan> {
+        if (fallback) *fallback = std::move(reason);
+        return std::nullopt;
+    };
     // This partitioner is exclusively for the host executable link. Strong
     // definitions in a main ELF or PE executable bind locally; DLL imports,
     // semantic interposition, unusual visibility and other formats are not
     // covered by that policy.
     const llvm::Triple triple(module.getTargetTriple());
     if (!(triple.isOSLinux() && triple.isOSBinFormatELF()) &&
-        !(triple.isOSWindows() && triple.isOSBinFormatCOFF())) return std::nullopt;
+        !(triple.isOSWindows() && triple.isOSBinFormatCOFF())) return unsupported("unsupported object format");
     // O0 debug metadata is kept in file-local shards, including LLVM's
     // compile-unit, source-location and local-variable records. Optimized
     // debug, unusual metadata, and other unsupported module-wide constructs
@@ -321,12 +325,12 @@ inline std::optional<NativeUnitPlan> plan_native_units(
     if (stop.stop_requested() || !module.alias_empty() || !module.ifunc_empty() ||
         !module.getModuleInlineAsm().empty() || (debug_module && (import_small_leaves || expand_meta_inline)) ||
         module.getSemanticInterposition())
-        return std::nullopt;
+        return unsupported("unsupported module-wide state or debug configuration");
 
     for (const auto& metadata : module.named_metadata())
         if (metadata.getName() != "llvm.module.flags" && metadata.getName() != "llvm.ident" &&
             !(debug_module && metadata.getName() == "llvm.dbg.cu"))
-            return std::nullopt;
+            return unsupported("unsupported named metadata: " + metadata.getName().str());
 
     // Restore every temporary symbol rewrite on all exits. The plan is
     // exclusively held while querying/printing/materializing this revision.
@@ -342,14 +346,14 @@ inline std::optional<NativeUnitPlan> plan_native_units(
         if (stop.stop_requested()) return std::nullopt;
         canonical_order.emplace(&global, canonical_order.size());
         if (global.isUsedByMetadata() || global.getName().starts_with("__cinnabar_native_unit_local_"))
-            return std::nullopt;
+            return unsupported("metadata reference or reserved symbol: " + global.getName().str());
         if (const auto* object = llvm::dyn_cast<llvm::GlobalObject>(&global); object && object->hasMetadata()) {
-            if (!debug_module || !llvm::isa<llvm::Function>(object)) return std::nullopt;
+            if (!debug_module || !llvm::isa<llvm::Function>(object)) return unsupported("unsupported global metadata: " + global.getName().str());
             llvm::SmallVector<std::pair<unsigned, llvm::MDNode*>, 4> metadata;
             object->getAllMetadata(metadata);
             if (std::any_of(metadata.begin(), metadata.end(), [](const auto& item) {
                     return item.first != llvm::LLVMContext::MD_dbg;
-                })) return std::nullopt;
+                })) return unsupported("unsupported function metadata: " + global.getName().str());
         }
         // The current Cinnabar executable lowering does not attach these
         // special function operands. Their cross-unit semantics need a
@@ -357,16 +361,21 @@ inline std::optional<NativeUnitPlan> plan_native_units(
         if (const auto* function = llvm::dyn_cast<llvm::Function>(&global);
             function && (function->hasPersonalityFn() || function->hasPrefixData() ||
                 function->hasPrologueData() || function->hasGC()))
-            return std::nullopt;
+            return unsupported("unsupported function ABI state: " + global.getName().str());
         if (global.isDeclaration()) continue;
         if (!global.hasName() || global.hasComdat() || global.hasPartition() || global.hasSection() ||
             global.hasDLLImportStorageClass() || global.hasDLLExportStorageClass() ||
-            global.hasProtectedVisibility()) return std::nullopt;
-        if (!(global.hasLocalLinkage() || global.hasExternalLinkage() ||
+            global.hasProtectedVisibility()) return unsupported("unsupported definition attributes: " + global.getName().str());
+        // CBI meta-inline definitions are available_externally: their bodies
+        // are legal to clone for inlining, but the callable symbol remains
+        // owned by the producing archive. Never promote them to a definition.
+        const bool imported_body = global.hasAvailableExternallyLinkage() &&
+            llvm::isa<llvm::Function>(global);
+        if (!(global.hasLocalLinkage() || global.hasExternalLinkage() || imported_body ||
             (global.hasAppendingLinkage() && native_unit_appending(global.getName()))))
-            return std::nullopt;
-        // Never apply this assumption to an unresolved declaration. Only
-        // actual strong definitions in this executable may be body-imported.
+            return unsupported("unsupported linkage: " + global.getName().str());
+        // Do not change the binding of an unresolved declaration or an
+        // available_externally body: its native definition lives elsewhere.
         if (global.hasExternalLinkage() && !global.isDSOLocal()) {
             plan.record(global);
             global.setDSOLocal(true);
@@ -388,7 +397,7 @@ inline std::optional<NativeUnitPlan> plan_native_units(
         if (!dependencies) {
             auto record = std::make_shared<NativeDefinitionDependencies>();
             if (!native_unit_references(global, [&](Global value) { record->references.push_back(value); }))
-                return std::nullopt;
+                return unsupported("unsupported operand in " + global.getName().str());
             if (const auto* function = llvm::dyn_cast<llvm::Function>(&global);
                 (import_small_leaves || expand_meta_inline) && function) {
                 record->leaf = import_small_leaves && record->references.empty() && native_unit_leaf(*function);
@@ -418,8 +427,8 @@ inline std::optional<NativeUnitPlan> plan_native_units(
             const auto target = owners.find(ref);
             if (target == owners.end() || target->second == owners.at(global)) continue;
             if (const auto* storage = llvm::dyn_cast<llvm::GlobalVariable>(ref);
-                storage && storage->isThreadLocal()) return std::nullopt;
-            if (ref->hasAppendingLinkage()) return std::nullopt;
+                storage && storage->isThreadLocal()) return unsupported("cross-unit TLS reference: " + ref->getName().str());
+            if (ref->hasAppendingLinkage()) return unsupported("cross-unit appending reference: " + ref->getName().str());
             if (ref->hasLocalLinkage()) promote.insert(ref);
         }
 
@@ -430,7 +439,8 @@ inline std::optional<NativeUnitPlan> plan_native_units(
             function->hasFnAttribute(llvm::Attribute::AlwaysInline);
     };
 
-    // The owner retains one callable definition. Import mandatory nonrecursive
+    // The owner retains one callable definition, except for available_externally
+    // bodies whose callable definition is in a linked library. Import mandatory nonrecursive
     // meta-inline bodies transitively wherever they are directly called;
     // ordinary calls still use their stable native symbol. Optional small
     // leaves remain independent O2 imports, not a language requirement.
@@ -459,8 +469,8 @@ inline std::optional<NativeUnitPlan> plan_native_units(
                 const auto target = owners.find(ref);
                 if (target == owners.end() || target->second == bucket) continue;
                 if (const auto* storage = llvm::dyn_cast<llvm::GlobalVariable>(ref);
-                    storage && storage->isThreadLocal()) return std::nullopt;
-                if (ref->hasAppendingLinkage()) return std::nullopt;
+                    storage && storage->isThreadLocal()) return unsupported("cross-unit TLS reference: " + ref->getName().str());
+                if (ref->hasAppendingLinkage()) return unsupported("cross-unit appending reference: " + ref->getName().str());
                 if (ref->hasLocalLinkage()) promote.insert(ref);
             }
     }
@@ -471,9 +481,9 @@ inline std::optional<NativeUnitPlan> plan_native_units(
             // rebuilding its debugger linkage identity. Fall back instead.
             if (debug_module)
                 if (const auto* function = llvm::dyn_cast<llvm::Function>(&global); function && function->getSubprogram())
-                    return std::nullopt;
+                    return unsupported("cross-unit debug symbol: " + global.getName().str());
             const auto name = native_unit_local_name(global.getName());
-            if (canonical->getNamedValue(name)) return std::nullopt;
+            if (canonical->getNamedValue(name)) return unsupported("promoted native symbol collision: " + name);
             plan.record(global);
             global.setName(name);
             global.setLinkage(llvm::GlobalValue::ExternalLinkage);
@@ -510,7 +520,7 @@ inline std::optional<NativeUnitPlan> plan_native_units(
         parts.push_back({module.getModuleIdentifier() + ".unit." + std::to_string(bucket),
             std::move(ordered), std::move(definitions), std::move(imports[bucket]), std::move(required_inline)});
     }
-    if (parts.empty()) return std::nullopt;
+    if (parts.empty()) return unsupported("no native definitions");
     plan.units = std::move(parts);
     return plan;
 }

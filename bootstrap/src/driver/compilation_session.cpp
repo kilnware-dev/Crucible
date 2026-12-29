@@ -85,8 +85,8 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     // A published editor index owns its previous source/token interner. Never
     // mutate it from another revision. Otherwise reclaim only at policy limits.
     const bool retain_semantics = request.semantic_cache && request.artifact == backend::ArtifactKind::executable &&
-        !request.semantic_highlighting && !project->target.debug && project->tests != true &&
-        project->frontends.empty() && project->interface_generators.empty() && !project->editor_only;
+        !request.semantic_highlighting && !project->target.debug &&
+        project->frontends.empty() && !project->editor_only;
     auto cached_names = retain_semantics ? request.semantic_cache->identifiers() : nullptr;
     if (cached_names) identifiers = cached_names;
     if ((!cached_names && identifiers.use_count() > 1) || identifiers->storage_bytes() > project->interner_byte_limit ||
@@ -432,6 +432,34 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         if (attempt) replay.emplace(std::move(*attempt));
         if (!replay && cached_names) ++phase_timings.semantic_replay_fallbacks;
     }
+    if (replay && native_test_target) {
+        // Test discovery is a query over the certified declaration frontier.
+        // Recreate current source locations; the adapter IDs and typed
+        // failure alternatives were created during the accepted full pass.
+        auto fresh = discover_native_tests(replay->program, context, sources, interner);
+        const auto* previous = request.semantic_cache->native_tests();
+        bool exact = fresh && previous && fresh->size() == previous->size();
+        if (exact) {
+            for (usize i = 0; i < fresh->size(); ++i) {
+                auto& current = (*fresh)[i];
+                const auto& old = (*previous)[i];
+                if (current.function != old.function || current.name != old.name ||
+                    (old.status_function && !replay->program.find(old.status_function))) {
+                    exact = false;
+                    break;
+                }
+                current.status_function = old.status_function;
+                current.raised_types = old.raised_types;
+            }
+        }
+        if (exact) native_tests = std::move(*fresh);
+        else {
+            // No partial result may alter which tests are run. Reconstruct
+            // the entire ordinary semantic graph if discovery disagrees.
+            replay.reset();
+            ++phase_timings.semantic_replay_fallbacks;
+        }
+    }
     core::Result<intermediate::Program> program = replay ?
         core::Result<intermediate::Program>(std::move(replay->program)) :
         lowerer.lower(request.cancellation, retain_root, finalize);
@@ -527,6 +555,12 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         }
         application_entry = *entry;
     }
+    // The test runner rewrites application entry symbols and appends its
+    // own functions. Keep the semantic snapshot before that rewrite, sharing
+    // immutable function blocks while the disposable emission copy changes.
+    std::optional<intermediate::Program> pre_test_program;
+    if (semantic_candidate && native_test_target) pre_test_program.emplace(*program);
+    const auto test_suffix = program->functions.size();
     if (native_test_target && (!search.editor_only || application_entry || !archive_provider.empty() ||
         validation_target != backend::ArtifactKind::executable)) {
         const bool static_library = validation_target == backend::ArtifactKind::static_library;
@@ -540,6 +574,12 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             diagnostics.errors.push_back(installed.error());
             return finish(CompilationStatus::diagnostics_error);
         }
+    }
+    if (pre_test_program && program->semantic_revision && program->semantic_revision->base) {
+        // Regenerated harness code may embed shifted source line strings.
+        // Include all its defined functions in the certified dirty set.
+        for (usize i = test_suffix; i < program->functions.size(); ++i)
+            if (!program->functions[i].external) program->semantic_revision->rebuilt.push_back(program->functions[i].id);
     }
     result.validated = !request.artifact || project->foreign_link.empty();
     if (!request.artifact) return finish(CompilationStatus::success);
@@ -587,6 +627,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     // Individual LLVM/LLD calls are not interruptible. The coordinator builds
     // into private storage and discards cancelled or superseded results.
     if (request.cancellation.stop_requested()) return finish(CompilationStatus::cancelled);
+    generated->bind_native_archives(*program);
     if (project->target.debug) capture_debug_sources(*program, sources, capture);
     report(CompilationStage::emitting_native);
     ++phase_timings.backend_passes;
@@ -618,20 +659,21 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     report(CompilationStage::finalizing);
     if (semantic_candidate && !request.cancellation.stop_requested()) {
         const auto started=std::chrono::steady_clock::now();
-        // This lane excludes debug information, external frontends, generated
-        // interfaces and test-entry rewriting, so only these link fields
-        // were augmented after semantic lowering.
-        program->native_objects=std::move(semantic_candidate->native_objects);
-        program->native_include_paths=std::move(semantic_candidate->native_include_paths);
-        program->native_links=std::move(semantic_candidate->native_links);
+        // Preserve the pre-test semantic program and stable logical links.
+        // Private generated archive copies and launcher functions are only
+        // products of the disposable emission pass, never cache identities.
+        auto& retained_program = pre_test_program ? *pre_test_program : *program;
+        retained_program.native_objects=std::move(semantic_candidate->native_objects);
+        retained_program.native_include_paths=std::move(semantic_candidate->native_include_paths);
+        retained_program.native_links=std::move(semantic_candidate->native_links);
         // The accepted frontend path leaves its AST untouched by replay
         // lowering (which owns a private candidate). Move it into the next
         // immutable AST snapshot instead of copying that aggregate again.
         if(frontend_accepted)retained_ast=RetainedAST::capture_moved(std::move(context),builder.indexed_environment(),frontend_revisions,std::move(frontend_roots));
         const auto& retained_context=frontend_accepted&&retained_ast?retained_ast->context:context;
-        auto retention=request.semantic_cache->publish(identifiers,std::move(*program),
+        auto retention=request.semantic_cache->publish(identifiers,std::move(retained_program),
             replay ? std::move(replay->instances) : std::move(instantiator),std::move(semantic_state),
-            retained_context,sources,std::move(semantic_inputs),std::move(retained_ast),replay?&*replay:nullptr);
+            retained_context,sources,std::move(semantic_inputs),std::move(retained_ast),replay?&*replay:nullptr,std::move(native_tests));
         phase_timings.ast_cache_bytes=retention.ast_bytes;
         phase_timings.semantic_cache_bytes=retention.bytes;
         phase_timings.semantic_cache_retained=retention.stored;

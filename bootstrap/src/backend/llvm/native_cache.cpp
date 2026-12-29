@@ -260,9 +260,12 @@ core::Result<bool> emit_native_units(NativeBuildCache& cache, llvm::Module& cano
     std::unordered_set<const llvm::GlobalValue*> dirty_values;
     if (direct) dirty_values.insert(revision->dirty.begin(), revision->dirty.end());
     auto plan = plan_native_units(canonical, stop, optimize,
-        direct ? &state.dependencies : nullptr, dirty_values, expand_meta_inline);
+        direct ? &state.dependencies : nullptr, dirty_values, expand_meta_inline, &timings.native_fallback);
     if (stop.stop_requested()) return std::unexpected(failure("compilation cancelled"));
-    if (!plan || plan->units.empty()) return false;
+    if (!plan || plan->units.empty()) {
+        if (timings.native_fallback.empty()) timings.native_fallback = "empty native unit plan";
+        return false;
+    }
     std::optional<NativeProjection> projection;
     if (!direct) projection = project_native_records(*plan->canonical,
         state.projection ? &*state.projection : nullptr, stop);
@@ -300,7 +303,10 @@ core::Result<bool> emit_native_units(NativeBuildCache& cache, llvm::Module& cano
                 dirty_definition = true;
             if (projection) {
                 auto record = projection->symbols.find(global->getName().str());
-                if (record == projection->symbols.end()) return false;
+                if (record == projection->symbols.end()) {
+                    timings.native_fallback = "missing projected symbol: " + global->getName().str();
+                    return false;
+                }
                 unit.records.push_back({role, role == NativeRecordRole::declaration ?
                     record->second.prototype : record->second.definition});
             }
@@ -325,7 +331,10 @@ core::Result<bool> emit_native_units(NativeBuildCache& cache, llvm::Module& cano
 
         ++materialized;
         auto part = description.clone(*plan->canonical);
-        if (!part || llvm::verifyModule(*part)) return false;
+        if (!part || llvm::verifyModule(*part)) {
+            timings.native_fallback = "invalid native unit: " + key;
+            return false;
+        }
         unit.bitcode = std::make_shared<const std::string>(canonical_bytes(*part));
         // Keep exact bitcode equality as an additional conservative hit path
         // when a context/record change affected more units than necessary or

@@ -13,10 +13,13 @@ struct GeneratedInterfaces {
 
     std::vector<Entry> entries;
     std::map<std::filesystem::path, std::shared_ptr<const std::string>> outputs;
+    // Stable logical CBI/archive identities are distinct from private, per-build native copies.
+    std::map<std::filesystem::path, std::filesystem::path> native_archives;
 
     // Output snapshots are temporary compiler products, not project inputs.
     frontend::library::Read reader(const frontend::library::Read& input) const;
     void bind_imports(frontend::SourceFileTable& sources) const;
+    void bind_native_archives(intermediate::Program& program) const;
     core::Result<void> bind_private_linkage(frontend::SourceFileTable& sources, intermediate::Program& program) const;
 };
 
