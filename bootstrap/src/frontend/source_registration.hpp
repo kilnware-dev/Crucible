@@ -25,7 +25,7 @@ bool declaration_visible_at(const SourceFileTable& sources, SourceSpan declarati
 struct VisibilityCandidate { SourceSpan declaration; bool exported{}, allow_forward{}; };
 std::vector<bool> declarations_visible_at(const SourceFileTable&, std::span<const VisibilityCandidate>, SourceSpan use);
 bool module_exposes(const SourceFileTable& sources, std::string_view name, SourceSpan declaration, bool exported);
-void restore_module_contexts(SourceFile& file);
+void restore_module_contexts(SourceFile& file, SourceFileTable* sources = nullptr);
 
 
 std::vector<SourceFile::ID> module_source_files(const SourceFileTable& sources, std::string_view name);

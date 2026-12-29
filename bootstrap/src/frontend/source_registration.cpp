@@ -102,6 +102,28 @@ static std::set<usize> inherited_export_imports(const SourceFile& file) {
     return imports;
 }
 
+static std::shared_ptr<const SourceFileTable::DirectiveSyntax> directive_syntax(SourceFileTable& sources,const SourceFile& file) {
+    if(sources.lexical_caches)if(auto* cached=sources.lexical_caches->find(file.canonical_path))
+        if(cached->final.matches(file.contents)&&cached->directives)return cached->directives;
+    auto syntax=std::make_shared<SourceFileTable::DirectiveSyntax>();
+    using K=Token::Kind;
+    for(usize i=0;i<file.tokens.size();++i) {
+        if(i%256==0)sources.check_cancelled();
+        const auto kind=file.tokens[i].kind;
+        if(kind==K::kw_include)syntax->includes.push_back(i);
+        if(kind==K::kw_import||kind==K::kw_export)syntax->import_starts.push_back(i);
+    }
+    const auto inherited=inherited_export_imports(file);
+    syntax->inherited_exports.assign(inherited.begin(),inherited.end());
+    if(sources.lexical_caches&&!sources.cancellation.stop_requested()) {
+        if(auto cached=sources.lexical_caches->take(file.canonical_path)) {
+            if(cached->final.matches(file.contents))cached->directives=syntax;
+            sources.lexical_caches->insert(file.canonical_path,std::move(*cached));
+        }
+    }
+    return syntax;
+}
+
 std::vector<std::filesystem::path> source_path_candidates(const SourceFile& containing, std::string_view spelling,
                                                           std::span<const std::filesystem::path> source_paths) {
     const std::filesystem::path requested{std::u8string(
@@ -163,14 +185,18 @@ const SourceFile::ModuleDefinition* symbol_context(const SourceFile& file, usize
 
 // Discover symbol-context boundaries from the same token stream used by the
 // parser. The parser subsequently validates the declaration grammar.
-void restore_module_contexts(SourceFile& file) {
+static std::shared_ptr<const SourceFileTable::ModuleSyntax> module_syntax(const SourceFile& file,SourceFileTable* sources) {
+    if(sources&&sources->lexical_caches)if(auto* cached=sources->lexical_caches->find(file.canonical_path))
+        if(cached->final.matches(file.contents)&&cached->modules)return cached->modules;
+    auto syntax=std::make_shared<SourceFileTable::ModuleSyntax>();
     using K = Token::Kind;
     std::vector<std::pair<usize, usize>> modules;
     usize depth = 0;
-    file.modules.clear();
+    auto& definitions=syntax->definitions;
     const auto& tokens = file.tokens;
     const auto spelling = [&](usize i) { return std::string(tokens.identifier_table().find(tokens[i].text)); };
     for (usize i = 0; i < tokens.size(); ++i) {
+        if(sources&&i%256==0)sources->check_cancelled();
         const auto kind = tokens[i].kind;
         if (kind == K::kw_module) {
             usize name = i + 1;
@@ -178,12 +204,12 @@ void restore_module_contexts(SourceFile& file) {
             if (name + 1 < tokens.size() && tokens[name].kind == K::identifier && tokens[name + 1].kind == K::punc_lbrace) {
                 auto full = spelling(name);
                 if (!modules.empty()) {
-                    auto& parent = file.modules[modules.back().first];
+                    auto& parent = definitions[modules.back().first];
                     full = parent.name + "::" + full;
                     parent.modules.push_back({full, tokens[i].offset, true});
                 }
-                file.modules.push_back({full, tokens[i].offset});
-                modules.emplace_back(file.modules.size() - 1, ++depth);
+                definitions.push_back({full, tokens[i].offset});
+                modules.emplace_back(definitions.size() - 1, ++depth);
                 i = name + 1;
                 continue;
             }
@@ -191,7 +217,7 @@ void restore_module_contexts(SourceFile& file) {
         if (kind == K::punc_lbrace) { ++depth; continue; }
         if (kind == K::punc_rbrace) {
             if (!modules.empty() && modules.back().second == depth) {
-                file.modules[modules.back().first].end = tokens[i].offset;
+                definitions[modules.back().first].end = tokens[i].offset;
                 modules.pop_back();
             }
             if (depth) --depth;
@@ -199,7 +225,18 @@ void restore_module_contexts(SourceFile& file) {
         }
 
     }
-    for (const auto& open : modules) file.modules[open.first].end = file.contents.size() + 1;
+    for (const auto& open : modules) definitions[open.first].end = file.contents.size() + 1;
+    if(sources&&sources->lexical_caches&&!sources->cancellation.stop_requested()) {
+        if(auto cached=sources->lexical_caches->take(file.canonical_path)) {
+            if(cached->final.matches(file.contents))cached->modules=syntax;
+            sources->lexical_caches->insert(file.canonical_path,std::move(*cached));
+        }
+    }
+    return syntax;
+}
+
+void restore_module_contexts(SourceFile& file,SourceFileTable* sources) {
+    file.modules=module_syntax(file,sources)->definitions;
     auto imports = std::move(file.imports);
     auto module_imports = std::move(file.module_imports);
     file.imports.clear();
@@ -514,11 +551,11 @@ void register_source_closure(SourceFileTable& sources, SourceFile::ID entry, std
         const SourceFile::ID file_id{static_cast<u32>(file_index + 1)};
         SourceFile& file = sources.get(file_id);
         file.directives.clear();
-        for (usize index = 0; index < file.tokens.size(); ++index) {
-            if (index % 256 == 0) sources.check_cancelled();
-            if (file.tokens[index].kind != Token::Kind::kw_include) {
-                continue;
-            }
+        const auto syntax=directive_syntax(sources,file);
+        usize skip=0;
+        for (usize index:syntax->includes) {
+            sources.check_cancelled();
+            if(index<skip)continue;
 
             const usize literal_index = index + 1;
             if (literal_index + 1 < file.tokens.size() && file.tokens[literal_index].kind == Token::Kind::string_literal &&
@@ -543,7 +580,7 @@ void register_source_closure(SourceFileTable& sources, SourceFile::ID entry, std
                 } catch (const std::filesystem::filesystem_error&) {
                     add_missing_source_error(diagnostics, file, file.tokens[literal_index], path, "included");
                 }
-                index = literal_index + 1;
+                skip = literal_index + 2;
                 continue;
             }
 
@@ -553,7 +590,7 @@ void register_source_closure(SourceFileTable& sources, SourceFile::ID entry, std
                 const std::string name{sources.identifier_table().find(file.tokens[literal_index + 1].text)};
                 sources.add_library_dependency(name);
                 record(file, Kind::library, index, literal_index + 3, name);
-                index = literal_index + 3;
+                skip = literal_index + 4;
             }
         }
     }
@@ -564,13 +601,12 @@ void register_source_closure(SourceFileTable& sources, SourceFile::ID entry, std
         SourceFile& file = sources.get(file_id);
         // Re-running discovery after adding a source provider is idempotent.
         file.imports.clear(); file.module_imports.clear(); file.modules.clear();
-        const auto inherited_exports = inherited_export_imports(file);
-        for (usize index = 0; index < file.tokens.size(); ++index) {
-            if (index % 256 == 0) sources.check_cancelled();
-            const bool starts_import = file.tokens[index].kind == Token::Kind::kw_import || file.tokens[index].kind == Token::Kind::kw_export;
-            if (!starts_import) {
-                continue;
-            }
+        const auto syntax=directive_syntax(sources,file);
+        const auto inherited=[&](usize index){return std::binary_search(syntax->inherited_exports.begin(),syntax->inherited_exports.end(),index);};
+        usize skip=0;
+        for (usize index:syntax->import_starts) {
+            sources.check_cancelled();
+            if(index<skip)continue;
             usize literal_index{};
             bool exported{};
             if (!file_import_string(file, index, literal_index, exported, true)) {
@@ -590,8 +626,8 @@ void register_source_closure(SourceFileTable& sources, SourceFile::ID entry, std
                     if (end + 1<file.tokens.size() && file.tokens[end].kind == Token::Kind::punc_rchevron && file.tokens[end + 1].kind == Token::Kind::punc_semicolon) {
                         auto& imports = file.module_imports;
                         record(file, Kind::module, index, end + 1, name);
-                        imports.push_back({std::move(name), file.tokens[index].offset, import_index != index || inherited_exports.contains(index)});
-                        index = end + 1;
+                        imports.push_back({std::move(name), file.tokens[index].offset, import_index != index || inherited(index)});
+                        skip = end + 2;
                     }
                 }
                 continue;
@@ -618,11 +654,11 @@ void register_source_closure(SourceFileTable& sources, SourceFile::ID entry, std
             }
             if (sources.get(*imported).foreign_source && !sources.has_interface_generator(resolved)) { diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature, SourceSpan{file.tokens[literal_index].offset, file.tokens[literal_index].length, file.id}, "foreign source provides no Cinnabar declarations; use an extern C binding"); continue; }
             auto& imports = file.imports;
-            imports.push_back(SourceFile::Import{*imported, file.tokens[index].offset, exported || inherited_exports.contains(index)});
+            imports.push_back(SourceFile::Import{*imported, file.tokens[index].offset, exported || inherited(index)});
             record(file, Kind::file, index, literal_index + 1, {}, {sources.get(*imported).canonical_path});
-            index = literal_index + 1;
+            skip = literal_index + 2;
         }
-        restore_module_contexts(file);
+        restore_module_contexts(file,&sources);
     }
 }
 

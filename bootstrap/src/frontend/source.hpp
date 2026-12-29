@@ -152,9 +152,30 @@ namespace frontend {
 
         // A compiler worker may retain raw lexical caches across immutable snapshots.
         // Separate preprocessing and final token streams; never reuse semantic IDs.
+        // Pure lexical registration metadata: no resolved file IDs, paths,
+        // library choices or negative lookup results survive a revision.
+        struct DirectiveSyntax {
+            std::vector<usize> includes, import_starts, inherited_exports;
+            usize retained_bytes() const {return (includes.capacity()+import_starts.capacity()+inherited_exports.capacity())*sizeof(usize);}
+        };
+        struct ModuleSyntax {
+            std::vector<SourceFile::ModuleDefinition> definitions;
+            usize retained_bytes() const {
+                usize bytes=definitions.capacity()*sizeof(SourceFile::ModuleDefinition);
+                for(const auto& item:definitions) {
+                    bytes+=item.name.capacity()+item.modules.capacity()*sizeof(SourceFile::ModuleImport);
+                    for(const auto& child:item.modules)bytes+=child.name.capacity();
+                }
+                return bytes;
+            }
+        };
         struct LexicalEntry {
             LexicalCache raw, final;
-            usize retained_bytes() const { return raw.retained_bytes() + final.retained_bytes(); }
+            std::shared_ptr<const DirectiveSyntax> directives;
+            std::shared_ptr<const ModuleSyntax> modules;
+            usize retained_bytes() const { return raw.retained_bytes() + final.retained_bytes()+
+                (directives?sizeof(DirectiveSyntax)+directives->retained_bytes():0)+
+                (modules?sizeof(ModuleSyntax)+modules->retained_bytes():0); }
         };
         using LexicalCaches = RetainedCache<LexicalEntry>;
         LexicalCaches* lexical_caches{};
@@ -208,7 +229,10 @@ namespace frontend {
             const SourceFile::ID id{static_cast<u32>(files.size() + 1)};
             const auto lex_started = std::chrono::steady_clock::now();
             const bool foreign = has_foreign_frontend(canonical);
-            if (cache) cache->final.update(contents);
+            if (cache) {
+                if(!cache->final.matches(contents)) {cache->directives.reset();cache->modules.reset();}
+                cache->final.update(contents);
+            }
             TokenBuffer tokens = foreign ? TokenBuffer(interner) :
                 cache ? cache->final.copy_tokens(interner) : lex(contents, interner);
             if (!foreign) {

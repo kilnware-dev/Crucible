@@ -272,7 +272,7 @@ core::Result<void> load(const Search& search, const Read& read, SourceFileTable&
                         file.directives = contract_directives.at(name).at(i);
                     }
                 }
-                for (usize i = 0; i<ids.size(); ++i) { auto& file = sources.get(ids[i]); for (const auto& edge:dep.value.sources[i].imports)file.imports.push_back({ids.at(edge.file), edge.offset, edge.exported}); for (const auto& edge:dep.value.sources[i].module_imports)file.module_imports.push_back({edge.name, edge.offset, edge.exported}); restore_module_contexts(file); }
+                for (usize i = 0; i<ids.size(); ++i) { auto& file = sources.get(ids[i]); for (const auto& edge:dep.value.sources[i].imports)file.imports.push_back({ids.at(edge.file), edge.offset, edge.exported}); for (const auto& edge:dep.value.sources[i].module_imports)file.module_imports.push_back({edge.name, edge.offset, edge.exported}); restore_module_contexts(file,&sources); }
                 for (const auto& [module, indices]:dep.value.source_modules) { SourceFileTable::ModuleMembers members; for (auto id:indices)members.push_back(ids.at(id)); exports[name][module].push_back(std::move(members));
                     module_location(name, module, dep.descriptor);
                 }

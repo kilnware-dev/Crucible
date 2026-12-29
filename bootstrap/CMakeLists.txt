@@ -354,6 +354,9 @@ if(BUILD_TESTING)
     add_test(NAME daemon_semantic_replay COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/semantic_replay.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_semantic_replay PROPERTIES LABELS integration TIMEOUT 90)
+    add_test(NAME daemon_registration_replay COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/registration_replay.py" $<TARGET_FILE:Crucible>)
+    set_tests_properties(daemon_registration_replay PROPERTIES LABELS integration TIMEOUT 90)
 
     add_test(NAME daemon_native_retained COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/native_retained.py" $<TARGET_FILE:Crucible>)
