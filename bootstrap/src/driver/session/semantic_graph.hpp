@@ -34,8 +34,23 @@ class SemanticGraph {
     static bool span_equal(SourceSpan lhs, SourceSpan rhs) {
         return lhs.file == rhs.file && lhs.offset == rhs.offset && lhs.length == rhs.length;
     }
-    static bool declaration_equal(frontend::ast::Declaration::ID lhs, frontend::ast::Declaration::ID rhs) {
-        return lhs.kind == rhs.kind && lhs.index == rhs.index && span_equal(lhs.span, rhs.span);
+    using Translation=intermediate::SourceRebase;
+    static bool span_equal(SourceSpan lhs, SourceSpan rhs,const Translation* translation) {
+        return (!translation || translation->span(lhs)) && span_equal(lhs,rhs);
+    }
+    static bool arguments_equal(const std::vector<intermediate::instantiation::TemplateArgument>& lhs,
+        const std::vector<intermediate::instantiation::TemplateArgument>& rhs,const Translation* translation) {
+        if (!translation) return lhs==rhs;
+        auto rebased=lhs;
+        return translation->arguments(rebased) && rebased==rhs;
+    }
+    static bool pointer_equal(std::optional<intermediate::PointerConstant> lhs,
+        const std::optional<intermediate::PointerConstant>& rhs,const Translation* translation) {
+        return (!translation || !lhs || translation->pointer(*lhs)) && lhs==rhs;
+    }
+    static bool declaration_equal(frontend::ast::Declaration::ID lhs, frontend::ast::Declaration::ID rhs,
+        const Translation* translation) {
+        return lhs.kind == rhs.kind && lhs.index == rhs.index && span_equal(lhs.span, rhs.span,translation);
     }
     static bool body_equal(const Body& lhs, const Body& rhs) {
         return lhs.declaration == rhs.declaration && lhs.name == rhs.name &&
@@ -84,11 +99,11 @@ class SemanticGraph {
             if (eligible_body(context, sources, fn)) result.push_back({fn.id.index(), fn.name, fn.span, fn.body.span});
         return result;
     }
-    static bool same_class(const Class& a, const Class& b) {
-        if (a.id != b.id || !declaration_equal(a.declaration,b.declaration) || a.name != b.name ||
-            a.template_arguments != b.template_arguments || a.primary_arguments != b.primary_arguments ||
+    static bool same_class(const Class& a, const Class& b,const Translation* translation) {
+        if (a.id != b.id || !declaration_equal(a.declaration,b.declaration,translation) || a.name != b.name ||
+            !arguments_equal(a.template_arguments,b.template_arguments,translation) || !arguments_equal(a.primary_arguments,b.primary_arguments,translation) ||
             a.result_alternatives != b.result_alternatives || a.methods != b.methods ||
-            !span_equal(a.span,b.span) || a.exported != b.exported || a.incomplete != b.incomplete ||
+            !span_equal(a.span,b.span,translation) || a.exported != b.exported || a.incomplete != b.incomplete ||
             a.function_signature != b.function_signature || a.function_abi != b.function_abi ||
             a.signature_types != b.signature_types || a.scoped_enum != b.scoped_enum ||
             a.unscoped_enum != b.unscoped_enum || a.untagged_union != b.untagged_union ||
@@ -100,7 +115,7 @@ class SemanticGraph {
             a.virtual_slots.size() != b.virtual_slots.size()) return false;
         for (usize i=0;i<a.fields.size();++i) {
             const auto& x=a.fields[i]; const auto& y=b.fields[i];
-            if (x.name != y.name || x.type != y.type || !span_equal(x.span,y.span) ||
+            if (x.name != y.name || x.type != y.type || !span_equal(x.span,y.span,translation) ||
                 x.base != y.base || x.private_member != y.private_member) return false;
         }
         for (usize i=0;i<a.constants.size();++i) {
@@ -115,39 +130,40 @@ class SemanticGraph {
         }
         return true;
     }
-    static bool same_interface(const Function& a, const Function& b) {
-        if (a.id!=b.id || !declaration_equal(a.declaration,b.declaration) || a.name!=b.name ||
+    static bool same_interface(const Function& a, const Function& b,const Translation* translation) {
+        if (a.id!=b.id || !declaration_equal(a.declaration,b.declaration,translation) || a.name!=b.name ||
             a.return_type!=b.return_type || a.parameters.size()!=b.parameters.size() ||
-            !span_equal(a.span,b.span) || a.exported!=b.exported || a.external!=b.external ||
+            !span_equal(a.span,b.span,translation) || a.exported!=b.exported || a.external!=b.external ||
             a.function_abi!=b.function_abi || a.native_symbol!=b.native_symbol ||
             a.native_extern!=b.native_extern || a.c_variadic!=b.c_variadic ||
-            a.template_arguments!=b.template_arguments || a.owner_arguments!=b.owner_arguments ||
+            !arguments_equal(a.template_arguments,b.template_arguments,translation) || !arguments_equal(a.owner_arguments,b.owner_arguments,translation) ||
             a.readonly_receiver!=b.readonly_receiver || a.dynamic_import!=b.dynamic_import ||
             a.program_lifetime_helper!=b.program_lifetime_helper || a.anonymous_lambda!=b.anonymous_lambda ||
             a.meta_inline!=b.meta_inline || a.inline_imported!=b.inline_imported) return false;
         for (usize i=0;i<a.parameters.size();++i) {
             const auto& x=a.parameters[i]; const auto& y=b.parameters[i];
-            if (x.type!=y.type || x.name!=y.name || !span_equal(x.span,y.span)) return false;
+            if (x.type!=y.type || x.name!=y.name || !span_equal(x.span,y.span,translation)) return false;
         }
         return true;
     }
-    static bool same_instruction(const Function::Instruction& a, const Function::Instruction& b) {
-        return a.kind==b.kind && a.result==b.result && a.type==b.type && span_equal(a.span,b.span) &&
+    static bool same_instruction(const Function::Instruction& a, const Function::Instruction& b,const Translation* translation) {
+        return a.kind==b.kind && a.result==b.result && a.type==b.type && span_equal(a.span,b.span,translation) &&
             a.integer==b.integer && a.boolean==b.boolean && a.string_literal==b.string_literal &&
             a.parameter_index==b.parameter_index && a.field_index==b.field_index &&
             a.result_alternative_index==b.result_alternative_index && a.callee==b.callee &&
             a.arguments==b.arguments && a.operation==b.operation && a.conversion==b.conversion &&
-            a.operand_type==b.operand_type && a.pointer_constant==b.pointer_constant;
+            a.operand_type==b.operand_type && pointer_equal(a.pointer_constant,b.pointer_constant,translation);
     }
-    static bool same_body(const Function& a, const Function& b) {
+    static bool same_body(const Function& a, const Function& b,const Translation* translation) {
         if (a.has_return != b.has_return || a.blocks.size()!=b.blocks.size() ||
             !a.debug_scopes.empty() || !b.debug_scopes.empty() || !a.debug_bindings.empty() || !b.debug_bindings.empty()) return false;
         for (usize i=0;i<a.blocks.size();++i) {
             const auto& x=a.blocks[i]; const auto& y=b.blocks[i]; const auto& t=x.terminator; const auto& u=y.terminator;
             if (x.id!=y.id || t.kind!=u.kind || t.value!=u.value || t.condition!=u.condition ||
-                t.target!=u.target || t.alternate_target!=u.alternate_target || !span_equal(t.span,u.span) ||
+                t.target!=u.target || t.alternate_target!=u.alternate_target || !span_equal(t.span,u.span,translation) ||
                 x.instructions.size()!=y.instructions.size() ||
-                !std::equal(x.instructions.begin(),x.instructions.end(),y.instructions.begin(),same_instruction))
+                !std::equal(x.instructions.begin(),x.instructions.end(),y.instructions.begin(),
+                    [&](const auto& a,const auto& b){return same_instruction(a,b,translation);}))
                 return false;
         }
         return true;
@@ -305,18 +321,20 @@ public:
             });
         });
         std::vector<usize> dirty_ids(dirty.begin(),dirty.end());
-        std::optional<intermediate::Program> rebased;
+        // Preserve the published previous revision; only the candidate is
+        // copied/rebased. Comparison translates old source anchors on demand
+        // rather than constructing a second deep copy of every IR body.
+        const auto& baseline=old.program;
+        auto candidate=baseline;
         auto instances=old.instances;
         auto state=old.state;
+        const auto* comparison_translation=shifted?&translation:nullptr;
         if (shifted) {
-            rebased.emplace(old.program);
-            if (!rebase_program(*rebased,translation,dirty,context.declarations.kind<Decl>()) ||
+            if (!rebase_program(candidate,translation,dirty,context.declarations.kind<Decl>()) ||
                 !instances.rebase(translation)) return {};
             state=intermediate::ast_lowerer::rebase_replay(*old.state,translation);
             if (!state) return {};
         }
-        const auto& baseline=rebased ? *rebased : old.program;
-        auto candidate=baseline;
         auto replay_context=context;
         core::Diagnostics replay_diagnostics;
         intermediate::ast_lowerer lowerer(replay_context,sources,replay_diagnostics,instances,candidate);
@@ -324,7 +342,8 @@ public:
         if (!lowerer.replay_bodies(*state,dirty_ids,stop,rebuilt) ||
             replay_diagnostics.has_errors() || replay_diagnostics.has_warnings() || replay_diagnostics.has_information()) return {};
         if (candidate.classes.size()!=baseline.classes.size() ||
-            !std::equal(candidate.classes.begin(),candidate.classes.end(),baseline.classes.begin(),same_class) ||
+            !std::equal(baseline.classes.begin(),baseline.classes.end(),candidate.classes.begin(),
+                [&](const auto& a,const auto& b){return same_class(a,b,comparison_translation);}) ||
             candidate.functions.size()!=baseline.functions.size() ||
             candidate.globals!=baseline.globals || candidate.named_storage.size()!=baseline.named_storage.size() ||
             candidate.startup_functions!=baseline.startup_functions ||
@@ -334,8 +353,8 @@ public:
             candidate.entity_attributes.size()!=baseline.entity_attributes.size()) return {};
         for (usize i=0;i<candidate.functions.size();++i) {
             const auto& before=baseline.functions[i]; const auto& after=candidate.functions[i];
-            if (!same_interface(before,after)) return {};
-            if (std::find(rebuilt.begin(),rebuilt.end(),after.id)==rebuilt.end() && !same_body(before,after)) return {};
+            if (!same_interface(before,after,comparison_translation)) return {};
+            if (std::find(rebuilt.begin(),rebuilt.end(),after.id)==rebuilt.end() && !same_body(before,after,comparison_translation)) return {};
         }
         for (usize i=0;i<candidate.named_storage.size();++i) {
             const auto& a=candidate.named_storage[i]; const auto& b=baseline.named_storage[i];
@@ -348,7 +367,7 @@ public:
         }
         for (usize i=0;i<candidate.entity_attributes.size();++i) {
             const auto& a=candidate.entity_attributes[i]; const auto& b=baseline.entity_attributes[i];
-            if (a.entity!=b.entity || a.key!=b.key || a.value!=b.value || !span_equal(a.span,b.span)) return {};
+            if (a.entity!=b.entity || a.key!=b.key || a.value!=b.value || !span_equal(b.span,a.span,comparison_translation)) return {};
         }
         // No other query's published product or dependency set was changed.
         // Keep the original reusable semantic maps, updating only body IR.
