@@ -772,7 +772,7 @@ guarantee = "User-defined prefix increment and decrement invoke the declared una
 smoke = ["03_expressions/arithmetic/overloaded_inc_dec", "03_expressions/arithmetic/overloaded_postfix_extra_operand"]
 
 [claims.overloaded-inc-dec-explicit-call]
-anchor = "prov:overloaded-inc-dec"
+anchor = "prov:call-candidate-viability"
 guarantee = "An explicitly called increment operator uses ordinary receiver marker rules; operator notation invokes the same overload without the marker."
 smoke = ["03_expressions/arithmetic/overloaded_inc_dec", "03_expressions/arithmetic/overloaded_prefix_marker"]
 
