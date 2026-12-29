@@ -29,15 +29,17 @@ inline core::Result<std::vector<frontend::ast::decl::Class::ID>> nominal_class_i
         return forward.incomplete && frontend::declaration_visible_at(
             sources, forward.span, forward.exported, other.span, true);
     };
+    std::unordered_map<IdentifierTable::Symbol, std::vector<usize>, IdentifierTable::Symbol::Hash> preceding;
     for (usize i = 0; i < classes.size(); ++i) {
         const auto& a = classes[i];
         if (a.specialization) continue;
-        for (usize j = 0; j < i; ++j) {
+        auto& candidates = preceding[a.name];
+        for (usize j : candidates) {
             const auto& b = classes[j];
-            if (b.specialization || a.name != b.name) continue;
             if (owner(a) != owner(b) && !completes(a, b) && !completes(b, a)) continue;
             parents[root(i)] = root(j);
         }
+        candidates.push_back(i);
     }
 
     // Every merged identity has at most one complete definition, even when

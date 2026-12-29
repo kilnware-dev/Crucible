@@ -109,7 +109,9 @@ Class::ID Program::register_result_type(std::vector<Type> alternatives, Identifi
 
 ast_lowerer::ast_lowerer(frontend::ast::ast_context& context, frontend::SourceFileTable& sources,
                          core::Diagnostics& diagnostics, Instantiator& instantiator, Program& program)
-    : context(context), sources(sources), diagnostics(diagnostics), instantiator(instantiator), program(program) {}
+    : context(context), sources(sources), diagnostics(diagnostics), instantiator(instantiator), program(program),
+      function_names(context.declarations.pool<frontend::ast::decl::Function>()),
+      class_names(context.declarations.pool<frontend::ast::decl::Class>()) {}
 
 core::Result<void> ast_lowerer::index_class_identities() {
     const auto& classes = context.declarations.pool<frontend::ast::decl::Class>();

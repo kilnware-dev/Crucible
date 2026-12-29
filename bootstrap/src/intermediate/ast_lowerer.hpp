@@ -166,6 +166,24 @@ private:
     std::vector<Function::ID> instance_to_function;
     ClassInstanceSlots instance_to_class;
 
+    // Function and class declaration names are fixed by AST construction
+    // before lowering; instance creation adds IR entities, not AST declarations.
+    // Buckets preserve declaration-pool order and cache no visibility decisions.
+    struct DeclarationNames {
+        std::unordered_map<IdentifierTable::Symbol, std::vector<usize>, IdentifierTable::Symbol::Hash> by_name;
+        template<typename Pool>
+        explicit DeclarationNames(const Pool& declarations) {
+            for (usize index = 0; index < declarations.size(); ++index)
+                by_name[declarations[index].name].push_back(index);
+        }
+        std::span<const usize> find(IdentifierTable::Symbol name) const {
+            auto found = by_name.find(name);
+            if (found == by_name.end()) return {};
+            return found->second;
+        }
+    };
+    const DeclarationNames function_names, class_names;
+
     // Canonical declaration per target-wide class identity; visibility remains file-local.
     std::vector<frontend::ast::decl::Class::ID> canonical_classes;
     struct ClassSelection {
