@@ -84,7 +84,13 @@ core::Result<GeneratedInterfaces> prepare_generated_interfaces(
                 project.interface_generators.at(source->canonical_path.extension().string()),
                 native->second, source->canonical_path,
                 source->contents, target_triple, identity, input, request.cancellation);
-            if (!files) return fail(files.error().message());
+            if (!files) {
+                // A missing executable may be installed without editing any
+                // project input. Do not cache this as a final semantic result
+                // against an explicit build/check of the same revision.
+                deferred = true;
+                return fail(files.error().message());
+            }
             auto product = std::move(*files);
 
             // The initial protocol is self-contained. Do not silently hide

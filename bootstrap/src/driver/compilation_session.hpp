@@ -156,7 +156,7 @@ struct CompilationResult {
     CompilationStatus status{CompilationStatus::input_error};
     // Set after semantic validation, before artifact-specific work.
     bool validated{};
-    // An external tool was needed but this was only a background analysis.
+    // Required external work was deferred by analysis or could not complete.
     bool external_work_deferred{};
     std::string validation_diagnostics, validation_structured_diagnostics;
     std::vector<DocumentSnapshot> inputs;
