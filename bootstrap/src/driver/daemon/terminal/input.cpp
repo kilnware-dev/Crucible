@@ -4,6 +4,7 @@
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -127,6 +128,55 @@ void TerminalInput::write(std::string_view text) const {
     }
 }
 
+std::string TerminalInput::copy_text(std::string_view text) const {
+    if (!impl->active || text.empty()) return "No text to copy";
+#ifdef _WIN32
+    std::string windows_text;
+    for (char ch : text) {
+        if (ch == '\n' && !windows_text.ends_with('\r')) windows_text += '\r';
+        windows_text += ch;
+    }
+    text = windows_text;
+    if (text.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) return "Clipboard text is too large";
+    const auto count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), nullptr, 0);
+    if (!count) return "Clipboard text is not valid UTF-8";
+    const auto memory = GlobalAlloc(GMEM_MOVEABLE, (static_cast<std::size_t>(count) + 1) * sizeof(wchar_t));
+    if (!memory) return "Could not allocate clipboard text";
+    auto* wide = static_cast<wchar_t*>(GlobalLock(memory));
+    if (!wide) { GlobalFree(memory); return "Could not lock clipboard text"; }
+    const auto written = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), wide, count);
+    wide[count] = 0;
+    GlobalUnlock(memory);
+    // Own the clipboard with a window in this process, even under ConPTY.
+    const auto owner = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
+    bool copied = false;
+    if (written == count && owner && OpenClipboard(owner)) {
+        copied = EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, memory);
+        CloseClipboard();
+    }
+    if (owner) DestroyWindow(owner);
+    if (!copied) GlobalFree(memory);
+    return copied ? "Copied to clipboard" : "Clipboard unavailable; retry the copy command";
+#else
+    // OSC 52 is an explicit terminal clipboard request; the terminal may
+    // disable this capability. No external program or temporary file is used.
+    if (text.size() > 75000) return "Text exceeds terminal clipboard limit; use --plain to copy the complete output";
+    static constexpr std::string_view alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string encoded;
+    for (std::size_t i = 0; i < text.size(); i += 3) {
+        const auto a = static_cast<unsigned char>(text[i]);
+        const auto b = i + 1 < text.size() ? static_cast<unsigned char>(text[i+1]) : 0;
+        const auto c = i + 2 < text.size() ? static_cast<unsigned char>(text[i+2]) : 0;
+        encoded += alphabet[a >> 2];
+        encoded += alphabet[((a & 3) << 4) | (b >> 4)];
+        encoded += i + 1 < text.size() ? alphabet[((b & 15) << 2) | (c >> 6)] : '=';
+        encoded += i + 2 < text.size() ? alphabet[c & 63] : '=';
+    }
+    write("\x1b]52;c;" + encoded + "\x07");
+    return "Clipboard requested; if unsupported, use terminal selection or --plain";
+#endif
+}
+
 TerminalKey TerminalInput::read_key() {
     using K = TerminalKeyKind;
 #ifdef _WIN32
@@ -143,6 +193,7 @@ TerminalKey TerminalInput::read_key() {
         if (event.EventType != KEY_EVENT || !event.Event.KeyEvent.bKeyDown) continue;
         const auto& key = event.Event.KeyEvent;
         const bool control = (key.dwControlKeyState & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)) != 0;
+        if (control && (key.dwControlKeyState & SHIFT_PRESSED) && key.wVirtualKeyCode == 'C') return {K::copy, {}};
         switch (key.wVirtualKeyCode) {
         case VK_RETURN: return {K::enter, {}};
         case VK_BACK: return {(control || key.uChar.UnicodeChar == 127) ? K::erase_word : K::backspace, {}};
@@ -215,8 +266,9 @@ TerminalKey TerminalInput::read_key() {
             auto next = byte();
             if (next < 0) break;
             escape.push_back(static_cast<char>(next));
-            if (escape.size() > 1 && ((next >= 'A' && next <= 'Z') || next == '~')) break;
+            if (escape.size() > 1 && ((next >= 'A' && next <= 'Z') || next == '~' || next == 'u')) break;
         }
+        if (escape == "[99;6u" || escape == "[67;6u" || escape == "[27;6;67~" || escape == "[27;6;99~") return {K::copy, {}};
         if (escape == "[A") return {K::up, {}};
         if (escape == "[B") return {K::down, {}};
         if (escape == "[C") return {K::right, {}};

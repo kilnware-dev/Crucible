@@ -10,7 +10,7 @@ namespace driver::daemon {
 enum class TerminalKeyKind {
     text, enter, backspace, erase, erase_word, erase_next_word, left, right, word_left, word_right,
     up, down, home, end,
-    page_up, page_down, tab, cycle_view, workspace, log, help, escape, interrupt, eof, resize, ignored
+    page_up, page_down, tab, cycle_view, workspace, log, help, copy, escape, interrupt, eof, resize, ignored
 };
 
 struct TerminalKey {
@@ -28,6 +28,7 @@ public:
     std::pair<int, int> size() const;
     void write(std::string_view text) const;
     TerminalKey read_key();
+    std::string copy_text(std::string_view text) const;
 private:
     struct Impl;
     std::unique_ptr<Impl> impl;

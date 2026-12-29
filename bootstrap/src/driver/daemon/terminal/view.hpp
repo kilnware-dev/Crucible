@@ -22,6 +22,8 @@ public:
     void status(std::string_view operation, std::size_t complete, std::size_t total,
         std::string_view stage, std::string_view target);
     void phase(std::string_view stage, std::string_view target);
+    void diagnostics(std::string_view target, std::string_view text);
+    bool copy(std::string_view what);
     bool set_mode(std::string_view name);
     bool read(std::string& command);
     void suspend();

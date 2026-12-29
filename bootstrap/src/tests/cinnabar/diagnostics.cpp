@@ -94,3 +94,18 @@ TEST_CASE("diagnostics remain bounded for empty input and a marked blank line") 
     REQUIRE(blank.find(" 2  │ next") != std::string::npos);
     REQUIRE(blank.size() < 1024);
 }
+
+TEST_CASE("Build failures have no invented file location or caret") {
+    IdentifierTable identifiers;
+    frontend::SourceFileTable files(identifiers);
+    const auto id = files.add("sample.cb", "shader source");
+    core::Diagnostics build;
+    build.errors.emplace_back(core::ErrorCode::UnsupportedFeature, SourceSpan{}, "configured tool not found (shader.rtsl)");
+    const auto text = frontend::render_source_diagnostics(files, build);
+    REQUIRE(text == "error CAT1007: configured tool not found (shader.rtsl)\n");
+    core::DiagnosticOptions json; json.format = core::DiagnosticFormat::json;
+    REQUIRE(frontend::render_source_diagnostics(files, build, json).find("location") == std::string::npos);
+    build.errors.emplace_back(core::ErrorCode::UnexpectedToken, SourceSpan{0, 1, id}, "actual source token");
+    REQUIRE(frontend::render_source_diagnostics(files, build).find("sample.cb(1,1): error CAT1001") != std::string::npos);
+    REQUIRE(frontend::render_source_diagnostics(files, build, json).find("\"location\"") != std::string::npos);
+}

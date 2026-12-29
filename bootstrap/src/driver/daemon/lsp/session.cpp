@@ -274,7 +274,7 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
             {"data", lsp::semantic_tokens(doc.text, {}, {}, &lexical_cache[uri]).at("data")},
             {"foldingRanges", lsp::folding_ranges(doc.text, lexical_cache[uri])} });
     };
-    std::string last_analysis_log;
+    std::string last_analysis_log, last_unlocated_log;
     const auto inspection_documents = [](const Analysis& analysis) {
         EditorInspectionDocuments result;
         for (const auto& [uri, doc] : analysis.documents) {
@@ -284,8 +284,14 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
     };
     const auto publish_diagnostics = [&](const Analysis& analysis, const std::vector<EditorDiagnostic>& reports) {
         std::map<std::string, Json> grouped;
+        std::string unlocated;
         for (const auto& report : reports) {
             const auto& diagnostic = report.item;
+            if (!diagnostic.contains("location")) {
+                const auto message = diagnostic.value("code", "CAT") + ": " + diagnostic.value("message", "");
+                if (unlocated.find(message + "\n") == std::string::npos) unlocated += message + "\n";
+                continue;
+            }
             const auto& location = diagnostic.at("location");
             auto uri = lsp::file_uri(path_text(report.path));
             Json start = {{"line", location.value("line", 0)}, {"character", location.value("column", 0)}};
@@ -302,6 +308,9 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
             auto& items = grouped[uri];
             if (std::find(items.begin(), items.end(), item) == items.end()) { items.push_back(std::move(item)); }
         }
+        if (!unlocated.empty() && unlocated != last_unlocated_log)
+            transport.notify("window/logMessage", {{"type", 2}, {"message", unlocated}});
+        last_unlocated_log = std::move(unlocated);
         for (const auto& uri : published) if (!grouped.contains(uri)) grouped[uri] = Json::array();
         published.clear();
         for (const auto& [uri, items] : grouped) {

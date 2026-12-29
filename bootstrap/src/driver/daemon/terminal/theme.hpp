@@ -47,22 +47,29 @@ struct TerminalTheme {
             border(utf8_text(u8"\u256e"));
     }
 
+    // First/second contain already styled and cell-padded pane content.
+    std::string inset_panes(const TerminalFrame& frame, std::string_view first,
+        std::string_view second, bool connect_left = false) const {
+        const auto bar = border(utf8_text(u8"\u2502"));
+        return (connect_left ? border(utf8_text(u8"\u251c\u2500")) : bar + " ") + std::string(first) + " " +
+            (frame.split ? bar + " " + std::string(second) + " " : std::string{}) + bar;
+    }
+
     std::string pane(const TerminalFrame& frame, std::string_view left, TerminalTone left_tone,
         std::string_view right, TerminalTone right_tone) const {
-        auto bar = border(utf8_text(u8"\u2502"));
-        return bar + paint(padded(left, frame.left), left_tone) +
-            (frame.split ? bar + paint(padded(right, frame.right), right_tone) : std::string{}) + bar;
+        return inset_panes(frame, paint(padded(left, frame.left - 2), left_tone),
+            frame.split ? paint(padded(right, frame.right - 2), right_tone) : std::string{});
     }
 
     std::string command(const TerminalFrame& frame, std::string_view input, std::string_view suggestion) const {
-        const auto inside = frame.width - 2;
+        const auto inside = frame.width - 3;
         const auto prompt = std::string_view(" > ");
         auto typed = clipped(input, inside - prompt.size());
         const auto used = prompt.size() + characters(typed);
         auto ghost = clipped(suggestion, inside - used);
         auto bar = border(utf8_text(u8"\u2502"));
         return bar + paint(prompt, TerminalTone::accent) + typed + paint(ghost, TerminalTone::suggestion) +
-            std::string(inside - used - characters(ghost), ' ') + bar;
+            std::string(inside - used - characters(ghost), ' ') + " " + bar;
     }
 };
 

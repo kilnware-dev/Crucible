@@ -134,3 +134,37 @@ TEST_CASE("Diagnostic severity follows every wrapped message and marker, never t
     REQUIRE(rows.size() > 4);
     for (std::size_t i = 0; i < rows.size() - 2; ++i) REQUIRE(rows[i].tone == TerminalTone::failure);
 }
+
+TEST_CASE("Terminal prose wraps at words and diagnostic rules connect only exact gutters") {
+    using namespace driver::daemon;
+    std::vector<std::string> rows;
+    append_wrapped(rows, "abc def ghi jkl", 8);
+    REQUIRE(rows == std::vector<std::string>{"abc def", "ghi jkl"});
+    const auto rule = utf8_text(u8"\u2500\u2500\u2500\u256e");
+    const auto logical = wrap_terminal_log({rule, "not " + rule, " 1  │ abc def ghi"}, 12);
+    REQUIRE(logical.front().connect_left);
+    REQUIRE_FALSE(logical[1].connect_left);
+    REQUIRE_FALSE(logical.back().connect_left);
+    REQUIRE(logical.back().gutter == "    │ ");
+}
+
+TEST_CASE("Inset panes retain exact frame cells and bridge only structural diagnostic rules") {
+    using namespace driver::daemon;
+    const auto bar = utf8_text(u8"\u2502");
+    const auto bridge = utf8_text(u8"\u251c\u2500");
+    const auto rule = utf8_text(u8"\u2500\u2500\u256e");
+    const TerminalTheme mono{false};
+    for (const auto width : {15, 41, 42, 76, 110}) {
+        TerminalFrame frame(width, 24);
+        const auto normal = mono.pane(frame, std::string(200, 'a'), TerminalTone::text,
+            std::string(200, 'b'), TerminalTone::text);
+        const auto connected = mono.inset_panes(frame, padded(rule, frame.left - 2),
+            frame.split ? padded("right", frame.right - 2) : std::string{}, true);
+        REQUIRE(characters(normal) == width);
+        REQUIRE(characters(connected) == width);
+        REQUIRE(normal.starts_with(bar + " a"));
+        REQUIRE(normal.ends_with(" " + bar));
+        REQUIRE(connected.starts_with(bridge + rule));
+        if (frame.split) REQUIRE(normal.find(" " + bar + " b") != std::string::npos);
+    }
+}

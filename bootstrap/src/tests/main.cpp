@@ -33,6 +33,7 @@ int main(int argc, char* argv[]) {
         terminal.target_state("pending", "building");
         std::cout << "error CAT1006: this message wraps multiple times and remains red until the final continuation\n"
                      "────╮\n 1  │ abcdefghijklmnopqrstuvwxyz\n    │  ‾‾‾‾‾‾‾‾\n────╯\nordinary output\n";
+        terminal.diagnostics("app", "error CAT1006: copy this Unicode diagnostic: ─‾\n");
         terminal.status("Build", 1, 2, "Ready", "app");
         std::string command;
         if (!terminal.read(command) || command != "build app") return 3;

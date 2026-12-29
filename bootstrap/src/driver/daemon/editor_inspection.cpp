@@ -9,7 +9,7 @@ std::vector<EditorDiagnostic> collect_editor_diagnostics(const CompilationResult
         if (source.structured_diagnostics.empty()) { return; }
         const auto parsed = nlohmann::json::parse(source.structured_diagnostics);
         for (const auto& diagnostic : parsed.at("diagnostics")) {
-            if (!diagnostic.contains("location")) { continue; }
+            if (!diagnostic.contains("location")) { reports.push_back({{}, diagnostic, {}}); continue; }
             auto path = path_field(diagnostic.at("location").at("path").get<std::string>());
             std::shared_ptr<const std::string> input;
             for (const auto& captured : source.inputs) {

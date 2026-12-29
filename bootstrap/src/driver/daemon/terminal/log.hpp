@@ -19,12 +19,32 @@ inline std::string take_cells(std::string_view& text, std::size_t width) {
     return part;
 }
 
+inline std::string take_words(std::string_view& text, std::size_t width) {
+    auto part = clipped(text, width);
+    if (part.size() == text.size() || part.empty()) return take_cells(text, width);
+    if (text[part.size()] == ' ') {
+        text.remove_prefix(part.size());
+    } else if (const auto split = part.find_last_of(' '); split != std::string::npos &&
+        part.find_first_not_of(' ') < split) {
+        part.resize(split);
+        text.remove_prefix(split);
+    } else return take_cells(text, width);
+    while (text.starts_with(' ')) text.remove_prefix(1);
+    return part;
+}
+
 inline void append_wrapped(std::vector<std::string>& rows, std::string_view text, std::size_t width) {
     if (text.empty()) { rows.emplace_back(); return; }
-    while (!text.empty()) {
-        auto part = take_cells(text, std::max<std::size_t>(width, 1));
-        rows.push_back(std::move(part));
-    }
+    while (!text.empty()) rows.push_back(take_words(text, std::max<std::size_t>(width, 1)));
+}
+
+inline bool diagnostic_rule(std::string_view line) {
+    const auto horizontal = utf8_text(u8"\u2500");
+    const auto top = utf8_text(u8"\u256e");
+    const auto bottom = utf8_text(u8"\u256f");
+    if (!line.starts_with(horizontal)) return false;
+    while (line.starts_with(horizontal)) line.remove_prefix(horizontal.size());
+    return line == top || line == bottom;
 }
 
 struct DiagnosticGutter {
@@ -50,6 +70,7 @@ inline std::optional<DiagnosticGutter> diagnostic_gutter(std::string_view line) 
 struct TerminalLogRow {
     std::string gutter, text;
     TerminalTone tone = TerminalTone::text;
+    bool connect_left{};
 
     std::string plain() const { return gutter + text; }
     std::string paint(const TerminalTheme& theme, std::size_t width) const {
@@ -81,10 +102,9 @@ inline std::vector<TerminalLogRow> wrap_terminal_log(const std::deque<std::strin
         auto source = diagnostic_gutter(lines[i]);
         if (!source || characters(source->number) >= width) {
             auto tone = output_tone(lines[i]);
-            const auto corner = utf8_text(u8"\u256e");
             const auto bottom = utf8_text(u8"\u256f");
-            const auto horizontal = utf8_text(u8"\u2500");
-            if (lines[i].starts_with(horizontal) && (lines[i].ends_with(corner) || lines[i].ends_with(bottom))) {
+            const bool rule = diagnostic_rule(lines[i]);
+            if (rule) {
                 tone = TerminalTone::border;
                 if (lines[i].ends_with(bottom)) severity = TerminalTone::failure;
             } else if (tone == TerminalTone::failure || tone == TerminalTone::warning || tone == TerminalTone::subdued) {
@@ -92,7 +112,7 @@ inline std::vector<TerminalLogRow> wrap_terminal_log(const std::deque<std::strin
             } else if (!lines[i].empty()) severity = TerminalTone::failure;
             std::vector<std::string> wrapped;
             append_wrapped(wrapped, lines[i], width);
-            for (auto& text : wrapped) rows.push_back({{}, std::move(text), tone});
+            for (auto& text : wrapped) rows.push_back({{}, std::move(text), tone, rule && wrapped.size() == 1});
             continue;
         }
         auto content = source->content;

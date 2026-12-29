@@ -105,7 +105,8 @@ struct TerminalFrame {
 
     std::string pane(std::string_view first, std::string_view second = {}) const {
         const auto bar = utf8_text(u8"\u2502");
-        return bar + padded(first, left) + (split ? bar + padded(second, right) : std::string{}) + bar;
+        return bar + " " + padded(first, left - 2) + " " +
+            (split ? bar + " " + padded(second, right - 2) + " " : std::string{}) + bar;
     }
 
     std::string separator() const {
@@ -116,7 +117,7 @@ struct TerminalFrame {
 
     std::string command(std::string_view text) const {
         const auto bar = utf8_text(u8"\u2502");
-        return bar + padded(" > " + std::string(text), width - 2) + bar;
+        return bar + padded(" > " + std::string(text), width - 3) + " " + bar;
     }
 
     std::string bottom() const {
