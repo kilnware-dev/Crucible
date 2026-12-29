@@ -1,5 +1,7 @@
 #include "driver/daemon/detail.hpp"
 #include "driver/session/static_test_image.hpp"
+#include "driver/daemon/workspace_inputs.hpp"
+#include "driver/daemon/persistent_builds.hpp"
 #include "core/native_target.hpp"
 #include <atomic>
 
@@ -41,6 +43,10 @@ struct Project {
     bool cancelled{};
     bool check_only{};
     bool run_external_tools{};
+    bool editing_snapshot{};
+    bool saved_request{};
+    bool blocked{};
+    std::string blocked_message;
     // Keep only current validation and last successful executable.
     std::optional<CompilationPhaseTimings> last_timings;
     std::uint64_t timings_revision{};
@@ -79,19 +85,101 @@ class Coordinator::Impl {
     std::uint64_t sequence{random_id() & 0x3fffffffffffffffULL};
     bool stopped{};
     bool automatic_builds;
+    bool workspace_builds;
     core::DiagnosticOptions diagnostic_options;
     std::function<void()> wake;
     std::function<void(std::string_view, CompilationStage)> foreground_progress;
     std::unique_ptr<BuildJob> job;
     std::mutex interrupt_mutex;
     std::stop_source active_build_stop{std::nostopstate};
+    bool active_editing_snapshot{};
     std::uint64_t next() { return ++sequence; }
     void stop_job(const Project& p) {
         if (job && job->snapshot->revision == p.revision) job->worker.request_stop();
     }
-    void dirty(Project& p) {
+    void dirty(Project& p, bool saved_request = false) {
+        const bool preserve_saved = p.pending && p.saved_request && !p.editing_snapshot;
         stop_job(p);
-        p.revision = next(); p.pending = true; p.cancelled = false; p.check_only = !automatic_builds; p.run_external_tools = false; p.checked.reset(); p.last_build.reset();
+        p.revision = next(); p.pending = true; p.cancelled = false;
+        p.check_only = !workspace_builds && !automatic_builds;
+        p.run_external_tools = workspace_builds && (emitter || p.kind == backend::ArtifactKind::library_interface);
+        p.editing_snapshot = false;
+        p.saved_request = workspace_builds && (saved_request || preserve_saved);
+        p.blocked = false; p.blocked_message.clear();
+        p.checked.reset(); p.last_build.reset();
+    }
+    void cancel_editor_revision(Project& p) {
+        stop_job(p);
+        p.revision = next(); p.pending = false; p.cancelled = true;
+        p.checked.reset(); p.last_build.reset();
+    }
+    bool wants_editing_snapshot(const Project& p) const {
+        if (!workspace_builds) return false;
+        bool any_unsaved = false;
+        for (const auto& [path, overlay] : p.overlays) {
+            if (overlay.kind == Overlay::Kind::closed) continue;
+            const auto disk = read_disk(path);
+            if (!(overlay.kind == Overlay::Kind::deleted ? disk.has_value() :
+                !disk || overlay.contents != *disk)) continue;
+            any_unsaved = true;
+            if (p.watched.empty() || workspace_inputs::observes(p.settings, p.watched, path)) return true;
+        }
+        // Explicit dependency graphs can consume an editing-snapshot CBI
+        // even when the consumer's own text has no overlay.
+        return any_unsaved && (p.editing_snapshot || p.pending || p.blocked);
+    }
+    bool any_unsaved(const Project& p) const {
+        for (const auto& [path, overlay] : p.overlays) {
+            if (overlay.kind == Overlay::Kind::closed) continue;
+            const auto disk = read_disk(path);
+            if (overlay.kind == Overlay::Kind::deleted ? disk.has_value() :
+                !disk || overlay.contents != *disk) return true;
+        }
+        return false;
+    }
+    bool editing_inputs_current(const Project& p) const {
+        for (const auto& input : p.watched) {
+            if (input.origin == DocumentOrigin::directory) continue;
+            auto at = p.overlays.find(input.path);
+            if (at == p.overlays.end() || at->second.kind == Overlay::Kind::closed) {
+                if (input.origin == DocumentOrigin::editor || input.origin == DocumentOrigin::deleted)
+                    if (!workspace_inputs::equal_bytes(read_disk(input.path), input.contents)) return false;
+                continue;
+            }
+            if (at->second.kind == Overlay::Kind::deleted) {
+                if (input.contents) return false;
+            } else if (!input.contents || at->second.contents != *input.contents) return false;
+        }
+        return true;
+    }
+    void select_explicit_snapshot(Project& p, bool build_requested) {
+        if (!workspace_builds) return;
+        const bool editing = wants_editing_snapshot(p);
+        if (!p.pending && p.editing_snapshot && !editing && !any_unsaved(p)) {
+            // Saving the exact bytes that were explicitly built makes that
+            // artifact a saved-disk product without recompilation.
+            if (auto inputs = workspace_inputs::disk_equivalent(p.watched)) {
+                p.watched = std::move(*inputs); p.editing_snapshot = false;
+            }
+        }
+        if (p.blocked || editing != p.editing_snapshot ||
+            (!p.pending && editing && !editing_inputs_current(p))) {
+            dirty(p); p.check_only = !build_requested;
+        }
+        if (p.pending) {
+            p.editing_snapshot = editing;
+            if (editing) p.saved_request = false;
+            p.run_external_tools = true;
+        }
+    }
+    void prepare_session(Project& p) {
+        if (!workspace_builds) return;
+        p.session.open_project(p.settings);
+        if (!p.editing_snapshot) return;
+        for (const auto& [path, overlay] : p.overlays) {
+            if (overlay.kind == Overlay::Kind::editor) p.session.update_document(path, overlay.contents);
+            if (overlay.kind == Overlay::Kind::deleted) p.session.remove_document(path);
+        }
     }
     void poll(Project& p, bool exact = false) {
         if (!p.pending) {
@@ -101,7 +189,15 @@ class Coordinator::Impl {
                     stamps.emplace(input.path, file_stamp(input.path));
             const auto now = Clock::now();
             if (exact || stamps != p.disk_stamps || now - p.last_full_poll >= 500ms) {
-                if (!current_inputs(p.watched)) { dirty(p); return; }
+                if (!current_inputs(p.watched)) {
+                    const bool source_edit = workspace_builds && std::any_of(p.watched.begin(), p.watched.end(), [&](const auto& input) {
+                        if (input.origin == DocumentOrigin::editor || input.origin == DocumentOrigin::deleted) return false;
+                        const bool product = std::any_of(p.settings.project_libraries.begin(), p.settings.project_libraries.end(),
+                            [&](const auto& library) { return workspace_inputs::within(input.path, library.second); });
+                        return !product && !current_inputs({input});
+                    });
+                    dirty(p, source_edit); return;
+                }
                 p.disk_stamps = std::move(stamps);
                 p.last_full_poll = now;
             }
@@ -187,7 +283,7 @@ class Coordinator::Impl {
         work->target = name;
         const auto watch_disk = [&](const std::filesystem::path& path) {
             auto overlay = p.overlays.find(path);
-            if (overlay == p.overlays.end() || overlay->second.kind == Overlay::Kind::closed)
+            if ((workspace_builds && !p.editing_snapshot) || overlay == p.overlays.end() || overlay->second.kind == Overlay::Kind::closed)
                 work->disk_stamps.emplace(path, file_stamp(path));
         };
         watch_disk(p.settings.entry);
@@ -196,7 +292,9 @@ class Coordinator::Impl {
         work->snapshot = std::make_unique<Project>(p.settings, emitter, p.revision, p.kind);
         auto& snapshot = *work->snapshot;
         snapshot.target_name = p.target_name;
-        snapshot.overlays = p.overlays;
+        snapshot.editing_snapshot = p.editing_snapshot;
+        snapshot.saved_request = p.saved_request;
+        if (!workspace_builds || p.editing_snapshot) snapshot.overlays = p.overlays;
         snapshot.cache = p.cache;
         snapshot.check_only = p.check_only;
         snapshot.run_external_tools = p.run_external_tools;
@@ -231,6 +329,7 @@ class Coordinator::Impl {
         {
             std::lock_guard lock(interrupt_mutex);
             active_build_stop = work->worker.get_stop_source();
+            active_editing_snapshot = !workspace_builds || snapshot.editing_snapshot;
         }
         job = std::move(work);
     }
@@ -254,6 +353,7 @@ class Coordinator::Impl {
         {
             std::lock_guard lock(interrupt_mutex);
             active_build_stop = std::stop_source{std::nostopstate};
+            active_editing_snapshot = false;
         }
         auto found = projects.find(work->target);
         if (found == projects.end()) return;
@@ -263,8 +363,11 @@ class Coordinator::Impl {
         p.artifact_requests += snapshot.artifact_requests;
         p.lexical_cache_clears += snapshot.lexical_cache_clears;
         if (p.revision != snapshot.revision || p.cancelled) return;
-        if (work->worker.get_stop_token().stop_requested() || !work->complete_pass || !current_inputs(snapshot.watched) || !overlays_match(p, snapshot)) {
-            dirty(p); return;
+        if (work->worker.get_stop_token().stop_requested() || !work->complete_pass || !current_inputs(snapshot.watched) ||
+            ((!workspace_builds || snapshot.editing_snapshot) && !overlays_match(p, snapshot))) {
+            if (workspace_builds && snapshot.editing_snapshot) cancel_editor_revision(p);
+            else dirty(p);
+            return;
         }
         p.watched = std::move(snapshot.watched);
         p.last_full_poll = {};
@@ -329,9 +432,10 @@ class Coordinator::Impl {
 public:
     Impl(ArtifactEmitter emitter, std::filesystem::path root, std::filesystem::path installed,
         core::DiagnosticOptions options, std::function<void()> wake, bool automatic_builds,
-        std::function<void(std::string_view, CompilationStage)> foreground_progress)
+        std::function<void(std::string_view, CompilationStage)> foreground_progress, bool workspace_builds)
         : emitter(emitter), root(std::move(root)), installed_provider(std::move(installed)),
-          automatic_builds(automatic_builds), diagnostic_options(options), wake(std::move(wake)),
+          automatic_builds(automatic_builds), workspace_builds(workspace_builds),
+          diagnostic_options(options), wake(std::move(wake)),
           foreground_progress(std::move(foreground_progress)) {}
     bool shutdown()const{return stopped;}
     bool idle() const { return !job; }
@@ -344,6 +448,164 @@ public:
     void interrupt_active_build() {
         std::lock_guard lock(interrupt_mutex);
         active_build_stop.request_stop();
+    }
+    void interrupt_editor_build() {
+        std::lock_guard lock(interrupt_mutex);
+        if (active_editing_snapshot) active_build_stop.request_stop();
+    }
+    bool disk_build_revision(std::string_view target, std::string_view revision) const {
+        const auto found = projects.find(std::string(target));
+        return found != projects.end() && !found->second->editing_snapshot &&
+            std::to_string(found->second->revision) == revision;
+    }
+    bool editing_build_pending(std::string_view target) const {
+        const auto found = projects.find(std::string(target));
+        return found != projects.end() && found->second->pending && found->second->editing_snapshot;
+    }
+    bool saved_build_requested(std::string_view target) const {
+        const auto found = projects.find(std::string(target));
+        return found != projects.end() && found->second->saved_request;
+    }
+    void request_disk_dependency(std::string_view target) {
+        auto found = projects.find(std::string(target));
+        if (found == projects.end()) return;
+        auto& p = *found->second;
+        if (p.pending) return;
+        if (p.editing_snapshot || (p.checked && p.checked->status == CompilationStatus::success &&
+            (!p.last_build || p.last_good_revision != p.revision || !std::filesystem::is_regular_file(p.last_good)))) {
+            dirty(p, true);
+            if (wake) wake();
+        }
+    }
+    std::vector<std::string> notify_saved_document(const std::filesystem::path& file) {
+        std::vector<std::string> owners;
+        const auto path = frontend::SourceFileTable::canonicalize(file);
+        for (auto& [name, project] : projects) {
+            auto& p = *project;
+            if (!workspace_inputs::observes(p.settings, p.watched, path)) continue;
+            owners.push_back(name);
+            if (p.editing_snapshot) {
+                if (!p.pending && p.last_build && p.last_build->status == CompilationStatus::success && !any_unsaved(p)) {
+                    if (auto inputs = workspace_inputs::disk_equivalent(p.watched)) {
+                        p.watched = std::move(*inputs); p.editing_snapshot = false;
+                        continue;
+                    }
+                }
+                dirty(p, true); continue;
+            }
+            poll(p, true);
+            if (p.pending) p.saved_request = true;
+            // Re-saving a failed/unbuilt target is an explicit new saved
+            // build request, even if its file contents did not change.
+            if (!p.pending && (!p.last_build || p.last_build->status != CompilationStatus::success ||
+                p.last_good_revision != p.revision || !std::filesystem::is_regular_file(p.last_good))) dirty(p, true);
+        }
+        if (wake) wake();
+        return owners;
+    }
+    void block_build(std::string_view target, std::string message, std::vector<DocumentSnapshot> inputs) {
+        auto found = projects.find(std::string(target));
+        if (found == projects.end()) return;
+        auto& p = *found->second;
+        if (p.pending && p.editing_snapshot) return;
+        if (p.blocked && p.blocked_message == message) return;
+        stop_job(p);
+        p.revision = next(); p.pending = false; p.cancelled = false; p.editing_snapshot = false;
+        p.blocked = true; p.blocked_message = message;
+        CompilationResult failed;
+        failed.status = CompilationStatus::diagnostics_error;
+        failed.message = std::move(message);
+        p.last_build = failed; p.checked = std::move(failed);
+        // Keep disk evidence for recovering a blocked target when a missing
+        // prerequisite or source changes. The scheduler supplies discovery
+        // inputs even when the target never reached compilation.
+        if (inputs.empty()) inputs = p.watched;
+        if (std::none_of(inputs.begin(), inputs.end(), [&](const auto& i) { return i.path == p.settings.entry; }))
+            inputs.push_back({p.settings.entry, DocumentOrigin::missing, {}});
+        try {
+            for (auto& input : inputs) input = workspace_inputs::disk_snapshot(std::move(input));
+            p.watched = std::move(inputs);
+        } catch (const std::exception&) {
+            p.watched.clear();
+            p.watched.push_back(workspace_inputs::disk_snapshot({p.settings.entry, DocumentOrigin::missing, {}}));
+        }
+        p.disk_stamps.clear(); p.last_full_poll = {};
+    }
+    void unblock_build(std::string_view target) {
+        auto found = projects.find(std::string(target));
+        if (found != projects.end() && found->second->blocked) dirty(*found->second, found->second->saved_request);
+    }
+    void publication_failed(std::string_view target, std::string message) {
+        block_build(target, std::move(message), {});
+        auto& p = *projects.at(std::string(target));
+        p.blocked = false;
+        if (p.checked) p.checked->external_work_deferred = true;
+    }
+    std::optional<BuildReceipt> capture_build_receipt(std::string_view target, std::string_view revision) {
+        const auto found = projects.find(std::string(target));
+        if (found == projects.end()) return {};
+        auto& p = *found->second;
+        poll(p, true);
+        if (p.pending || p.cancelled || p.editing_snapshot || !p.last_build || p.last_build->status != CompilationStatus::success ||
+            p.last_good_revision != p.revision || std::to_string(p.revision) != revision) return {};
+        auto inputs = workspace_inputs::disk_equivalent(p.watched);
+        if (!inputs || inputs->empty()) return {};
+        const auto& result = *p.last_build;
+        return BuildReceipt{std::move(*inputs), result.static_test_plan, result.diagnostics,
+            result.structured_diagnostics, result.validation_diagnostics, result.validation_structured_diagnostics};
+    }
+    bool restore_build(std::string_view target, BuildReceipt receipt,
+        const std::filesystem::path& artifact, const std::vector<std::filesystem::path>& companions,
+        const std::vector<std::string>& output_hashes) {
+        auto found = projects.find(std::string(target));
+        if (!workspace_builds || found == projects.end()) return false;
+        auto& p = *found->second;
+        if (!p.pending || (job && job->target == target) || receipt.inputs.empty() ||
+            output_hashes.size() != companions.size() + 1 ||
+            std::none_of(receipt.inputs.begin(), receipt.inputs.end(), [&](const auto& i) {
+                return i.path == p.settings.entry && i.origin == DocumentOrigin::disk;
+            }) || !current_inputs(receipt.inputs)) return false;
+        const auto candidate_dir = root / ("restored-" + std::to_string(random_id()));
+        if (!std::filesystem::create_directory(candidate_dir)) return false;
+        struct Cleanup {
+            std::filesystem::path path;
+            ~Cleanup() { if (!path.empty()) { std::error_code ec; std::filesystem::remove_all(path, ec); } }
+        } cleanup{candidate_dir};
+        try {
+            auto candidate = candidate_dir / artifact.filename();
+            std::filesystem::copy_file(artifact, candidate);
+            if (!PersistentBuilds::matches_product(candidate, output_hashes.front())) return false;
+            std::vector<std::filesystem::path> copied;
+            for (const auto& companion : companions) {
+                if (companion.parent_path() != artifact.parent_path() || companion.filename() == artifact.filename()) return false;
+                auto output = candidate_dir / companion.filename();
+                std::filesystem::copy_file(companion, output);
+                if (!PersistentBuilds::matches_product(output, output_hashes.at(copied.size() + 1))) return false;
+                copied.push_back(std::move(output));
+            }
+            if (!current_inputs(receipt.inputs)) return false;
+            CompilationResult result;
+            result.status = CompilationStatus::success; result.validated = true;
+            result.inputs = receipt.inputs; result.settings = p.settings;
+            result.artifact = candidate; result.companions = std::move(copied);
+            result.static_test_plan = std::move(receipt.static_test_plan);
+            result.diagnostics = std::move(receipt.diagnostics);
+            result.structured_diagnostics = std::move(receipt.structured_diagnostics);
+            result.validation_diagnostics = std::move(receipt.validation_diagnostics);
+            result.validation_structured_diagnostics = std::move(receipt.validation_structured_diagnostics);
+            p.watched = std::move(receipt.inputs);
+            p.checked = result;
+            p.checked->artifact.reset(); p.checked->companions.clear();
+            p.checked->diagnostics = result.validation_diagnostics;
+            p.checked->structured_diagnostics = result.validation_structured_diagnostics;
+            p.last_build = std::move(result);
+            p.last_good = candidate; p.last_good_revision = p.revision;
+            p.pending = false; p.cancelled = false; p.check_only = false; p.editing_snapshot = false; p.saved_request = false;
+            p.disk_stamps.clear(); p.last_full_poll = {};
+            ++p.artifact_cache_hits;
+            cleanup.path.clear();
+            return true;
+        } catch (const std::exception&) { return false; }
     }
     std::map<std::string, std::string> ready_build_revisions() const {
         std::map<std::string, std::string> result;
@@ -367,9 +629,9 @@ public:
         const auto* result = p.last_build ? &*p.last_build : p.checked ? &*p.checked : nullptr;
         return result ? result->structured_diagnostics : std::string{};
     }
-    std::shared_ptr<const std::string> read_input(std::string_view target, const std::filesystem::path& path) const {
+    std::shared_ptr<const std::string> read_input(std::string_view target, const std::filesystem::path& path, bool disk_only) const {
         const auto& p = *projects.at(std::string(target));
-        if (auto at = p.overlays.find(path); at != p.overlays.end()) {
+        if (auto at = p.overlays.find(path); !disk_only && at != p.overlays.end()) {
             if (at->second.kind == Overlay::Kind::deleted) return {};
             if (at->second.kind == Overlay::Kind::editor) return std::make_shared<const std::string>(at->second.contents);
         }
@@ -544,7 +806,9 @@ public:
             }
             frontend::select_test_build(settings.defines, settings.tests == true);
             auto p = std::make_unique<Project>(std::move(settings), emitter, next(), kind);
-            p->check_only = !automatic_builds;
+            p->check_only = !workspace_builds && !automatic_builds;
+            p->saved_request = workspace_builds;
+            p->run_external_tools = workspace_builds && (emitter || kind == backend::ArtifactKind::library_interface);
             if (p->settings.target.debug) {
                 (void)target_directory(id); // Validate the name before using it as a filename.
                 p->target_name = target_name(id);
@@ -594,6 +858,8 @@ public:
             poll(p, true);
             if (f.size() == 3) expect_revision(p, f[2]);
             const bool wants_build = command == "queue-build";
+            select_explicit_snapshot(p, wants_build);
+            const bool editing = p.editing_snapshot;
             if (wants_build && !emitter && p.kind != backend::ArtifactKind::library_interface)
                 return {m.id, {"2", std::to_string(p.revision), "ready", "", "native artifact emitter is unavailable", "", "0", ""}};
             const bool explicit_link = wants_build && p.kind == backend::ArtifactKind::executable && p.settings.linux_link.has_value();
@@ -615,7 +881,10 @@ public:
                 job && job->snapshot->revision == p.revision) {
                 dirty(p); p.check_only = !wants_build;
             }
-            if (p.pending) p.run_external_tools = true;
+            if (p.pending) {
+                p.run_external_tools = true;
+                p.editing_snapshot = editing;
+            }
             if (wake) wake();
             return describe(m.id, p, wants_build, wants_build && !p.pending);
         }
@@ -627,6 +896,7 @@ public:
                 throw std::runtime_error("run requires an executable target");
             if (command == "run" && !core::native_target_matches(core::resolve_target_triple(p.settings.target.triple)))
                 throw std::runtime_error("cross-target execution is not supported");
+            if (command != "run") select_explicit_snapshot(p, command == "build");
             const bool needs_check = p.pending || !p.checked || p.checked->external_work_deferred || p.cancelled;
             const bool explicit_link = p.kind == backend::ArtifactKind::executable && p.settings.linux_link.has_value();
             const bool needs_build = explicit_link || needs_check || (p.checked->status == CompilationStatus::success &&
@@ -639,6 +909,7 @@ public:
                     if (foreground_progress) foreground_progress(id, stage);
                 };
                 p.run_external_tools = true;
+                prepare_session(p);
                 if (command == "check") {
                     if (p.pending || !p.checked || p.checked->external_work_deferred || p.cancelled) if (!check(p, {}, progress)) dirty(p);
                 } else if (!build(p, {}, progress)) dirty(p);
@@ -688,11 +959,19 @@ public:
             for (const auto& [key, overlay]:p.overlays)if (key != path)bytes += overlay.contents.size();
             if (bytes>max_editor_bytes)throw std::runtime_error("project editor buffer limit reached");
             Overlay overlay; overlay.version = version;
-            if (command == "update") { overlay.kind = Overlay::Kind::editor; overlay.contents = f[5]; p.session.update_document(path, overlay.contents); }
-            else if (command == "delete") { overlay.kind = Overlay::Kind::deleted; p.session.remove_document(path); }
-            else { p.session.close_document(path); }
+            if (command == "update") { overlay.kind = Overlay::Kind::editor; overlay.contents = f[5]; if (!workspace_builds) p.session.update_document(path, overlay.contents); }
+            else if (command == "delete") { overlay.kind = Overlay::Kind::deleted; if (!workspace_builds) p.session.remove_document(path); }
+            else { if (!workspace_builds) p.session.close_document(path); }
             bool changed = old == p.overlays.end() ? overlay.kind != Overlay::Kind::closed :
                 old->second.kind != overlay.kind || old->second.contents != overlay.contents;
+            if (workspace_builds) {
+                p.overlays.insert_or_assign(path, std::move(overlay));
+                if (changed && p.pending && p.editing_snapshot &&
+                    (p.watched.empty() || workspace_inputs::observes(p.settings, p.watched, path)))
+                    cancel_editor_revision(p);
+                if (wake) wake();
+                return {m.id, {"0", std::to_string(p.revision), p.pending ? "pending" : "ready", "", "", "", "", ""}};
+            }
             if (changed && !p.pending && !p.cancelled) {
                 for (auto& input : p.watched) {
                     if (input.path != path || input.origin == DocumentOrigin::directory) continue;
@@ -727,7 +1006,7 @@ public:
             p.session.open_project(settings); p.settings = std::move(settings);
             p.cache = std::make_shared<BuildCache>();
             p.watched.clear(); p.disk_stamps.clear();
-            for (const auto& [path, overlay]:p.overlays) {
+            if (!workspace_builds) for (const auto& [path, overlay]:p.overlays) {
                 if (overlay.kind == Overlay::Kind::editor)p.session.update_document(path, overlay.contents);
                 if (overlay.kind == Overlay::Kind::deleted)p.session.remove_document(path);
             }
@@ -739,9 +1018,9 @@ public:
 
 Coordinator::Coordinator(ArtifactEmitter emitter, std::filesystem::path artifact_directory,
     std::filesystem::path installed_provider, core::DiagnosticOptions options, std::function<void()> wake,
-    bool automatic_builds, std::function<void(std::string_view, CompilationStage)> foreground_progress)
+    bool automatic_builds, std::function<void(std::string_view, CompilationStage)> foreground_progress, bool workspace_builds)
     : impl(std::make_unique<Impl>(emitter, std::move(artifact_directory), std::move(installed_provider),
-        options, std::move(wake), automatic_builds, std::move(foreground_progress))) {}
+        options, std::move(wake), automatic_builds, std::move(foreground_progress), workspace_builds)) {}
 Coordinator::~Coordinator() = default;
 bool Coordinator::shutdown()const{return impl->shutdown();}
 bool Coordinator::idle() const { return impl->idle(); }
@@ -750,6 +1029,20 @@ void Coordinator::tick(std::string_view target) { impl->tick(target); }
 void Coordinator::defer(std::string_view target) { impl->defer(target); }
 void Coordinator::collect() { impl->collect(); }
 void Coordinator::interrupt_active_build() { impl->interrupt_active_build(); }
+void Coordinator::interrupt_editor_build() { impl->interrupt_editor_build(); }
+std::vector<std::string> Coordinator::notify_saved_document(const std::filesystem::path& path) { return impl->notify_saved_document(path); }
+bool Coordinator::disk_build_revision(std::string_view target, std::string_view revision) const { return impl->disk_build_revision(target, revision); }
+bool Coordinator::editing_build_pending(std::string_view target) const { return impl->editing_build_pending(target); }
+bool Coordinator::saved_build_requested(std::string_view target) const { return impl->saved_build_requested(target); }
+void Coordinator::request_disk_dependency(std::string_view target) { impl->request_disk_dependency(target); }
+void Coordinator::block_build(std::string_view target, std::string message, std::vector<DocumentSnapshot> inputs) { impl->block_build(target, std::move(message), std::move(inputs)); }
+void Coordinator::unblock_build(std::string_view target) { impl->unblock_build(target); }
+void Coordinator::publication_failed(std::string_view target, std::string message) { impl->publication_failed(target, std::move(message)); }
+std::optional<BuildReceipt> Coordinator::capture_build_receipt(std::string_view target, std::string_view revision) { return impl->capture_build_receipt(target, revision); }
+bool Coordinator::restore_build(std::string_view target, BuildReceipt receipt, const std::filesystem::path& artifact,
+    const std::vector<std::filesystem::path>& companions, const std::vector<std::string>& output_hashes) {
+    return impl->restore_build(target, std::move(receipt), artifact, companions, output_hashes);
+}
 Message Coordinator::handle(const Message& request) { return impl->handle(request); }
 void Coordinator::update_editor_document(std::string_view target, const std::filesystem::path& path,
     std::uint64_t version, const std::optional<std::string>& contents) {
@@ -761,7 +1054,7 @@ void Coordinator::update_editor_document(std::string_view target, const std::fil
 std::map<std::string, std::string> Coordinator::ready_build_revisions() const { return impl->ready_build_revisions(); }
 bool Coordinator::external_work_pending(std::string_view target, std::string_view revision) const { return impl->external_work_pending(target, revision); }
 std::string Coordinator::build_diagnostics(std::string_view target, std::string_view revision) { return impl->build_diagnostics(target, revision); }
-std::shared_ptr<const std::string> Coordinator::read_input(std::string_view target, const std::filesystem::path& path) const { return impl->read_input(target, path); }
+std::shared_ptr<const std::string> Coordinator::read_input(std::string_view target, const std::filesystem::path& path, bool disk_only) const { return impl->read_input(target, path, disk_only); }
 std::unique_ptr<CompilationSession> Coordinator::editor_session(std::string_view target) const { return impl->editor_session(target); }
 
 } // namespace driver::daemon

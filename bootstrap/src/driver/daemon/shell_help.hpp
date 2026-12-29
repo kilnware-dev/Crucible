@@ -10,7 +10,7 @@ inline void print_usage(std::ostream& out) {
         "Usage:\n"
         "  crucible [cinnabar.yaml]                 Open the interactive workspace terminal.\n"
         "  crucible --plain [manifest]               Use the plain text console instead.\n"
-        "  crucible --editor <manifest>             Open an editor session; build on save or explicit build.\n"
+        "  crucible --editor <manifest>             Open an editor session; automatically build on open and save.\n"
         "  crucible --batch build <manifest> <target>  Build a target and its prerequisites, then exit.\n"
         "  crucible --batch check <manifest> <target>  Validate a target (run configured static checks).\n"
         "  crucible --enable-mcp <manifest>         Expose an MCP workspace endpoint.\n"
@@ -33,14 +33,14 @@ struct ShellCommandHelp {
 
 inline constexpr ShellCommandHelp shell_help[] = {
     {"build", "build [target]", "Build a native artifact and its dependencies.",
-        "With no target, builds the selected target. In a normal console it queues work; in editor mode it completes the explicit build.\n"
+        "With no target, builds the selected target. The workspace also builds saved targets automatically on open and save.\n"
         "Use 'build list' to list available targets. Reuses valid artifacts. Example: build 01_triangle", ShellCompletionKind::target_list},
     {"check", "check [target]", "Validate the target; run same-target tests when enabled.",
         "With tests: true and a native executable or library, prepares and runs the target's tests. Otherwise performs semantic checking.\n"
         "Examples: check rt_vulkan; check list", ShellCompletionKind::target_list},
     {"run", "run [--inline | --tests] [target]", "Launch an existing artifact without building.",
         "Run defaults to the selected target. --inline runs in this console; --tests runs the embedded tests in a built test-enabled target.\n"
-        "The shell requires a current ready artifact. Visual Studio Run/F5 launches the last successful published build without recompiling.\n"
+        "Both the shell and Visual Studio Run/F5 launch the last successful published build without recompiling.\n"
         "'run list' lists runnable executables.", ShellCompletionKind::run},
     {"list", "list", "List targets with their artifact kind and source entry.",
         "Use 'target <name>' to choose a default, or pass the name directly to build, check and run."},
@@ -56,7 +56,7 @@ inline constexpr ShellCommandHelp shell_help[] = {
         "Includes validation passes, artifact requests, cache hits, lexing, parsing, lowering, optimization, code generation and linking.\n"
         "Example: stats rt_vulkan", ShellCompletionKind::target},
     {"open", "open <target>", "Keep another target active for background work.",
-        "The selected target is already open. Library targets remain active for the selected profile.", ShellCompletionKind::target},
+        "Usable workspace targets open automatically. Use open to reopen a closed target.", ShellCompletionKind::target},
     {"close", "close <target>", "Close an active non-library target.",
         "Closes the target's session; existing published output is not removed.", ShellCompletionKind::target},
     {"cancel", "cancel [target]", "Cancel queued work for an active non-library target.",

@@ -8,6 +8,8 @@
 #include "driver/daemon/shell_progress.hpp"
 #include "driver/daemon/terminal/view.hpp"
 #include "driver/daemon/shell_publication.hpp"
+#include "driver/daemon/workspace_publication.hpp"
+#include "driver/daemon/workspace_scheduler.hpp"
 #include "driver/daemon/mcp/workspace.hpp"
 #include "driver/daemon/editor_inspection.hpp"
 #include "driver/daemon/private_check_image.hpp"
@@ -104,11 +106,12 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         { std::lock_guard lock(wake_mutex); ++wake_generation; }
         background_wake.notify_one();
     };
+    const bool workspace_builds = batch_operation.empty();
     Coordinator coordinator(emitter, scratch.path, installed_provider, options, wake_background, automatic_builds,
         [&](std::string_view name, CompilationStage stage) {
             if (terminal.enabled()) terminal.phase(compilation_stage_name(stage), name);
             else write_progress(std::cout, "compile", 0, 0, compilation_stage_name(stage), name);
-        });
+        }, workspace_builds);
     std::mutex mutex;
     std::atomic_uint pending_editor_inputs{};
     EditorInspectionStore inspection;
@@ -125,6 +128,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         if (configuration_changed) configuration_changed();
     };
     PublishedBuilds publications;
+    WorkspacePublicationCache persistent(workspace_builds, installed_provider);
     const auto request = [&](std::vector<std::string> fields) {
         const auto command = fields.front();
         const auto name = fields.size() > 1 ? fields[1] : std::string{};
@@ -150,7 +154,10 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                 // receipt and public output files before indicating readiness.
             }
         }
-        if (!closing.empty() && reply.fields[0] == "0") publications.forget(closing);
+        if (!closing.empty() && reply.fields[0] == "0") {
+            publications.forget(closing);
+            persistent.forget(closing);
+        }
         if (command == "update" || command == "delete" || command == "close-document" ||
             command == "open" || command == "open-target" || command == "config" || command == "cancel")
             wake_background();
@@ -230,11 +237,16 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
             throw std::runtime_error("build output would overwrite the target entry");
         return safe_output(destination);
     };
+    const auto receipt_key = [&](const std::string& target) {
+        if (!workspace_builds || !manifest_snapshot || capture_manifest(manifest) != manifest_snapshot)
+            return std::optional<std::string>{};
+        return persistent.key(manifest_snapshot, manifest.file, profile, platform, target);
+    };
     const auto publish = [&](const std::string& target, const Message& result)->std::filesystem::path{
         if (result.fields[0] != "0" || result.fields[5].empty())return {};
         auto source = from_utf8(result.fields[5]);
         auto destination = artifact_destination(target);
-        if (!automatic_builds && publications.publication_current(target, result.fields[1],
+        if (publications.publication_current(target, result.fields[1],
             profile, platform, source)) {
             terminal.target_state(target, "ready");
             return destination;
@@ -269,12 +281,15 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
             return (a.extension() == ".cbi")<(b.extension() == ".cbi");
         });
         for (const auto& companion:companions)publish_file(companion, safe_output(destination.parent_path() / companion.filename()));
+        if (auto key = receipt_key(target))
+            persistent.store(target, result, *key, safe_output(WorkspacePublicationCache::receipt_path(destination)),
+                destination, receipt, coordinator);
         publications.record(target, std::move(receipt));
         terminal.target_state(target, "ready");
         return destination;
     };
     const auto publication_current = [&](const std::string& target, const Message& state) {
-        return !automatic_builds && publications.publication_current(target, state.fields[1],
+        return publications.publication_current(target, state.fields[1],
             profile, platform, from_utf8(state.fields[5]));
     };
     const auto help = [&](std::string_view command) {
@@ -282,11 +297,12 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
             throw std::runtime_error("unknown help topic: " + std::string(command) + "; type help");
         if (command.empty())
             std::cout << "Selected: " << selected << " | " << profile << " / " << platform
-                << (automatic_builds ? " | background builds" : " | editor (build on save)") << "\n";
+                << " | automatic build on open/save\n";
     };
     std::cout << "Crucible - " << manifest.name << " " << manifest.version << "\n";
     if (!manifest.description.empty())std::cout<<manifest.description<<"\n";
-    ShellDependencyGraph graph(manifest, coordinator, active, profile, platform, installed_provider, !batch_operation.empty());
+    ShellDependencyGraph graph(manifest, coordinator, active, profile, platform,
+        installed_provider, true, workspace_builds);
     const auto library_target = [&](const std::string& name) { return graph.library_target(name); };
     const auto source_contract = [&](const std::string& name) { return graph.source_contract(name); };
     const auto invalidate_foreign = [&](const std::string& name) {
@@ -303,23 +319,28 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
     // Keep this graph separate from ordinary semantic/background discovery.
     ShellDependencyGraph editor_build_graph(manifest, coordinator, active, profile, platform, installed_provider, true);
     const auto lsp_dependency_order = [&](const std::string& target, bool rediscover) {
-        if (automatic_builds) return dependency_order(target);
         editor_build_graph.refresh(target, rediscover);
         return editor_build_graph.dependency_order(target);
     };
     const auto start_profile = [&]{
         configure_terminal();
-        // Local library targets establish their interfaces before consumers.
-        if (core::native_target_matches(core::resolve_target_triple(manifest.platforms.at(platform).triple)) &&
-            manifest.platforms.at(platform).linux_link == intermediate::LinuxLinkSettings{})
-            for (const auto& [name, target]:manifest.targets)if (library_target(name)) {
-                open(name);
-            }
-        // The background worker resolves prerequisites in order. Editor-mode
-        // background revisions validate without implicit artifact emission.
-        // Opening a workspace must not block editor requests on native linking.
         std::cout<<"[startup] Opening selected target "<<selected<<std::endl;
-        open(selected);
+        if (!workspace_builds) {
+            // Batch retains its explicit dependency closure.
+            if (core::native_target_matches(core::resolve_target_triple(manifest.platforms.at(platform).triple)) &&
+                manifest.platforms.at(platform).linux_link == intermediate::LinuxLinkSettings{})
+                for (const auto& [name, target] : manifest.targets) if (library_target(name)) open(name);
+            open(selected);
+            return;
+        }
+        for (const auto& name : workspace_targets(manifest, selected, profile, platform, max_projects)) {
+            try { open(name); }
+            catch (const std::exception& error) {
+                terminal.target_state(name, "failed");
+                terminal.diagnostics(name, error.what());
+                std::cerr << "Could not open " << name << ": " << error.what() << '\n';
+            }
+        }
     };
     if (!batch_operation.empty()) {
         if (batch_operation != "build" && batch_operation != "check")
@@ -350,7 +371,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                     run_language_server(file, manifest, selected, profile, platform,
                         core::DiagnosticOptions{core::DiagnosticFormat::json}, *connection, stop, mutex, pending_editor_inputs, enable_mcp ? &inspection : nullptr, manifest_snapshot,
                         versions, target_opened, configuration_changed, build_progress, coordinator, active,
-                        request, open, publish, artifact_destination, publication_current, library_target, refresh_order, lsp_dependency_order, !automatic_builds);
+                        request, open, publish, artifact_destination, publication_current, library_target, refresh_order, lsp_dependency_order, true);
                 }
             } catch (const std::exception& e) {
                 std::lock_guard lock(mutex);
@@ -376,27 +397,37 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                 try {
                     if (pending_editor_inputs.load(std::memory_order_acquire) == 0) {
                         refresh_order();
-                        auto order = graph.ordered_targets();
-                        // If the graph has an error, harvest already-running work
-                        // without starting another compile against incomplete prerequisites.
-                        for (const auto& [name, error] : graph.errors()) coordinator.defer(name);
-                        if (!graph.errors().empty()) coordinator.collect();
+                        auto order = WorkspaceScheduler::order(graph, coordinator, active, selected);
+                        const auto publication_present = [&](const std::string& name, const Message& state) {
+                            return !state.fields[5].empty() && publications.publication_present(name, state.fields[1],
+                                profile, platform, from_utf8(state.fields[5]));
+                        };
                         for (const auto& name : order) {
                             if (pending_editor_inputs.load(std::memory_order_acquire) != 0) break;
                             if (!active.contains(name)) continue;
                             auto& announced = active.at(name);
-                            bool blocked = false;
-                            std::vector<std::string> prerequisites;
-                            try { prerequisites = dependency_order(name); }
-                            catch (const std::exception&) { coordinator.defer(name); continue; }
-                            for (const auto& dependency : prerequisites) {
-                                if (dependency == name) continue;
-                                auto state = request({"status", dependency});
-                                if (!source_contract(dependency) && state.fields[2] == "pending") { blocked = true; break; }
+                            auto admission = WorkspaceScheduler::admit(name, graph, coordinator, active, request, publication_present);
+                            if (admission == WorkspaceScheduler::Admission::waiting) {
+                                coordinator.collect();
+                                continue;
                             }
-                            if (blocked) { coordinator.defer(name); continue; }
-                            if (pending_editor_inputs.load(std::memory_order_acquire) != 0) break;
-                            coordinator.tick(name);
+                            if (admission == WorkspaceScheduler::Admission::build) {
+                                auto state = request({"status", name});
+                                if (state.fields[2] == "pending") {
+                                    try {
+                                        if (auto key = receipt_key(name)) {
+                                            auto destination = artifact_destination(name);
+                                            persistent.restore(name, state, *key,
+                                                safe_output(WorkspacePublicationCache::receipt_path(destination)),
+                                                destination, profile, platform, coordinator, publications);
+                                        }
+                                    } catch (const std::exception&) {
+                                        // Cache absence must never prevent an ordinary build.
+                                    }
+                                }
+                                coordinator.tick(name);
+                            } else if (admission == WorkspaceScheduler::Admission::editing) coordinator.tick(name);
+                            else coordinator.collect();
                             auto work = coordinator.active_work();
                             if (work != announced_work) {
                                 announced_work = work;
@@ -417,12 +448,20 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                             }
                             if (pending_editor_inputs.load(std::memory_order_acquire) != 0) break;
                             auto state = request({"status", name});
-                            if (state.fields[2] == "ready"&&state.fields[1] != announced) {
+                            if (!coordinator.disk_build_revision(name, state.fields[1])) continue;
+                            if (state.fields[2] == "ready" && (state.fields[1] != announced ||
+                                (state.fields[0] == "0" && !state.fields[5].empty() && !publication_present(name, state)))) {
                                 if (!state.fields[5].empty()) state = request({"artifact", name});
                                 if (state.fields[2] != "ready") continue;
                                 if (pending_editor_inputs.load(std::memory_order_acquire) != 0) break;
-                                if (automatic_builds && library_target(name) && state.fields[0] != "0") invalidate_foreign(name);
-                                if (automatic_builds && state.fields[0] == "0"&&!state.fields[5].empty())publish(name, state);
+                                try {
+                                    if (library_target(name) && state.fields[0] != "0") invalidate_foreign(name);
+                                    if (state.fields[0] == "0" && !state.fields[5].empty() && !publication_present(name, state))
+                                        publish(name, state);
+                                } catch (const std::exception& error) {
+                                    coordinator.publication_failed(name, error.what());
+                                    state = request({"status", name});
+                                }
                                 announced = state.fields[1];
                                 if (explicit_waits.contains(name)) continue;
                                 auto& out = inline_running ? static_cast<std::ostream&>(deferred):std::cout;
@@ -436,7 +475,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                                 out<<"["<<name<<"] "
                                    <<(generation_pending && terminal.enabled() ? "Build required" : state.fields[0] == "0" ?
                                        (state.fields[5].empty() ? (terminal.enabled() ? "Analysis succeeded (not built)" : "Check succeeded") :
-                                        automatic_builds ? "Build succeeded" : "Private build ready") :
+                                        "Build succeeded") :
                                        terminal.enabled() && !automatic_builds && state.fields[5].empty() ? "Analysis failed" : "Build failed") << "\n";
                                 if (!state.fields[4].empty())out<<state.fields[4] << '\n';
                                 if (!state.fields[3].empty())out<<state.fields[3] << '\n';
@@ -548,8 +587,23 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                     std::cout << request({"stats", target}).fields[7] << std::flush;
                     continue;
                 }
+                // Ordinary Run selects the last published executable. It
+                // neither opens a closed target nor queues/publishes a build.
+                if (command == "run" && !test_run) {
+                    if (!manifest.targets.contains(target) ||
+                        manifest.targets.at(target).kind != backend::ArtifactKind::executable)
+                        throw std::runtime_error("run requires an executable target");
+                    if (!core::native_target_matches(core::resolve_target_triple(manifest.platforms.at(platform).triple)))
+                        throw std::runtime_error("cross-target execution is not supported");
+                    run_path = artifact_destination(target);
+                    if (!std::filesystem::is_regular_file(run_path)) {
+                        run_path.clear();
+                        throw std::runtime_error("no built executable; build the target first");
+                    }
+                    // Release the workspace lock before launch as for other runs.
+                } else {
                 open(target);
-                if (!automatic_builds && (command == "build" || command == "await-build")) {
+                if (command == "build" || command == "await-build") {
                     // In editor mode native prerequisites are not produced by
                     // background checks. Explicit builds use the same strict
                     // dependency discovery and revision fences as explicit tests.
@@ -661,6 +715,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                         if (result.fields[2] == "ready")active.at(target) = result.fields[1];
                         if (command == "run")run_path = static_test_run ? check_image.path : std::move(published);
                     }
+                }
                 }
             } catch (const std::exception& e) { std::cerr<<"Crucible: "<<e.what() << '\n'; }
         }
