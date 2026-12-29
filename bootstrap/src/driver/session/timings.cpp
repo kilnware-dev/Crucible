@@ -67,8 +67,11 @@ void CompilationPhaseTimings::print(std::ostream& output) const {
            << "  AST files built: " << ast_files_built << "\n"
            << "  prepared semantics: " << prepared_semantics << "\n"
            << "  prepared semantics charged bytes: " << prepared_semantic_bytes << "\n"
+           << "  retained semantic interner symbols: " << prepared_interner_symbols << "\n"
+           << "  retained semantic interner bytes: " << prepared_interner_bytes << "\n"
            << "  intermediate passes: " << intermediate_passes << "\n"
            << "  backend passes: " << backend_passes << "\n"
+           << "  interner scope: " << (prepared_semantics == "hit" ? "fresh discovery" : "current compilation") << "\n"
            << "  interner symbols: " << interner_symbols << "\n"
            << "  interner bytes: " << interner_bytes << "\n"
            << "  interner reclaimed: " << (interner_reclaimed ? "yes" : "no") << "\n";

@@ -120,6 +120,13 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     sources.lexical_caches = request.lexical_caches;
     const auto finish = [&](CompilationStatus status) -> CompilationResult {
         if (request.cancellation.stop_requested()) status = CompilationStatus::cancelled;
+        if (status == CompilationStatus::cancelled && result.prepared) {
+            result.prepared.reset();
+            phase_timings.prepared_semantics = "cancelled before retention accepted";
+            phase_timings.prepared_semantic_bytes = 0;
+            phase_timings.prepared_interner_symbols = 0;
+            phase_timings.prepared_interner_bytes = 0;
+        }
         result.status = status;
         phase_timings.files_lexed = sources.lexed_files();
         phase_timings.tokens_lexed = sources.lexed_tokens();
@@ -333,6 +340,8 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             result.validated = true;
             phase_timings.prepared_semantics = "hit";
             phase_timings.prepared_semantic_bytes = request.prepared->charged_bytes;
+            phase_timings.prepared_interner_symbols = request.prepared->identifiers->size();
+            phase_timings.prepared_interner_bytes = request.prepared->identifiers->storage_bytes();
             auto output = native_output_path(request.output, project->entry, *request.artifact, false, false);
             const auto emitted = emit_native_program(emitter, request.prepared->program,
                 *request.prepared->identifiers, output, request, phase_timings, diagnostics);
@@ -488,18 +497,23 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             prepared_clean_diagnostics(diagnostics) && prepared_source_graph(sources, *program);
         if (eligible_prepared && request.prepare_semantics && !retain)
             phase_timings.prepared_semantics = "validation diagnostics or native inputs";
-        auto completed = finish(CompilationStatus::success);
-        if (retain && completed.status == CompilationStatus::success && !request.cancellation.stop_requested()) {
+        if (retain && !request.cancellation.stop_requested()) {
             try {
-                completed.prepared = prepare_program(identifiers, std::move(*program), *project, completed.inputs, sources);
-                completed.timings.prepared_semantics = completed.prepared ? "retained" : "retained limit";
-                if (completed.prepared) completed.timings.prepared_semantic_bytes = completed.prepared->charged_bytes;
+                // Capture before finish commits the document snapshot.
+                // Cancellation during retention therefore follows finish's
+                // original path without committing inputs or diagnostics.
+                result.prepared = prepare_program(identifiers, std::move(*program), *project, capture, sources);
+                phase_timings.prepared_semantics = result.prepared ? "retained" : "retained limit";
+                if (result.prepared) {
+                    phase_timings.prepared_semantic_bytes = result.prepared->charged_bytes;
+                    phase_timings.prepared_interner_symbols = result.prepared->identifiers->size();
+                    phase_timings.prepared_interner_bytes = result.prepared->identifiers->storage_bytes();
+                }
             } catch (const std::bad_alloc&) {
-                completed.timings.prepared_semantics = "retention unavailable";
+                phase_timings.prepared_semantics = "retention unavailable";
             }
-            completed.timings.total = std::chrono::steady_clock::now() - compilation_started;
         }
-        return completed;
+        return finish(CompilationStatus::success);
     }
     if (diagnostics.has_warnings() || diagnostics.has_information()) {
         result.validation_diagnostics = frontend::render_source_diagnostics(sources, diagnostics, request.diagnostics);

@@ -50,6 +50,8 @@ struct CompilationPhaseTimings {
     usize ast_files_built{};
     std::string prepared_semantics{"not requested"};
     usize prepared_semantic_bytes{};
+    usize prepared_interner_symbols{};
+    usize prepared_interner_bytes{};
     usize intermediate_passes{};
     usize backend_passes{};
     usize interner_symbols{};

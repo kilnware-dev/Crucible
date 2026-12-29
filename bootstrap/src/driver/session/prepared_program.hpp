@@ -6,8 +6,9 @@
 namespace driver {
 
 // Charge retained payload and conservative container overhead, not process
-// RSS. Saturate rather than wrapping. A single global accepted candidate is
-// separately enforced by the coordinator.
+// RSS. Saturate rather than wrapping. The coordinator holds one accepted
+// candidate; a running check may temporarily construct another charged
+// candidate before the owner can accept or reject it.
 class PreparedCharge {
 public:
     static constexpr usize limit = 32 * 1024 * 1024;
@@ -84,7 +85,7 @@ inline void charge_configuration(PreparedCharge& charge, const ProjectSettings& 
 }
 
 inline void charge_source_graph(PreparedCharge& charge, const frontend::SourceFileTable& sources,
-    const std::vector<DocumentSnapshot>& inputs) {
+    const DocumentStore::Capture& capture) {
     charge.add(sources.size(), sizeof(PreparedGraph::Source));
     for (const auto& file : sources.all()) {
         charge.path(file->canonical_path); charge.string(file->contents);
@@ -101,8 +102,8 @@ inline void charge_source_graph(PreparedCharge& charge, const frontend::SourceFi
     for (const auto& [name, modules] : sources.library_scopes) {
         charge.string(name); charge_modules(charge, modules);
     }
-    charge.sequence(inputs);
-    for (const auto& input : inputs) {
+    charge.add(capture.inputs.size(), sizeof(DocumentSnapshot));
+    for (const auto& [path, input] : capture.inputs) {
         charge.path(input.path);
         if (input.contents) { charge.add(sizeof(std::string) + 64); charge.string(*input.contents); }
         charge.nodes(input.directory_extensions);
@@ -186,17 +187,17 @@ struct PreparedProgram {
     const usize charged_bytes;
 
     PreparedProgram(std::shared_ptr<IdentifierTable> owner, intermediate::Program&& lowered,
-        const ProjectSettings& settings, const std::vector<DocumentSnapshot>& inputs,
+        const ProjectSettings& settings, const DocumentStore::Capture& capture,
         const frontend::SourceFileTable& sources, usize charged)
         : identifiers(std::move(owner)), program(std::move(lowered)),
-          graph(settings, inputs, sources), charged_bytes(charged) {}
+          graph(settings, capture, sources), charged_bytes(charged) {}
     PreparedProgram(const PreparedProgram&) = delete;
     PreparedProgram& operator=(const PreparedProgram&) = delete;
 };
 
 inline std::shared_ptr<const PreparedProgram> prepare_program(std::shared_ptr<IdentifierTable> owner,
     intermediate::Program&& program, const ProjectSettings& settings,
-    const std::vector<DocumentSnapshot>& inputs, const frontend::SourceFileTable& sources) {
+    const DocumentStore::Capture& capture, const frontend::SourceFileTable& sources) {
     PreparedCharge charge;
     charge.add(sizeof(PreparedProgram));
     // Arena blocks can leave unused tails. Include an entire additional
@@ -205,11 +206,11 @@ inline std::shared_ptr<const PreparedProgram> prepare_program(std::shared_ptr<Id
     charge.add(1024 * 1024);
     charge.add(owner->size(), 96);
     charge_configuration(charge, settings);
-    charge_source_graph(charge, sources, inputs);
+    charge_source_graph(charge, sources, capture);
     charge_program(charge, program);
     if (!charge.fits()) return {};
     return std::make_shared<const PreparedProgram>(std::move(owner), std::move(program),
-        settings, inputs, sources, charge.bytes());
+        settings, capture, sources, charge.bytes());
 }
 
 } // namespace driver

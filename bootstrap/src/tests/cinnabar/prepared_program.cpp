@@ -79,7 +79,7 @@ TEST_CASE("Prepared whole semantics execute the same template-heavy native progr
         .source_paths = {fixture.dir / "fallback"}, .sources = {fixture.dir / "sources"}};
     settings.target.optimization = "O0";
 
-    CompilationSession checker;
+    CompilationSession checker(&compare_emitter);
     checker.open_project(settings);
     const auto checked = prepare(checker);
     INFO(checked.diagnostics);
@@ -95,6 +95,18 @@ TEST_CASE("Prepared whole semantics execute the same template-heavy native progr
     REQUIRE(std::any_of(checked.inputs.begin(), checked.inputs.end(), [](const auto& file) {
         return file.origin == DocumentOrigin::directory;
     }));
+    // First reuse in the same session: retaining the old Program must
+    // force copy-on-write of the mutable session interner before discovery.
+    const auto same_output = fixture.dir / "same-session" / executable_name;
+    auto same = emit(checker, same_output, checked.prepared);
+    INFO(same.diagnostics);
+    REQUIRE(same.status == CompilationStatus::success);
+    REQUIRE(same.timings.prepared_semantics == "hit");
+    REQUIRE(same.timings.interner_reclaimed);
+    REQUIRE(same.timings.prepared_interner_symbols == checked.timings.prepared_interner_symbols);
+    REQUIRE(same.timings.prepared_interner_bytes == checked.timings.prepared_interner_bytes);
+    REQUIRE(driver::daemon::execute(same_output) == 42);
+
     // The prepared owner must survive destruction/replacement of all
     // mutable checker state and remain useful from a fresh session.
     checker.close_project();
@@ -121,6 +133,7 @@ TEST_CASE("Prepared whole semantics execute the same template-heavy native progr
     REQUIRE(full.timings.intermediate_passes == 1);
     REQUIRE(driver::daemon::execute(cold_output) == 42);
     REQUIRE(read_bytes(reused_output.string() + ".ll") == read_bytes(cold_output.string() + ".ll"));
+    REQUIRE(read_bytes(same_output.string() + ".ll") == read_bytes(cold_output.string() + ".ll"));
     REQUIRE(reused.structured_diagnostics == full.structured_diagnostics);
     std::cout << "Template-heavy prepared check " << checked.timings.total.count()/1000000.0
               << "ms; cold emit " << full.timings.total.count()/1000000.0
@@ -208,7 +221,78 @@ TEST_CASE("Prepared whole semantics retain ordinary source standard library and 
     REQUIRE(driver::daemon::execute(*cold.artifact) == 42);
     REQUIRE(read_bytes(reused.artifact->string() + ".ll") == read_bytes(cold.artifact->string() + ".ll"));
 }
+TEST_CASE("Prepared whole semantics verify overlay authority and symlink retargeting") {
+    TempProject fixture;
+    fixture.write("main.cb", "include \"choice.cb\"; import \"choice.cb\";"
+        "fn main(i32 argc, char** argv) -> i32 { return choice(); }");
+    const std::string first_text = "fn choice() -> i32 { return 42; }";
+    fixture.write("first.cb", first_text);
+    fixture.write("second.cb", "fn choice() -> i32 { return 43; }");
+    auto alias = fixture.dir / "choice.cb";
+    std::filesystem::create_symlink("first.cb", alias);
+    ProjectSettings settings{.entry = fixture.dir / "main.cb"};
+    settings.target.optimization = "O0";
+    CompilationSession session(&compare_emitter);
+    session.open_project(settings);
+    auto checked = prepare(session);
+    INFO(checked.diagnostics);
+    REQUIRE(checked.status == CompilationStatus::success);
+    REQUIRE(checked.prepared);
+
+    // Same bytes from a different authoritative origin are not the exact
+    // captured input, even if the resulting program would be equivalent.
+    session.update_document(alias, first_text);
+    auto overlay = emit(session, fixture.dir / "overlay" / executable_name, checked.prepared);
+    INFO(overlay.diagnostics);
+    REQUIRE(overlay.status == CompilationStatus::success);
+    REQUIRE(overlay.timings.prepared_semantics == "input or graph mismatch");
+    REQUIRE(overlay.timings.intermediate_passes == 1);
+    REQUIRE(driver::daemon::execute(*overlay.artifact) == 42);
+
+    session.remove_document(alias);
+    auto deleted = emit(session, fixture.dir / "deleted" / executable_name, checked.prepared);
+    REQUIRE(deleted.status == CompilationStatus::diagnostics_error);
+    REQUIRE_FALSE(deleted.artifact);
+    REQUIRE(deleted.timings.prepared_semantics != "hit");
+
+    session.close_document(alias);
+    auto restored = emit(session, fixture.dir / "restored" / executable_name, checked.prepared);
+    INFO(restored.diagnostics);
+    REQUIRE(restored.status == CompilationStatus::success);
+    REQUIRE(restored.timings.prepared_semantics == "hit");
+    REQUIRE(driver::daemon::execute(*restored.artifact) == 42);
+
+    session.close_project();
+    session.open_project(settings);
+    std::filesystem::remove(alias);
+    std::filesystem::create_symlink("second.cb", alias);
+    auto retargeted = emit(session, fixture.dir / "retargeted" / executable_name, checked.prepared);
+    INFO(retargeted.diagnostics);
+    REQUIRE(retargeted.status == CompilationStatus::success);
+    REQUIRE(retargeted.timings.prepared_semantics == "input or graph mismatch");
+    REQUIRE(retargeted.timings.intermediate_passes == 1);
+    REQUIRE(driver::daemon::execute(*retargeted.artifact) == 43);
+}
 #endif
+
+TEST_CASE("Prepared whole semantics never retain failed source diagnostic recovery") {
+    TempProject fixture;
+    // The actual semantic recovery implementation reports an informational
+    // diagnostic when its independent-root diagnostic limit is exhausted.
+    std::string source;
+    for (unsigned index = 0; index < 36; ++index)
+        source += "fn invalid" + std::to_string(index) + "() -> i32 { return missing" +
+            std::to_string(index) + "; }\n";
+    source += "fn main(i32 argc, char** argv) -> i32 { return 0; }";
+    fixture.write("main.cb", source);
+    CompilationSession session;
+    session.open_project(ProjectSettings{.entry = fixture.dir / "main.cb"});
+    auto result = prepare(session);
+    REQUIRE(result.status == CompilationStatus::diagnostics_error);
+    REQUIRE_FALSE(result.prepared);
+    REQUIRE(result.structured_diagnostics.find("CAT3001") != std::string::npos);
+    REQUIRE(result.structured_diagnostics.find("main.cb") != std::string::npos);
+}
 
 TEST_CASE("Prepared whole semantics gate excludes diagnostics and unsupported phases") {
     core::Diagnostics diagnostics;
@@ -242,4 +326,17 @@ TEST_CASE("Prepared whole semantics gate excludes diagnostics and unsupported ph
     REQUIRE_FALSE(charge.fits());
     charge.add(std::numeric_limits<usize>::max());
     REQUIRE_FALSE(charge.fits());
+
+    // Exercise actual Program admission rather than only the arithmetic
+    // helper: the capacity of an instruction-owned literal exceeds the cap.
+    auto identifiers = std::make_shared<IdentifierTable>();
+    intermediate::Program oversized(*identifiers);
+    oversized.functions.emplace_back();
+    oversized.functions.back().blocks.emplace_back();
+    oversized.functions.back().blocks.back().instructions.emplace_back();
+    auto& literal = oversized.functions.back().blocks.back().instructions.back().string_literal;
+    literal.reserve(PreparedCharge::limit + 1);
+    frontend::SourceFileTable sources(*identifiers);
+    DocumentStore::Capture capture;
+    REQUIRE_FALSE(prepare_program(identifiers, std::move(oversized), ProjectSettings{}, capture, sources));
 }

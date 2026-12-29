@@ -34,11 +34,13 @@ struct PreparedGraph {
     frontend::SourceFileTable::ModuleMap library_modules;
     std::map<std::string, frontend::SourceFileTable::ModuleMap> library_scopes;
 
-    PreparedGraph(const ProjectSettings& configuration, std::vector<DocumentSnapshot> captured,
+    PreparedGraph(const ProjectSettings& configuration, const DocumentStore::Capture& captured,
         const frontend::SourceFileTable& sources)
-        : settings(configuration), inputs(std::move(captured)),
+        : settings(configuration),
           dependencies(sources.library_dependencies()), library_modules(sources.library_modules),
           library_scopes(sources.library_scopes) {
+        inputs.reserve(captured.inputs.size());
+        for (const auto& [path, input] : captured.inputs) inputs.push_back(input);
         files.reserve(sources.size());
         for (const auto& file : sources.all()) files.emplace_back(*file);
     }

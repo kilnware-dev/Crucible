@@ -104,6 +104,9 @@ class Coordinator::Impl {
         if (prepared && prepared->revision == p.revision) prepared.reset();
     }
     void accept_prepared(Project& p) {
+        // A downgraded promotion can run another check at this same work
+        // revision. Its failure or non-admission must drop the old candidate.
+        discard_prepared(p);
         if (p.prepared && !stopped && p.checked && p.checked->validated &&
             p.checked->status == CompilationStatus::success && !p.last_build)
             prepared = AcceptedPrepared{p.revision, std::move(p.prepared)};
