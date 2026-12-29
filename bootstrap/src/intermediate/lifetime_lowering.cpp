@@ -48,6 +48,9 @@ void ast_lowerer::initialize_destruction_flag(FunctionBuild& build, LocalBinding
 
 core::Result<Value::ID> ast_lowerer::lower_explicit_destruction(FunctionBuild& build,
     const frontend::ast::expr::Call& call, SourceSpan span) {
+    if (program.state_proofs)
+        build.function.lifetime_ends.push_back({build.current_block,
+            build.function.blocks.at(build.current_block.index()).instructions.size(), {}});
     if (!build.associated_scopes.empty())
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
             "explicit destruction in an associated block is not supported"});
@@ -104,6 +107,9 @@ core::Result<Value::ID> ast_lowerer::lower_explicit_destruction(FunctionBuild& b
 }
 
 core::Result<LValue> ast_lowerer::relocate_location(FunctionBuild& build, frontend::ast::Expression::ID operand) {
+    if (program.state_proofs)
+        build.function.lifetime_ends.push_back({build.current_block,
+            build.function.blocks.at(build.current_block.index()).instructions.size(), {}});
     if (!build.associated_scopes.empty()) {
         auto root = operand;
         while (root.kind == context.expressions.kind<frontend::ast::expr::MemberAccess>())
@@ -1007,8 +1013,14 @@ core::Result<void> ast_lowerer::destroy_local_binding(FunctionBuild& build, cons
         for (auto& debug : build.function.debug_bindings)
             if (debug.address == binding.address && !debug.end)
                 debug.end = build.function.blocks.front().instructions.size();
+    const auto end_storage = [&] {
+        if (program.state_proofs)
+            build.function.lifetime_ends.push_back({build.current_block,
+                build.function.blocks.at(build.current_block.index()).instructions.size(), binding.address});
+    };
     if (binding.relocated) {
         if (binding.owns_failure_storage) free_failure_storage(build, binding.address, span);
+        end_storage();
         return {};
     }
     Function::BasicBlock::ID continuation{};
@@ -1038,6 +1050,7 @@ core::Result<void> ast_lowerer::destroy_local_binding(FunctionBuild& build, cons
             .kind = Function::BasicBlock::Terminator::Kind::Branch, .target = continuation, .span = span};
         build.current_block = continuation;
     }
+    end_storage();
     return {};
 }
 

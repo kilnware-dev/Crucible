@@ -499,6 +499,9 @@ core::Result<Value::ID> ast_lowerer::lower_value_initialization(FunctionBuild& b
 
 core::Result<Value::ID> ast_lowerer::lower_placement_construction(FunctionBuild& build,
     const frontend::ast::expr::New& original, SourceSpan span) {
+    if (program.state_proofs)
+        build.function.lifetime_ends.push_back({build.current_block,
+            build.function.blocks.at(build.current_block.index()).instructions.size(), {}});
     auto construction = original;
     auto expanded = expand_arguments(build, construction.arguments);
     if (!expanded) return std::unexpected(expanded.error());

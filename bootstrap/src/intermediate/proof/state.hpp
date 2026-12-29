@@ -1,0 +1,156 @@
+#pragma once
+
+#include "intermediate/program.hpp"
+#include <algorithm>
+#include <limits>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace intermediate::proof {
+
+using I = Function::Instruction;
+using K = frontend::Token::Kind;
+using Term = Function::BasicBlock::Terminator;
+using Id = u64;
+
+// An interval is a conservative set of possible values. Unknown is never
+// treated as a witness. For this initial domain i128/u128 and large u64
+// values remain unknown rather than being narrowed unsoundly.
+struct Interval {
+    i64 low = std::numeric_limits<i64>::min();
+    i64 high = std::numeric_limits<i64>::max();
+    bool low_known{}, high_known{};
+    Interval() = default;
+    Interval(i64 l, i64 h, bool lk = true, bool hk = true) : low(l), high(h), low_known(lk), high_known(hk) {}
+    bool bounded() const { return low_known && high_known; }
+    bool exact() const { return bounded() && low == high; }
+    bool operator==(const Interval&) const = default;
+    static Interval constant(i64 v) { return {v, v}; }
+};
+
+enum class AddressKind { Unknown, Null, Sentinel, Region };
+struct Address {
+    AddressKind kind{AddressKind::Unknown};
+    Id region{};
+    Interval offset{0, 0};
+    std::optional<usize> sum_member; // semantic tag/payload slot, never a byte offset
+    u64 sum_generation{};
+};
+
+struct Value {
+    Type type;
+    Address address;
+    Interval range;
+    Id symbol{}; // preserves identity through loads/copies for branch refinement
+    Function::ID function; // statically known indirect-call target
+    std::optional<usize> alternative;
+    std::shared_ptr<Value> payload;
+    std::shared_ptr<std::map<i64,Value>> array_elements;
+    bool array_initialized{};
+    // A comparison refers to symbolic values by ID. Its condition can
+    // refine an originating parameter without inserting a runtime check.
+    struct Condition {
+        K operation{K::none};
+        Id left{}, right{};
+    };
+    std::optional<Condition> condition;
+};
+
+enum class RegionKind { Parameter, Stack, Resource, Global, Literal };
+enum class Liveness { Unknown, Live, Dead };
+enum class Nullness { Unknown, Null, NonNull };
+struct Cell {
+    Type type;
+    Value value;
+};
+struct Region {
+    RegionKind kind{};
+    Liveness alive{Liveness::Unknown};
+    Nullness nullness{Nullness::Unknown};
+    std::optional<usize> parameter;
+    Id owner_frame{};
+    Interval extent{0, std::numeric_limits<i64>::max(), true, false};
+    Id extent_symbol{};
+    Type object_type;
+    std::string family; // nonempty only for a trusted resource origin
+    bool read_only{};
+    bool readable{true};
+    bool initialized_all{};
+    u64 sum_generation{};
+    std::map<i64, Cell> cells;
+    // A release of another unclassified parameter may also have invalidated
+    // this parameter. A subsequent access requires distinct provenance.
+    std::set<Id> possible_releases;
+};
+
+struct State {
+    std::map<Id, Region> regions;
+    std::map<Id, Value> symbols;
+    std::map<Id, Interval> intervals;
+    std::vector<std::string> assumptions;
+    std::vector<std::string> requirements;
+    std::vector<std::string> effects;
+    std::set<std::pair<Id, Id>> disjoint;
+    Id next_id{1};
+    // Function parameters owned by the top-level symbolic invocation. Its
+    // callers may instantiate the resulting requirements; closed roots may not.
+    bool infer_requirements{true};
+
+    Id fresh() { return next_id++; }
+    Value remember(Value v) {
+        v.symbol = fresh();
+        symbols.emplace(v.symbol, v);
+        if (!v.type.pointer_depth) intervals.emplace(v.symbol, v.range);
+        return v;
+    }
+    Interval extent(const Region& r) const {
+        if (r.extent_symbol) if (auto at = intervals.find(r.extent_symbol); at != intervals.end()) return at->second;
+        return r.extent;
+    }
+    Interval interval(const Value& v) const {
+        if (v.symbol) if (auto at = intervals.find(v.symbol); at != intervals.end()) return at->second;
+        return v.range;
+    }
+    void require(std::string text) {
+        if (std::find(requirements.begin(), requirements.end(), text) == requirements.end())
+            requirements.push_back(std::move(text));
+    }
+};
+
+struct Frame {
+    Id id{};
+    std::vector<Value> arguments;
+    std::map<usize, Value> values;
+    std::map<usize, usize> visits;
+};
+
+// State's Value name deliberately differs from the semantic IR value ID.
+inline Value lookup(const Frame& frame, intermediate::Value::ID id) {
+    if (!id) return {};
+    return frame.values.at(id.index());
+}
+inline void assign(Frame& frame, intermediate::Value::ID id, Value value) {
+    if (id) frame.values.insert_or_assign(id.index(), std::move(value));
+}
+
+struct Outcome { State state; Value result; bool terminated{}; };
+
+inline bool is_pointer(Type type) { return type.pointer_depth != 0; }
+inline bool same_object_type(Type a, Type b) {
+    a.reference_access = b.reference_access = 0;
+    a.mutable_pointers = b.mutable_pointers = 0;
+    return a == b;
+}
+inline std::optional<i64> add(i64 a, i64 b) {
+    if ((b > 0 && a > std::numeric_limits<i64>::max() - b) ||
+        (b < 0 && a < std::numeric_limits<i64>::min() - b)) return {};
+    return a + b;
+}
+inline std::optional<i64> multiply_nonnegative(i64 a, i64 b) {
+    if (a < 0 || b < 0 || (b && a > std::numeric_limits<i64>::max() / b)) return {};
+    return a * b;
+}
+inline std::pair<Id, Id> pair(Id a, Id b) { return std::minmax(a,b); }
+} // namespace intermediate::proof

@@ -30,6 +30,7 @@ namespace core {
         UnsupportedFeature,
         AmbiguousSyntax,
         ConceptNotSatisfied,
+        StateProofFailed,
     };
     struct ErrorCodeDescriptor {
         ErrorCode code;
@@ -47,6 +48,7 @@ namespace core {
         ErrorCodeDescriptor{ErrorCode::UnsupportedFeature, "CAT1007", "Unsupported feature"},
         ErrorCodeDescriptor{ErrorCode::AmbiguousSyntax, "CAT1008", "Ambiguous syntax"},
         ErrorCodeDescriptor{ErrorCode::ConceptNotSatisfied, "CAT1009", "Concept not satisfied"},
+        ErrorCodeDescriptor{ErrorCode::StateProofFailed, "CAT1010", "State proof failed"},
     };
 
     inline constexpr const ErrorCodeDescriptor* find_error_code_descriptor(int value) noexcept {

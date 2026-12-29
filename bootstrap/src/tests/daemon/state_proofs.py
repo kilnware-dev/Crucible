@@ -1,0 +1,262 @@
+"""Proof profile establishes resource contracts and rejects missing evidence before emission."""
+import hashlib
+import json
+import pathlib
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0,str(pathlib.Path(__file__).resolve().parents[4] / "tests"))
+from shell_runner import Shell
+
+c=pathlib.Path(sys.argv[1]).resolve()
+manifest="""version: "2026.12"
+project:
+  name: StateProof
+default_target: app
+defaults:
+  profile: proof
+profiles:
+  proof:
+    optimization: O0
+    proofs: true
+targets:
+  app:
+    type: executable
+    entry: main.cb
+"""
+local_ok="""fn read(i32* p) -> i32 {
+    return *p;
+}
+
+fn nullable(i32* p) -> i32 {
+    if (p == nullptr) { return 0; }
+    return read(p);
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    i32 value = 7;
+    i32* p = &value;
+    if (read(p) != 7) { return 1; }
+    if (nullable(nullptr) != 0) { return 2; }
+    return nullable(p) - 7;
+}
+"""
+malloc='''#[ "state.operation": "acquire" ]
+#[ "state.family": "heap" ]
+#[ "state.extent": 0 ]
+#[ "state.failure": "null" ]
+#[ "state.writable": true ]
+extern "C" fn malloc(usize size) -> mut void*;
+#[ "state.operation": "release" ]
+#[ "state.family": "heap" ]
+#[ "state.address": 0 ]
+#[ "state.failure": "none" ]
+extern "C" fn free(mut void* pointer);
+'''
+cases={
+'local_ok':(local_ok,True),
+'null_call':('fn read(i32* p) -> i32 { return *p; } fn main(i32 argc, char** argv) -> i32 { return read(nullptr); }',False),
+'dead_scope':('fn main(i32 argc, char** argv) -> i32 { i32* p = nullptr; { i32 x = 7; p = &x; } return *p; }',False),
+'dead_return':('fn escape() -> i32* { i32 x = 7; return &x; } fn main(i32 argc, char** argv) -> i32 { return *escape(); }',False),
+'arena_preserves':('fn main(i32 argc, char** argv) -> i32 { u08[10] backing; backing[0] = 7; u08* first = &backing[0]; backing[1] = 9; return (i32)*first - 7; }',True),
+'out_of_bounds':('fn main(i32 argc, char** argv) -> i32 { u08[2] backing; u08* p = &backing[0]; return (i32)p[2]; }',False),
+'heap_ok':(malloc+'''fn main(i32 argc, char** argv) -> i32 {
+    mut void* storage = malloc(8);
+    if (storage == nullptr) { return 0; }
+    mut u08* p = (mut u08*)storage;
+    *p = 7;
+    u08 observed = *p;
+    free(storage);
+    return (i32)observed - 7;
+}''',True),
+'heap_dangling':(malloc+'''fn main(i32 argc, char** argv) -> i32 {
+    mut void* storage = malloc(8);
+    if (storage == nullptr) { return 0; }
+    mut u08* p = (mut u08*)storage;
+    *p = 7;
+    free(storage);
+    return (i32)*p;
+}''',False),
+'heap_leak':(malloc+'''fn main(i32 argc, char** argv) -> i32 {
+    mut void* storage = malloc(8);
+    if (storage == nullptr) { return 0; }
+    return 0;
+}''',False),
+'heap_double_free':(malloc+'''fn main(i32 argc, char** argv) -> i32 {
+    mut void* storage = malloc(8);
+    if (storage == nullptr) { return 0; }
+    free(storage);
+    free(storage);
+    return 0;
+}''',False),
+'heap_transfer':(malloc+'''fn make() -> mut void* { return malloc(8); }
+fn main(i32 argc, char** argv) -> i32 {
+    mut void* storage = make();
+    if (storage == nullptr) { return 0; }
+    mut u08* p = (mut u08*)storage;
+    *p = 7;
+    u08 observed = *p;
+    free(storage);
+    return (i32)observed - 7;
+}''',True)
+}
+mmap = """#[ "state.operation": "acquire" ]
+#[ "state.family": "mapping" ]
+#[ "state.extent": 1 ]
+#[ "state.failure": "minus_one" ]
+#[ "state.writable": true ]
+#[ "state.zero_initialized": true ]
+#[ "state.argument.0": nullptr ]
+#[ "state.argument.2": 3 ]
+#[ "state.argument.3": 34 ]
+#[ "state.argument.4": -1 ]
+#[ "state.argument.5": 0 ]
+extern "C" fn mmap(mut void* address, usize length, i32 protection, i32 flags, i32 fd, i64 offset) -> mut void*;
+#[ "state.operation": "release" ]
+#[ "state.family": "mapping" ]
+#[ "state.address": 0 ]
+#[ "state.extent": 1 ]
+#[ "state.failure": "nonzero" ]
+extern "C" fn munmap(mut void* address, usize length) -> discard i32;
+#[ "state.operation": "terminate" ]
+extern "C" fn abort();
+"""
+map_body="""fn main(i32 argc, char** argv) -> i32 {
+    mut void* storage = mmap(nullptr, 4096, 3, 34, -1, 0);
+    if (storage == (mut void*)(i64)-1) { return 0; }
+    mut u08* p = (mut u08*)storage;
+    p[0] = 7;
+    p[4095] = 9;
+    u08 observed = p[0];
+    if (munmap(storage, 4096) != 0) { abort(); }
+    return (i32)observed - 7;
+}"""
+cases.update({
+'mmap_live':(mmap+map_body,True),
+'mmap_dangling':(mmap+map_body.replace('return (i32)observed - 7;', 'return (i32)p[0] - 7;'),False),
+'mmap_wrong_length':(mmap+map_body.replace('munmap(storage, 4096)','munmap(storage, 4095)'),False),
+'mmap_wrong_flags':(mmap+map_body.replace('4096, 3, 34','4096, 3, 50'),False),
+'mmap_wrong_family':(malloc+mmap+map_body.replace('munmap(storage, 4096) != 0','false').replace('return (i32)observed - 7;','free(storage); return (i32)observed - 7;'),False),
+'alias_disjoint':(malloc+"""fn consume_and_read(mut void* a, u08* b) -> u08 { free(a); return *b; }
+fn main(i32 argc, char** argv) -> i32 {
+    mut void* a = malloc(8);
+    if (a == nullptr) { return 0; }
+    mut void* b = malloc(8);
+    if (b == nullptr) { free(a); return 0; }
+    mut u08* p = (mut u08*)b;
+    *p = 7;
+    u08 answer = consume_and_read(a,p);
+    free(b);
+    return (i32)answer - 7;
+}""",True),
+'alias_same':(malloc+"""fn consume_and_read(mut void* a, u08* b) -> u08 { free(a); return *b; }
+fn main(i32 argc, char** argv) -> i32 {
+    mut void* a = malloc(8);
+    if (a == nullptr) { return 0; }
+    mut u08* p = (mut u08*)a;
+    *p = 7;
+    return (i32)consume_and_read(a,p);
+}""",False),
+'foreign_unknown':('extern "C" fn rand() -> i32; fn main(i32 argc, char** argv) -> i32 { return rand(); }',False),
+'return_union':(malloc+"""fn make() -> mut void* | bool {
+    mut void* p = malloc(8);
+    if (p == nullptr) { return false; }
+    return p;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    mut void* p = make() ?? {
+        case mut void* result: yield result;
+        case bool: return 0;
+    };
+    mut u08* bytes = (mut u08*)p;
+    *bytes = 7;
+    u08 value = *bytes;
+    free(p);
+    return (i32)value - 7;
+}""",True),
+})
+cases["mmap_unhandled_release"]=(mmap+map_body.replace("{ abort(); }","{ return 1; }"),False)
+cases["clearly_bounded_index"]=("""fn lookup(usize index) -> i32 {
+    if (index >= 10) { return 0; }
+    u08[10] backing;
+    for (usize i = 0; i < 10; ++i) { backing[i] = 7; }
+    return (i32)backing[index];
+}
+fn main(i32 argc, char** argv) -> i32 { return lookup(0) - 7; }""",True)
+cases["known_function_pointer"]=("""fn read(i32* p) -> i32 { return *p; }
+using callback = (fn(i32*) -> i32)*;
+fn main(i32 argc, char** argv) -> i32 {
+    callback f = &read;
+    i32 x = 7;
+    return f(&x) - 7;
+}""", True)
+cases["unknown_function_pointer"]=("""using callback = (fn(i32*) -> i32)*;
+fn dynamic_call(callback f, i32* p) -> i32 { return f(p); }
+fn main(i32 argc, char** argv) -> i32 { return 0; }""",False)
+
+expected={
+    "null_call":"no such proof",
+    "dead_scope":"invalidated lifetime",
+    "dead_return":"invalidated lifetime",
+    "out_of_bounds":"bytes are proven available",
+    "heap_dangling":"invalidated lifetime",
+    "heap_leak":"owned resource unreleased",
+    "heap_double_free":"live resource",
+    "mmap_dangling":"invalid region",
+    "mmap_wrong_length":"entire original mapped region",
+    "mmap_wrong_flags":"primitive requires argument 4",
+    "mmap_wrong_family":"release requires heap provenance",
+    "mmap_unhandled_release":"owned resource unreleased",
+    "alias_same":"invalidated lifetime",
+    "foreign_unknown":"no trusted state-transition contract",
+    "unknown_function_pointer":"indirect call has no proven state-transition contract",
+}
+
+def build(project):
+    return subprocess.run([str(c),"--batch","build",str(project/"cinnabar.yaml"),"app"],
+        text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=30)
+
+def binary(project):
+    return project / ".build/proof" / ("app.exe" if sys.platform=="win32" else "app")
+
+for name,(source,valid) in cases.items():
+    if name.startswith("mmap_") and not sys.platform.startswith("linux"):
+        continue # exact POSIX constants apply only to the Linux fixture
+    with tempfile.TemporaryDirectory(prefix="state-"+name+"-") as tmp:
+        p=pathlib.Path(tmp)
+        (p/"cinnabar.yaml").write_text(manifest)
+        (p/"main.cb").write_text(source)
+        result=build(p)
+        if valid:
+            assert result.returncode==0,(name,result.stdout)
+            assert subprocess.run([str(binary(p))],timeout=10).returncode==0,name
+        else:
+            assert result.returncode!=0 and "CAT1010" in result.stdout and expected[name] in result.stdout,(name,result.stdout)
+            assert not binary(p).exists(),(name,"failed proof emitted an artifact")
+        print(name,"PASS",flush=True)
+
+# The compiler, not these fixture functions, derives and exposes the
+# precondition. A normal compilation produces byte-identical native code.
+with tempfile.TemporaryDirectory(prefix="state-report-") as tmp:
+    p=pathlib.Path(tmp)
+    (p/"cinnabar.yaml").write_text(manifest)
+    (p/"main.cb").write_text(local_ok)
+    with Shell([str(c),"--plain","--no-lsp",str(p/"cinnabar.yaml")],p,30) as shell:
+        shell.wait_for(lambda data:b"[app] Build succeeded" in data)
+        report=json.loads(next(line for line in shell.command("proofs app").decode().splitlines() if line.startswith("{")))
+        functions={f["function"]:f for f in report["functions"]}
+        assert report["status"]=="proved"
+        assert "requires live readable" in functions["read"]["paths"][0]["requires"][0]
+        assert any(not branch["requires"] and "null" in " ".join(branch["conditions"]) for branch in functions["nullable"]["paths"])
+        assert any(branch["requires"] and "non-null" in " ".join(branch["conditions"]) for branch in functions["nullable"]["paths"])
+        assert "read" in functions["nullable"]["dependencies"]
+        assert any(point["operation"]=="Load" and point["phase"]=="after" and point["requirements"] for point in report["points"])
+        assert shell.finish().returncode==0
+    before=hashlib.sha256(binary(p).read_bytes()).digest()
+    (p/"cinnabar.yaml").write_text(manifest.replace("proofs: true","proofs: false"))
+    result=build(p)
+    assert result.returncode==0,result.stdout
+    after=hashlib.sha256(binary(p).read_bytes()).digest()
+    assert before==after,"proof profile must not change native code for an unchanged program"
+print("PASS revision-owned inferred contracts and byte-identical native code")

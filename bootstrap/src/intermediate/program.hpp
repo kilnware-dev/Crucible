@@ -94,6 +94,7 @@ struct Program {
     std::string library_name;
     std::string optimization{"backend-default"};
     bool debug{};
+    bool state_proofs{};
     struct DebugSource {
         std::filesystem::path path;
         std::shared_ptr<const std::string> raw;

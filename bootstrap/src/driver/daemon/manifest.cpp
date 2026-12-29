@@ -182,7 +182,7 @@ static Manifest read_manifest_fragment(const std::filesystem::path& file) {
                 else if (key == "default_target")manifest.default_target = scalar(rest);
                 else if (key == "output-directory")manifest.output_directory = resolved(parent, scalar(rest));
                 else if (key == "providers") { if (!rest.empty() && rest != "[]")throw std::runtime_error("expected directory sequence"); if (rest == "[]")section.clear(); }
-                else if (key == "defaults" || key == "profiles" || key == "platforms" || key == "frontends" || key == "interface-generators") { if (!rest.empty())throw std::runtime_error("expected nested mapping"); if (key == "profiles") { manifest.profiles.clear(); manifest.profile_tests.clear(); manifest.profile_debug.clear(); } if (key == "platforms")manifest.platforms.clear(); }
+                else if (key == "defaults" || key == "profiles" || key == "platforms" || key == "frontends" || key == "interface-generators") { if (!rest.empty())throw std::runtime_error("expected nested mapping"); if (key == "profiles") { manifest.profiles.clear(); manifest.profile_tests.clear(); manifest.profile_debug.clear(); manifest.profile_proofs.clear(); } if (key == "platforms")manifest.platforms.clear(); }
                 else if (key == "project" || key == "targets") { if (!rest.empty())throw std::runtime_error("expected nested mapping"); }
                 else throw std::runtime_error("unknown top-level key");
             } else if (indent == 2 && section == "subfolders" && value.starts_with("- ")) {
@@ -262,6 +262,10 @@ static Manifest read_manifest_fragment(const std::filesystem::path& file) {
                     const auto flag = scalar(rest);
                     if ((flag != "true" && flag != "false") || !manifest.profile_debug.emplace(profile, flag == "true").second)
                         throw std::runtime_error("expected one Boolean debug setting");
+                } else if (key == "proofs") {
+                    const auto flag = scalar(rest);
+                    if ((flag != "true" && flag != "false") || !manifest.profile_proofs.emplace(profile, flag == "true").second)
+                        throw std::runtime_error("expected one Boolean proofs setting");
                 } else if (key == "tests") {
                     const auto flag = scalar(rest);
                     if ((flag != "true" && flag != "false") || !manifest.profile_tests.emplace(profile, flag == "true").second)

@@ -206,6 +206,8 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
             fields.push_back(linux_link.dynamic_linker);
         }
         fields.push_back("--profile"); fields.push_back(profile + "/"+platform); fields.push_back(manifest.profiles.at(profile));
+        if (manifest.profile_proofs.contains(profile) && manifest.profile_proofs.at(profile))
+            fields.push_back("--state-proofs");
         if (manifest.profile_debug.contains(profile)) {
             fields.push_back("--debug-info"); fields.push_back(manifest.profile_debug.at(profile) ? "true" : "false");
         }
@@ -248,7 +250,8 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         return safe_output(destination);
     };
     const auto receipt_key = [&](const std::string& target) {
-        if (!workspace_builds || !manifest_snapshot || capture_manifest(manifest) != manifest_snapshot)
+        if (!workspace_builds || (manifest.profile_proofs.contains(profile) && manifest.profile_proofs.at(profile)) ||
+            !manifest_snapshot || capture_manifest(manifest) != manifest_snapshot)
             return std::optional<std::string>{};
         return persistent.key(manifest_snapshot, manifest.file, profile, platform, target);
     };
@@ -718,8 +721,16 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                     explicit_waits.erase(target);
                     continue;
                 }
-                if (command != "status"&&command != "stats"&&command != "check"&&command != "build"&&command != "run"&&command != "await-build"&&command != "await-check")
+                if (command != "proofs"&&command != "status"&&command != "stats"&&command != "check"&&command != "build"&&command != "run"&&command != "await-build"&&command != "await-check")
                     throw std::runtime_error("unknown command; type help");
+                if (command == "proofs") {
+                    if (!active.contains(target)) { std::cout << "No proof analysis for " << target << '\n'; continue; }
+                    const auto state = request({"status",target});
+                    auto report = coordinator.state_proofs(target,state.fields[1]);
+                    if (report.empty()) std::cout << "No current proof report; enable proofs in the profile and build/check the target.\n";
+                    else std::cout << report << '\n';
+                    continue;
+                }
                 if (command == "stats") {
                     if (terminal.enabled()) terminal.set_mode("log");
                     if (!active.contains(target)) { std::cout << "No compilation performed for " << target << '\n'; continue; }

@@ -23,7 +23,8 @@ Message inspect_mcp_workspace(const Message& query, const std::atomic_uint& pend
             for (const auto& [name, target] : manifest.targets) {
                 result["targets"].push_back({{"name", name}, {"kind", artifact_kind_name(target.kind)}, {"active", active.contains(name)}});
             }
-        } else if ((f[1] == "status" || f[1] == "diagnostics") && f.size() == 4) {
+        } else if (((f[1] == "status" || f[1] == "diagnostics") && f.size() == 4) ||
+            (f[1] == "state_proofs" && (f.size() == 4 || f.size() == 7))) {
             if (!manifest.targets.contains(f[2]) || !active.contains(f[2])) {
                 throw std::runtime_error("target is not active in this workspace");
             }
@@ -39,7 +40,56 @@ Message inspect_mcp_workspace(const Message& query, const std::atomic_uint& pend
                     result["state"] = "stale";
                 } else if (state[2] == "ready") {
                     result["exitCode"] = number(state[0]);
-                    if (f[1] == "diagnostics") {
+                    if (f[1] == "state_proofs") {
+                        auto report = coordinator.state_proofs(f[2], state[1]);
+                        const auto checked = coordinator.handle({query.id, {"status", f[2]}}).fields;
+                        if (checked[1] != state[1] || checked[2] != "ready" ||
+                            pending_editor_inputs.load(std::memory_order_acquire) != 0) {
+                            result["state"] = "stale";
+                            result.erase("exitCode");
+                        } else if (report.empty()) result["proofReport"] = nullptr;
+                        else {
+                            auto proof = Json::parse(report);
+                            const auto root = frontend::SourceFileTable::canonicalize(manifest.file.parent_path());
+                            // Like diagnostics, do not disclose provider paths
+                            // outside the attached workspace via this endpoint.
+                            for (auto list : {"functions", "points", "trustedPrimitives"}) if (proof.contains(list))
+                                for (auto& item : proof[list]) if (item.contains("location") &&
+                                    item["location"].contains("file")) {
+                                    auto& location = item["location"];
+                                    auto path = path_field(location["file"].get<std::string>());
+                                    auto relative = path.lexically_relative(root);
+                                    if (relative.empty() || *relative.begin() == ".." || relative.is_absolute()) {
+                                        location.erase("file"); location["external"] = true;
+                                    } else location["file"] = path_text(relative);
+                                }
+                            if (f.size()==7) {
+                                auto file=std::filesystem::path{};
+                                if (!f[5].empty()) {
+                                    file=from_utf8(f[5]).lexically_normal();
+                                    if (file.is_absolute() || file.empty() || *file.begin()=="..")
+                                        throw std::runtime_error("proof source must be workspace-relative");
+                                }
+                                const auto offset=f[6].empty() ? std::optional<u64>{} : std::optional<u64>{number(f[6])};
+                                for (auto list : {"functions","points"}) if (proof.contains(list)) {
+                                    auto filtered=Json::array();
+                                    for (auto& item:proof[list]) {
+                                        if (!f[4].empty() && item.value("function","")!=f[4]) continue;
+                                        const auto location=item.value("location",Json::object());
+                                        if (!file.empty() && location.value("file","")!=path_text(file)) continue;
+                                        if (offset) {
+                                            const auto first=location.value("offset",u64{0});
+                                            const auto length=location.value("length",u64{0});
+                                            if (*offset<first || (*offset-first>=length && *offset!=first)) continue;
+                                        }
+                                        filtered.push_back(std::move(item));
+                                    }
+                                    proof[list]=std::move(filtered);
+                                }
+                            }
+                            result["proofReport"] = std::move(proof);
+                        }
+                    } else if (f[1] == "diagnostics") {
                         auto diagnostics = coordinator.build_diagnostics(f[2], state[1]);
                         const auto verified = coordinator.handle({query.id, {"status", f[2]}}).fields;
                         if (verified[1] != state[1] || verified[2] != "ready" ||
@@ -92,6 +142,7 @@ Message inspect_mcp_workspace(const Message& query, const std::atomic_uint& pend
                     result.erase("timings");
                     result.erase("diagnostics");
                     result.erase("omittedDiagnostics");
+                    result.erase("proofReport");
                 }
             }
         } else {

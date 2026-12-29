@@ -113,6 +113,7 @@ struct ProjectSettings {
     std::optional<backend::ArtifactKind> editor_target;
     // Unspecified preserves ordinary compilation; profiles can explicitly include/exclude test roots.
     std::optional<bool> tests;
+    bool state_proofs{};
 };
 
 enum class CompilationStatus { success, diagnostics_error, input_error, cancelled };
@@ -198,6 +199,7 @@ struct CompilationResult {
     std::map<std::filesystem::path, std::vector<Navigation>> navigation;
     std::string diagnostics;
     std::string structured_diagnostics; // Snapshot locations, independent of console rendering.
+    std::string state_proofs; // Revision-owned, experimental proof facts and obligations.
     std::string message;
     std::optional<std::filesystem::path> artifact;
     std::vector<std::filesystem::path> companions;

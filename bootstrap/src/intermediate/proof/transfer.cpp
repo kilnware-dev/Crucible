@@ -1,0 +1,270 @@
+#include "intermediate/proof/engine.hpp"
+
+#include <charconv>
+#include <limits>
+
+namespace intermediate::proof {
+namespace {
+constexpr auto minimum = std::numeric_limits<i64>::min();
+constexpr auto maximum = std::numeric_limits<i64>::max();
+
+bool relation(K op) {
+    return op == K::punc_equalequal || op == K::punc_exclamationequal ||
+        op == K::punc_lchevron || op == K::punc_lchevron_equal ||
+        op == K::punc_rchevron || op == K::punc_rchevron_equal;
+}
+K invert(K op) {
+    switch (op) {
+    case K::punc_equalequal: return K::punc_exclamationequal;
+    case K::punc_exclamationequal: return K::punc_equalequal;
+    case K::punc_lchevron: return K::punc_rchevron_equal;
+    case K::punc_lchevron_equal: return K::punc_rchevron;
+    case K::punc_rchevron: return K::punc_lchevron_equal;
+    case K::punc_rchevron_equal: return K::punc_lchevron;
+    default: return op;
+    }
+}
+K reverse(K op) {
+    switch (op) {
+    case K::punc_lchevron: return K::punc_rchevron;
+    case K::punc_lchevron_equal: return K::punc_rchevron_equal;
+    case K::punc_rchevron: return K::punc_lchevron;
+    case K::punc_rchevron_equal: return K::punc_lchevron_equal;
+    default: return op;
+    }
+}
+AddressKind kind(const State& state, const Address& address) {
+    if (address.kind == AddressKind::Region &&
+        state.regions.at(address.region).nullness == Nullness::Null) return AddressKind::Null;
+    return address.kind;
+}
+}
+
+std::optional<bool> Engine::compare(const State& state, K op, const Value& a, const Value& b) const {
+    if (a.type.pointer_depth || b.type.pointer_depth) {
+        if (op != K::punc_equalequal && op != K::punc_exclamationequal) return {};
+        const auto x = kind(state,a.address), y = kind(state,b.address);
+        std::optional<bool> equal;
+        if ((x == AddressKind::Null && y == AddressKind::Null) ||
+            (x == AddressKind::Sentinel && y == AddressKind::Sentinel)) equal = true;
+        else if ((x == AddressKind::Null && y == AddressKind::Sentinel) ||
+            (y == AddressKind::Null && x == AddressKind::Sentinel)) equal = false;
+        else if (x == AddressKind::Region && y == AddressKind::Region) {
+            const auto& left = state.regions.at(a.address.region);
+            const auto& right = state.regions.at(b.address.region);
+            if (a.address.region == b.address.region && !a.address.sum_member && !b.address.sum_member &&
+                a.address.offset.exact() && b.address.offset.exact())
+                equal = a.address.offset.low == b.address.offset.low;
+            // Distinct live allocations have disjoint storage; do not make
+            // this claim for one-past addresses or recycled/dead regions.
+            else if (left.alive == Liveness::Live && right.alive == Liveness::Live &&
+                left.kind != RegionKind::Parameter && right.kind != RegionKind::Parameter &&
+                a.address.offset.bounded() && b.address.offset.bounded() &&
+                a.address.offset.low >= 0 && b.address.offset.low >= 0 &&
+                a.address.offset.high < state.extent(left).low && b.address.offset.high < state.extent(right).low)
+                equal = false;
+        } else if (x == AddressKind::Region && (y == AddressKind::Null || y == AddressKind::Sentinel)) {
+            const auto& region = state.regions.at(a.address.region);
+            if (region.nullness == Nullness::NonNull && y == AddressKind::Null && a.address.offset.exact() && a.address.offset.low == 0)
+                equal = false;
+            else if (y == AddressKind::Sentinel && region.kind != RegionKind::Parameter &&
+                region.alive == Liveness::Live && a.address.offset.bounded() &&
+                a.address.offset.low >= 0 && a.address.offset.high < state.extent(region).low)
+                equal = false;
+        } else if (y == AddressKind::Region && (x == AddressKind::Null || x == AddressKind::Sentinel))
+            return compare(state, op, b, a);
+        if (!equal) return {};
+        return op == K::punc_equalequal ? *equal : !*equal;
+    }
+    const auto x = state.interval(a), y = state.interval(b);
+    if (op == K::punc_equalequal || op == K::punc_exclamationequal) {
+        std::optional<bool> eq;
+        if (a.symbol && a.symbol == b.symbol) eq = true;
+        else if (x.exact() && y.exact()) eq = x.low == y.low;
+        else if ((x.high_known && y.low_known && x.high < y.low) ||
+                 (y.high_known && x.low_known && y.high < x.low)) eq = false;
+        if (eq) return op == K::punc_equalequal ? *eq : !*eq;
+    } else if (op == K::punc_lchevron) {
+        if (x.high_known && y.low_known && x.high < y.low) return true;
+        if (x.low_known && y.high_known && x.low >= y.high) return false;
+    } else if (op == K::punc_lchevron_equal) {
+        if (x.high_known && y.low_known && x.high <= y.low) return true;
+        if (x.low_known && y.high_known && x.low > y.high) return false;
+    } else if (op == K::punc_rchevron || op == K::punc_rchevron_equal)
+        return compare(state, reverse(op), b, a);
+    return {};
+}
+
+bool Engine::assume(State& state, const Value& condition, bool truth, SourceSpan span) {
+    const auto known = state.interval(condition);
+    if (known.exact()) return (known.low != 0) == truth;
+    if (condition.symbol) state.intervals[condition.symbol] = Interval::constant(truth);
+    if (!condition.condition) {
+        state.assumptions.push_back("condition at byte " + std::to_string(span.offset) + (truth ? " is true" : " is false"));
+        return true;
+    }
+    auto op = condition.condition->operation;
+    if (!truth) op = invert(op);
+    auto a = state.symbols.at(condition.condition->left);
+    auto b = state.symbols.at(condition.condition->right);
+    if (auto actual = compare(state, op, a, b)) return *actual;
+    if (a.type.pointer_depth || b.type.pointer_depth) {
+        if (kind(state,b.address) != AddressKind::Null) std::swap(a,b);
+        if (kind(state,b.address) == AddressKind::Null && a.address.kind == AddressKind::Region &&
+            a.address.offset.exact() && a.address.offset.low == 0 &&
+            (op == K::punc_equalequal || op == K::punc_exclamationequal)) {
+            auto& region = state.regions.at(a.address.region);
+            region.nullness = op == K::punc_equalequal ? Nullness::Null : Nullness::NonNull;
+            state.assumptions.push_back(describe_region(state,a.address.region) +
+                (region.nullness == Nullness::Null ? " is null" : " is non-null"));
+            return true;
+        }
+    } else {
+        auto x = state.interval(a), y = state.interval(b);
+        if (!y.exact() && x.exact()) { std::swap(a,b); std::swap(x,y); op = reverse(op); }
+        if (a.symbol && y.exact()) {
+            const auto value = y.low;
+            auto upper = [&](i64 v) { x.high = x.high_known ? std::min(x.high,v) : v; x.high_known = true; };
+            auto lower = [&](i64 v) { x.low = x.low_known ? std::max(x.low,v) : v; x.low_known = true; };
+            switch (op) {
+            case K::punc_equalequal: upper(value); lower(value); break;
+            case K::punc_lchevron: if (value == minimum) return false; upper(value-1); break;
+            case K::punc_lchevron_equal: upper(value); break;
+            case K::punc_rchevron: if (value == maximum) break; lower(value+1); break;
+            case K::punc_rchevron_equal: lower(value); break;
+            default: break; // an exclusion need not be representable by one interval
+            }
+            if (x.bounded() && x.low > x.high) return false;
+            state.intervals[a.symbol] = x;
+            state.assumptions.push_back("value #" + std::to_string(a.symbol) + " refined to " + describe(state,a));
+            return true;
+        }
+    }
+    state.assumptions.push_back("comparison at byte " + std::to_string(span.offset) +
+        (truth ? " is true" : " is false"));
+    return true;
+}
+
+Value Engine::binary(State& state, const I& ins, const Value& a, const Value& b) {
+    Value value;
+    value.type = ins.type;
+    value.range = numeric_type_range(ins.type);
+    if (builtin(a.type)==K::kw_f32 || builtin(a.type)==K::kw_f64 ||
+        builtin(b.type)==K::kw_f32 || builtin(b.type)==K::kw_f64)
+        fail(ins.span,"floating-point proof domain is not implemented");
+    if (relation(ins.operation)) {
+        if (auto known = compare(state, ins.operation, a, b)) value.range = Interval::constant(*known);
+        else if (a.symbol && b.symbol)
+            value.condition = Value::Condition{ins.operation,a.symbol,b.symbol};
+        return state.remember(value);
+    }
+    if (ins.operation==K::punc_caret && builtin(ins.type)==K::kw_bool) {
+        auto x=state.interval(a), y=state.interval(b);
+        if (x.exact() && y.exact()) value.range=Interval::constant((x.low!=0)!=(y.low!=0));
+        else if (y.exact() && a.condition) {
+            value.condition=a.condition;
+            if (y.low) value.condition->operation=invert(value.condition->operation);
+        } else if (x.exact() && b.condition) {
+            value.condition=b.condition;
+            if (x.low) value.condition->operation=invert(value.condition->operation);
+        }
+        return state.remember(value);
+    }
+    // A numeric result is refined only when representable in the declared
+    // type. Division/shift have additional undefined-behavior obligations.
+    if (a.type.pointer_depth || b.type.pointer_depth)
+        fail(ins.span, "pointer arithmetic other than a modeled offset is not proved");
+    const auto x = state.interval(a), y = state.interval(b);
+    const auto kind = builtin(ins.operand_type);
+    const bool signed_integer = kind==K::kw_i08 || kind==K::kw_i16 || kind==K::kw_i32 ||
+        kind==K::kw_i64 || kind==K::kw_i128 || kind==K::kw_ptrdiff;
+    const auto obligation = [&](std::string message) {
+        if (!state.infer_requirements) fail(ins.span,std::move(message));
+        state.require(std::move(message) + " at byte " + std::to_string(ins.span.offset));
+    };
+    auto candidate = Interval{};
+    if (ins.operation == K::punc_plus && x.bounded() && y.bounded()) {
+        auto lo = add(x.low,y.low), hi = add(x.high,y.high);
+        if (lo && hi) candidate = {*lo,*hi};
+    } else if (ins.operation == K::punc_minus && x.bounded() && y.bounded() && y.low != minimum && y.high != minimum) {
+        auto lo = add(x.low,-y.high), hi = add(x.high,-y.low);
+        if (lo && hi) candidate = {*lo,*hi};
+    } else if (ins.operation == K::punc_star && x.bounded() && y.bounded() && x.low >= 0 && y.low >= 0) {
+        auto lo = multiply_nonnegative(x.low,y.low), hi = multiply_nonnegative(x.high,y.high);
+        if (lo && hi) candidate = {*lo,*hi};
+    } else if (ins.operation == K::punc_slash || ins.operation == K::punc_percent) {
+        const bool nonzero = (y.low_known && y.low>0) || (y.high_known && y.high<0);
+        if (!nonzero) obligation("division requires a proven nonzero divisor");
+        const auto limits = numeric_type_range(ins.operand_type);
+        const bool overflow = signed_integer && (!limits.low_known ||
+            ((!x.low_known || x.low<=limits.low) && (!x.high_known || x.high>=limits.low) &&
+             (!y.low_known || y.low<=-1) && (!y.high_known || y.high>=-1)));
+        if (overflow) obligation("signed division requires a representable quotient");
+        if (nonzero && !overflow && x.exact() && y.exact() && !(x.low == minimum && y.low == -1))
+            candidate = Interval::constant(ins.operation == K::punc_slash ? x.low / y.low : x.low % y.low);
+    } else if (ins.operation == K::punc_lchevron_lchevron || ins.operation == K::punc_rchevron_rchevron) {
+        auto bytes = size(ins.operand_type);
+        if (!bytes || !y.bounded() || y.low < 0 || y.high >= *bytes * 8)
+            fail(ins.span, "shift count is not proved to be within the operand width");
+    }
+    const auto result_range = value.range;
+    const bool representable=candidate.bounded() &&
+        (!result_range.low_known || candidate.low>=result_range.low) &&
+        (!result_range.high_known || candidate.high<=result_range.high);
+    if (signed_integer && (ins.operation==K::punc_plus || ins.operation==K::punc_minus || ins.operation==K::punc_star) &&
+        (!result_range.bounded() || !representable))
+        obligation("signed arithmetic requires proof that its result is representable");
+    if (representable) value.range=candidate;
+    return state.remember(value);
+}
+
+Value Engine::convert(State& state, const I& ins, const Value& source) {
+    if (builtin(ins.type)==K::kw_f32 || builtin(ins.type)==K::kw_f64 ||
+        builtin(source.type)==K::kw_f32 || builtin(source.type)==K::kw_f64)
+        fail(ins.span,"floating-point conversion is outside the proof domain");
+    if (ins.type.pointer_depth && source.type.pointer_depth) {
+        auto out = source;
+        out.type = ins.type;
+        return out; // provenance is independent of pointer type
+    }
+    Value out;
+    out.type = ins.type;
+    out.range = numeric_type_range(ins.type);
+    const auto range = state.interval(source);
+    if (ins.type.pointer_depth) {
+        // Integer casts can denote sentinels, but cannot create memory.
+        if (range.exact() && range.low == 0) out.address.kind = AddressKind::Null;
+        else if (range.exact() && range.low == -1) out.address.kind = AddressKind::Sentinel;
+    } else if (!source.type.pointer_depth && range.bounded() &&
+        (!out.range.low_known || range.low >= out.range.low) &&
+        (!out.range.high_known || range.high <= out.range.high)) out.range = range;
+    return state.remember(out);
+}
+
+Value Engine::offset(State& state, const I& ins, const Value& pointer, const Value& index) {
+    auto width = size(ins.operand_type);
+    const auto range = state.interval(index);
+    if (!width || !range.bounded() || range.low < 0 || pointer.address.sum_member ||
+        pointer.address.kind != AddressKind::Region || !pointer.address.offset.bounded())
+        fail(ins.span, "pointer offset requires a region and a proven nonnegative numeric range");
+    auto lo = multiply_nonnegative(range.low,*width), hi = multiply_nonnegative(range.high,*width);
+    if (!lo || !hi) fail(ins.span, "pointer offset may overflow");
+    auto low = add(pointer.address.offset.low,*lo), high = add(pointer.address.offset.high,*hi);
+    if (!low || !high) fail(ins.span, "pointer offset may overflow");
+    auto& region = state.regions.at(pointer.address.region);
+    if (region.alive == Liveness::Dead || region.nullness == Nullness::Null)
+        fail(ins.span, "pointer offset derives from an invalid region");
+    if (region.kind != RegionKind::Parameter && *high > state.extent(region).low)
+        fail(ins.span, "pointer offset is outside the proven region");
+    if (region.kind == RegionKind::Parameter) {
+        if (!state.infer_requirements) fail(ins.span,"caller has not established pointer offset provenance");
+        state.require(describe_region(state,pointer.address.region) +
+            " requires a live region extending through offset " + std::to_string(*high));
+        region.alive=Liveness::Live;region.nullness=Nullness::NonNull;
+    }
+    auto value = pointer;
+    value.type = ins.type;
+    value.address.offset = {*low,*high};
+    return state.remember(value);
+}
+} // namespace intermediate::proof

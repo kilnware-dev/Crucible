@@ -1,0 +1,86 @@
+#pragma once
+
+#include "intermediate/proof/state_proof.hpp"
+#include "intermediate/proof/state.hpp"
+#include <nlohmann/json.hpp>
+
+namespace intermediate::proof {
+
+class Failure : public std::exception {
+public:
+    core::Error error;
+    explicit Failure(core::Error value) : error(std::move(value)) {}
+};
+
+struct Primitive {
+    enum class Kind { Acquire, Release, Terminate };
+    Kind kind{};
+    std::string family;
+    usize address_parameter{};
+    std::optional<usize> extent_parameter;
+    enum class FailureKind { Null, MinusOne, None, NonZero };
+    FailureKind failure{FailureKind::None};
+    bool zero_initialized{};
+    bool writable{};
+    bool readable{true};
+    bool nonnull{};
+    struct ArgumentCondition { usize index{}; bool null{}; i64 number{}; };
+    std::vector<ArgumentCondition> conditions;
+};
+
+class Engine {
+    const Program& program;
+    const frontend::SourceFileTable& sources;
+    const IdentifierTable& identifiers;
+    std::stop_token stop;
+    Verification output;
+    using Json = nlohmann::json;
+    Json summaries = Json::array();
+    Json points = Json::array();
+    std::vector<Function::ID> call_stack;
+    usize steps{}, paths{};
+    bool record_points{};
+    std::map<usize, Primitive> primitives;
+
+public:
+    Engine(const Program& p, const frontend::SourceFileTable& s,
+           const IdentifierTable& i, std::stop_token token)
+        : program(p), sources(s), identifiers(i), stop(token) {}
+    Verification run();
+
+private:
+    [[noreturn]] void fail(SourceSpan span, std::string message) const;
+    void budget(SourceSpan span);
+    K builtin(Type type) const;
+    std::optional<i64> size(Type type) const;
+    Interval numeric_type_range(Type type) const;
+    bool scalar(Type type) const;
+    bool byte_type(Type type) const;
+    std::string describe(const State&, const Value&) const;
+    std::string describe_region(const State&, Id) const;
+    Json location(SourceSpan) const;
+    Json value_fact(const State&, const Value&) const;
+    void point(const Function&, const State&, const Frame&, const I&, bool after = false);
+    Value symbolic_parameter(State&, const Function::Parameter&, usize index);
+    void register_primitives();
+    std::vector<Outcome> primitive_call(const Function&, State, const std::vector<Value>&, Id, SourceSpan);
+
+    std::vector<Outcome> invoke(const Function&, State, const std::vector<Value>& args,
+        Id caller_frame, SourceSpan call_span);
+    std::vector<Outcome> execute(const Function&, State, Frame, Function::BasicBlock::ID, usize);
+    void instruction(const Function&, const I&, State&, Frame&);
+    std::vector<Outcome> call(const Function&, State, const std::vector<Value>&, Id, SourceSpan);
+    void leave_frame(State&, Id frame, Id caller, const Value& result, SourceSpan, bool terminated);
+    void access(State&, const Value&, Type, bool write, SourceSpan);
+    void store(State&, const Value&, const Value&, Type, SourceSpan);
+    Value load(State&, const Value&, Type, SourceSpan);
+    bool assume(State&, const Value&, bool, SourceSpan);
+    Value binary(State&, const I&, const Value&, const Value&);
+    Value convert(State&, const I&, const Value&);
+    Value offset(State&, const I&, const Value&, const Value&);
+    std::optional<bool> compare(const State&, K, const Value&, const Value&) const;
+    void invalidate(State&, Id, SourceSpan);
+    void release(State&, const Primitive&, const std::vector<Value>&, SourceSpan);
+};
+
+} // namespace intermediate::proof

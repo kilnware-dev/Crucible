@@ -15,6 +15,7 @@
 #include "intermediate/ast_lowerer.hpp"
 #include "driver/session/semantic_diagnostics.hpp"
 #include "driver/session/semantic_graph.hpp"
+#include "intermediate/proof/state_proof.hpp"
 
 #include <algorithm>
 #include <set>
@@ -84,7 +85,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
 
     // A published editor index owns its previous source/token interner. Never
     // mutate it from another revision. Otherwise reclaim only at policy limits.
-    const bool retain_semantics = request.semantic_cache && request.artifact == backend::ArtifactKind::executable &&
+    const bool retain_semantics = !project->state_proofs && request.semantic_cache && request.artifact == backend::ArtifactKind::executable &&
         !request.semantic_highlighting && !project->target.debug &&
         project->frontends.empty() && !project->editor_only;
     auto cached_names = retain_semantics ? request.semantic_cache->identifiers() : nullptr;
@@ -217,6 +218,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     // products may be reused only after proving the whole lookup frontier.
     const auto builtin_registration_started = std::chrono::steady_clock::now();
     intermediate::Program intermediate_program{interner};
+    intermediate_program.state_proofs = project->state_proofs;
     intermediate_program.optimization = project->target.optimization;
     intermediate_program.debug = project->target.debug;
     intermediate_program.target_triple = triple.str();
@@ -516,6 +518,16 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             recover_independent_semantic_errors(context, sources, diagnostics, instantiator, intermediate_program,
                 retain_root, request.cancellation);
         return finish(CompilationStatus::diagnostics_error);
+    }
+
+    if (project->state_proofs) {
+        auto proof = intermediate::proof::verify(*program, sources, interner, request.cancellation);
+        result.state_proofs = std::move(proof.report);
+        if (proof.cancelled) return finish(CompilationStatus::cancelled);
+        if (!proof.diagnostics.empty()) {
+            for (auto& error : proof.diagnostics) diagnostics.errors.push_back(std::move(error));
+            return finish(CompilationStatus::diagnostics_error);
+        }
     }
 
     if (auto validated = validate_native_symbols(*program, interner); !validated) {
