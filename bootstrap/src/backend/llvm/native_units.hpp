@@ -1,6 +1,7 @@
 #pragma once
 
 #include <llvm/ADT/SmallPtrSet.h>
+#include <llvm/ADT/SmallVector.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/InlineAsm.h>
 #include <llvm/IR/Instructions.h>
@@ -9,7 +10,9 @@
 #include <llvm/Support/SHA256.h>
 #include <llvm/TargetParser/Triple.h>
 #include <llvm/Transforms/Utils/Cloning.h>
+#include <llvm/Transforms/Utils/ValueMapper.h>
 
+#include <algorithm>
 #include <array>
 #include <memory>
 #include <optional>
@@ -101,22 +104,79 @@ inline std::string native_unit_local_name(llvm::StringRef name) {
     return result;
 }
 
-inline void prune_native_unit_declarations(llvm::Module& unit) {
-    // CloneModule creates declarations for all excluded definitions. Remove
-    // unrelated prototypes as well as dead nested constant users; otherwise
-    // unrelated edits invalidate the exact bitcode of every unit.
-    for (auto it = unit.begin(); it != unit.end();) {
-        auto& function = *it++;
-        if (!function.isDeclaration()) continue;
-        function.removeDeadConstantUsers();
-        if (function.use_empty() && !function.isUsedByMetadata()) function.eraseFromParent();
+// Clone only actual unit definitions and their directly referenced
+// declarations. All module-level values are mapped before any initializer or
+// function body is copied, preserving cyclic global references and identity.
+inline std::unique_ptr<llvm::Module> clone_native_unit(const llvm::Module& canonical,
+    std::string identifier, const std::vector<const llvm::GlobalValue*>& ordered,
+    const std::unordered_set<const llvm::GlobalValue*>& definitions,
+    const std::unordered_set<const llvm::GlobalValue*>& imports) {
+    auto unit = std::make_unique<llvm::Module>(identifier, canonical.getContext());
+    unit->setSourceFileName(canonical.getSourceFileName());
+    unit->setDataLayout(canonical.getDataLayout());
+    unit->setTargetTriple(canonical.getTargetTriple());
+    llvm::ValueToValueMapTy values;
+    for (const auto* global : ordered) {
+        const auto linkage = definitions.contains(global) ? global->getLinkage() :
+            global->isDeclaration() ? global->getLinkage() : llvm::GlobalValue::ExternalLinkage;
+        if (const auto* function = llvm::dyn_cast<llvm::Function>(global)) {
+            auto* copy = llvm::Function::Create(function->getFunctionType(), linkage,
+                function->getAddressSpace(), function->getName(), unit.get());
+            copy->copyAttributesFrom(function);
+            copy->setCallingConv(function->getCallingConv());
+            copy->setAttributes(function->getAttributes());
+            values[function] = copy;
+            auto argument = copy->arg_begin();
+            for (const auto& source : function->args()) {
+                argument->setName(source.getName());
+                values[&source] = &*argument++;
+            }
+        } else if (const auto* storage = llvm::dyn_cast<llvm::GlobalVariable>(global)) {
+            auto* copy = new llvm::GlobalVariable(*unit, storage->getValueType(),
+                storage->isConstant(), linkage, nullptr, storage->getName(), nullptr,
+                storage->getThreadLocalMode(), storage->getAddressSpace(),
+                storage->isExternallyInitialized());
+            copy->copyAttributesFrom(storage);
+            values[storage] = copy;
+        } else return nullptr;
     }
-    for (auto it = unit.global_begin(); it != unit.global_end();) {
-        auto& global = *it++;
-        if (!global.isDeclaration()) continue;
-        global.removeDeadConstantUsers();
-        if (global.use_empty() && !global.isUsedByMetadata()) global.eraseFromParent();
+
+    for (const auto* global : ordered) {
+        if (!definitions.contains(global)) continue;
+        if (const auto* source = llvm::dyn_cast<llvm::Function>(global)) {
+            auto* copy = llvm::cast<llvm::Function>(values.lookup(source));
+            llvm::SmallVector<llvm::ReturnInst*, 8> returns;
+            llvm::CloneFunctionInto(copy, source, values,
+                llvm::CloneFunctionChangeType::DifferentModule, returns);
+            if (imports.contains(source))
+                copy->setLinkage(llvm::GlobalValue::AvailableExternallyLinkage);
+        } else if (const auto* source = llvm::dyn_cast<llvm::GlobalVariable>(global)) {
+            auto* copy = llvm::cast<llvm::GlobalVariable>(values.lookup(source));
+            auto* initializer = llvm::MapValue(source->getInitializer(), values);
+            if (!initializer) return nullptr;
+            copy->setInitializer(initializer);
+        }
     }
+
+    // DifferentModule can synthesize an empty debug CU list even when the
+    // input has no debug information. It is not a real module property.
+    if (auto* debug = unit->getNamedMetadata("llvm.dbg.cu")) {
+        if (debug->getNumOperands()) return nullptr;
+        unit->eraseNamedMetadata(debug);
+    }
+
+    // Only module flags and compiler identification survive the caller's
+    // named-metadata safety check. In particular linker directives and debug
+    // units must not be duplicated across native objects.
+    for (const auto& metadata : canonical.named_metadata()) {
+        auto* destination = unit->getOrInsertNamedMetadata(metadata.getName());
+        for (const auto* operand : metadata.operands()) {
+            auto* copy = llvm::MapMetadata(operand, values);
+            if (!copy) return nullptr;
+            destination->addOperand(copy);
+        }
+    }
+    return unit;
 }
 
 inline std::optional<std::vector<std::unique_ptr<llvm::Module>>> partition_native_units(
@@ -135,18 +195,33 @@ inline std::optional<std::vector<std::unique_ptr<llvm::Module>>> partition_nativ
         module.getSemanticInterposition())
         return std::nullopt;
 
+    for (const auto& metadata : module.named_metadata())
+        if (metadata.getName() != "llvm.module.flags" && metadata.getName() != "llvm.ident")
+            return std::nullopt;
+
     // Perform all rewriting on one canonical clone, never mutate the caller's
     // fallback module. The clone and all shards share the original context.
     auto canonical = llvm::CloneModule(module);
     using Global = const llvm::GlobalValue*;
     std::unordered_map<Global, unsigned> owners;
+    std::unordered_map<Global, size_t> canonical_order;
     std::unordered_map<Global, std::vector<Global>> references;
     std::unordered_set<Global> leaves;
     std::array<std::unordered_set<Global>, native_unit_bucket_count> imports;
 
     for (auto& global : canonical->global_values()) {
         if (stop.stop_requested()) return std::nullopt;
+        canonical_order.emplace(&global, canonical_order.size());
         if (global.isUsedByMetadata() || global.getName().starts_with("__cinnabar_native_unit_local_"))
+            return std::nullopt;
+        if (const auto* object = llvm::dyn_cast<llvm::GlobalObject>(&global); object && object->hasMetadata())
+            return std::nullopt;
+        // The current Cinnabar executable lowering does not attach these
+        // special function operands. Their cross-unit semantics need a
+        // separate proof rather than an incomplete prototype clone.
+        if (const auto* function = llvm::dyn_cast<llvm::Function>(&global);
+            function && (function->hasPersonalityFn() || function->hasPrefixData() ||
+                function->hasPrologueData() || function->hasGC()))
             return std::nullopt;
         if (global.isDeclaration()) continue;
         if (!global.hasName() || global.hasComdat() || global.hasPartition() || global.hasSection() ||
@@ -209,25 +284,31 @@ inline std::optional<std::vector<std::unique_ptr<llvm::Module>>> partition_nativ
             global.setDSOLocal(true);
         }
 
-    std::array<bool, native_unit_bucket_count> populated{};
-    for (const auto& [global, bucket] : owners) populated[bucket] = true;
+    std::array<std::unordered_set<Global>, native_unit_bucket_count> owned;
+    for (const auto& [global, bucket] : owners) owned[bucket].insert(global);
     std::vector<std::unique_ptr<llvm::Module>> parts;
     for (unsigned bucket = 0; bucket < native_unit_bucket_count; ++bucket) {
         if (stop.stop_requested()) return std::nullopt;
-        if (!populated[bucket]) continue;
-        llvm::ValueToValueMapTy values;
-        auto unit = llvm::CloneModule(*canonical, values, [&](Global global) {
-            const auto owner = owners.find(global);
-            return owner != owners.end() && (owner->second == bucket || imports[bucket].contains(global));
-        });
-        unit->setModuleIdentifier(module.getModuleIdentifier() + ".unit." + std::to_string(bucket));
-        for (const auto* imported : imports[bucket]) {
-            auto* function = llvm::cast<llvm::Function>(values.lookup(imported));
-            function->setLinkage(llvm::GlobalValue::AvailableExternallyLinkage);
+        if (owned[bucket].empty()) continue;
+        auto definitions = std::move(owned[bucket]);
+        definitions.insert(imports[bucket].begin(), imports[bucket].end());
+        auto required = definitions;
+        for (const auto* definition : definitions) {
+            const auto& refs = references.at(definition);
+            required.insert(refs.begin(), refs.end());
         }
-        prune_native_unit_declarations(*unit);
+        // Only this shard's actual definitions and prototype references are
+        // enumerated, in canonical order, rather than scanning the entire
+        // module and then discarding thousands of irrelevant declarations.
+        std::vector<Global> ordered(required.begin(), required.end());
+        std::sort(ordered.begin(), ordered.end(), [&](Global a, Global b) {
+            return canonical_order.at(a) < canonical_order.at(b);
+        });
+        auto unit = clone_native_unit(*canonical,
+            module.getModuleIdentifier() + ".unit." + std::to_string(bucket),
+            ordered, definitions, imports[bucket]);
         // Never allow an apparently successful partition with invalid IR.
-        if (llvm::verifyModule(*unit)) return std::nullopt;
+        if (!unit || llvm::verifyModule(*unit)) return std::nullopt;
         parts.push_back(std::move(unit));
     }
     if (parts.empty()) return std::nullopt;
