@@ -308,9 +308,9 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
         for (;;) {
             lookup_name = sources.identifier_table().intern(scope + spelling);
             bool visible = false;
-            for (usize index = 0; index < declarations.size(); ++index) {
+            for (usize index : function_names.find(lookup_name)) {
                 const auto& candidate = declarations[index];
-                if (candidate.name == lookup_name && declaration_is_visible({declaration_kind,
+                if (declaration_is_visible({declaration_kind,
                     frontend::ast::Declaration::Index{static_cast<u32>(index + 1)}, candidate.span},
                     use_file, use_offset)) { visible = true; break; }
             }
@@ -324,9 +324,9 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
         const std::string leaf{interner.find(call.unqualified_name)};
         std::string qualified{interner.find(call.source_name)};
         const auto has_visible_name = [&](IdentifierTable::Symbol name) {
-            for (usize index = 0; index < declarations.size(); ++index) {
+            for (usize index : function_names.find(name)) {
                 const auto& candidate = declarations[index];
-                if (candidate.name == name && declaration_is_visible({declaration_kind,
+                if (declaration_is_visible({declaration_kind,
                     frontend::ast::Declaration::Index{static_cast<u32>(index + 1)}, candidate.span},
                     use_file, use_offset)) return true;
             }
@@ -343,9 +343,9 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
     }
 
     bool visible_symbol = false;
-    for (usize index = 0; index < declarations.size(); ++index) {
+    for (usize index : function_names.find(lookup_name)) {
         const auto& candidate = declarations[index];
-        if (candidate.name != lookup_name || candidate.has_receiver || !candidate.specialization_arguments.empty()) {
+        if (candidate.has_receiver || !candidate.specialization_arguments.empty()) {
             continue;
         }
 
@@ -656,9 +656,8 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
         if (visible_symbol) error.add_note(actual + ")");
         // A registered declaration is not necessarily imported. Distinguish
         // missing visibility from an incompatible visible overload.
-        for (usize index = 0; index < declarations.size(); ++index) {
+        for (usize index : function_names.find(lookup_name)) {
             const auto& candidate = declarations[index];
-            if (candidate.name != lookup_name) continue;
             const frontend::ast::Declaration::ID id{declaration_kind,
                 frontend::ast::Declaration::Index{static_cast<u32>(index + 1)}, candidate.span};
             if (!declaration_is_visible(id, use_file, use_offset)) {
@@ -746,7 +745,7 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
     if (function(matches.front().declaration).forward_declaration) {
         auto& selected = matches.front();
         const auto prototype = selected.declaration;
-        for (usize index = 0; index < declarations.size(); ++index) {
+        for (usize index : function_names.find(function(prototype).name)) {
             const auto& definition = declarations[index];
             if (definition.forward_declaration || !definition.body.kind) continue;
             const frontend::ast::Declaration::ID id{declaration_kind,

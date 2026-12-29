@@ -19,9 +19,9 @@ core::Result<frontend::ast::decl::Class::ID> ast_lowerer::lookup_class(
     const auto kind = context.declarations.kind<frontend::ast::decl::Class>();
     frontend::ast::decl::Class::ID result{};
     bool definition_visible = false;
-    for (usize i = 0; i < classes.size(); ++i) {
+    for (usize i : class_names.find(name)) {
         const auto& cls = classes[i];
-        if (cls.specialization || cls.name != name || !declaration_is_visible({kind,
+        if (cls.specialization || !declaration_is_visible({kind,
             frontend::ast::Declaration::Index{static_cast<u32>(i + 1)}, cls.span}, span.file, span.offset)) continue;
         const auto candidate = canonical_classes.at(i);
         if (result && result != candidate) {
@@ -37,9 +37,11 @@ core::Result<frontend::ast::decl::Class::ID> ast_lowerer::lookup_class(
     if (!result) {
         core::Error error{core::ErrorCode::SemanticError, span,
             "undefined type '" + std::string(sources.identifier_table().find(name)) + "'"};
-        for (const auto& declaration : classes)
-            if (declaration.name == name && !declaration.specialization)
+        for (usize index : class_names.find(name)) {
+            const auto& declaration = classes[index];
+            if (!declaration.specialization)
                 suggest_import(error, declaration.span, span, declaration.exported);
+        }
         return std::unexpected(std::move(error));
     }
     if (!definition_visible) {

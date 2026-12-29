@@ -348,9 +348,9 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     if (!request.artifact && !request.validate_intermediate) return finish(CompilationStatus::success);
 
     report(CompilationStage::semantic_analysis);
+    const auto intermediate_started = std::chrono::steady_clock::now();
     intermediate::instantiation::Instantiator instantiator{};
     intermediate::ast_lowerer lowerer{context, sources, diagnostics, instantiator, intermediate_program};
-    const auto intermediate_started = std::chrono::steady_clock::now();
     ++phase_timings.intermediate_passes;
     intermediate::ast_lowerer::RootFilter retain_root;
     if (project->tests == false)
