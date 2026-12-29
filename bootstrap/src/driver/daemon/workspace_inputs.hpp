@@ -12,6 +12,7 @@ inline bool within(const std::filesystem::path& path, const std::filesystem::pat
 }
 
 inline bool project_product(const ProjectSettings& settings, const std::filesystem::path& path) {
+    if (!settings.generated_interface_cache.empty() && within(path, settings.generated_interface_cache)) return true;
     return std::any_of(settings.project_libraries.begin(), settings.project_libraries.end(),
         [&](const auto& library) { return within(path, library.second); });
 }

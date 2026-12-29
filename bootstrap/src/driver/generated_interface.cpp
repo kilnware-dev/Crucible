@@ -154,6 +154,14 @@ void invoke(const std::string& executable, const std::vector<std::string>& stora
 
 } // namespace
 
+core::Result<std::string> resolve_interface_tool(const std::string& generator,
+    const frontend::library::Read& capture_input) {
+    try { return resolve_tool(generator, capture_input); }
+    catch (const std::exception& error) {
+        return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, {}, error.what()});
+    }
+}
+
 GeneratedInterfaceFiles::~GeneratedInterfaceFiles() {
     if (!directory.empty()) {
         std::error_code error;

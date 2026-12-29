@@ -97,6 +97,9 @@ struct ProjectSettings {
     std::filesystem::path foreign_runtime;
     std::map<std::string, frontend::library::ProjectSource> editor_projects;
     bool editor_only{};
+    // Shared by native and read-only editor sessions; generated products are not source inputs.
+    std::filesystem::path generated_interface_cache;
+    std::optional<backend::ArtifactKind> editor_target;
     // Unspecified preserves ordinary compilation; profiles can explicitly include/exclude test roots.
     std::optional<bool> tests;
 };

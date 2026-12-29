@@ -182,6 +182,8 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         const auto add_provider = [&](const auto& provider) { fields.push_back("--provider"); fields.push_back("directory"); fields.push_back(path_text(provider.path)); };
         for (const auto& provider:manifest.platforms.at(platform).providers)add_provider(provider);
         for (const auto& provider:manifest.providers)add_provider(provider);
+        fields.push_back("--generated-interface-cache");
+        fields.push_back(path_text(safe_output(manifest.output_directory / ".crucible-generated")));
         for (const auto& [extension, compiler]:manifest.frontends) { fields.push_back("--frontend"); fields.push_back(extension); fields.push_back(compiler); }
         for (const auto& [extension, generator]:manifest.interface_generators) {
             fields.push_back("--interface-generator"); fields.push_back(extension); fields.push_back(generator);
