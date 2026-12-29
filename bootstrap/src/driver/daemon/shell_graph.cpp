@@ -10,6 +10,33 @@ bool tests_enabled(const Manifest& manifest, const std::string& profile, backend
         manifest.profile_tests.contains(profile) && manifest.profile_tests.at(profile);
 }
 
+std::vector<std::string> workspace_targets(const Manifest& manifest, std::string_view selected,
+    std::string_view profile, std::string_view platform, std::size_t limit) {
+    std::vector<std::string> result;
+    if (!limit) return result;
+    if (manifest.targets.contains(std::string(selected))) result.emplace_back(selected);
+    const auto& settings = manifest.platforms.at(std::string(platform));
+    const auto native = core::native_target_matches(core::resolve_target_triple(settings.triple)) &&
+        settings.linux_link == intermediate::LinuxLinkSettings{};
+    const auto library = [](auto kind) {
+        return frontend::library::is_library(kind) || kind == backend::ArtifactKind::library_interface;
+    };
+    const auto usable = [&](const auto& target) {
+        using K = backend::ArtifactKind;
+        if (native) return true;
+        const auto kind = target.kind;
+        if (kind != K::object && kind != K::assembly && kind != K::llvm_ir && kind != K::bitcode &&
+            !(kind == K::executable && settings.linux_link != intermediate::LinuxLinkSettings{})) return false;
+        return target.link_targets.empty() && target.foreign_link.empty() && target.foreign_runtime.empty() &&
+            !tests_enabled(manifest, std::string(profile), kind);
+    };
+    for (bool libraries : {true, false})
+        for (const auto& [name, target] : manifest.targets)
+            if (result.size() < limit && name != selected && library(target.kind) == libraries && usable(target))
+                result.push_back(name);
+    return result;
+}
+
 bool ShellDependencyGraph::static_tests_enabled(const std::string& name) const {
     return manifest.targets.at(name).kind == backend::ArtifactKind::static_library &&
         tests_enabled(manifest, profile, backend::ArtifactKind::static_library);
@@ -38,6 +65,7 @@ void ShellDependencyGraph::refresh(std::string_view root, bool verify_inputs) {
         if (!active.contains(it->first)) {
             graph_revisions.erase(it->first);
             discovery_inputs.erase(it->first);
+            observed.erase(it->first);
             batch_discovery_errors.erase(it->first);
             it = edges.erase(it);
             order_dirty = true;
@@ -56,7 +84,7 @@ void ShellDependencyGraph::refresh(std::string_view root, bool verify_inputs) {
             auto at = discovery_inputs.find(name);
             if (at != discovery_inputs.end()) {
                 const auto unchanged = [&](const auto& input) {
-                    auto current = coordinator.read_input(name, input.first);
+                    auto current = coordinator.read_input(name, input.first, disk_only);
                     return static_cast<bool>(current) == static_cast<bool>(input.second) &&
                         (!current || *current == *input.second);
                 };
@@ -68,7 +96,7 @@ void ShellDependencyGraph::refresh(std::string_view root, bool verify_inputs) {
         auto read = [&](const std::filesystem::path& path) {
             auto canonical = frontend::SourceFileTable::canonicalize(path);
             if (auto at = inputs.find(canonical); at != inputs.end()) return at->second;
-            auto contents = coordinator.read_input(name, canonical);
+            auto contents = coordinator.read_input(name, canonical, disk_only);
             inputs.emplace(std::move(canonical), contents);
             return contents;
         };
@@ -86,6 +114,7 @@ void ShellDependencyGraph::refresh(std::string_view root, bool verify_inputs) {
             dependencies.clear();
             graph_revisions[name] = revision;
             order_dirty |= dependencies != previous;
+            if (disk_only) observed.insert_or_assign(name, inputs);
             if (batch) discovery_inputs.insert_or_assign(name, std::move(inputs));
             return;
         }
@@ -101,6 +130,7 @@ void ShellDependencyGraph::refresh(std::string_view root, bool verify_inputs) {
             if (!files.source_exists(target.entry)) {
                 graph_revisions[name] = revision;
                 order_dirty |= dependencies != previous;
+                if (disk_only) observed.insert_or_assign(name, inputs);
                 return;
             }
             auto entry = files.load(target.entry);
@@ -132,12 +162,14 @@ void ShellDependencyGraph::refresh(std::string_view root, bool verify_inputs) {
             // Explicit source lists can introduce directories that must be
             // enumerated again, not just compared against old file contents.
             // Failed/incomplete scans are also never cached as complete.
+            if (disk_only) observed.insert_or_assign(name, inputs);
             if (batch && selected_sources.empty() && discovered && !diagnostics.has_errors() &&
                 !batch_discovery_errors.contains(name))
                 discovery_inputs.insert_or_assign(name, std::move(inputs));
         } catch (const std::exception&) {
             // Incomplete/invalid source can still be compiled to produce a
             // diagnostic. Preserve previously known prerequisites until it recovers.
+            if (disk_only) observed.insert_or_assign(name, inputs);
             dependencies.insert(dependencies.end(), previous.begin(), previous.end());
             std::sort(dependencies.begin(), dependencies.end());
             dependencies.erase(std::unique(dependencies.begin(), dependencies.end()), dependencies.end());
@@ -201,6 +233,14 @@ void ShellDependencyGraph::refresh(std::string_view root, bool verify_inputs) {
         if (!graph_errors.contains(name) || graph_errors.at(name) != error) std::cerr << error << '\n';
     graph_errors = std::move(errors);
     library_order = std::move(sorted);
+}
+
+std::vector<DocumentSnapshot> ShellDependencyGraph::observed_inputs(const std::string& target) const {
+    std::vector<DocumentSnapshot> result;
+    if (auto found = observed.find(target); found != observed.end())
+        for (const auto& [path, bytes] : found->second)
+            result.push_back({path, bytes ? DocumentOrigin::disk : DocumentOrigin::missing, bytes});
+    return result;
 }
 
 std::vector<std::string> ShellDependencyGraph::dependency_order(const std::string& target) const {
