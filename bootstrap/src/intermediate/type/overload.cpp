@@ -187,9 +187,8 @@ std::optional<usize> ast_lowerer::argument_conversion_rank(Type source, Type tar
     if (requires_explicit_argument_transfer(target, argument)) return std::nullopt;
     if (source != Type{}) {
         if (auto rank = implicit_conversion_rank(source, target, false)) return rank;
-        if (user_defined && source != builtin_type(frontend::Token::Kind::kw_bool) && target != builtin_type(frontend::Token::Kind::kw_bool)) {
-            if (const auto* definition = program.find(source.class_type); !source.pointer_depth && definition && definition->declaration.index &&
-                builtin_kind(source) == frontend::Token::Kind::none) {
+        if (user_defined) {
+            if (const auto* definition = program.find(source.class_type); !source.pointer_depth && definition) {
                 auto conversion = select_conversion_function(source, target, argument.expression.span, true);
                 if ((conversion && *conversion) || (!conversion && conversion.error().code() == core::make_error_code(core::ErrorCode::AmbiguousSyntax))) return 3;
             }
@@ -236,9 +235,9 @@ std::optional<usize> ast_lowerer::argument_conversion_rank(Type source, Type tar
     } else if (frontend::ast::is_meta_numeric(context, argument.expression)) {
         try {
             const auto value = frontend::ast::evaluate_meta_numeric(context, sources.identifier_table(), argument.expression);
-            if (value.boolean) return target == builtin_type(frontend::Token::Kind::kw_bool) ? std::optional<usize> {0} : std::nullopt;
-            if (is_floating_type(target)) return 0;
-            if (is_integer_type(target)) {
+            if (value.boolean && target == builtin_type(frontend::Token::Kind::kw_bool)) return 0;
+            if (!value.boolean && is_floating_type(target)) return 0;
+            if (!value.boolean && is_integer_type(target)) {
                 const auto* definition = program.find(target.class_type);
                 if (definition && (definition->scoped_enum || definition->unscoped_enum)) return std::nullopt;
                 const auto [bits, signed_type] = frontend::numeric_integer_kind(builtin_kind(target));

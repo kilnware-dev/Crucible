@@ -172,9 +172,6 @@ core::Result<void> ast_builder::build_state::parse_class(syntax_node::ID declara
                     sources.identifier_table().find(method->name).find("::operator ") != std::string_view::npos;
                 if (implicit_constructor && method->kind != decl::Function::Kind::Constructor && !conversion)
                     return unsupported(method_capture.id, "implicit requires a constructor or conversion function");
-                if (implicit_constructor && conversion && !method->result_types.empty() &&
-                    method->result_types.front().kind == Token::Kind::kw_bool)
-                    return std::unexpected(core::Error {core::ErrorCode::SemanticError, method->span, "implicit conversion to bool is prohibited"});
                 std::vector<IdentifierTable::Symbol> explicit_bases;
                 for (auto initializer = method->constructor_initializers.begin(); initializer != method->constructor_initializers.end();) {
                     if (initializer->expression) { ++initializer; continue; }

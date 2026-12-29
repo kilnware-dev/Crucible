@@ -1,0 +1,4 @@
+fn main(i32 argc, char** argv) -> i32 {
+    if (const var local = true) local = false;
+    return 0;
+}

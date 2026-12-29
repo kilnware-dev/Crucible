@@ -68,9 +68,9 @@ source = "explicit_bool_implicit_condition.cb"
 reject = { code = "CAT1006", message = "operand cannot implicitly convert to bool" }
 
 [implicit_bool_conversion_function]
-proofs = ["no-boolean-implicit-conversion"]
+proofs = ["opt-in-boolean-conversion"]
 source = "implicit_bool_conversion_function.cb"
-reject = { code = "CAT1006", message = "implicit conversion to bool is prohibited" }
+run = { exit = 0 }
 
 [constructor_not_cast]
 proofs = ["constructor-not-cast"]
@@ -113,9 +113,9 @@ source = "explicit_bool_class_construction.cb"
 run = { exit = 0 }
 
 [implicit_bool_class_conversion]
-proofs = ["no-boolean-implicit-conversion"]
+proofs = ["opt-in-boolean-conversion"]
 source = "implicit_bool_class_conversion.cb"
-reject = { code = "CAT1006", message = "boolean literal has the wrong type" }
+run = { exit = 0 }
 
 [implicit_constructor]
 proofs = ["implicit-constructor-single-conversion"]
@@ -163,4 +163,9 @@ run = { exit = 0 }
 [proof_casts]
 proofs = ["wide-integer-context-exactness", "cast-precedence-and-parentheses"]
 source = "proof_casts.cb"
+run = { exit = 0 }
+
+[qualified_boolean_conversion]
+proofs = ["opt-in-boolean-conversion"]
+source = "qualified_boolean_conversion.cb"
 run = { exit = 0 }

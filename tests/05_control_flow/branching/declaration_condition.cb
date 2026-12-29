@@ -1,0 +1,23 @@
+mut i32 created = 0;
+mut i32 destroyed = 0;
+mut i32 checked = 0;
+class Flag {
+    i32 value;
+    fn Flag() : this.value = 7 { ++created; }
+    fn Flag(i32 value) : this.value = value { ++created; }
+    fn ~Flag() { ++destroyed; }
+    implicit fn operator bool(this) { ++checked; return this.value != 0; }
+}
+fn main(i32 argc, char** argv) -> i32 {
+    if (Flag foo) {
+        if (foo.value != 7 || created != 1 || destroyed != 0) return 1;
+    } else return 2;
+    if (created != 1 || destroyed != 1 || checked != 1) return 3;
+    if (Flag foo(0); foo) return 4;
+    else if (foo.value != 0 || destroyed != 1) return 5;
+    if (created != 2 || destroyed != 2 || checked != 2) return 6;
+    if (var yes = true) { if (!yes) return 7; } else return 8;
+    if (const var no = false; no) return 9;
+    else if (no) return 10;
+    return 0;
+}

@@ -8,22 +8,43 @@ namespace intermediate {
 core::Result<frontend::ast::decl::Function::ID> ast_lowerer::select_conversion_function(
     Type source, Type target, SourceSpan span, bool implicit) {
     using ID = frontend::ast::decl::Function::ID;
-    if (source.pointer_depth || builtin_kind(source) != frontend::Token::Kind::none) return ID {};
+    if (source.pointer_depth || source.reference_access) return ID {};
     auto completed = complete_class(source, span);
     if (!completed) return std::unexpected(completed.error());
     const auto* cls = program.find(source.class_type);
-    if (!cls || !cls->declaration.index || !cls->declaration.kind) return ID {};
+    if (!cls) return ID {};
     const auto definition = *cls;
-    const auto& owner = context.declarations.pool<frontend::ast::decl::Class>().at(definition.declaration.index.index());
-    const auto& parameters = context.template_parameter_lists.at(owner.template_parameters.index()).parameters;
+    using Parameter = frontend::ast::TemplateParameterList::Parameter;
+    std::vector<Parameter> parameters;
+    frontend::ast::decl::Class::ID owner{};
+    auto methods = definition.methods;
+    if (definition.declaration.index && definition.declaration.kind) {
+        const auto& declared = context.declarations.pool<frontend::ast::decl::Class>().at(definition.declaration.index.index());
+        owner = declared.id;
+        parameters = context.template_parameter_lists.at(declared.template_parameters.index()).parameters;
+    } else if (definition.builtin_type != frontend::Token::Kind::none &&
+               definition.builtin_type != frontend::Token::Kind::kw_void) {
+        // Primitive-associated conversion functions are ordinary namespace
+        // declarations, like other primitive-associated instance functions.
+        const auto prefix = std::string(sources.identifier_table().find(definition.name)) + "::operator ";
+        const auto& functions = context.declarations.pool<frontend::ast::decl::Function>();
+        for (const auto& candidate : functions)
+            if (candidate.qualified_conversion && !candidate.owner_class &&
+                sources.identifier_table().find(candidate.name).starts_with(prefix))
+                methods.push_back(candidate.id);
+    } else return ID {};
     ID selected {};
-    for (auto id : definition.methods) {
+    for (auto id : methods) {
         const auto& method = function(id);
         if (method.kind != frontend::ast::decl::Function::Kind::Operator ||
             !method.has_receiver || (implicit && !method.implicit_constructor) ||
             sources.identifier_table().find(method.name).find("::operator ") == std::string_view::npos ||
             !context.template_parameter_lists.at(method.template_parameters.index()).parameters.empty()) continue;
-        auto result = resolve_function_result(method, {definition.template_arguments, parameters, owner.id}, span);
+        if (method.qualified_conversion && !declaration_is_visible({
+                context.declarations.kind<frontend::ast::decl::Function>(),
+                frontend::ast::Declaration::Index{static_cast<u32>(id.index() + 1)}, method.span}, span.file, span.offset))
+            continue;
+        auto result = resolve_function_result(method, {definition.template_arguments, parameters, owner}, span);
         if (!result) return std::unexpected(result.error());
         if (*result != target) continue;
         if (selected) return std::unexpected(core::Error {core::ErrorCode::AmbiguousSyntax, span, "ambiguous conversion function"});
@@ -37,17 +58,10 @@ core::Result<ast_lowerer::ConstructorConversion> ast_lowerer::select_implicit_co
     using F = frontend::ast::decl::Function;
     using P = frontend::ast::TemplateParameterList::Parameter;
     using K = frontend::Token::Kind;
-    if (source == target || source == builtin_type(K::kw_bool) || target == builtin_type(K::kw_bool) ||
-        target.pointer_depth || target.reference_access || source.reference_access) return ConstructorConversion{};
+    if (source == target || target.pointer_depth || target.reference_access || source.reference_access) return ConstructorConversion{};
     const auto* cls = program.find(target.class_type);
     if (!cls || !cls->declaration.index || cls->builtin_type != K::none || cls->result_type || cls->function_signature)
         return ConstructorConversion{};
-    if (source == Type{} && argument && frontend::ast::is_meta_numeric(context, argument->expression)) {
-        try {
-            if (frontend::ast::evaluate_meta_numeric(context, sources.identifier_table(), argument->expression).boolean)
-                return ConstructorConversion{};
-        } catch (const std::exception&) { return ConstructorConversion{}; }
-    }
     auto completed = complete_class(target, span);
     if (!completed) return std::unexpected(completed.error());
     const auto definition = *program.find(target.class_type);
@@ -216,9 +230,12 @@ core::Result<Value::ID> ast_lowerer::lower_class_conversion(FunctionBuild& build
     if (receiver->readonly && method.receiver_mutable)
         return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "conversion requires mutable receiver"});
     const auto definition = *program.find(source.class_type);
-    const auto& owner = context.declarations.pool<frontend::ast::decl::Class>().at(method.owner_class.index());
-    const auto& parameters = context.template_parameter_lists.at(owner.template_parameters.index()).parameters;
-    TypeSubstitution substitution {definition.template_arguments, parameters, owner.id};
+    std::vector<frontend::ast::TemplateParameterList::Parameter> parameters;
+    if (method.owner_class) {
+        const auto& owner = context.declarations.pool<frontend::ast::decl::Class>().at(method.owner_class.index());
+        parameters = context.template_parameter_lists.at(owner.template_parameters.index()).parameters;
+    }
+    TypeSubstitution substitution {definition.template_arguments, parameters, method.owner_class};
     auto transport = resolve_transport(method, target, substitution, span);
     if (!transport) return std::unexpected(transport.error());
     InstanceKey key {};

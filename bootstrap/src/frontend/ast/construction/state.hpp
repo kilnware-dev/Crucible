@@ -100,6 +100,7 @@ struct planned_statement {
     bool has_constructor_initializer{};
     syntax_node::ID constructor_dispatch;
     bool shared{};
+    bool readonly_inferred{};
     bool thread_local_storage{};
     bool abandon{};
     std::vector<planned_statement> children;
@@ -135,6 +136,7 @@ struct planned_function {
     bool exported{};
     bool external{};
     bool implicit_constructor{};
+    bool qualified_conversion{};
     bool virtual_member{};
     bool override_member{};
     bool native_extern{};

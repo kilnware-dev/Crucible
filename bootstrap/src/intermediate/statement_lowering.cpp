@@ -52,7 +52,7 @@ core::Result<void> ast_lowerer::lower_variable_body(FunctionBuild& build,
 
         expected_type = *resolved;
     }
-    bool readonly_binding = false;
+    bool readonly_binding = variable.readonly_inferred;
     if (const auto* syntax = type_syntax(variable.type)) {
         readonly_binding = !syntax->pointer_depth && syntax->qualifier == frontend::Token::Kind::kw_const;
         if (!syntax->pointer_depth && syntax->qualifier == frontend::Token::Kind::kw_auto) {

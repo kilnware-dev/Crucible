@@ -26,6 +26,7 @@ struct Variable {
     bool shared{};
     Expression::ID constructor_dispatch;
     bool thread_local_storage{};
+    bool readonly_inferred{};
 
 };
 

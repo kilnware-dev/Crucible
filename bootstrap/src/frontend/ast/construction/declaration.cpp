@@ -417,6 +417,11 @@ for (;;) {
         function_node = guard.at(2).id;
         function_rule = tree.get(function_node).kind;
     }
+    const bool implicit_function = function_rule == syntax_kind::implicit_function;
+    if (implicit_function) {
+        function_node = tree.children(function_node).back().id;
+        function_rule = tree.get(function_node).kind;
+    }
     const bool external = function_rule == syntax_kind::foreign_function;
     if (function_rule != syntax_kind::function && function_rule != syntax_kind::fallible_function && function_rule != syntax_kind::operator_function &&
         function_rule != syntax_kind::deleted_function && !external) {
@@ -425,6 +430,11 @@ for (;;) {
     auto function = parse_function(function_node, namespace_prefix, exported_declaration, external, {}, {});
     if (!function) {
         return std::unexpected(function.error());
+    }
+    if (implicit_function) {
+        if (!function->qualified_conversion)
+            return unsupported(function_node, "implicit namespace-scope function requires a qualified conversion");
+        function->implicit_constructor = true;
     }
     if (!external && !abi.empty()) {
         if ((abi != core::intrinsic_binding && !function->template_parameters.empty()) ||
