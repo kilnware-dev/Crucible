@@ -161,7 +161,11 @@ std::shared_ptr<const ast_lowerer::ReplayState> ast_lowerer::rebase_replay(
 
 bool ast_lowerer::replay_bodies(const ReplayState& previous,
     std::span<const usize> dirty_declarations, std::stop_token stop,
-    std::vector<Function::ID>& rebuilt) {
+    std::vector<Function::ID>& rebuilt, std::string* rejection) {
+    const auto reject = [&](std::string reason) {
+        if (rejection) *rejection = std::move(reason);
+        return false;
+    };
     cancellation = stop;
     instance_to_function = previous.functions;
     instance_to_class = previous.classes;
@@ -173,7 +177,7 @@ bool ast_lowerer::replay_bodies(const ReplayState& previous,
     evaluating_constants.resize(constant_values.size());
     shared_storage = previous.storage;
     function_specializations = previous.specializations;
-    if (stop.stop_requested()) return false;
+    if (stop.stop_requested()) return reject("cancelled");
     const auto kind = context.declarations.kind<frontend::ast::decl::Function>();
     const auto count = instantiator.requests().size();
     std::vector<bool> found(dirty_declarations.size());
@@ -183,19 +187,22 @@ bool ast_lowerer::replay_bodies(const ReplayState& previous,
         auto at = std::find(dirty_declarations.begin(), dirty_declarations.end(), request.key.declaration.index.index());
         if (at == dirty_declarations.end()) continue;
         if (stop.stop_requested() || index >= instance_to_function.size() || !instance_to_function[index] ||
-            !request.key.owner_arguments.empty() || !request.key.template_arguments.empty()) return false;
+            !request.key.owner_arguments.empty() || !request.key.template_arguments.empty()) return reject("dirty body instance shape unsupported");
         found[static_cast<usize>(at - dirty_declarations.begin())] = true;
         const auto slot = instance_to_function[index];
+        std::string instance_failure;
         if (!instantiator.replay(request.id, [this](Instantiator&, InstanceRequest::ID id) {
                 return lower_instance(id);
-            })) return false;
+            }, &instance_failure)) return reject(instance_failure);
         rebuilt.push_back(slot);
     }
     // A changed graph is not yet a safe retained graph: preserve exact
     // reachability and semantic instance identities by replaying in full.
-    return !stop.stop_requested() &&
-        std::all_of(found.begin(), found.end(), [](bool value) { return value; }) &&
-        shared_storage.size() == previous.storage.size() && lambda_closures.empty();
+    if (stop.stop_requested()) return reject("cancelled");
+    if (!std::all_of(found.begin(), found.end(), [](bool value) { return value; })) return reject("dirty declaration has no existing instance");
+    if (shared_storage.size() != previous.storage.size()) return reject("shared storage changed");
+    if (!lambda_closures.empty()) return reject("lambda closure graph changed");
+    return true;
 }
 
 core::Result<void> ast_lowerer::index_class_identities() {

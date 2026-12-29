@@ -354,9 +354,15 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
                 phase_timings.parser_statistics=frontend->statistics;
             } else {
                 phase_timings.ast_construction+=std::chrono::steady_clock::now()-started-early_semantic_time;
-                if(cached_names)++phase_timings.semantic_replay_fallbacks;
+                if(cached_names) {
+                    ++phase_timings.semantic_replay_fallbacks;
+                    phase_timings.semantic_replay_failure = request.semantic_cache->semantic_rejection();
+                }
             }
-        } else if(cached_names) phase_timings.ast_construction+=std::chrono::steady_clock::now()-started;
+        } else if(cached_names) {
+            phase_timings.ast_construction+=std::chrono::steady_clock::now()-started;
+            phase_timings.frontend_replay_failure = request.semantic_cache->frontend_rejection();
+        }
     }
     if(!frontend_accepted) {
         const auto parsed = parse_target_sources(sources, builder, request, diagnostics, phase_timings);
@@ -434,7 +440,10 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     if (!replay&&!early_semantic_attempted&&retain_semantics&&!diagnostics.has_warnings()&&!diagnostics.has_information()) {
         auto attempt = request.semantic_cache->replay(context, sources, capture, intermediate_program, request.cancellation);
         if (attempt) replay.emplace(std::move(*attempt));
-        if (!replay && cached_names) ++phase_timings.semantic_replay_fallbacks;
+        if (!replay && cached_names) {
+            ++phase_timings.semantic_replay_fallbacks;
+            phase_timings.semantic_replay_failure = request.semantic_cache->semantic_rejection();
+        }
     }
     if (replay && native_test_target) {
         // Test discovery is a query over the certified declaration frontier.
@@ -462,6 +471,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             // the entire ordinary semantic graph if discovery disagrees.
             replay.reset();
             ++phase_timings.semantic_replay_fallbacks;
+            phase_timings.semantic_replay_failure = "registered test graph changed";
         }
     }
     core::Result<intermediate::Program> program = replay ?

@@ -99,7 +99,7 @@ public:
 
     std::pair<InstanceRequest::ID, bool> request(InstanceKey key, SourceSpan use_span = {}, std::vector<SourceSpan> formation_context = {});
     core::Result<void> run(std::span<const InstanceKey> roots, const Processor& process);
-    bool replay(InstanceRequest::ID id, const Processor& process);
+    bool replay(InstanceRequest::ID id, const Processor& process, std::string* rejection = nullptr);
     bool rebase(const SourceRebase& translation);
     void record_dependencies(bool enabled) { record_edges = enabled; }
     const InstanceRequest& get(InstanceRequest::ID id) const;

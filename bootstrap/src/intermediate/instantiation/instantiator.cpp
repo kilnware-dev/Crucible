@@ -105,9 +105,13 @@ core::Result<void> Instantiator::run(std::span<const InstanceKey> roots, const P
     return {};
 }
 
-bool Instantiator::replay(InstanceRequest::ID id, const Processor& process) {
-    if (active || !pending.empty() || !id || get(id).state != InstanceRequest::State::Complete)
+bool Instantiator::replay(InstanceRequest::ID id, const Processor& process, std::string* rejection) {
+    const auto reject = [&](std::string reason) {
+        if (rejection) *rejection = std::move(reason);
         return false;
+    };
+    if (active || !pending.empty() || !id || get(id).state != InstanceRequest::State::Complete)
+        return reject("instance not in complete state");
     auto previous = get(id).dependencies;
     const auto count = instances.size();
     instances.at(id.index()).dependencies.clear();
@@ -115,12 +119,13 @@ bool Instantiator::replay(InstanceRequest::ID id, const Processor& process) {
     active = id;
     auto result = process(*this, id);
     active = {};
-    if (!result || instances.size() != count || !pending.empty()) return false;
+    if (!result) return reject("instance lowering: " + result.error().message());
+    if (instances.size() != count || !pending.empty()) return reject("instantiation frontier changed");
     auto current = get(id).dependencies;
     const auto less = [](auto a, auto b) { return a.index() < b.index(); };
     std::sort(previous.begin(), previous.end(), less);
     std::sort(current.begin(), current.end(), less);
-    if (previous != current) return false;
+    if (previous != current) return reject("instance dependency edges changed");
     instances.at(id.index()).state = InstanceRequest::State::Complete;
     return true;
 }

@@ -195,6 +195,7 @@ class SemanticGraph {
     };
     inline static std::atomic<u64> generation_counter{};
     std::shared_ptr<const Snapshot> last;
+    mutable std::string frontend_failure, semantic_failure;
 
     static bool unchanged(const DocumentSnapshot& a,const DocumentSnapshot& b) {
         return a.origin==b.origin && a.directory_extensions==b.directory_extensions &&
@@ -272,6 +273,8 @@ class SemanticGraph {
 public:
     std::shared_ptr<IdentifierTable> identifiers() const { return last ? last->names : nullptr; }
     void clear() { last.reset(); }
+    const std::string& frontend_rejection() const { return frontend_failure; }
+    const std::string& semantic_rejection() const { return semantic_failure; }
     const std::vector<NativeTest>* native_tests() const { return last ? &last->tests : nullptr; }
     u64 generation() const { return last && last->program.semantic_revision ? last->program.semantic_revision->generation : 0; }
     static u64 next_generation() { return generation_counter.fetch_add(1,std::memory_order_relaxed)+1; }
@@ -297,37 +300,44 @@ public:
     };
     std::optional<Result> replay(Context& context, frontend::SourceFileTable& sources,
         const DocumentStore::Capture& inputs, const intermediate::Program& fresh, std::stop_token stop) const {
-        if (!last || stop.stop_requested() || &sources.identifier_table()!=last->names.get()) return {};
+        semantic_failure.clear();
+        const auto reject = [&](std::string reason) -> std::optional<Result> {
+            semantic_failure = std::move(reason);
+            return {};
+        };
+        if (!last || stop.stop_requested() || &sources.identifier_table()!=last->names.get()) return reject("no matching resident semantic snapshot");
         const auto& old=*last;
         if (old.program.target_triple!=fresh.target_triple || old.program.optimization!=fresh.optimization ||
             old.program.debug!=fresh.debug || old.program.linux_link!=fresh.linux_link ||
-            old.program.native_links!=fresh.native_links || old.program.private_native_links!=fresh.private_native_links ||
-            old.program.runtime_libraries!=fresh.runtime_libraries || old.sources.size()!=sources.all().size() ||
-            old.inputs.inputs.size()!=inputs.inputs.size()) return {};
+            old.program.runtime_libraries!=fresh.runtime_libraries) return reject("target configuration changed");
+        if (old.program.native_links!=fresh.native_links || old.program.private_native_links!=fresh.private_native_links)
+            return reject("logical native links changed");
+        if (old.sources.size()!=sources.all().size()) return reject("source set changed");
+        if (old.inputs.inputs.size()!=inputs.inputs.size()) return reject("captured input count changed: " + std::to_string(old.inputs.inputs.size()) + " -> " + std::to_string(inputs.inputs.size()));
         auto current_bodies=bodies(context,sources);
         // Editable declaration identities may not change. Exact bytes outside
         // their body spans (compared between stable anchors)
         // certify all positive and negative overload/import/layout inputs.
         if (old.editable.size()!=current_bodies.size() ||
-            !std::equal(old.editable.begin(),old.editable.end(),current_bodies.begin(),body_equal)) return {};
+            !std::equal(old.editable.begin(),old.editable.end(),current_bodies.begin(),body_equal)) return reject("editable declaration frontier changed");
         std::set<usize> dirty;
         intermediate::SourceRebase translation;
         std::map<std::filesystem::path,frontend::SourceFile::ID> changed_sources;
         for (usize i=0;i<old.sources.size();++i) {
             const auto& before=old.sources[i]; const auto& current=*sources.all()[i];
-            if (before.path!=current.canonical_path) return {};
+            if (before.path!=current.canonical_path) return reject("source identity changed: " + current.canonical_path.string());
             if (before.contents==current.contents) continue;
-            if (!before.editable || !differences_in_bodies(before.contents,current.contents,current.id,old.editable,current_bodies,dirty,&translation)) return {};
+            if (!before.editable || !differences_in_bodies(before.contents,current.contents,current.id,old.editable,current_bodies,dirty,&translation)) return reject("edit outside supported function bodies: " + current.canonical_path.string());
             changed_sources.emplace(current.canonical_path,current.id);
         }
         for (const auto& [path,input]:inputs.inputs) {
             const auto before=old.inputs.inputs.find(path);
-            if (before==old.inputs.inputs.end()) return {};
+            if (before==old.inputs.inputs.end()) return reject("new captured input: " + path.string());
             if (unchanged(before->second,input)) continue;
             const auto changed=changed_sources.find(path);
             if (changed==changed_sources.end() || input.origin!=DocumentOrigin::disk ||
                 before->second.origin!=DocumentOrigin::disk || !input.contents || !before->second.contents ||
-                !differences_in_bodies(*before->second.contents,*input.contents,changed->second,old.editable,current_bodies,dirty)) return {};
+                !differences_in_bodies(*before->second.contents,*input.contents,changed->second,old.editable,current_bodies,dirty)) return reject("captured dependency changed: " + path.string());
         }
         // Scope and declaration identity remain slot-stable because no
         // declaration outside a certified ordinary function body changed.
@@ -338,14 +348,14 @@ public:
         // body edit that changes expression/statement arena cardinalities.
         if (std::any_of(old.program.entity_attributes.begin(),old.program.entity_attributes.end(),[](const auto& entry) {
                 return static_cast<bool>(entry.entity.expression_kind) || static_cast<bool>(entry.entity.statement_kind);
-            })) return {};
+            })) return reject("local expression or statement metadata requires full lowering");
         // Verify even unchanged declarations' exact source anchors against
         // the new AST. Only changed body interiors may be unknown.
         for (usize i=0;i<old.editable.size();++i) {
             auto declaration=old.editable[i].declaration_span, body=old.editable[i].body_span;
             if (!translation.span(declaration) || !translation.span(body) ||
                 !span_equal(declaration,current_bodies[i].declaration_span) ||
-                !span_equal(body,current_bodies[i].body_span)) return {};
+                !span_equal(body,current_bodies[i].body_span)) return reject("declaration anchors changed");
         }
         const bool shifted=std::any_of(translation.edits.begin(),translation.edits.end(),[](const auto& file) {
             return std::any_of(file.second.begin(),file.second.end(),[](const auto& edit) {
@@ -363,16 +373,17 @@ public:
         const auto* comparison_translation=shifted?&translation:nullptr;
         if (shifted) {
             if (!rebase_program(candidate,translation,dirty,context.declarations.kind<Decl>()) ||
-                !instances.rebase(translation)) return {};
+                !instances.rebase(translation)) return reject("cannot rebase resident program or instances");
             state=intermediate::ast_lowerer::rebase_replay(*old.state,translation);
-            if (!state) return {};
+            if (!state) return reject("cannot rebase resident semantic state");
         }
         auto replay_context=context;
         core::Diagnostics replay_diagnostics;
         intermediate::ast_lowerer lowerer(replay_context,sources,replay_diagnostics,instances,candidate);
         std::vector<Function::ID> rebuilt;
-        if (!lowerer.replay_bodies(*state,dirty_ids,stop,rebuilt) ||
-            replay_diagnostics.has_errors() || replay_diagnostics.has_warnings() || replay_diagnostics.has_information()) return {};
+        std::string lowering_failure;
+        if (!lowerer.replay_bodies(*state,dirty_ids,stop,rebuilt,&lowering_failure)) return reject("body replay: " + lowering_failure);
+        if (replay_diagnostics.has_errors() || replay_diagnostics.has_warnings() || replay_diagnostics.has_information()) return reject("body replay produced diagnostics");
         if (candidate.classes.size()!=baseline.classes.size() ||
             !std::equal(baseline.classes.begin(),baseline.classes.end(),candidate.classes.begin(),
                 [&](const auto& a,const auto& b){return same_class(a,b,comparison_translation);}) ||
@@ -382,24 +393,24 @@ public:
             candidate.thread_local_slots!=baseline.thread_local_slots ||
             candidate.thread_local_accessors!=baseline.thread_local_accessors ||
             candidate.attribute_values.size()!=baseline.attribute_values.size() ||
-            candidate.entity_attributes.size()!=baseline.entity_attributes.size()) return {};
+            candidate.entity_attributes.size()!=baseline.entity_attributes.size()) return reject("semantic declaration or storage shape changed");
         for (usize i=0;i<candidate.functions.size();++i) {
             const auto& before=baseline.functions[i]; const auto& after=candidate.functions[i];
-            if (!same_interface(before,after,comparison_translation)) return {};
-            if (std::find(rebuilt.begin(),rebuilt.end(),after.id)==rebuilt.end() && !same_body(before,after,comparison_translation)) return {};
+            if (!same_interface(before,after,comparison_translation)) return reject("function interface changed: " + std::string(sources.identifier_table().find(after.name)));
+            if (std::find(rebuilt.begin(),rebuilt.end(),after.id)==rebuilt.end() && !same_body(before,after,comparison_translation)) return reject("unchanged function body changed: " + std::string(sources.identifier_table().find(after.name)));
         }
         for (usize i=0;i<candidate.named_storage.size();++i) {
             const auto& a=candidate.named_storage[i]; const auto& b=baseline.named_storage[i];
             if (a.name!=b.name || a.import_library!=b.import_library || a.dynamic_import!=b.dynamic_import ||
-                a.native_symbol!=b.native_symbol || a.external!=b.external) return {};
+                a.native_symbol!=b.native_symbol || a.external!=b.external) return reject("named storage changed");
         }
         for (usize i=0;i<candidate.attribute_values.size();++i) {
             const auto& a=candidate.attribute_values[i]; const auto& b=baseline.attribute_values[i];
-            if (a.kind!=b.kind || a.type!=b.type || a.content!=b.content) return {};
+            if (a.kind!=b.kind || a.type!=b.type || a.content!=b.content) return reject("attribute value changed");
         }
         for (usize i=0;i<candidate.entity_attributes.size();++i) {
             const auto& a=candidate.entity_attributes[i]; const auto& b=baseline.entity_attributes[i];
-            if (a.entity!=b.entity || a.key!=b.key || a.value!=b.value || !span_equal(b.span,a.span,comparison_translation)) return {};
+            if (a.entity!=b.entity || a.key!=b.key || a.value!=b.value || !span_equal(b.span,a.span,comparison_translation)) return reject("attribute target changed");
         }
         // No other query's published product or dependency set was changed.
         // Keep the original reusable semantic maps, updating only body IR.
