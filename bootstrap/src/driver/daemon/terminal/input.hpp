@@ -1,0 +1,35 @@
+#pragma once
+
+#include <memory>
+#include <string>
+#include <string_view>
+#include <utility>
+
+namespace driver::daemon {
+
+enum class TerminalKeyKind {
+    text, enter, backspace, erase, left, right, up, down, home, end,
+    page_up, page_down, tab, workspace, log, help, escape, interrupt, eof, resize, ignored
+};
+
+struct TerminalKey {
+    TerminalKeyKind kind{TerminalKeyKind::ignored};
+    std::string text;
+};
+
+class TerminalInput {
+public:
+    explicit TerminalInput(bool requested);
+    ~TerminalInput();
+    bool enabled() const;
+    bool enter();
+    void leave();
+    std::pair<int, int> size() const;
+    void write(std::string_view text) const;
+    TerminalKey read_key();
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl;
+};
+
+} // namespace driver::daemon

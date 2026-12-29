@@ -6,6 +6,7 @@
 #include "driver/daemon/shell_graph.hpp"
 #include "driver/daemon/shell_help.hpp"
 #include "driver/daemon/shell_progress.hpp"
+#include "driver/daemon/terminal/view.hpp"
 #include "driver/daemon/shell_publication.hpp"
 #include "driver/daemon/mcp/workspace.hpp"
 #include "driver/daemon/editor_inspection.hpp"
@@ -49,7 +50,7 @@ void publish_artifact(const std::filesystem::path& source, const std::filesystem
 } // namespace
 
 int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std::filesystem::path& installed_provider,
-          std::string_view batch_operation, std::string_view batch_target, bool enable_mcp, bool automatic_builds, bool* interactive_started) {
+          std::string_view batch_operation, std::string_view batch_target, bool enable_mcp, bool automatic_builds, bool* interactive_started, bool plain) {
     auto manifest = read_manifest(file);
     auto manifest_snapshot = capture_manifest(manifest);
     std::string selected = manifest.default_target, profile = manifest.default_profile, platform = manifest.default_platform;
@@ -68,6 +69,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         return path;
     };
     ShellDirectory scratch;
+    TerminalView terminal(!plain && batch_operation.empty());
     core::DiagnosticOptions options;
 #ifdef _WIN32
     DWORD mode{};
@@ -77,6 +79,19 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
 #else
     if (isatty(STDOUT_FILENO))options.color_depth = core::DiagnosticColorDepth::ansi16;
 #endif
+    if (terminal.enabled()) options.color_depth = core::DiagnosticColorDepth::none;
+    const ProgressReporter report_progress = [&](std::string_view operation, std::size_t complete,
+        std::size_t total, std::string_view stage, std::string_view target) {
+        if (terminal.enabled()) terminal.status(operation, complete, total, stage, target);
+        else write_progress(std::cout, operation, complete, total, stage, target);
+    };
+    const auto configure_terminal = [&] {
+        if (!terminal.enabled()) return;
+        std::vector<std::string> targets;
+        for (const auto& [name, definition] : manifest.targets) targets.push_back(name);
+        terminal.configure(manifest.name, selected, profile, platform, automatic_builds, targets);
+    };
+    configure_terminal();
     std::mutex wake_mutex;
     std::condition_variable background_wake;
     std::uint64_t wake_generation{};
@@ -86,7 +101,8 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
     };
     Coordinator coordinator(emitter, scratch.path, installed_provider, options, wake_background, automatic_builds,
         [&](std::string_view name, CompilationStage stage) {
-            write_progress(std::cout, "compile", 0, 0, compilation_stage_name(stage), name);
+            if (terminal.enabled()) terminal.phase(compilation_stage_name(stage), name);
+            else write_progress(std::cout, "compile", 0, 0, compilation_stage_name(stage), name);
         });
     std::mutex mutex;
     std::atomic_uint pending_editor_inputs{};
@@ -99,12 +115,27 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
     std::function<void(const std::string&)> target_opened;
     std::function<void()> configuration_changed;
     std::function<void()> build_progress;
-    const auto announce_configuration = [&] { if (configuration_changed) configuration_changed(); };
+    const auto announce_configuration = [&] {
+        configure_terminal();
+        if (configuration_changed) configuration_changed();
+    };
     PublishedBuilds publications;
     const auto request = [&](std::vector<std::string> fields) {
         const auto command = fields.front();
-        const auto closing = command == "close" && fields.size() > 1 ? fields[1] : std::string{};
+        const auto name = fields.size() > 1 ? fields[1] : std::string{};
+        const auto closing = command == "close" ? name : std::string{};
         auto reply = coordinator.handle({random_id(), std::move(fields)});
+        if (terminal.enabled() && manifest.targets.contains(name) && reply.fields.size() >= 6) {
+            const auto& state = reply.fields[2];
+            if (command == "open-target") terminal.target_state(name, "queued");
+            else if (command == "close" && reply.fields[0] == "0") terminal.target_state(name, "idle");
+            else if (command == "cancel" && state == "cancelled") terminal.target_state(name, "cancelled");
+            else if (state == "pending" && (command == "queue-build" || command == "queue-check"))
+                terminal.target_state(name, "queued");
+            else if (state == "ready" && (command == "status" || command == "build" || command == "check"))
+                terminal.target_state(name, reply.fields[0] == "0"
+                    ? (reply.fields[5].empty() ? "checked" : "ready") : "failed");
+        }
         if (!closing.empty() && reply.fields[0] == "0") publications.forget(closing);
         if (command == "update" || command == "delete" || command == "close-document" ||
             command == "open" || command == "open-target" || command == "config" || command == "cancel")
@@ -236,7 +267,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
             std::cout << "Selected: " << selected << " | " << profile << " / " << platform
                 << (automatic_builds ? " | background builds" : " | editor (build on save)") << "\n";
     };
-    std::cout<<"Crucible — "<<manifest.name<<" "<<manifest.version<<"\n";
+    std::cout << "Crucible - " << manifest.name << " " << manifest.version << "\n";
     if (!manifest.description.empty())std::cout<<manifest.description<<"\n";
     ShellDependencyGraph graph(manifest, coordinator, active, profile, platform, installed_provider, !batch_operation.empty());
     const auto library_target = [&](const std::string& name) { return graph.library_target(name); };
@@ -260,6 +291,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         return editor_build_graph.dependency_order(target);
     };
     const auto start_profile = [&]{
+        configure_terminal();
         // Local library targets establish their interfaces before consumers.
         if (core::native_target_matches(core::resolve_target_triple(manifest.platforms.at(platform).triple)) &&
             manifest.platforms.at(platform).linux_link == intermediate::LinuxLinkSettings{})
@@ -352,13 +384,18 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                             if (work != announced_work) {
                                 announced_work = work;
                                 if (work) {
-                                    auto& out = inline_running ? static_cast<std::ostream&>(deferred) : std::cout;
-                                    out << '\n';
                                     const auto stage = std::string(work->check_only ? "Checking: " : "Building: ") +
                                         std::string(compilation_stage_name(work->stage));
-                                    write_progress(out, "workspace", coordinator.ready_build_revisions().size(),
-                                        active.size(), stage, work->target);
-                                    if (!inline_running) out << "crucible> " << std::flush;
+                                    const auto ready = coordinator.ready_build_revisions().size();
+                                    if (terminal.enabled()) {
+                                        terminal.status("workspace", ready, active.size(), stage, work->target);
+                                        terminal.target_state(work->target, work->check_only ? "checking" : "building");
+                                    } else {
+                                        auto& out = inline_running ? static_cast<std::ostream&>(deferred) : std::cout;
+                                        out << '\n';
+                                        write_progress(out, "workspace", ready, active.size(), stage, work->target);
+                                        if (!inline_running) out << "crucible> " << std::flush;
+                                    }
                                 }
                             }
                             if (pending_editor_inputs.load(std::memory_order_acquire) != 0) break;
@@ -373,13 +410,16 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                                 if (explicit_waits.contains(name)) continue;
                                 auto& out = inline_running ? static_cast<std::ostream&>(deferred):std::cout;
                                 out << '\n';
-                                write_progress(out, "workspace", coordinator.ready_build_revisions().size(), active.size(),
+                                if (terminal.enabled()) {
+                                    terminal.status("workspace", coordinator.ready_build_revisions().size(),
+                                        active.size(), state.fields[0] == "0" ? "Settled" : "Failed", name);
+                                } else write_progress(out, "workspace", coordinator.ready_build_revisions().size(), active.size(),
                                     state.fields[0] == "0" ? "Settled" : "Failed", name);
                                 out<<"["<<name<<"] "
                                    <<(state.fields[0] == "0" ? (state.fields[5].empty() ? "Check succeeded" : automatic_builds ? "Build succeeded" : "Private build ready"):"Build failed") << "\n";
                                 if (!state.fields[4].empty())out<<state.fields[4] << '\n';
                                 if (!state.fields[3].empty())out<<state.fields[3] << '\n';
-                                if (!inline_running)out<<"crucible> "<<std::flush;
+                                if (!inline_running && !terminal.enabled())out<<"crucible> "<<std::flush;
                             }
                         }
                         if (build_progress && pending_editor_inputs.load(std::memory_order_acquire) == 0) build_progress();
@@ -394,8 +434,8 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
     });
     if (interactive_started) { *interactive_started = true; }
     for (;;) {
-        {std::lock_guard lock(mutex); std::cout<<"crucible> "<<std::flush;}
-        std::string line; if (!std::getline(std::cin, line))break;
+        if (!terminal.enabled()) {std::lock_guard lock(mutex); std::cout<<"crucible> "<<std::flush;}
+        std::string line; if (!terminal.read(line))break;
         std::istringstream input(line);
         std::string command, target, extra; input>>command>>target>>extra;
         if (command.empty())continue;
@@ -416,7 +456,16 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
             std::unique_lock lock(mutex);
             try {
                 if (!extra.empty())throw std::runtime_error("expected a command and optional target name");
-                if (command == "help") { help(target); continue; }
+                if (command == "help") {
+                    if (target.empty() && terminal.set_mode("help")) continue;
+                    if (terminal.enabled()) terminal.set_mode("log");
+                    help(target); continue;
+                }
+                if (command == "view") {
+                    if (!terminal.set_mode(target.empty() ? "workspace" : target))
+                        throw std::runtime_error("view requires the interactive terminal; choose workspace, log or help");
+                    continue;
+                }
                 if (command == "sync") { std::cout << "[crucible] synchronized\n"; continue; }
                 if (command == "profile") {
                     if (target.empty() || target == "list") { for (const auto& [name, opt]:manifest.profiles)std::cout<<name<<" "<<opt<<(name == profile ? " [active]":"") << '\n'; continue; }
@@ -443,6 +492,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                     active.clear(); explicit_waits.clear(); manifest = std::move(candidate); platform = target; start_profile(); announce_configuration(); continue;
                 }
                 if (command == "info") {
+                    if (terminal.enabled()) terminal.set_mode("log");
                     std::cout << manifest.name << ' ' << manifest.version << '\n' << manifest.description
                         << "\nManifest: " << path_text(manifest.file) << "\nTarget: " << selected
                         << "\nProfile: " << profile << "\nPlatform: " << platform
@@ -476,6 +526,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                 if (command != "status"&&command != "stats"&&command != "check"&&command != "build"&&command != "run"&&command != "await-build"&&command != "await-check")
                     throw std::runtime_error("unknown command; type help");
                 if (command == "stats") {
+                    if (terminal.enabled()) terminal.set_mode("log");
                     if (!active.contains(target)) { std::cout << "No compilation performed for " << target << '\n'; continue; }
                     std::cout << request({"stats", target}).fields[7] << std::flush;
                     continue;
@@ -486,7 +537,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                     // background checks. Explicit builds use the same strict
                     // dependency discovery and revision fences as explicit tests.
                     auto prepared = prepare_shell_target(manifest, manifest_snapshot, target, "build", editor_build_graph,
-                        request, publish, invalidate_foreign, publication_current);
+                        request, publish, invalidate_foreign, publication_current, report_progress);
                     if (prepared.status == 0) active.at(target) = prepared.revision;
                     continue;
                 }
@@ -500,7 +551,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                     // dependency discovery of a batch operation, including
                     // an external descriptor consuming a local target.
                     auto prepared = prepare_shell_target(manifest, manifest_snapshot, target, "build", editor_build_graph,
-                        request, publish, invalidate_foreign, publication_current);
+                        request, publish, invalidate_foreign, publication_current, report_progress);
                     if (prepared.status != 0) {
                         std::cout << "[crucible] Tests not run: target preparation failed\n";
                         continue;
@@ -608,6 +659,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
             if (check_launch_lock.owns_lock()) run_lock = std::move(check_launch_lock);
             else run_lock.lock();
             inline_running = true;
+            terminal.suspend();
             std::cout << "\n--- " << (check_run ? "Testing " : "Running ") << target << " ---\n" << std::flush;
             std::function<void()> started;
             if (check_run) started = [&] { run_lock.unlock(); };
@@ -617,11 +669,13 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                 auto code = library_test_run ? execute_library_tests(run_path, std::filesystem::absolute(file).parent_path(), started) :
                     test_run ? execute_tests(run_path, started) : execute(run_path);
                 finish();
+                terminal.resume();
                 std::cout << "\n\n----------------------------------------\n[crucible] Process exited with code " << code << "\n";
                 if (check_run) std::cout << "[crucible] " << (code == 0 ? "Check passed" : "Check failed") << "\n";
                 std::cout << '\n';
             } catch (const std::exception& e) {
                 finish();
+                terminal.resume();
                 std::cerr << "\n[crucible] " << e.what() << '\n';
             }
             inline_running = false;

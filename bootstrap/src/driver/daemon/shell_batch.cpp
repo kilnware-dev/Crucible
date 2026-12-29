@@ -11,7 +11,13 @@ ShellPreparedTarget prepare_shell_target(const Manifest& manifest, const std::op
     const std::function<Message(std::vector<std::string>)>& request,
     const std::function<std::filesystem::path(const std::string&, const Message&)>& publish,
     const std::function<void(const std::string&)>& invalidate_foreign,
-    const std::function<bool(const std::string&, const Message&)>& publication_current) {
+    const std::function<bool(const std::string&, const Message&)>& publication_current,
+    const ProgressReporter& report_progress) {
+    const auto progress = [&](std::string_view op, std::size_t complete, std::size_t total,
+        std::string_view stage, std::string_view target) {
+        if (report_progress) report_progress(op, complete, total, stage, target);
+        else write_progress(std::cout, op, complete, total, stage, target);
+    };
     const auto ensure_manifest = [&] {
         if (!manifest_snapshot || capture_manifest(manifest) != manifest_snapshot)
             throw std::runtime_error("manifest changed during batch compilation");
@@ -19,7 +25,7 @@ ShellPreparedTarget prepare_shell_target(const Manifest& manifest, const std::op
     ensure_manifest();
     std::map<std::string, std::string> built;
     std::size_t total{};
-    write_progress(std::cout, operation, 0, 0, "Resolving dependencies for", selected);
+    progress(operation, 0, 0, "Resolving dependencies for", selected);
     for (;;) {
         graph.refresh(selected, true);
         const auto prerequisites = graph.dependency_order(selected);
@@ -38,11 +44,11 @@ ShellPreparedTarget prepare_shell_target(const Manifest& manifest, const std::op
                 if (state.fields[2] == "ready" && state.fields[0] == "0" &&
                     !state.fields[5].empty() && publication_current(name, state)) {
                     built.emplace(name, state.fields[1]);
-                    write_progress(std::cout, operation, built.size(), total, "Reused", name);
+                    progress(operation, built.size(), total, "Reused", name);
                     continue;
                 }
             }
-            write_progress(std::cout, operation, built.size(), total, "Building dependency", name);
+            progress(operation, built.size(), total, "Building dependency", name);
             auto result = request({"build", name});
             if (result.fields[2] == "ready" && result.fields[0] == "0")
                 result = request({"artifact", name});
@@ -53,7 +59,7 @@ ShellPreparedTarget prepare_shell_target(const Manifest& manifest, const std::op
                 return {2};
             }
             ensure_manifest();
-            write_progress(std::cout, operation, built.size(), total, "Publishing", name);
+            progress(operation, built.size(), total, "Publishing", name);
             if (publish(name, result).empty())
                 throw std::runtime_error("dependency produced no artifact: " + name);
             built.emplace(name, result.fields[1]);
@@ -76,7 +82,7 @@ ShellPreparedTarget prepare_shell_target(const Manifest& manifest, const std::op
         const auto contract_dependencies = graph.dependency_order(name);
         if (std::find(contract_dependencies.begin(), contract_dependencies.end(), selected) != contract_dependencies.end())
             continue;
-        write_progress(std::cout, operation, built.size() + checked_contracts.size(), total, "Checking contract", name);
+        progress(operation, built.size() + checked_contracts.size(), total, "Checking contract", name);
         auto result = request({"check", name});
         if (result.fields[2] == "ready") result = request({"check-result", name});
         if (result.fields[2] != "ready" || result.fields[0] != "0") {
@@ -89,7 +95,7 @@ ShellPreparedTarget prepare_shell_target(const Manifest& manifest, const std::op
     ensure_manifest();
     const bool building = operation == "build";
     const auto complete = built.size() + checked_contracts.size();
-    write_progress(std::cout, operation, complete, total, building ? "Preparing target" : "Checking target", selected);
+    progress(operation, complete, total, building ? "Preparing target" : "Checking target", selected);
     auto result = request({std::string(operation), selected});
     if (result.fields[2] == "ready")
         result = request({building ? "artifact" : "check-result", selected});
@@ -115,7 +121,7 @@ ShellPreparedTarget prepare_shell_target(const Manifest& manifest, const std::op
         artifact = publish(selected, result);
         if (artifact.empty()) throw std::runtime_error("batch build produced no artifact");
     }
-    write_progress(std::cout, operation, result.fields[0] == "0" ? total : complete, total,
+    progress(operation, result.fields[0] == "0" ? total : complete, total,
         result.fields[0] == "0" ? "Ready" : "Failed", selected);
     return {print(result), std::move(artifact), result.fields[1]};
 }

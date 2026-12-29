@@ -1,4 +1,5 @@
 #include "backend/llvm/backend.hpp"
+#include "backend/llvm/process.hpp"
 #include "backend/llvm/static_entry.hpp"
 #include "backend/llvm/lowering.hpp"
 #include "backend/llvm/integer_runtime.hpp"
@@ -138,8 +139,7 @@ static core::Result<void> link_linux_executable(const intermediate::LinuxLinkSet
     for (const auto& item : storage) arguments.emplace_back(item);
     const auto begin = std::chrono::steady_clock::now();
     std::string error; bool execution_failed = false;
-    const int result = llvm::sys::ExecuteAndWait(storage.front(), arguments, std::nullopt, {}, 0, 0,
-        &error, &execution_failed);
+    const int result = execute_captured(storage.front(), arguments, 0, error, execution_failed);
     timings.linking = std::chrono::steady_clock::now() - begin;
     if (execution_failed || result != 0 || stop.stop_requested()) {
         std::filesystem::remove(temporary, ec);
@@ -259,7 +259,7 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
             for (const auto& path:program.native_include_paths) { storage.push_back("-I"); storage.push_back(path.string()); }
         }
         std::vector<llvm::StringRef> arguments; for (const auto& arg:storage)arguments.emplace_back(arg);
-        std::string error; bool failed{}; int code = llvm::sys::ExecuteAndWait(*executable, arguments, std::nullopt, {}, 30, 0, &error, &failed);
+        std::string error; bool failed{}; int code = execute_captured(*executable, arguments, 30, error, failed);
         if (failed || code != 0)return fail("external compiler failed for "+source.path.string() + " (exit " + std::to_string(code) + "): "+error);
         foreign_objects.push_back(std::move(object));
     }
@@ -397,7 +397,7 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
         std::vector<llvm::StringRef> arguments;
         for (const auto& item:storage)arguments.emplace_back(item);
         std::string error; bool failed{};
-        const int result = llvm::sys::ExecuteAndWait(archiver, arguments, std::nullopt, {}, 0, 0, &error, &failed);
+        const int result = execute_captured(archiver, arguments, 0, error, failed);
         std::filesystem::remove(object_path, cleanup);
         timings.linking = std::chrono::steady_clock::now() - archiving;
         if (failed || result != 0) { std::filesystem::remove(temporary, cleanup); return fail("LLVM archive creation failed: "+error); }
@@ -543,7 +543,7 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
     std::string linker_error;
     bool execution_failed = false;
     const int linker_result =
-        llvm::sys::ExecuteAndWait(linker, arguments, std::nullopt, {}, 0, 0, &linker_error, &execution_failed);
+        execute_captured(linker, arguments, 0, linker_error, execution_failed);
     timings.linking = std::chrono::steady_clock::now() - linking_begin;
     std::error_code remove_error{};
     std::filesystem::remove(object_path, remove_error);

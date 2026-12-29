@@ -60,6 +60,8 @@ set(CRUCIBLE_COMPILER_SOURCES
     src/driver/daemon/shell.cpp
     src/driver/daemon/shell_batch.cpp
     src/driver/daemon/shell_graph.cpp
+    src/driver/daemon/terminal/input.cpp
+    src/driver/daemon/terminal/view.cpp
     src/driver/daemon/local_transport.cpp
     src/driver/daemon/manifest.cpp
     src/frontend/ast/build.cpp
@@ -313,6 +315,9 @@ if(BUILD_TESTING)
     add_test(NAME daemon_incremental_build COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/incremental_build.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_incremental_build PROPERTIES LABELS integration TIMEOUT 120)
+    add_test(NAME daemon_terminal COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/terminal.py" $<TARGET_FILE:Crucible>)
+    set_tests_properties(daemon_terminal PROPERTIES LABELS integration TIMEOUT 150)
     add_test(NAME lsp_editor COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/lsp.py" $<TARGET_FILE:Crucible>)
     add_test(NAME daemon_lsp_editor COMMAND "${Python3_EXECUTABLE}" -E -u

@@ -8,7 +8,8 @@ namespace driver::daemon {
 inline void print_usage(std::ostream& out) {
     out << "Crucible -- Cinnabar workspace compiler\n\n"
         "Usage:\n"
-        "  crucible [cinnabar.yaml]                 Open a workspace console.\n"
+        "  crucible [cinnabar.yaml]                 Open the interactive workspace terminal.\n"
+        "  crucible --plain [manifest]               Use the plain text console instead.\n"
         "  crucible --editor <manifest>             Open an editor session; build on save or explicit build.\n"
         "  crucible --batch build <manifest> <target>  Build a target and its prerequisites, then exit.\n"
         "  crucible --batch check <manifest> <target>  Validate a target (run configured static checks).\n"
@@ -61,6 +62,9 @@ inline constexpr ShellCommandHelp shell_help[] = {
         "Use only for a trusted manifest. Enables external native frontends and interface generators; authorization expires with the session."},
     {"info", "info", "Show the open workspace and active configuration.",
         "Includes manifest path, target, profile, platform, and output directory."},
+    {"view", "view [workspace | log | help]", "Switch the interactive terminal view.",
+        "Tab cycles the views; F1 opens help, F2 the workspace, F3 the log. PgUp/PgDn scroll logs and help. "
+        "Available only in the full-screen terminal."},
     {"help", "help [command]", "Show this command reference or detailed help.",
         "Example: help build"},
     {"exit", "exit | quit", "Close the workspace console.",
