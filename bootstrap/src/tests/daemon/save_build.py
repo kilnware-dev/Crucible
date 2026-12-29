@@ -195,6 +195,14 @@ def verify_save_build(root, manifest, process, console, send, response, opened, 
     assert requests("ttt_leaf") == prepared + 1
     assert snapshot(other_artifact) == other_saved and requests("ttt_other") == other_before + 1
 
+    # A filesystem watcher observes the actual on-disk contents too; it
+    # never substitutes the still-unsaved 73 in the other editor buffer.
+    other.write_text(source(74))
+    send("workspace/didChangeWatchedFiles", {"changes": [{"uri": other.as_uri(), "type": 2}]})
+    wait_value(other_artifact, 74)
+    assert requests("ttt_other") == other_before + 2
+    assert launch(211, 46)[0] == artifact
+
     print(f"TTT native workspace: startup {startup:.2f} ms, selected save {incremental:.2f} ms; "
           f"launch existing {first_launch:.2f}/{changed_launch:.2f} ms; "
           "unselected save, isolated overlays, rapid saves, no native work on edit or run", flush=True)
