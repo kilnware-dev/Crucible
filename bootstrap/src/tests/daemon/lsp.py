@@ -533,6 +533,19 @@ targets:
                         break
             send("cinnabar/configure", {"target": "transitive"}, 109)
             assert response(109)["target"] == "transitive"
+            # Saving an owner blocked by a failed prerequisite must still
+            # produce a terminal save result for that owner (not hang).
+            send("textDocument/didSave", {"textDocument": {"uri": (root / "transitive.cb").as_uri()}})
+            deadline = time.monotonic() + 30
+            while True:
+                msg = next_message(deadline, "dependency-blocked saved target")
+                if isinstance(msg, Exception):
+                    raise msg
+                if msg.get("method") == "cinnabar/saveBuild" and msg["params"]["target"] == "transitive":
+                    blocked = msg["params"]
+                    assert not blocked["success"] and not blocked["executable"] and not blocked["deferred"], blocked
+                    assert "base" in blocked["message"] or "base.cb" in blocked["diagnostics"], blocked
+                    break
             send("cinnabar/build", {}, 110)
             rejected = response(110)
             assert not rejected["success"] and rejected["target"] == "base", rejected
