@@ -113,15 +113,11 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     // Debug declarations use the same actual AST-marked token identities as navigation.
     sources.collect_semantic = request.semantic_highlighting ||
         (project->target.debug && project->target.optimization == "O0");
+    const auto cache_evictions_before = request.lexical_caches ? request.lexical_caches->evictions() : 0;
     if (request.lexical_caches) {
         phase_timings.lexical_cache_enabled = true;
         phase_timings.lexical_cache_entries_before = request.lexical_caches->size();
-        for (const auto& [path, caches] : *request.lexical_caches)
-            phase_timings.lexical_cache_bytes_before += caches.first.retained_bytes() + caches.second.retained_bytes();
-        if (phase_timings.lexical_cache_bytes_before > 32 * 1024 * 1024) {
-            phase_timings.lexical_cache_cleared = true;
-            request.lexical_caches->clear();
-        }
+        phase_timings.lexical_cache_bytes_before = request.lexical_caches->retained_bytes();
     }
     sources.lexical_caches = request.lexical_caches;
     const auto finish = [&](CompilationStatus status) -> CompilationResult {
@@ -139,8 +135,8 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         phase_timings.final_uncached_passes = sources.final_uncached_passes();
         if (request.lexical_caches) {
             phase_timings.lexical_cache_entries_after = request.lexical_caches->size();
-            for (const auto& [path, caches] : *request.lexical_caches)
-                phase_timings.lexical_cache_bytes_after += caches.first.retained_bytes() + caches.second.retained_bytes();
+            phase_timings.lexical_cache_bytes_after = request.lexical_caches->retained_bytes();
+            phase_timings.lexical_cache_evictions = request.lexical_caches->evictions() - cache_evictions_before;
         }
         phase_timings.interner_symbols = interner.size();
         phase_timings.interner_bytes = interner.storage_bytes();

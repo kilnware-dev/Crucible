@@ -19,6 +19,11 @@ class ArenaAllocator {
 
     // free all blocks
     void reset();
+    usize retained_bytes() const noexcept {
+        usize result = blocks.capacity() * sizeof(Block);
+        for (const auto& block : blocks) result += block.capacity;
+        return result;
+    }
 
   private:
     struct Block {

@@ -67,6 +67,7 @@ void CompilationPhaseTimings::print(std::ostream& output) const {
            << "  lexical cache enabled: " << (lexical_cache_enabled ? "yes" : "no") << "\n"
            << "  lexical cache entries before/after: " << lexical_cache_entries_before << "/" << lexical_cache_entries_after << "\n"
            << "  lexical cache bytes before/after: " << lexical_cache_bytes_before << "/" << lexical_cache_bytes_after << "\n"
+           << "  lexical cache evictions: " << lexical_cache_evictions << "\n"
            << "  lexical cache clear: " << (lexical_cache_cleared ? "32 MiB retained limit" : "none") << "\n"
            << "  files lexed: " << files_lexed << "\n"
            << "  tokens lexed: " << tokens_lexed << "\n"

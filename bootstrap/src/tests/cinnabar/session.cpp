@@ -588,6 +588,64 @@ TEST_CASE("Cached syntax is rebuilt against the current semantic environment") {
     REQUIRE(invalid.diagnostics == oracle.validate(json_diagnostics()).diagnostics);
 }
 
+TEST_CASE("Lexical and syntax caches retain a many-file target by bytes") {
+    using namespace driver;
+    TempProject fixture;
+    std::string main;
+    constexpr usize count = 314;
+    for (usize index = 0; index < count; ++index) {
+        const auto name = "part_" + std::to_string(index) + ".cb";
+        main += "include \"" + name + "\"; import \"" + name + "\"; ";
+        fixture.write(name, "export fn value_" + std::to_string(index) + "() -> i32 { return 1; }");
+    }
+    fixture.write("main.cb", main + "fn main() -> i32 { return value_0(); }");
+    CompilationSession session;
+    session.open_project(ProjectSettings{.entry = fixture.dir / "main.cb"});
+    frontend::SourceFileTable::LexicalCaches lexical;
+    ParseCache syntax;
+    auto compile = [&] {
+        return session.compile(CompileRequest{.diagnostics = json_diagnostics(), .validate_intermediate = true,
+            .lexical_caches = &lexical, .parse_cache = &syntax});
+    };
+    REQUIRE(compile().status == CompilationStatus::success);
+    REQUIRE(lexical.size() == count + 1);
+    REQUIRE(syntax.size() == count + 1);
+    session.update_document(fixture.dir / "part_0.cb", "export fn value_0() -> i32 { return 2; }");
+    const auto changed = compile();
+    REQUIRE(changed.status == CompilationStatus::success);
+    REQUIRE(changed.timings.files_lexed == 1);
+    REQUIRE(changed.timings.files_parsed == 1);
+    REQUIRE(changed.timings.files_reused == count);
+    REQUIRE(lexical.retained_bytes() <= lexical.limit);
+    REQUIRE(syntax.retained_bytes() <= syntax.limit);
+}
+
+TEST_CASE("Retained cache replaces accounting and evicts cold entries individually") {
+    struct Payload {
+        std::size_t retained;
+        std::size_t retained_bytes() const { return retained; }
+    };
+    RetainedCache<Payload> cache;
+    cache.insert("a", Payload{8 * 1024 * 1024});
+    cache.insert("b", Payload{8 * 1024 * 1024});
+    const auto original = cache.retained_bytes();
+    cache.insert("a", Payload{4 * 1024 * 1024});
+    REQUIRE(cache.retained_bytes() == original - 4 * 1024 * 1024);
+    REQUIRE(cache.find("a") != nullptr);
+    cache.insert("c", Payload{22 * 1024 * 1024});
+    REQUIRE(cache.find("b") == nullptr);
+    REQUIRE(cache.find("a") != nullptr);
+    REQUIRE(cache.find("c") != nullptr);
+    REQUIRE(cache.evictions() == 1);
+    REQUIRE(cache.retained_bytes() <= cache.limit);
+    REQUIRE(cache.take("c").has_value());
+    REQUIRE(cache.find("c") == nullptr);
+    REQUIRE(cache.retained_bytes() < 5 * 1024 * 1024);
+    cache.insert("a", Payload{cache.limit});
+    REQUIRE(cache.size() == 0);
+    REQUIRE(cache.retained_bytes() == 0);
+}
+
 TEST_CASE("Checking an executable validates its entry without emitting an artifact") {
     using namespace driver;
     TempProject fixture;

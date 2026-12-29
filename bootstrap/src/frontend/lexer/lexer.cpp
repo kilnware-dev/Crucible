@@ -402,7 +402,7 @@ namespace frontend {
         }
         // Avoid retaining unbounded spellings across an editing session.
         if (identifiers.storage_bytes() > 32 * 1024 * 1024) {
-            identifiers = IdentifierTable {};
+            identifiers = IdentifierTable {spelling_block_size};
             previous_tokens.clear(); previous_comments.clear();
             restart = 0; suffix = 0;
         }
