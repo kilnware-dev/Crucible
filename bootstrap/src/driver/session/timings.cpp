@@ -47,9 +47,12 @@ void CompilationPhaseTimings::print(std::ostream& output) const {
     print_phase(output, "  native codegen (includes object writing)", backend.native_codegen);
     print_phase(output, "  native partition", backend.native_partition);
     print_phase(output, "  native_archive", backend.native_archive);
+    print_phase(output, "  native dirty-unit worker wall time", backend.native_worker_wall);
     output << "  native_units_reused=" << backend.native_units_reused
            << " native_units_compiled=" << backend.native_units_compiled
-           << " native_units_total=" << backend.native_units_total << '\n';
+           << " native_units_total=" << backend.native_units_total
+           << " native_workers=" << backend.native_workers << '\n';
+    if (backend.native_workers > 1) output << "  LLVM optimization/codegen times are aggregate worker durations\n";
     print_phase(output, "  output write/flush", backend.artifact_output);
     print_phase(output, "integer runtime emission", backend.integer_runtime_emission);
     print_phase(output, "linking", backend.linking);

@@ -22,8 +22,8 @@ struct CompilationTimings {
     std::chrono::nanoseconds optimized_verification{};
     std::chrono::nanoseconds native_codegen{};
     std::chrono::nanoseconds native_partition{};
-    std::chrono::nanoseconds native_archive{};
-    usize native_units_total{}, native_units_reused{}, native_units_compiled{};
+    std::chrono::nanoseconds native_archive{}, native_worker_wall{};
+    usize native_units_total{}, native_units_reused{}, native_units_compiled{}, native_workers{};
     std::chrono::nanoseconds artifact_output{};
     std::chrono::nanoseconds integer_runtime_emission{};
     std::chrono::nanoseconds linking{};
