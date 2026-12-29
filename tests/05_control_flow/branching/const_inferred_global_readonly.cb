@@ -1,0 +1,5 @@
+const var fixed = true;
+fn main(i32 argc, char** argv) -> i32 {
+    if (fixed) fixed = false;
+    return 0;
+}

@@ -43,3 +43,8 @@ reject = "CAT1006"
 proofs = ["declaration-condition-scope"]
 source = "condition_conversion_failure.cb"
 run = { exit = 0 }
+
+[const_inferred_global_readonly]
+proofs = ["const-inferred-global-readonly"]
+source = "const_inferred_global_readonly.cb"
+reject = "CAT1006"

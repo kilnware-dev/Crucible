@@ -430,6 +430,7 @@ core::Result<std::optional<bool>> ast_lowerer::global_mutability(IdentifierTable
                 if (std::find(visited.begin(), visited.end(), selected) != visited.end())
                     return std::unexpected(core::Error{core::ErrorCode::SemanticError, use, "circular mutability source"});
                 const auto& variable = context.declarations.get<frontend::ast::decl::Variable>(global.declaration);
+                if (variable.readonly_inferred) return std::optional<bool>{false};
                 const auto* syntax = type_syntax(variable.type);
                 if (syntax && syntax->qualifier == K::kw_auto &&
                     !(syntax->pointer_depth && syntax->reference_kind == K::none)) {
