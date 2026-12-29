@@ -254,7 +254,7 @@ static core::Result<void> compile_impl(const intermediate::Program& program, con
             replay = std::move(*updated);
             (*unpublished)->generation = certificate->generation;
             ++(*unpublished)->replays;
-            timings.native_replayed_bodies = replay->dirty.size();
+            timings.native_replayed_bodies = replay->bodies;
         } else {
             // A partial LLVM replay is unpublished and cannot be retained.
             // Recreate the exact full lowering rather than letting an

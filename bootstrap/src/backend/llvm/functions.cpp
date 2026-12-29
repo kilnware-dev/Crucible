@@ -536,6 +536,7 @@ core::Result<LoweredBodyReplay> llvm_lowerer::replay(
     }
 
     LoweredBodyReplay result;
+    result.bodies = bodies.size();
     for (const auto& body : bodies) {
         if (stop.stop_requested()) return fail("compilation cancelled");
         auto lowered = lower_function(*body.source);
