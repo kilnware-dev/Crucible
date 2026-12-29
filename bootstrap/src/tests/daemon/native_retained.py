@@ -85,13 +85,14 @@ for optimization in ("O0", "O2"):
                 assert 0 < changed["native_units_materialized"] < changed["native_units_total"], changed
                 assert changed["native_units_reused"] > 0, changed
 
-            # Ordinary string storage may change the native global graph.
-            # Replay the body, but conservatively regenerate exact records.
+            # Both same-size data edits and variable-length literal storage
+            # changes are exact dirty native globals, not a full projection.
             body = "if (x == 1) { return x + 3; } return x + 2;"
-            changed = edit(text(body, message="native beta with more bytes"), 12,
-                           b"native beta with more bytes")
-            assert changed["native_replayed_bodies"] == 1, changed
-            assert changed["native_projection_used"] == 1, changed
+            for message in ("native bravo", "native beta with more bytes"):
+                changed = edit(text(body, message=message), 12, message.encode())
+                assert changed["native_replayed_bodies"] == 1, changed
+                assert changed["native_projection_used"] == 0, changed
+                assert 0 < changed["native_units_materialized"] < changed["native_units_total"], changed
 
             # Signature changes and removal of a complete definition cannot
             # consume a stale semantic/native declaration certificate.

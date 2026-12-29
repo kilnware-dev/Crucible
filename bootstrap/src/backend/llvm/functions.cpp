@@ -98,6 +98,7 @@ core::Result<void> llvm_lowerer::lower_function(const intermediate::Function& fu
     }
 
     begin_debug_function(function, *generated);
+    current_function = function.id;
     blocks.clear();
     values.clear();
     for (const intermediate::Function::BasicBlock& block : function.blocks) {
@@ -448,13 +449,13 @@ core::Result<LoweredBodyReplay> llvm_lowerer::replay(
     const auto fail = [](std::string message) -> core::Result<LoweredBodyReplay> {
         return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, {}, std::move(message)});
     };
-    if (program.debug || debug_builder || stop.stop_requested())
+    if (program.debug || debug_builder || stop.stop_requested() || !state.complete_literal_slots)
         return fail("retained LLVM body replay unavailable");
 
     struct Body { const intermediate::Function* source; llvm::Function* native; };
     std::vector<Body> bodies;
     std::unordered_set<const llvm::Function*> seen;
-    bool string_operands = false;
+    std::unordered_set<intermediate::Function::ID, intermediate::Function::ID::Hash> changed_ids;
     for (auto id : dirty) {
         const auto* source = program.find(id);
         const auto at = functions.find(id);
@@ -463,22 +464,64 @@ core::Result<LoweredBodyReplay> llvm_lowerer::replay(
             !seen.insert(at->second).second || source->inline_imported ||
             source->program_lifetime_helper || source->anonymous_lambda)
             return fail("retained LLVM body identity changed");
-        for (const auto& block : *at->second) {
+        for (const auto& block : *at->second)
             if (block.hasAddressTaken()) return fail("retained LLVM block address");
-            for (const auto& op : block)
-                for (const auto& operand : op.operands())
-                    if (const auto* global = llvm::dyn_cast<llvm::GlobalVariable>(operand.get());
-                        global && state.literal_globals.contains(const_cast<llvm::GlobalVariable*>(global)))
-                        string_operands = true;
-        }
-        for (const auto& block : source->blocks)
-            for (const auto& op : block.instructions)
-                if (op.kind == intermediate::Function::Instruction::Kind::String)
-                    string_operands = true;
+        changed_ids.insert(id);
         bodies.push_back({source, at->second});
     }
 
-    const auto original_globals = module.global_size();
+    // Reconstruct the exact current symbolic-pointer equivalence classes
+    // using existing LLVM storage for unaffected bodies. A source-coordinate
+    // translation alone may change keys; no unaffected body is relowered.
+    pointer_literals.clear();
+    replaying = true;
+    for (auto it = state.literal_slots.begin(); it != state.literal_slots.end();) {
+        if (changed_ids.contains(it->first)) {
+            previous_literals.emplace(it->first, std::move(it->second));
+            it = state.literal_slots.erase(it);
+            continue;
+        }
+        const auto id = it->first;
+        const auto& slots = it++->second;
+        if (std::none_of(slots.begin(), slots.end(), [](const auto& item) { return item.second.symbolic; })) continue;
+        const auto* source = program.find(id);
+        if (!source) return fail("retained symbolic literal owner changed");
+        usize matched = 0;
+        for (const auto& block : source->blocks)
+            for (const auto& op : block.instructions) {
+                if (op.kind != intermediate::Function::Instruction::Kind::String || !op.pointer_constant) continue;
+                auto slot = slots.find(op.result);
+                if (slot == slots.end() || !slot->second.symbolic ||
+                    !state.literal_globals.contains(slot->second.global) ||
+                    slot->second.global->getInitializer() != llvm::ConstantDataArray::getString(
+                        context, op.pointer_constant->code_units, true) ||
+                    !bind_symbolic(*op.pointer_constant, slot->second.global))
+                    return fail("retained symbolic literal equivalence changed");
+                ++matched;
+            }
+        if (matched != static_cast<usize>(std::count_if(slots.begin(), slots.end(),
+                [](const auto& item) { return item.second.symbolic; })))
+            return fail("retained symbolic literal occurrence changed");
+    }
+    // Reserve identical symbolic literal storage used by dirty bodies where
+    // doing so does not merge or split any other current literal identity.
+    for (const auto& body : bodies) {
+        const auto previous = previous_literals.find(body.source->id);
+        if (previous == previous_literals.end()) continue;
+        for (const auto& block : body.source->blocks)
+            for (const auto& op : block.instructions) {
+                if (op.kind != intermediate::Function::Instruction::Kind::String || !op.pointer_constant ||
+                    pointer_literals.contains(*op.pointer_constant)) continue;
+                const auto slot = previous->second.find(op.result);
+                if (slot == previous->second.end() || !slot->second.symbolic) continue;
+                auto* global = slot->second.global;
+                if (state.literal_globals.contains(global) &&
+                    global->getInitializer() == llvm::ConstantDataArray::getString(
+                        context, op.pointer_constant->code_units, true))
+                    (void)bind_symbolic(*op.pointer_constant, global);
+            }
+    }
+
     const auto original_functions = module.size();
     // The caller owns an unpublished exclusive retained revision. Any error
     // discards this whole LLVM state, never exposes partially replayed code.
@@ -499,23 +542,34 @@ core::Result<LoweredBodyReplay> llvm_lowerer::replay(
         if (!lowered) return std::unexpected(lowered.error());
         result.dirty.push_back(body.native);
     }
-    // Ordinary literals are private native globals. Remove only tracked
-    // literal storage that no remaining LLVM value uses, bounding memory
-    // over repeated string edits without disturbing shared symbolic literals.
-    if (string_operands) {
-        std::unordered_set<llvm::GlobalVariable*> dead;
-        for (auto* global : state.literal_globals) {
-            global->removeDeadConstantUsers();
-            if (global->use_empty()) dead.insert(global);
-        }
-        std::erase_if(pointer_literals, [&](const auto& item) { return dead.contains(item.second); });
-        for (auto* global : dead) {
-            state.literal_globals.erase(global);
-            global->eraseFromParent();
-        }
+    // Only storage associated with a current literal occurrence remains.
+    // Retaining slots even for a folded-away use preserves future identity
+    // and avoids leaving a stale pointer in the reusable occurrence map.
+    std::unordered_set<llvm::GlobalVariable*> current_literals;
+    for (const auto& [id, slots] : state.literal_slots)
+        for (const auto& [value, slot] : slots) current_literals.insert(slot.global);
+    std::unordered_set<llvm::GlobalVariable*> dead;
+    for (auto* global : state.literal_globals) {
+        if (current_literals.contains(global)) continue;
+        global->removeDeadConstantUsers();
+        if (global->use_empty()) dead.insert(global);
     }
-    result.stable_fragment_inputs = !string_operands && module.global_size() == original_globals &&
-        module.size() == original_functions;
+    std::erase_if(pointer_literals, [&](const auto& item) { return dead.contains(item.second); });
+    for (auto* global : dead) {
+        state.literal_globals.erase(global);
+        literal_changes.erase(global);
+        global->eraseFromParent();
+    }
+    result.dirty.insert(result.dirty.end(), literal_changes.begin(), literal_changes.end());
+    // String insertions, removals and changed data are exact tracked changes,
+    // not grounds for projecting the whole LLVM module. New native helper
+    // definitions (for example a virtual adjustment thunk) stay conservative.
+    result.stable_fragment_inputs = state.complete_literal_slots && module.size() == original_functions;
+    // Each dirty function has passed verifyFunction in lower_function.
+    // On the exact unchanged module frontier there are no new/deleted
+    // LLVM globals, altered literal initializers, or helper signatures to
+    // verify again. Shape/data changes retain the full module verifier.
+    result.verify_whole_module = !result.stable_fragment_inputs || !literal_changes.empty() || !dead.empty();
     return result;
 }
 

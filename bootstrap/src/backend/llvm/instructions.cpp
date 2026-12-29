@@ -24,6 +24,53 @@
 
 namespace backend {
 
+// A retained symbolic pointer map must be injective in the current
+// semantic identities. Rebased source offsets can change these identities;
+// retaining the previous map verbatim could accidentally alias a different
+// source literal that moved into the old coordinate.
+bool llvm_lowerer::bind_symbolic(const intermediate::PointerConstant& literal, llvm::GlobalVariable* global) {
+    auto existing = pointer_literals.find(literal);
+    if (existing != pointer_literals.end()) return existing->second == global;
+    auto reverse = assigned_symbolic.find(global);
+    if (reverse != assigned_symbolic.end() && reverse->second != literal) return false;
+    pointer_literals.emplace(literal, global);
+    assigned_symbolic.emplace(global, literal);
+    return true;
+}
+
+void llvm_lowerer::remember_literal(const intermediate::Function::Instruction& op,
+    llvm::GlobalVariable* global, bool symbolic) {
+    if (!retain_literals) return;
+    state.literal_globals.insert(global);
+    if (!current_function || !op.result ||
+        !state.literal_slots[current_function].emplace(op.result, NativeLiteralSlot{global, symbolic}).second)
+        state.complete_literal_slots = false;
+}
+
+llvm::GlobalVariable* llvm_lowerer::reuse_literal(const intermediate::Function::Instruction& op,
+    llvm::Constant* initializer, bool symbolic) {
+    if (!replaying) return nullptr;
+    auto function = previous_literals.find(current_function);
+    if (function == previous_literals.end()) return nullptr;
+    auto slot = function->second.find(op.result);
+    if (slot == function->second.end() || slot->second.symbolic != symbolic) return nullptr;
+    auto* global = slot->second.global;
+    if (!state.literal_globals.contains(global) || !global->hasInitializer() ||
+        global->getValueType() != initializer->getType() ||
+        (symbolic && assigned_symbolic.contains(global))) return nullptr;
+    if (global->getInitializer() != initializer) {
+        // Changing private literal bytes in place preserves the symbol
+        // identity and prototype of same-sized string edits. The old
+        // function bodies have already been removed, so a remaining use
+        // belongs to another identity and forbids modifying this object.
+        global->removeDeadConstantUsers();
+        if (!global->use_empty()) return nullptr;
+        global->setInitializer(initializer);
+        literal_changes.insert(global);
+    }
+    return global;
+}
+
 core::Result<llvm::Value*> llvm_lowerer::lower_instruction(const intermediate::Function::Instruction& instruction,
                                                            llvm::IRBuilder<>& builder) {
     if (instruction.kind == intermediate::Function::Instruction::Kind::SizeOf ||
@@ -94,10 +141,24 @@ core::Result<llvm::Value*> llvm_lowerer::lower_instruction(const intermediate::F
     if (instruction.kind == intermediate::Function::Instruction::Kind::String) {
         if (instruction.pointer_constant) {
             const auto& literal = *instruction.pointer_constant;
-            if (auto found = pointer_literals.find(literal); found != pointer_literals.end()) return found->second;
-            auto* object = builder.CreateGlobalString(literal.code_units, "constant.string", 0, &module);
-            pointer_literals.emplace(literal, object);
-            state.literal_globals.insert(object);
+            if (auto found = pointer_literals.find(literal); found != pointer_literals.end()) {
+                remember_literal(instruction, found->second, true);
+                return found->second;
+            }
+            auto* initializer = llvm::ConstantDataArray::getString(context, literal.code_units, true);
+            auto* object = reuse_literal(instruction, initializer, true);
+            if (!object) {
+                object = builder.CreateGlobalString(literal.code_units, "constant.string", 0, &module);
+                if (replaying) literal_changes.insert(object);
+            }
+            if (replaying) {
+                if (!bind_symbolic(literal, object))
+                    return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, instruction.span,
+                        "could not preserve symbolic literal identity"});
+            } else {
+                pointer_literals.emplace(literal, object);
+            }
+            remember_literal(instruction, object, true);
             return object;
         }
         const std::string_view spelling = instruction.string_literal;
@@ -124,14 +185,23 @@ core::Result<llvm::Value*> llvm_lowerer::lower_instruction(const intermediate::F
                 return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span, "invalid UTF-8 string literal"});
             utf16.push_back(0);
             auto* data = llvm::ConstantDataArray::get(context, llvm::ArrayRef<llvm::UTF16>(utf16));
-            auto* global = new llvm::GlobalVariable(module, data->getType(), true,
-                llvm::GlobalValue::PrivateLinkage, data, "wstring");
-            global->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
-            state.literal_globals.insert(global);
+            auto* global = reuse_literal(instruction, data, false);
+            if (!global) {
+                global = new llvm::GlobalVariable(module, data->getType(), true,
+                    llvm::GlobalValue::PrivateLinkage, data, "wstring");
+                global->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+                if (replaying) literal_changes.insert(global);
+            }
+            remember_literal(instruction, global, false);
             return global;
         }
-        auto* global = builder.CreateGlobalString(value, "string", 0, &module);
-        state.literal_globals.insert(global);
+        auto* initializer = llvm::ConstantDataArray::getString(context, value, true);
+        auto* global = reuse_literal(instruction, initializer, false);
+        if (!global) {
+            global = builder.CreateGlobalString(value, "string", 0, &module);
+            if (replaying) literal_changes.insert(global);
+        }
+        remember_literal(instruction, global, false);
         return global;
     }
 
