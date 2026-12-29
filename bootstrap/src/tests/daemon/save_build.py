@@ -84,16 +84,30 @@ def verify_save_build(root, manifest, process, console, send, response, opened, 
         send("textDocument/didSave", {"textDocument": {"uri": path.as_uri()}})
         return save_result(target), (time.monotonic() - start) * 1000
 
-    def launch(request_id, value):
+    def acquire(request_id):
         start = time.monotonic()
         send("cinnabar/launchArtifact", {}, request_id)
         result = response(request_id)
-        assert result["success"] and result["runnable"], result
+        assert result["success"] and result["runnable"] and result["launchLease"], result
         assert "awaitedBuild" in result and result["buildRevision"], result
-        rpc_ms = (time.monotonic() - start) * 1000
-        artifact = pathlib.Path(result["executable"])
-        assert_value(artifact, value, result["workingDirectory"])
-        return artifact, rpc_ms
+        path = pathlib.Path(result["executable"])
+        assert path.parent == output("ttt_leaf").parent and path.name.startswith(".crucible-exe-"), result
+        assert path.is_file()
+        return result, (time.monotonic() - start) * 1000
+
+    release_id = 10000
+    def release(result):
+        nonlocal release_id
+        release_id += 1
+        send("cinnabar/releaseLaunch", {"lease": result["launchLease"]}, release_id)
+        assert response(release_id)["released"], result
+
+    def launch(request_id, value):
+        result, rpc_ms = acquire(request_id)
+        generation = pathlib.Path(result["executable"])
+        assert_value(generation, value, result["workingDirectory"])
+        release(result)
+        return generation, rpc_ms
 
     # Reconfigure without ever requesting Build or Save. Both newly
     # discovered usable targets, including the unselected one, must publish.
@@ -107,7 +121,8 @@ def verify_save_build(root, manifest, process, console, send, response, opened, 
     startup = (time.monotonic() - started) * 1000
     opened(leaf, source(42))
     opened(other, source(70))
-    _, first_launch = launch(203, 42)
+    first_generation, first_launch = launch(203, 42)
+    assert first_generation != artifact
     original, other_original = snapshot(artifact), snapshot(other_artifact)
     before, other_before = requests("ttt_leaf"), requests("ttt_other")
     assert before == 1 and other_before == 1, (before, other_before)
@@ -116,7 +131,7 @@ def verify_save_build(root, manifest, process, console, send, response, opened, 
     edit(leaf, 2, source(43))
     time.sleep(.5)
     assert requests("ttt_leaf") == before
-    assert launch(204, 42)[0] == artifact
+    assert launch(204, 42)[0] == first_generation
     assert snapshot(artifact) == original
 
     # Save the unselected target despite an unrelated unsaved buffer.
@@ -128,7 +143,11 @@ def verify_save_build(root, manifest, process, console, send, response, opened, 
     assert snapshot(other_artifact)[0] != other_original[0]
     assert requests("ttt_other") == other_before + 1
     assert requests("ttt_leaf") == before and snapshot(artifact) == original
-    assert launch(205, 42)[0] == artifact
+    # Hold a delayed launch reply across the next successful build. The
+    # returned image must still be the original executable, not the rewritten
+    # canonical output. Its debugger lease keeps it alive until acknowledged.
+    delayed, _ = acquire(205)
+    assert pathlib.Path(delayed["executable"]) == first_generation
 
     # Saving the selected target likewise ignores unsaved edits elsewhere.
     other_saved = snapshot(other_artifact)
@@ -137,7 +156,12 @@ def verify_save_build(root, manifest, process, console, send, response, opened, 
     assert saved["success"], saved
     current, changed_launch = launch(206, 43)
     prepared = requests("ttt_leaf")
-    assert prepared == before + 1 and current == artifact, (before, prepared)
+    assert prepared == before + 1 and current != first_generation and current != artifact, (before, prepared)
+    assert_value(first_generation, 42, delayed["workingDirectory"])
+    release(delayed)
+    assert not first_generation.exists(), "retired generation was not reclaimed after its last lease"
+    assert_value(current, 43)
+    assert_value(artifact, 43)
     assert snapshot(other_artifact) == other_saved and requests("ttt_other") == other_before + 1
 
     # Rapid saves supersede an earlier revision; the latest disk bytes must
@@ -149,15 +173,27 @@ def verify_save_build(root, manifest, process, console, send, response, opened, 
     edit(leaf, 4, source(45))
     leaf.write_text(source(45))
     send("textDocument/didSave", {"textDocument": {"uri": leaf.as_uri()}})
-    latest = save_result("ttt_leaf")
-    assert latest["success"], latest
+    raced = response(219)
+    if raced["success"]:
+        # Either it resolved before the later save, in which case it must
+        # stay the exact 44 image, or the later save superseded its wait.
+        actual = subprocess.run([raced["executable"]], cwd=raced["workingDirectory"],
+                                capture_output=True, timeout=10)
+        # Disk notifications may coalesce before their bytes are captured;
+        # either newly saved value is valid, never the older 43 image.
+        assert actual.returncode == 0 and actual.stdout in (b"Value: 44\n", b"Value: 45\n"), actual
+        release(raced)
+    else:
+        assert not raced["executable"] and not raced["launchLease"], raced
     wait_value(artifact, 45)
     # Allow coalesced notifications and exact publication checks to settle.
     time.sleep(.25)
     assert snapshot(other_artifact) == other_saved
     prepared = requests("ttt_leaf")
     accepted = snapshot(artifact)
-    assert launch(207, 45)[0] == artifact
+    latest_generation, _ = launch(207, 45)
+    assert latest_generation != current
+    generation_names = set(artifact.parent.glob(".crucible-exe-*"))
 
     # Unchanged saves reuse the public product, even with other edits.
     for _ in range(3):
@@ -165,6 +201,8 @@ def verify_save_build(root, manifest, process, console, send, response, opened, 
     repeat = save_result("ttt_leaf")
     assert repeat["success"] and requests("ttt_leaf") == prepared, repeat
     assert snapshot(artifact) == accepted
+    assert launch(220, 45)[0] == latest_generation
+    assert set(artifact.parent.glob(".crucible-exe-*")) == generation_names, "unchanged save created another image"
     # Drain duplicate unchanged-save acknowledgements, if any, before
     # checking the next changed save.
     time.sleep(.3)
@@ -182,7 +220,9 @@ def verify_save_build(root, manifest, process, console, send, response, opened, 
     edit(leaf, 5, invalid)
     rejected, _ = save(leaf, "ttt_leaf", invalid)
     assert not rejected["success"] and not rejected["executable"] and not rejected["deferred"], rejected
-    assert launch(208, 45)[0] == artifact
+    send("cinnabar/launchArtifact", {}, 208)
+    failed = response(208)
+    assert not failed["success"] and not failed["executable"] and not failed["launchLease"], failed
     assert snapshot(artifact) == accepted
     assert requests("ttt_leaf") == prepared
 
@@ -192,10 +232,10 @@ def verify_save_build(root, manifest, process, console, send, response, opened, 
     leaf.write_text(source(46))
     send("textDocument/didSave", {"textDocument": {"uri": leaf.as_uri()}})
     artifact_path, pending_ms = launch(212, 46)
-    assert artifact_path == artifact
+    assert artifact_path != artifact and artifact_path != latest_generation
     prepared += 1
     assert requests("ttt_leaf") == prepared
-    assert launch(213, 46)[0] == artifact
+    assert launch(213, 46)[0] == artifact_path
     print(f"Automatic save followed by Run: {pending_ms:.2f} ms; no duplicate artifact request", flush=True)
 
     # Capture an in-flight failing saved revision without falling back to
@@ -210,7 +250,9 @@ def verify_save_build(root, manifest, process, console, send, response, opened, 
     send("cinnabar/launchArtifact", {"target": "ttt_leaf"}, 214)
     rejected_launch = response(214)
     assert rejected_launch["awaitedBuild"] and not rejected_launch["success"] and not rejected_launch["executable"], rejected_launch
-    assert launch(215, 46)[0] == artifact
+    send("cinnabar/launchArtifact", {}, 215)
+    failed = response(215)
+    assert not failed["success"] and not failed["executable"] and not failed["launchLease"], failed
     assert requests("ttt_leaf") == prepared
 
     # A caller holding an obsolete acknowledged target must not launch.
@@ -224,7 +266,8 @@ def verify_save_build(root, manifest, process, console, send, response, opened, 
     send("cinnabar/build", {}, 209)
     explicit = response(209)
     assert explicit["success"] and explicit["runnable"], explicit
-    assert launch(210, 47)[0] == artifact
+    explicit_generation, _ = launch(210, 47)
+    assert explicit_generation != artifact_path and explicit_generation != artifact
     assert requests("ttt_leaf") == prepared + 1
     assert snapshot(other_artifact) == other_saved and requests("ttt_other") == other_before + 1
 
@@ -234,7 +277,32 @@ def verify_save_build(root, manifest, process, console, send, response, opened, 
     send("workspace/didChangeWatchedFiles", {"changes": [{"uri": other.as_uri(), "type": 2}]})
     wait_value(other_artifact, 74)
     assert requests("ttt_other") == other_before + 2
-    assert launch(211, 47)[0] == artifact
+    assert launch(211, 47)[0] == explicit_generation
+
+    if os.name == "nt":
+        # A previous application may have opened the canonical executable
+        # directly and denied replacement. The scheduler must still publish
+        # one exact generation, not fail/retry or return its stale mirror.
+        import ctypes
+        from ctypes import wintypes
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+            wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+        kernel.CreateFileW.restype = wintypes.HANDLE
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        old_canonical = snapshot(artifact)
+        handle = kernel.CreateFileW(str(artifact), 0x80000000, 1, None, 3, 0x80, None)
+        assert handle not in (None, ctypes.c_void_p(-1).value)
+        try:
+            edit(leaf, 9, source(48))
+            saved, _ = save(leaf, "ttt_leaf", source(48))
+            assert saved["success"] and pathlib.Path(saved["executable"]) != artifact, saved
+            held_generation, _ = launch(221, 48)
+            assert pathlib.Path(saved["executable"]) == held_generation
+            assert snapshot(artifact) == old_canonical
+            assert requests("ttt_leaf") == prepared + 2
+        finally:
+            kernel.CloseHandle(handle)
 
     print(f"TTT native workspace: startup {startup:.2f} ms, selected save {incremental:.2f} ms; "
           f"launch existing {first_launch:.2f}/{changed_launch:.2f} ms; "

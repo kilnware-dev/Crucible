@@ -246,7 +246,8 @@ targets:
         extension = ".exe" if os.name == "nt" else ""
         expected_app = root / ".build" / "debug" / ("app" + extension)
         assert initial_configuration["launchRunnable"]
-        assert pathlib.Path(initial_configuration["launchArtifact"]) == expected_app
+        assert initial_configuration["launchRequiresLease"] and not initial_configuration["launchArtifact"]
+        assert pathlib.Path(initial_configuration["launchOutputDirectory"]) == expected_app.parent
         assert pathlib.Path(initial_configuration["launchWorkingDirectory"]) == root
         send("cinnabar/configure", {"target": "dep"}, 42)
         library_configuration = response(42)
@@ -287,7 +288,8 @@ targets:
                 raise message
             if message.get("method") == "cinnabar/configurationsChanged" and message["params"]["target"] == "app":
                 snapshot = message["params"]
-                assert snapshot["launchRunnable"] and pathlib.Path(snapshot["launchArtifact"]) == expected_app
+                assert snapshot["launchRunnable"] and snapshot["launchRequiresLease"] and not snapshot["launchArtifact"]
+                assert pathlib.Path(snapshot["launchOutputDirectory"]) == expected_app.parent
                 assert pathlib.Path(snapshot["launchWorkingDirectory"]) == root
                 break
         # Automatic workspace startup publishes usable disk targets
@@ -300,7 +302,11 @@ targets:
             transitive_before = (transitive_artifact.read_bytes(), transitive_artifact.stat().st_mtime_ns)
         send("cinnabar/launchArtifact", {}, 108)
         startup_launch = response(108)
-        assert startup_launch["success"] and pathlib.Path(startup_launch["executable"]) == startup_artifact, startup_launch
+        startup_generation = pathlib.Path(startup_launch["executable"])
+        assert startup_launch["success"] and startup_launch["launchLease"] and startup_generation != startup_artifact, startup_launch
+        assert startup_generation.parent == startup_artifact.parent and startup_generation.read_bytes() == startup_artifact.read_bytes()
+        send("cinnabar/releaseLaunch", {"lease": startup_launch["launchLease"]}, 1008)
+        assert response(1008)["released"]
         send("cinnabar/build", {}, 102)
         built = response(102)
         assert built["success"] and built["runnable"], built
@@ -312,13 +318,56 @@ targets:
             editor_interface_before = (editor_interface.read_bytes(), editor_interface.stat().st_mtime_ns)
         send("cinnabar/launchArtifact", {}, 103)
         launch = response(103)
-        assert launch["success"] and pathlib.Path(launch["executable"]) == artifact, launch
+        generation = pathlib.Path(launch["executable"])
+        assert launch["success"] and launch["launchLease"] and generation != artifact and generation.parent == artifact.parent, launch
+        assert generation.read_bytes() == artifact.read_bytes()
+        send("cinnabar/releaseLaunch", {"lease": launch["launchLease"]}, 1003)
+        assert response(1003)["released"]
         assert launch["workingDirectory"] == built["workingDirectory"], launch
         # The acknowledged destination is metadata; Run must still obtain
         # readiness from the authoritative passive launch request.
-        assert pathlib.Path(snapshot["launchArtifact"]) == artifact
+        assert not snapshot["launchArtifact"] and pathlib.Path(snapshot["launchOutputDirectory"]) == artifact.parent
         assert snapshot["launchWorkingDirectory"] == built["workingDirectory"]
         opened(main, text)
+        before_reconnect_tokens = tokens(main, 1005)
+        send("cinnabar/launchArtifact", {}, 1006)
+        reconnect_launch = response(1006)
+        assert reconnect_launch["success"] and reconnect_launch["launchLease"], reconnect_launch
+        retained_generation = pathlib.Path(reconnect_launch["executable"])
+        pid = process.pid
+        send("shutdown", request_id=1007)
+        response(1007)
+        send("exit")
+        deadline = time.monotonic() + 30
+        while True:
+            item = next_message(deadline, "exact editor reconnect")
+            if isinstance(item, Exception):
+                assert isinstance(item, EOFError), item
+                break
+        assert process.poll() is None and process.pid == pid and retained_generation.is_file()
+        messages, write = start_connection()
+        send("initialize", {"capabilities": {"workspace": {"workspaceEdit": {"documentChanges": True}}}}, 1010)
+        legend = response(1010)["capabilities"]["semanticTokensProvider"]["legend"]["tokenTypes"]
+        send("initialized", {})
+        send("cinnabar/configurations", {}, 1011)
+        assert response(1011)["target"] == "app"
+        opened(main, text)
+        assert tokens(main, 1012) == before_reconnect_tokens
+        send("cinnabar/launchArtifact", {}, 1013)
+        reconnected_launch = response(1013)
+        assert reconnected_launch["success"] and pathlib.Path(reconnected_launch["executable"]) == retained_generation
+        assert reconnected_launch["buildRevision"] == reconnect_launch["buildRevision"]
+        for index, leased in enumerate((reconnect_launch, reconnected_launch), 1014):
+            send("cinnabar/releaseLaunch", {"lease": leased["launchLease"]}, index)
+            assert response(index)["released"]
+        deadline = time.monotonic() + 10
+        line = ""
+        while time.monotonic() < deadline:
+            try: line = console.get(timeout=max(0, deadline - time.monotonic()))
+            except queue.Empty: break
+            if "editor analysis reused exact resident snapshot" in line: break
+        else: raise TimeoutError("resident editor semantic snapshot was not reused")
+        assert "editor analysis reused exact resident snapshot" in line, line
         # Navigation must point to the source even with CLI-built libraries.
         for request_id, line, column, expected, start in (
             (30, 0, text.index("include <dep>"), dep, 0),
@@ -521,7 +570,9 @@ targets:
         original_time = artifact.stat().st_mtime_ns
         send("cinnabar/launchArtifact", {}, 104)
         launch = response(104)
-        assert launch["success"] and pathlib.Path(launch["executable"]) == artifact, launch
+        assert launch["success"] and pathlib.Path(launch["executable"]).read_bytes() == original_bytes, launch
+        send("cinnabar/releaseLaunch", {"lease": launch["launchLease"]}, 1004)
+        assert response(1004)["released"]
         assert artifact.read_bytes() == original_bytes and artifact.stat().st_mtime_ns == original_time
         if editor_mode:
             assert (editor_interface.read_bytes(), editor_interface.stat().st_mtime_ns) == editor_interface_before
@@ -571,7 +622,7 @@ targets:
             assert (external_base.read_bytes(), external_base.stat().st_mtime_ns) == external_before
             send("cinnabar/launchArtifact", {}, 111)
             old_transitive = response(111)
-            assert old_transitive["success"] and pathlib.Path(old_transitive["executable"]) == transitive_artifact, old_transitive
+            assert not old_transitive["success"] and not old_transitive["executable"], old_transitive
             assert (transitive_artifact.read_bytes(), transitive_artifact.stat().st_mtime_ns) == transitive_before
             send("cinnabar/configure", {"target": "app"}, 112)
             assert response(112)["target"] == "app"
@@ -589,8 +640,8 @@ targets:
         missing_configuration = response(105)
         assert missing_configuration["target"] == "missing"
         assert missing_configuration["launchRunnable"]
-        assert pathlib.Path(missing_configuration["launchArtifact"]) == root / ".build" / "debug" / ("missing" + extension)
-        assert not pathlib.Path(missing_configuration["launchArtifact"]).is_file()
+        assert missing_configuration["launchRequiresLease"] and not missing_configuration["launchArtifact"]
+        assert pathlib.Path(missing_configuration["launchOutputDirectory"]) == root / ".build" / "debug"
         send("cinnabar/launchArtifact", {}, 106)
         missing = response(106)
         assert not missing["success"] and missing["runnable"] and not missing["executable"], missing
@@ -598,12 +649,13 @@ targets:
         send("workspace/didChangeWatchedFiles", {"changes": [{"uri": manifest.as_uri(), "type": 2}]})
         send("cinnabar/configure", {"target": "second"}, 107)
         assert response(107)["target"] == "second"
-        # A profile/platform change carries a new absolute destination even
-        # before any executable exists. No extra launch RPC is required.
+        # A variant carries its acknowledged output directory, never a
+        # launchable canonical filename.
         send("cinnabar/configure", {"target": "second", "profile": "release", "platform": "windows"}, 121)
         variant = response(121)
         assert variant["launchRunnable"] and variant["profile"] == "release" and variant["platform"] == "windows", variant
-        assert pathlib.Path(variant["launchArtifact"]) == root / ".build" / "release" / "windows" / "second.exe", variant
+        assert variant["launchRequiresLease"] and not variant["launchArtifact"]
+        assert pathlib.Path(variant["launchOutputDirectory"]) == root / ".build" / "release" / "windows", variant
         send("shutdown", request_id=7)
         response(7)
         send("exit")

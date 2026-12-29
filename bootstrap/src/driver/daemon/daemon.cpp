@@ -241,7 +241,7 @@ int execute_library_tests(const std::filesystem::path& path, const std::filesyst
 }
 
 #ifdef _WIN32
-void launch_console(const std::filesystem::path& path) {
+void* launch_console(const std::filesystem::path& path) {
     std::wstring self(32768, L'\0');
     const auto length = GetModuleFileNameW(nullptr, self.data(), static_cast<DWORD>(self.size()));
     if (!length || length >= self.size())throw std::runtime_error("cannot locate Crucible executable");
@@ -251,7 +251,8 @@ void launch_console(const std::filesystem::path& path) {
     PROCESS_INFORMATION process{};
     if (!CreateProcessW(self.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NEW_CONSOLE, nullptr, nullptr, &startup, &process))
         throw std::runtime_error("could not open application console");
-    CloseHandle(process.hThread); CloseHandle(process.hProcess);
+    CloseHandle(process.hThread);
+    return process.hProcess;
 }
 #endif
 
