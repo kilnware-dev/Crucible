@@ -275,6 +275,7 @@ if(BUILD_TESTING)
         src/tests/daemon/coordinator.cpp
         src/tests/daemon/persistent_builds.cpp
         src/tests/daemon/editor_build.cpp
+        src/tests/daemon/workspace_scheduler.cpp
         src/tests/daemon/terminal_frame.cpp
         src/tests/lexer/cache.cpp
         src/tests/semantic/completion.cpp
