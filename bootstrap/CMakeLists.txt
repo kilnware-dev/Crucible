@@ -53,6 +53,7 @@ set(CRUCIBLE_COMPILER_SOURCES
     src/driver/test_runner.cpp
     src/driver/daemon/daemon.cpp
     src/driver/daemon/coordinator.cpp
+    src/driver/daemon/persistent_builds.cpp
     src/driver/daemon/lsp/session.cpp
     src/driver/daemon/mcp/server.cpp
     src/driver/daemon/mcp/workspace.cpp
@@ -272,6 +273,7 @@ if(BUILD_TESTING)
         src/tests/cinnabar/session.cpp
         src/tests/cinnabar/storage.cpp
         src/tests/daemon/coordinator.cpp
+        src/tests/daemon/persistent_builds.cpp
         src/tests/daemon/editor_build.cpp
         src/tests/daemon/terminal_frame.cpp
         src/tests/lexer/cache.cpp
