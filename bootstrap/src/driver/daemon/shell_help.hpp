@@ -40,7 +40,7 @@ inline constexpr ShellCommandHelp shell_help[] = {
         "Examples: check rt_vulkan; check list", ShellCompletionKind::target_list},
     {"run", "run [--inline | --tests] [target]", "Launch an existing artifact without building.",
         "Run defaults to the selected target. --inline runs in this console; --tests runs the embedded tests in a built test-enabled target.\n"
-        "The shell requires a current ready artifact. Visual Studio Run/F5 launches the last successful published build without recompiling.\n"
+        "The shell requires a current ready artifact. Visual Studio Run/F5 builds the current revision, reusing an exact prepared artifact when available.\n"
         "'run list' lists runnable executables.", ShellCompletionKind::run},
     {"list", "list", "List targets with their artifact kind and source entry.",
         "Use 'target <name>' to choose a default, or pass the name directly to build, check and run."},

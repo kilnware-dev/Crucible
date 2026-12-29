@@ -4,6 +4,7 @@
 #include "driver/daemon/lsp/semantic.hpp"
 #include "driver/daemon/lsp/refactoring.hpp"
 #include "driver/daemon/lsp/current_build.hpp"
+#include "driver/daemon/lsp/build_continuation.hpp"
 #include <sstream>
 #include <mutex>
 #include <utility>
@@ -613,18 +614,6 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
         }
         return true;
     };
-    struct PendingBuild {
-        Json id;
-        std::string target;
-        std::vector<std::string> order;
-        std::uint64_t configuration{};
-        std::size_t next{};
-        std::optional<std::string> waiting_revision;
-        std::map<std::string, std::string> finished;
-        Json diagnostics = Json::array();
-        bool save_triggered{};
-        unsigned save_attempt{};
-    };
     struct SaveBuild {
         std::string target;
         std::uint64_t configuration{};
@@ -634,6 +623,7 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
     std::optional<PendingBuild> pending_build;
     std::optional<SaveBuild> pending_save;
     const auto send_build_result = [&](const PendingBuild& build, Json result) {
+        result["buildTimings"] = build.timings();
         if (build.save_triggered) {
             transport.notify("cinnabar/saveBuild", std::move(result));
         } else transport.send({{"jsonrpc", "2.0"}, {"id", build.id}, {"result", std::move(result)}});
@@ -664,15 +654,23 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
         pending_build.reset();
     };
     const auto advance_build = [&] {
-        if (!pending_build || shutdown) return;
+        if (!pending_build || shutdown || stop.stop_requested() ||
+            pending_editor_inputs.load(std::memory_order_acquire) != 0) return;
         try {
             auto& build = *pending_build;
             if (configuration_generation != build.configuration || selected != build.target ||
                 dependency_order(build.target, false) != build.order) {
                 cancel_build("Build prerequisites changed"); return;
             }
+            std::optional<Message> waiting_state;
+            const auto waiting = observe_waiting_build(build, request, waiting_state);
+            if (waiting == WaitingBuild::changed) {
+                cancel_build("Build revision changed"); return;
+            }
+            if (waiting == WaitingBuild::pending) return;
             // Never send a successful result from a superseded prerequisite.
             const auto prerequisites_current = [&] {
+                ++build.prerequisite_checks;
                 for (const auto& [name, revision] : build.finished) {
                     auto state = request({strict_build_dependencies ? "artifact" : "status", name});
                     if (state.fields[1] != revision || state.fields[2] != "ready" ||
@@ -682,8 +680,9 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                 return true;
             };
             const auto manifest_current = [&] {
-                return !strict_build_dependencies ||
-                    (manifest_snapshot && capture_manifest(manifest) == manifest_snapshot);
+                if (!strict_build_dependencies) return true;
+                ++build.manifest_checks;
+                return manifest_snapshot && capture_manifest(manifest) == manifest_snapshot;
             };
             // A fully current, already published graph performs no work
             // that can invalidate its own dependency snapshots. Verify the
@@ -723,7 +722,8 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
             }
             while (build.next < build.order.size()) {
                 const auto& target = build.order[build.next];
-                auto state = build.waiting_revision ? request({"status", target}) : request({"queue-build", target});
+                auto state = waiting_state ? std::move(*waiting_state) : request({"queue-build", target});
+                waiting_state.reset();
                 if (build.waiting_revision && state.fields[1] != *build.waiting_revision) {
                     cancel_build("Build revision changed"); return;
                 }
@@ -754,10 +754,21 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                 if (strict_build_dependencies && (!manifest_current() || !prerequisites_current())) {
                     cancel_build("Build prerequisite or manifest changed"); return;
                 }
+                if (strict_build_dependencies && pending_editor_inputs.load(std::memory_order_acquire) != 0) {
+                    cancel_build("Build superseded by editor change"); return;
+                }
                 const bool already_published = success && strict_build_dependencies && publication_current(target, state);
                 auto output = success ? publish(target, state) : std::filesystem::path{};
                 if (state.fields[2] == "ready" && success) active.at(target) = state.fields[1];
                 if (!success || target == build.target) {
+                    if (success && strict_build_dependencies &&
+                        (!manifest_current() || !prerequisites_current() ||
+                         dependency_order(build.target, false) != build.order ||
+                         !matching_ready_artifact(state, request({"artifact", target})) ||
+                         !publication_current(target, state) ||
+                         pending_editor_inputs.load(std::memory_order_acquire) != 0)) {
+                        cancel_build("Build prerequisite or manifest changed"); return;
+                    }
                     Json response = {{"success", success}, {"executable", path_text(output)},
                         {"runnable", success && manifest.targets.at(target).kind == backend::ArtifactKind::executable},
                         {"workingDirectory", path_text(manifest.targets.at(target).manifest_file.parent_path())},
@@ -1128,14 +1139,30 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                     {"message", !runnable ? "The selected target is not a runnable executable."
                         : exists ? "Launching the existing executable." : "No built executable for the selected target, profile and platform. Build it first."}};
             } else if (method == "cinnabar/build") {
+                const auto started = Clock::now();
                 reload_if_changed();
                 if (!configuration_error.empty()) throw std::runtime_error(configuration_error);
                 open(selected);
                 refresh_order();
                 pending_save.reset();
-                cancel_build("Build superseded by a newer request");
-                if (!message->contains("id")) continue;
-                pending_build = PendingBuild{message->at("id"), selected, dependency_order(selected, true), configuration_generation};
+                if (!message->contains("id")) {
+                    cancel_build("Build superseded by a newer request");
+                    continue;
+                }
+                if (pending_build && !pending_build->save_triggered)
+                    cancel_build("Build superseded by a newer request");
+                std::vector<std::string> order;
+                try { order = dependency_order(selected, true); }
+                catch (...) { cancel_build("Build superseded by a newer request"); throw; }
+                const bool clean = pending_editor_inputs.load(std::memory_order_acquire) == 0 &&
+                    std::none_of(documents.begin(), documents.end(), [](const auto& item) { return item.second.dirty(); });
+                if (!pending_build || !pending_build->adopt_saved(message->at("id"), selected, order,
+                    configuration_generation, clean)) {
+                    cancel_build("Build superseded by a newer request");
+                    pending_build = PendingBuild{message->at("id"), selected, std::move(order), configuration_generation};
+                    pending_build->started = started;
+                }
+                pending_build->request_started = started;
                 advance_build();
                 continue; // The background continuation sends the response.
             } else if (method == "$/cancelRequest") {

@@ -5,6 +5,7 @@
 #include "frontend/completion.hpp"
 #include "frontend/parser/parser.hpp"
 #include "driver/document_store.hpp"
+#include "driver/session/parse_cache.hpp"
 
 #include <chrono>
 #include <functional>
@@ -48,6 +49,11 @@ struct CompilationPhaseTimings {
     usize files_parsed{};
     usize files_reused{};
     usize ast_files_built{};
+    bool syntax_cache_enabled{};
+    usize syntax_cache_entries_before{}, syntax_cache_entries_after{};
+    usize syntax_cache_bytes_before{}, syntax_cache_bytes_after{};
+    usize syntax_cache_admitted{}, syntax_cache_bypassed{}, syntax_cache_evicted{};
+    std::chrono::nanoseconds syntax_cache_work{};
     usize intermediate_passes{};
     usize backend_passes{};
     usize interner_symbols{};
@@ -119,15 +125,6 @@ inline std::string_view compilation_stage_name(CompilationStage stage) {
     }
     return "Compiling";
 }
-
-struct ParseCache {
-    struct Entry {
-        std::string contents;
-        frontend::parse_result parsed;
-    };
-    std::map<std::filesystem::path, Entry> files;
-    std::size_t bytes{};
-};
 
 struct CompileRequest {
     core::DiagnosticOptions diagnostics;

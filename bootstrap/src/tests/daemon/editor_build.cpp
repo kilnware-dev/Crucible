@@ -1,6 +1,7 @@
 #include "driver/daemon/coordinator.hpp"
 #include "driver/daemon/runtime.hpp"
 #include "driver/daemon/detail.hpp"
+#include "driver/daemon/lsp/build_continuation.hpp"
 #include "backend/llvm/backend.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
@@ -114,3 +115,69 @@ TEST_CASE("Editor save-triggered native preparation reuses a 62-file revision wi
     REQUIRE(rejected.fields[7].find("artifact_requests=2") != std::string::npos);
 }
 #endif
+
+
+TEST_CASE("Explicit current build adopts only a matching clean save continuation") {
+    using namespace driver::daemon;
+    PendingBuild build{nullptr, "app", {"lib", "app"}, 2};
+    build.save_triggered = true;
+    build.save_attempt = 1;
+    build.next = 1;
+    build.waiting_revision = "app-7";
+    build.finished.emplace("lib", "lib-2");
+    build.diagnostics.push_back("prior diagnostic");
+    const auto started = build.started;
+    REQUIRE_FALSE(build.adopt_saved(10, "other", build.order, 2, true));
+    REQUIRE_FALSE(build.adopt_saved(10, "app", {"app"}, 2, true));
+    REQUIRE_FALSE(build.adopt_saved(10, "app", build.order, 3, true));
+    REQUIRE_FALSE(build.adopt_saved(10, "app", build.order, 2, false));
+    REQUIRE(build.save_triggered);
+    REQUIRE(build.adopt_saved(10, "app", build.order, 2, true));
+    REQUIRE(build.id == 10);
+    REQUIRE_FALSE(build.save_triggered);
+    REQUIRE(build.save_attempt == 0);
+    REQUIRE(build.adopted_save);
+    REQUIRE(build.started == started);
+    REQUIRE(build.next == 1);
+    REQUIRE(build.waiting_revision == "app-7");
+    REQUIRE(build.finished.at("lib") == "lib-2");
+    REQUIRE(build.diagnostics.at(0) == "prior diagnostic");
+    REQUIRE_FALSE(build.adopt_saved(11, "app", build.order, 2, true));
+    REQUIRE(build.id == 10);
+}
+
+TEST_CASE("Pending native continuation polls only matching revision and verifies final artifact identity") {
+    using namespace driver::daemon;
+    PendingBuild build{nullptr, "app", {"lib", "app"}, 2};
+    build.next = 1;
+    build.waiting_revision = "app-7";
+    build.finished.emplace("lib", "lib-2");
+    Message reply{0, {"0", "app-7", "pending", "", "", ""}};
+    unsigned status_calls = 0;
+    const auto request = [&](std::vector<std::string> fields) {
+        REQUIRE((fields == std::vector<std::string>{"status", "app"}));
+        ++status_calls;
+        return reply;
+    };
+    std::optional<Message> state;
+    for (unsigned index = 0; index < 32; ++index)
+        REQUIRE(observe_waiting_build(build, request, state) == WaitingBuild::pending);
+    REQUIRE(status_calls == 32);
+    REQUIRE(build.pending_polls == 32);
+    REQUIRE(build.manifest_checks == 0);
+    REQUIRE(build.prerequisite_checks == 0);
+    reply.fields[1] = "app-8";
+    REQUIRE(observe_waiting_build(build, request, state) == WaitingBuild::changed);
+    reply.fields = {"0", "app-7", "ready", "", "", "/private/app"};
+    REQUIRE(observe_waiting_build(build, request, state) == WaitingBuild::complete);
+    REQUIRE(state.has_value());
+    REQUIRE(matching_ready_artifact(reply, *state));
+    state->fields[5] = "/private/other";
+    REQUIRE_FALSE(matching_ready_artifact(reply, *state));
+    state->fields[5] = reply.fields[5];
+    state->fields[1] = "other";
+    REQUIRE_FALSE(matching_ready_artifact(reply, *state));
+    state->fields[1] = reply.fields[1];
+    state->fields[2] = "pending";
+    REQUIRE_FALSE(matching_ready_artifact(reply, *state));
+}
