@@ -403,6 +403,10 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         if (program) phase_timings.semantic_bodies_rebuilt = std::count_if(program->functions.begin(),program->functions.end(),
             [](const auto& function) { return !function.external && !function.blocks.empty(); });
     }
+    if (retain_semantics && program)
+        program->semantic_revision = intermediate::Program::SemanticRevision{
+            replay ? request.semantic_cache->generation() : 0, SemanticGraph::next_generation(),
+            replay ? replay->changed : std::vector<intermediate::Function::ID>{}};
     std::optional<intermediate::Program> semantic_candidate;
     std::shared_ptr<const intermediate::ast_lowerer::ReplayState> semantic_state;
     DocumentStore::Capture semantic_inputs;
@@ -565,9 +569,13 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             program->native_links, program->runtime_libraries};
     report(CompilationStage::finalizing);
     if (semantic_candidate && !request.cancellation.stop_requested()) {
-        request.semantic_cache->publish(identifiers,*semantic_candidate,
-            replay ? replay->instances : instantiator,std::move(semantic_state),
+        const auto started=std::chrono::steady_clock::now();
+        auto retention=request.semantic_cache->publish(identifiers,std::move(*semantic_candidate),
+            replay ? std::move(replay->instances) : std::move(instantiator),std::move(semantic_state),
             context,sources,semantic_inputs);
+        phase_timings.semantic_cache_bytes=retention.bytes;
+        phase_timings.semantic_cache_retained=retention.stored;
+        phase_timings.semantic_cache_commit=std::chrono::steady_clock::now()-started;
     }
     result.artifact = output;
     return finish(CompilationStatus::success);

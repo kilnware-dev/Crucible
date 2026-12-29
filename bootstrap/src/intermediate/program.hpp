@@ -104,6 +104,15 @@ struct Program {
     std::vector<std::filesystem::path> native_include_paths;
     std::vector<std::filesystem::path> native_links, private_native_links;
     std::vector<std::filesystem::path> runtime_libraries;
+    // Optional resident semantic generation certificate. A downstream native
+    // consumer must match base to its own last committed generation before
+    // reusing raw lowering state. Zero base means a full semantic pass.
+    struct SemanticRevision {
+        u64 base{}, generation{};
+        std::vector<Function::ID> rebuilt;
+    };
+    std::optional<SemanticRevision> semantic_revision;
+
 
     const Function* find(Function::ID id) const noexcept;
     const ClassDefinition* find(Class::ID id) const noexcept;

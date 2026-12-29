@@ -1,4 +1,5 @@
 #include "intermediate/instantiation/instantiator.hpp"
+#include "intermediate/source_rebase.hpp"
 
 #include <limits>
 #include <algorithm>
@@ -121,6 +122,17 @@ bool Instantiator::replay(InstanceRequest::ID id, const Processor& process) {
     std::sort(current.begin(), current.end(), less);
     if (previous != current) return false;
     instances.at(id.index()).state = InstanceRequest::State::Complete;
+    return true;
+}
+
+bool Instantiator::rebase(const SourceRebase& translation) {
+    if (active || !pending.empty()) return false;
+    by_key.clear();
+    for (auto& request:instances) {
+        if (!translation.key(request.key) || !translation.span(request.use_span)) return false;
+        for (auto& point:request.formation_context) if (!translation.span(point)) return false;
+        if (!by_key.emplace(request.key,request.id).second) return false;
+    }
     return true;
 }
 

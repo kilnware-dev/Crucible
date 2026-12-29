@@ -1,4 +1,5 @@
 #include "intermediate/ast_lowerer.hpp"
+#include "intermediate/source_rebase.hpp"
 #include "intermediate/type/class_identity.hpp"
 #include "frontend/ast/decl/variable.hpp"
 #include <algorithm>
@@ -134,6 +135,28 @@ std::shared_ptr<const ast_lowerer::ReplayState> ast_lowerer::capture_replay() co
         instance_to_function, instance_to_class, canonical_classes, class_selections,
         dependent_member_classes, inferred_failures, constant_values, shared_storage,
         function_specializations, lambda_closures.size()});
+}
+
+std::shared_ptr<const ast_lowerer::ReplayState> ast_lowerer::rebase_replay(
+    const ReplayState& previous,const SourceRebase& translation) {
+    auto state=std::make_shared<ReplayState>(previous);
+    for (auto& member:state->dependent_members)
+        if (!translation.span(member.formation) || !translation.span(member.lexical_scope)) return {};
+    for (auto& selected:state->selections)
+        if (!translation.arguments(selected.arguments) || !translation.arguments(selected.bindings)) return {};
+    for (auto& storage:state->storage)
+        if (!translation.span(storage.function.span) || !translation.span(storage.declaration) ||
+            !translation.arguments(storage.arguments)) return {};
+    for (auto& specialization:state->specializations)
+        if (!translation.arguments(specialization.arguments)) return {};
+    for (auto& value:state->constants)
+        if (value && value->pointer && !translation.pointer(*value->pointer)) return {};
+    state->inferred.clear();
+    for (const auto& [old_key,value]:previous.inferred) {
+        auto key=old_key;
+        if (!translation.key(key) || !state->inferred.emplace(std::move(key),value).second) return {};
+    }
+    return state;
 }
 
 bool ast_lowerer::replay_bodies(const ReplayState& previous,
