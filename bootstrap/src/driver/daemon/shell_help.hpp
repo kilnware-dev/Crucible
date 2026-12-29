@@ -10,6 +10,7 @@ inline void print_usage(std::ostream& out) {
         "Usage:\n"
         "  crucible [cinnabar.yaml]                 Open the interactive workspace terminal.\n"
         "  crucible --plain [manifest]               Use the plain text console instead.\n"
+        "  crucible [--plain] --no-lsp [manifest]    Open a shell without an LSP listener.\n"
         "  crucible --editor <manifest>             Open an editor session; automatically build on open and save.\n"
         "  crucible --batch build <manifest> <target>  Build a target and its prerequisites, then exit.\n"
         "  crucible --batch check <manifest> <target>  Validate a target (run configured static checks).\n"

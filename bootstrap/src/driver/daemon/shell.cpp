@@ -52,7 +52,7 @@ void publish_artifact(const std::filesystem::path& source, const std::filesystem
 } // namespace
 
 int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std::filesystem::path& installed_provider,
-          std::string_view batch_operation, std::string_view batch_target, bool enable_mcp, bool automatic_builds, bool* interactive_started, bool plain) {
+          std::string_view batch_operation, std::string_view batch_target, bool enable_mcp, bool automatic_builds, bool* interactive_started, bool plain, bool enable_lsp) {
     auto manifest = read_manifest(file);
     auto manifest_snapshot = capture_manifest(manifest);
     std::string selected = manifest.default_target, profile = manifest.default_profile, platform = manifest.default_platform;
@@ -358,8 +358,11 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
     }
     // Each ordinary invocation owns a private endpoint. The listener accepts
     // successive editor/control clients without replacing the workspace.
-    Listener endpoint(true);
-    std::cout << "LSP endpoint: " << endpoint.endpoint() << std::endl;
+    std::optional<Listener> endpoint;
+    if (enable_lsp) {
+        endpoint.emplace(true);
+        std::cout << "LSP endpoint: " << endpoint->endpoint() << std::endl;
+    }
     std::unique_lock startup_lock(mutex);
     const auto mcp_id = enable_mcp ? std::to_string(random_id()) : std::string{};
     std::optional<Listener> mcp_listener;
@@ -371,10 +374,11 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
             serve_mcp_workspace(*mcp_listener, stop, mutex, pending_editor_inputs, mcp_id, manifest, selected, profile, platform, active, coordinator, inspection);
         });
     }
-    std::jthread language([&](std::stop_token stop) {
+    std::jthread language;
+    if (endpoint) language = std::jthread([&](std::stop_token stop) {
         while (!stop.stop_requested()) {
             try {
-                if (auto connection = endpoint.accept(250ms)) {
+                if (auto connection = endpoint->accept(250ms)) {
                     run_language_server(file, manifest, selected, profile, platform,
                         core::DiagnosticOptions{core::DiagnosticFormat::json}, *connection, stop, mutex, pending_editor_inputs, enable_mcp ? &inspection : nullptr, manifest_snapshot,
                         versions, target_opened, configuration_changed, build_progress, coordinator, active,
@@ -735,7 +739,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
     mcp_thread.request_stop();
     language.request_stop();
     background.request_stop(); wake_background(); background.join();
-    language.join();
+    if (language.joinable()) language.join();
     return 0;
 }
 
