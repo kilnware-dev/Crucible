@@ -99,16 +99,16 @@ RevisionID CompilationSession::revision() const {
 }
 
 CompilationResult CompilationSession::check(core::DiagnosticOptions diagnostics, std::stop_token cancellation) {
-    return compile(CompileRequest{std::move(diagnostics), {}, {}, cancellation});
+    return compile(CompileRequest{.diagnostics = std::move(diagnostics), .cancellation = cancellation, .run_external_tools = true});
 }
 
 CompilationResult CompilationSession::validate(core::DiagnosticOptions diagnostics, std::stop_token cancellation) {
-    return compile(CompileRequest{std::move(diagnostics), {}, {}, cancellation, true});
+    return compile(CompileRequest{.diagnostics = std::move(diagnostics), .cancellation = cancellation, .validate_intermediate = true, .run_external_tools = true});
 }
 
 CompilationResult CompilationSession::request_artifact(backend::ArtifactKind artifact, std::filesystem::path output,
                                                         core::DiagnosticOptions diagnostics, std::stop_token cancellation) {
-    return compile(CompileRequest{std::move(diagnostics), artifact, std::move(output), cancellation});
+    return compile(CompileRequest{.diagnostics = std::move(diagnostics), .artifact = artifact, .output = std::move(output), .cancellation = cancellation, .run_external_tools = true});
 }
 
 } // namespace driver

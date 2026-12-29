@@ -40,6 +40,7 @@ struct Project {
     bool pending{true};
     bool cancelled{};
     bool check_only{};
+    bool run_external_tools{};
     // Keep only current validation and last successful executable.
     std::optional<CompilationPhaseTimings> last_timings;
     std::uint64_t timings_revision{};
@@ -90,7 +91,7 @@ class Coordinator::Impl {
     }
     void dirty(Project& p) {
         stop_job(p);
-        p.revision = next(); p.pending = true; p.cancelled = false; p.check_only = !automatic_builds; p.checked.reset(); p.last_build.reset();
+        p.revision = next(); p.pending = true; p.cancelled = false; p.check_only = !automatic_builds; p.run_external_tools = false; p.checked.reset(); p.last_build.reset();
     }
     void poll(Project& p, bool exact = false) {
         if (!p.pending) {
@@ -118,7 +119,7 @@ class Coordinator::Impl {
         ++p.validation_count;
         auto result = p.session.compile(CompileRequest{.diagnostics = diagnostic_options, .cancellation = stop,
             .validate_intermediate = true, .lexical_caches = &p.cache->lexical, .parse_cache = &p.cache->syntax,
-            .validation_target = p.kind, .progress = progress});
+            .validation_target = p.kind, .progress = progress, .run_external_tools = p.run_external_tools});
         if (result.timings.lexical_cache_cleared) ++p.lexical_cache_clears;
         if (stop.stop_requested() || result.status == CompilationStatus::cancelled) return false;
         p.watched = result.inputs;
@@ -134,7 +135,7 @@ class Coordinator::Impl {
         if (!explicit_link && !p.pending && p.checked && p.checked->status == CompilationStatus::success &&
            p.last_good_revision == p.revision && std::filesystem::is_regular_file(p.last_good)) return true;
         if (!emitter && p.kind != backend::ArtifactKind::library_interface)throw std::runtime_error("native artifact emitter is unavailable");
-        if (!explicit_link && !p.pending && p.checked && p.checked->status != CompilationStatus::success && !p.cancelled) return true;
+        if (!explicit_link && !p.pending && p.checked && p.checked->status != CompilationStatus::success && !p.checked->external_work_deferred && !p.cancelled) return true;
         p.pending = true; p.cancelled = false; p.checked.reset(); p.last_build.reset();
         auto candidate_dir = root / ("artifact-"+std::to_string(random_id()) + "-"+std::to_string(p.revision));
         if (!std::filesystem::create_directory(candidate_dir))throw std::runtime_error("cannot allocate build directory");
@@ -148,7 +149,7 @@ class Coordinator::Impl {
         ++p.validation_count;
         auto result = p.session.compile(CompileRequest{.diagnostics = diagnostic_options, .artifact = p.kind, .output = candidate,
             .cancellation = stop, .validate_intermediate = true, .lexical_caches = &p.cache->lexical,
-            .parse_cache = &p.cache->syntax, .progress = progress});
+            .parse_cache = &p.cache->syntax, .progress = progress, .run_external_tools = p.run_external_tools});
         // Count requests that passed semantic validation, even if emission failed.
         if (result.validated || result.timings.backend_passes) ++p.artifact_requests;
         if (result.timings.lexical_cache_cleared) ++p.lexical_cache_clears;
@@ -198,6 +199,7 @@ class Coordinator::Impl {
         snapshot.overlays = p.overlays;
         snapshot.cache = p.cache;
         snapshot.check_only = p.check_only;
+        snapshot.run_external_tools = p.run_external_tools;
         for (const auto& [path, overlay] : snapshot.overlays) {
             if (overlay.kind == Overlay::Kind::editor) snapshot.session.update_document(path, overlay.contents);
             if (overlay.kind == Overlay::Kind::deleted) snapshot.session.remove_document(path);
@@ -380,7 +382,7 @@ public:
             settings.editor_projects.emplace(name, frontend::library::ProjectSource {
                 input.entry, input.source_paths, input.sources, input.library_paths, input.provider_paths,
                 input.providers, input.frontends, input.defines,
-                input.interface_generators, input.external_frontends_authorized});
+                input.interface_generators});
         }
         session->open_project(std::move(settings));
         for (const auto& [path, overlay] : project.overlays) {
@@ -462,7 +464,6 @@ public:
                         throw std::runtime_error("invalid interface generator mapping");
                     continue;
                 }
-                if (f[i] == "--trusted-frontends") { settings.external_frontends_authorized = true; continue; }
                 if (f[i] == "--provider") {
                     if (i + 2 >= f.size())throw std::runtime_error("missing provider type/path");
                     auto type = f[++i]; if (type != "directory")throw std::runtime_error("invalid provider type");
@@ -588,7 +589,7 @@ public:
             if (wants_build && !emitter && p.kind != backend::ArtifactKind::library_interface)
                 return {m.id, {"2", std::to_string(p.revision), "ready", "", "native artifact emitter is unavailable", "", "0", ""}};
             const bool explicit_link = wants_build && p.kind == backend::ArtifactKind::executable && p.settings.linux_link.has_value();
-            if (!p.pending && (explicit_link || p.cancelled || !p.checked ||
+            if (!p.pending && (explicit_link || p.cancelled || !p.checked || p.checked->external_work_deferred ||
                 (wants_build && p.checked->status == CompilationStatus::success &&
                  (p.last_good_revision != p.revision || !std::filesystem::is_regular_file(p.last_good))))) {
                 dirty(p);
@@ -599,6 +600,14 @@ public:
                 // Upgrade an in-flight check without publishing it as a build.
                 dirty(p); p.check_only = false;
             }
+            // An explicit command may arrive during a background pass. Replace
+            // that snapshot so the same revision can use configured tools.
+            if (p.pending && !p.run_external_tools &&
+                (!p.settings.frontends.empty() || !p.settings.interface_generators.empty()) &&
+                job && job->snapshot->revision == p.revision) {
+                dirty(p); p.check_only = !wants_build;
+            }
+            if (p.pending) p.run_external_tools = true;
             if (wake) wake();
             return describe(m.id, p, wants_build, wants_build && !p.pending);
         }
@@ -610,7 +619,7 @@ public:
                 throw std::runtime_error("run requires an executable target");
             if (command == "run" && !core::native_target_matches(core::resolve_target_triple(p.settings.target.triple)))
                 throw std::runtime_error("cross-target execution is not supported");
-            const bool needs_check = p.pending || !p.checked || p.cancelled;
+            const bool needs_check = p.pending || !p.checked || p.checked->external_work_deferred || p.cancelled;
             const bool explicit_link = p.kind == backend::ArtifactKind::executable && p.settings.linux_link.has_value();
             const bool needs_build = explicit_link || needs_check || (p.checked->status == CompilationStatus::success &&
                 (p.last_good_revision != p.revision || !std::filesystem::is_regular_file(p.last_good)));
@@ -621,8 +630,9 @@ public:
                 const auto progress = [&](CompilationStage stage) {
                     if (foreground_progress) foreground_progress(id, stage);
                 };
+                p.run_external_tools = true;
                 if (command == "check") {
-                    if (p.pending || !p.checked || p.cancelled) if (!check(p, {}, progress)) dirty(p);
+                    if (p.pending || !p.checked || p.checked->external_work_deferred || p.cancelled) if (!check(p, {}, progress)) dirty(p);
                 } else if (!build(p, {}, progress)) dirty(p);
             }
             // run only selects the current published artifact; it never compiles.

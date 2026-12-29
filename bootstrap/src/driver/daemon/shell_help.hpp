@@ -24,7 +24,7 @@ inline void print_usage(std::ostream& out) {
         "At the crucible> prompt, enter help for commands or help <command> for details.\n";
 }
 
-enum class ShellCompletionKind { none, target, target_list, run, profile, platform, frontends, view, command };
+enum class ShellCompletionKind { none, target, target_list, run, profile, platform, view, command };
 
 struct ShellCommandHelp {
     std::string_view command, usage, summary, detail;
@@ -61,8 +61,6 @@ inline constexpr ShellCommandHelp shell_help[] = {
         "Closes the target's session; existing published output is not removed.", ShellCompletionKind::target},
     {"cancel", "cancel [target]", "Cancel queued work for an active non-library target.",
         "Cancels the current revision, not future edits. Defaults to the selected target.", ShellCompletionKind::target},
-    {"trust", "trust frontends", "Authorize configured external tools for this session.",
-        "Use only for a trusted manifest. Enables external native frontends and interface generators; authorization expires with the session.", ShellCompletionKind::frontends},
     {"info", "info", "Show the open workspace and active configuration.",
         "Includes manifest path, target, profile, platform, and output directory."},
     {"view", "view [workspace | log | help]", "Switch the interactive terminal view.",

@@ -230,9 +230,9 @@ TEST_CASE("Registered C sources use the configured frontend, not the Cinnabar pa
     CompilationSession app(&observer); ProjectSettings settings{.entry = f.root / "app.cb"}; settings.frontends = {{".c", "cc"}};
     app.open_project(settings);
     REQUIRE(app.validate().status == CompilationStatus::success);
-    REQUIRE(app.request_artifact(backend::ArtifactKind::executable, f.root / "app.exe").status == CompilationStatus::diagnostics_error);
-    settings.external_frontends_authorized = true;
-    app.open_project(settings);
+    const auto background = app.compile(CompileRequest{.artifact = backend::ArtifactKind::executable, .output = f.root / "app.exe"});
+    REQUIRE(background.external_work_deferred);
+    REQUIRE(background.status == CompilationStatus::diagnostics_error);
     REQUIRE(app.request_artifact(backend::ArtifactKind::executable, f.root / "app.exe").status == CompilationStatus::success);
     // Actual C compiler execution is intentionally not performed by the marker emitter.
 }
@@ -310,7 +310,7 @@ TEST_CASE("Explicit source directories collect native files and track additions"
     Fixture f; f.write("main.cb", "extern \"C\" fn native() -> i32; fn main(i32 argc, char** argv) -> i32 { return native(); }");
     f.write("native/a.cpp", "extern \"C\" int native() { return 7; }");
     f.write("native/config.h", "#define ANSWER 7");
-    CompilationSession session(&observer); ProjectSettings settings{.entry = f.root / "main.cb"}; settings.sources = {f.root / "native"}; settings.frontends = {{".c", "cc"}, {".cpp", "c++"}}; settings.external_frontends_authorized = true;
+    CompilationSession session(&observer); ProjectSettings settings{.entry = f.root / "main.cb"}; settings.sources = {f.root / "native"}; settings.frontends = {{".c", "cc"}, {".cpp", "c++"}};
     session.open_project(settings); auto first = session.validate(); REQUIRE(first.status == CompilationStatus::success);
     f.write("native/b.c", "int another(void) { return 0; }"); auto second = session.validate(); REQUIRE(second.status == CompilationStatus::success); REQUIRE(second.revision != first.revision);
     REQUIRE(std::any_of(second.inputs.begin(), second.inputs.end(), [](const auto& input) { return input.path.filename() == "b.c"; }));

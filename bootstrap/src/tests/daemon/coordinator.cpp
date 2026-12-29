@@ -100,6 +100,36 @@ TEST_CASE("Daemon protocol rejects malformed and oversized messages") {
     REQUIRE(rejected_large);
 }
 
+TEST_CASE("Editor revisions defer configured tools until an explicit check or save build") {
+    Fixture fixture;
+    fixture.write("main.cb", std::string("include \"payload.blob\"; ") + good);
+    fixture.write("payload.blob", "7");
+    Coordinator coordinator(&observer, fixture.root, {}, {}, {}, false);
+    REQUIRE(request(coordinator, {"open-target", "p", "executable", fixture.path("main.cb"),
+        "--frontend", ".c", "cc", "--interface-generator", ".blob", fixture.path("absent-generator")}).fields[0] == "0");
+    settle(coordinator);
+    auto background = request(coordinator, {"check-result", "p"});
+    REQUIRE(background.fields[0] == "1");
+    REQUIRE(background.fields[3].find("generated interface required; build or check the target first") != std::string::npos);
+    REQUIRE(request(coordinator, {"queue-check", "p"}).fields[2] == "pending");
+    settle(coordinator);
+    auto explicit_check = request(coordinator, {"check-result", "p"});
+    REQUIRE(explicit_check.fields[0] == "1");
+    REQUIRE(explicit_check.fields[3].find("configured interface tool not found") != std::string::npos);
+    auto edited = request(coordinator, {"update", "p", explicit_check.fields[1], fixture.path("main.cb"), "1",
+        std::string("include \"payload.blob\"; ") + good + "\n"});
+    settle(coordinator);
+    auto analysis = request(coordinator, {"check-result", "p"});
+    REQUIRE(analysis.fields[1] == edited.fields[1]);
+    REQUIRE(analysis.fields[3].find("generated interface required; build or check the target first") != std::string::npos);
+    REQUIRE(request(coordinator, {"run", "p"}).fields[5].empty());
+    REQUIRE(request(coordinator, {"queue-build", "p"}).fields[2] == "pending");
+    settle(coordinator);
+    auto build = request(coordinator, {"artifact", "p"});
+    REQUIRE(build.fields[0] == "1");
+    REQUIRE(build.fields[3].find("configured interface tool not found") != std::string::npos);
+}
+
 TEST_CASE("Daemon coordinator publishes background revisions and rejects stale edits") {
     Fixture fixture; fixture.write("main.cb", good);
     Coordinator coordinator(nullptr, fixture.root);

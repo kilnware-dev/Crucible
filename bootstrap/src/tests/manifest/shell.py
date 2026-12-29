@@ -153,7 +153,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-extension-dispatch-") as direc
     (root / "main.cb").write_text('include "helper.cc"; extern "C" fn answer() -> i32; fn main(i32 argc, char** argv) -> i32 { return answer(); }')
     (root / "helper.cc").write_text('extern "C" int answer() { return 7; }')
     (root / "cinnabar.yaml").write_text(f'version: "2026.12"\nfrontends:\n  .cc: {cpp_frontend}\ntargets:\n  app:\n    entry: main.cb\n')
-    result = run_shell([str(exe)],cwd=root,input="trust frontends\ncheck app\nexit\n",capture_output=True,text=True,timeout=30)
+    result = run_shell([str(exe)],cwd=root,input="check app\nexit\n",capture_output=True,text=True,timeout=30)
     assert result.returncode==0 and "Build succeeded" in result.stdout, result
     print("PASS extension mapping for a non-C foreign translation unit")
 
@@ -165,7 +165,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-native-sources-") as directory
     (root / "native/extra.c").write_text('int extra(void) { return 0; }')
     (root / "native/config.h").write_text('#define ANSWER 7')
     (root / "cinnabar.yaml").write_text(f'version: "2026.12"\nfrontends:\n  .c: {c_frontend}\n  .cpp: {cpp_frontend}\ntargets:\n  app:\n    entry: main.cb\n    sources:\n      - native\n    include-paths:\n      - native\n')
-    result = run_shell([str(exe)],cwd=root,input="trust frontends\ncheck app\nexit\n",capture_output=True,text=True,timeout=30)
+    result = run_shell([str(exe)],cwd=root,input="check app\nexit\n",capture_output=True,text=True,timeout=30)
     assert result.returncode==0 and "Build succeeded" in result.stdout, result
     print("PASS mixed C/C++ target sources without Cinnabar source inclusion")
 
@@ -278,10 +278,9 @@ int main(int argc, char **argv) {
         main.write_text(valid)
         executable = root / ".build" / "debug" / ("app.exe" if os.name == "nt" else "app")
         with Shell([str(exe)], cwd=root, timeout=60) as shell:
-            denied = shell.complete("check", "app")
-            assert STATUS.findall(denied)[-1] == b"Build failed", denied
-            assert b"external interface generator not authorized" in denied, denied
-            shell.command("trust frontends")
+            checked = shell.complete("check", "app")
+            assert STATUS.findall(checked)[-1] == b"Build succeeded", checked
+            assert not executable.exists(), checked
             built = shell.complete("build", "app")
             assert STATUS.findall(built)[-1] == b"Build succeeded", built
             assert executable.is_file()
@@ -364,7 +363,6 @@ int main(int argc, char **argv) {
         main.write_text('include "payload.blob"; import "payload.blob"; ' +
             body.replace("fn main(", 'extern "C" fn app_entry('))
         with Shell([str(exe)], cwd=root, timeout=60) as shell:
-            shell.command("trust frontends")
             built = shell.complete("build", "app")
             assert STATUS.findall(built)[-1] == b"Build succeeded", built
             shutil.copy2(executable, copied)
@@ -377,7 +375,7 @@ int main(int argc, char **argv) {
             assert re.search(rb"artifact_requests=(\d+)", before).group(1) == re.search(
                 rb"artifact_requests=(\d+)", after).group(1), (before, after)
         print("PASS generated interface with framework-owned native entry and stable captured snapshot")
-        print("PASS generated CBI symbols, embedded payload, trust, linkage and input invalidation")
+        print("PASS generated CBI symbols, embedded payload, explicit build, linkage and input invalidation")
 
 with tempfile.TemporaryDirectory(prefix="crucible-nested-manifest-") as directory:
     root = pathlib.Path(directory)

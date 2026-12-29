@@ -89,7 +89,6 @@ struct ProjectSettings {
     std::map<std::string, std::filesystem::path> project_libraries, project_contracts;
     std::map<std::string, std::string> frontends;
     std::map<std::string, std::string> interface_generators;
-    bool external_frontends_authorized{};
     std::string library_name;
     std::vector<std::filesystem::path> native_links;
     std::filesystem::path foreign_link;
@@ -143,6 +142,8 @@ struct CompileRequest {
     std::optional<backend::ArtifactKind> validation_target;
     // Observes real phase transitions; never controls compilation.
     CompilationProgress progress;
+    // Explicit build/check or save-triggered build, never background analysis.
+    bool run_external_tools{};
 };
 
 struct StaticTestPlan {
@@ -155,6 +156,8 @@ struct CompilationResult {
     CompilationStatus status{CompilationStatus::input_error};
     // Set after semantic validation, before artifact-specific work.
     bool validated{};
+    // An external tool was needed but this was only a background analysis.
+    bool external_work_deferred{};
     std::string validation_diagnostics, validation_structured_diagnostics;
     std::vector<DocumentSnapshot> inputs;
     std::optional<ProjectSettings> settings;

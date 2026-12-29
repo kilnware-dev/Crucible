@@ -33,7 +33,7 @@ struct GeneratedInterfaceFiles {
 // payload. The ordinary static target pipeline then materializes CBI + archive.
 // Secondary generator inputs are not supported by this initial protocol.
 core::Result<std::unique_ptr<GeneratedInterfaceFiles>> generate_interface_files(
-    const std::string& generator, const std::string& native_compiler, bool authorized,
+    const std::string& generator, const std::string& native_compiler,
     const std::filesystem::path& source, std::string_view contents,
     std::string_view target_triple, std::string_view identity,
     const frontend::library::Read& capture_input, std::stop_token stop);
