@@ -464,6 +464,7 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
     for (const auto& object:foreign_objects)argument_storage.push_back(object.string());
 #if defined(__linux__)
     if (!program.native_links.empty())argument_storage.push_back("-Wl,--start-group");
+    for (const auto& link : program.private_native_links) argument_storage.push_back("-Wl,--exclude-libs," + link.filename().string());
 #endif
     for (const auto& link:program.native_links)argument_storage.push_back(link.string());
 #if defined(__linux__)

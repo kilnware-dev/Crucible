@@ -311,6 +311,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     auto libraries = frontend::library::load(search, generated->reader(reader), sources, context, intermediate_program);
     if (!libraries) { diagnostics.errors.push_back(libraries.error()); return finish(CompilationStatus::diagnostics_error); }
     generated->bind_imports(sources);
+    if (auto linked = generated->bind_private_linkage(sources, intermediate_program); !linked) { diagnostics.errors.push_back(linked.error()); return finish(CompilationStatus::diagnostics_error); }
     if (request.cancellation.stop_requested()) return finish(CompilationStatus::cancelled);
     report(CompilationStage::parsing);
     frontend::ast::ast_builder builder(context, sources, diagnostics);

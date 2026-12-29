@@ -36,6 +36,45 @@ void GeneratedInterfaces::bind_imports(frontend::SourceFileTable& sources) const
     }
 }
 
+core::Result<void> GeneratedInterfaces::bind_private_linkage(
+    frontend::SourceFileTable& sources, intermediate::Program& program) const {
+    if (entries.empty()) return {};
+    // A shared library owns its generated archive. A public CBI has no
+    // dependency on the temporary archive or generated source records.
+    for (const auto& entry : entries) {
+        if (!sources.is_private_generated_library(entry.files->identity)) continue;
+        sources.get(entry.source).private_generated_source = true;
+        program.private_native_links.push_back(frontend::SourceFileTable::canonicalize(entry.files->archive));
+    }
+    if (program.private_native_links.empty()) return {};
+    // Private implementation files may import generated declarations or other
+    // private files. A public module cannot depend on this private closure:
+    // generic definitions in a consumer would otherwise need hidden symbols.
+    const auto imports_private = [&](const auto& edges) {
+        return std::any_of(edges.begin(), edges.end(), [&](const auto& edge) {
+            return sources.get(edge.target).private_generated_source;
+        });
+    };
+    bool changed;
+    do {
+        changed = false;
+        for (const auto& file : sources.all()) {
+            if (file->private_generated_source || file->foreign_source || file->imported_library_source) continue;
+            bool dependent = imports_private(file->imports);
+            for (const auto& module : file->modules)
+                dependent = dependent || imports_private(module.imports);
+            if (!dependent) continue;
+            if (!file->modules.empty())
+                return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, SourceSpan{},
+                    "shared library public modules cannot import private generated interfaces: " +
+                    frontend::source_path_to_utf8(file->canonical_path)});
+            file->private_generated_source = true;
+            changed = true;
+        }
+    } while (changed);
+    return {};
+}
+
 static std::shared_ptr<const std::string> read_product(const std::filesystem::path& path) {
     std::ifstream input(path, std::ios::binary);
     if (!input) throw std::runtime_error("generated artifact missing: " + path.string());
@@ -57,8 +96,14 @@ core::Result<GeneratedInterfaces> prepare_generated_interfaces(
         };
         if (request.cancellation.stop_requested()) return fail("compilation cancelled");
         const auto target = request.artifact ? request.artifact : request.validation_target;
-        if ((target && *target != backend::ArtifactKind::executable) || !project.library_name.empty())
-            return fail("generated interface linkage is currently supported for executable targets only");
+        const bool shared = target == backend::ArtifactKind::shared_library;
+        if (!shared && ((target && *target != backend::ArtifactKind::executable) || !project.library_name.empty()))
+            return fail("generated interface linkage requires an executable or a shared library target");
+        if (shared) {
+            const auto triple = core::resolve_target_triple(std::string(target_triple));
+            if (!triple.isOSWindows() && !triple.isOSLinux())
+                return fail("private generated shared library linkage requires a Windows or Linux target");
+        }
         if (!core::native_target_matches(core::resolve_target_triple(std::string(target_triple))))
             return fail("cross-target generated interface linkage is not yet supported");
         if (!request.run_external_tools || project.editor_only || request.semantic_highlighting) {
@@ -143,6 +188,7 @@ core::Result<GeneratedInterfaces> prepare_generated_interfaces(
             generated.outputs.emplace(archive_path, std::move(archive));
             search.project_libraries.emplace(identity, descriptor_path.parent_path());
             sources.add_library_dependency(identity);
+            if (shared) sources.add_private_generated_library(identity);
             generated.entries.push_back({source->id, std::move(product)});
         } catch (const std::exception& error) {
             return fail(error.what());
