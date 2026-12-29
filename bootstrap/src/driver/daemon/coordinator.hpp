@@ -31,6 +31,15 @@ public:
     // Passive editor changes only interrupt explicitly requested editing snapshots.
     void interrupt_editor_build();
     std::vector<std::string> notify_saved_document(const std::filesystem::path& path);
+    // Passive launch observation: never polls sources or queues work.
+    struct LaunchState {
+        enum class Phase { idle, pending, succeeded, failed, cancelled };
+        Phase phase{Phase::idle};
+        std::string revision;
+        std::filesystem::path artifact;
+        std::string message;
+    };
+    LaunchState launch_state(std::string_view target) const;
     bool disk_build_revision(std::string_view target, std::string_view revision) const;
     bool editing_build_pending(std::string_view target) const;
     bool saved_build_requested(std::string_view target) const;

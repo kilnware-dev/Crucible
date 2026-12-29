@@ -588,6 +588,7 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
     std::uint64_t configuration_snapshot_revision{};
     auto observed_profile = profile, observed_platform = platform;
     std::function<void(std::string)> cancel_saves;
+    std::function<void(std::string)> cancel_launches;
     const auto configurations = [&] {
         Json result = {{"targets", Json::array()}, {"profiles", Json::array()}, {"platforms", Json::array()},
                        {"target", selected}, {"profile", profile}, {"platform", platform}, {"error", configuration_error},
@@ -627,12 +628,14 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
         // variant, discard its publications, or supersede unrelated saves.
         if (next_profile == profile && next_platform == platform && configuration_error.empty() &&
             manifest_snapshot && capture_manifest(candidate) == manifest_snapshot) {
+            if (next_target != selected && cancel_launches) cancel_launches("Run configuration changed");
             selected = std::move(next_target);
             open_workspace();
             schedule();
             transport.notify("cinnabar/configurationsChanged", configurations());
             return;
         }
+        if (cancel_launches) cancel_launches("Run configuration changed");
         if (cancel_saves) cancel_saves("Build configuration changed");
         for (const auto& [name, unused] : active) {
             auto state = request({"status", name}); request({"close", name, state.fields[1]});
@@ -659,6 +662,7 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
             manifest_snapshot = capture_manifest(manifest);
         } catch (const std::exception& e) {
             configuration_error = e.what();
+            if (cancel_launches) cancel_launches(configuration_error);
             if (cancel_saves) cancel_saves(configuration_error);
             transport.notify("cinnabar/configurationsChanged", configurations());
             transport.notify("window/logMessage", {{"type", 1}, {"message", configuration_error}});
@@ -681,6 +685,65 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
         Clock::time_point deadline;
     };
     std::optional<PendingBuild> pending_build;
+    struct PendingLaunch {
+        Json id;
+        std::string target, profile, platform, revision;
+        std::uint64_t configuration{};
+    };
+    std::vector<PendingLaunch> pending_launches;
+    using LaunchPhase = Coordinator::LaunchState::Phase;
+    const auto launch_result = [&](const PendingLaunch& launch, bool awaited, bool allow, std::string message = {}) {
+        const auto definition = manifest.targets.find(launch.target);
+        const bool runnable = definition != manifest.targets.end() &&
+            definition->second.kind == backend::ArtifactKind::executable;
+        auto executable = runnable && allow ? artifact_destination(launch.target) : std::filesystem::path{};
+        const bool exists = runnable && allow && std::filesystem::is_regular_file(executable);
+        if (message.empty()) message = !runnable ? "The selected target is not a runnable executable."
+            : exists ? "Launching the existing executable." : "No built executable for the selected target, profile and platform. Build it first.";
+        return Json{{"success", exists}, {"runnable", runnable},
+            {"executable", exists ? path_text(executable) : std::string{}},
+            {"workingDirectory", definition == manifest.targets.end() ? std::string{} : path_text(definition->second.manifest_file.parent_path())},
+            {"target", launch.target}, {"profile", launch.profile}, {"platform", launch.platform},
+            {"awaitedBuild", awaited}, {"buildRevision", launch.revision}, {"message", std::move(message)}};
+    };
+    const auto reply_launch = [&](const PendingLaunch& launch, bool allow, std::string message = {}) {
+        transport.send({{"jsonrpc", "2.0"}, {"id", launch.id},
+            {"result", launch_result(launch, true, allow, std::move(message))}});
+    };
+    cancel_launches = [&](std::string message) {
+        for (const auto& launch : pending_launches) reply_launch(launch, false, message);
+        pending_launches.clear();
+    };
+    const auto advance_launches = [&] {
+        if (shutdown || pending_launches.empty()) return;
+        for (auto it = pending_launches.begin(); it != pending_launches.end();) {
+            const auto& launch = *it;
+            try {
+                if (launch.configuration != configuration_generation || launch.target != selected ||
+                    launch.profile != profile || launch.platform != platform || !configuration_error.empty()) {
+                    reply_launch(launch, false, "Run configuration changed");
+                } else {
+                    const auto state = coordinator.launch_state(launch.target);
+                    if (state.phase == LaunchPhase::failed) {
+                        reply_launch(launch, false, state.message.empty() ? "Automatic build failed." : state.message);
+                    } else if (state.revision != launch.revision || state.phase == LaunchPhase::cancelled ||
+                               state.phase == LaunchPhase::idle) {
+                        reply_launch(launch, false, "Automatic build superseded or cancelled.");
+                    } else if (state.phase == LaunchPhase::pending) {
+                        ++it; continue;
+                    } else {
+                        // Only the captured automatic publication may satisfy
+                        // this Run; never fall back to an older executable.
+                        Message published{0, {"0", state.revision, "ready", "", "", path_text(state.artifact)}};
+                        if (!publication_current(launch.target, published)) { ++it; continue; }
+                        reply_launch(launch, true);
+                    }
+                }
+            } catch (const std::exception& e) { error_reply(launch.id, -32603, e.what()); }
+            it = pending_launches.erase(it);
+        }
+    };
+
     // Multiple saved files can affect different targets. This map observes
     // the shared disk scheduler; it never compiles or publishes anything.
     std::map<std::string, SaveWatch> pending_save;
@@ -917,6 +980,7 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
             for (const auto& [uri, doc] : documents) update_target(name, uri, doc, false);
         };
         build_progress = [&] {
+            advance_launches();
             advance_build();
             publish_builds();
             advance_saves();
@@ -925,6 +989,7 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
         // Selection changes alone leave the disk build variant intact.
         configuration_changed = [&] {
             cancel_build("Build configuration changed");
+            cancel_launches("Run configuration changed");
             if (profile != observed_profile || platform != observed_platform) {
                 cancel_saves("Build configuration changed");
                 ++configuration_generation;
@@ -1096,6 +1161,7 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                 shutdown = true;
                 if (inspection) { inspection->disconnect(inspection_epoch); }
                 pending_save.clear();
+                cancel_launches("Server shutting down");
                 cancel_build("Server shutting down");
                 { std::lock_guard lock(analysis_mutex);
                   stopping = true; cancellation.request_stop();
@@ -1178,19 +1244,27 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
                 reload_configuration(read_manifest(file), next_target, next_profile, next_platform);
                 result = configurations();
             } else if (method == "cinnabar/launchArtifact") {
-                // Launch the last published product, even when current source
-                // revisions fail checking. Never queue builds or publish files.
+                // Run observes the existing scheduler. An idle target
+                // launches its published artifact; a pending saved-disk
+                // build is awaited without scheduling or polling anything.
+                if (!message->contains("id")) continue;
                 if (!configuration_error.empty()) throw std::runtime_error(configuration_error);
-                const auto& target = manifest.targets.at(selected);
-                const bool runnable = target.kind == backend::ArtifactKind::executable;
-                auto executable = runnable ? artifact_destination(selected) : std::filesystem::path{};
-                const bool exists = runnable && std::filesystem::is_regular_file(executable);
-                result = {{"success", exists}, {"runnable", runnable},
-                    {"executable", exists ? path_text(executable) : std::string{}},
-                    {"workingDirectory", path_text(target.manifest_file.parent_path())},
-                    {"target", selected},
-                    {"message", !runnable ? "The selected target is not a runnable executable."
-                        : exists ? "Launching the existing executable." : "No built executable for the selected target, profile and platform. Build it first."}};
+                PendingLaunch launch{message->at("id"), selected, profile, platform, {}, configuration_generation};
+                if (params.value("target", selected) != selected ||
+                    params.value("profile", profile) != profile || params.value("platform", platform) != platform) {
+                    result = launch_result(launch, false, false, "Run configuration changed");
+                } else if (manifest.targets.at(selected).kind != backend::ArtifactKind::executable) {
+                    result = launch_result(launch, false, false);
+                } else {
+                    const auto state = coordinator.launch_state(selected);
+                    launch.revision = state.revision;
+                    if (state.phase == LaunchPhase::pending) {
+                        if (pending_launches.size() >= 64) throw std::runtime_error("Too many pending Run requests");
+                        pending_launches.push_back(std::move(launch));
+                        continue;
+                    }
+                    result = launch_result(launch, false, true);
+                }
             } else if (method == "cinnabar/build") {
                 reload_if_changed();
                 if (!configuration_error.empty()) throw std::runtime_error(configuration_error);
@@ -1204,6 +1278,11 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
             } else if (method == "$/cancelRequest") {
                 std::lock_guard lock(analysis_mutex);
                 auto id = params.at("id");
+                auto launch = std::find_if(pending_launches.begin(), pending_launches.end(),
+                    [&](const auto& item) { return item.id == id; });
+                if (launch != pending_launches.end()) {
+                    error_reply(id, -32800, "Request cancelled"); pending_launches.erase(launch); continue;
+                }
                 if (pending_build && pending_build->id == id) {
                     error_reply(id, -32800, "Request cancelled"); pending_build.reset(); continue;
                 }

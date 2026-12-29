@@ -452,6 +452,24 @@ public:
         std::lock_guard lock(interrupt_mutex);
         if (active_editing_snapshot) active_build_stop.request_stop();
     }
+    LaunchState launch_state(std::string_view target) const {
+        const auto found = projects.find(std::string(target));
+        if (found == projects.end()) return {};
+        const auto& p = *found->second;
+        LaunchState result;
+        result.revision = std::to_string(p.revision);
+        if (!workspace_builds || p.editing_snapshot || p.check_only) return result;
+        if (p.cancelled) result.phase = LaunchState::Phase::cancelled;
+        else if (p.pending) result.phase = LaunchState::Phase::pending;
+        else if (p.last_build) {
+            result.message = p.last_build->message;
+            if (p.last_build->status == CompilationStatus::success && p.last_good_revision == p.revision) {
+                result.phase = LaunchState::Phase::succeeded;
+                result.artifact = p.last_good;
+            } else result.phase = LaunchState::Phase::failed;
+        }
+        return result;
+    }
     bool disk_build_revision(std::string_view target, std::string_view revision) const {
         const auto found = projects.find(std::string(target));
         return found != projects.end() && !found->second->editing_snapshot &&
@@ -1050,6 +1068,7 @@ void Coordinator::collect() { impl->collect(); }
 void Coordinator::interrupt_active_build() { impl->interrupt_active_build(); }
 void Coordinator::interrupt_editor_build() { impl->interrupt_editor_build(); }
 std::vector<std::string> Coordinator::notify_saved_document(const std::filesystem::path& path) { return impl->notify_saved_document(path); }
+Coordinator::LaunchState Coordinator::launch_state(std::string_view target) const { return impl->launch_state(target); }
 bool Coordinator::disk_build_revision(std::string_view target, std::string_view revision) const { return impl->disk_build_revision(target, revision); }
 bool Coordinator::editing_build_pending(std::string_view target) const { return impl->editing_build_pending(target); }
 bool Coordinator::saved_build_requested(std::string_view target) const { return impl->saved_build_requested(target); }
