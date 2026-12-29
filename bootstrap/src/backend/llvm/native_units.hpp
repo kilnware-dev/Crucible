@@ -19,6 +19,7 @@
 #include <stop_token>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <unordered_set>
 #include <vector>
 
@@ -193,9 +194,45 @@ struct NativeUnitDescription {
     }
 };
 
+// A plan is an exclusive, temporary view of the caller's unoptimized IR.
+// Executable-local linkage normalization is reversible. Keeping the caller's
+// module avoids cloning every function and global solely to partition it.
+// Unit materializations own their copied values; no rewrite survives the
+// plan, including unsupported-module and cancellation returns.
 struct NativeUnitPlan {
-    std::unique_ptr<llvm::Module> canonical;
+    struct Rewrite {
+        llvm::GlobalValue* value;
+        std::string name;
+        llvm::GlobalValue::LinkageTypes linkage;
+        llvm::GlobalValue::VisibilityTypes visibility;
+        bool dso_local;
+    };
+    llvm::Module* canonical{};
     std::vector<NativeUnitDescription> units;
+    std::vector<Rewrite> rewrites;
+
+    explicit NativeUnitPlan(llvm::Module& module) : canonical(&module) {}
+    NativeUnitPlan(const NativeUnitPlan&) = delete;
+    NativeUnitPlan& operator=(const NativeUnitPlan&) = delete;
+    NativeUnitPlan(NativeUnitPlan&& other) noexcept :
+        canonical(std::exchange(other.canonical, nullptr)), units(std::move(other.units)),
+        rewrites(std::move(other.rewrites)) {}
+    NativeUnitPlan& operator=(NativeUnitPlan&&) = delete;
+
+    ~NativeUnitPlan() {
+        if (!canonical) return;
+        for (auto it = rewrites.rbegin(); it != rewrites.rend(); ++it) {
+            it->value->setName(it->name);
+            it->value->setLinkage(it->linkage);
+            it->value->setVisibility(it->visibility);
+            it->value->setDSOLocal(it->dso_local);
+        }
+    }
+
+    void record(llvm::GlobalValue& value) {
+        rewrites.push_back({&value, value.getName().str(), value.getLinkage(),
+            value.getVisibility(), value.isDSOLocal()});
+    }
 };
 
 inline std::optional<NativeUnitPlan> plan_native_units(
@@ -218,9 +255,10 @@ inline std::optional<NativeUnitPlan> plan_native_units(
         if (metadata.getName() != "llvm.module.flags" && metadata.getName() != "llvm.ident")
             return std::nullopt;
 
-    // Perform all rewriting on one canonical clone, never mutate the caller's
-    // fallback module. The clone and all shards share the original context.
-    auto canonical = llvm::CloneModule(module);
+    // Restore every temporary symbol rewrite on all exits. The plan is
+    // exclusively held while querying/printing/materializing this revision.
+    NativeUnitPlan plan(module);
+    auto* canonical = plan.canonical;
     using Global = const llvm::GlobalValue*;
     std::unordered_map<Global, unsigned> owners;
     std::unordered_map<Global, size_t> canonical_order;
@@ -251,7 +289,10 @@ inline std::optional<NativeUnitPlan> plan_native_units(
             return std::nullopt;
         // Never apply this assumption to an unresolved declaration. Only
         // actual strong definitions in this executable may be body-imported.
-        if (global.hasExternalLinkage()) global.setDSOLocal(true);
+        if (global.hasExternalLinkage() && !global.isDSOLocal()) {
+            plan.record(global);
+            global.setDSOLocal(true);
+        }
         const auto bucket = global.hasAppendingLinkage() ? 0u : native_unit_bucket(global.getName());
         owners.emplace(&global, bucket);
         auto& refs = references[&global];
@@ -297,6 +338,7 @@ inline std::optional<NativeUnitPlan> plan_native_units(
         if (promote.contains(&global)) {
             const auto name = native_unit_local_name(global.getName());
             if (canonical->getNamedValue(name)) return std::nullopt;
+            plan.record(global);
             global.setName(name);
             global.setLinkage(llvm::GlobalValue::ExternalLinkage);
             global.setVisibility(llvm::GlobalValue::HiddenVisibility);
@@ -327,7 +369,8 @@ inline std::optional<NativeUnitPlan> plan_native_units(
             std::move(ordered), std::move(definitions), std::move(imports[bucket])});
     }
     if (parts.empty()) return std::nullopt;
-    return NativeUnitPlan{std::move(canonical), std::move(parts)};
+    plan.units = std::move(parts);
+    return plan;
 }
 
 // The complete-materialization interface remains available for baseline
