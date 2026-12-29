@@ -22,22 +22,22 @@ meta if (Windows) {
     }
 
     fn verify_window() -> i32 ! var {
-        if (!rejects_invalid_window()) return 1;
+        if (!rejects_invalid_window()) { return 1; }
 
         std::desktop::init() ?? { case void: yield; default failure: raise $failure; };
         std::math::dim2 size;
         size.width = 640;
         size.height = 480;
         std::desktop::window window(std::string_view("Desktop é"), size);
-        if (window.native_handle() == nullptr || window.should_close()) return 2;
+        if (window.native_handle() == nullptr || window.should_close()) { return 2; }
         std::math::dim2 initial = window.framebuffer_size();
-        if (initial.width != 640 || initial.height != 480) return 3;
+        if (initial.width != 640 || initial.height != 480) { return 3; }
 
         size.width = 800;
         size.height = 600;
         @window.resize(size) ?? { case void: yield; default failure: raise $failure; };
         std::math::dim2 resized = window.framebuffer_size();
-        if (resized.width != 800 || resized.height != 600) return 4;
+        if (resized.width != 800 || resized.height != 600) { return 4; }
 
         std::thread worker([](std::stop_token token) {
             std::desktop::wake_events() ?? {
@@ -47,16 +47,16 @@ meta if (Windows) {
         });
         std::desktop::wait_events() ?? { case void: yield; default failure: raise $failure; };
         @worker.join();
-        if (std::atomic::load<u32>(wake_result) != 1) return 5;
+        if (std::atomic::load<u32>(wake_result) != 1) { return 5; }
 
         bool live_window_rejected = std::desktop::shutdown() ?? {
             case std::desktop::shutdown_failed: yield true;
             default: yield false;
         };
-        if (!live_window_rejected) return 6;
+        if (!live_window_rejected) { return 6; }
 
         @window.destroy() ?? { case void: yield; default failure: raise $failure; };
-        if (window.native_handle() != nullptr || !window.should_close()) return 7;
+        if (window.native_handle() != nullptr || !window.should_close()) { return 7; }
         @window.destroy() ?? { case void: yield; default failure: raise $failure; };
         std::desktop::shutdown() ?? { case void: yield; default failure: raise $failure; };
         return 0;

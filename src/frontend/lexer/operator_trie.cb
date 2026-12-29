@@ -44,8 +44,9 @@ namespace frontend {
     };
 
     export fn match_operator(std::string_view source, usize position) -> token {
-        if (position >= source.size())
+        if (position >= source.size()) {
             return token(token_kind::end_of_file, position, 0);
+        }
         usize node = 0;
         usize cursor = position;
         token_kind result = token_kind::illegal;
@@ -53,10 +54,12 @@ namespace frontend {
         while (cursor < source.size()) {
             usize edge = (usize)edge_begin[node];
             usize end = (usize)edge_begin[node + 1];
-            while (edge < end && edge_character[edge] != source.data()[cursor])
+            while (edge < end && edge_character[edge] != source.data()[cursor]) {
                 ++edge;
-            if (edge == end)
+            }
+            if (edge == end) {
                 break;
+            }
             node = (usize)edge_child[edge];
             ++cursor;
             if (terminal_kind[node] != token_kind::illegal) {

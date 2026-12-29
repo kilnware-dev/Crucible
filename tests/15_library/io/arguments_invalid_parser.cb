@@ -10,7 +10,7 @@ class invalid_value::parser {
 }
 fn main(i32 argc, char** argv) -> i32 {
     if (argc < 0)
-        return 1;
+        { return 1; }
     std::cli::command<std::cli::positional<invalid_value, "number">> argument((usize)argc, argv) ?? {
         default: return 1;
     };

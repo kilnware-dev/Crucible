@@ -220,10 +220,15 @@ fn mandatory_branches() -> void ! parser_test_failure {
     if (!(expected_error("fn f() { if (true) return; }", frontend::parse_error_kind::unexpected_token,
             frontend::token_kind::kw_return, frontend::token_kind::punc_lbrace)
         && expected_error("fn f() { if (true) {} else return; }", frontend::parse_error_kind::unexpected_token,
-            frontend::token_kind::kw_return, frontend::token_kind::punc_lbrace))) {
+            frontend::token_kind::kw_return, frontend::token_kind::punc_lbrace)
+        && expected_error("fn f() { while (true) ; }", frontend::parse_error_kind::unexpected_token,
+            frontend::token_kind::punc_semicolon, frontend::token_kind::punc_lbrace))) {
         raise parser_test_failure();
     }
-    return;
+    frontend::parse("fn f() { if (false) {} else if (false) {} else while (false) {} }") ?? {
+        case frontend::parsed_source tree: return;
+        default: raise parser_test_failure();
+    };
 }
 
 fn fixture_error(

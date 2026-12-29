@@ -137,14 +137,14 @@ namespace witness_tagged_copy_move {
 }
 
 fn main(i32 argc, char** argv) -> i32 {
-    if (witness_constructor_explicit_default::witness(argc, argv) != 0) return 1;
-    if (witness_constructor_generated_copy::witness(argc, argv) != 0) return 2;
-    if (witness_generated_explicit_copy::witness(argc, argv) != 0) return 3;
-    if (witness_custom_explicit_copy::witness(argc, argv) != 0) return 4;
-    if (witness_custom_implicit_copy::witness(argc, argv) != 0) return 5;
-    if (witness_defaulted_copy::witness(argc, argv) != 0) return 6;
-    if (witness_defaulted_move::witness(argc, argv) != 0) return 7;
-    if (witness_destructor_defaulted_copy::witness(argc, argv) != 0) return 8;
-    if (witness_tagged_copy_move::witness(argc, argv) != 0) return 9;
+    if (witness_constructor_explicit_default::witness(argc, argv) != 0) { return 1; }
+    if (witness_constructor_generated_copy::witness(argc, argv) != 0) { return 2; }
+    if (witness_generated_explicit_copy::witness(argc, argv) != 0) { return 3; }
+    if (witness_custom_explicit_copy::witness(argc, argv) != 0) { return 4; }
+    if (witness_custom_implicit_copy::witness(argc, argv) != 0) { return 5; }
+    if (witness_defaulted_copy::witness(argc, argv) != 0) { return 6; }
+    if (witness_defaulted_move::witness(argc, argv) != 0) { return 7; }
+    if (witness_destructor_defaulted_copy::witness(argc, argv) != 0) { return 8; }
+    if (witness_tagged_copy_move::witness(argc, argv) != 0) { return 9; }
     return 0;
 }

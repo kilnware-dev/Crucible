@@ -27,15 +27,15 @@ fn main(i32 argc, char** argv) -> i32 {
     Plain ordinary(holder.number);
     Plain expression = Plain(holder.number);
     if (local.number != 42 || ordinary.number != 42 || expression.number != 42)
-        return 1;
+        { return 1; }
     i32[1] values;
     values[0] = 17;
     usize count = 0;
     Generic<i32> indexed(values[next(@count)]);
     if (indexed.number != 17 || count != 1)
-        return 2;
+        { return 2; }
     Plain indexed_expression = Plain(values[next(@count)]);
     if (indexed_expression.number != 17 || count != 2)
-        return 3;
+        { return 3; }
     return 0;
 }

@@ -11,13 +11,13 @@ class Counter {
 fn main(i32 argc, char** argv) -> i32 {
     mut i32 iterations = 0;
     while (Counter counter; counter == true) {
-        if (created != 1 || destroyed != 0) return 1;
+        if (created != 1 || destroyed != 0) { return 1; }
         ++iterations;
         --counter.left;
-        if (counter.left != 0) continue;
+        if (counter.left != 0) { continue; }
     }
-    if (created != 1 || destroyed != 1 || checked != 4 || iterations != 3) return 2;
+    if (created != 1 || destroyed != 1 || checked != 4 || iterations != 3) { return 2; }
     while (Counter another) { --another.left; break; }
-    if (created != 2 || destroyed != 2 || checked != 5) return 3;
+    if (created != 2 || destroyed != 2 || checked != 5) { return 3; }
     return 0;
 }

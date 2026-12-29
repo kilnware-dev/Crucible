@@ -21,12 +21,12 @@ fn choose(mut i32& calls, i32 value) -> i32 {
 }
 fn main(i32 argc, char** argv) -> i32 {
     mut i32 calls = 0;
-    if (choose(@calls, 0) != 3 || calls != 1) return 1;
-    if (choose(@calls, 1) != 2 || calls != 2) return 2;
-    if (choose(@calls, 7) != 9 || calls != 3) return 3;
+    if (choose(@calls, 0) != 3 || calls != 1) { return 1; }
+    if (choose(@calls, 1) != 2 || calls != 2) { return 2; }
+    if (choose(@calls, 7) != 9 || calls != 3) { return 3; }
     i32 result = 5;
     switch ((i32)3) { case 2: result = 0; break; }
-    if (result != 5) return 4;
-    if (select(Choice::first) != 10 || select(Choice::second) != 20) return 5;
+    if (result != 5) { return 4; }
+    if (select(Choice::first) != 10 || select(Choice::second) != 20) { return 5; }
     return 0;
 }

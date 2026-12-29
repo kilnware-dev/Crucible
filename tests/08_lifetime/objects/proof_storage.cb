@@ -108,7 +108,7 @@ namespace witness_global_fallible_success {
         i32 number;
         fn item(bool fail) ! failure : this.number = 42 {
             if (fail)
-                raise failure();
+                { raise failure(); }
         }
     }
 
@@ -124,16 +124,16 @@ namespace witness_global_fallible_success {
 
     fn witness(i32 argc, char** argv) -> i32 {
         if (value.number != 42 || handled != 42)
-            return 1;
+            { return 1; }
         return 0;
     }
 }
 
 fn main(i32 argc, char** argv) -> i32 {
-    if (witness_program_storage::witness(argc, argv) != 0) return 1;
-    if (witness_global_initialization::witness(argc, argv) != 0) return 2;
-    if (witness_shared_lazy::witness(argc, argv) != 0) return 3;
-    if (witness_shared_retry::witness(argc, argv) != 0) return 4;
-    if (witness_global_fallible_success::witness(argc, argv) != 0) return 5;
+    if (witness_program_storage::witness(argc, argv) != 0) { return 1; }
+    if (witness_global_initialization::witness(argc, argv) != 0) { return 2; }
+    if (witness_shared_lazy::witness(argc, argv) != 0) { return 3; }
+    if (witness_shared_retry::witness(argc, argv) != 0) { return 4; }
+    if (witness_global_fallible_success::witness(argc, argv) != 0) { return 5; }
     return 0;
 }

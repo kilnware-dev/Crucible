@@ -5,67 +5,67 @@ class trace {
 
 fn while_return() -> i32 {
     while (true)
-        return 7;
+        { return 7; }
     return 0;
 }
 
 fn main(i32 argc, char** argv) -> i32 {
     i32 count = 0;
     while (count < 3)
-        ++count;
+        { ++count; }
     do
-        ++count;
+        { ++count; }
     while (count < 5);
     for (i32 i = 0; i < 3; ++i)
-        ++count;
+        { ++count; }
     if (count != 8 || while_return() != 7)
-        return 1;
+        { return 1; }
 
     count = 0;
     while (count++ < 3)
-        trace item;
+        { trace item; }
     do
-        trace item;
+        { trace item; }
     while (false);
     for (i32 i = 0; i < 2; ++i)
-        trace item;
+        { trace item; }
     if (destroyed != 6)
-        return 2;
+        { return 2; }
 
     count = 0;
     i32 index = 0;
     for (index = 0; index < 5; ++index)
-        if (index < 2) {
+        { if (index < 2) {
             trace item;
             ++count;
             continue;
         } else {
             trace item;
             break;
-        }
+        } }
     if (count != 2 || index != 2 || destroyed != 9)
-        return 3;
+        { return 3; }
 
     count = 0;
     do
-        if (count == 0) {
+        { if (count == 0) {
             trace item;
             ++count;
             continue;
         } else {
             trace item;
             break;
-        }
+        } }
     while (count < 3);
     if (count != 1 || destroyed != 11)
-        return 4;
+        { return 4; }
 
     while (true)
-        break;
+        { break; }
     do
-        continue;
+        { continue; }
     while (false);
     for (i32 i = 0; i < 2; ++i)
-        continue;
+        { continue; }
     return 0;
 }

@@ -28,13 +28,13 @@ fn exercise() -> i32 {
     value.method();
     borrowed source;
     source + 0;
-    if (trace != 1234) return 1;
+    if (trace != 1234) { return 1; }
     make();
-    if (trace != 12346) return 2;
+    if (trace != 12346) { return 2; }
     return 0;
 }
 
 fn main(i32 argc, char** argv) -> i32 {
-    if (exercise() != 0 || trace != 123465) return 1;
+    if (exercise() != 0 || trace != 123465) { return 1; }
     return 0;
 }

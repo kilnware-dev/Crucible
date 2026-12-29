@@ -20,7 +20,7 @@ fn main(i32 argc, char** argv) -> i32 {
     move_only b;
     both d;
     custom u;
-    if (a.number != 0 || b.number != 0 || d.number != 0 || u.number != 0) return 1;
+    if (a.number != 0 || b.number != 0 || d.number != 0 || u.number != 0) { return 1; }
     a.number = 2;
     b.number = 3;
     d.number = 4;
@@ -28,13 +28,13 @@ fn main(i32 argc, char** argv) -> i32 {
     move_only b2($b);
     both d2(d);
     both d3($d);
-    if (a2.number != 2 || b2.number != 3 || d2.number != 4 || d3.number != 4) return 2;
+    if (a2.number != 2 || b2.number != 3 || d2.number != 4 || d3.number != 4) { return 2; }
     outer value;
     defaults first;
     defaults second = defaults();
     defaults third(23);
-    if (value.member.number != 0 || first.number != 7 || second.number != 7 || third.number != 23) return 3;
-    { const marker item(10); if (item.number != 10) return 4; }
-    if (observed != 11) return 5;
+    if (value.member.number != 0 || first.number != 7 || second.number != 7 || third.number != 23) { return 3; }
+    { const marker item(10); if (item.number != 10) { return 4; } }
+    if (observed != 11) { return 5; }
     return 0;
 }

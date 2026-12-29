@@ -287,7 +287,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-static-check-") as name:
     good_checks = (
         'import "shared.cb"; class CheckFailure {}\n'
         'export extern "C" fn test_only_mock() -> i32 { return shared_value(); }\n'
-        '#["test"] fn passes() -> void ! CheckFailure { if (test_only_mock() != 7) raise CheckFailure(); }\n'
+        '#["test"] fn passes() -> void ! CheckFailure { if (test_only_mock() != 7) { raise CheckFailure(); } }\n'
         '#["test"] fn after_failure() -> void {}\n')
     checks.write_text(good_checks)
     (root / "app.cb").write_text(

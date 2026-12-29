@@ -17,15 +17,15 @@ fn main(i32 argc, char** argv) -> i32 {
     i32 narrow = 6;
     i64 wide = 4294967297;
     bool truth = true;
-    if (identity(narrow) != 6 || relay(wide) != wide || same(wide, wide) != wide) return 1;
-    if (select_first(wide, truth) != wide || select_first(narrow, wide) != 6) return 2;
-    if (same(wide, 9) != 9 || identity<i64>(7) != 7 || !identity(2 < 5)) return 3;
-    if (default_value() != 0 || choose_default(wide) != wide) return 4;
-    if (choose(&narrow) != 2 || choose(narrow) != 1) return 5;
-    if (special(narrow) != 2 || special(wide) != 1) return 6;
+    if (identity(narrow) != 6 || relay(wide) != wide || same(wide, wide) != wide) { return 1; }
+    if (select_first(wide, truth) != wide || select_first(narrow, wide) != 6) { return 2; }
+    if (same(wide, 9) != 9 || identity<i64>(7) != 7 || !identity(2 < 5)) { return 3; }
+    if (default_value() != 0 || choose_default(wide) != wide) { return 4; }
+    if (choose(&narrow) != 2 || choose(narrow) != 1) { return 5; }
+    if (special(narrow) != 2 || special(wide) != 1) { return 6; }
     number n(narrow);
-    if (n.n != 6 || n + (i64)3 != 9) return 7;
+    if (n.n != 6 || n + (i64)3 != 9) { return 7; }
     var callback = [] template<typename T>(T x, T y) -> T { return x; };
-    if (callback(wide, 3) != wide) return 8;
+    if (callback(wide, 3) != wide) { return 8; }
     return 0;
 }

@@ -1,0 +1,4 @@
+fn main() -> i32 {
+    do ; while (false);
+    return 0;
+}

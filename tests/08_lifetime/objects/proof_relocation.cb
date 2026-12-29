@@ -161,10 +161,10 @@ namespace witness_surviving_subobjects {
 }
 
 fn main(i32 argc, char** argv) -> i32 {
-    if (witness_member_relocation::witness(argc, argv) != 0) return 1;
-    if (witness_reconstructed_member_order::witness(argc, argv) != 0) return 2;
-    if (witness_owning_array_move_before_abandon::witness(argc, argv) != 0) return 3;
-    if (witness_empty_subobject_lifetimes::witness(argc, argv) != 0) return 4;
-    if (witness_surviving_subobjects::witness(argc, argv) != 0) return 5;
+    if (witness_member_relocation::witness(argc, argv) != 0) { return 1; }
+    if (witness_reconstructed_member_order::witness(argc, argv) != 0) { return 2; }
+    if (witness_owning_array_move_before_abandon::witness(argc, argv) != 0) { return 3; }
+    if (witness_empty_subobject_lifetimes::witness(argc, argv) != 0) { return 4; }
+    if (witness_surviving_subobjects::witness(argc, argv) != 0) { return 5; }
     return 0;
 }

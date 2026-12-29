@@ -13,9 +13,9 @@ fn main(i32 argc, char** argv) -> i32 {
         Value direct(original);
         Value copied = original;
         var inferred = original;
-        if (direct.number != 42 || copied.number != 42 || inferred.number != 42) return 1;
-        if (consume(original) != 42 || destructions != 1) return 2;
+        if (direct.number != 42 || copied.number != 42 || inferred.number != 42) { return 1; }
+        if (consume(original) != 42 || destructions != 1) { return 2; }
     }
-    if (destructions != 5) return 3;
+    if (destructions != 5) { return 3; }
     return 0;
 }

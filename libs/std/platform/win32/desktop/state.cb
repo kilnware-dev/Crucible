@@ -8,8 +8,9 @@ import <std::error>;
 namespace std::desktop {
     class queue_guard {
         fn queue_guard(mut u32& flag) : this.flag = &flag {
-            while (atomic::exchange<u32>(@flag, 1, atomic::order::acquire) != 0)
+            while (atomic::exchange<u32>(@flag, 1, atomic::order::acquire) != 0) {
                 atomic::wait<u32>(flag, 1, atomic::order::relaxed);
+            }
         }
 
         delete fn queue_guard(queue_guard& other);
@@ -68,14 +69,14 @@ namespace std::desktop {
 
         fn button(mut this, std::math::pos2 position, i32 button, bool pressed, i32 modifiers) {
             this.last_pointer = position;
-            if (pressed) this.buttons = this.buttons | ((u32)1 << (u32)button);
-            else this.buttons = this.buttons & ~((u32)1 << (u32)button);
+            if (pressed) { this.buttons = this.buttons | ((u32)1 << (u32)button); }
+            else { this.buttons = this.buttons & ~((u32)1 << (u32)button); }
             queued_event event;
             event.kind = event_kind::button;
             event.position = position;
             event.key = button;
             event.action = input_action::release;
-            if (pressed) event.action = input_action::press;
+            if (pressed) { event.action = input_action::press; }
             event.modifiers = modifiers;
             @this.enqueue(event);
         }
@@ -86,8 +87,9 @@ namespace std::desktop {
 
         fn release_buttons(mut this, i32 modifiers) {
             for (i32 button = 0; button < 5; ++button) {
-                if ((this.buttons & ((u32)1 << (u32)button)) != 0)
+                if ((this.buttons & ((u32)1 << (u32)button)) != 0) {
                     @this.button(this.last_pointer, button, false, modifiers);
+                }
             }
         }
 
@@ -105,8 +107,8 @@ namespace std::desktop {
             // same Win32 virtual-key code. Scanless virtual keys have a
             // separate range, so focus-loss releases keep their identity.
             usize index = 768;
-            if (scancode > 0 && scancode < 512) index = (usize)scancode;
-            else if (key >= 0 && key < 256) index = 512 + (usize)key;
+            if (scancode > 0 && scancode < 512) { index = (usize)scancode; }
+            else if (key >= 0 && key < 256) { index = 512 + (usize)key; }
             if (index < 768) {
                 this.keys[index] = action != input_action::release;
                 this.keycodes[index] = key;
@@ -123,8 +125,9 @@ namespace std::desktop {
 
         fn release_keys(mut this) {
             for (usize index = 0; index < 768; ++index) {
-                if (this.keys[index])
+                if (this.keys[index]) {
                     @this.key(this.keycodes[index], this.scancodes[index], input_action::release, 0);
+                }
             }
             if (this.pending_high != 0) {
                 @this.text(0xfffd);
@@ -134,24 +137,25 @@ namespace std::desktop {
 
         fn utf16(mut this, u32 code_unit) {
             if (code_unit >= 0xd800 && code_unit <= 0xdbff) {
-                if (this.pending_high != 0) @this.text(0xfffd);
+                if (this.pending_high != 0) { @this.text(0xfffd); }
                 this.pending_high = code_unit;
                 return;
             }
             if (code_unit >= 0xdc00 && code_unit <= 0xdfff) {
-                if (this.pending_high == 0) @this.text(0xfffd);
-                else @this.text(0x10000 + ((this.pending_high - 0xd800) << 10) + (code_unit - 0xdc00));
+                if (this.pending_high == 0) { @this.text(0xfffd); }
+                else { @this.text(0x10000 + ((this.pending_high - 0xd800) << 10) + (code_unit - 0xdc00)); }
                 this.pending_high = 0;
                 return;
             }
-            if (this.pending_high != 0) @this.text(0xfffd);
+            if (this.pending_high != 0) { @this.text(0xfffd); }
             this.pending_high = 0;
             @this.text(code_unit);
         }
 
         fn text(mut this, u32 codepoint) {
-            if (codepoint > 0x10ffff || (codepoint >= 0xd800 && codepoint <= 0xdfff))
+            if (codepoint > 0x10ffff || (codepoint >= 0xd800 && codepoint <= 0xdfff)) {
                 codepoint = 0xfffd;
+            }
             queued_event event;
             event.kind = event_kind::text;
             event.codepoint = codepoint;

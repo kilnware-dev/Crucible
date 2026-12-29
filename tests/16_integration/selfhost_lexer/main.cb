@@ -20,7 +20,7 @@ fn verify() -> i32 | std::allocation_failure | std::overflow {
     if (a.data()[3].kind != frontend::token_kind::number_literal || a.data()[3].offset != 17 || a.data()[3].length != 2) { return 5; }
     if (a.data()[4].kind != frontend::token_kind::end_of_file || a.data()[4].offset != 19) { return 6; }
     if (a.data()[0].symbol.valid() || a.data()[2].symbol.valid() || a.data()[4].symbol.valid())
-        return 26;
+        { return 26; }
     // NUL is data inside the supplied range, and lexing must continue afterwards.
     frontend::token_buffer b = frontend::lex(std::string_view("a\0b", 3)) ?? frontend::token_buffer;
     if (b.size() != 4 || b.data()[1].kind != frontend::token_kind::illegal || b.data()[1].offset != 1 || b.data()[2].kind != frontend::token_kind::identifier || b.data()[2].offset != 2) { return 7; }
@@ -70,7 +70,7 @@ fn verify() -> i32 | std::allocation_failure | std::overflow {
         list_keywords.data()[0].kind != frontend::token_kind::kw_initializer_list ||
         list_keywords.data()[1].kind != frontend::token_kind::identifier ||
         list_keywords.data()[2].kind != frontend::token_kind::identifier)
-        return 27;
+        { return 27; }
     frontend::token_buffer separators = frontend::lex("1'2'3 0xA'B'C") ?? frontend::token_buffer;
     if (separators.size() != 3 || separators.data()[0].kind != frontend::token_kind::number_literal || separators.data()[0].length != 5 || separators.data()[1].kind != frontend::token_kind::number_literal || separators.data()[1].length != 7) { return 20; }
     frontend::token_buffer malformed = frontend::lex("1' 0x1. 0b2") ?? frontend::token_buffer;

@@ -1,0 +1,4 @@
+fn main() -> i32 {
+    if (false) {} else for (;;) { break; }
+    return 0;
+}

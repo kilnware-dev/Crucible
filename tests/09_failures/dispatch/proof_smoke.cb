@@ -7,7 +7,7 @@ class payload {
     fn ~payload() { destroyed += 1; }
 }
 fn scalar(bool fail) -> payload ! payload {
-    if (fail) raise payload(6);
+    if (fail) { raise payload(6); }
     return payload(5);
 }
 fn typed(bool fail) -> i32 {
@@ -20,8 +20,8 @@ fn separate(bool fail) -> i32 {
     };
 }
 fn tagged(i32 mode) -> bool | payload ! payload {
-    if (mode == 0) return true;
-    if (mode == 1) return payload(7);
+    if (mode == 0) { return true; }
+    if (mode == 1) { return payload(7); }
     raise payload(8);
 }
 fn tagged_typed(i32 mode) -> i32 {
@@ -38,9 +38,9 @@ fn tagged_default(i32 mode) -> i32 {
     };
 }
 fn main(i32 argc, char** argv) -> i32 {
-    if (typed(false) != 5 || typed(true) != 6 || destroyed != 2) return 1;
-    if (separate(false) != 15 || separate(true) != 26 || destroyed != 4) return 2;
-    if (tagged_typed(0) != 1 || tagged_typed(1) != 7 || tagged_typed(2) != 8 || destroyed != 6) return 3;
-    if (tagged_default(0) != 1 || tagged_default(1) != 37 || tagged_default(2) != 48 || destroyed != 8) return 4;
+    if (typed(false) != 5 || typed(true) != 6 || destroyed != 2) { return 1; }
+    if (separate(false) != 15 || separate(true) != 26 || destroyed != 4) { return 2; }
+    if (tagged_typed(0) != 1 || tagged_typed(1) != 7 || tagged_typed(2) != 8 || destroyed != 6) { return 3; }
+    if (tagged_default(0) != 1 || tagged_default(1) != 37 || tagged_default(2) != 48 || destroyed != 8) { return 4; }
     return 0;
 }

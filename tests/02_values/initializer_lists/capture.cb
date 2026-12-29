@@ -8,6 +8,6 @@ fn main(i32 argc, char** argv) -> i32 {
     var reference = [&]() -> i32 { return first({value}); };
     value = 7;
     if (snapshot() != 5 || reference() != 7)
-        return 1;
+        { return 1; }
     return 0;
 }

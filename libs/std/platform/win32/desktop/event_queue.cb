@@ -35,7 +35,7 @@ namespace std::desktop {
             // Callback failures cannot cross the native window callback. Preserve the
             // queued prefix, record the first loss, and report it to the
             // application after the prefix is consumed.
-            if (this.failure != queue_failure::none) return;
+            if (this.failure != queue_failure::none) { return; }
 
             @this.events.push_back(value) ?? {
                 case void: yield;
@@ -56,9 +56,10 @@ namespace std::desktop {
             if (this.events.empty()) {
                 queue_failure failure = this.failure;
                 this.failure = queue_failure::none;
-                if (failure == queue_failure::allocation)
+                if (failure == queue_failure::allocation) {
                     return std::allocation_failure(this.amount, this.alignment);
-                if (failure == queue_failure::overflow) return std::overflow(this.overflow_amount);
+                }
+                if (failure == queue_failure::overflow) { return std::overflow(this.overflow_amount); }
                 return;
             }
 

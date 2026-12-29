@@ -19,6 +19,6 @@ fn f() -> i32 { return 9; }
 fn main(i32 argc, char** argv) -> i32 {
     settings::record value;
     value.number = settings::value(7);
-    if (identity(value.number) != 7 || f() != 9) return 1;
+    if (identity(value.number) != 7 || f() != 9) { return 1; }
     return 0;
 }

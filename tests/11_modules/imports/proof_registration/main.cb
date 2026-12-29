@@ -8,9 +8,9 @@ import "right.cb";
 import "./left.cb";
 
 fn main(i32 argc, char** argv) -> i32 {
-    if (value() != 42) return 1;
-    if (left_value() != 19 || right_value() != 23) return 2;
+    if (value() != 42) { return 1; }
+    if (left_value() != 19 || right_value() != 23) { return 2; }
     (fn() -> i32)* address = &value;
-    if (address() != 42) return 3;
+    if (address() != 42) { return 3; }
     return 0;
 }

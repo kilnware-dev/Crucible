@@ -747,7 +747,7 @@ export fn exported_test() -> bool { return true; }
 #["test"]
 extern "C" fn native_test() -> bool { return true; }
 fn main(i32 argc, char** argv) -> i32 {
-    if (ordinarily_referenced()) return 0;
+    if (ordinarily_referenced()) { return 0; }
     return 1;
 }
 )");

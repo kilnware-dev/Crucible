@@ -253,18 +253,18 @@ smoke = ["05_control_flow/branching/integer_conditional_expression"]
 
 [claims.nearest-else]
 anchor = "prov:if-condition"
-guarantee = "Else associates with the nearest preceding unmatched if, including unbraced nested statements."
+guarantee = "Else associates with the nearest preceding unmatched if, and a direct else-if or else-while is permitted."
 smoke = ["05_control_flow/loops/proof_smoke"]
 
-[claims.unbraced-scope-cleanup]
+[claims.controlled-scope-cleanup]
 anchor = "prov:controlled-substatement-scope"
-guarantee = "A controlled non-compound statement establishes its own scope; objects are destroyed on exit, including each execution of an unbraced loop body."
+guarantee = "A controlled compound statement establishes its own scope; objects are destroyed on exit, including each execution of a loop body."
 smoke = ["05_control_flow/loops/proof_smoke"]
 
-[claims.unbraced-local-visibility]
+[claims.controlled-local-visibility]
 anchor = "prov:controlled-substatement-scope"
-guarantee = "An unbraced controlled substatement declaration is not visible after that substatement."
-smoke = ["05_control_flow/loops/unbraced_local_scope"]
+guarantee = "A declaration in a controlled body is not visible after its scope."
+smoke = ["05_control_flow/loops/braced_local_scope"]
 
 [claims.loop-boolean-required]
 anchor = "prov:jump-targets"
@@ -2836,3 +2836,8 @@ smoke = ["07_classes/conversions/implicit_bool_conversion_function", "07_classes
 anchor = "prov:inferred-value-initialization"
 guarantee = "A const var declaration makes the inferred object const, including at namespace scope."
 smoke = ["05_control_flow/branching/const_inferred_global_readonly"]
+
+[claims.controlled-body-braces]
+anchor = "prov:if-condition"
+guarantee = "Controlled bodies require compound statements except that else may directly contain if or while; result-dispatch labels are unaffected."
+smoke = ["05_control_flow/branching/braced_conditional", "05_control_flow/branching/reject_unbraced_if", "05_control_flow/branching/reject_unbraced_else", "05_control_flow/branching/reject_else_for", "05_control_flow/branching/reject_else_do", "05_control_flow/branching/reject_else_switch", "05_control_flow/loops/reject_unbraced_while", "05_control_flow/loops/reject_unbraced_do", "05_control_flow/loops/reject_unbraced_for", "05_control_flow/loops/reject_empty_while", "05_control_flow/switch/reject_unbraced_switch"]

@@ -8,7 +8,7 @@ class element {
     fn element(i32 n) ! rejected : this.n = n {
         this.location = &this;
         trace = trace * 10 + n;
-        if (n == 6) raise rejected();
+        if (n == 6) { raise rejected(); }
     }
     fn ~element() { trace = trace * 10 + this.n; }
 }
@@ -17,10 +17,10 @@ fn tick(i32 value) -> i32 {
     return value;
 }
 fn receive(i32 head, initializer_list<element> values, i32 tail) -> bool {
-    if (head != 1 || tail != 4 || values.size() != 2) return false;
-    if (values.data()[0].n != 2 || values.data()[1].n != 3) return false;
-    if (values.data()[0].location != &values.data()[0]) return false;
-    if (values.data()[1].location != &values.data()[1]) return false;
+    if (head != 1 || tail != 4 || values.size() != 2) { return false; }
+    if (values.data()[0].n != 2 || values.data()[1].n != 3) { return false; }
+    if (values.data()[0].location != &values.data()[0]) { return false; }
+    if (values.data()[1].location != &values.data()[1]) { return false; }
     trace = trace * 10 + 5;
     return true;
 }
@@ -33,18 +33,18 @@ class total {
 }
 fn exercise(bool fail) -> bool ! rejected {
     i32 second = 3;
-    if (fail) second = 6;
+    if (fail) { second = 6; }
     return receive(tick(1), {element(2), element(second)}, tick(4));
 }
 fn main(i32 argc, char** argv) -> i32 {
     bool verified = exercise(false) ?? { case rejected: return 1; };
-    if (!verified || trace != 1234532) return 3;
-    if (!empty({})) return 4;
+    if (!verified || trace != 1234532) { return 3; }
+    if (!empty({})) { return 4; }
     total direct({1, 2});
-    if (direct.count != 2) return 5;
+    if (direct.count != 2) { return 5; }
     trace = 0;
     discard exercise(true) ?? {
-        case rejected: if (trace == 1262) return 0; return 7;
+        case rejected: if (trace == 1262) { return 0; } return 7;
     };
     return 8;
 }

@@ -1,0 +1,4 @@
+fn main() -> i32 {
+    if (false) {} else switch (1) { default: break; }
+    return 0;
+}

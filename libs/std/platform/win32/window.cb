@@ -58,22 +58,22 @@ namespace std::desktop {
     // Initialize once on the thread that will service native messages.
     export fn init() -> void | module_handle_failed | class_registration_failed | dpi_configuration_failed | desktop_thread_mismatch {
         if (thread_id() != 0) {
-            if (!on_desktop_thread()) return desktop_thread_mismatch();
+            if (!on_desktop_thread()) { return desktop_thread_mismatch(); }
             return;
         }
 
         win32::HINSTANCE handle = win32::GetModuleHandleW(nullptr);
-        if (handle == nullptr) return module_handle_failed((u32)win32::GetLastError());
+        if (handle == nullptr) { return module_handle_failed((u32)win32::GetLastError()); }
 
         // Per-monitor-v2 awareness makes coordinates and framebuffer extents
         // physical client pixels, even on mixed-DPI displays. This is scoped
         // to the desktop thread; shutdown restores the original context.
         win32::desktop_dpi_context prior = win32::SetThreadDpiAwarenessContext((win32::desktop_dpi_context)(ptrdiff)-4);
-        if (prior == nullptr) return dpi_configuration_failed((u32)win32::GetLastError());
+        if (prior == nullptr) { return dpi_configuration_failed((u32)win32::GetLastError()); }
 
         wchar[16] name;
         char* ascii_name = "CinnabarDesktop";
-        for (usize index = 0; index < 15; ++index) name[index] = (wchar)(u08)ascii_name[index];
+        for (usize index = 0; index < 15; ++index) { name[index] = (wchar)(u08)ascii_name[index]; }
         win32::WNDCLASSW description;
         description.style = win32::ClassStyle::NONE;
         description.lpfnWndProc = &desktop_window_proc;
@@ -99,11 +99,12 @@ namespace std::desktop {
 
     // External event producers and window users must finish before shutdown.
     export fn shutdown() -> void | shutdown_failed {
-        if (thread_id() == 0) return;
-        if (!on_desktop_thread()) return shutdown_failed(error_access_denied);
-        if (live_windows != 0) return shutdown_failed(error_busy);
-        if (win32::UnregisterClassW(class_identifier(), instance) == win32::BOOL::FALSE)
+        if (thread_id() == 0) { return; }
+        if (!on_desktop_thread()) { return shutdown_failed(error_access_denied); }
+        if (live_windows != 0) { return shutdown_failed(error_busy); }
+        if (win32::UnregisterClassW(class_identifier(), instance) == win32::BOOL::FALSE) {
             return shutdown_failed((u32)win32::GetLastError());
+        }
 
         instance = nullptr;
         window_class = (win32::ATOM)0;
@@ -112,19 +113,20 @@ namespace std::desktop {
         bool restored = win32::SetThreadDpiAwarenessContext(prior) != nullptr;
         u32 code = (u32)win32::GetLastError();
         atomic::store<u32>(@desktop_thread, 0, atomic::order::release);
-        if (!restored) return shutdown_failed(code);
+        if (!restored) { return shutdown_failed(code); }
     }
 
     export fn poll_events() -> void | event_wait_failed {
-        if (!on_desktop_thread()) return event_wait_failed(error_access_denied);
+        if (!on_desktop_thread()) { return event_wait_failed(error_access_denied); }
         win32::MSG message;
         // Bound each batch so a continuous input stream cannot starve the
         // caller's platform request service or its completion checks.
         for (usize count = 0; count < 256; ++count) {
-            if (win32::PeekMessageW(&message, nullptr, (win32::UINT)0, (win32::UINT)0, 1) == win32::BOOL::FALSE)
+            if (win32::PeekMessageW(&message, nullptr, (win32::UINT)0, (win32::UINT)0, 1) == win32::BOOL::FALSE) {
                 return;
-            if ((u32)message.message == message_quit) return event_wait_failed(error_cancelled);
-            if (message.hwnd == nullptr && (u32)message.message == message_wake) continue;
+            }
+            if ((u32)message.message == message_quit) { return event_wait_failed(error_cancelled); }
+            if (message.hwnd == nullptr && (u32)message.message == message_wake) { continue; }
             win32::TranslateMessage(&message);
             win32::DispatchMessageW(&message);
         }
@@ -133,19 +135,21 @@ namespace std::desktop {
     // A native blocking wait; the finite timeout also makes a lost wake
     // recoverable if posting a thread message itself fails.
     export fn wait_events() -> void | event_wait_failed {
-        if (!on_desktop_thread()) return event_wait_failed(error_access_denied);
+        if (!on_desktop_thread()) { return event_wait_failed(error_access_denied); }
         u32 status = win32::MsgWaitForMultipleObjectsEx(0, nullptr, 500, queue_all_input, wait_input_available);
-        if (status == win32::WAIT_FAILED) return event_wait_failed((u32)win32::GetLastError());
-        if (status != win32::WAIT_OBJECT_0 && status != win32::WAIT_TIMEOUT)
+        if (status == win32::WAIT_FAILED) { return event_wait_failed((u32)win32::GetLastError()); }
+        if (status != win32::WAIT_OBJECT_0 && status != win32::WAIT_TIMEOUT) {
             return event_wait_failed(error_invalid_parameter);
+        }
         return poll_events();
     }
 
     export fn wake_events() -> void | event_wake_failed {
         u32 thread = thread_id();
-        if (thread == 0) return event_wake_failed(error_invalid_handle);
-        if (win32::PostThreadMessageW(thread, (win32::UINT)message_wake, 0, 0) == win32::BOOL::FALSE)
+        if (thread == 0) { return event_wake_failed(error_invalid_handle); }
+        if (win32::PostThreadMessageW(thread, (win32::UINT)message_wake, 0, 0) == win32::BOOL::FALSE) {
             return event_wake_failed((u32)win32::GetLastError());
+        }
     }
 
     fn valid_size(std::math::dim2 size) -> bool {
@@ -159,30 +163,33 @@ namespace std::desktop {
         bounds.right = (i32)size.width;
         bounds.bottom = (i32)size.height;
         u32 dpi = win32::GetDpiForWindow(handle);
-        if (dpi == 0) return resize_failed(error_invalid_handle);
+        if (dpi == 0) { return resize_failed(error_invalid_handle); }
         if (win32::AdjustWindowRectExForDpi(&bounds, win32::WindowStyle::OVERLAPPEDWINDOW,
-                win32::BOOL::FALSE, win32::ExtendedWindowStyle::NONE, dpi) == win32::BOOL::FALSE)
+                win32::BOOL::FALSE, win32::ExtendedWindowStyle::NONE, dpi) == win32::BOOL::FALSE) {
             return resize_failed((u32)win32::GetLastError());
+        }
 
         i64 width = (i64)bounds.right - (i64)bounds.left;
         i64 height = (i64)bounds.bottom - (i64)bounds.top;
-        if (width <= 0 || height <= 0 || width > (i64)i32::max || height > (i64)i32::max)
+        if (width <= 0 || height <= 0 || width > (i64)i32::max || height > (i64)i32::max) {
             return resize_failed(error_arithmetic_overflow);
+        }
         if (win32::SetWindowPos(handle, nullptr, 0, 0, (i32)width, (i32)height,
-                no_move | no_z_order | no_activate) == win32::BOOL::FALSE)
+                no_move | no_z_order | no_activate) == win32::BOOL::FALSE) {
             return resize_failed((u32)win32::GetLastError());
+        }
     }
 
     fn title_utf16(string_view title) -> vector<wchar> ! creation_failed | allocation_failure | overflow {
-        if (title.size() > (usize)i32::max) raise overflow((i128)title.size());
+        if (title.size() > (usize)i32::max) { raise overflow((i128)title.size()); }
         for (usize index = 0; index < title.size(); ++index) {
-            if (title.data()[index] == char()) raise creation_failed(error_invalid_parameter);
+            if (title.data()[index] == char()) { raise creation_failed(error_invalid_parameter); }
         }
 
         i32 required = 0;
         if (!title.empty()) {
             required = win32::MultiByteToWideChar(65001, 8, title.data(), (i32)title.size(), nullptr, 0);
-            if (required == 0) raise creation_failed((u32)win32::GetLastError());
+            if (required == 0) { raise creation_failed((u32)win32::GetLastError()); }
         }
         vector<wchar> wide;
         @wide.resize((usize)required + 1) ?? {
@@ -191,7 +198,7 @@ namespace std::desktop {
         };
         if (required != 0) {
             i32 converted = win32::MultiByteToWideChar(65001, 8, title.data(), (i32)title.size(), @wide.data(), required);
-            if (converted != required) raise creation_failed((u32)win32::GetLastError());
+            if (converted != required) { raise creation_failed((u32)win32::GetLastError()); }
         }
         return $wide;
     }
@@ -200,9 +207,9 @@ namespace std::desktop {
       public:
         fn window(string_view title, std::math::dim2 size)
             ! invalid_dimensions | not_initialized | creation_failed | allocation_failure | overflow {
-            if (!valid_size(size)) raise invalid_dimensions();
-            if (!on_desktop_thread()) raise not_initialized();
-            if (live_windows == u32::max) raise overflow();
+            if (!valid_size(size)) { raise invalid_dimensions(); }
+            if (!on_desktop_thread()) { raise not_initialized(); }
+            if (live_windows == u32::max) { raise overflow(); }
 
             vector<wchar> wide = title_utf16(title);
             unique<window_state> owned = unique<window_state>::make() ?? {
@@ -213,19 +220,19 @@ namespace std::desktop {
             native_window created = win32::CreateWindowExW(win32::ExtendedWindowStyle::NONE, class_identifier(), wide.data(),
                 win32::WindowStyle::OVERLAPPEDWINDOW, i32::min, i32::min, (i32)size.width, (i32)size.height,
                 nullptr, nullptr, instance, allocated);
-            if (created == nullptr) raise creation_failed((u32)win32::GetLastError());
+            if (created == nullptr) { raise creation_failed((u32)win32::GetLastError()); }
 
             set_client_size(created, size) ?? {
                 case void: yield;
                 case resize_failed failure: {
-                    if (win32::DestroyWindow(created) == win32::BOOL::FALSE) clib::abort();
+                    if (win32::DestroyWindow(created) == win32::BOOL::FALSE) { clib::abort(); }
                     raise creation_failed(failure.code);
                 }
             };
             win32::ShowWindow(created, win32::ShowCommand::SHOW);
             if (!update_framebuffer(created, @*allocated)) {
                 u32 code = (u32)win32::GetLastError();
-                if (win32::DestroyWindow(created) == win32::BOOL::FALSE) clib::abort();
+                if (win32::DestroyWindow(created) == win32::BOOL::FALSE) { clib::abort(); }
                 raise creation_failed(code);
             }
             this.handle = created;
@@ -251,7 +258,7 @@ namespace std::desktop {
         }
 
         fn framebuffer_size(this) -> std::math::dim2 {
-            if (this.state.get() == nullptr) return std::math::dim2();
+            if (this.state.get() == nullptr) { return std::math::dim2(); }
             return this.state.get()->framebuffer_size();
         }
 
@@ -263,21 +270,22 @@ namespace std::desktop {
         // pumps messages. The caller must keep this window alive for the call.
         fn next_event(mut this) -> pointer_move | pointer_button | pointer_scroll | key_event | text_event
             | void | allocation_failure | overflow {
-            if (this.state.get() == nullptr) return;
+            if (this.state.get() == nullptr) { return; }
             mut window_state* value = @this.state.get();
             return @value->next_event();
         }
 
         fn resize(mut this, std::math::dim2 size) -> void | invalid_dimensions | resize_failed {
-            if (!valid_size(size)) return invalid_dimensions();
-            if (!on_desktop_thread()) return resize_failed(error_access_denied);
-            if (this.handle == nullptr || win32::IsWindow(this.handle) == win32::BOOL::FALSE)
+            if (!valid_size(size)) { return invalid_dimensions(); }
+            if (!on_desktop_thread()) { return resize_failed(error_access_denied); }
+            if (this.handle == nullptr || win32::IsWindow(this.handle) == win32::BOOL::FALSE) {
                 return resize_failed(error_invalid_handle);
+            }
             win32::SetLastError((win32::DWORD)0);
             window_state* current = state_for(this.handle);
             if (current != this.state.get()) {
                 u32 code = (u32)win32::GetLastError();
-                if (current == nullptr && code != 0) return resize_failed(code);
+                if (current == nullptr && code != 0) { return resize_failed(code); }
                 return resize_failed(error_invalid_handle);
             }
             set_client_size(this.handle, size) ?? {
@@ -287,8 +295,8 @@ namespace std::desktop {
         }
 
         fn destroy(mut this) -> void | destroy_failed {
-            if (this.handle == nullptr) return;
-            if (!on_desktop_thread()) return destroy_failed(error_access_denied);
+            if (this.handle == nullptr) { return; }
+            if (!on_desktop_thread()) { return destroy_failed(error_access_denied); }
             // A native handle can be recycled. Only destroy the identity
             // whose WndProc still points at this window's owned state.
             if (win32::IsWindow(this.handle) != win32::BOOL::FALSE) {
@@ -297,10 +305,11 @@ namespace std::desktop {
                 u32 code = (u32)win32::GetLastError();
                 // A failed native query is not proof of destruction. Keep
                 // both HWND and callback storage intact until a retry.
-                if (current == nullptr && code != 0) return destroy_failed(code);
+                if (current == nullptr && code != 0) { return destroy_failed(code); }
                 if (current == this.state.get()) {
-                    if (win32::DestroyWindow(this.handle) == win32::BOOL::FALSE)
+                    if (win32::DestroyWindow(this.handle) == win32::BOOL::FALSE) {
                         return destroy_failed((u32)win32::GetLastError());
+                    }
                 }
             }
             this.handle = nullptr;

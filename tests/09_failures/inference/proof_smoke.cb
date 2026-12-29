@@ -1,6 +1,6 @@
-fn source(bool fail) -> i32 ! i16 { if (fail) raise (i16)7; return 9; }
+fn source(bool fail) -> i32 ! i16 { if (fail) { raise (i16)7; } return 9; }
 fn recovered(bool fail) -> i32 ! var { return source(fail) ?? { case i16 code: yield (i32)code; }; }
-fn ordinary(bool condition) -> i32 | bool { if (condition) return true; return (i32)4; }
+fn ordinary(bool condition) -> i32 | bool { if (condition) { return true; } return (i32)4; }
 fn forwards_ordinary(bool condition) -> i32 | var { return ordinary(condition) ?? i32; }
 fn consumes_ordinary(bool condition) -> i32 ! var {
     return ordinary(condition) ?? {
@@ -14,22 +14,22 @@ fn second() ! bool { raise true; }
 fn transform() ! var { first() ?? { case i32: second(); yield; }; }
 fn singleton() -> i32 | var { return (i32)9; }
 fn empty() -> var { return; }
-fn maybe(bool flag) -> var { if (flag) return (i32)7; }
+fn maybe(bool flag) -> var { if (flag) { return (i32)7; } }
 fn main(i32 argc, char** argv) -> i32 {
-    if (recovered(false) != 9 || recovered(true) != 7) return 1;
-    if (consumes_ordinary(false) != 4 || consumes_ordinary(true) != 6) return 2;
+    if (recovered(false) != 9 || recovered(true) != 7) { return 1; }
+    if (consumes_ordinary(false) != 4 || consumes_ordinary(true) != 6) { return 2; }
     i32 value = forwards_ordinary(false) ?? { case i32 n: yield n; case bool: return 3; };
-    if (value != 4 || singleton() != 9) return 4;
+    if (value != 4 || singleton() != 9) { return 4; }
     forwards_ordinary(true) ?? {
-        case bool b: if (!b) return 5; yield;
+        case bool b: if (!b) { return 5; } yield;
         case i32: return 6;
     };
     empty();
     maybe(false) ?? { case void: yield; case i32: return 7; };
     using Callback = (fn(bool) -> i32 ! i16)*;
     Callback call = &forwarded;
-    if ((call(false) ?? { case i16: return 8; }) != 9) return 9;
-    discard call(true) ?? { case i16 failure: if (failure != 7) return 10; yield (i32)0; };
-    transform() ?? { case bool failure: if (failure) return 0; return 11; };
+    if ((call(false) ?? { case i16: return 8; }) != 9) { return 9; }
+    discard call(true) ?? { case i16 failure: if (failure != 7) { return 10; } yield (i32)0; };
+    transform() ?? { case bool failure: if (failure) { return 0; } return 11; };
     return 12;
 }

@@ -25,8 +25,8 @@ namespace witness_local_union_type {
 }
 
 fn main(i32 argc, char** argv) -> i32 {
-    if (witness_local_class_enum_alias::witness(argc, argv) != 0) return 1;
-    if (witness_nested_types_and_alias::witness(argc, argv) != 0) return 2;
-    if (witness_local_union_type::witness(argc, argv) != 0) return 3;
+    if (witness_local_class_enum_alias::witness(argc, argv) != 0) { return 1; }
+    if (witness_nested_types_and_alias::witness(argc, argv) != 0) { return 2; }
+    if (witness_local_union_type::witness(argc, argv) != 0) { return 3; }
     return 0;
 }

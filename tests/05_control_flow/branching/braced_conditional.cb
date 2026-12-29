@@ -1,0 +1,31 @@
+fn choose(i32 value) -> i32 {
+    if (value == 1) { return 11; }
+    else if (value == 2) { return 22; }
+    else { return 33; }
+}
+
+fn nested(bool outer, bool inner) -> i32 {
+    mut i32 value = 0;
+    if (outer)
+        { if (inner) { value = 1; }
+        else { value = 2; } }
+    return value;
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    if (choose(1) != 11 || choose(2) != 22 || choose(3) != 33) { return 1; }
+    if (nested(false, false) != 0 || nested(true, false) != 2 || nested(true, true) != 1) { return 2; }
+    mut i32 count = 0;
+    while (count < 4) {
+        count = count + 1;
+        if (count < 3) { continue; }
+        else if (count == 3) { break; }
+    }
+    if (count != 3) { return 3; }
+    if (false) {} else { count = 7; }
+    if (count != 7) { return 4; }
+    if (false) { count = 0; }
+    else while (count < 9) { ++count; }
+    if (count != 9) { return 5; }
+    return 0;
+}

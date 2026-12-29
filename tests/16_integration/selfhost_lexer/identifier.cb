@@ -7,8 +7,8 @@ fn main(i32 argc, char** argv) -> i32 {
     frontend::identifier<u08> same(7);
     frontend::identifier<u08> second(8);
     if (empty.valid() || !first.valid() || first.value() != (u08)7)
-        return 1;
+        { return 1; }
     if (first != same || first == second || empty == first)
-        return 2;
+        { return 2; }
     return 0;
 }

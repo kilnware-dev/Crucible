@@ -14,63 +14,63 @@ const std::hash_set<i32> empty_initial({});
 
 fn verify() -> i32 | std::allocation_failure | std::overflow {
     if (!empty_initial.empty() || empty_initial.size() != 0)
-        return 20;
+        { return 20; }
     if (initial.size() != 3 || initial.empty())
-        return 1;
+        { return 1; }
     i32 query = 2;
     if (!initial.contains(query))
-        return 2;
+        { return 2; }
     query = 4;
     if (initial.contains(query))
-        return 3;
+        { return 3; }
 
     std::hash_set<i32, collision_policy> keys;
     if (!keys.empty() || keys.contains(query))
-        return 4;
+        { return 4; }
     for (i32 key = 0; key < 40; ++key) {
         bool inserted = @keys.insert(key) ?? bool;
         if (!inserted)
-            return 5;
+            { return 5; }
     }
     for (i32 key = 0; key < 40; ++key) {
         if (!keys.contains(key))
-            return 6;
+            { return 6; }
         bool inserted = @keys.insert(key) ?? bool;
         if (inserted)
-            return 7;
+            { return 7; }
     }
     if (keys.size() != 40)
-        return 8;
+        { return 8; }
 
     std::hash_set<std::string> strings;
     std::string owned;
     @owned.append("owned") ?? void;
     bool inserted = @strings.insert($owned) ?? bool;
     if (!inserted)
-        return 9;
+        { return 9; }
     std::string_view text("owned");
     if (!strings.contains(text))
-        return 10;
+        { return 10; }
     std::string duplicate;
     @duplicate.append(text.data(), text.size()) ?? void;
     if (@strings.insert($duplicate) ?? bool)
-        return 11;
+        { return 11; }
     if (strings.size() != 1)
-        return 12;
+        { return 12; }
     text = std::string_view("own");
     if (strings.contains(text))
-        return 13;
+        { return 13; }
 
     std::hash_map<i32, i32> map;
     if (!(@map.insert(1, 20) ?? bool))
-        return 14;
+        { return 14; }
     if (@map.insert(1, 30) ?? bool)
-        return 15;
+        { return 15; }
     query = 1;
     map.find(query) ?? {
         case i32& value:
             if (value != 20)
-                return 16;
+                { return 16; }
             yield;
         case void: return 17;
     };
@@ -78,7 +78,7 @@ fn verify() -> i32 | std::allocation_failure | std::overflow {
     map.find(query) ?? {
         case i32& value:
             if (value != 40)
-                return 18;
+                { return 18; }
             yield;
         case void: return 19;
     };

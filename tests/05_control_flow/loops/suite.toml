@@ -9,7 +9,7 @@ source = "integer_loop_condition.cb"
 reject = { code = "CAT1006", message = "operand cannot implicitly convert to bool" }
 
 [empty_bodies]
-proofs = ["empty-expression-statement"]
+proofs = ["controlled-body-braces"]
 source = "empty_bodies.cb"
 run = { exit = 0 }
 
@@ -23,18 +23,18 @@ proofs = ["for-initializer-scope"]
 source = "initializer_scope.cb"
 reject = { code = "CAT1006", message = "unknown local name 'i'" }
 
-[unbraced_bodies]
-proofs = ["unbraced-scope-cleanup", "do-while-for-order"]
-source = "unbraced_bodies.cb"
+[braced_bodies]
+proofs = ["controlled-scope-cleanup", "do-while-for-order"]
+source = "braced_bodies.cb"
 run = { exit = 0 }
 
-[unbraced_local_scope]
-proofs = ["unbraced-local-visibility"]
-source = "unbraced_local_scope.cb"
+[braced_local_scope]
+proofs = ["controlled-local-visibility"]
+source = "braced_local_scope.cb"
 reject = { code = "CAT1006", message = "unknown local name 'local'" }
 
 [proof_smoke]
-proofs = ["nearest-else", "unbraced-scope-cleanup", "do-while-for-order", "boolean-short-circuit", "loop-break-continue"]
+proofs = ["nearest-else", "controlled-scope-cleanup", "do-while-for-order", "boolean-short-circuit", "loop-break-continue"]
 source = "proof_smoke.cb"
 run = { exit = 0 }
 
@@ -47,3 +47,33 @@ run = { exit = 0 }
 proofs = ["while-declaration-once"]
 source = "declaration_condition_scope.cb"
 reject = "CAT1006"
+
+[reject_unbraced_while]
+proofs = ["controlled-body-braces"]
+source = "reject_unbraced_while.cb"
+reject = "CAT1001"
+
+[reject_unbraced_do]
+proofs = ["controlled-body-braces"]
+source = "reject_unbraced_do.cb"
+reject = "CAT1001"
+
+[reject_unbraced_for]
+proofs = ["controlled-body-braces"]
+source = "reject_unbraced_for.cb"
+reject = "CAT1001"
+
+[reject_empty_while]
+proofs = ["controlled-body-braces"]
+source = "reject_empty_while.cb"
+reject = "CAT1001"
+
+[reject_empty_for]
+proofs = ["controlled-body-braces"]
+source = "reject_empty_for.cb"
+reject = "CAT1001"
+
+[reject_empty_do]
+proofs = ["controlled-body-braces"]
+source = "reject_empty_do.cb"
+reject = "CAT1001"
