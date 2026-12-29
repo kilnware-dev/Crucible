@@ -169,3 +169,13 @@ run = { exit = 0 }
 proofs = ["opt-in-boolean-conversion"]
 source = "qualified_boolean_conversion.cb"
 run = { exit = 0 }
+
+[explicit_primitive_conversion]
+proofs = ["opt-in-boolean-conversion"]
+source = "explicit_primitive_conversion.cb"
+run = { exit = 0 }
+
+[explicit_primitive_implicit_condition]
+proofs = ["no-boolean-implicit-conversion"]
+source = "explicit_primitive_implicit_condition.cb"
+reject = { code = "CAT1006", message = "operand cannot implicitly convert to bool" }

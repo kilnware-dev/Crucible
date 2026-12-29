@@ -189,8 +189,10 @@ core::Result<std::vector<planned_statement>> ast_builder::build_state::plan_sequ
                 auto variable = plan_variable(declaration.front().id);
                 if (!variable) return std::unexpected(variable.error());
                 condition_variable = std::move(*variable);
-                if (declaration.size() == 1) planned.name = condition_variable->name;
-                else planned.condition = declaration.at(2).id;
+                if (declaration.size() == 1) {
+                    planned.name = condition_variable->name;
+                    planned.syntax = tree.children(condition_variable->syntax).at(condition_variable->readonly_inferred ? 2 : 1).id;
+                } else planned.condition = declaration.at(2).id;
             } else planned.condition = condition;
             if (planned.condition) return validate_expression(planned.condition);
             return {};
@@ -398,7 +400,7 @@ Statement::ID ast_builder::build_state::build_block(SourceSpan block_span, const
             statements.push_back(context.statements.emplace<stmt::Expression>(statement.span, stmt::Expression{expression}));
         } else if (statement.kind == planned_statement::Kind::Conditional) {
             const Expression::ID condition = statement.condition ? build_expression(statement.condition) :
-                context.expressions.emplace<expr::Reference>(statement.span, expr::Reference{statement.name});
+                context.expressions.emplace<expr::Reference>(span_of(statement.syntax), expr::Reference{statement.name});
             const Statement::ID then_branch = build_block(statement.span, statement.children);
             const Statement::ID else_branch = statement.alternate_children.empty()
                 ? Statement::ID{}
@@ -457,7 +459,7 @@ Statement::ID ast_builder::build_state::build_block(SourceSpan block_span, const
             statements.push_back(context.statements.emplace<stmt::SwitchLabel>(statement.span, stmt::SwitchLabel{value}));
         } else if (statement.kind == planned_statement::Kind::While) {
             const Expression::ID condition = statement.condition ? build_expression(statement.condition) :
-                context.expressions.emplace<expr::Reference>(statement.span, expr::Reference{statement.name});
+                context.expressions.emplace<expr::Reference>(span_of(statement.syntax), expr::Reference{statement.name});
             const Statement::ID body = build_block(statement.span, statement.children);
             statements.push_back(context.statements.emplace<stmt::While>(statement.span,
                 stmt::While{condition, body, statement.abandon}));
