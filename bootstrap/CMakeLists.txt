@@ -5,6 +5,7 @@ include(CTest)
 
 # The compiler release is independent of the Cinnabar language edition,
 # the manifest schema and the library interface formats.
+set(CRUCIBLE_RELEASE "2026.12B1")
 configure_file(src/core/version.hpp.in generated/core/version.hpp @ONLY)
 
 option(CRUCIBLE_ENABLE_ASAN "Build Crucible with AddressSanitizer" OFF)
@@ -297,7 +298,7 @@ if(BUILD_TESTING)
         set(CRUCIBLE_CRASH_PROBE_ARGS --crash-probe $<TARGET_FILE:CrucibleTest> --crash-probe-config $<CONFIG>)
     endif()
     add_test(NAME compiler_version COMMAND "${Python3_EXECUTABLE}" -E -u
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/manifest/version.py" $<TARGET_FILE:Crucible> "${PROJECT_VERSION}")
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/manifest/version.py" $<TARGET_FILE:Crucible> "${CRUCIBLE_RELEASE}")
     set_tests_properties(compiler_version PROPERTIES LABELS integration TIMEOUT 10)
     add_test(NAME runner_self_test COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CRUCIBLE_TEST_ROOT}/test_runner.py" ${CRUCIBLE_CRASH_PROBE_ARGS})

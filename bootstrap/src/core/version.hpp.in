@@ -2,4 +2,4 @@
 
 #include <string_view>
 
-inline constexpr std::string_view crucible_version = "@PROJECT_VERSION@";
+inline constexpr std::string_view crucible_version = "@CRUCIBLE_RELEASE@";
