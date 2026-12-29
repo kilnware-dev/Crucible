@@ -241,9 +241,18 @@ targets:
         response(40)
         send("initialized", {})
         send("cinnabar/configurations", {}, 41)
-        assert response(41)["target"] == "app"
+        initial_configuration = response(41)
+        assert initial_configuration["target"] == "app"
+        extension = ".exe" if os.name == "nt" else ""
+        expected_app = root / ".build" / "debug" / ("app" + extension)
+        assert initial_configuration["launchRunnable"]
+        assert pathlib.Path(initial_configuration["launchArtifact"]) == expected_app
+        assert pathlib.Path(initial_configuration["launchWorkingDirectory"]) == root
         send("cinnabar/configure", {"target": "dep"}, 42)
-        assert response(42)["target"] == "dep"
+        library_configuration = response(42)
+        assert library_configuration["target"] == "dep"
+        assert library_configuration["configurationRevision"] > initial_configuration["configurationRevision"]
+        assert not library_configuration["launchRunnable"] and not library_configuration["launchArtifact"]
         send("cinnabar/launchArtifact", {}, 101)
         library_launch = response(101)
         assert not library_launch["success"] and not library_launch["runnable"], library_launch
@@ -277,6 +286,9 @@ targets:
             if isinstance(message, Exception):
                 raise message
             if message.get("method") == "cinnabar/configurationsChanged" and message["params"]["target"] == "app":
+                snapshot = message["params"]
+                assert snapshot["launchRunnable"] and pathlib.Path(snapshot["launchArtifact"]) == expected_app
+                assert pathlib.Path(snapshot["launchWorkingDirectory"]) == root
                 break
         # Automatic workspace startup publishes usable disk targets
         # without an explicit Build/Save or any editor buffers.
@@ -302,6 +314,9 @@ targets:
         launch = response(103)
         assert launch["success"] and pathlib.Path(launch["executable"]) == artifact, launch
         assert launch["workingDirectory"] == built["workingDirectory"], launch
+        # No independent launch request is needed to get the same artifact.
+        assert pathlib.Path(snapshot["launchArtifact"]) == artifact
+        assert snapshot["launchWorkingDirectory"] == built["workingDirectory"]
         opened(main, text)
         # Navigation must point to the source even with CLI-built libraries.
         for request_id, line, column, expected, start in (
@@ -570,7 +585,11 @@ targets:
         send("cinnabar/configure", {"target": "second"}, 22)
         assert response(22)["target"] == "second"
         send("cinnabar/configure", {"target": "missing"}, 105)
-        assert response(105)["target"] == "missing"
+        missing_configuration = response(105)
+        assert missing_configuration["target"] == "missing"
+        assert missing_configuration["launchRunnable"]
+        assert pathlib.Path(missing_configuration["launchArtifact"]) == root / ".build" / "debug" / ("missing" + extension)
+        assert not pathlib.Path(missing_configuration["launchArtifact"]).is_file()
         send("cinnabar/launchArtifact", {}, 106)
         missing = response(106)
         assert not missing["success"] and missing["runnable"] and "Build it first" in missing["message"], missing
@@ -578,6 +597,12 @@ targets:
         send("workspace/didChangeWatchedFiles", {"changes": [{"uri": manifest.as_uri(), "type": 2}]})
         send("cinnabar/configure", {"target": "second"}, 107)
         assert response(107)["target"] == "second"
+        # A profile/platform change carries a new absolute destination even
+        # before any executable exists. No extra launch RPC is required.
+        send("cinnabar/configure", {"target": "second", "profile": "release", "platform": "windows"}, 121)
+        variant = response(121)
+        assert variant["launchRunnable"] and variant["profile"] == "release" and variant["platform"] == "windows", variant
+        assert pathlib.Path(variant["launchArtifact"]) == root / ".build" / "release" / "windows" / "second.exe", variant
         send("shutdown", request_id=7)
         response(7)
         send("exit")

@@ -585,14 +585,36 @@ int run_language_server(const std::filesystem::path& file, Manifest& manifest,
     } guard {worker, analysis_mutex, analysis_ready, cancellation, stopping};
     std::string configuration_error;
     std::uint64_t configuration_generation{};
+    std::uint64_t configuration_snapshot_revision{};
     auto observed_profile = profile, observed_platform = platform;
     std::function<void(std::string)> cancel_saves;
     const auto configurations = [&] {
         Json result = {{"targets", Json::array()}, {"profiles", Json::array()}, {"platforms", Json::array()},
-                       {"target", selected}, {"profile", profile}, {"platform", platform}, {"error", configuration_error}};
+                       {"target", selected}, {"profile", profile}, {"platform", platform}, {"error", configuration_error},
+                       {"configurationRevision", ++configuration_snapshot_revision}};
         for (const auto& [name, target] : manifest.targets) result["targets"].push_back(name);
         for (const auto& [name, value] : manifest.profiles) result["profiles"].push_back(name);
         for (const auto& [name, value] : manifest.platforms) result["platforms"].push_back(name);
+        // Return the launch destination with the acknowledged configuration,
+        // not an existence-dependent snapshot. Run/F5 may use these immutable
+        // fields even while the next build or editor analysis is running.
+        result["launchArtifact"] = "";
+        result["launchWorkingDirectory"] = "";
+        result["launchRunnable"] = false;
+        if (configuration_error.empty() && manifest.targets.contains(selected)) {
+            const auto& target = manifest.targets.at(selected);
+            if (target.kind == backend::ArtifactKind::executable) {
+                try {
+                    result["launchArtifact"] = path_text(std::filesystem::absolute(artifact_destination(selected)).lexically_normal());
+                    result["launchWorkingDirectory"] = path_text(std::filesystem::absolute(target.manifest_file.parent_path()).lexically_normal());
+                    result["launchRunnable"] = true;
+                } catch (const std::exception& e) {
+                    result["launchArtifact"] = "";
+                    result["launchWorkingDirectory"] = "";
+                    result["error"] = e.what();
+                }
+            }
+        }
         return result;
     };
     const auto reload_configuration = [&](Manifest candidate, std::string next_target, std::string next_profile, std::string next_platform) {
