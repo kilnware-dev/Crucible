@@ -5,6 +5,7 @@
 #include <optional>
 #include <memory>
 #include <initializer_list>
+#include <utility>
 
 #include <string>
 #include <vector>
@@ -75,7 +76,7 @@ struct Function {
         }
         Storage& write() {
             if (!body) body=std::make_shared<Storage>();
-            else if (!body.unique()) body=std::make_shared<Storage>(*body);
+            else if (body.use_count()!=1) body=std::make_shared<Storage>(*body);
             return *body;
         }
     public:

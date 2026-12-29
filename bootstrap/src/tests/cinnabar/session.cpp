@@ -17,6 +17,23 @@ core::DiagnosticOptions json_diagnostics() {
 }
 }
 
+TEST_CASE("Intermediate function body revisions share until mutation") {
+    using Function=intermediate::Function;
+    Function original;
+    original.blocks.push_back(Function::BasicBlock{.id=Function::BasicBlock::ID{1}});
+    original.blocks.front().instructions.push_back(Function::Instruction{.integer="7"});
+    const auto previous=original;
+    REQUIRE(previous.blocks.shares_with(original.blocks));
+    original.blocks.front().instructions.front().integer="8";
+    REQUIRE_FALSE(previous.blocks.shares_with(original.blocks));
+    REQUIRE(previous.blocks.front().instructions.front().integer=="7");
+    REQUIRE(original.blocks.front().instructions.front().integer=="8");
+    const auto next=original;
+    original.blocks.push_back(Function::BasicBlock{.id=Function::BasicBlock::ID{2}});
+    REQUIRE(next.blocks.size()==1);
+    REQUIRE(original.blocks.size()==2);
+}
+
 TEST_CASE("Compilation session revisions and clean diagnostic equivalence") {
     using namespace driver;
     TempProject fixture;
