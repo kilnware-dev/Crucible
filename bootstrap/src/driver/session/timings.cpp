@@ -35,6 +35,7 @@ void CompilationPhaseTimings::print(std::ostream& output) const {
     output << "  tokens: " << parser_statistics.tokens << '\n';
     output << "  handwritten files: " << parser_statistics.descent_files << '\n';
     output << "  handwritten syntax nodes: " << parser_statistics.descent_nodes << '\n';
+    print_phase(output, "syntax cache lookup and retention", syntax_cache_work);
     print_phase(output, "AST construction", ast_construction);
     print_phase(output, "intermediate lowering and instantiation", intermediate_lowering);
     print_phase(output, "LLVM setup", backend.llvm_setup);
@@ -64,6 +65,10 @@ void CompilationPhaseTimings::print(std::ostream& output) const {
            << "  tokens lexed: " << tokens_lexed << "\n"
            << "  files parsed: " << files_parsed << "\n"
            << "  syntax trees reused: " << files_reused << "\n"
+           << "  syntax cache enabled: " << (syntax_cache_enabled ? "yes" : "no") << "\n"
+           << "  syntax cache entries before/after: " << syntax_cache_entries_before << "/" << syntax_cache_entries_after << "\n"
+           << "  syntax cache bytes before/after: " << syntax_cache_bytes_before << "/" << syntax_cache_bytes_after << "\n"
+           << "  syntax cache admitted/bypassed/evicted: " << syntax_cache_admitted << "/" << syntax_cache_bypassed << "/" << syntax_cache_evicted << "\n"
            << "  AST files built: " << ast_files_built << "\n"
            << "  intermediate passes: " << intermediate_passes << "\n"
            << "  backend passes: " << backend_passes << "\n"

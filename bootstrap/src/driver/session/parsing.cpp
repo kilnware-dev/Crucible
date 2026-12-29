@@ -21,7 +21,7 @@ namespace driver {
 CompilationStatus parse_target_sources(frontend::SourceFileTable& sources,
     frontend::ast::ast_builder& builder, const CompileRequest& request, core::Diagnostics& diagnostics, CompilationPhaseTimings& phase_timings) {
 
-    std::vector<std::pair<frontend::SourceFile::ID, frontend::parse_result>> parsed_files;
+    std::vector<std::pair<frontend::SourceFile::ID, ParseCache::Result>> parsed_files;
     std::vector<const frontend::SourceFile*> parse_inputs;
     for (const auto& file : sources.all())
         if (!file->interface_only && !file->foreign_source) parse_inputs.push_back(file.get());
@@ -29,18 +29,37 @@ CompilationStatus parse_target_sources(frontend::SourceFileTable& sources,
     // Each parser owns its syntax tree and statistics; token buffers are immutable.
     // Join all parsers before entering
     // the environment-indexing/AST phase, which mutates the shared interner.
-    std::vector<std::optional<frontend::parse_result>> parallel_results(parse_inputs.size());
+    std::vector<ParseCache::Result> parallel_results(parse_inputs.size());
     std::vector<bool> reused(parse_inputs.size(), false);
     auto* cache = request.parse_cache;
+    const auto cache_start = std::chrono::steady_clock::now();
     if (cache) {
+        phase_timings.syntax_cache_enabled = true;
+        phase_timings.syntax_cache_entries_before = cache->size();
+        phase_timings.syntax_cache_bytes_before = cache->retained_bytes();
+    }
+    const auto evictions_before = cache ? cache->evictions() : 0;
+    struct CacheStats {
+        ParseCache* cache;
+        CompilationPhaseTimings& timings;
+        std::size_t before;
+        ~CacheStats() {
+            if (!cache) return;
+            timings.syntax_cache_entries_after = cache->size();
+            timings.syntax_cache_bytes_after = cache->retained_bytes();
+            timings.syntax_cache_evicted = cache->evictions() - before;
+        }
+    } cache_stats{cache, phase_timings, evictions_before};
+    if (cache) {
+        std::set<std::filesystem::path> paths;
+        for (const auto* input : parse_inputs) paths.insert(input->canonical_path);
+        cache->retain_paths(paths);
         for (usize index = 0; index < parse_inputs.size(); ++index) {
             const auto& file = *parse_inputs[index];
-            auto found = cache->files.find(file.canonical_path);
-            if (found != cache->files.end() && found->second.contents == file.contents) {
-                parallel_results[index] = found->second.parsed;
-                reused[index] = true;
-            }
+            parallel_results[index] = cache->find(file.canonical_path, file.contents);
+            reused[index] = static_cast<bool>(parallel_results[index]);
         }
+        phase_timings.syntax_cache_work += std::chrono::steady_clock::now() - cache_start;
     }
     if (request.semantic_highlighting && parse_inputs.size() > 1) {
         const auto started = std::chrono::steady_clock::now();
@@ -57,7 +76,7 @@ CompilationStatus parse_target_sources(frontend::SourceFileTable& sources,
                     if (index >= parse_inputs.size()) break;
                     if (reused[index]) continue;
                     try {
-                        parallel_results[index].emplace(frontend::parse_source(parse_inputs[index]->tokens));
+                        parallel_results[index] = std::make_shared<const frontend::parse_result>(frontend::parse_source(parse_inputs[index]->tokens));
                     } catch (...) { failures[index] = std::current_exception(); }
                 }
             });
@@ -71,8 +90,10 @@ CompilationStatus parse_target_sources(frontend::SourceFileTable& sources,
         if (request.cancellation.stop_requested()) return CompilationStatus::cancelled;
         const frontend::SourceFile& source_file = *parse_inputs[index];
         const auto parsing_started = std::chrono::steady_clock::now();
-        const bool already_parsed = parallel_results[index].has_value();
-        auto parsed = already_parsed ? std::move(*parallel_results[index]) : frontend::parse_source(source_file.tokens);
+        const bool already_parsed = static_cast<bool>(parallel_results[index]);
+        auto parsed_owner = already_parsed ? std::move(parallel_results[index])
+            : std::make_shared<const frontend::parse_result>(frontend::parse_source(source_file.tokens));
+        const auto& parsed = *parsed_owner;
         if (!already_parsed) phase_timings.parsing += std::chrono::steady_clock::now() - parsing_started;
         if (reused[index]) ++phase_timings.files_reused;
         else {
@@ -80,19 +101,12 @@ CompilationStatus parse_target_sources(frontend::SourceFileTable& sources,
             phase_timings.parser_statistics.tokens += parsed.statistics.tokens;
             phase_timings.parser_statistics.descent_files += parsed.statistics.descent_files;
             phase_timings.parser_statistics.descent_nodes += parsed.statistics.descent_nodes;
-            if (cache && !parsed.roots.empty()) {
-                const auto bytes = source_file.contents.size() + parsed.tree.nodes.size() * sizeof(frontend::syntax_node)
-                    + parsed.tree.edges.size() * sizeof(frontend::syntax_node::ID)
-                    + parsed.tree.split_positions.size() * sizeof(frontend::split_position);
-                constexpr std::size_t limit = 32 * 1024 * 1024;
-                if (bytes <= limit) {
-                    if (cache->files.size() >= 128 || cache->bytes > limit - bytes) {
-                        cache->files.clear(); cache->bytes = 0;
-                    }
-                    cache->files.insert_or_assign(source_file.canonical_path, ParseCache::Entry{source_file.contents, parsed});
-                    // Conservative accounting: replacement may overcount, causing early eviction only.
-                    cache->bytes += bytes;
-                }
+            if (cache && !parsed.roots.empty() && !parsed.failure) {
+                const auto started = std::chrono::steady_clock::now();
+                if (cache->remember(source_file.canonical_path, source_file.contents, parsed_owner))
+                    ++phase_timings.syntax_cache_admitted;
+                else ++phase_timings.syntax_cache_bypassed;
+                phase_timings.syntax_cache_work += std::chrono::steady_clock::now() - started;
             }
         }
         if (parsed.roots.empty()) {
@@ -292,14 +306,14 @@ CompilationStatus parse_target_sources(frontend::SourceFileTable& sources,
         if (request.cancellation.stop_requested()) return CompilationStatus::cancelled;
         auto indexed = builder.index_environment(parsed.tree, parsed.roots.front(), source_file.id);
         if (!indexed) diagnostics.errors.push_back(indexed.error());
-        parsed_files.emplace_back(source_file.id, std::move(parsed));
+        parsed_files.emplace_back(source_file.id, std::move(parsed_owner));
     }
     if (diagnostics.has_errors() && !request.semantic_highlighting) return CompilationStatus::diagnostics_error;
     for (auto& [file, parsed] : parsed_files) {
         if (request.cancellation.stop_requested()) return CompilationStatus::cancelled;
         ++phase_timings.ast_files_built;
         const auto ast_started = std::chrono::steady_clock::now();
-        auto built = builder.build(parsed.tree, parsed.roots.front(), file);
+        auto built = builder.build(parsed->tree, parsed->roots.front(), file);
         phase_timings.ast_construction += std::chrono::steady_clock::now() - ast_started;
         if (!built) {
             diagnostics.errors.push_back(built.error());

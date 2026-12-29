@@ -269,6 +269,7 @@ if(BUILD_TESTING)
         src/tests/cinnabar/grammar.cpp
         src/tests/cinnabar/libraries.cpp
         src/tests/cinnabar/session.cpp
+        src/tests/cinnabar/parse_cache.cpp
         src/tests/cinnabar/storage.cpp
         src/tests/daemon/coordinator.cpp
         src/tests/daemon/editor_build.cpp
