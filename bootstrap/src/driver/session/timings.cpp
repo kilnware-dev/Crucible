@@ -37,6 +37,7 @@ void CompilationPhaseTimings::print(std::ostream& output) const {
     output << "  handwritten syntax nodes: " << parser_statistics.descent_nodes << '\n';
     print_phase(output, "AST construction", ast_construction);
     print_phase(output, "intermediate lowering and instantiation", intermediate_lowering);
+    print_phase(output, "semantic cache commit", semantic_cache_commit);
     print_phase(output, "LLVM setup", backend.llvm_setup);
     print_phase(output, "IR to LLVM lowering", backend.ir_lowering);
     print_phase(output, "LLVM verification", backend.verification);
@@ -78,6 +79,8 @@ void CompilationPhaseTimings::print(std::ostream& output) const {
            << "  semantic_bodies_reused=" << semantic_bodies_reused
            << " semantic_bodies_rebuilt=" << semantic_bodies_rebuilt
            << " semantic_replay_fallbacks=" << semantic_replay_fallbacks << "\n"
+           << "  semantic_cache_retained=" << (semantic_cache_retained ? "yes" : "no")
+           << " semantic_cache_bytes=" << semantic_cache_bytes << "\n"
            << "  backend passes: " << backend_passes << "\n"
            << "  interner symbols: " << interner_symbols << "\n"
            << "  interner bytes: " << interner_bytes << "\n"

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "intermediate/ast_lowerer.hpp"
+#include "intermediate/source_rebase.hpp"
 #include "driver/document_store.hpp"
 #include <algorithm>
 #include <atomic>
@@ -11,8 +12,8 @@ namespace driver {
 
 // A retained semantic revision. Its exact source/import/lookup frontier is a
 // conservative dependency certificate, not a hash of the previous artifact.
-// Today body queries may change within stable source coordinates with the
-// declaration frontier intact. Every other edit is an ordinary full pass.
+// Body queries may change length with exact, piecewise-remapped source
+// anchors if the declaration frontier is intact. Every other edit is an ordinary full pass.
 class SemanticGraph {
     using Function = intermediate::Function;
     using Class = intermediate::ClassDefinition;
@@ -38,7 +39,7 @@ class SemanticGraph {
     }
     static bool body_equal(const Body& lhs, const Body& rhs) {
         return lhs.declaration == rhs.declaration && lhs.name == rhs.name &&
-            span_equal(lhs.declaration_span, rhs.declaration_span) && span_equal(lhs.body_span, rhs.body_span);
+            lhs.declaration_span.file == rhs.declaration_span.file && lhs.body_span.file == rhs.body_span.file;
     }
     static bool eligible_body(const Context& context, const frontend::SourceFileTable& sources, const Decl& fn) {
         if (fn.kind != Decl::Kind::Ordinary || fn.owner_class || fn.has_receiver || fn.external ||
@@ -160,46 +161,90 @@ class SemanticGraph {
         std::vector<Source> sources;
         DocumentStore::Capture inputs;
         usize charge{};
-        Snapshot(std::shared_ptr<IdentifierTable> names, const intermediate::Program& program, const Instantiator& instances,
+        Snapshot(std::shared_ptr<IdentifierTable> names, intermediate::Program&& program, Instantiator&& instances,
                  std::shared_ptr<const ReplayState> state, std::vector<Body> editable, std::vector<Source> sources,
                  const DocumentStore::Capture& inputs, usize charge):
-            names(std::move(names)),program(program),instances(instances),state(std::move(state)),
+            names(std::move(names)),program(std::move(program)),instances(std::move(instances)),state(std::move(state)),
             editable(std::move(editable)),sources(std::move(sources)),inputs(inputs),charge(charge) {}
         ~Snapshot(){ retained.fetch_sub(charge, std::memory_order_relaxed); }
     };
     inline static std::atomic<usize> retained{};
+    inline static std::atomic<u64> generation_counter{};
     std::shared_ptr<const Snapshot> last;
-    static constexpr usize project_limit=96*1024*1024, aggregate_limit=192*1024*1024;
+    static constexpr usize project_limit=256*1024*1024, aggregate_limit=384*1024*1024;
 
     static bool unchanged(const DocumentSnapshot& a,const DocumentSnapshot& b) {
         return a.origin==b.origin && a.directory_extensions==b.directory_extensions &&
            ((!a.contents&&!b.contents)||(a.contents&&b.contents&&*a.contents==*b.contents));
     }
     static bool differences_in_bodies(std::string_view old, std::string_view current,
-        frontend::SourceFile::ID file, const std::vector<Body>& editable, std::set<usize>& dirty) {
-        if (old.size()!=current.size()) return false;
-        for (usize i=0;i<old.size();++i) {
-            if (old[i]==current[i]) continue;
-            const auto at=std::find_if(editable.begin(),editable.end(),[&](const Body& body) {
-                // Keep opening and closing delimiters and the lexical scope
-                // intact, not only the declaration spelling.
-                return body.body_span.file==file && i>body.body_span.offset &&
-                    i+1<body.body_span.offset+body.body_span.length;
-            });
-            if (at==editable.end()) return false;
-            dirty.insert(at->declaration);
+        frontend::SourceFile::ID file, const std::vector<Body>& before, const std::vector<Body>& after,
+        std::set<usize>& dirty, intermediate::SourceRebase* translation = nullptr) {
+        usize old_anchor=0,new_anchor=0;
+        std::vector<usize> ordered;
+        for (usize i=0;i<before.size();++i) if (before[i].body_span.file==file) ordered.push_back(i);
+        std::sort(ordered.begin(),ordered.end(),[&](usize a,usize b) {
+            return before[a].body_span.offset<before[b].body_span.offset;
+        });
+        for (usize i:ordered) {
+            const auto& a=before[i];const auto& b=after[i];
+            const auto x=a.body_span.offset,y=b.body_span.offset;
+            const auto xe=x+a.body_span.length,ye=y+b.body_span.length;
+            if (x<old_anchor || y<new_anchor || xe>old.size() || ye>current.size() ||
+                x>=xe || y>=ye || old.substr(old_anchor,x-old_anchor)!=current.substr(new_anchor,y-new_anchor)) return false;
+            const auto old_body=old.substr(x,xe-x),new_body=current.substr(y,ye-y);
+            if (old_body.front()!='{' || old_body.back()!='}' || new_body.front()!='{' || new_body.back()!='}') return false;
+            if (old_body!=new_body) {
+                dirty.insert(a.declaration);
+                if (translation) {
+                    usize prefix=0,suffix=0;
+                    while (prefix<old_body.size() && prefix<new_body.size() && old_body[prefix]==new_body[prefix]) ++prefix;
+                    while (suffix<old_body.size()-prefix && suffix<new_body.size()-prefix &&
+                        old_body[old_body.size()-suffix-1]==new_body[new_body.size()-suffix-1]) ++suffix;
+                    translation->edits[file].push_back({x,xe,y,ye,prefix,suffix});
+                }
+            }
+            old_anchor=xe;new_anchor=ye;
         }
+        return old.substr(old_anchor)==current.substr(new_anchor);
+    }
+
+    static bool rebase_program(intermediate::Program& program,const intermediate::SourceRebase& translation,
+        const std::set<usize>& dirty, frontend::ast::Declaration::Kind function_kind) {
+        for (auto& cls:program.classes) {
+            if (!translation.span(cls.span) || !translation.span(cls.declaration.span) ||
+                !translation.arguments(cls.template_arguments) || !translation.arguments(cls.primary_arguments)) return false;
+            for (auto& field:cls.fields) if (!translation.span(field.span)) return false;
+        }
+        for (auto& fn:program.functions) {
+            if (!translation.span(fn.span) || !translation.span(fn.declaration.span) ||
+                !translation.arguments(fn.template_arguments) || !translation.arguments(fn.owner_arguments)) return false;
+            for (auto& parameter:fn.parameters) if (!translation.span(parameter.span)) return false;
+            // The body query will lower these instructions from fresh syntax;
+            // no need to guess source coordinates inside its changed region.
+            if (fn.declaration.kind==function_kind && fn.declaration.index &&
+                dirty.contains(fn.declaration.index.index())) continue;
+            for (auto& block:fn.blocks) {
+                if (!translation.span(block.terminator.span)) return false;
+                for (auto& op:block.instructions)
+                    if (!translation.span(op.span) || (op.pointer_constant && !translation.pointer(*op.pointer_constant))) return false;
+            }
+        }
+        for (auto& attribute:program.entity_attributes) if (!translation.span(attribute.span)) return false;
         return true;
     }
 public:
     std::shared_ptr<IdentifierTable> identifiers() const { return last ? last->names : nullptr; }
     void clear() { last.reset(); }
+    u64 generation() const { return last && last->program.semantic_revision ? last->program.semantic_revision->generation : 0; }
+    static u64 next_generation() { return generation_counter.fetch_add(1,std::memory_order_relaxed)+1; }
 
     struct Result {
         intermediate::Program program;
         Instantiator instances;
         std::shared_ptr<const ReplayState> state;
         usize reused{}, rebuilt{};
+        std::vector<Function::ID> changed;
     };
     std::optional<Result> replay(Context& context, frontend::SourceFileTable& sources,
         const DocumentStore::Capture& inputs, const intermediate::Program& fresh, std::stop_token stop) const {
@@ -211,18 +256,19 @@ public:
             old.program.runtime_libraries!=fresh.runtime_libraries || old.sources.size()!=sources.all().size() ||
             old.inputs.inputs.size()!=inputs.inputs.size()) return {};
         const auto current_bodies=bodies(context,sources);
-        // Editable body metadata may not change, even if an apparent edit is
-        // just a lexical/body transition. Exact bytes outside these spans
+        // Editable declaration identities may not change. Exact bytes outside
+        // their body spans (compared between stable anchors)
         // certify all positive and negative overload/import/layout inputs.
         if (old.editable.size()!=current_bodies.size() ||
             !std::equal(old.editable.begin(),old.editable.end(),current_bodies.begin(),body_equal)) return {};
         std::set<usize> dirty;
+        intermediate::SourceRebase translation;
         std::map<std::filesystem::path,frontend::SourceFile::ID> changed_sources;
         for (usize i=0;i<old.sources.size();++i) {
             const auto& before=old.sources[i]; const auto& current=*sources.all()[i];
             if (before.path!=current.canonical_path) return {};
             if (before.contents==current.contents) continue;
-            if (!before.editable || !differences_in_bodies(before.contents,current.contents,current.id,current_bodies,dirty)) return {};
+            if (!before.editable || !differences_in_bodies(before.contents,current.contents,current.id,old.editable,current_bodies,dirty,&translation)) return {};
             changed_sources.emplace(current.canonical_path,current.id);
         }
         for (const auto& [path,input]:inputs.inputs) {
@@ -232,7 +278,7 @@ public:
             const auto changed=changed_sources.find(path);
             if (changed==changed_sources.end() || input.origin!=DocumentOrigin::disk ||
                 before->second.origin!=DocumentOrigin::disk || !input.contents || !before->second.contents ||
-                !differences_in_bodies(*before->second.contents,*input.contents,changed->second,current_bodies,dirty)) return {};
+                !differences_in_bodies(*before->second.contents,*input.contents,changed->second,old.editable,current_bodies,dirty)) return {};
         }
         // Scope and declaration identity remain slot-stable because no
         // declaration outside a certified ordinary function body changed.
@@ -244,53 +290,77 @@ public:
         if (std::any_of(old.program.entity_attributes.begin(),old.program.entity_attributes.end(),[](const auto& entry) {
                 return static_cast<bool>(entry.entity.expression_kind) || static_cast<bool>(entry.entity.statement_kind);
             })) return {};
+        // Verify even unchanged declarations' exact source anchors against
+        // the new AST. Only changed body interiors may be unknown.
+        for (usize i=0;i<old.editable.size();++i) {
+            auto declaration=old.editable[i].declaration_span, body=old.editable[i].body_span;
+            if (!translation.span(declaration) || !translation.span(body) ||
+                !span_equal(declaration,current_bodies[i].declaration_span) ||
+                !span_equal(body,current_bodies[i].body_span)) return {};
+        }
+        const bool shifted=std::any_of(translation.edits.begin(),translation.edits.end(),[](const auto& file) {
+            return std::any_of(file.second.begin(),file.second.end(),[](const auto& edit) {
+                return edit.old_begin!=edit.new_begin || edit.old_end!=edit.new_end;
+            });
+        });
         std::vector<usize> dirty_ids(dirty.begin(),dirty.end());
-        auto candidate=old.program;
+        std::optional<intermediate::Program> rebased;
         auto instances=old.instances;
+        auto state=old.state;
+        if (shifted) {
+            rebased.emplace(old.program);
+            if (!rebase_program(*rebased,translation,dirty,context.declarations.kind<Decl>()) ||
+                !instances.rebase(translation)) return {};
+            state=intermediate::ast_lowerer::rebase_replay(*old.state,translation);
+            if (!state) return {};
+        }
+        const auto& baseline=rebased ? *rebased : old.program;
+        auto candidate=baseline;
         auto replay_context=context;
         core::Diagnostics replay_diagnostics;
         intermediate::ast_lowerer lowerer(replay_context,sources,replay_diagnostics,instances,candidate);
         std::vector<Function::ID> rebuilt;
-        if (!lowerer.replay_bodies(*old.state,dirty_ids,stop,rebuilt) ||
+        if (!lowerer.replay_bodies(*state,dirty_ids,stop,rebuilt) ||
             replay_diagnostics.has_errors() || replay_diagnostics.has_warnings() || replay_diagnostics.has_information()) return {};
-        if (candidate.classes.size()!=old.program.classes.size() ||
-            !std::equal(candidate.classes.begin(),candidate.classes.end(),old.program.classes.begin(),same_class) ||
-            candidate.functions.size()!=old.program.functions.size() ||
-            candidate.globals!=old.program.globals || candidate.named_storage.size()!=old.program.named_storage.size() ||
-            candidate.startup_functions!=old.program.startup_functions ||
-            candidate.thread_local_slots!=old.program.thread_local_slots ||
-            candidate.thread_local_accessors!=old.program.thread_local_accessors ||
-            candidate.attribute_values.size()!=old.program.attribute_values.size() ||
-            candidate.entity_attributes.size()!=old.program.entity_attributes.size()) return {};
+        if (candidate.classes.size()!=baseline.classes.size() ||
+            !std::equal(candidate.classes.begin(),candidate.classes.end(),baseline.classes.begin(),same_class) ||
+            candidate.functions.size()!=baseline.functions.size() ||
+            candidate.globals!=baseline.globals || candidate.named_storage.size()!=baseline.named_storage.size() ||
+            candidate.startup_functions!=baseline.startup_functions ||
+            candidate.thread_local_slots!=baseline.thread_local_slots ||
+            candidate.thread_local_accessors!=baseline.thread_local_accessors ||
+            candidate.attribute_values.size()!=baseline.attribute_values.size() ||
+            candidate.entity_attributes.size()!=baseline.entity_attributes.size()) return {};
         for (usize i=0;i<candidate.functions.size();++i) {
-            const auto& before=old.program.functions[i]; const auto& after=candidate.functions[i];
+            const auto& before=baseline.functions[i]; const auto& after=candidate.functions[i];
             if (!same_interface(before,after)) return {};
             if (std::find(rebuilt.begin(),rebuilt.end(),after.id)==rebuilt.end() && !same_body(before,after)) return {};
         }
         for (usize i=0;i<candidate.named_storage.size();++i) {
-            const auto& a=candidate.named_storage[i]; const auto& b=old.program.named_storage[i];
+            const auto& a=candidate.named_storage[i]; const auto& b=baseline.named_storage[i];
             if (a.name!=b.name || a.import_library!=b.import_library || a.dynamic_import!=b.dynamic_import ||
                 a.native_symbol!=b.native_symbol || a.external!=b.external) return {};
         }
         for (usize i=0;i<candidate.attribute_values.size();++i) {
-            const auto& a=candidate.attribute_values[i]; const auto& b=old.program.attribute_values[i];
+            const auto& a=candidate.attribute_values[i]; const auto& b=baseline.attribute_values[i];
             if (a.kind!=b.kind || a.type!=b.type || a.content!=b.content) return {};
         }
         for (usize i=0;i<candidate.entity_attributes.size();++i) {
-            const auto& a=candidate.entity_attributes[i]; const auto& b=old.program.entity_attributes[i];
+            const auto& a=candidate.entity_attributes[i]; const auto& b=baseline.entity_attributes[i];
             if (a.entity!=b.entity || a.key!=b.key || a.value!=b.value || !span_equal(a.span,b.span)) return {};
         }
         // No other query's published product or dependency set was changed.
         // Keep the original reusable semantic maps, updating only body IR.
-        return Result{std::move(candidate),std::move(instances),old.state,bodies_count-rebuilt.size(),rebuilt.size()};
+        return Result{std::move(candidate),std::move(instances),state,bodies_count-rebuilt.size(),rebuilt.size(),std::move(rebuilt)};
     }
 
     // Retention is bounded across targets. Commit only from a successfully
     // validated, uncancelled pass. Input snapshots remain immutable.
-    void publish(std::shared_ptr<IdentifierTable> names, const intermediate::Program& program,
-        const Instantiator& instances, std::shared_ptr<const ReplayState> state,
+    struct Retention { usize bytes{}; bool stored{}; };
+    Retention publish(std::shared_ptr<IdentifierTable> names, intermediate::Program&& program,
+        Instantiator&& instances, std::shared_ptr<const ReplayState> state,
         const Context& context, const frontend::SourceFileTable& sources, const DocumentStore::Capture& inputs) {
-        if (!state) return;
+        if (!state) return {};
         std::vector<Source> files;
         usize charge=0;
         for (const auto& file:sources.all()) {
@@ -310,15 +380,16 @@ public:
         charge+=program.classes.size()*sizeof(Class)+instances.requests().size()*sizeof(intermediate::instantiation::InstanceRequest);
         // Reserve headroom for maps, vectors, template argument identities and
         // retained symbol storage rather than treating raw IR bytes as total.
-        if (charge>project_limit/2) { clear(); return; }
+        if (charge>project_limit/2) { clear(); return {charge*2,false}; }
         charge*=2;
         clear();
         const auto prior=retained.fetch_add(charge,std::memory_order_relaxed);
-        if (prior+charge>aggregate_limit) { retained.fetch_sub(charge,std::memory_order_relaxed); return; }
+        if (prior+charge>aggregate_limit) { retained.fetch_sub(charge,std::memory_order_relaxed); return {charge,false}; }
         try {
-            last=std::make_shared<const Snapshot>(std::move(names),program,instances,std::move(state),
+            last=std::make_shared<const Snapshot>(std::move(names),std::move(program),std::move(instances),std::move(state),
                 bodies(context,sources),std::move(files),inputs,charge);
-        } catch (...) { retained.fetch_sub(charge,std::memory_order_relaxed); }
+        } catch (...) { retained.fetch_sub(charge,std::memory_order_relaxed); return {charge,false}; }
+        return {charge,true};
     }
 };
 

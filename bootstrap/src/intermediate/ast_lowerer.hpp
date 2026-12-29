@@ -55,6 +55,7 @@ public:
     // Owned, pointer-free query products. Source/AST arenas are revision-local.
     struct ReplayState;
     std::shared_ptr<const ReplayState> capture_replay() const;
+    static std::shared_ptr<const ReplayState> rebase_replay(const ReplayState& previous,const SourceRebase& translation);
     bool replay_bodies(const ReplayState& previous, std::span<const usize> dirty_declarations,
         std::stop_token stop, std::vector<Function::ID>& rebuilt);
 
