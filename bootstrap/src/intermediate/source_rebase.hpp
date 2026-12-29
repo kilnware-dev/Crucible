@@ -16,6 +16,14 @@ struct SourceRebase {
     };
     std::unordered_map<frontend::SourceFile::ID,std::vector<Edit>,frontend::SourceFile::ID::Hash> edits;
 
+    bool shifts(frontend::SourceFile::ID file) const {
+        const auto found=edits.find(file);
+        if (found==edits.end()) return false;
+        return std::any_of(found->second.begin(),found->second.end(),[](const auto& edit) {
+            return edit.old_begin!=edit.new_begin || edit.old_end!=edit.new_end;
+        });
+    }
+
     bool point(frontend::SourceFile::ID file, usize& offset) const {
         if (!file) return true;
         const auto found=edits.find(file);
