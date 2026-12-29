@@ -7,15 +7,16 @@ namespace llvm { class LLVMContext; class Module; class TargetMachine; }
 
 namespace backend {
 
-// Private, per-target resident state. Exact canonical unit bytes are the
-// authority; native products (and bounded canonical LLVM contexts) never
-// escape this owner. The workspace serializes access to a target cache.
+// Private, per-target resident state. Exact projected IR records (with
+// full canonical bitcode as a conservative fallback) and native products
+// never escape this owner. The workspace serializes access to a target cache.
 class NativeBuildCache {
 public:
     NativeBuildCache();
     ~NativeBuildCache();
     NativeBuildCache(const NativeBuildCache&) = delete;
     NativeBuildCache& operator=(const NativeBuildCache&) = delete;
+    std::size_t last_materialized_units() const;
 private:
     struct Impl;
     std::unique_ptr<Impl> impl;

@@ -1,5 +1,6 @@
 #include "backend/llvm/native_cache.hpp"
 #include "backend/llvm/native_units.hpp"
+#include "backend/llvm/native_projection.hpp"
 #include "backend/llvm/native_emit.hpp"
 
 #include <llvm/ADT/SmallVector.h>
@@ -166,82 +167,104 @@ std::string target_key(const llvm::Module& module, const llvm::TargetMachine& ma
 
 struct NativeBuildCache::Impl {
     struct Unit {
-        std::string bitcode;
+        UnitBytes bitcode;
         UnitBytes object;
-        // Module must be destroyed before its context (reverse member order).
-        std::shared_ptr<llvm::LLVMContext> context;
-        std::shared_ptr<llvm::Module> canonical;
+        std::vector<NativeUnitRecord> records;
     };
     std::map<std::string, Unit> units;
     std::string target;
-    std::size_t bytes{};
+    std::optional<NativeProjection> projection;
+    std::size_t bytes{}, last_materialized{};
     static constexpr std::size_t byte_limit = 192 * 1024 * 1024;
-    static constexpr std::size_t context_limit = 4;
 };
 
 NativeBuildCache::NativeBuildCache() : impl(std::make_unique<Impl>()) {}
 NativeBuildCache::~NativeBuildCache() = default;
+std::size_t NativeBuildCache::last_materialized_units() const { return impl->last_materialized; }
 
 core::Result<bool> emit_native_units(NativeBuildCache& cache, llvm::Module& canonical,
     std::shared_ptr<llvm::LLVMContext> context, llvm::TargetMachine& machine,
     const std::filesystem::path& archive, CompilationTimings& timings, std::stop_token stop) {
+    (void)context;
     const auto partition_start = Clock::now();
-    auto parts = partition_native_units(canonical, stop);
-    timings.native_partition = Clock::now() - partition_start;
+    auto plan = plan_native_units(canonical, stop);
     if (stop.stop_requested()) return std::unexpected(failure("compilation cancelled"));
-    if (!parts || parts->empty()) return false;
+    if (!plan || plan->units.empty()) return false;
 
     auto& state = *cache.impl;
     auto target = target_key(canonical, machine);
     if (state.target != target) {
-        state.units.clear(); state.bytes = 0; state.target = std::move(target);
+        state.units.clear(); state.projection.reset(); state.bytes = 0; state.target = std::move(target);
     }
+    auto projection = project_native_records(*plan->canonical,
+        state.projection ? &*state.projection : nullptr, stop);
+    if (stop.stop_requested()) return std::unexpected(failure("compilation cancelled"));
+    const bool comparable = projection && state.projection &&
+        projection->context == state.projection->context;
+
     using Unit = NativeBuildCache::Impl::Unit;
-    struct Planned { std::string key; Unit unit; };
+    struct Planned {
+        std::string key;
+        Unit unit;
+        std::unique_ptr<llvm::Module> dirty;
+    };
     std::vector<Planned> planned;
-    planned.reserve(parts->size());
+    planned.reserve(plan->units.size());
     std::vector<std::size_t> dirty_indices;
     std::set<std::string> identities;
-    std::set<const llvm::LLVMContext*> contexts{context.get()};
-    // Each unit key covers exact canonical IR, all transitive selected leaf
-    // imports and declarations, layout, linkage, calling conventions/attrs.
-    // We compare bytes, rather than relying on a hash with collision risk.
-    for (auto& part : *parts) {
+    std::size_t materialized = 0;
+    for (const auto& description : plan->units) {
         if (stop.stop_requested()) return std::unexpected(failure("compilation cancelled"));
-        auto key = part->getModuleIdentifier();
+        auto key = description.identifier;
         if (!identities.insert(key).second) return std::unexpected(failure("duplicate native unit identity"));
-        if (llvm::verifyModule(*part, &llvm::errs())) return std::unexpected(failure("invalid canonical native unit"));
-        auto bytes = canonical_bytes(*part);
-        ++timings.native_units_total;
         Unit unit;
+        if (projection) {
+            for (const auto* global : description.ordered) {
+                auto record = projection->symbols.find(global->getName().str());
+                if (record == projection->symbols.end()) return false;
+                const auto role = description.imports.contains(global) ? NativeRecordRole::imported :
+                    description.definitions.contains(global) ? NativeRecordRole::definition :
+                    NativeRecordRole::declaration;
+                unit.records.push_back({role, role == NativeRecordRole::declaration ?
+                    record->second.prototype : record->second.definition});
+            }
+        }
+        ++timings.native_units_total;
         auto old = state.units.find(key);
-        if (old != state.units.end() && old->second.bitcode == bytes && old->second.object) {
-            unit.bitcode = std::move(bytes);
+        if (comparable && old != state.units.end() && old->second.object && !unit.records.empty() &&
+            unit.records == old->second.records) {
+            // Complete projected IR equality was established during one
+            // module traversal, including selected imported bodies. No LLVM
+            // shard, verifier, or bitcode encoder is touched on this hit.
+            unit.bitcode = old->second.bitcode;
             unit.object = old->second.object;
             ++timings.native_units_reused;
-            // Do not grow LLVMContext generations without bound: a hit can
-            // adopt the new equivalent verified canonical IR when needed.
-            if (old->second.canonical && (contexts.contains(old->second.context.get()) ||
-                contexts.size() < NativeBuildCache::Impl::context_limit)) {
-                contexts.insert(old->second.context.get());
-                unit.context = old->second.context;
-                unit.canonical = old->second.canonical;
-            }
+            planned.push_back({std::move(key), std::move(unit), nullptr});
+            continue;
+        }
+
+        ++materialized;
+        auto part = description.clone(*plan->canonical);
+        if (!part || llvm::verifyModule(*part)) return false;
+        unit.bitcode = std::make_shared<const std::string>(canonical_bytes(*part));
+        // Keep exact bitcode equality as an additional conservative hit path
+        // when a context/record change affected more units than necessary or
+        // the projection encountered an unsupported IR form.
+        if (old != state.units.end() && old->second.bitcode && *old->second.bitcode == *unit.bitcode && old->second.object) {
+            unit.object = old->second.object;
+            ++timings.native_units_reused;
+            part.reset();
         } else {
-            unit.bitcode = std::move(bytes);
             dirty_indices.push_back(planned.size());
         }
-        if (!unit.canonical) {
-            unit.context = context;
-            unit.canonical = std::move(part);
-        }
-        planned.push_back({std::move(key), std::move(unit)});
+        planned.push_back({std::move(key), std::move(unit), std::move(part)});
     }
+    timings.native_partition = Clock::now() - partition_start;
     std::vector<DirtyUnit> dirty;
     dirty.reserve(dirty_indices.size());
     for (const auto index : dirty_indices) {
-        const auto& plan = planned[index];
-        dirty.push_back({plan.unit.canonical.get(), plan.unit.bitcode, plan.key});
+        const auto& item = planned[index];
+        dirty.push_back({item.dirty.get(), *item.unit.bitcode, item.key});
     }
     auto generated = emit_dirty_units(dirty, machine, timings, stop);
     if (!generated) return std::unexpected(generated.error());
@@ -267,7 +290,7 @@ core::Result<bool> emit_native_units(NativeBuildCache& cache, llvm::Module& cano
         member.Buf = llvm::MemoryBuffer::getMemBuffer(*unit.object, member_name, false);
         member.MemberName = member.Buf->getBufferIdentifier();
         members.push_back(std::move(member));
-        const auto size = unit.bitcode.size() + unit.object->size();
+        const auto size = unit.bitcode->size() + unit.object->size();
         if (size <= NativeBuildCache::Impl::byte_limit - next_bytes) {
             next_bytes += size;
             next.emplace(std::move(plan.key), std::move(unit));
@@ -281,7 +304,9 @@ core::Result<bool> emit_native_units(NativeBuildCache& cache, llvm::Module& cano
     if (error) return std::unexpected(failure("could not package native units: " + llvm::toString(std::move(error))));
     if (stop.stop_requested()) return std::unexpected(failure("compilation cancelled"));
     state.units = std::move(next);
+    state.projection = std::move(projection);
     state.bytes = next_bytes;
+    state.last_materialized = materialized;
     return true;
 }
 

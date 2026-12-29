@@ -1,4 +1,6 @@
 #include "backend/llvm/native_units.hpp"
+#include "backend/llvm/native_projection.hpp"
+#include "backend/llvm/native_cache.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <llvm/AsmParser/Parser.h>
@@ -188,4 +190,60 @@ TEST_CASE("Direct native unit extraction falls back on unhandled metadata and fu
     canonical->getFunction("leaf")->setPrefixData(llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 0));
     REQUIRE_FALSE(backend::partition_native_units(*canonical));
     REQUIRE(canonical->getFunction("leaf")->hasPrefixData());
+}
+
+TEST_CASE("Projected native records retain actual imports, prototype changes, and deletion",
+    "[backend][native_units]") {
+    llvm::LLVMContext context;
+    auto module = unit_fixture(context);
+    auto before = backend::plan_native_units(*module);
+    REQUIRE(before);
+    auto projection = backend::project_native_records(*before->canonical, nullptr);
+    REQUIRE(projection);
+    const auto original = projection->symbols;
+
+    auto* unrelated = llvm::cast<llvm::ReturnInst>(module->getFunction("other")->getEntryBlock().getTerminator());
+    unrelated->setOperand(0, llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 9));
+    auto after = backend::plan_native_units(*module);
+    REQUIRE(after);
+    auto changed = backend::project_native_records(*after->canonical, &*projection);
+    REQUIRE(changed);
+    REQUIRE(changed->context == projection->context);
+    REQUIRE(changed->symbols.at("other").definition != original.at("other").definition);
+    REQUIRE(changed->symbols.at("other").prototype == original.at("other").prototype);
+    REQUIRE(changed->symbols.at("leaf").definition == original.at("leaf").definition);
+    REQUIRE(changed->symbols.at("caller").definition == original.at("caller").definition);
+
+    auto& add = module->getFunction("leaf")->getEntryBlock().front();
+    add.setOperand(1, llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 8));
+    auto leaf_plan = backend::plan_native_units(*module);
+    REQUIRE(leaf_plan);
+    auto leaf_changed = backend::project_native_records(*leaf_plan->canonical, &*changed);
+    REQUIRE(leaf_changed);
+    REQUIRE(leaf_changed->symbols.at("leaf").definition != changed->symbols.at("leaf").definition);
+    REQUIRE(leaf_changed->symbols.at("leaf").prototype == changed->symbols.at("leaf").prototype);
+    REQUIRE(leaf_changed->symbols.at("caller").definition == changed->symbols.at("caller").definition);
+    REQUIRE(std::any_of(leaf_plan->units.begin(), leaf_plan->units.end(), [&](const auto& unit) {
+        return unit.imports.contains(leaf_plan->canonical->getFunction("leaf"));
+    }));
+
+    // A changed calling convention cannot be treated as an unchanged prototype.
+    module->getFunction("other")->setCallingConv(llvm::CallingConv::Fast);
+    auto signature_plan = backend::plan_native_units(*module);
+    REQUIRE(signature_plan);
+    auto signature = backend::project_native_records(*signature_plan->canonical, &*leaf_changed);
+    REQUIRE(signature);
+    REQUIRE(signature->symbols.at("other").prototype != leaf_changed->symbols.at("other").prototype);
+
+    module->getFunction("other")->eraseFromParent();
+    auto deletion_plan = backend::plan_native_units(*module);
+    REQUIRE(deletion_plan);
+    auto deletion = backend::project_native_records(*deletion_plan->canonical, &*signature);
+    REQUIRE(deletion);
+    REQUIRE_FALSE(deletion->symbols.contains("other"));
+
+    std::stop_source cancelled;
+    cancelled.request_stop();
+    REQUIRE_FALSE(backend::project_native_records(*deletion_plan->canonical, &*deletion, cancelled.get_token()));
+    REQUIRE_FALSE(backend::plan_native_units(*module, cancelled.get_token()));
 }

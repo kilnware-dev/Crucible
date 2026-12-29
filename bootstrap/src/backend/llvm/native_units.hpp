@@ -179,7 +179,26 @@ inline std::unique_ptr<llvm::Module> clone_native_unit(const llvm::Module& canon
     return unit;
 }
 
-inline std::optional<std::vector<std::unique_ptr<llvm::Module>>> partition_native_units(
+// A revision carries its native dependency graph separately from the units
+// themselves. Materialize only units whose definitions/prototypes changed.
+struct NativeUnitDescription {
+    using Global = const llvm::GlobalValue*;
+    std::string identifier;
+    std::vector<Global> ordered;
+    std::unordered_set<Global> definitions;
+    std::unordered_set<Global> imports;
+
+    std::unique_ptr<llvm::Module> clone(const llvm::Module& canonical) const {
+        return clone_native_unit(canonical, identifier, ordered, definitions, imports);
+    }
+};
+
+struct NativeUnitPlan {
+    std::unique_ptr<llvm::Module> canonical;
+    std::vector<NativeUnitDescription> units;
+};
+
+inline std::optional<NativeUnitPlan> plan_native_units(
     llvm::Module& module, std::stop_token stop = {}) {
     // This partitioner is exclusively for the host executable link. Strong
     // definitions in a main ELF or PE executable bind locally; DLL imports,
@@ -286,7 +305,7 @@ inline std::optional<std::vector<std::unique_ptr<llvm::Module>>> partition_nativ
 
     std::array<std::unordered_set<Global>, native_unit_bucket_count> owned;
     for (const auto& [global, bucket] : owners) owned[bucket].insert(global);
-    std::vector<std::unique_ptr<llvm::Module>> parts;
+    std::vector<NativeUnitDescription> parts;
     for (unsigned bucket = 0; bucket < native_unit_bucket_count; ++bucket) {
         if (stop.stop_requested()) return std::nullopt;
         if (owned[bucket].empty()) continue;
@@ -304,14 +323,26 @@ inline std::optional<std::vector<std::unique_ptr<llvm::Module>>> partition_nativ
         std::sort(ordered.begin(), ordered.end(), [&](Global a, Global b) {
             return canonical_order.at(a) < canonical_order.at(b);
         });
-        auto unit = clone_native_unit(*canonical,
-            module.getModuleIdentifier() + ".unit." + std::to_string(bucket),
-            ordered, definitions, imports[bucket]);
-        // Never allow an apparently successful partition with invalid IR.
-        if (!unit || llvm::verifyModule(*unit)) return std::nullopt;
-        parts.push_back(std::move(unit));
+        parts.push_back({module.getModuleIdentifier() + ".unit." + std::to_string(bucket),
+            std::move(ordered), std::move(definitions), std::move(imports[bucket])});
     }
     if (parts.empty()) return std::nullopt;
+    return NativeUnitPlan{std::move(canonical), std::move(parts)};
+}
+
+// The complete-materialization interface remains available for baseline
+// equivalence proofs and clients that need all canonical units.
+inline std::optional<std::vector<std::unique_ptr<llvm::Module>>> partition_native_units(
+    llvm::Module& module, std::stop_token stop = {}) {
+    auto plan = plan_native_units(module, stop);
+    if (!plan) return std::nullopt;
+    std::vector<std::unique_ptr<llvm::Module>> parts;
+    for (const auto& unit : plan->units) {
+        if (stop.stop_requested()) return std::nullopt;
+        auto materialized = unit.clone(*plan->canonical);
+        if (!materialized || llvm::verifyModule(*materialized)) return std::nullopt;
+        parts.push_back(std::move(materialized));
+    }
     return parts;
 }
 
