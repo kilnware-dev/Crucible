@@ -1,4 +1,5 @@
 """Conservative source-file native fragments with actual O0 debug metadata."""
+import hashlib
 import pathlib
 import re
 import sys
@@ -17,11 +18,19 @@ with tempfile.TemporaryDirectory(prefix="crucible-native-debug-retained-") as di
         '    optimization: O0\n    debug: true\n    tests: false\ntargets:\n  app:\n'
         '    type: executable\n    entry: main.cb\n'
     )
-    source = root / "helper.cb"
+    # Select a different physical debug bucket deterministically even when
+    # the temporary directory changes between platforms/runs.
+    directories = {str(root), str(root.resolve()), root.as_posix(), root.resolve().as_posix()}
+    def bucket(directory, name):
+        return hashlib.sha256(f"debug-file:{directory}/{name}".encode()).digest()[0] % 128
+    name = next(f"helper{i}.cb" for i in range(128)
+                if all(bucket(directory, f"helper{i}.cb") != bucket(directory, "main.cb")
+                       for directory in directories))
+    source = root / name
     source.write_text('export fn helper(i32 input) -> i32 {\n'
                       '    i32 doubled = input * 2;\n    return doubled + 3;\n}\n')
     (root / "main.cb").write_text(
-        'include "helper.cb";\nimport "helper.cb";\n'
+        f'include "{name}";\nimport "{name}";\n'
         'fn main(i32 argc, char** argv) -> i32 {\n'
         '    i32 original = argc + 4;\n    i32 value = helper(original);\n'
         '    return value;\n}\n')
