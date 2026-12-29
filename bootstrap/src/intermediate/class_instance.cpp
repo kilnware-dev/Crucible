@@ -50,10 +50,17 @@ core::Result<void> ClassInstance::lower(ast_lowerer& lowerer, InstanceRequest::I
 
     const Class::ID class_id = lowerer.ensure_class_slot(request);
     auto& slot = lowerer.program.classes.at(class_id.index());
-    if (slot.layout_complete) return {};
+    auto& layouts = lowerer.instance_to_class.layout_dependencies;
+    if (layouts.size() <= request.index()) layouts.resize(request.index() + 1);
+    auto& dependencies = layouts[request.index()];
+    if (slot.layout_complete) {
+        lowerer.instantiator.observe_dependencies(dependencies);
+        return {};
+    }
     if (slot.layout_resolving)
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, declaration.span,
             "circular class layout dependency"});
+    auto capture = lowerer.instantiator.capture_dependencies(dependencies);
     slot.layout_resolving = true;
     // Layout completion can change the set of available semantic members.
     // Do not reuse concepts observed while the layout is only partly formed.

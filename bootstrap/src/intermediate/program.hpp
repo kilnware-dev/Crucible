@@ -21,6 +21,10 @@ class ast_lowerer;
 
 struct ClassInstanceSlots {
     std::vector<Class::ID> ids;
+    std::vector<instantiation::InstanceRequest::ID> requests;
+    // Layouts are lazy semantic queries. Keep their dependency witnesses in
+    // stable storage while recursively forming other classes.
+    std::deque<std::vector<instantiation::InstanceRequest::ID>> layout_dependencies;
 };
 
 struct ClassInstance {
