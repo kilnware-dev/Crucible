@@ -99,3 +99,72 @@ namespace std {
         deleter_t deleter;
     }
 }
+
+namespace std {
+    // Native handles opt into ownership through a specialization provided by
+    // their library. The primary is intentionally incomplete.
+    export template<typename value_t>
+    class handle;
+
+    export template<typename value_t>
+    concept is_handle {
+        typename handle<value_t>::failure;
+    }
+
+    // A native handle already designates its resource. No allocation of a
+    // second pointer object and no per-owner deleter are needed.
+    export template<typename value_t> requires is_handle<value_t>
+    class unique<value_t, default_deleter<value_t>> {
+      public:
+        fn unique() {}
+        fn unique(value_t value) : this.value = value {}
+        delete fn unique(unique& other);
+
+        template<typename... argument_t>
+        fn make(argument_t... arguments) -> unique<value_t> | handle<value_t>::failure {
+            value_t result = handle<value_t>::create(arguments...) ?? {
+                case value_t item: yield item;
+                default failure: return $failure;
+            };
+            return unique<value_t>(result);
+        }
+
+        fn ~unique() {
+            @this.reset() ?? {
+                case void: yield;
+                default: yield;
+            };
+        }
+
+        fn get(this) -> value_t {
+            return this.value;
+        }
+
+        fn release(mut this) -> value_t {
+            value_t result = this.value;
+            this.value = nullptr;
+            return result;
+        }
+
+        fn reset(mut this) -> void | handle<value_t>::failure {
+            if (this.value == nullptr) { return; }
+            handle<value_t>::destroy(this.value) ?? {
+                case void: yield;
+                default failure: return $failure;
+            };
+            this.value = nullptr;
+        }
+
+        fn reset(mut this, value_t value) -> void | handle<value_t>::failure {
+            if (this.value == value) { return; }
+            @this.reset() ?? {
+                case void: yield;
+                default failure: return $failure;
+            };
+            this.value = value;
+        }
+
+      private:
+        value_t value;
+    }
+}
