@@ -80,7 +80,9 @@ core::Result<planned_function> ast_builder::build_state::parse_function(syntax_n
     const auto declaration_span = span_of(function_node);
     const bool leading_delete = tree.get(function_node).kind == syntax_kind::deleted_function &&
         tree.children(function_node).front().value.terminal == Token::Kind::kw_delete;
-    if (leading_delete) function_node = tree.children(function_node).at(1).id;
+    const bool defaulted = tree.get(function_node).kind == syntax_kind::defaulted_function;
+    const bool defaulted_implicit = defaulted && tree.children(function_node).size() == 3;
+    if (leading_delete || defaulted) function_node = tree.children(function_node).back().id;
     auto children = tree.child_ids(function_node);
     const bool standalone_constraint = !children.empty() && tree.get(children.front()).kind == syntax_kind::requires_clause;
     const auto constraint_node = standalone_constraint ? children.front() : syntax_node::ID{};
@@ -99,10 +101,10 @@ core::Result<planned_function> ast_builder::build_state::parse_function(syntax_n
     const bool constructor = function_rule == syntax_kind::constructor_function;
     const bool destructor = function_rule == syntax_kind::destructor_function;
     const bool deleted = function_rule == syntax_kind::deleted_function;
-    const bool defaulted = deleted && tokens[tree.position(function.at(function.size() - 2).begin()).token_index].kind == Token::Kind::kw_default;
-    plan.deleted = leading_delete || (deleted && !defaulted);
+    plan.deleted = leading_delete || deleted;
     plan.defaulted = defaulted;
-    plan.forward_declaration = !leading_delete && (function_rule == syntax_kind::function || function_rule == syntax_kind::fallible_function ||
+    plan.implicit_constructor = defaulted_implicit;
+    plan.forward_declaration = !leading_delete && !defaulted && (function_rule == syntax_kind::function || function_rule == syntax_kind::fallible_function ||
         function_rule == syntax_kind::operator_function) && function.back().is_token();
     if (plan.forward_declaration) plan.deleted = true;
     if (constructor) {
@@ -420,11 +422,17 @@ core::Result<planned_function> ast_builder::build_state::parse_function(syntax_n
     }
 
     if (defaulted) {
-        if (!owner_class || !plan.has_receiver || !plan.receiver_mutable || plan.parameters.size() > 1)
-            return unsupported(function_node, "only a special constructor may be explicitly defaulted");
-        if (!plan.parameters.empty() && plan.parameters.front().type.reference_kind != Token::Kind::punc_dollar &&
-            plan.parameters.front().type.reference_kind != Token::Kind::punc_ampersand)
-            return unsupported(function_node, "defaulted copy or move constructor requires a reference source");
+        if (!owner_class || plan.kind != decl::Function::Kind::Constructor || plan.parameters.size() > 1)
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, declaration_span,
+                "only a special constructor may be explicitly defaulted"});
+        if (failure_node || initializer_node || (result_node && !tree.children(result_node).empty()))
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, declaration_span,
+                "defaulted constructor cannot declare a result, failure or member initializer"});
+        if (!plan.parameters.empty() && (plan.parameters.front().default_expression ||
+            (plan.parameters.front().type.reference_kind != Token::Kind::punc_dollar &&
+             plan.parameters.front().type.reference_kind != Token::Kind::punc_ampersand)))
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, declaration_span,
+                "defaulted copy or move constructor requires an exact reference source without a default argument"});
         if (plan.parameters.empty() || plan.parameters.front().type.reference_kind == Token::Kind::punc_dollar)
             plan.infer_failures = true;
         plan.body_span = plan.span;

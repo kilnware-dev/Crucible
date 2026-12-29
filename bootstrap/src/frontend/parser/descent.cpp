@@ -921,7 +921,9 @@ class descent {
         p.push_back(operands);
         p.push_back(take(K::punc_rparen));
         if (member && !declaration_only && peek() == K::punc_equal) {
-            p.push_back(take(K::punc_equal)); p.push_back(take(peek() == K::kw_default?K::kw_default:K::kw_delete)); p.push_back(take(K::punc_semicolon)); return make(L::deleted_function, p);
+            p.push_back(take(K::punc_equal));
+            if (peek() == K::kw_default) fail({}, "use leading 'default fn' to default a constructor");
+            p.push_back(take(K::kw_delete)); p.push_back(take(K::punc_semicolon)); return make(L::deleted_function, p);
         }
         if (declaration_only && peek() == K::punc_colon) fail({K::punc_semicolon});
         if (member && peek() == K::punc_exclamation) {
@@ -963,6 +965,12 @@ class descent {
         if (peek() == K::kw_template) head = template_head();
         else if (peek() == K::kw_requires) head = requires_clause();
         return make(L::deleted_function, {deletion, function(head, member, true)});
+    }
+    ID defaulted_declaration() {
+        std::vector<ID> parts{take(K::kw_default)};
+        if (peek() == K::kw_implicit) parts.push_back(take(K::kw_implicit));
+        parts.push_back(function({}, true, true));
+        return make(L::defaulted_function, parts);
     }
     ID condition(bool constraint, int level = 2) {
         nesting guard(*this);
@@ -1089,6 +1097,7 @@ class descent {
         }
         if (peek() == K::kw_shared) return make(L::class_field, {take(K::kw_shared), variable()});
         if (peek() == K::kw_delete) return make(L::class_field, {deleted_declaration(true)});
+        if (peek() == K::kw_default) return make(L::class_field, {defaulted_declaration()});
         if (peek() == K::kw_implicit) return make(L::class_field, {take(K::kw_implicit), function({}, true)});
         if (peek() == K::kw_virtual || (peek() == K::identifier && ahead() == K::kw_fn &&
             tokens.identifier_table().find(tokens[cursor].text) == "override"))

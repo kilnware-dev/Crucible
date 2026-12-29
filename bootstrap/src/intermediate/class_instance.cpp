@@ -103,14 +103,34 @@ core::Result<void> ClassInstance::lower(ast_lowerer& lowerer, InstanceRequest::I
         const auto& method = lowerer.function(id);
         if (!method.defaulted || method.kind != frontend::ast::decl::Function::Kind::Constructor) continue;
         const auto& args = lowerer.context.parameter_lists.at(method.parameters.index()).types;
-        if (args.empty()) continue;
-        auto source = lowerer.resolve_type(args.front(),
-            TypeSubstitution{queued.key.template_arguments, template_parameters, declaration.id}, method.span);
-        if (!source) return std::unexpected(source.error());
-        if (source->class_type != class_id || source->pointer_depth != 1 ||
-            (source->reference_access != 1 && source->reference_access != 3))
-            return std::unexpected(core::Error {core::ErrorCode::SemanticError, method.span,
-                "defaulted special constructor requires an exact-type const or temporary reference"});
+        const TypeSubstitution substitution{queued.key.template_arguments, template_parameters, declaration.id};
+        std::optional<Type> source;
+        if (!args.empty()) {
+            auto resolved = lowerer.resolve_type(args.front(), substitution, method.span);
+            if (!resolved) return std::unexpected(resolved.error());
+            source = *resolved;
+            if (source->class_type != class_id || source->pointer_depth != 1 ||
+                (source->reference_access != 1 && source->reference_access != 3))
+                return std::unexpected(core::Error {core::ErrorCode::SemanticError, method.span,
+                    "defaulted special constructor requires an exact-type const or temporary reference"});
+        }
+        for (auto other_id : declaration.methods) {
+            if (other_id == id) continue;
+            const auto& other = lowerer.function(other_id);
+            if (other.kind != frontend::ast::decl::Function::Kind::Constructor ||
+                !lowerer.context.template_parameter_lists.at(other.template_parameters.index()).parameters.empty()) continue;
+            const auto& other_args = lowerer.context.parameter_lists.at(other.parameters.index()).types;
+            if (other_args.size() != args.size()) continue;
+            if (source) {
+                auto other_type = lowerer.resolve_type(other_args.front(), substitution, other.span);
+                if (!other_type) return std::unexpected(other_type.error());
+                if (*other_type != *source) continue;
+            }
+            core::Error error{core::ErrorCode::SemanticError, method.span,
+                "defaulted constructor shall not be redeclared"};
+            error.add_label(other.span, "matching constructor declaration");
+            return std::unexpected(std::move(error));
+        }
     }
 
     for (const frontend::ast::decl::Class::Field& field : declaration.fields) {

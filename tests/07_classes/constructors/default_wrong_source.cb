@@ -1,0 +1,3 @@
+class Other {}
+class Value { default fn Value(Other& source); }
+fn main(i32 argc, char** argv) -> i32 { return 0; }

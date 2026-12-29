@@ -4,7 +4,7 @@ namespace witness_constructor_explicit_default {
     class Item {
         i32 n;
         fn Item(i32 n) { this.n = n; }
-        fn Item() = default;
+        default fn Item();
     }
     fn witness(i32 argc, char** argv) -> i32 {
         Item value;
@@ -61,7 +61,7 @@ namespace witness_custom_implicit_copy {
     mut i32 destroyed = 0;
     class Value {
         i32 n;
-        fn Value() = default;
+        default fn Value();
         implicit fn Value(Value& source) { this.n = source.n + 1; }
         fn ~Value() { destroyed = destroyed + 1; }
     }
@@ -81,8 +81,8 @@ namespace witness_custom_implicit_copy {
 namespace witness_defaulted_copy {
     class Value {
         i32 n;
-        fn Value() = default;
-        fn Value(Value& source) = default;
+        default fn Value();
+        default fn Value(Value& source);
     }
     fn witness(i32 argc, char** argv) -> i32 {
         Value a;
@@ -95,8 +95,8 @@ namespace witness_defaulted_copy {
 namespace witness_defaulted_move {
     class Value {
         i32 n;
-        fn Value() = default;
-        fn Value(Value$ source) = default;
+        default fn Value();
+        default fn Value(Value$ source);
     }
     fn witness(i32 argc, char** argv) -> i32 {
         Value a;
@@ -110,8 +110,8 @@ namespace witness_defaulted_move {
 namespace witness_destructor_defaulted_copy {
     class Value {
         i32 n;
-        fn Value() = default;
-        fn Value(Value& source) = default;
+        default fn Value();
+        default fn Value(Value& source);
         fn ~Value() {}
     }
     fn witness(i32 argc, char** argv) -> i32 {

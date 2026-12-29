@@ -1,5 +1,5 @@
 class Member {
-    fn Member() = default;
+    default fn Member();
     delete fn Member(Member& source);
 }
 class Owner { Member member; }

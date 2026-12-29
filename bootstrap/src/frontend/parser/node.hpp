@@ -129,6 +129,7 @@ enum class syntax_kind : u08 {
     meta_literal_declaration,
     literal_invocation,
     meta_intrinsic,
+    defaulted_function,
 };
 
 struct syntax_node {

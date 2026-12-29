@@ -57,3 +57,33 @@ reject = { code = "CAT1006", message = "mutable argument requires a mutable desi
 proofs = ["default-with-copy-move", "default-subobject-construction", "default-argument-construction", "constructor-initializes-destination", "generated-copy-value", "generated-move-value", "destructor-mutable-receiver"]
 source = "proof_smoke.cb"
 run = { exit = 0 }
+
+[default_implicit_copy]
+proofs = ["implicit-user-copy-use", "defaulted-copy-owner-opt-in"]
+source = "default_implicit_copy.cb"
+run = { exit = 0 }
+
+[default_legacy_syntax]
+proofs = ["default-subobject-construction"]
+source = "default_legacy_syntax.cb"
+reject = { code = "CAT1001", message = "use leading 'default fn' to default a constructor" }
+
+[default_failure_declaration]
+proofs = ["default-subobject-construction"]
+source = "default_failure_declaration.cb"
+reject = { code = "CAT1006", message = "defaulted constructor cannot declare a result, failure or member initializer" }
+
+[default_nonspecial_function]
+proofs = ["default-subobject-construction"]
+source = "default_nonspecial_function.cb"
+reject = { code = "CAT1006", message = "only a special constructor may be explicitly defaulted" }
+
+[default_duplicate_constructor]
+proofs = ["default-subobject-construction"]
+source = "default_duplicate_constructor.cb"
+reject = { code = "CAT1006", message = "defaulted constructor shall not be redeclared" }
+
+[default_wrong_source]
+proofs = ["defaulted-copy-owner-opt-in"]
+source = "default_wrong_source.cb"
+reject = { code = "CAT1006", message = "defaulted special constructor requires an exact-type const or temporary reference" }
