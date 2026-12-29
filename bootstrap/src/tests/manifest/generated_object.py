@@ -34,7 +34,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-generated-object-") as tempora
     main = root / "main.cb"
     main.write_text('include "payload.blob"; import "payload.blob"; '
                     'fn main(i32 argc, char** argv) -> i32 { '
-                    'if (bytes[1] != 0 || bytes[2] != 255 || layout_value() != 19) return 99; '
+                    'if (bytes[1] != 0 || bytes[2] != 255 || layout_value() != 19) { return 99; } '
                     'return (i32)bytes[0]; }', encoding="utf-8")
     payload = root / "payload.blob"
     payload.write_text("7")
@@ -74,7 +74,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-generated-object-") as tempora
                               'fn answer() -> i32 { return 7; } }', encoding="utf-8")
     (root / "private_wrapper.cb").write_text(
         'include "payload.blob"; import "payload.blob"; '
-        'export fn actual() -> i32 { if (bytes[1] != 0 || bytes[2] != 255 || layout_value() != 19) return 99; '
+        'export fn actual() -> i32 { if (bytes[1] != 0 || bytes[2] != 255 || layout_value() != 19) { return 99; } '
         'return (i32)bytes[0]; } export fn first_layout() -> usize { return #sizeof(FixturePoint); }', encoding="utf-8")
     (root / "other.blob").write_text("7")
     (root / "private_other.cb").write_text(
@@ -84,7 +84,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-generated-object-") as tempora
         'include "private_wrapper.cb"; import "private_wrapper.cb"; '
         'include "private_other.cb"; import "private_other.cb"; '
         'class test_failure {} #["test"] fn embedded() -> void ! test_failure { '
-        'if (actual() != 9 || first_layout() != 9 || other_layout() != 7) raise test_failure(); }', encoding="utf-8")
+        'if (actual() != 9 || first_layout() != 9 || other_layout() != 7) { raise test_failure(); } }', encoding="utf-8")
     command(root, "check", 0, "library")
     command(root, "build", 0, "library")
     with Shell([str(compiler), "--plain", "--no-lsp", str(manifest)], cwd=root, timeout=30) as shell:
