@@ -75,11 +75,16 @@ with tempfile.TemporaryDirectory(prefix="crucible-generated-object-") as tempora
     (root / "private_wrapper.cb").write_text(
         'include "payload.blob"; import "payload.blob"; '
         'export fn actual() -> i32 { if (bytes[1] != 0 || bytes[2] != 255 || layout_value() != 19) return 99; '
-        'return (i32)bytes[0]; }', encoding="utf-8")
+        'return (i32)bytes[0]; } export fn first_layout() -> usize { return #sizeof(FixturePoint); }', encoding="utf-8")
+    (root / "other.blob").write_text("7")
+    (root / "private_other.cb").write_text(
+        'include "other.blob"; import "other.blob"; '
+        'export fn other_layout() -> usize { return #sizeof(FixturePoint); }', encoding="utf-8")
     (root / "checks.cb").write_text(
         'include "private_wrapper.cb"; import "private_wrapper.cb"; '
+        'include "private_other.cb"; import "private_other.cb"; '
         'class test_failure {} #["test"] fn embedded() -> void ! test_failure { '
-        'if (actual() != 9) raise test_failure(); }', encoding="utf-8")
+        'if (actual() != 9 || first_layout() != 9 || other_layout() != 7) raise test_failure(); }', encoding="utf-8")
     command(root, "check", 0, "library")
     command(root, "build", 0, "library")
     with Shell([str(compiler), "--plain", "--no-lsp", str(manifest)], cwd=root, timeout=30) as shell:
@@ -131,4 +136,22 @@ with tempfile.TemporaryDirectory(prefix="crucible-generated-object-") as tempora
                               encoding="utf-8")
     result = command(root, "check", 1, "library")
     assert b"public modules cannot import private generated interfaces" in result.stdout + result.stderr
-    print("PASS private shared generated archive, embedded native test, rich CBI standalone consumer, public leak rejection")
+    print("PASS private shared generated archives, distinct imported class layouts, embedded native test, rich CBI standalone consumer, public leak rejection")
+
+    # A single use site importing both distinct nominal types must not silently
+    # choose one. Ordinary repeated class definitions within a target remain
+    # an ODR error even across distinct named modules and without a reference.
+    manifest.write_text(
+        'version: "2026.12"\ninterface-generators:\n  .blob: ' +
+        json.dumps(generator.as_posix(), ensure_ascii=False) +
+        '\ntargets:\n  app:\n    type: executable\n    entry: main.cb\n', encoding="utf-8")
+    main.write_text('include "payload.blob"; import "payload.blob"; '
+                    'include "other.blob"; import "other.blob"; '
+                    'fn main(i32 argc, char** argv) -> i32 { return (i32)#sizeof(FixturePoint); }', encoding="utf-8")
+    result = command(root, "check", 1)
+    assert b"ambiguous type 'FixturePoint'" in result.stdout + result.stderr
+    main.write_text('module first { class FixturePoint {} } module second { class FixturePoint {} } '
+                    'fn main(i32 argc, char** argv) -> i32 { return 0; }', encoding="utf-8")
+    result = command(root, "check", 1)
+    assert b"multiple definitions of class 'FixturePoint'" in result.stdout + result.stderr
+    print("PASS same-name imported type ambiguity and same-target ODR rejection")

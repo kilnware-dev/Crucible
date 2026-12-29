@@ -82,7 +82,8 @@ int main(int argc, char **argv) {
     if (!cb) return 5;
     fprintf(cb, "module %s { extern \"C\" const u08[3] %s_data; "
                 "export const u08[3]& bytes = %s_data; "
-                "export fn layout_value() -> i32 { return 19; } }", identity, identity, identity);
+                "export class FixturePoint { u08[%d] storage; } "
+                "export fn layout_value() -> i32 { return 19; } }", identity, identity, identity, value ? value : 1);
     if (fclose(cb) != 0) return 5;
     return write_native_object(object, target, identity, value);
 }

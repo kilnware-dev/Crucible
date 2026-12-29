@@ -23,7 +23,15 @@ core::Result<frontend::ast::decl::Class::ID> ast_lowerer::lookup_class(
         const auto& cls = classes[i];
         if (cls.specialization || cls.name != name || !declaration_is_visible({kind,
             frontend::ast::Declaration::Index{static_cast<u32>(i + 1)}, cls.span}, span.file, span.offset)) continue;
-        result = canonical_classes.at(i);
+        const auto candidate = canonical_classes.at(i);
+        if (result && result != candidate) {
+            core::Error error{core::ErrorCode::AmbiguousSyntax, span,
+                "ambiguous type '" + std::string(sources.identifier_table().find(name)) + "'"};
+            error.add_label(classes[result.index()].span, "candidate type");
+            error.add_label(cls.span, "candidate type");
+            return std::unexpected(std::move(error));
+        }
+        result = candidate;
         definition_visible |= !cls.incomplete || cls.enum_base != frontend::Token::Kind::none;
     }
     if (!result) {

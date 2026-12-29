@@ -126,7 +126,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-type-completion-") as name:
     assert (output / "runtime.cbi").is_file(), "native dependency must have built successfully"
     assert not (output / ("app.exe" if os.name == "nt" else "app")).exists()
     (root / "app.cb").write_text('include <api>; include <runtime>; import <api>; import <runtime>; fn main(i32 argc, char** argv) -> i32 { return (i32)#sizeof(Handle); }')
-    result = run_shell([str(exe)], cwd=root, input="build app\nrun --inline app\nexit\n", capture_output=True, text=True, timeout=30)
+    result = run_shell([str(exe), "--no-lsp", "--plain"], cwd=root, input="build app\nrun --inline app\nexit\n", capture_output=True, text=True, timeout=30)
     assert result.returncode == 0 and "Process exited with code 4\n" in result.stdout, (result.stdout, result.stderr)
     print("PASS linked runtime layout requires an explicit semantic import")
 
