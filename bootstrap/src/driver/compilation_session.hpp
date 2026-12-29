@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/resident_budget.hpp"
+
 #include "backend/llvm/backend.hpp"
 #include "frontend/library/interface.hpp"
 #include "frontend/completion.hpp"
@@ -52,6 +54,7 @@ struct CompilationPhaseTimings {
     usize files_parsed{};
     usize files_reused{};
     usize ast_files_built{}, ast_files_reused{}, ast_cache_bytes{};
+    usize resident_budget_limit{}, resident_budget_used{};
     usize intermediate_passes{};
     usize semantic_bodies_reused{}, semantic_bodies_rebuilt{}, semantic_replay_fallbacks{}, semantic_cache_bytes{};
     bool semantic_cache_retained{};
@@ -167,6 +170,7 @@ struct CompileRequest {
     // Resident, target-local native cache; non-owning for this serialized pass.
     backend::NativeBuildCache* native_cache{};
     SemanticGraph* semantic_cache{};
+    core::ReclaimResident reclaim_resident;
 };
 
 struct StaticTestPlan {

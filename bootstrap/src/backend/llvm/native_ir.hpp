@@ -1,6 +1,7 @@
 #pragma once
 
 #include "backend/llvm/lowering.hpp"
+#include "core/resident_budget.hpp"
 
 #include <atomic>
 #include <memory>
@@ -21,11 +22,12 @@ struct NativeIRState {
     NativeIRState() = default;
     NativeIRState(const NativeIRState&) = delete;
     NativeIRState& operator=(const NativeIRState&) = delete;
-    ~NativeIRState() { retained.fetch_sub(charge, std::memory_order_relaxed); }
+    ~NativeIRState() { core::ResidentBudget::release(charge); }
 
-    bool reserve(const intermediate::Program& program) {
+    bool reserve(const intermediate::Program& program, const core::ReclaimResident& reclaim = {}) {
         // Conservative working-set estimate plus a periodic full refresh
         // bounds retained LLVM contexts across independent workspace targets.
+        const auto project_limit = core::ResidentBudget::limit();
         std::size_t needed = 0;
         const auto add = [&](std::size_t bytes) {
             if (bytes > project_limit - needed) return false;
@@ -50,20 +52,12 @@ struct NativeIRState {
         }
         if (needed <= charge) return true;
         const auto increase = needed - charge;
-        const auto prior = retained.fetch_add(increase, std::memory_order_relaxed);
-        if (prior + increase > aggregate_limit) {
-            retained.fetch_sub(increase, std::memory_order_relaxed);
-            return false;
-        }
+        if (!core::ResidentBudget::acquire(increase, reclaim)) return false;
         charge = needed;
         return true;
     }
 
     static constexpr std::size_t replay_limit = 64;
-private:
-    static constexpr std::size_t project_limit = 128 * 1024 * 1024;
-    static constexpr std::size_t aggregate_limit = 256 * 1024 * 1024;
-    inline static std::atomic_size_t retained{};
 };
 
 } // namespace backend

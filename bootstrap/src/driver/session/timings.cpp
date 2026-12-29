@@ -58,6 +58,10 @@ void CompilationPhaseTimings::print(std::ostream& output) const {
     output << "  native_units_materialized=" << backend.native_units_materialized
            << " native_replayed_bodies=" << backend.native_replayed_bodies
            << " native_projection_used=" << (backend.native_projection_used ? 1 : 0) << '\n';
+    output << "  native_retained_ir_bytes=" << backend.native_retained_ir_bytes
+           << " native_retained_fragment_bytes=" << backend.native_retained_fragment_bytes << '\n';
+    if (resident_budget_limit) output << "  resident_budget_used=" << resident_budget_used
+           << " resident_budget_limit=" << resident_budget_limit << '\n';
     if (!backend.native_fallback.empty()) output << "  native fallback: " << backend.native_fallback << '\n';
     if (backend.native_workers > 1) output << "  LLVM optimization/codegen times are aggregate worker durations\n";
     print_phase(output, "  output write/flush", backend.artifact_output);

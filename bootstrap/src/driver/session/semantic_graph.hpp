@@ -4,6 +4,7 @@
 #include "intermediate/source_rebase.hpp"
 #include "driver/document_store.hpp"
 #include "driver/test_runner.hpp"
+#include "core/resident_budget.hpp"
 #include "driver/session/semantic_ast.hpp"
 #include <algorithm>
 #include <atomic>
@@ -190,12 +191,10 @@ class SemanticGraph {
                  DocumentStore::Capture&& inputs, usize charge,std::vector<usize> function_charges,std::vector<NativeTest> tests):
             names(std::move(names)),program(std::move(program)),instances(std::move(instances)),state(std::move(state)),
             ast(std::move(ast)),editable(std::move(editable)),sources(std::move(sources)),inputs(std::move(inputs)),charge(charge),function_charges(std::move(function_charges)),tests(std::move(tests)) {}
-        ~Snapshot(){ retained.fetch_sub(charge, std::memory_order_relaxed); }
+        ~Snapshot() { core::ResidentBudget::release(charge); }
     };
-    inline static std::atomic<usize> retained{};
     inline static std::atomic<u64> generation_counter{};
     std::shared_ptr<const Snapshot> last;
-    static constexpr usize project_limit=256*1024*1024, aggregate_limit=384*1024*1024;
 
     static bool unchanged(const DocumentSnapshot& a,const DocumentSnapshot& b) {
         return a.origin==b.origin && a.directory_extensions==b.directory_extensions &&
@@ -423,7 +422,8 @@ public:
     Retention publish(std::shared_ptr<IdentifierTable> names, intermediate::Program&& program,
         Instantiator&& instances, std::shared_ptr<const ReplayState> state,
         const Context& context, const frontend::SourceFileTable& sources, DocumentStore::Capture&& inputs,
-        std::shared_ptr<const RetainedAST> ast = {}, Result* replay = nullptr, std::vector<NativeTest> tests = {}) {
+        std::shared_ptr<const RetainedAST> ast = {}, Result* replay = nullptr, std::vector<NativeTest> tests = {},
+        const core::ReclaimResident& reclaim = {}) {
         if (!state) return {};
         auto editable=replay?std::move(replay->editable):bodies(context,sources);
         std::vector<Source> files;
@@ -452,23 +452,27 @@ public:
         charge+=program.classes.size()*sizeof(Class)+instances.requests().size()*sizeof(intermediate::instantiation::InstanceRequest);
         // Reserve headroom for maps, vectors, template argument identities and
         // retained symbol storage rather than treating raw IR bytes as total.
-        if (charge>project_limit/2) { clear(); return {charge*2,false}; }
-        charge*=2;
-        if(ast&&ast->charge>project_limit-charge)ast.reset();
-        usize ast_bytes=ast?ast->charge:0;
-        charge+=ast_bytes;
+        const auto limit = core::ResidentBudget::limit();
+        if (charge > limit / 2) { clear(); return {charge * 2, false}; }
+        charge *= 2;
+        if (ast && ast->charge > limit - charge) ast.reset();
+        usize ast_bytes = ast ? ast->charge : 0;
+        charge += ast_bytes;
         clear();
-        auto prior=retained.fetch_add(charge,std::memory_order_relaxed);
-        if(prior+charge>aggregate_limit&&ast) {
-            retained.fetch_sub(charge,std::memory_order_relaxed);
-            charge-=ast_bytes;ast_bytes=0;ast.reset();
-            prior=retained.fetch_add(charge,std::memory_order_relaxed);
+        bool admitted = core::ResidentBudget::acquire(charge);
+        // Prefer useful semantic state to the optional AST snapshot; free an
+        // inactive target only after this target's optional tier is dropped.
+        if (!admitted && ast) {
+            charge -= ast_bytes;
+            ast_bytes = 0;
+            ast.reset();
+            admitted = core::ResidentBudget::acquire(charge);
         }
-        if (prior+charge>aggregate_limit) { retained.fetch_sub(charge,std::memory_order_relaxed); return {charge,false}; }
+        if (!admitted && !core::ResidentBudget::acquire(charge, reclaim)) return {charge, false};
         try {
             last=std::make_shared<const Snapshot>(std::move(names),std::move(program),std::move(instances),std::move(state),std::move(ast),
                 std::move(editable),std::move(files),std::move(inputs),charge,std::move(function_charges),std::move(tests));
-        } catch (...) { retained.fetch_sub(charge,std::memory_order_relaxed); return {charge,false}; }
+        } catch (...) { core::ResidentBudget::release(charge); return {charge,false}; }
         return {charge,true,ast_bytes};
     }
 };

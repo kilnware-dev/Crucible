@@ -190,6 +190,10 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
                     ? result.diagnostics : frontend::render_source_diagnostics(sources, diagnostics, structured_options);
             }
         }
+        if (request.semantic_cache || request.native_cache) {
+            phase_timings.resident_budget_limit = core::ResidentBudget::limit();
+            phase_timings.resident_budget_used = phase_timings.resident_budget_limit - core::ResidentBudget::available();
+        }
         phase_timings.total = std::chrono::steady_clock::now() - compilation_started;
         return std::move(result);
     };
@@ -633,7 +637,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     ++phase_timings.backend_passes;
     auto compiled = request.native_cache && emitter == &backend::compile
         ? backend::compile_incremental(*program, output, kind, interner, phase_timings.backend,
-            *request.native_cache, request.cancellation)
+            *request.native_cache, request.cancellation, request.reclaim_resident)
         : emitter(*program, output, kind, interner, phase_timings.backend, request.cancellation);
     if (request.cancellation.stop_requested()) return finish(CompilationStatus::cancelled);
     if (!compiled) {
@@ -673,7 +677,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         const auto& retained_context=frontend_accepted&&retained_ast?retained_ast->context:context;
         auto retention=request.semantic_cache->publish(identifiers,std::move(retained_program),
             replay ? std::move(replay->instances) : std::move(instantiator),std::move(semantic_state),
-            retained_context,sources,std::move(semantic_inputs),std::move(retained_ast),replay?&*replay:nullptr,std::move(native_tests));
+            retained_context,sources,std::move(semantic_inputs),std::move(retained_ast),replay?&*replay:nullptr,std::move(native_tests),request.reclaim_resident);
         phase_timings.ast_cache_bytes=retention.ast_bytes;
         phase_timings.semantic_cache_bytes=retention.bytes;
         phase_timings.semantic_cache_retained=retention.stored;

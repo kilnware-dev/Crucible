@@ -33,6 +33,11 @@ struct BuildCache {
     ParseCache syntax;
     std::shared_ptr<backend::NativeBuildCache> native;
     SemanticGraph semantic;
+    u64 last_used{};
+    void evict_resident() {
+        semantic.clear();
+        if (native) native->clear_resident();
+    }
 };
 struct Project {
     explicit Project(ProjectSettings settings, ArtifactEmitter emitter, std::uint64_t revision, backend::ArtifactKind kind)
@@ -87,6 +92,7 @@ class Coordinator::Impl {
     std::filesystem::path root;
     std::filesystem::path installed_provider;
     std::map<std::string, std::unique_ptr<Project>> projects;
+    u64 cache_clock{};
     std::uint64_t sequence{random_id() & 0x3fffffffffffffffULL};
     bool stopped{};
     bool automatic_builds;
@@ -230,7 +236,8 @@ class Coordinator::Impl {
         p.last_timings = result.timings; p.timings_revision = p.revision;
         p.checked = std::move(result); p.pending = false; p.saved_request = false; return true;
     }
-    bool build(Project& p, std::stop_token stop = {}, const CompilationProgress& progress = {}) {
+    bool build(Project& p, std::stop_token stop = {}, const CompilationProgress& progress = {},
+        const core::ReclaimResident& reclaim = {}) {
         // A no-change build can use the exact last successful revision.
         const bool explicit_link = p.kind == backend::ArtifactKind::executable && p.settings.linux_link.has_value();
         if (!explicit_link && !p.pending && p.checked && p.checked->status == CompilationStatus::success &&
@@ -253,7 +260,8 @@ class Coordinator::Impl {
         auto result = p.session.compile(CompileRequest{.diagnostics = diagnostic_options, .artifact = p.kind, .output = candidate,
             .cancellation = stop, .validate_intermediate = true, .lexical_caches = &p.cache->lexical,
             .parse_cache = &p.cache->syntax, .progress = progress, .run_external_tools = p.run_external_tools,
-            .native_cache = p.cache->native.get(), .semantic_cache = p.cache->native ? &p.cache->semantic : nullptr});
+            .native_cache = p.cache->native.get(), .semantic_cache = p.cache->native ? &p.cache->semantic : nullptr,
+            .reclaim_resident = reclaim});
         // Count requests that passed semantic validation, even if emission failed.
         if (result.validated || result.timings.backend_passes) ++p.artifact_requests;
         if (result.timings.lexical_cache_cleared) ++p.lexical_cache_clears;
@@ -286,6 +294,23 @@ class Coordinator::Impl {
         }
         return true;
     }
+    core::ReclaimResident cache_reclaimer(const Project& active) {
+        active.cache->last_used = ++cache_clock;
+        std::vector<std::shared_ptr<BuildCache>> inactive;
+        for (const auto& [name, project] : projects)
+            if (project->cache != active.cache) inactive.push_back(project->cache);
+        std::sort(inactive.begin(), inactive.end(), [](const auto& a, const auto& b) {
+            return a->last_used < b->last_used;
+        });
+        // The coordinator has only one native worker. The immutable list
+        // owns inactive caches even if their projects are later closed.
+        return [inactive = std::move(inactive)](usize requested) {
+            for (const auto& cache : inactive) {
+                if (core::ResidentBudget::available() >= requested) break;
+                cache->evict_resident();
+            }
+        };
+    }
     void start_job(const std::string& name, const Project& p) {
         auto work = std::make_unique<BuildJob>();
         work->target = name;
@@ -311,7 +336,7 @@ class Coordinator::Impl {
             if (overlay.kind == Overlay::Kind::deleted) snapshot.session.remove_document(path);
         }
         auto* task = work.get();
-        work->worker = std::jthread([this, task](std::stop_token stop) {
+        work->worker = std::jthread([this, task, reclaim = cache_reclaimer(p)](std::stop_token stop) {
             auto& p = *task->snapshot;
             const auto progress = [&](CompilationStage stage) {
                 task->stage.store(stage, std::memory_order_release);
@@ -319,7 +344,7 @@ class Coordinator::Impl {
             };
             try {
                 if (!p.check_only && (emitter || p.kind == backend::ArtifactKind::library_interface))
-                    task->complete_pass = build(p, stop, progress);
+                    task->complete_pass = build(p, stop, progress, reclaim);
                 else task->complete_pass = check(p, stop, progress);
             } catch (const std::exception& e) {
                 CompilationResult error; error.message = e.what();
@@ -960,7 +985,7 @@ public:
                 prepare_session(p);
                 if (command == "check") {
                     if (p.pending || !p.checked || p.checked->external_work_deferred || p.cancelled) if (!check(p, {}, progress)) dirty(p);
-                } else if (!build(p, {}, progress)) dirty(p);
+                } else if (!build(p, {}, progress, cache_reclaimer(p))) dirty(p);
             }
             // run only selects the current published artifact; it never compiles.
             return describe(m.id, p, command != "check", command == "build" && !needs_build);

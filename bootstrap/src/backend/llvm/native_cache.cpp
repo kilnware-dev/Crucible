@@ -233,7 +233,8 @@ struct NativeBuildCache::Impl {
     std::unique_ptr<NativeIRState> lowered_ir;
     NativeDependencyScan dependencies;
     u64 native_generation{};
-    std::size_t bytes{}, last_materialized{};
+    std::size_t bytes{}, last_materialized{}, charge{};
+    ~Impl() { core::ResidentBudget::release(charge); }
     static constexpr std::size_t byte_limit = 192 * 1024 * 1024;
 };
 
@@ -242,17 +243,20 @@ NativeBuildCache::~NativeBuildCache() = default;
 std::size_t NativeBuildCache::last_materialized_units() const { return impl->last_materialized; }
 std::unique_ptr<NativeIRState> NativeBuildCache::take_lowered_ir() { return std::move(impl->lowered_ir); }
 void NativeBuildCache::store_lowered_ir(std::unique_ptr<NativeIRState> ir) { impl->lowered_ir = std::move(ir); }
+void NativeBuildCache::clear_resident() { impl = std::make_unique<Impl>(); }
 
 core::Result<bool> emit_native_units(NativeBuildCache& cache, llvm::Module& canonical,
     std::shared_ptr<llvm::LLVMContext> context, llvm::TargetMachine& machine,
     const std::filesystem::path& archive, CompilationTimings& timings, std::stop_token stop,
-    bool optimize, const NativeFragmentRevision* revision, bool expand_meta_inline) {
+    bool optimize, const NativeFragmentRevision* revision, bool expand_meta_inline, const core::ReclaimResident& reclaim) {
     (void)context;
     const auto partition_start = Clock::now();
     auto& state = *cache.impl;
     auto target = target_key(canonical, machine, optimize, expand_meta_inline);
     if (state.target != target) {
         state.units.clear(); state.projection.reset(); state.dependencies.clear(); state.bytes = 0;
+        core::ResidentBudget::release(state.charge);
+        state.charge = 0;
         state.native_generation = 0; state.target = std::move(target);
     }
     const bool direct = revision && revision->exact_dirty_inputs && revision->base &&
@@ -394,12 +398,44 @@ core::Result<bool> emit_native_units(NativeBuildCache& cache, llvm::Module& cano
     timings.native_archive = Clock::now() - archiving;
     if (error) return std::unexpected(failure("could not package native units: " + llvm::toString(std::move(error))));
     if (stop.stop_requested()) return std::unexpected(failure("compilation cancelled"));
-    state.units = std::move(next);
-    state.projection = std::move(projection);
-    state.bytes = next_bytes;
+    // Account for immutable bitcode, objects, projected IR records, and
+    // graph metadata in the same resident budget as the semantic/LLVM states.
+    std::size_t charge = next_bytes;
+    if (projection) {
+        charge += projection->context.size();
+        for (const auto& [name, records] : projection->symbols) {
+            charge += sizeof(records) + name.size() + records.definition->size();
+            if (records.prototype != records.definition) charge += records.prototype->size();
+        }
+    }
+    for (const auto& [key, unit] : next) {
+        charge += sizeof(unit) + key.size() + unit.records.size() * sizeof(NativeUnitRecord);
+        for (const auto& symbol : unit.symbols) charge += sizeof(symbol) + symbol.name.size();
+        for (const auto& name : unit.required_inline) charge += sizeof(name) + name.size();
+    }
+    if (revision && revision->retained_module) {
+        for (const auto& [value, dependencies] : plan->dependencies)
+            charge += sizeof(value) + sizeof(*dependencies) +
+                dependencies->references.size() * sizeof(const llvm::GlobalValue*) +
+                dependencies->direct_calls.size() * sizeof(const llvm::Function*);
+    }
+    state.units.clear();
+    state.projection.reset();
+    state.dependencies.clear();
+    core::ResidentBudget::release(state.charge);
+    state.charge = 0;
+    state.bytes = 0;
+    state.native_generation = 0;
     state.last_materialized = materialized;
-    state.native_generation = revision ? revision->generation : 0;
-    state.dependencies = revision && revision->retained_module ? std::move(plan->dependencies) : NativeDependencyScan{};
+    if (core::ResidentBudget::acquire(charge, reclaim)) {
+        state.units = std::move(next);
+        state.projection = std::move(projection);
+        state.bytes = next_bytes;
+        state.charge = charge;
+        timings.native_retained_fragment_bytes = charge;
+        state.native_generation = revision ? revision->generation : 0;
+        if (revision && revision->retained_module) state.dependencies = std::move(plan->dependencies);
+    }
     return true;
 }
 
