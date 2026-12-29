@@ -7,6 +7,7 @@
 #include <atomic>
 #include <memory>
 #include <set>
+#include <utility>
 
 namespace driver {
 
@@ -157,6 +158,7 @@ class SemanticGraph {
     static bool same_body(const Function& a, const Function& b,const Translation* translation) {
         if (a.has_return != b.has_return || a.blocks.size()!=b.blocks.size() ||
             !a.debug_scopes.empty() || !b.debug_scopes.empty() || !a.debug_bindings.empty() || !b.debug_bindings.empty()) return false;
+        if (a.blocks.shares_with(b.blocks)) return true;
         for (usize i=0;i<a.blocks.size();++i) {
             const auto& x=a.blocks[i]; const auto& y=b.blocks[i]; const auto& t=x.terminator; const auto& u=y.terminator;
             if (x.id!=y.id || t.kind!=u.kind || t.value!=u.value || t.condition!=u.condition ||
@@ -241,6 +243,18 @@ class SemanticGraph {
             // no need to guess source coordinates inside its changed region.
             if (fn.declaration.kind==function_kind && fn.declaration.index &&
                 dirty.contains(fn.declaration.index.index())) continue;
+            // Examine the immutable segments first. Bodies entirely outside
+            // shifted source files need no copy at all. A body with any
+            // affected anchor is copied only once by its mutable accessor.
+            const auto& blocks=std::as_const(fn.blocks);
+            const bool shifted_body=std::any_of(blocks.begin(),blocks.end(),[&](const auto& block) {
+                return translation.shifts(block.terminator.span.file) ||
+                    std::any_of(block.instructions.begin(),block.instructions.end(),[&](const auto& op) {
+                        return translation.shifts(op.span.file) ||
+                            (op.pointer_constant && translation.shifts(op.pointer_constant->source_file));
+                    });
+            });
+            if (!shifted_body) continue;
             for (auto& block:fn.blocks) {
                 if (!translation.span(block.terminator.span)) return false;
                 for (auto& op:block.instructions)

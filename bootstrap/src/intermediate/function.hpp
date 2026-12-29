@@ -3,6 +3,8 @@
 #include "intermediate/type.hpp"
 #include "intermediate/pointer_constant.hpp"
 #include <optional>
+#include <memory>
+#include <initializer_list>
 
 #include <string>
 #include <vector>
@@ -61,6 +63,40 @@ struct Function {
         Terminator terminator;
     };
 
+    // Function-body storage can be retained across immutable semantic
+    // revisions. Any mutable access first detaches this particular body;
+    // lowering a new definition never writes through a prior snapshot.
+    class Blocks {
+        using Storage = std::vector<BasicBlock>;
+        std::shared_ptr<Storage> body;
+        const Storage& read() const noexcept {
+            static const Storage empty;
+            return body ? *body : empty;
+        }
+        Storage& write() {
+            if (!body) body=std::make_shared<Storage>();
+            else if (!body.unique()) body=std::make_shared<Storage>(*body);
+            return *body;
+        }
+    public:
+        Blocks() = default;
+        Blocks(std::initializer_list<BasicBlock> values) : body(std::make_shared<Storage>(values)) {}
+        usize size() const noexcept { return read().size(); }
+        bool empty() const noexcept { return read().empty(); }
+        bool shares_with(const Blocks& other) const noexcept { return body==other.body; }
+        const BasicBlock& at(usize index) const { return read().at(index); }
+        BasicBlock& at(usize index) { return write().at(index); }
+        const BasicBlock& operator[](usize index) const { return read()[index]; }
+        BasicBlock& operator[](usize index) { return write()[index]; }
+        const BasicBlock& front() const { return read().front(); }
+        BasicBlock& front() { return write().front(); }
+        auto begin() const noexcept { return read().begin(); }
+        auto end() const noexcept { return read().end(); }
+        auto begin() { return write().begin(); }
+        auto end() { return write().end(); }
+        void push_back(BasicBlock block) { write().push_back(std::move(block)); }
+    };
+
     // Instruction-boundary source identities, captured only for opt-in O0 debugging.
     struct DebugScope {
         SourceSpan span;
@@ -88,7 +124,7 @@ struct Function {
     IdentifierTable::Symbol name;
     Type return_type{};
     std::vector<Parameter> parameters;
-    std::vector<BasicBlock> blocks;
+    Blocks blocks;
     SourceSpan span;
     bool has_return{};
     bool exported{};
