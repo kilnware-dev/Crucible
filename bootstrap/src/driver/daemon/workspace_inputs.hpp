@@ -11,6 +11,11 @@ inline bool within(const std::filesystem::path& path, const std::filesystem::pat
     return true;
 }
 
+inline bool project_product(const ProjectSettings& settings, const std::filesystem::path& path) {
+    return std::any_of(settings.project_libraries.begin(), settings.project_libraries.end(),
+        [&](const auto& library) { return within(path, library.second); });
+}
+
 inline bool observes(const ProjectSettings& settings, const std::vector<DocumentSnapshot>& inputs,
     const std::filesystem::path& path) {
     if (path == settings.entry) return true;

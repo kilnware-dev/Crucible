@@ -26,6 +26,10 @@ public:
     }
 
     void forget(const std::string& target) { attempted.erase(target); }
+    bool attempted_revision(const std::string& target, const Message& state) const {
+        auto found = attempted.find(target);
+        return found != attempted.end() && found->second == state.fields[1];
+    }
     std::optional<std::string> key(const std::optional<std::string>& manifest,
         const std::filesystem::path& manifest_path, const std::string& profile,
         const std::string& platform, const std::string& target) const {
@@ -44,7 +48,7 @@ public:
         const std::filesystem::path& receipt_path, const std::filesystem::path& destination,
         const std::string& profile, const std::string& platform, Coordinator& coordinator,
         PublishedBuilds& published) {
-        if (auto found = attempted.find(target); found != attempted.end() && found->second == state.fields[1]) return false;
+        if (attempted_revision(target, state)) return false;
         attempted.insert_or_assign(target, state.fields[1]);
         auto restored = PersistentBuilds::load(receipt_path, key, destination);
         if (!restored || !coordinator.restore_build(target, std::move(restored->receipt), restored->artifact,
