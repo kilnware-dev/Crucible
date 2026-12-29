@@ -121,3 +121,71 @@ TEST_CASE("Resident native units fall back without mutating unsupported executab
     REQUIRE_FALSE(backend::partition_native_units(*canonical));
     REQUIRE(canonical->getNamedGlobal("cell")->hasLocalLinkage());
 }
+
+TEST_CASE("Direct native unit extraction retains executable ABI attributes and flags", "[backend][native_units]") {
+    llvm::LLVMContext context;
+    llvm::SMDiagnostic diagnostic;
+    auto canonical = llvm::parseAssemblyString(R"(
+target triple = "x86_64-pc-windows-msvc"
+target datalayout = "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-n8:16:32:64-S128"
+source_filename = "unit-fixture.cb"
+@foreign = external dllimport global i32
+@storage = internal addrspace(1) global i32 9, align 16
+define fastcc noundef i32 @leaf(i32 noundef %x) nounwind {
+  %value = add i32 %x, 7
+  ret i32 %value
+}
+define i32 @caller() {
+  %n = load i32, ptr @foreign
+  %x = call fastcc noundef i32 @leaf(i32 noundef %n)
+  ret i32 %x
+}
+define ptr addrspace(1) @address() { ret ptr addrspace(1) @storage }
+!llvm.module.flags = !{!0}
+!0 = !{i32 1, !"wchar_size", i32 2}
+)", diagnostic, context);
+    REQUIRE(canonical);
+    auto units = backend::partition_native_units(*canonical);
+    REQUIRE(units);
+    unsigned foreign = 0, storage = 0, leaf = 0;
+    for (const auto& unit : *units) {
+        REQUIRE(unit->getTargetTriple() == canonical->getTargetTriple());
+        REQUIRE(unit->getDataLayout() == canonical->getDataLayout());
+        REQUIRE(unit->getSourceFileName() == "unit-fixture.cb");
+        REQUIRE(unit->getModuleFlag("wchar_size"));
+        REQUIRE_FALSE(unit->getNamedMetadata("llvm.dbg.cu"));
+        if (const auto* global = unit->getNamedGlobal("foreign")) {
+            REQUIRE(global->isDeclaration());
+            REQUIRE(global->hasDLLImportStorageClass());
+            ++foreign;
+        }
+        for (const auto& global : unit->globals()) {
+            if (global.getName() != "storage" &&
+                global.getName() != backend::native_unit_local_name("storage")) continue;
+            REQUIRE(global.getAddressSpace() == 1);
+            REQUIRE(global.getAlign() == llvm::Align(16));
+            if (!global.isDeclaration()) ++storage;
+        }
+        if (const auto* function = unit->getFunction("leaf")) {
+            REQUIRE(function->getCallingConv() == llvm::CallingConv::Fast);
+            REQUIRE(function->hasRetAttribute(llvm::Attribute::NoUndef));
+            REQUIRE(function->hasParamAttribute(0, llvm::Attribute::NoUndef));
+            REQUIRE(function->doesNotThrow());
+            ++leaf;
+        }
+    }
+    REQUIRE(foreign == 1);
+    REQUIRE(storage == 1);
+    REQUIRE(leaf == 2);
+}
+
+TEST_CASE("Direct native unit extraction falls back on unhandled metadata and function operands", "[backend][native_units]") {
+    llvm::LLVMContext context;
+    auto canonical = unit_fixture(context);
+    canonical->getOrInsertNamedMetadata("llvm.linker.options");
+    REQUIRE_FALSE(backend::partition_native_units(*canonical));
+    canonical = unit_fixture(context);
+    canonical->getFunction("leaf")->setPrefixData(llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 0));
+    REQUIRE_FALSE(backend::partition_native_units(*canonical));
+    REQUIRE(canonical->getFunction("leaf")->hasPrefixData());
+}
