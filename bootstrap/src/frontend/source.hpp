@@ -72,6 +72,8 @@ namespace frontend {
         bool completion_parsed{};
         bool foreign_source{};
         bool imported_library_source{};
+        // Generated implementation sources are linked privately, never published in a shared CBI.
+        bool private_generated_source{};
         std::string library_owner;
         bool library_dynamic{};
         std::map<usize, std::string> library_symbols;
@@ -267,6 +269,10 @@ namespace frontend {
         ModuleLocations library_module_locations;
         std::map<std::string, ModuleLocations> library_scope_locations;
         const std::vector<std::string>& library_dependencies() const noexcept { return libraries; }
+        bool is_private_generated_library(const std::string& name) const {
+            return std::find(private_generated_libraries.begin(), private_generated_libraries.end(), name) != private_generated_libraries.end();
+        }
+        void add_private_generated_library(std::string name) { private_generated_libraries.push_back(std::move(name)); }
         bool is_source_library(const std::string& name) const {return std::find(source_libraries.begin(), source_libraries.end(), name) != source_libraries.end();}
         void add_source_library(std::string name) { if (!is_source_library(name))source_libraries.push_back(std::move(name)); }
         void add_native_binding(std::string name) { if (std::find(native_bindings.begin(), native_bindings.end(), name) == native_bindings.end())native_bindings.push_back(std::move(name)); }
@@ -367,7 +373,7 @@ namespace frontend {
         std::deque<std::unique_ptr<SourceFile>> files;
         std::unordered_map<std::filesystem::path, SourceFile::ID> files_by_path;
         std::vector<std::string> native_bindings;
-        std::vector<std::string> libraries, source_libraries;
+        std::vector<std::string> libraries, source_libraries, private_generated_libraries;
     };
 
     inline std::string source_path_to_utf8(const std::filesystem::path& path) {

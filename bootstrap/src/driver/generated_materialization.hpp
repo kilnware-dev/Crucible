@@ -17,6 +17,7 @@ struct GeneratedInterfaces {
     // Output snapshots are temporary compiler products, not project inputs.
     frontend::library::Read reader(const frontend::library::Read& input) const;
     void bind_imports(frontend::SourceFileTable& sources) const;
+    core::Result<void> bind_private_linkage(frontend::SourceFileTable& sources, intermediate::Program& program) const;
 };
 
 core::Result<GeneratedInterfaces> prepare_generated_interfaces(

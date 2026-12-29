@@ -9,7 +9,7 @@ core::Result<Interface> build(std::string name, backend::ArtifactKind kind, cons
     if (!valid_library_name(name))return fail("library name must be a Cinnabar identifier");
     Interface value; value.native_packages = sources.native_binding_names(); value.name = name; value.abi = host_abi(); value.link_file = link_path(output, kind).filename().string();
     if (kind == backend::ArtifactKind::shared_library)value.runtime_file = output.filename().string();
-    for (const auto& dep:sources.library_dependencies())if (dep != name && !sources.is_source_library(dep))value.dependencies.push_back(dep);
+    for (const auto& dep:sources.library_dependencies())if (dep != name && !sources.is_source_library(dep) && !sources.is_private_generated_library(dep))value.dependencies.push_back(dep);
     const bool contract = kind == backend::ArtifactKind::library_interface && foreign_link.empty();
     value.foreign = kind == backend::ArtifactKind::library_interface && !contract;
     if (contract)value.link_file.clear();
@@ -56,6 +56,7 @@ core::Result<Interface> build(std::string name, backend::ArtifactKind kind, cons
                 fn.declaration.kind != context.declarations.kind<ast::decl::Function>()) continue;
             const auto& decl = declarations.at(fn.declaration.index.index());
             if (sources.get(decl.span.file).imported_library_source || decl.owner_class ||
+                (sources.get(decl.span.file).private_generated_source && decl.function_abi.empty() && !decl.native_extern) ||
                 deduced_mutability(decl) || !context.template_parameter_lists.at(decl.template_parameters.index()).parameters.empty()) continue;
             if (!decl.function_abi.empty() || decl.native_extern) {
                 const std::string source_name{sources.identifier_table().find(decl.name)};
@@ -92,7 +93,7 @@ core::Result<Interface> build(std::string name, backend::ArtifactKind kind, cons
         // Import edges resolve against the producer's dependency scope.
         // Re-exporting whole external modules still needs explicit provenance.
         std::unordered_map<SourceFile::ID, usize, SourceFile::ID::Hash> indices;
-        for (const auto& file:sources.all())if (!file->interface_only && !file->imported_library_source && !file->foreign_source) { indices.emplace(file->id, value.sources.size()); value.sources.push_back(SourceRecord{.contents = file->contents}); }
+        for (const auto& file:sources.all())if (!file->interface_only && !file->imported_library_source && !file->foreign_source && !file->private_generated_source) { indices.emplace(file->id, value.sources.size()); value.sources.push_back(SourceRecord{.contents = file->contents}); }
         for (const auto& file:sources.all())if (indices.contains(file->id)) {
             auto& record = value.sources[indices.at(file->id)];
             const auto append_file = [&](const SourceFile::Import& edge) {

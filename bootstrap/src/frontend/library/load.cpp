@@ -323,7 +323,7 @@ core::Result<void> load(const Search& search, const Read& read, SourceFileTable&
                 if (sources.collect_semantic) merge(sources.library_scope_locations[name], editor_exports[dependency]);
             }
         }
-        for (const auto& name:sources.library_dependencies())if (!sources.is_source_library(name) && name != search.current_library) {
+        for (const auto& name:sources.library_dependencies())if (!sources.is_source_library(name) && !sources.is_private_generated_library(name) && name != search.current_library) {
             merge(sources.library_modules, exports[name]);
             if (sources.collect_semantic) merge(sources.library_module_locations, editor_exports[name]);
         }

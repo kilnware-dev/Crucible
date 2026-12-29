@@ -102,7 +102,7 @@ struct Program {
     std::vector<ForeignSource> foreign_sources;
     std::vector<std::shared_ptr<const std::string>> native_objects;
     std::vector<std::filesystem::path> native_include_paths;
-    std::vector<std::filesystem::path> native_links;
+    std::vector<std::filesystem::path> native_links, private_native_links;
     std::vector<std::filesystem::path> runtime_libraries;
 
     const Function* find(Function::ID id) const noexcept;
