@@ -65,7 +65,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
                 result.message = "cross-target Linux linking requires linker, sysroot, crt-directory and dynamic-linker";
             return result;
         }
-        if (!project->native_links.empty() || !project->foreign_link.empty() || !project->foreign_runtime.empty() ||
+        if (!project->native_links.empty() || !project->native_objects.empty() || !project->foreign_link.empty() || !project->foreign_runtime.empty() ||
             !project->library_name.empty()) {
             result.message = "cross-target native dependencies are not supported";
             return result;
@@ -406,6 +406,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             if (!checked) { diagnostics.errors.push_back(checked.error()); return finish(CompilationStatus::diagnostics_error); }
         }
     }
+    program->native_objects = project->native_objects;
     for (const auto& path:project->include_paths)if (std::find(program->native_include_paths.begin(), program->native_include_paths.end(), path) == program->native_include_paths.end())program->native_include_paths.push_back(path);
     for (const auto& file:sources.all())if (file->foreign_source && !sources.has_interface_generator(file->canonical_path)) {
         if (foreign_target || project->linux_link) {

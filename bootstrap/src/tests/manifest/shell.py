@@ -222,38 +222,7 @@ if "--native" in sys.argv[2:]:
     with tempfile.TemporaryDirectory(prefix="crucible-generated-interface-") as directory:
         root = pathlib.Path(directory)
         generator_source = root / "generator.c"
-        generator_source.write_text(r'''
-#include <stdio.h>
-#include <string.h>
-
-int main(int argc, char **argv) {
-    const char *input = NULL, *identity = NULL, *declarations = NULL, *payload = NULL;
-    if (argc < 2 || strcmp(argv[1], "--generate-interface") != 0) return 2;
-    for (int i = 2; i + 1 < argc; i += 2) {
-        if (strcmp(argv[i], "--input") == 0) input = argv[i+1];
-        else if (strcmp(argv[i], "--identity") == 0) identity = argv[i+1];
-        else if (strcmp(argv[i], "--declarations") == 0) declarations = argv[i+1];
-        else if (strcmp(argv[i], "--payload") == 0) payload = argv[i+1];
-        else if (strcmp(argv[i], "--source") != 0 && strcmp(argv[i], "--target") != 0) return 2;
-    }
-    if (!input || !identity || !declarations || !payload) return 2;
-    FILE *source = fopen(input, "rb");
-    int value;
-    if (!source) return 3;
-    int parsed = fscanf(source, "%d", &value);
-    fclose(source);
-    if (parsed != 1 || value < 0 || value > 254) return 4;
-    FILE *cb = fopen(declarations, "wb");
-    if (!cb) return 5;
-    fprintf(cb, "module %s { extern \"C\" const u08[3] %s_data; "
-                "export const u08[3]& bytes = %s_data; }", identity, identity, identity);
-    if (fclose(cb) != 0) return 5;
-    FILE *c = fopen(payload, "wb");
-    if (!c) return 6;
-    fprintf(c, "const unsigned char %s_data[3] = {%d,0,255};", identity, value);
-    return fclose(c) != 0;
-}
-''')
+        generator_source.write_bytes((pathlib.Path(__file__).parent / "generator_object.c").read_bytes())
         generator = root / ("fixture-generator.exe" if os.name == "nt" else "fixture-generator")
         if os.name == "nt":
             command = [c_frontend, "/nologo", "/TC", str(generator_source),
@@ -267,7 +236,6 @@ int main(int argc, char **argv) {
         source.write_text("7")
         (root / "cinnabar.yaml").write_text(
             'version: "2026.12"\ndefault_target: app\n'
-            f'frontends:\n  .c: {c_frontend}\n'
             f'interface-generators:\n  .blob: "{generator.as_posix()}"\n'
             'targets:\n  app:\n    type: executable\n    entry: main.cb\n'
         )

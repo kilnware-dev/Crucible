@@ -3,6 +3,9 @@
 #include "core/native_target.hpp"
 
 #include <llvm/ADT/SmallVector.h>
+#include <llvm/Object/ObjectFile.h>
+#include <llvm/Support/Error.h>
+#include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/Program.h>
 
@@ -58,7 +61,7 @@ std::string resolve_tool(const std::string& configured, const frontend::library:
     auto path = std::filesystem::canonical(from_utf8(*found));
     require(std::filesystem::is_regular_file(path), "configured interface tool is not a regular file");
     // Preserve the actual resolved tool, including binary contents, as a
-    // publication input. The nested compiler uses exactly this executable.
+    // publication input. Execution uses exactly this configured executable.
     require(static_cast<bool>(capture_input(path)), "cannot capture configured interface tool");
     return utf8(path);
 }
@@ -73,16 +76,27 @@ void write_snapshot(const Path& path, std::string_view contents) {
 std::string read_output(const Path& path) {
     const auto status = std::filesystem::symlink_status(path);
     require(std::filesystem::is_regular_file(status),
-            "interface generator did not write a regular output file");
+            "interface generator did not write a regular output file: " + utf8(path.filename()));
     const auto size = std::filesystem::file_size(path);
-    require(size != 0 && size <= maximum_output, "invalid interface generator output size");
+    require(size != 0 && size <= maximum_output, "invalid interface generator output size: " + utf8(path.filename()));
     std::ifstream input(path, std::ios::binary);
     std::string bytes(static_cast<std::size_t>(size), '\0');
     input.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
     require(static_cast<bool>(input) && input.peek() == std::ifstream::traits_type::eof(),
             "cannot read complete interface generator output");
-    require(bytes.find('\0') == std::string::npos, "interface generator output must be source text");
     return bytes;
+}
+
+void validate_object(std::string_view bytes, const llvm::Triple& target) {
+    auto object = llvm::object::ObjectFile::createObjectFile(
+        llvm::MemoryBufferRef(llvm::StringRef(bytes.data(), bytes.size()), "generated native object"));
+    if (!object) throw std::runtime_error("invalid generated native object: " + llvm::toString(object.takeError()));
+    require((*object)->isRelocatableObject(), "generated native object must be relocatable");
+    const bool format_matches = (target.getObjectFormat() == llvm::Triple::COFF && (*object)->isCOFF()) ||
+        (target.getObjectFormat() == llvm::Triple::ELF && (*object)->isELF()) ||
+        (target.getObjectFormat() == llvm::Triple::MachO && (*object)->isMachO());
+    require(format_matches && (*object)->getArch() == target.getArch(),
+        "generated native object does not match target: " + target.str());
 }
 
 std::string diagnostic_text(const Path& path) {
@@ -148,7 +162,7 @@ GeneratedInterfaceFiles::~GeneratedInterfaceFiles() {
 }
 
 core::Result<std::unique_ptr<GeneratedInterfaceFiles>> generate_interface_files(
-    const std::string& generator, const std::string& native_compiler,
+    const std::string& generator,
     const Path& source, std::string_view contents, std::string_view target_triple,
     std::string_view identity, const frontend::library::Read& capture_input, std::stop_token stop) {
     try {
@@ -163,7 +177,6 @@ core::Result<std::unique_ptr<GeneratedInterfaceFiles>> generate_interface_files(
         require(core::native_target_matches(triple),
             "cross-target generated interfaces are not yet supported");
         const auto executable = resolve_tool(generator, capture_input);
-        const auto compiler = resolve_tool(native_compiler, capture_input);
         cancelled(stop);
 
         llvm::SmallVector<char, 128> temporary;
@@ -172,10 +185,9 @@ core::Result<std::unique_ptr<GeneratedInterfaceFiles>> generate_interface_files(
         auto files = std::make_unique<GeneratedInterfaceFiles>();
         files->directory = from_utf8(std::string(temporary.begin(), temporary.end()));
         files->identity = identity;
-        files->native_compiler = compiler;
         const auto snapshot = files->directory / ("source" + source.extension().string());
         files->declarations = files->directory / "interface.cb";
-        files->payload = files->directory / "payload.c";
+        files->object = files->directory / (triple.isOSWindows() ? "payload.obj" : "payload.o");
         files->archive = files->directory / (files->identity + (triple.isOSWindows() ? ".lib" : ".a"));
         files->interface_file = files->directory / (files->identity + ".cbi");
         write_snapshot(snapshot, contents);
@@ -185,16 +197,16 @@ core::Result<std::unique_ptr<GeneratedInterfaceFiles>> generate_interface_files(
         const std::vector<std::string> arguments{
             executable, "--generate-interface", "--input", utf8(snapshot),
             "--source", utf8(source), "--target", triple.str(), "--identity", files->identity,
-            "--declarations", utf8(files->declarations), "--payload", utf8(files->payload)};
+            "--declarations", utf8(files->declarations), "--object", utf8(files->object)};
         invoke(executable, arguments, files->directory, stop);
-        (void)read_output(files->declarations);
-        const auto payload = read_output(files->payload);
-        // No undisclosed header dependencies in the initial C payload contract.
-        // Conservatively reject directive markers even inside comments/literals;
-        // the intended byte-array payload needs no preprocessor directives.
-        require(payload.find('#') == std::string::npos && payload.find("%:") == std::string::npos &&
-            payload.find("?" "?=") == std::string::npos,
-            "generated C payload must be self-contained (preprocessor directives unsupported)");
+        auto declarations = read_output(files->declarations);
+        require(declarations.find('\0') == std::string::npos, "generated declarations must be source text");
+        auto object = read_output(files->object);
+        validate_object(object, triple);
+        // Keep the validated object snapshot rather than reopening the generator's
+        // output in the archiver. It will be staged as an ordinary archive member.
+        files->declaration_bytes = std::make_shared<const std::string>(std::move(declarations));
+        files->object_bytes = std::make_shared<const std::string>(std::move(object));
         cancelled(stop);
         return files;
     } catch (const std::exception& error) {

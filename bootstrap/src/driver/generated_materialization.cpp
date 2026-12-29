@@ -65,9 +65,6 @@ core::Result<GeneratedInterfaces> prepare_generated_interfaces(
             deferred = true;
             return fail("generated interface required; build or check the target first");
         }
-        const auto native = project.frontends.find(".c");
-        if (native == project.frontends.end())
-            return fail("generated native payload requires a configured .c frontend");
 
         try {
             auto fingerprint = frontend::library::artifact_fingerprint(
@@ -82,7 +79,7 @@ core::Result<GeneratedInterfaces> prepare_generated_interfaces(
 
             auto files = generate_interface_files(
                 project.interface_generators.at(source->canonical_path.extension().string()),
-                native->second, source->canonical_path,
+                source->canonical_path,
                 source->contents, target_triple, identity, input, request.cancellation);
             if (!files) {
                 // A missing executable may be installed without editing any
@@ -98,24 +95,24 @@ core::Result<GeneratedInterfaces> prepare_generated_interfaces(
             IdentifierTable probe_identifiers;
             frontend::SourceFileTable probe(probe_identifiers, {}, {}, project.defines);
             probe.cancellation = request.cancellation;
-            auto declaration_id = probe.load(product->declarations);
+            auto declaration_id = probe.add(product->declarations, *product->declaration_bytes);
             for (const auto& token : probe.get(declaration_id).tokens)
                 if (token.kind == frontend::Token::Kind::kw_include ||
                     token.kind == frontend::Token::Kind::kw_import)
                     return fail("generated interface declarations must be self-contained");
 
             // The ordinary static library pipeline emits both the generated
-            // Cinnabar symbol definitions and the actual native payload object.
+            // Cinnabar symbol definitions and the generator-supplied native object.
             // No special artifact/ABI handling is specific to the generator.
             ProjectSettings settings;
             settings.entry = product->declarations;
-            settings.sources = {product->payload};
+            settings.native_objects = {product->object_bytes};
             settings.target = project.target;
             settings.defines = project.defines;
-            settings.frontends.emplace(".c", product->native_compiler);
             settings.library_name = identity;
             CompilationSession producer(backend::compile);
             producer.open_project(std::move(settings));
+            producer.update_document(product->declarations, *product->declaration_bytes);
             auto built = producer.request_artifact(backend::ArtifactKind::static_library,
                 product->archive, request.diagnostics, request.cancellation);
             if (built.status != CompilationStatus::success)
@@ -123,9 +120,8 @@ core::Result<GeneratedInterfaces> prepare_generated_interfaces(
                     source->canonical_path.string() + ": " + built.message + "\n" + built.diagnostics);
 
             const auto declaration_path = frontend::SourceFileTable::canonicalize(product->declarations);
-            const auto payload_path = frontend::SourceFileTable::canonicalize(product->payload);
             for (const auto& dependency : built.inputs) {
-                if (dependency.path != declaration_path && dependency.path != payload_path)
+                if (dependency.path != declaration_path)
                     return fail("generated interface has undeclared input: " + dependency.path.string());
             }
 

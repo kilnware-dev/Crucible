@@ -91,6 +91,8 @@ struct ProjectSettings {
     std::map<std::string, std::string> interface_generators;
     std::string library_name;
     std::vector<std::filesystem::path> native_links;
+    // Internal generated-interface inputs, validated and retained as immutable object snapshots.
+    std::vector<std::shared_ptr<const std::string>> native_objects;
     std::filesystem::path foreign_link;
     std::filesystem::path foreign_runtime;
     std::map<std::string, frontend::library::ProjectSource> editor_projects;

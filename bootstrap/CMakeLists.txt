@@ -338,6 +338,9 @@ if(BUILD_TESTING)
     add_test(NAME manifest_batch COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/manifest/batch.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(manifest_batch PROPERTIES LABELS integration TIMEOUT 180)
+    add_test(NAME manifest_generated_object COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/manifest/generated_object.py" $<TARGET_FILE:Crucible>)
+    set_tests_properties(manifest_generated_object PROPERTIES LABELS integration TIMEOUT 180)
     add_test(NAME manifest_shell COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/manifest/shell.py" $<TARGET_FILE:Crucible> --native)
     add_test(NAME native_libraries COMMAND "${Python3_EXECUTABLE}" -E -u
