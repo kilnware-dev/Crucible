@@ -69,6 +69,19 @@ core::Result<Value::ID> ast_lowerer::lower_conversion_expression(FunctionBuild& 
         const auto* def = program.find(target_type.class_type);
         if (def && def->function_signature) return lambda_address(build, source_type, target_type, expression.span);
     }
+    // A visible conversion function explicitly associated with a primitive
+    // source type participates in explicit casts. The exact declared
+    // source/target pair is selected before built-in conversion fallback.
+    if (conversion.kind == frontend::ast::expr::ConversionKind::Explicit &&
+        source_type != target_type && !source_type.pointer_depth) {
+        const auto* source = program.find(source_type.class_type);
+        if (source && !source->declaration.index && source->builtin_type != frontend::Token::Kind::none &&
+            source->builtin_type != frontend::Token::Kind::kw_void) {
+            auto selected = select_conversion_function(source_type, target_type, expression.span, false);
+            if (!selected) return std::unexpected(selected.error());
+            if (*selected) return lower_class_conversion(build, *operand, target_type, expression.span, false);
+        }
+    }
     const auto* source_def = program.find(source_type.class_type);
     const auto* target_def = program.find(target_type.class_type);
     const bool source_enum = source_def && source_def->scoped_enum && !source_type.pointer_depth;
