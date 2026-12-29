@@ -17,7 +17,7 @@ class element {
 fn borrowed(initializer_list<element> values) -> element& { return values.data()[0]; }
 fn main(i32 argc, char** argv) -> i32 {
     for (element value = borrowed({element(1)}); true;) {
-        if (value.number != 2 || trace != 121) return 1;
+        if (value.number != 2 || trace != 121) { return 1; }
         break;
     }
     return 0;

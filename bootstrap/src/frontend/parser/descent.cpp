@@ -817,6 +817,14 @@ class descent {
             return make(L::condition_declaration, {declaration, take(K::punc_semicolon), expression()});
         return make(L::condition_declaration, {declaration});
     }
+    ID controlled_body(bool after_else = false) {
+        if (peek() != K::punc_lbrace &&
+            !(after_else && is(peek(), {K::kw_if, K::kw_while})))
+            fail({K::punc_lbrace}, after_else
+                ? "else requires a compound statement, if statement, or while statement"
+                : "controlled body requires a compound statement");
+        return statement();
+    }
     ID statement_body() {
         nesting guard(*this); context_scope where(*this, "statement");
         ID value; auto k = peek();
@@ -838,13 +846,13 @@ class descent {
         }
         case K::kw_break: case K::kw_continue: case K::kw_fallthrough: value = make(k == K::kw_continue?L::continue_statement:L::break_statement, {take(k), take(K::punc_semicolon)}); break;
         case K::kw_if: {
-            auto kw = take(k), open = take(K::punc_lparen), cond = statement_condition(), close = take(K::punc_rparen), body = statement();
-            auto otherwise = peek() == K::kw_else?make(L::else_clause, {take(K::kw_else), statement()}):make(L::else_clause, {});
+            auto kw = take(k), open = take(K::punc_lparen), cond = statement_condition(), close = take(K::punc_rparen), body = controlled_body();
+            auto otherwise = peek() == K::kw_else?make(L::else_clause, {take(K::kw_else), controlled_body(true)}):make(L::else_clause, {});
             value = make(L::conditional_statement, {kw, open, cond, close, body, otherwise}); break;
         }
-        case K::kw_while: value = make(L::while_statement, {take(k), take(K::punc_lparen), statement_condition(), take(K::punc_rparen), statement()}); break;
+        case K::kw_while: value = make(L::while_statement, {take(k), take(K::punc_lparen), statement_condition(), take(K::punc_rparen), controlled_body()}); break;
         case K::kw_do: {
-            auto kw = take(k), body = statement();
+            auto kw = take(k), body = controlled_body();
             value = make(L::while_statement, {kw, body, take(K::kw_while), take(K::punc_lparen), expression(), take(K::punc_rparen), take(K::punc_semicolon)});
             break;
         }
@@ -866,7 +874,7 @@ class descent {
             auto condition = peek() == K::punc_semicolon ? make(L::for_initializer, {}) : expression();
             auto second = take(K::punc_semicolon);
             auto increment = peek() == K::punc_rparen ? make(L::for_initializer, {}) : expression();
-            value = make(L::for_statement, {kw, open, init, first, condition, second, increment, take(K::punc_rparen), statement()}); break;
+            value = make(L::for_statement, {kw, open, init, first, condition, second, increment, take(K::punc_rparen), controlled_body()}); break;
         }
         case K::kw_switch: {
             auto kw = take(k), open = take(K::punc_lparen), cond = expression(), close = take(K::punc_rparen), brace = take(K::punc_lbrace);

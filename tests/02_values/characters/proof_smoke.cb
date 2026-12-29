@@ -6,22 +6,22 @@ fn main(i32 argc, char** argv) -> i32 {
     char value = 'A';
     wchar wide = (wchar)65535;
     dchar deep = (dchar)0xffffffff;
-    if (identify(value) != 1 || identify(wide) != 2 || identify(deep) != 3 || identify((u08)65) != 4) return 1;
-    if (#sizeof(char) != 1 || #sizeof(wchar) != 2 || #sizeof(dchar) != 4) return 2;
+    if (identify(value) != 1 || identify(wide) != 2 || identify(deep) != 3 || identify((u08)65) != 4) { return 1; }
+    if (#sizeof(char) != 1 || #sizeof(wchar) != 2 || #sizeof(dchar) != 4) { return 2; }
     char n = (char)200;
     char m = (char)100;
-    if (identify(n + m) != 1 || (u08)(n + m) != 44) return 3;
-    if ((u16)(wide + (wchar)1) != 0 || (u32)(deep + (dchar)1) != 0) return 4;
+    if (identify(n + m) != 1 || (u08)(n + m) != 44) { return 3; }
+    if ((u16)(wide + (wchar)1) != 0 || (u32)(deep + (dchar)1) != 0) { return 4; }
     char high = (char)0xf0;
     u32 mask = 0x3c;
     i32 count = 2;
-    if (identify(high & (char)mask) != 1 || (u08)(high & (char)mask) != 0x30) return 5;
-    if (identify(high >> (char)count) != 1 || (u08)(high >> (char)count) != 0x3c) return 6;
-    if (identify(high >> count) != 1 || (u08)(high >> count) != 0x3c) return 7;
-    if ((u16)((wchar)0x8000 >> count) != 0x2000 || (u32)((dchar)0x80000000 >> count) != 0x20000000) return 8;
+    if (identify(high & (char)mask) != 1 || (u08)(high & (char)mask) != 0x30) { return 5; }
+    if (identify(high >> (char)count) != 1 || (u08)(high >> (char)count) != 0x3c) { return 6; }
+    if (identify(high >> count) != 1 || (u08)(high >> count) != 0x3c) { return 7; }
+    if ((u16)((wchar)0x8000 >> count) != 0x2000 || (u32)((dchar)0x80000000 >> count) != 0x20000000) { return 8; }
     char three = (char)3;
-    if ((u08)(m * three) != 44 || (u08)(m / three) != 33 || (u08)(m % three) != 1) return 9;
+    if ((u08)(m * three) != 44 || (u08)(m / three) != 33 || (u08)(m % three) != 1) { return 9; }
     char bits = (char)0x3c;
-    if ((u08)(high | bits) != 0xfc || (u08)(high ^ bits) != 0xcc || (u08)(~high) != 0x0f) return 10;
+    if ((u08)(high | bits) != 0xfc || (u08)(high ^ bits) != 0xcc || (u08)(~high) != 0x0f) { return 10; }
     return 0;
 }

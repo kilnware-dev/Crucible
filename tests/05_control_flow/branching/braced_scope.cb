@@ -6,10 +6,10 @@ class marker {
 
 fn main(i32 argc, char** argv) -> i32 {
     mut i32 count = 0;
-    if (argc > 0) marker local(&count);
-    else marker local(&count);
-    if (count != 1) return 1;
+    if (argc > 0) { marker local(&count); }
+    else { marker local(&count); }
+    if (count != 1) { return 1; }
     marker local(&count);
-    if (count != 1) return 2;
+    if (count != 1) { return 2; }
     return 0;
 }

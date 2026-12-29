@@ -21,7 +21,7 @@ class guard {
 }
 
 fn number(i32 value) -> i32 ! rejected {
-    if (value == 2) raise rejected();
+    if (value == 2) { raise rejected(); }
     return value;
 }
 
@@ -49,11 +49,11 @@ fn raising() ! rejected {
 }
 
 fn main(i32 argc, char** argv) -> i32 {
-    if (returning() != 9 || trace != 1718) return 1;
+    if (returning() != 9 || trace != 1718) { return 1; }
     trace = 0;
     raising() ?? {
         case rejected:
-            if (trace == 1718) return 0;
+            if (trace == 1718) { return 0; }
             return 2;
     };
     return 3;

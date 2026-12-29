@@ -20,25 +20,25 @@ template<typename T> fn next() -> i32 { shared i32 counter = 0; return ++counter
 fn main(i32 argc, char** argv) -> i32 {
     Box<Alias> box;
     box.value = 6;
-    if (read_box(box) != 6) return 1;
+    if (read_box(box) != 6) { return 1; }
     Vec<i32,0x3> explicit_value;
     explicit_value.selected = 8;
     Vec<f32,3> partial;
     partial.values[2] = 3.0;
-    if (explicit_value.selected != 8 || partial.values[2] != 3.0) return 2;
+    if (explicit_value.selected != 8 || partial.values[2] != 3.0) { return 2; }
     Two<i32> storage;
-    if (storage.count() != 2 || #sizeof(Two<i32>) < #sizeof(i32[2])) return 3;
+    if (storage.count() != 2 || #sizeof(Two<i32>) < #sizeof(i32[2])) { return 3; }
     Pair<i32,f32> generic; generic.fallback = 4;
     Pair<i32,i32> repeated; repeated.repeated = 5;
     Pair<i32*,i32*> pointer; pointer.pointer = 6;
     Pair<Box<i32>,i32> nested; nested.nested = 7;
-    if (generic.fallback != 4 || repeated.repeated != 5 || pointer.pointer != 6 || nested.nested != 7) return 4;
+    if (generic.fallback != 4 || repeated.repeated != 5 || pointer.pointer != 6 || nested.nested != 7) { return 4; }
     text_tag<"\154ex"> escaped;
     text_tag<"a"> a;
     text_tag<"a\0b"> b;
-    if (same(escaped) != 1 || distinct(a) != 2 || distinct(b) != 3) return 5;
+    if (same(escaped) != 1 || distinct(a) != 2 || distinct(b) != 3) { return 5; }
     option<"binding"> generated;
     generated.binding = 9;
-    if (generated.binding != 9 || next<i32>() != 1 || next<Alias>() != 2 || next<i64>() != 1) return 6;
+    if (generated.binding != 9 || next<i32>() != 1 || next<Alias>() != 2 || next<i64>() != 1) { return 6; }
     return 0;
 }

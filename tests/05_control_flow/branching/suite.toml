@@ -14,14 +14,14 @@ proofs = ["ternary-boolean-required"]
 source = "integer_conditional_expression.cb"
 reject = { code = "CAT1006", message = "operand cannot implicitly convert to bool" }
 
-[unbraced_conditional]
-proofs = ["if-selected-branch", "nearest-else"]
-source = "unbraced_conditional.cb"
+[braced_conditional]
+proofs = ["if-selected-branch", "nearest-else", "controlled-body-braces"]
+source = "braced_conditional.cb"
 run = { exit = 0 }
 
-[unbraced_scope]
-proofs = ["unbraced-scope-cleanup"]
-source = "unbraced_scope.cb"
+[braced_scope]
+proofs = ["controlled-scope-cleanup"]
+source = "braced_scope.cb"
 run = { exit = 0 }
 
 [declaration_condition]
@@ -48,3 +48,43 @@ run = { exit = 0 }
 proofs = ["const-inferred-global-readonly"]
 source = "const_inferred_global_readonly.cb"
 reject = "CAT1006"
+
+[reject_unbraced_if]
+proofs = ["controlled-body-braces"]
+source = "reject_unbraced_if.cb"
+reject = "CAT1001"
+
+[reject_unbraced_else]
+proofs = ["controlled-body-braces"]
+source = "reject_unbraced_else.cb"
+reject = "CAT1001"
+
+[reject_else_for]
+proofs = ["controlled-body-braces"]
+source = "reject_else_for.cb"
+reject = "CAT1001"
+
+[reject_else_do]
+proofs = ["controlled-body-braces"]
+source = "reject_else_do.cb"
+reject = "CAT1001"
+
+[reject_else_switch]
+proofs = ["controlled-body-braces"]
+source = "reject_else_switch.cb"
+reject = "CAT1001"
+
+[reject_nested_if]
+proofs = ["controlled-body-braces"]
+source = "reject_nested_if.cb"
+reject = "CAT1001"
+
+[reject_empty_if]
+proofs = ["controlled-body-braces"]
+source = "reject_empty_if.cb"
+reject = "CAT1001"
+
+[reject_empty_else]
+proofs = ["controlled-body-braces"]
+source = "reject_empty_else.cb"
+reject = "CAT1001"

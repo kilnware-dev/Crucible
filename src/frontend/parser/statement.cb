@@ -59,7 +59,7 @@ namespace frontend {
         syntax_node_id condition = parse_expression(@state, depth + 1) ?? syntax_node_id;
         @state.adopt(id, condition);
         @state.expect(token_kind::punc_rparen) ?? void;
-        // Mandatory braces for branches; else-if may form a chain.
+        // An else body may directly be an if or while statement.
         syntax_node_id body = parse_block(@state, depth + 1) ?? syntax_node_id;
         @state.adopt(id, body);
         if (state.peek() == token_kind::kw_else) {
@@ -67,6 +67,8 @@ namespace frontend {
             syntax_node_id otherwise;
             if (state.peek() == token_kind::kw_if) {
                 otherwise = parse_conditional(@state, depth + 1) ?? syntax_node_id;
+            } else if (state.peek() == token_kind::kw_while) {
+                otherwise = parse_while_statement(@state, depth + 1) ?? syntax_node_id;
             } else {
                 otherwise = parse_block(@state, depth + 1) ?? syntax_node_id;
             }
@@ -82,12 +84,6 @@ namespace frontend {
         syntax_node_id condition = parse_expression(@state, depth + 1) ?? syntax_node_id;
         @state.adopt(id, condition);
         @state.expect(token_kind::punc_rparen) ?? void;
-        if (state.peek() != token_kind::punc_lbrace) {
-            if (state.peek() == token_kind::end_of_file || state.peek() == token_kind::punc_rbrace) {
-                return state.fail(token_kind::punc_lbrace, true);
-            }
-            return state.omitted();
-        }
         syntax_node_id body = parse_block(@state, depth + 1) ?? syntax_node_id;
         @state.adopt(id, body);
         @state.complete(id);

@@ -2,7 +2,7 @@ class Failure { i32 code; fn Failure(i32 code) { this.code = code; } }
 class Box {
     i32 value;
     implicit fn Box(i32 value) ! Failure {
-        if (value < 0) raise Failure(value);
+        if (value < 0) { raise Failure(value); }
         this.value = value;
     }
     fn operator i32(this) { return this.value; }
@@ -32,20 +32,20 @@ fn make() -> Box ! Failure { return 7; }
 fn main(i32 argc, char** argv) -> i32 {
     Number number;
     i32 n = number;
-    if (n != 9 || (i32)number != 9) return 1;
+    if (n != 9 || (i32)number != 9) { return 1; }
     Flag yes = Flag(true);
     Flag no = Flag(false);
-    if (!(bool)yes || (bool)no) return 2;
+    if (!(bool)yes || (bool)no) { return 2; }
     char* text = "hello";
-    if (read(text) != 'h' || choose(text) != 2) return 3;
+    if (read(text) != 'h' || choose(text) != 2) { return 3; }
     Choice choice(text);
-    if (choice.code != 2) return 4;
+    if (choice.code != 2) { return 4; }
     Box made = make() ?? { case Failure: return 5; };
-    if ((i32)made != 7) return 6;
+    if ((i32)made != 7) { return 6; }
     i32 good = forward(4) ?? { case Failure: return 7; };
-    if (good != 4 || calls != 1) return 8;
+    if (good != 4 || calls != 1) { return 8; }
     discard forward(-7) ?? {
-        case Failure err: if (err.code == -7 && calls == 1) return 0; return 9;
+        case Failure err: if (err.code == -7 && calls == 1) { return 0; } return 9;
     };
     return 10;
 }

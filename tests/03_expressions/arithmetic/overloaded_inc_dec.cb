@@ -47,23 +47,23 @@ fn designate(mut counter& value) -> mut counter& {
 fn main(i32 argc, char** argv) -> i32 {
     mut counter item(10);
     mut counter& alias = ++designate(@item);
-    if (item.number != 12 || increments != 1 || designations != 1 || copies != 0) return 1;
+    if (item.number != 12 || increments != 1 || designations != 1 || copies != 0) { return 1; }
     alias.number = 20;
     counter old = designate(@item)++;
-    if (old.number != 120 || item.number != 22 || increments != 2 || designations != 2 || copies != 1) return 2;
+    if (old.number != 120 || item.number != 22 || increments != 2 || designations != 2 || copies != 1) { return 2; }
     counter earlier(designate(@item)--);
-    if (earlier.number != 122 || item.number != 19 || decrements != 1 || copies != 2 || designations != 3 || receipts != 1) return 3;
+    if (earlier.number != 122 || item.number != 19 || decrements != 1 || copies != 2 || designations != 3 || receipts != 1) { return 3; }
     discard @item.operator++();
-    if (item.number != 21 || increments != 3 || copies != 2) return 4;
+    if (item.number != 21 || increments != 3 || copies != 2) { return 4; }
     --item;
-    if (item.number != 18 || decrements != 2 || copies != 2 || receipts != 2) return 5;
+    if (item.number != 18 || decrements != 2 || copies != 2 || receipts != 2) { return 5; }
     mut defaulted plain;
     plain.number = 30;
     defaulted previous = plain++;
-    if (previous.number != 30 || plain.number != 31) return 6;
+    if (previous.number != 30 || plain.number != 31) { return 6; }
     mut noncopyable unique;
     unique.number = 7;
     ++unique;
-    if (unique.number != 8) return 7;
+    if (unique.number != 8) { return 7; }
     return 0;
 }

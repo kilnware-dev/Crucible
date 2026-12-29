@@ -33,7 +33,7 @@ fn fallible() -> usize ! failure {
     usize count = 0;
     meta for (typename item_t : types) {
         if (#sizeof(item_t) == 2)
-            raise failure();
+            { raise failure(); }
         ++count;
     }
     return count;
@@ -68,25 +68,25 @@ fn assign(mut i32& value) { value = 5; }
 
 fn main(i32 argc, char** argv) -> i32 {
     if (order<>() != 0 || order<u08,u16,u08,u32>() != 1214)
-        return 1;
+        { return 1; }
     if (nested<u32,u08,u16>() != 4111221224)
-        return 2;
+        { return 2; }
     if (skipped<>() != 17)
-        return 3;
+        { return 3; }
     if ((fallible<u08,u32>() ?? { default failure: return 4; }) != 2)
-        return 4;
+        { return 4; }
     usize caught = fallible<u08,u16,u32>() ?? {
         case failure: yield (usize)42;
     };
     if (caught != 42)
-        return 5;
+        { return 5; }
     if (array_size<>() != 0 || array_size<u08,u16,u32>() != 3 || value_array_size<1,2>() != 2)
-        return 6;
+        { return 6; }
     i32[2] array;
     assign(@array[1]);
     if (array[1] != 5)
-        return 7;
+        { return 7; }
     if (closure_state<i32,i32>() != 2 || closure_state<i32,i32>() != 4)
-        return 8;
+        { return 8; }
     return 0;
 }

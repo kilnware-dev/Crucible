@@ -315,15 +315,15 @@ namespace witness_raised_payload_relinquishment {
 }
 
 fn main(i32 argc, char** argv) -> i32 {
-    if (witness_cleanup_before_dispatch::witness(argc, argv) != 0) return 1;
-    if (witness_construction_failure_propagation::witness(argc, argv) != 0) return 2;
-    if (witness_array_element_construction_failure::witness(argc, argv) != 0) return 3;
-    if (witness_fallible_move_partial_destination::witness(argc, argv) != 0) return 4;
-    if (witness_fallible_move_partial_source::witness(argc, argv) != 0) return 5;
-    if (witness_failure_payload_construction_fails::witness(argc, argv) != 0) return 6;
-    if (witness_payload_copy_move::witness(argc, argv) != 0) return 7;
-    if (witness_owning_constructor_payload::witness(argc, argv) != 0) return 8;
-    if (witness_unbraced_constructor::witness(argc, argv) != 0) return 9;
-    if (witness_raised_payload_relinquishment::witness(argc, argv) != 0) return 10;
+    if (witness_cleanup_before_dispatch::witness(argc, argv) != 0) { return 1; }
+    if (witness_construction_failure_propagation::witness(argc, argv) != 0) { return 2; }
+    if (witness_array_element_construction_failure::witness(argc, argv) != 0) { return 3; }
+    if (witness_fallible_move_partial_destination::witness(argc, argv) != 0) { return 4; }
+    if (witness_fallible_move_partial_source::witness(argc, argv) != 0) { return 5; }
+    if (witness_failure_payload_construction_fails::witness(argc, argv) != 0) { return 6; }
+    if (witness_payload_copy_move::witness(argc, argv) != 0) { return 7; }
+    if (witness_owning_constructor_payload::witness(argc, argv) != 0) { return 8; }
+    if (witness_unbraced_constructor::witness(argc, argv) != 0) { return 9; }
+    if (witness_raised_payload_relinquishment::witness(argc, argv) != 0) { return 10; }
     return 0;
 }

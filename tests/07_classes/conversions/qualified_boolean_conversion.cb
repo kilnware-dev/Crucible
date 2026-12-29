@@ -9,13 +9,13 @@ fn accept(bool value) -> bool { return value; }
 fn main(i32 argc, char** argv) -> i32 {
     i32 positive = 9;
     i32 zero = 0;
-    if (!positive || zero) return 1;
-    if (conversions != 2) return 2;
-    if (zero && positive || conversions != 3) return 3;
+    if (!positive || zero) { return 1; }
+    if (conversions != 2) { return 2; }
+    if (zero && positive || conversions != 3) { return 3; }
     Flag yes(true);
     Flag no(false);
-    if (!accept(yes) || accept(no)) return 4;
+    if (!accept(yes) || accept(no)) { return 4; }
     bool result = positive;
-    if (!result || conversions != 6) return 5;
+    if (!result || conversions != 6) { return 5; }
     return 0;
 }

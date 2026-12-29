@@ -11,6 +11,6 @@ class wrapper {
 }
 fn main(i32 argc, char** argv) -> i32 {
     wrapper result = first({element(1)});
-    if (result.number != 2 || trace != 121) return 1;
+    if (result.number != 2 || trace != 121) { return 1; }
     return 0;
 }

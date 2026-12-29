@@ -141,8 +141,9 @@ namespace std {
                 }
             }
             // Linear probing always has a free bucket, even after collisions.
-            if (this.entries.size() >= this.buckets.size() / hash_map_load_factor_divisor)
+            if (this.entries.size() >= this.buckets.size() / hash_map_load_factor_divisor) {
                 @this.grow() ?? void;
+            }
             usize slot = this.find_slot(key, hash);
             @this.entries.push_back(hash_map_record<key_t, value_t>($key, $value, hash)) ?? void;
             @this.buckets.data()[slot] = this.entries.size();

@@ -7,36 +7,36 @@ fn probe(mut i32& calls) -> bool {
 fn nested(bool outer, bool inner) -> i32 {
     i32 value = 0;
     if (outer)
-        if (inner) value = 1;
-        else value = 2;
+        { if (inner) { value = 1; }
+        else { value = 2; } }
     return value;
 }
 fn main(i32 argc, char** argv) -> i32 {
-    if (nested(false, false) != 0 || nested(true, false) != 2 || nested(true, true) != 1) return 1;
-    if (true) marker local;
-    else marker local;
-    if (destroyed != 1) return 2;
+    if (nested(false, false) != 0 || nested(true, false) != 2 || nested(true, true) != 1) { return 1; }
+    if (true) { marker local; }
+    else { marker local; }
+    if (destroyed != 1) { return 2; }
     i32 count = 0;
-    while (count++ < 3) marker local;
-    do marker local; while (false);
-    for (i32 i = 0; i < 2; ++i) marker local;
-    if (destroyed != 7) return 3;
+    while (count++ < 3) { marker local; }
+    do { marker local; } while (false);
+    for (i32 i = 0; i < 2; ++i) { marker local; }
+    if (destroyed != 7) { return 3; }
     mut i32 calls = 0;
-    while (false && probe(@calls)) return 4;
+    while (false && probe(@calls)) { return 4; }
     if (true || probe(@calls)) { }
-    if (calls != 0) return 5;
-    if (!(true && probe(@calls))) return 8;
-    if (!(false || probe(@calls)) || calls != 2) return 9;
+    if (calls != 0) { return 5; }
+    if (!(true && probe(@calls))) { return 8; }
+    if (!(false || probe(@calls)) || calls != 2) { return 9; }
     count = 0;
     do { ++count; continue; } while (false);
-    if (count != 1) return 6;
+    if (count != 1) { return 6; }
     i32 total = 0;
     for (i32 i = 0; i < 5; ++i) {
-        if (i == 1) continue;
-        if (i == 4) break;
+        if (i == 1) { continue; }
+        if (i == 4) { break; }
         total += i;
     }
-    if (total != 5) return 7;
+    if (total != 5) { return 7; }
     for (;;) { break; }
     i32 crossed = 0;
     for (i32 i = 0; i < 3; ++i) {
@@ -47,6 +47,6 @@ fn main(i32 argc, char** argv) -> i32 {
         }
         ++crossed;
     }
-    if (crossed != 2) return 10;
+    if (crossed != 2) { return 10; }
     return 0;
 }

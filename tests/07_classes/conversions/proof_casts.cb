@@ -34,7 +34,7 @@ namespace witness_cast_precedence {
 }
 
 fn main(i32 argc, char** argv) -> i32 {
-    if (witness_wide_integer_literal::witness(argc, argv) != 0) return 1;
-    if (witness_cast_precedence::witness(argc, argv) != 0) return 2;
+    if (witness_wide_integer_literal::witness(argc, argv) != 0) { return 1; }
+    if (witness_cast_precedence::witness(argc, argv) != 0) { return 2; }
     return 0;
 }

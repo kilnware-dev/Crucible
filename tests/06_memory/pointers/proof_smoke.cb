@@ -6,30 +6,30 @@ class element {
 class empty_array { element[0] data; }
 meta const usize extent = 2;
 fn main(i32 argc, char** argv) -> i32 {
-    { empty_array value; if (#sizeof(element[0]) != 0 || events != 0) return 1; }
-    if (events != 0) return 2;
+    { empty_array value; if (#sizeof(element[0]) != 0 || events != 0) { return 1; } }
+    if (events != 0) { return 2; }
     i32[extent + 1] values;
-    if (#sizeof(i32[extent + 1]) != 12) return 3;
+    if (#sizeof(i32[extent + 1]) != 12) { return 3; }
     mut i32* writable = &values[0];
     *writable = 42;
     i32* first = writable;
     i32* last = &values[2];
     i32* absent = nullptr;
-    if (first == nullptr || absent != nullptr || *first != 42) return 4;
-    if (last - first != 2 || first - last != -2 || absent - absent != 0) return 5;
+    if (first == nullptr || absent != nullptr || *first != 42) { return 4; }
+    if (last - first != 2 || first - last != -2 || absent - absent != 0) { return 5; }
     i32 other = 7;
     first = &other;
-    if (*first != 7 || first - first != 0) return 6;
+    if (*first != 7 || first - first != 0) { return 6; }
     auto(first) i32 local = 2;
     local = 3;
     auto(*first) i32& pointee = *first;
     i32& read = @pointee;
     var copy = read;
     copy = 9;
-    if (read != 7 || copy != 9 || local != 3) return 7;
+    if (read != 7 || copy != 9 || local != 3) { return 7; }
     void* erased = first;
     i32* recovered = (i32*)erased;
     void* erased_null = absent;
-    if (recovered != first || *recovered != 7 || (i32*)erased_null != nullptr) return 8;
+    if (recovered != first || *recovered != 7 || (i32*)erased_null != nullptr) { return 8; }
     return 0;
 }

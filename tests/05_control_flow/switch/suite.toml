@@ -72,3 +72,8 @@ run = { exit = 0 }
 proofs = ["switch-case-selection", "switch-selector-exactly-once", "switch-scoped-case-values"]
 source = "proof_smoke.cb"
 run = { exit = 0 }
+
+[reject_unbraced_switch]
+proofs = ["controlled-body-braces"]
+source = "reject_unbraced_switch.cb"
+reject = "CAT1001"

@@ -106,12 +106,12 @@ namespace witness_temporary_cleanup {
 }
 
 fn main(i32 argc, char** argv) -> i32 {
-    if (witness_captureless::verify() != 0) return 1;
-    if (witness_captures::verify() != 0) return 2;
-    if (witness_explicit_copy::verify() != 0) return 3;
-    if (witness_heterogeneous_result::verify() != 0) return 4;
-    if (witness_lifetime::verify() != 0) return 5;
-    if (witness_nested::verify() != 0) return 6;
-    if (witness_temporary_cleanup::verify() != 0) return 7;
+    if (witness_captureless::verify() != 0) { return 1; }
+    if (witness_captures::verify() != 0) { return 2; }
+    if (witness_explicit_copy::verify() != 0) { return 3; }
+    if (witness_heterogeneous_result::verify() != 0) { return 4; }
+    if (witness_lifetime::verify() != 0) { return 5; }
+    if (witness_nested::verify() != 0) { return 6; }
+    if (witness_temporary_cleanup::verify() != 0) { return 7; }
     return 0;
 }

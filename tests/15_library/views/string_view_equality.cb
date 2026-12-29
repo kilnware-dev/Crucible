@@ -20,17 +20,17 @@ fn size_of_view(std::string_view value) -> usize {
 fn exercise() -> i32 | std::allocation_failure | std::overflow {
     std::string_view narrow = "hello";
     if (!(narrow == "hello") || narrow == "hell" || narrow == "Hello")
-        return 1;
+        { return 1; }
 
     std::string_view exact("a\0b", 3);
     std::string_view equal("a\0b", 3);
     std::string_view different("a\0c", 3);
     if (!(exact == equal) || exact == different || exact == "a")
-        return 2;
+        { return 2; }
 
     std::string_view empty;
     if (!(empty == "") || empty == exact)
-        return 3;
+        { return 3; }
 
     std::string owned;
     @owned.assign(exact.data(), exact.size()) ?? void;
@@ -38,7 +38,7 @@ fn exercise() -> i32 | std::allocation_failure | std::overflow {
     std::string_view borrowed = readonly;
     if (!(borrowed == exact) || !(exact == readonly) || !(narrow_view(readonly) == exact) ||
         size_of_view(readonly) != exact.size() || borrowed.data() != readonly.data())
-        return 4;
+        { return 4; }
 
     std::wstring_view wide = L"ab";
     std::wstring wide_owned;
@@ -47,7 +47,7 @@ fn exercise() -> i32 | std::allocation_failure | std::overflow {
     std::wstring_view wide_borrowed = wide_readonly;
     if (!(wide == L"ab") || wide == L"a" || !(wide == wide_readonly) ||
         !(wide_view(wide_readonly) == wide_borrowed) || wide_borrowed.data() != wide_readonly.data())
-        return 5;
+        { return 5; }
 
     mut dchar[3] units;
     units[0] = (dchar)97;
@@ -60,10 +60,10 @@ fn exercise() -> i32 | std::allocation_failure | std::overflow {
     std::dstring_view deep_borrowed = deep_readonly;
     if (!(deep == &units[0]) || !(deep == deep_readonly) ||
         !(deep_view(deep_readonly) == deep_borrowed) || deep_borrowed.data() != deep_readonly.data())
-        return 6;
+        { return 6; }
 
     if (!exact.equals(equal) || exact.compare(equal) != 0 || exact.equals(different) || exact.compare(different) >= 0)
-        return 7;
+        { return 7; }
     return 0;
 }
 

@@ -9,7 +9,7 @@ namespace witness_base_reference_designation {
         Base& base = object;
         if (base.n != 0) { return 1; }
         object.n = 7;
-        if (base.n != 7) return 2;
+        if (base.n != 7) { return 2; }
         return 0;
     }
 }
@@ -27,8 +27,8 @@ namespace witness_covariant_reference {
 }
 
 fn main(i32 argc, char** argv) -> i32 {
-    if (witness_base_reference_designation::witness(argc, argv) != 0) return 1;
-    if (witness_leading_override::witness(argc, argv) != 0) return 2;
-    if (witness_covariant_reference::witness(argc, argv) != 0) return 3;
+    if (witness_base_reference_designation::witness(argc, argv) != 0) { return 1; }
+    if (witness_leading_override::witness(argc, argv) != 0) { return 2; }
+    if (witness_covariant_reference::witness(argc, argv) != 0) { return 3; }
     return 0;
 }

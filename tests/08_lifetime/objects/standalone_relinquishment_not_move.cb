@@ -13,11 +13,11 @@ fn exercise() -> i32 {
     Item second(2);
     Item third(3);
     discard ($second);
-    if (moves != 0 || destroyed != 2) return 1;
+    if (moves != 0 || destroyed != 2) { return 1; }
     return 0;
 }
 
 fn main(i32 argc, char** argv) -> i32 {
-    if (exercise() != 0 || moves != 0 || destroyed != 231) return 1;
+    if (exercise() != 0 || moves != 0 || destroyed != 231) { return 1; }
     return 0;
 }

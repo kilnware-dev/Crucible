@@ -24,17 +24,18 @@ namespace std {
 
         fn max_size(this) -> usize {
             usize stride = #sizeof(element_t);
-            if (stride == 0) return 0;
+            if (stride == 0) { return 0; }
             return usize::max / stride;
         }
 
         fn reserve(mut this, usize capacity) -> void | allocation_failure | overflow {
-            if (capacity <= this.capacity) return;
-            if (capacity > this.max_size()) return overflow((i128)capacity);
+            if (capacity <= this.capacity) { return; }
+            if (capacity > this.max_size()) { return overflow((i128)capacity); }
 
             mut element_t* storage = (mut element_t*)(malloc(capacity * #sizeof(element_t), #alignof(element_t)) ?? mut void*);
-            for (usize index = 0; index < this.length; ++index)
+            for (usize index = 0; index < this.length; ++index) {
                 new element_t($this.storage[this.position(index)]) @ (storage + index);
+            }
 
             free(this.storage);
             this.storage = storage;
@@ -57,41 +58,41 @@ namespace std {
         }
 
         fn pop_back(mut this) {
-            if (this.length == 0) return;
+            if (this.length == 0) { return; }
             this.length = this.length - 1;
             discard $this.storage[this.position(this.length)];
-            if (this.length == 0) this.head = 0;
+            if (this.length == 0) { this.head = 0; }
         }
 
         fn pop_front(mut this) {
-            if (this.length == 0) return;
+            if (this.length == 0) { return; }
             discard $this.storage[this.head];
             this.length = this.length - 1;
-            if (this.length == 0 || this.head == this.capacity - 1) this.head = 0;
-            else this.head = this.head + 1;
+            if (this.length == 0 || this.head == this.capacity - 1) { this.head = 0; }
+            else { this.head = this.head + 1; }
         }
 
         fn clear(mut this) {
-            while (this.length != 0) @this.pop_back();
+            while (this.length != 0) { @this.pop_back(); }
         }
 
         fn at(auto this, usize index) -> auto(this) element_t& | out_of_range {
-            if (index >= this.length) return out_of_range(index, this.length);
+            if (index >= this.length) { return out_of_range(index, this.length); }
             return @this.storage[this.position(index)];
         }
 
         fn operator[](auto this, usize index) -> auto(this) element_t& ! out_of_range {
-            if (index >= this.length) raise out_of_range(index, this.length);
+            if (index >= this.length) { raise out_of_range(index, this.length); }
             return @this.storage[this.position(index)];
         }
 
         fn front(auto this) -> auto(this) element_t& | out_of_range {
-            if (this.length == 0) return out_of_range(0, 0);
+            if (this.length == 0) { return out_of_range(0, 0); }
             return @this.storage[this.head];
         }
 
         fn back(auto this) -> auto(this) element_t& | out_of_range {
-            if (this.length == 0) return out_of_range(0, 0);
+            if (this.length == 0) { return out_of_range(0, 0); }
             return @this.storage[this.position(this.length - 1)];
         }
 
@@ -100,23 +101,23 @@ namespace std {
         // making the wrap calculation itself overflow.
         fn position(this, usize index) -> usize {
             usize tail = this.capacity - this.head;
-            if (index < tail) return this.head + index;
+            if (index < tail) { return this.head + index; }
             return index - tail;
         }
 
         fn previous_position(this) -> usize {
-            if (this.head == 0) return this.capacity - 1;
+            if (this.head == 0) { return this.capacity - 1; }
             return this.head - 1;
         }
 
         fn prepare_push(mut this) -> void | allocation_failure | overflow {
-            if (this.length < this.capacity) return;
+            if (this.length < this.capacity) { return; }
             usize limit = this.max_size();
-            if (this.length == limit) return overflow((i128)this.length + 1);
+            if (this.length == limit) { return overflow((i128)this.length + 1); }
             usize capacity = 1;
             if (this.capacity != 0) {
-                if (this.capacity <= limit / 2) capacity = this.capacity * 2;
-                else capacity = limit;
+                if (this.capacity <= limit / 2) { capacity = this.capacity * 2; }
+                else { capacity = limit; }
             }
             @this.reserve(capacity) ?? void;
         }

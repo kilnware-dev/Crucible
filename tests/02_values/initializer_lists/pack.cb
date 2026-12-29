@@ -1,7 +1,7 @@
 fn sum(initializer_list<i32> values) -> i32 {
     i32 result = 0;
     for (usize index = 0; index < values.size(); ++index)
-        result += values.data()[index];
+        { result += values.data()[index]; }
     return result;
 }
 
@@ -12,6 +12,6 @@ fn forward(types... values) -> i32 {
 
 fn main(i32 argc, char** argv) -> i32 {
     if (forward((i32)5, (i32)7) != 12 || forward() != 0)
-        return 1;
+        { return 1; }
     return 0;
 }

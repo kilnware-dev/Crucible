@@ -16,14 +16,14 @@ fn choose(bool flag) -> i32 {
 }
 fn main(i32 argc, char** argv) -> i32 {
     ;
-    if (true) ; else ;
+    if (true) {} else {}
     effect();
-    if (trace != 1 || local(answer()) != 42 || local(17) != 17) return 1;
-    if (choose(false) != 29 || choose(true) != 17) return 2;
+    if (trace != 1 || local(answer()) != 42 || local(17) != 17) { return 1; }
+    if (choose(false) != 29 || choose(true) != 17) { return 2; }
     char unit;
     i32 integer;
     bool flag;
-    if (unit != (char)0 || integer != 0 || flag != false) return 3;
-    if (char() != unit || i32() != integer || bool() != flag) return 4;
+    if (unit != (char)0 || integer != 0 || flag != false) { return 3; }
+    if (char() != unit || i32() != integer || bool() != flag) { return 4; }
     return 0;
 }

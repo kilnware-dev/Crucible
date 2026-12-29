@@ -26,8 +26,9 @@ namespace frontend {
             // Publish the reverse view only if insertion succeeds. The key's
             // nonempty byte allocation remains stable when relocated into the map.
             std::string_view spelling;
-            if (!query.empty())
+            if (!query.empty()) {
                 spelling = key;
+            }
             @this.spellings.push_back($spelling) ?? void;
             identifier<usize> symbol(this.spellings.size());
             @this.symbols.insert_or_assign($key, symbol) ?? {

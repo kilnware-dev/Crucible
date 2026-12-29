@@ -21,19 +21,19 @@ fn exercise() -> i32 {
     value = 2;
     discard value[3];
     discard value;
-    if (trace != 123) return 1;
+    if (trace != 123) { return 1; }
 
     mut result* storage = (mut result*)malloc(#sizeof(result));
-    if (storage == nullptr) return 2;
+    if (storage == nullptr) { return 2; }
     discard new result(4) @ (storage);
-    if (trace != 123) return 3;
+    if (trace != 123) { return 3; }
     discard $*storage;
     free(storage);
-    if (trace != 1234) return 4;
+    if (trace != 1234) { return 4; }
     return 0;
 }
 
 fn main(i32 argc, char** argv) -> i32 {
-    if (exercise() != 0 || trace != 12349) return 1;
+    if (exercise() != 0 || trace != 12349) { return 1; }
     return 0;
 }

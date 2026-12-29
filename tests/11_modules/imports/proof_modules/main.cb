@@ -35,8 +35,8 @@ import <explicit_placement>;
 import <shorthand>;
 
 fn main(i32 argc, char** argv) -> i32 {
-    if (combined() != 42 || leaf_value() != 19 || direct_nested() != 7) return 1;
-    if (cycle_value() != 31) return 2;
-    if (explicit_scope::answer() != 17 || shorthand::answer() != 23) return 3;
+    if (combined() != 42 || leaf_value() != 19 || direct_nested() != 7) { return 1; }
+    if (cycle_value() != 31) { return 2; }
+    if (explicit_scope::answer() != 17 || shorthand::answer() != 23) { return 3; }
     return 0;
 }

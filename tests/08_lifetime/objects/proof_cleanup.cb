@@ -125,12 +125,12 @@ namespace witness_standalone_relinquishment_not_move {
         Item second(2);
         Item third(3);
         discard ($second);
-        if (moves != 0 || destroyed != 2) return 1;
+        if (moves != 0 || destroyed != 2) { return 1; }
         return 0;
     }
 
     fn witness(i32 argc, char** argv) -> i32 {
-        if (exercise() != 0 || moves != 0 || destroyed != 231) return 1;
+        if (exercise() != 0 || moves != 0 || destroyed != 231) { return 1; }
         return 0;
     }
 }
@@ -201,17 +201,17 @@ namespace witness_member_consumption {
 }
 
 fn main(i32 argc, char** argv) -> i32 {
-    if (witness_responsibility_order::witness(argc, argv) != 0) return 1;
-    if (witness_responsibility_transfer::witness(argc, argv) != 0) return 2;
-    if (witness_conditional_discharge::witness(argc, argv) != 0) return 3;
-    if (witness_base_member_destruction_order::witness(argc, argv) != 0) return 4;
-    if (witness_array_order::witness(argc, argv) != 0) return 5;
-    if (witness_temporary_cleanup::witness(argc, argv) != 0) return 6;
-    if (witness_standalone_relinquishment_not_move::witness(argc, argv) != 0) return 7;
-    if (witness_nested_array_abandonment::witness(argc, argv) != 0) return 8;
-    if (witness_discard_result::witness(argc, argv) != 0) return 9;
-    if (witness_destructor_handled_failure::witness(argc, argv) != 0) return 10;
-    if (witness_explicit_free_transfer::witness(argc, argv) != 0) return 11;
-    if (witness_member_consumption::witness(argc, argv) != 0) return 12;
+    if (witness_responsibility_order::witness(argc, argv) != 0) { return 1; }
+    if (witness_responsibility_transfer::witness(argc, argv) != 0) { return 2; }
+    if (witness_conditional_discharge::witness(argc, argv) != 0) { return 3; }
+    if (witness_base_member_destruction_order::witness(argc, argv) != 0) { return 4; }
+    if (witness_array_order::witness(argc, argv) != 0) { return 5; }
+    if (witness_temporary_cleanup::witness(argc, argv) != 0) { return 6; }
+    if (witness_standalone_relinquishment_not_move::witness(argc, argv) != 0) { return 7; }
+    if (witness_nested_array_abandonment::witness(argc, argv) != 0) { return 8; }
+    if (witness_discard_result::witness(argc, argv) != 0) { return 9; }
+    if (witness_destructor_handled_failure::witness(argc, argv) != 0) { return 10; }
+    if (witness_explicit_free_transfer::witness(argc, argv) != 0) { return 11; }
+    if (witness_member_consumption::witness(argc, argv) != 0) { return 12; }
     return 0;
 }

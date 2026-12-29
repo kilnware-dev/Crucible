@@ -209,18 +209,18 @@ namespace witness_retained_raise_cleanup {
 }
 
 fn main(i32 argc, char** argv) -> i32 {
-    if (witness_constructor::verify() != 0) return 1;
-    if (witness_factory_return::verify() != 0) return 2;
-    if (witness_standalone_order::verify() != 0) return 3;
-    if (witness_nested::verify() != 0) return 4;
-    if (witness_parser::verify() != 0) return 5;
-    if (witness_early_return::verify() != 0) return 6;
-    if (witness_loop_exit::verify() != 0) return 7;
-    if (witness_short_circuit::verify() != 0) return 8;
-    if (witness_value_exit::verify() != 0) return 9;
-    if (witness_borrow_argument::verify() != 0) return 10;
-    if (witness_chain::verify() != 0) return 11;
-    if (witness_failure_exit::verify() != 0) return 12;
-    if (witness_retained_raise_cleanup::verify() != 0) return 13;
+    if (witness_constructor::verify() != 0) { return 1; }
+    if (witness_factory_return::verify() != 0) { return 2; }
+    if (witness_standalone_order::verify() != 0) { return 3; }
+    if (witness_nested::verify() != 0) { return 4; }
+    if (witness_parser::verify() != 0) { return 5; }
+    if (witness_early_return::verify() != 0) { return 6; }
+    if (witness_loop_exit::verify() != 0) { return 7; }
+    if (witness_short_circuit::verify() != 0) { return 8; }
+    if (witness_value_exit::verify() != 0) { return 9; }
+    if (witness_borrow_argument::verify() != 0) { return 10; }
+    if (witness_chain::verify() != 0) { return 11; }
+    if (witness_failure_exit::verify() != 0) { return 12; }
+    if (witness_retained_raise_cleanup::verify() != 0) { return 13; }
     return 0;
 }

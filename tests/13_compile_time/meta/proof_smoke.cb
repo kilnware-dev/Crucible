@@ -20,9 +20,9 @@ fn inferred() -> var ! var {
 }
 fn main(i32 argc, char** argv) -> i32 {
     i32 n = 0;
-    if (size(n) != 4 || #sizeof(u64) != 8 || #sizeof(i32[settings::count]) != 12) return 1;
-    if (#alignof(i32) == 0 || #sizeof(pair) < 8 || #sizeof(pair) % #alignof(pair) != 0) return 2;
+    if (size(n) != 4 || #sizeof(u64) != 8 || #sizeof(i32[settings::count]) != 12) { return 1; }
+    if (#alignof(i32) == 0 || #sizeof(pair) < 8 || #sizeof(pair) % #alignof(pair) != 0) { return 2; }
     i32 value = inferred();
-    if (value != 7) return 3;
+    if (value != 7) { return 3; }
     return 0;
 }

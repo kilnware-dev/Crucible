@@ -48,8 +48,9 @@ export namespace std::cli {
     }
 
     fn option_alias(char* alias) -> string_view {
-        if (alias == nullptr)
+        if (alias == nullptr) {
             return string_view();
+        }
         return string_view(alias);
     }
 
@@ -73,10 +74,12 @@ export namespace std::cli {
         fn cli_alias(this) -> string_view { return option_alias(alias); }
 
         fn cli_accept_option(mut this, string_view text, string_view value, bool has_value, mut bool& supplied, mut bool& consumed_value) -> bool ! duplicate_option {
-            if (!matches_option(text, option, this.cli_alias()))
+            if (!matches_option(text, option, this.cli_alias())) {
                 return false;
-            if (supplied)
+            }
+            if (supplied) {
                 raise duplicate_option(text);
+            }
             this.#identifier(binding) = true;
             supplied = true;
             return true;
@@ -87,8 +90,9 @@ export namespace std::cli {
         }
 
         fn cli_validate(this, bool supplied) ! missing_argument {
-            if (required && !supplied)
+            if (required && !supplied) {
                 raise missing_argument(option);
+            }
         }
     }
 
@@ -107,12 +111,15 @@ export namespace std::cli {
 
         fn cli_accept_option(mut this, string_view text, string_view value, bool has_value, mut bool& supplied, mut bool& consumed_value)
             -> bool ! duplicate_option | missing_argument | error | allocation_failure | overflow {
-            if (!matches_option(text, spelling, this.cli_alias()))
+            if (!matches_option(text, spelling, this.cli_alias())) {
                 return false;
-            if (supplied)
+            }
+            if (supplied) {
                 raise duplicate_option(text);
-            if (!has_value)
+            }
+            if (!has_value) {
                 raise missing_argument(spelling);
+            }
             value_t::parser parser;
             value_t parsed = parse_value<value_t>(parser, value);
             this.#identifier(binding) = $parsed;
@@ -126,8 +133,9 @@ export namespace std::cli {
         }
 
         fn cli_validate(this, bool supplied) ! missing_argument {
-            if (required && !supplied)
+            if (required && !supplied) {
                 raise missing_argument(spelling);
+            }
         }
     }
 
@@ -147,8 +155,9 @@ export namespace std::cli {
         }
 
         fn cli_accept_positional(mut this, string_view text, mut bool& supplied) -> bool ! error | allocation_failure | overflow {
-            if (supplied)
+            if (supplied) {
                 return false;
+            }
             value_t::parser parser;
             value_t parsed = parse_value<value_t>(parser, text);
             this.#identifier(binding) = $parsed;
@@ -157,8 +166,9 @@ export namespace std::cli {
         }
 
         fn cli_validate(this, bool supplied) ! missing_argument {
-            if (required && !supplied)
+            if (required && !supplied) {
                 raise missing_argument(binding);
+            }
         }
     }
 
@@ -192,21 +202,26 @@ export namespace std::cli {
             meta for (typename left_t : descriptors) {
                 left_t& left = this;
                 string_view left_alias = left.cli_alias();
-                if (!left_alias.empty() && left_alias == left.cli_name())
+                if (!left_alias.empty() && left_alias == left.cli_name()) {
                     raise duplicate_descriptor(left_alias);
+                }
                 usize inner_index = 0;
                 meta for (typename right_t : descriptors) {
                     if (inner_index < outer_index) {
                         right_t& right = this;
-                        if (left.cli_name() == right.cli_name())
+                        if (left.cli_name() == right.cli_name()) {
                             raise duplicate_descriptor(left.cli_name());
+                        }
                         string_view right_alias = right.cli_alias();
-                        if (!left_alias.empty() && matches_option(left_alias, right.cli_name(), right_alias))
+                        if (!left_alias.empty() && matches_option(left_alias, right.cli_name(), right_alias)) {
                             raise duplicate_descriptor(left_alias);
-                        if (!right_alias.empty() && left.cli_name() == right_alias)
+                        }
+                        if (!right_alias.empty() && left.cli_name() == right_alias) {
                             raise duplicate_descriptor(right_alias);
-                        if (left.cli_binding() == right.cli_binding())
+                        }
+                        if (left.cli_binding() == right.cli_binding()) {
                             raise duplicate_descriptor(left.cli_binding());
+                        }
                     }
                     ++inner_index;
                 }
@@ -234,20 +249,24 @@ export namespace std::cli {
                 meta for (typename descriptor_t : descriptors) {
                     if (!accepted) {
                         mut descriptor_t& descriptor = @this;
-                        if (is_option)
+                        if (is_option) {
                             accepted = @descriptor.cli_accept_option(text, value, has_value, @supplied[index], @consumed_value);
-                        else
+                        }
+                        else {
                             accepted = @descriptor.cli_accept_positional(text, @supplied[index]);
+                        }
                     }
                     ++index;
                 }
                 if (!accepted) {
-                    if (is_option)
+                    if (is_option) {
                         raise unknown_option(text);
+                    }
                     raise unexpected_argument(text);
                 }
-                if (consumed_value)
+                if (consumed_value) {
                     ++argument_index;
+                }
             }
 
             usize index = 0;

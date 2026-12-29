@@ -18,6 +18,6 @@ requires std::constructible<value_t, i32> && !std::infallibly_constructible<valu
 fn test() -> i32 { return 2; }
 
 fn main(i32 argc, char** argv) -> i32 {
-    if (test<infallible>() != 1 || test<fallible>() != 2) return 1;
+    if (test<infallible>() != 1 || test<fallible>() != 2) { return 1; }
     return 0;
 }

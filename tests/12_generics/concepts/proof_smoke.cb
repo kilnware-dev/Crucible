@@ -38,8 +38,8 @@ fn main(i32 argc, char** argv) -> i32 {
     Witness witness;
     Construct made(1,true);
     i32 a = 1; i32 b = 2;
-    if (choose(value) != 2 || fallback(value) != 3 || fallback(absent) != 4) return 1;
-    if (use(witness) != 7 || !can_make(&made) || !agree(a,b)) return 2;
-    if (exact(value) != 7) return 3;
+    if (choose(value) != 2 || fallback(value) != 3 || fallback(absent) != 4) { return 1; }
+    if (use(witness) != 7 || !can_make(&made) || !agree(a,b)) { return 2; }
+    if (exact(value) != 7) { return 3; }
     return 0;
 }

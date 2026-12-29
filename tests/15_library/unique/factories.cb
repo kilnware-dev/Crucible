@@ -22,7 +22,7 @@ class object {
     fn object(i32 number, bool fail) ! failure | std::allocation_failure
         : this.number = number {
         if (fail) {
-            if (number == 7) raise std::allocation_failure(77, 8);
+            if (number == 7) { raise std::allocation_failure(77, 8); }
             raise failure(number);
         }
     }
@@ -44,7 +44,7 @@ fn exercise() -> i32 | std::allocation_failure ! failure | std::allocation_failu
         mut object* writable = write(@owner);
         writable->number = 11;
         object* readable = read(owner);
-        if (readable->number != 11) return 1;
+        if (readable->number != 11) { return 1; }
     }
     {
         var owner = std::unique<object>::make((i32)20, false) ?? {
@@ -52,25 +52,25 @@ fn exercise() -> i32 | std::allocation_failure ! failure | std::allocation_failu
             case std::allocation_failure: return 100;
             case failure: return 101;
         };
-        if (owner.get()->number != 20) return 2;
+        if (owner.get()->number != 20) { return 2; }
     }
-    if (member_destroyed != 2 || object_destroyed != 2) return 3;
+    if (member_destroyed != 2 || object_destroyed != 2) { return 3; }
     std::unique<object>::make((i32)42, true) ?? {
         case std::unique<object>: return 10;
         case failure error:
-            if (error.code != 42) return 4;
+            if (error.code != 42) { return 4; }
             yield;
         case std::allocation_failure: return 5;
     };
-    if (member_destroyed != 3 || object_destroyed != 2) return 6;
+    if (member_destroyed != 3 || object_destroyed != 2) { return 6; }
     std::unique<object>::make((i32)7, true) ?? {
         case std::unique<object>: return 11;
         case failure: return 7;
         case std::allocation_failure error:
-            if (error.amount != 77 || error.alignment != 8) return 8;
+            if (error.amount != 77 || error.alignment != 8) { return 8; }
             yield;
     };
-    if (member_destroyed != 4 || object_destroyed != 2) return 9;
+    if (member_destroyed != 4 || object_destroyed != 2) { return 9; }
     return 0;
 }
 

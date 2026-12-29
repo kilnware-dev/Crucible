@@ -7,13 +7,13 @@ class result {
 }
 
 fn make(i32 number) -> discard result ! rejected {
-    if (number == 2) raise rejected(number);
+    if (number == 2) { raise rejected(number); }
     return result(number);
 }
 
 class operand {
     fn operator+(this, i32 number) -> discard result ! rejected {
-        if (number == 2) raise rejected(number);
+        if (number == 2) { raise rejected(number); }
         return result(number);
     }
 }
@@ -23,17 +23,17 @@ fn member_operation(i32 number) ! rejected { operand value; value + number; }
 
 fn main(i32 argc, char** argv) -> i32 {
     free_operation(1) ?? { case rejected: return 1; };
-    if (trace != 1) return 2;
+    if (trace != 1) { return 2; }
     member_operation(3) ?? { case rejected: return 3; };
-    if (trace != 13) return 4;
+    if (trace != 13) { return 4; }
     free_operation(2) ?? {
         case rejected error:
-            if (error.number != 2 || trace != 13) return 5;
+            if (error.number != 2 || trace != 13) { return 5; }
             yield;
     };
     member_operation(2) ?? {
         case rejected error:
-            if (error.number != 2 || trace != 13) return 6;
+            if (error.number != 2 || trace != 13) { return 6; }
             return 0;
     };
     return 7;

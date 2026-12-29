@@ -8,12 +8,12 @@ class counter {
     fn counter(i32 number) : this.number = number {}
     fn counter(counter& source) ! copy_failure {
         trace = trace * 10 + 1;
-        if (source.number == 1) raise copy_failure();
+        if (source.number == 1) { raise copy_failure(); }
         this.number = source.number;
     }
     fn operator++(mut this) -> i32 ! prefix_failure {
         trace = trace * 10 + 2;
-        if (this.number == 2) raise prefix_failure();
+        if (this.number == 2) { raise prefix_failure(); }
         this.number += 1;
         return this.number;
     }
@@ -36,7 +36,7 @@ fn main(i32 argc, char** argv) -> i32 {
     mut counter copy_reject(1);
     propagate(@copy_reject) ?? {
         case copy_failure:
-            if (trace != 1 || copy_reject.number != 1) return 1;
+            if (trace != 1 || copy_reject.number != 1) { return 1; }
             yield;
         case prefix_failure: return 2;
     };
@@ -45,18 +45,18 @@ fn main(i32 argc, char** argv) -> i32 {
     mut counter prefix_reject(2);
     propagate(@prefix_reject) ?? {
         case prefix_failure:
-            if (trace != 122 || prefix_reject.number != 2) return 3;
+            if (trace != 122 || prefix_reject.number != 2) { return 3; }
             yield;
         case copy_failure: return 4;
     };
 
     trace = 0;
-    if (capture(@copy_reject) != 1 || trace != 1) return 5;
+    if (capture(@copy_reject) != 1 || trace != 1) { return 5; }
     trace = 0;
-    if (capture(@prefix_reject) != 2 || trace != 122) return 6;
+    if (capture(@prefix_reject) != 2 || trace != 122) { return 6; }
 
     trace = 0;
     mut counter succeed(3);
-    if (capture(@succeed) != 3 || trace != 123 || succeed.number != 4) return 7;
+    if (capture(@succeed) != 3 || trace != 123 || succeed.number != 4) { return 7; }
     return 0;
 }

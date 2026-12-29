@@ -213,8 +213,8 @@ if "--native" in sys.argv[2:]:
         (root / "main.cb").write_text(
             'include <shader>; import <Shader>; '
             'fn main(i32 argc, char** argv) -> i32 { '
-            'if (bytes[0] != 1 || bytes[1] != 2 || bytes[2] != 3) return 1; '
-            'if (&bytes[0] != address()) return 2; return 0; }'
+            'if (bytes[0] != 1 || bytes[1] != 2 || bytes[2] != 3) { return 1; } '
+            'if (&bytes[0] != address()) { return 2; } return 0; }'
         )
         result = run_shell([str(exe)], cwd=root, input="build app\nrun --inline app\nexit\n",
                            capture_output=True, text=True, timeout=30)
@@ -249,7 +249,7 @@ if "--native" in sys.argv[2:]:
         )
         main = root / "main.cb"
         body = ('fn main(i32 argc, char** argv) -> i32 { '
-                'if (bytes[1] != 0 || bytes[2] != 255) return 99; return (i32)bytes[0]; }')
+                'if (bytes[1] != 0 || bytes[2] != 255) { return 99; } return (i32)bytes[0]; }')
         valid = 'include "payload.blob"; import "payload.blob"; ' + body
         main.write_text(valid)
         executable = root / ".build" / "debug" / ("app.exe" if os.name == "nt" else "app")

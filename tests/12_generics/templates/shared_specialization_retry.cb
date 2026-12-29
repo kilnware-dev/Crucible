@@ -3,7 +3,7 @@ class trace {
     fn trace(bool fail) ! bool {
         puts("attempt");
         if (fail)
-            raise true;
+            { raise true; }
         puts("constructed");
     }
     fn ~trace() { puts("destroyed"); }
@@ -20,7 +20,7 @@ fn main(i32 argc, char** argv) -> i32 {
         case bool failure: caught = failure; yield;
     };
     if (!caught)
-        return 1;
+        { return 1; }
     attempt<i32>(false) ?? { default failure: return 2; };
     attempt<i32>(true) ?? { default failure: return 3; };
     puts("main done");

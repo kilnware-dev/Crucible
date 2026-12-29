@@ -168,13 +168,13 @@ namespace witness_combined_result_propagation {
 }
 
 fn main(i32 argc, char** argv) -> i32 {
-    if (witness_dispatch_branch_sequence::witness(argc, argv) != 0) return 1;
-    if (witness_dispatch_branch_cleanup::witness(argc, argv) != 0) return 2;
-    if (witness_dispatch_void_termination::witness(argc, argv) != 0) return 3;
-    if (witness_default_return::witness(argc, argv) != 0) return 4;
-    if (witness_default_failure::witness(argc, argv) != 0) return 5;
-    if (witness_default_raise::witness(argc, argv) != 0) return 6;
-    if (witness_unused_default::witness(argc, argv) != 0) return 7;
-    if (witness_combined_result_propagation::witness(argc, argv) != 0) return 8;
+    if (witness_dispatch_branch_sequence::witness(argc, argv) != 0) { return 1; }
+    if (witness_dispatch_branch_cleanup::witness(argc, argv) != 0) { return 2; }
+    if (witness_dispatch_void_termination::witness(argc, argv) != 0) { return 3; }
+    if (witness_default_return::witness(argc, argv) != 0) { return 4; }
+    if (witness_default_failure::witness(argc, argv) != 0) { return 5; }
+    if (witness_default_raise::witness(argc, argv) != 0) { return 6; }
+    if (witness_unused_default::witness(argc, argv) != 0) { return 7; }
+    if (witness_combined_result_propagation::witness(argc, argv) != 0) { return 8; }
     return 0;
 }

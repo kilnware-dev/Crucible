@@ -4,7 +4,7 @@ class trace {
     fn trace(bool fail) ! bool {
         puts("attempt");
         if (fail)
-            raise true;
+            { raise true; }
         puts("constructed");
     }
 
@@ -26,9 +26,9 @@ fn check(bool fail) -> i32 {
 
 fn main(i32 argc, char** argv) -> i32 {
     if (check(true) != 1)
-        return 1;
+        { return 1; }
     if (check(false) != 0 || check(true) != 0)
-        return 2;
+        { return 2; }
     puts("main done");
     return 0;
 }

@@ -14,8 +14,9 @@ namespace frontend {
     // lines, and columns counted by UTF-8 code points (not display width).
     // The byte offset is still the authoritative source coordinate.
     export fn locate_source(std::string_view source, usize offset) -> source_position ! std::out_of_range {
-        if (offset > source.size())
+        if (offset > source.size()) {
             raise std::out_of_range(offset, source.size());
+        }
 
         usize line = 1;
         usize column = 1;

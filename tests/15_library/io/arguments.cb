@@ -34,9 +34,9 @@ class empty_number {
 class number::parser {
     fn parse(this, std::string_view text) -> number | malformed_number | empty_number {
         if (text.empty())
-            return empty_number();
+            { return empty_number(); }
         if (!(text == "7"))
-            return malformed_number(text);
+            { return malformed_number(text); }
         return number(7);
     }
 }
@@ -100,15 +100,15 @@ fn argument_views_match_native() -> bool ! var {
     native[3] = "";
     std::string_view[4] views;
     for (usize index = 0; index < 4; ++index)
-        views[index] = std::string_view(native[index]);
+        { views[index] = std::string_view(native[index]); }
 
     std::cli::command<lex_flag, path_arg, second_arg> from_native(4, &native[0]);
     std::cli::command<lex_flag, path_arg, second_arg> from_views(std::span<std::string_view>(&views[0], 4));
     if (!from_native.lex || !from_views.lex || !from_native.source.equals(from_views.source) ||
         !from_native.second.equals(from_views.second) || !from_views.second.empty())
-        return false;
+        { return false; }
     if (!(from_views.source == "path with spaces.cb") || from_views.source.data() != views[2].data())
-        return false;
+        { return false; }
 
     // Span input is genuinely length-bounded, not treated as a C string.
     char[4] bounded;
@@ -120,7 +120,7 @@ fn argument_views_match_native() -> bool ! var {
     views[2] = std::string_view(&bounded[0], 2);
     std::cli::command<lex_flag, path_arg> bounded_views(std::span<std::string_view>(&views[0], 3));
     if (bounded_views.lex || !(bounded_views.source == "-a") || bounded_views.source.data() != &bounded[0])
-        return false;
+        { return false; }
 
     std::span<std::string_view> empty;
     std::cli::command<lex_flag> empty_native(0, nullptr);
@@ -141,14 +141,14 @@ fn span_parse_errors() -> bool ! var {
         case std::cli::missing_argument failure: yield failure.name == "--lex";
         default: yield false;
     };
-    if (!required_missing) return false;
+    if (!required_missing) { return false; }
 
     views[1] = "--unknown";
     bool unknown = span_required(std::span<std::string_view>(&views[0], 2)) ?? {
         case std::cli::unknown_option failure: yield failure.spelling == "--unknown";
         default: yield false;
     };
-    if (!unknown) return false;
+    if (!unknown) { return false; }
 
     views[1] = "--lex";
     views[2] = "--lex";
@@ -156,7 +156,7 @@ fn span_parse_errors() -> bool ! var {
         case std::cli::duplicate_option failure: yield failure.spelling == "--lex";
         default: yield false;
     };
-    if (!duplicate) return false;
+    if (!duplicate) { return false; }
 
     views[2] = "input.cb";
     views[3] = "extra";
@@ -164,7 +164,7 @@ fn span_parse_errors() -> bool ! var {
         case std::cli::unexpected_argument failure: yield failure.spelling == "extra";
         default: yield false;
     };
-    if (!unexpected) return false;
+    if (!unexpected) { return false; }
     return span_required(std::span<std::string_view>(&views[0], 3));
 }
 
@@ -183,19 +183,19 @@ fn named_arguments() -> bool ! var {
     native[4] = "input.cb";
     std::string_view[5] views;
     for (usize index = 0; index < 5; ++index)
-        views[index] = native[index];
+        { views[index] = native[index]; }
 
     named_command from_native(5, &native[0]);
     named_command from_views(std::span<std::string_view>(&views[0], 5));
     if (!from_native.help || !from_views.help || !(from_native.output == "with spaces.cbi") ||
         !from_views.output.equals(from_native.output) || !(from_views.source == "input.cb") ||
         !from_native.source.equals(from_views.source) || from_views.output.data() != views[2].data())
-        return false;
+        { return false; }
 
     views[1] = "-h";
     named_command help_only(std::span<std::string_view>(&views[0], 2));
     if (!help_only.help || !help_only.output.empty() || !help_only.source.empty())
-        return false;
+        { return false; }
 
     views[1] = "--output";
     views[2] = "";
@@ -218,21 +218,21 @@ fn named_errors() -> bool ! var {
         case std::cli::missing_argument failure: yield failure.name == "--output";
         default: yield false;
     };
-    if (!missing_value) return false;
+    if (!missing_value) { return false; }
 
     views[2] = "--help";
     bool option_as_value = parse_named(std::span<std::string_view>(&views[0], 3)) ?? {
         case std::cli::missing_argument failure: yield failure.name == "--output";
         default: yield false;
     };
-    if (!option_as_value) return false;
+    if (!option_as_value) { return false; }
 
     views[2] = "--";
     bool separator_as_value = parse_named(std::span<std::string_view>(&views[0], 3)) ?? {
         case std::cli::missing_argument failure: yield failure.name == "--output";
         default: yield false;
     };
-    if (!separator_as_value) return false;
+    if (!separator_as_value) { return false; }
 
     views[2] = "out.cbi";
     views[3] = "-o";
@@ -240,7 +240,7 @@ fn named_errors() -> bool ! var {
         case std::cli::duplicate_option failure: yield failure.spelling == "-o";
         default: yield false;
     };
-    if (!duplicate_value) return false;
+    if (!duplicate_value) { return false; }
 
     views[1] = "--help";
     views[2] = "-h";
@@ -248,7 +248,7 @@ fn named_errors() -> bool ! var {
         case std::cli::duplicate_option failure: yield failure.spelling == "-h";
         default: yield false;
     };
-    if (!duplicate_flag) return false;
+    if (!duplicate_flag) { return false; }
 
     views[1] = "--unknown";
     return parse_named(std::span<std::string_view>(&views[0], 2)) ?? {
@@ -268,20 +268,20 @@ fn typed_named_arguments() -> bool ! var {
     views[1] = "--number";
     views[2] = "7";
     if (parse_number_option(std::span<std::string_view>(&views[0], 3)) != 7)
-        return false;
+        { return false; }
     i32 missing = parse_number_option(std::span<std::string_view>(&views[0], 1)) ?? {
         case std::cli::missing_argument failure: {
-            if (!(failure.name == "--number")) yield (i32)0;
+            if (!(failure.name == "--number")) { yield (i32)0; }
             yield (i32)1;
         }
         default: yield (i32)0;
     };
-    if (missing != 1) return false;
+    if (missing != 1) { return false; }
 
     views[2] = "bad";
     i32 invalid = parse_number_option(std::span<std::string_view>(&views[0], 3)) ?? {
         case std::error failure: {
-            if (!(std::string_view(failure.message) == "invalid number: bad")) yield (i32)0;
+            if (!(std::string_view(failure.message) == "invalid number: bad")) { yield (i32)0; }
             yield (i32)1;
         }
         default: yield (i32)0;
@@ -351,11 +351,11 @@ fn main(i32 argc, char** argv) -> i32 {
     synthetic[1] = "--lex";
     synthetic[2] = "input.cb";
     if (!(required_presence(3, &synthetic[0]) ?? { default: return 13; })) { return 13; }
-    if (!(argument_views_match_native() ?? { default: return 14; })) return 14;
-    if (!(span_parse_errors() ?? { default: return 15; })) return 15;
-    if (!(named_arguments() ?? { default: return 16; })) return 16;
-    if (!(named_errors() ?? { default: return 17; })) return 17;
-    if (!(typed_named_arguments() ?? { default: return 18; })) return 18;
-    if (!duplicate_alias()) return 19;
+    if (!(argument_views_match_native() ?? { default: return 14; })) { return 14; }
+    if (!(span_parse_errors() ?? { default: return 15; })) { return 15; }
+    if (!(named_arguments() ?? { default: return 16; })) { return 16; }
+    if (!(named_errors() ?? { default: return 17; })) { return 17; }
+    if (!(typed_named_arguments() ?? { default: return 18; })) { return 18; }
+    if (!duplicate_alias()) { return 19; }
     return 0;
 }

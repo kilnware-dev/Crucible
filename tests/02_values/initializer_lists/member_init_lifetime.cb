@@ -22,6 +22,6 @@ class owner {
 
 fn main(i32 argc, char** argv) -> i32 {
     owner result;
-    if (result.member.number != 2 || trace != 121) return 1;
+    if (result.member.number != 2 || trace != 121) { return 1; }
     return 0;
 }
