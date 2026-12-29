@@ -234,6 +234,11 @@ class descent {
     }
     ID member_name(bool allow_splice = false) {
         if (allow_splice && peek() == K::kw_identifier) return identifier_splice();
+        if (allow_splice && peek() == K::kw_operator && is(ahead(), {K::punc_plusplus, K::punc_minusminus})) {
+            auto name = make(L::operator_name, {take(K::kw_operator), take(peek())});
+            if (peek() != K::punc_lparen) fail({K::punc_lparen}, "operator name requires a call");
+            return name;
+        }
         auto name = take(K::identifier);
         if (peek() != K::punc_lchevron) return name;
         // A relational expression such as object.field < limit must not be
@@ -898,7 +903,8 @@ class descent {
                 if (!member) fail({}, "conversion operators require a class receiver");
                 p.push_back(type());
             } else {
-                if (!is(op, {K::punc_lparen, K::punc_lbracket, K::punc_plus, K::punc_minus, K::punc_star, K::punc_arrow, K::punc_slash, K::punc_percent,
+                if (!is(op, {K::punc_lparen, K::punc_lbracket, K::punc_plus, K::punc_minus, K::punc_plusplus, K::punc_minusminus,
+                             K::punc_star, K::punc_arrow, K::punc_slash, K::punc_percent,
                              K::punc_equalequal, K::punc_exclamationequal, K::punc_lchevron, K::punc_rchevron,
                              K::punc_lchevron_equal, K::punc_rchevron_equal, K::punc_equal,
                              K::punc_ampersand, K::punc_pipe, K::punc_caret, K::punc_tilde}))

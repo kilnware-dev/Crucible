@@ -1,0 +1,10 @@
+class unique {
+    default fn unique();
+    delete fn unique(unique& source);
+    fn operator--(mut this) {}
+}
+fn main(i32 argc, char** argv) -> i32 {
+    mut unique value;
+    value--;
+    return 0;
+}

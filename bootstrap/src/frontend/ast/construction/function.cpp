@@ -138,6 +138,7 @@ core::Result<planned_function> ast_builder::build_state::parse_function(syntax_n
     const bool arrow = operator_token == Token::Kind::punc_arrow;
     const bool conversion_operator = operation && !function.at(2 + shift).is_token();
     const bool pointer_operator = dereference || arrow;
+    const bool increment_operator = operator_token == Token::Kind::punc_plusplus || operator_token == Token::Kind::punc_minusminus;
 
 
     const usize name_capture = external ? 3 - abi_shift : (destructor ? 2 : 1) + shift;
@@ -318,6 +319,10 @@ core::Result<planned_function> ast_builder::build_state::parse_function(syntax_n
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, plan.span,
             dereference ? "operator * requires a receiver and zero or one ordinary parameter" :
                           "operator -> requires a receiver and no ordinary parameters"});
+
+    if (increment_operator && (!plan.has_receiver || !plan.parameters.empty()))
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, plan.span,
+            "operator ++ or -- requires only an explicit receiver; postfix is derived from prefix"});
 
     if (failure_node) {
         auto failures = tree.children(failure_node);

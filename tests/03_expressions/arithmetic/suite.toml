@@ -72,3 +72,33 @@ reject = { code = "CAT1006", message = "binary operator operands must have the s
 proofs = ["mixed-float-operators-rejected"]
 source = "mixed_integer_float_arithmetic_rejected.cb"
 reject = { code = "CAT1006", message = "binary operator operands must have the same scalar type" }
+
+[overloaded_inc_dec]
+proofs = ["overloaded-inc-dec", "overloaded-inc-dec-explicit-call"]
+source = "overloaded_inc_dec.cb"
+run = { exit = 0 }
+
+[overloaded_postfix_no_copy]
+proofs = ["overloaded-postfix-available-copy"]
+source = "overloaded_postfix_no_copy.cb"
+reject = { code = "CAT1006", message = "class has no copy constructor" }
+
+[overloaded_postfix_deleted_copy]
+proofs = ["overloaded-postfix-available-copy"]
+source = "overloaded_postfix_deleted_copy.cb"
+reject = { code = "CAT1006", message = "selected copy constructor is inaccessible or deleted" }
+
+[overloaded_postfix_extra_operand]
+proofs = ["overloaded-inc-dec"]
+source = "overloaded_postfix_extra_operand.cb"
+reject = { code = "CAT1006", message = "postfix is derived from prefix" }
+
+[overloaded_prefix_marker]
+proofs = ["overloaded-inc-dec-explicit-call"]
+source = "overloaded_prefix_marker.cb"
+reject = "CAT1006"
+
+[overloaded_postfix_failure]
+proofs = ["overloaded-postfix-failure-cleanup"]
+source = "overloaded_postfix_failure.cb"
+run = { exit = 0 }

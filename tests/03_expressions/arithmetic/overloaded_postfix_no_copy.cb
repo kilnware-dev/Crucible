@@ -1,0 +1,9 @@
+class unique {
+    fn ~unique() {}
+    fn operator++(mut this) {}
+}
+fn main(i32 argc, char** argv) -> i32 {
+    mut unique value;
+    value++;
+    return 0;
+}
