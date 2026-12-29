@@ -193,7 +193,25 @@ bool ast_lowerer::replay_bodies(const ReplayState& previous,
         std::string instance_failure;
         if (!instantiator.replay(request.id, [this](Instantiator&, InstanceRequest::ID id) {
                 return lower_instance(id);
-            }, &instance_failure)) return reject(instance_failure);
+            }, &instance_failure)) {
+            // Explain which actual semantic queries disappeared. The rejected
+            // private instance is never published or used for native emission.
+            const auto& observed = instantiator.get(request.id).dependencies;
+            for (const auto prior : request.dependencies) {
+                if (std::find(observed.begin(), observed.end(), prior) != observed.end()) continue;
+                const auto& missing = instantiator.get(prior);
+                const auto& declaration = missing.key.declaration;
+                IdentifierTable::Symbol name;
+                if (declaration.kind == context.declarations.kind<frontend::ast::decl::Function>())
+                    name = context.declarations.pool<frontend::ast::decl::Function>().at(declaration.index.index()).name;
+                else if (declaration.kind == context.declarations.kind<frontend::ast::decl::Class>())
+                    name = context.declarations.pool<frontend::ast::decl::Class>().at(declaration.index.index()).name;
+                if (name) instance_failure += " missing " + std::string(sources.identifier_table().find(name));
+                if (missing.use_span.file) instance_failure += " at " + sources.get(missing.use_span.file).canonical_path.filename().string() + ":" + std::to_string(missing.use_span.offset);
+                if (instance_failure.size() > 4096) break;
+            }
+            return reject(instance_failure);
+        }
         rebuilt.push_back(slot);
     }
     // A changed graph is not yet a safe retained graph: preserve exact
