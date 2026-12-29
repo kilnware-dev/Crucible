@@ -77,3 +77,15 @@ reject = { code = "CAT1007", message = "C variadic declarations require extern" 
 basis = "implementation"
 source = "c_variadic/fixed_narrow.cb"
 reject = { code = "CAT1006", message = "unsupported fixed C variadic parameter type" }
+
+[windows_sdk_library_discovery]
+basis = "implementation"
+source = "sdk/library.cb"
+platforms = ["win32"]
+run = { exit = 0 }
+
+[windows_sdk_missing_library]
+basis = "implementation"
+source = "sdk/missing.cb"
+platforms = ["win32"]
+reject = { code = "CAT1007", message = "native library not found in the target toolchain: crucible_nonexistent_sdk_library" }

@@ -201,20 +201,6 @@ function(crucible_configure_compiler target)
         )
         target_compile_definitions(${target} PRIVATE CRUCIBLE_HAS_COFF_LINKER)
 
-        if(MSVC AND NOT CMAKE_CROSSCOMPILING)
-
-            string(REPLACE "\\" "/"
-                MSVC_LIBRARY_PATHS "$ENV{LIB}"
-            )
-
-            string(REPLACE ";" "|"
-                MSVC_LIBRARY_PATHS "${MSVC_LIBRARY_PATHS}"
-            )
-
-            target_compile_definitions(${target} PRIVATE
-                CRUCIBLE_MSVC_LIBRARY_PATHS="${MSVC_LIBRARY_PATHS}"
-            )
-        endif()
     else()
         target_compile_definitions(${target} PRIVATE
             CRUCIBLE_LINKER_DRIVER="${CMAKE_CXX_COMPILER}"

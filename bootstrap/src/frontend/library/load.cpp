@@ -1,4 +1,5 @@
 #include "frontend/library/detail.hpp"
+#include "core/native_target.hpp"
 
 namespace frontend::library {
 
@@ -228,13 +229,14 @@ core::Result<void> load(const Search& search, const Read& read, SourceFileTable&
             if (!dep.runtime.empty() && std::find(program.runtime_libraries.begin(), program.runtime_libraries.end(), dep.runtime) == program.runtime_libraries.end())
                 program.runtime_libraries.push_back(dep.runtime);
         }
-        // Source bindings and recorded CBI requirements may name built-in system libraries.
+        // Source bindings and recorded CBI requirements may name toolchain-native libraries.
         // Never link a same-named native package for an ordinary source-only library.
         std::set<std::string> bound;
         auto bind = [&](const std::string& name) {
             if (!bound.insert(name).second)return;
-            auto native = find_native_package(name);
-            if (!native)throw std::runtime_error("no built-in native library for Cinnabar binding; configure an interface target with an explicit native-library path: "+name);
+            auto native = core::native_target_matches(core::resolve_target_triple(program.target_triple))
+                ? find_native_package(name) : std::nullopt;
+            if (!native)throw std::runtime_error("native library not found in the target toolchain: " + name + "; configure an interface target with an explicit native-library path");
             for (const auto& link:native->links) { if (!read(link))throw std::runtime_error("missing native artifact: "+link.string()); if (std::find(program.native_links.begin(), program.native_links.end(), link) == program.native_links.end())program.native_links.push_back(link); }
             for (const auto& runtime:native->runtimes) { if (!read(runtime))throw std::runtime_error("missing native runtime: "+runtime.string()); if (std::find(program.runtime_libraries.begin(), program.runtime_libraries.end(), runtime) == program.runtime_libraries.end())program.runtime_libraries.push_back(runtime); }
             for (const auto& path:native->include_paths)if (std::find(program.native_include_paths.begin(), program.native_include_paths.end(), path) == program.native_include_paths.end())program.native_include_paths.push_back(path);
