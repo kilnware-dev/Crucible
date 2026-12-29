@@ -225,6 +225,15 @@ targets:
         except queue.Empty as exc:
             raise TimeoutError(f"timed out waiting for {description}") from exc
 
+    def await_product(path):
+        deadline = time.monotonic() + 30
+        while not path.is_file():
+            assert process.poll() is None, "workspace exited before automatic publication"
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"workspace did not publish {path.name}")
+            time.sleep(.05)
+        return path
+
     try:
         print("LSP: workspace configuration and reconnect", flush=True)
         messages, write = start_connection()
@@ -269,11 +278,17 @@ targets:
                 raise message
             if message.get("method") == "cinnabar/configurationsChanged" and message["params"]["target"] == "app":
                 break
+        # Automatic workspace startup publishes usable disk targets
+        # without an explicit Build/Save or any editor buffers.
+        extension = ".exe" if os.name == "nt" else ""
+        startup_artifact = await_product(root / ".build" / "debug" / ("app" + extension))
+        await_product(root / ".build" / "debug" / "dep.cbi")
         if editor_mode:
-            send("cinnabar/launchArtifact", {}, 108)
-            not_built = response(108)
-            assert not not_built["success"] and not_built["runnable"] and not not_built["executable"], not_built
-            assert not (root / ".build" / "debug" / "dep.cbi").exists()
+            transitive_artifact = await_product(root / ".build" / "debug" / ("transitive" + extension))
+            transitive_before = (transitive_artifact.read_bytes(), transitive_artifact.stat().st_mtime_ns)
+        send("cinnabar/launchArtifact", {}, 108)
+        startup_launch = response(108)
+        assert startup_launch["success"] and pathlib.Path(startup_launch["executable"]) == startup_artifact, startup_launch
         send("cinnabar/build", {}, 102)
         built = response(102)
         assert built["success"] and built["runnable"], built
@@ -467,19 +482,23 @@ targets:
         # snapshot diagnostics, not a JSON-RPC exception containing console text.
         broken_dep = "export fn answer() -> i32 { return +; }"
         opened(unit, broken_dep)
-        # Native automatic compilation reports diagnostics even before an
-        # explicit Build/Run request.
+        # The opened broken buffer belongs to editor analysis only. It
+        # receives semantic diagnostics but must not replace the valid disk
+        # dependency with a native failed build until an explicit Build.
         deadline = time.monotonic() + 30
         while True:
-            msg = next_message(deadline, "dependency build diagnostics")
+            msg = next_message(deadline, "dependency overlay diagnostics")
             if isinstance(msg, Exception):
                 raise msg
             if msg.get("method") == "cinnabar/buildDiagnostics":
                 reports = msg["params"]["targets"]
-                if any(report["target"] == "dep" and not report["success"] and
-                       "unit.cb" in report["diagnostics"] for report in reports):
+                assert not any(report["target"] == "dep" and not report["success"] and
+                               "unit.cb" in report["diagnostics"] for report in reports), reports
+            if msg.get("method") == "textDocument/publishDiagnostics":
+                packet = msg["params"]
+                if packet["uri"] == unit.as_uri() and packet["diagnostics"]:
                     break
-            assert time.monotonic() < deadline, "automatic build diagnostics not received"
+            assert time.monotonic() < deadline, "editor dependency diagnostics not received"
         # Run/Debug must keep the last published executable even with broken
         # source/dependencies. This request must not publish replacement bytes.
         original_bytes = artifact.read_bytes()
@@ -498,7 +517,20 @@ targets:
                    and "unit.cb" in item["location"]["path"] for item in items), items
         send("textDocument/didClose", {"textDocument": {"uri": unit.as_uri()}})
         if editor_mode:
-            (root / "base.cb").write_text('module base { export fn base_value() -> i32 { return true; } }')
+            base_source = root / "base.cb"
+            base_source.write_text('module base { export fn base_value() -> i32 { return true; } }')
+            send("workspace/didChangeWatchedFiles", {"changes": [{"uri": base_source.as_uri(), "type": 2}]})
+            # A saved dependency failure is a native disk-build diagnostic,
+            # unlike the previous unsaved dependency overlay.
+            deadline = time.monotonic() + 30
+            while True:
+                msg = next_message(deadline, "saved dependency build diagnostics")
+                if isinstance(msg, Exception):
+                    raise msg
+                if msg.get("method") == "cinnabar/buildDiagnostics":
+                    if any(report["target"] == "base" and not report["success"]
+                           for report in msg["params"]["targets"]):
+                        break
             send("cinnabar/configure", {"target": "transitive"}, 109)
             assert response(109)["target"] == "transitive"
             send("cinnabar/build", {}, 110)
@@ -509,8 +541,9 @@ targets:
             assert not (root / ".build" / "debug" / "base.cbi").exists()
             assert (external_base.read_bytes(), external_base.stat().st_mtime_ns) == external_before
             send("cinnabar/launchArtifact", {}, 111)
-            not_built = response(111)
-            assert not not_built["success"] and not_built["runnable"] and not not_built["executable"], not_built
+            old_transitive = response(111)
+            assert old_transitive["success"] and pathlib.Path(old_transitive["executable"]) == transitive_artifact, old_transitive
+            assert (transitive_artifact.read_bytes(), transitive_artifact.stat().st_mtime_ns) == transitive_before
             send("cinnabar/configure", {"target": "app"}, 112)
             assert response(112)["target"] == "app"
         # Configuration is read again on a saved manifest notification, not IDE restart.

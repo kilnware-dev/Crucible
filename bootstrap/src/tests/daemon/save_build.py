@@ -1,4 +1,5 @@
-"""Native editor save-build and launch-existing witness using actual LSP RPC."""
+"""Actual LSP workspace startup/save builds, overlay isolation, and launch-only RPC."""
+import os
 import pathlib
 import queue
 import re
@@ -17,13 +18,12 @@ def source(value):
 
 def verify_save_build(root, manifest, process, console, send, response, opened, next_message):
     leaf = root / "ttt_leaf.cb"
+    other = root / "ttt_other.cb"
     leaf.write_text(source(42))
+    other.write_text(source(70))
     manifest.write_text(manifest.read_text() +
-                        '  ttt_leaf:\n    type: executable\n    entry: ttt_leaf.cb\n')
-    send("workspace/didChangeWatchedFiles", {"changes": [{"uri": manifest.as_uri(), "type": 2}]})
-    send("cinnabar/configure", {"target": "ttt_leaf"}, 201)
-    assert response(201)["target"] == "ttt_leaf"
-    opened(leaf, source(42))
+                        '  ttt_leaf:\n    type: executable\n    entry: ttt_leaf.cb\n'
+                        '  ttt_other:\n    type: executable\n    entry: ttt_other.cb\n')
 
     def console_line(predicate):
         deadline = time.monotonic() + 30
@@ -35,28 +35,54 @@ def verify_save_build(root, manifest, process, console, send, response, opened, 
             if predicate(line):
                 return line
 
-    def requests():
-        process.stdin.write(b"stats ttt_leaf\n")
+    def requests(target):
+        process.stdin.write(f"stats {target}\n".encode())
         process.stdin.flush()
         line = console_line(lambda line: "artifact_requests=" in line)
         return int(re.search(r"artifact_requests=(\d+)", line).group(1))
 
-    def save_result():
+    def edit(path, version, text):
+        send("textDocument/didChange", {"textDocument": {"uri": path.as_uri(), "version": version},
+             "contentChanges": [{"text": text}]})
+
+    def output(target):
+        return root / ".build" / "debug" / (target + (".exe" if os.name == "nt" else ""))
+
+    def assert_value(artifact, value, working=root):
+        actual = subprocess.run([str(artifact)], cwd=working, capture_output=True, timeout=10)
+        assert actual.returncode == 0 and actual.stdout == f"Value: {value}\n".encode(), actual
+
+    def wait_value(artifact, value):
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            if artifact.is_file():
+                try:
+                    assert_value(artifact, value)
+                    return
+                except (AssertionError, OSError):
+                    # An earlier disk revision may still be published while
+                    # the newer one builds. Never launch through a build RPC.
+                    pass
+            time.sleep(.05)
+        raise TimeoutError(f"waiting for {artifact.name} to publish Value: {value}")
+
+    def snapshot(path):
+        return path.read_bytes(), path.stat().st_mtime_ns
+
+    def save_result(target):
         deadline = time.monotonic() + 30
         while True:
-            item = next_message(deadline, "save-build result")
+            item = next_message(deadline, f"save-build result for {target}")
             if isinstance(item, Exception):
                 raise item
-            if item.get("method") == "cinnabar/saveBuild":
-                result = item["params"]
-                assert result["target"] == "ttt_leaf", result
-                return result
+            if item.get("method") == "cinnabar/saveBuild" and item["params"]["target"] == target:
+                return item["params"]
 
-    def save(text):
-        leaf.write_text(text)
+    def save(path, target, text):
+        path.write_text(text)
         start = time.monotonic()
-        send("textDocument/didSave", {"textDocument": {"uri": leaf.as_uri()}})
-        return save_result(), (time.monotonic() - start) * 1000
+        send("textDocument/didSave", {"textDocument": {"uri": path.as_uri()}})
+        return save_result(target), (time.monotonic() - start) * 1000
 
     def launch(request_id, value):
         start = time.monotonic()
@@ -65,68 +91,110 @@ def verify_save_build(root, manifest, process, console, send, response, opened, 
         assert result["success"] and result["runnable"], result
         rpc_ms = (time.monotonic() - start) * 1000
         artifact = pathlib.Path(result["executable"])
-        actual = subprocess.run([str(artifact)], cwd=result["workingDirectory"],
-                                capture_output=True, timeout=10)
-        assert actual.returncode == 0 and actual.stdout == f"Value: {value}\n".encode(), actual
+        assert_value(artifact, value, result["workingDirectory"])
         return artifact, rpc_ms
 
-    # No native work on open, idle, or launch without a prior artifact.
-    time.sleep(.5)
-    assert requests() == 0
-    send("cinnabar/launchArtifact", {}, 202)
-    missing = response(202)
-    assert not missing["success"] and "Build it first" in missing["message"], missing
-    assert requests() == 0
+    # Reconfigure without ever requesting Build or Save. Both newly
+    # discovered usable targets, including the unselected one, must publish.
+    started = time.monotonic()
+    send("workspace/didChangeWatchedFiles", {"changes": [{"uri": manifest.as_uri(), "type": 2}]})
+    send("cinnabar/configure", {"target": "ttt_leaf"}, 201)
+    assert response(201)["target"] == "ttt_leaf"
+    artifact, other_artifact = output("ttt_leaf"), output("ttt_other")
+    wait_value(artifact, 42)
+    wait_value(other_artifact, 70)
+    startup = (time.monotonic() - started) * 1000
+    opened(leaf, source(42))
+    opened(other, source(70))
+    _, first_launch = launch(203, 42)
+    original, other_original = snapshot(artifact), snapshot(other_artifact)
+    before, other_before = requests("ttt_leaf"), requests("ttt_other")
+    assert before == 1 and other_before == 1, (before, other_before)
 
-    saved, cold = save(source(42))
-    assert saved["success"] and saved["runnable"], saved
-    artifact, first_launch = launch(203, 42)
-    original = (artifact.read_bytes(), artifact.stat().st_mtime_ns)
-    before = requests()
-    assert before == 1, before
-
-    # Typing does not build; F5 keeps running the last published executable.
-    send("textDocument/didChange", {"textDocument": {"uri": leaf.as_uri(), "version": 2},
-         "contentChanges": [{"text": source(43)}]})
+    # Typing in the active target neither compiles it nor changes Run.
+    edit(leaf, 2, source(43))
     time.sleep(.5)
-    assert requests() == before
+    assert requests("ttt_leaf") == before
     assert launch(204, 42)[0] == artifact
-    assert (artifact.read_bytes(), artifact.stat().st_mtime_ns) == original
+    assert snapshot(artifact) == original
 
-    saved, incremental = save(source(43))
+    # Save the unselected target despite an unrelated unsaved buffer.
+    edit(other, 2, source(71))
+    saved, _ = save(other, "ttt_other", source(71))
+    assert saved["success"] and saved["runnable"], saved
+    assert pathlib.Path(saved["executable"]) == other_artifact
+    assert_value(other_artifact, 71)
+    assert snapshot(other_artifact)[0] != other_original[0]
+    assert requests("ttt_other") == other_before + 1
+    assert requests("ttt_leaf") == before and snapshot(artifact) == original
+    assert launch(205, 42)[0] == artifact
+
+    # Saving the selected target likewise ignores unsaved edits elsewhere.
+    other_saved = snapshot(other_artifact)
+    edit(other, 3, source(72))
+    saved, incremental = save(leaf, "ttt_leaf", source(43))
     assert saved["success"], saved
-    current, changed_launch = launch(205, 43)
-    prepared = requests()
+    current, changed_launch = launch(206, 43)
+    prepared = requests("ttt_leaf")
     assert prepared == before + 1 and current == artifact, (before, prepared)
-    accepted = (artifact.read_bytes(), artifact.stat().st_mtime_ns)
-    assert accepted[0] != original[0]
+    assert snapshot(other_artifact) == other_saved and requests("ttt_other") == other_before + 1
 
-    # Repeated unchanged saves coalesce and reuse the exact published graph.
+    # Rapid saves supersede an earlier revision; the latest disk bytes must
+    # publish even when another document is edited in the same burst.
+    edit(leaf, 3, source(44))
+    leaf.write_text(source(44))
+    send("textDocument/didSave", {"textDocument": {"uri": leaf.as_uri()}})
+    edit(other, 4, source(73))
+    edit(leaf, 4, source(45))
+    leaf.write_text(source(45))
+    send("textDocument/didSave", {"textDocument": {"uri": leaf.as_uri()}})
+    latest = save_result("ttt_leaf")
+    assert latest["success"], latest
+    wait_value(artifact, 45)
+    # Allow coalesced notifications and exact publication checks to settle.
+    time.sleep(.25)
+    assert snapshot(other_artifact) == other_saved
+    prepared = requests("ttt_leaf")
+    accepted = snapshot(artifact)
+    assert launch(207, 45)[0] == artifact
+
+    # Unchanged saves reuse the public product, even with other edits.
     for _ in range(3):
         send("textDocument/didSave", {"textDocument": {"uri": leaf.as_uri()}})
-    repeat = save_result()
-    assert repeat["success"] and requests() == prepared, repeat
-    assert launch(206, 43)[0] == artifact
-    assert (artifact.read_bytes(), artifact.stat().st_mtime_ns) == accepted
+    repeat = save_result("ttt_leaf")
+    assert repeat["success"] and requests("ttt_leaf") == prepared, repeat
+    assert snapshot(artifact) == accepted
+    # Drain duplicate unchanged-save acknowledgements, if any, before
+    # checking the next changed save.
+    time.sleep(.3)
+    while True:
+        try:
+            item = next_message(time.monotonic() + .05, "settled save notifications")
+            if isinstance(item, Exception):
+                raise item
+            if item.get("method") == "cinnabar/saveBuild":
+                assert item["params"]["success"], item
+        except TimeoutError:
+            break
 
     invalid = "fn main() -> i32 { return +; }"
-    send("textDocument/didChange", {"textDocument": {"uri": leaf.as_uri(), "version": 3},
-         "contentChanges": [{"text": invalid}]})
-    rejected, _ = save(invalid)
-    assert not rejected["success"] and not rejected["executable"], rejected
-    assert launch(207, 43)[0] == artifact
-    assert (artifact.read_bytes(), artifact.stat().st_mtime_ns) == accepted
-    assert requests() == prepared
+    edit(leaf, 5, invalid)
+    rejected, _ = save(leaf, "ttt_leaf", invalid)
+    assert not rejected["success"] and not rejected["executable"] and not rejected["deferred"], rejected
+    assert launch(208, 45)[0] == artifact
+    assert snapshot(artifact) == accepted
+    assert requests("ttt_leaf") == prepared
 
-    # Explicit Build remains available and intentionally builds the current
-    # editing snapshot, even if it has not yet been saved.
-    send("textDocument/didChange", {"textDocument": {"uri": leaf.as_uri(), "version": 4},
-         "contentChanges": [{"text": source(44)}]})
-    send("cinnabar/build", {}, 208)
-    explicit = response(208)
+    # Explicit Build still uses the requested unsaved editing snapshot.
+    # It must not compile an independent target's unsaved overlay.
+    edit(leaf, 6, source(46))
+    send("cinnabar/build", {}, 209)
+    explicit = response(209)
     assert explicit["success"] and explicit["runnable"], explicit
-    assert launch(209, 44)[0] == artifact
-    assert requests() == prepared + 1
+    assert launch(210, 46)[0] == artifact
+    assert requests("ttt_leaf") == prepared + 1
+    assert snapshot(other_artifact) == other_saved and requests("ttt_other") == other_before + 1
 
-    print(f"TTT native save-build: cold {cold:.2f} ms, incremental {incremental:.2f} ms; "
-          f"launch existing {first_launch:.2f}/{changed_launch:.2f} ms; no native work on edit or run", flush=True)
+    print(f"TTT native workspace: startup {startup:.2f} ms, selected save {incremental:.2f} ms; "
+          f"launch existing {first_launch:.2f}/{changed_launch:.2f} ms; "
+          "unselected save, isolated overlays, rapid saves, no native work on edit or run", flush=True)
