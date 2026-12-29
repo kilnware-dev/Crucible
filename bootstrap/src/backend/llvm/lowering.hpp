@@ -46,6 +46,7 @@ struct RetainedLoweringState {
 
 struct LoweredBodyReplay {
     std::vector<const llvm::GlobalValue*> dirty;
+    usize bodies{};
     bool stable_fragment_inputs{}, verify_whole_module = true;
 };
 
