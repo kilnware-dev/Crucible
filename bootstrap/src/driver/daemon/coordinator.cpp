@@ -192,8 +192,7 @@ class Coordinator::Impl {
                 if (!current_inputs(p.watched)) {
                     const bool source_edit = workspace_builds && std::any_of(p.watched.begin(), p.watched.end(), [&](const auto& input) {
                         if (input.origin == DocumentOrigin::editor || input.origin == DocumentOrigin::deleted) return false;
-                        const bool product = std::any_of(p.settings.project_libraries.begin(), p.settings.project_libraries.end(),
-                            [&](const auto& library) { return workspace_inputs::within(input.path, library.second); });
+                        const bool product = workspace_inputs::project_product(p.settings, input.path);
                         return !product && !current_inputs({input});
                     });
                     dirty(p, source_edit); return;
@@ -496,6 +495,9 @@ public:
         for (auto& [name, project] : projects) {
             auto& p = *project;
             if (!workspace_inputs::observes(p.settings, p.watched, path)) continue;
+            // Published dependencies are not saved source edits: their watchers
+            // must not replace an explicitly built editing snapshot.
+            if (workspace_inputs::project_product(p.settings, path)) { poll(p, true); continue; }
             owners.push_back(name);
             if (p.editing_snapshot) {
                 if (!p.pending && p.last_build && p.last_build->status == CompilationStatus::success && !any_unsaved(p)) {

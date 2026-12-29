@@ -281,9 +281,13 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
             return (a.extension() == ".cbi")<(b.extension() == ".cbi");
         });
         for (const auto& companion:companions)publish_file(companion, safe_output(destination.parent_path() / companion.filename()));
-        if (auto key = receipt_key(target))
-            persistent.store(target, result, *key, safe_output(WorkspacePublicationCache::receipt_path(destination)),
-                destination, receipt, coordinator);
+        try {
+            if (auto key = receipt_key(target))
+                persistent.store(target, result, *key, safe_output(WorkspacePublicationCache::receipt_path(destination)),
+                    destination, receipt, coordinator);
+        } catch (const std::exception&) {
+            // Receipt persistence is optional; the artifact is already public.
+        }
         publications.record(target, std::move(receipt));
         terminal.target_state(target, "ready");
         return destination;
@@ -416,7 +420,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                             }
                             if (admission == WorkspaceScheduler::Admission::build) {
                                 auto state = request({"status", name});
-                                if (state.fields[2] == "pending") {
+                                if (state.fields[2] == "pending" && !persistent.attempted_revision(name, state)) {
                                     try {
                                         if (auto key = receipt_key(name)) {
                                             auto destination = artifact_destination(name);
