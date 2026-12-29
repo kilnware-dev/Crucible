@@ -12,7 +12,7 @@ public:
                 core::DiagnosticOptions options = {core::DiagnosticFormat::json},
                 std::function<void()> wake = {}, bool automatic_builds = true,
                 std::function<void(std::string_view, CompilationStage)> foreground_progress = {},
-                bool workspace_builds = false);
+                bool workspace_builds = false, bool incremental_native = false);
     ~Coordinator();
     bool shutdown() const;
     bool idle() const;

@@ -407,13 +407,14 @@ int dispatch(int argc, char** argv, ArtifactEmitter emitter) {
     const bool batch = argc == 5 && std::string_view(argv[1]) == "--batch";
     const bool worker = argc == 2 && std::string_view(argv[1]) == "--batch-worker";
     const auto usage = [] { print_usage(std::cerr); };
-    bool enable_mcp = false, editor = false, plain = false, no_lsp = false;
+    bool enable_mcp = false, editor = false, plain = false, no_lsp = false, incremental_native = false;
     int manifest_index = batch ? 3 : 0;
     if (!batch && !worker) {
         for (int i = 1; i < argc; ++i) {
             const std::string_view arg(argv[i]);
             if (arg == "--plain" && !plain) plain = true;
             else if (arg == "--no-lsp" && !no_lsp) no_lsp = true;
+            else if (arg == "--incremental-native" && !incremental_native) incremental_native = true;
             else if (arg == "--enable-mcp" && !enable_mcp) enable_mcp = true;
             else if (arg == "--editor" && !editor) editor = true;
             else if (!arg.starts_with('-') && !manifest_index) manifest_index = i;
@@ -456,7 +457,7 @@ int dispatch(int argc, char** argv, ArtifactEmitter emitter) {
             }
         }
         if (batch && target.empty()) { usage(); return 2; }
-        return shell(manifest_path, emitter, installed, operation, target, enable_mcp, !editor, nullptr, plain, !no_lsp);
+        return shell(manifest_path, emitter, installed, operation, target, enable_mcp, !editor, nullptr, plain, !no_lsp, incremental_native);
     } catch (const std::exception& e) { std::cerr << "Crucible manifest: " << e.what() << '\n'; return 2; }
 
 }

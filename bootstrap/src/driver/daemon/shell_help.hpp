@@ -11,6 +11,7 @@ inline void print_usage(std::ostream& out) {
         "  crucible [cinnabar.yaml]                 Open the interactive workspace terminal.\n"
         "  crucible --plain [manifest]               Use the plain text console instead.\n"
         "  crucible [--plain] --no-lsp [manifest]    Open a shell without an LSP listener.\n"
+        "  crucible --incremental-native [manifest] Select resident incremental native emission for the workspace.\n"
         "  crucible --editor <manifest>             Open an editor session; automatically build on open and save.\n"
         "  crucible --batch build <manifest> <target>  Build a target and its prerequisites, then exit.\n"
         "  crucible --batch check <manifest> <target>  Validate a target (run configured static checks).\n"
@@ -63,7 +64,7 @@ inline constexpr ShellCommandHelp shell_help[] = {
     {"cancel", "cancel [target]", "Cancel queued work for an active non-library target.",
         "Cancels the current revision, not future edits. Defaults to the selected target.", ShellCompletionKind::target},
     {"info", "info", "Show the open workspace and active configuration.",
-        "Includes manifest path, target, profile, platform, and output directory."},
+        "Includes manifest path, target, profile, platform, native emission mode, and output directory."},
     {"view", "view [workspace | log | help]", "Switch the interactive terminal view.",
         "Shift+Tab cycles views; F1 opens help, F2 the workspace, F3 the log. Tab completes commands and Right accepts ghost text. PgUp/PgDn scroll logs and help. "
         "Available only in the full-screen terminal.", ShellCompletionKind::view},

@@ -3,6 +3,7 @@
 #include "driver/session/native_output.hpp"
 #include "driver/session/native_symbols.hpp"
 #include "driver/compilation_session.hpp"
+#include "backend/llvm/native_cache.hpp"
 #include "driver/generated_materialization.hpp"
 #include "core/native_target.hpp"
 #include "driver/test_runner.hpp"
@@ -508,7 +509,10 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     if (project->target.debug) capture_debug_sources(*program, sources, capture);
     report(CompilationStage::emitting_native);
     ++phase_timings.backend_passes;
-    auto compiled = emitter(*program, output, *request.artifact, interner, phase_timings.backend, request.cancellation);
+    auto compiled = request.native_cache && emitter == &backend::compile
+        ? backend::compile_incremental(*program, output, kind, interner, phase_timings.backend,
+            *request.native_cache, request.cancellation)
+        : emitter(*program, output, kind, interner, phase_timings.backend, request.cancellation);
     if (request.cancellation.stop_requested()) return finish(CompilationStatus::cancelled);
     if (!compiled) {
         diagnostics.errors.push_back(compiled.error());

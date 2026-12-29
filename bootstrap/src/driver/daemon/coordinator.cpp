@@ -1,4 +1,5 @@
 #include "driver/daemon/detail.hpp"
+#include "backend/llvm/native_cache.hpp"
 #include "driver/session/static_test_image.hpp"
 #include "driver/daemon/workspace_inputs.hpp"
 #include "driver/daemon/persistent_builds.hpp"
@@ -28,6 +29,7 @@ FileStamp file_stamp(const std::filesystem::path& path) {
 struct BuildCache {
     frontend::SourceFileTable::LexicalCaches lexical;
     ParseCache syntax;
+    std::shared_ptr<backend::NativeBuildCache> native;
 };
 struct Project {
     explicit Project(ProjectSettings settings, ArtifactEmitter emitter, std::uint64_t revision, backend::ArtifactKind kind)
@@ -86,6 +88,7 @@ class Coordinator::Impl {
     bool stopped{};
     bool automatic_builds;
     bool workspace_builds;
+    bool incremental_native;
     core::DiagnosticOptions diagnostic_options;
     std::function<void()> wake;
     std::function<void(std::string_view, CompilationStage)> foreground_progress;
@@ -244,7 +247,8 @@ class Coordinator::Impl {
         ++p.validation_count;
         auto result = p.session.compile(CompileRequest{.diagnostics = diagnostic_options, .artifact = p.kind, .output = candidate,
             .cancellation = stop, .validate_intermediate = true, .lexical_caches = &p.cache->lexical,
-            .parse_cache = &p.cache->syntax, .progress = progress, .run_external_tools = p.run_external_tools});
+            .parse_cache = &p.cache->syntax, .progress = progress, .run_external_tools = p.run_external_tools,
+            .native_cache = p.cache->native.get()});
         // Count requests that passed semantic validation, even if emission failed.
         if (result.validated || result.timings.backend_passes) ++p.artifact_requests;
         if (result.timings.lexical_cache_cleared) ++p.lexical_cache_clears;
@@ -431,9 +435,10 @@ class Coordinator::Impl {
 public:
     Impl(ArtifactEmitter emitter, std::filesystem::path root, std::filesystem::path installed,
         core::DiagnosticOptions options, std::function<void()> wake, bool automatic_builds,
-        std::function<void(std::string_view, CompilationStage)> foreground_progress, bool workspace_builds)
+        std::function<void(std::string_view, CompilationStage)> foreground_progress, bool workspace_builds, bool incremental_native)
         : emitter(emitter), root(std::move(root)), installed_provider(std::move(installed)),
           automatic_builds(automatic_builds), workspace_builds(workspace_builds),
+          incremental_native(workspace_builds && incremental_native && emitter == &backend::compile),
           diagnostic_options(options), wake(std::move(wake)),
           foreground_progress(std::move(foreground_progress)) {}
     bool shutdown()const{return stopped;}
@@ -843,6 +848,7 @@ public:
             }
             frontend::select_test_build(settings.defines, settings.tests == true);
             auto p = std::make_unique<Project>(std::move(settings), emitter, next(), kind);
+            if (incremental_native) p->cache->native = std::make_shared<backend::NativeBuildCache>();
             p->check_only = !workspace_builds && !automatic_builds;
             p->saved_request = workspace_builds;
             p->run_external_tools = workspace_builds && (emitter || kind == backend::ArtifactKind::library_interface);
@@ -1042,6 +1048,7 @@ public:
             for (std::size_t i = 4; i<f.size(); ++i)settings.source_paths.push_back(path_field(f[i]));
             p.session.open_project(settings); p.settings = std::move(settings);
             p.cache = std::make_shared<BuildCache>();
+            if (incremental_native) p.cache->native = std::make_shared<backend::NativeBuildCache>();
             p.watched.clear(); p.disk_stamps.clear();
             if (!workspace_builds) for (const auto& [path, overlay]:p.overlays) {
                 if (overlay.kind == Overlay::Kind::editor)p.session.update_document(path, overlay.contents);
@@ -1055,9 +1062,10 @@ public:
 
 Coordinator::Coordinator(ArtifactEmitter emitter, std::filesystem::path artifact_directory,
     std::filesystem::path installed_provider, core::DiagnosticOptions options, std::function<void()> wake,
-    bool automatic_builds, std::function<void(std::string_view, CompilationStage)> foreground_progress, bool workspace_builds)
+    bool automatic_builds, std::function<void(std::string_view, CompilationStage)> foreground_progress,
+    bool workspace_builds, bool incremental_native)
     : impl(std::make_unique<Impl>(emitter, std::move(artifact_directory), std::move(installed_provider),
-        options, std::move(wake), automatic_builds, std::move(foreground_progress), workspace_builds)) {}
+        options, std::move(wake), automatic_builds, std::move(foreground_progress), workspace_builds, incremental_native)) {}
 Coordinator::~Coordinator() = default;
 bool Coordinator::shutdown()const{return impl->shutdown();}
 bool Coordinator::idle() const { return impl->idle(); }
