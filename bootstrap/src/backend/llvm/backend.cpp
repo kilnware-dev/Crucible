@@ -430,8 +430,13 @@ static core::Result<void> compile_impl(const intermediate::Program& program, con
     }
 
     if (artifact == ArtifactKind::static_library) {
-        auto separated = emit_static_entry_objects(module, program, identifiers, *target_machine, foreign_cleanup.paths, foreign_objects, stop);
+        // Static-library emission may replace its exclusively owned module
+        // while separating entry/test objects. This path is not a retained
+        // executable revision.
+        isolate();
+        auto separated = emit_static_entry_objects(owned, program, identifiers, *target_machine, foreign_cleanup.paths, foreign_objects, stop);
         if (!separated) return std::unexpected(separated.error());
+        module = owned.get();
     }
 
     std::filesystem::path object_path = native_archive ? unit_archive.path : output;
