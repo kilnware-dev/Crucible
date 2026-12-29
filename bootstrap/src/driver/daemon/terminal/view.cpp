@@ -44,7 +44,8 @@ struct TerminalView::Impl {
     std::mutex mutex;
     LogBuffer output, error, logging;
     std::deque<std::string> lines;
-    std::vector<std::string> help_lines, history, displayed_rows, wrapped_log;
+    std::vector<std::string> help_lines, history, displayed_rows;
+    std::vector<TerminalLogRow> wrapped_log;
     std::size_t log_width{}, log_generation{}, wrapped_generation{}, displayed_width{};
     std::map<std::string, std::string> targets;
     std::vector<std::string> target_names, runnable_targets, profiles, platforms;
@@ -106,7 +107,7 @@ struct TerminalView::Impl {
         if (new_line) draw();
     }
 
-    const std::vector<std::string>& log_rows(std::size_t width) {
+    const std::vector<TerminalLogRow>& log_rows(std::size_t width) {
         if (width == log_width && wrapped_generation == log_generation) return wrapped_log;
         log_width = width;
         wrapped_generation = log_generation;
@@ -152,10 +153,10 @@ struct TerminalView::Impl {
         std::string tabs = mode == Mode::workspace ? " [WORKSPACE] " : " Workspace ";
         tabs += mode == Mode::log ? " [LOG] " : " Log ";
         tabs += mode == Mode::help ? " [HELP]" : " Help";
-        struct Line { std::string text; TerminalTone tone; };
+        struct Line { std::string text; TerminalTone tone; std::string glyph; };
         std::vector<Line> side;
         const auto side_line = [&](std::string text, TerminalTone tone = TerminalTone::text) {
-            side.push_back({std::move(text), tone});
+            side.push_back({std::move(text), tone, {}});
         };
         side_line(" " + selected, TerminalTone::selected);
         side_line(" " + profile + " / " + platform + (automatic ? " / build" : " / editor"), TerminalTone::subdued);
@@ -174,7 +175,8 @@ struct TerminalView::Impl {
                 layout.split ? layout.right : layout.left);
             for (auto& stage : stages) side_line(std::move(stage), tone);
         } else side_line(" Idle", TerminalTone::subdued);
-        side_line("");
+        side_line(" " + target_glyph("ready") + " built  " + target_glyph("not built") + " unbuilt", TerminalTone::subdued);
+        side_line(" " + target_glyph("building") + " work   " + target_glyph("failed") + " error", TerminalTone::subdued);
         const auto space_for_targets = body > side.size() ? body - side.size() : 0;
         auto target = targets.begin();
         if (auto active_target = targets.find(selected); active_target != targets.end() && space_for_targets) {
@@ -182,10 +184,8 @@ struct TerminalView::Impl {
             if (index >= space_for_targets) std::advance(target, index - (space_for_targets - 1));
         }
         for (std::size_t i = 0; i < space_for_targets && target != targets.end(); ++i, ++target) {
-            const auto side_width = layout.split ? layout.right : layout.left;
-            const auto name_width = side_width > 12 ? side_width - 12 : side_width;
-            auto entry = (target->first == selected ? "> " : "  ") + target->first;
-            side_line(padded(entry, name_width) + " " + target->second, target_tone(target->second));
+            const auto marker = target->first == selected ? "> " : "  ";
+            side.push_back({marker + target->first, target_tone(target->second), target_glyph(target->second)});
         }
 
         std::vector<std::string> left{tabs, " Tab complete  Shift+Tab views  F1 Help  F2 Workspace  F3 Log"};
@@ -193,24 +193,39 @@ struct TerminalView::Impl {
             left.push_back(" " + selected + " / " + profile + " / " + platform);
             if (!stage_text.empty()) append_wrapped(left, " " + stage_text + " " + working_target, layout.left);
         }
-        const auto& content = mode == Mode::help ? help_lines : log_rows(layout.left);
+        const auto& log = log_rows(layout.left);
+        const auto content_size = mode == Mode::help ? help_lines.size() : log.size();
         const auto available = body > left.size() ? body - left.size() : 0;
-        const auto max_scroll = content.size() > available ? content.size() - available : 0;
+        const auto max_scroll = content_size > available ? content_size - available : 0;
         scroll = std::min(scroll, max_scroll);
-        std::size_t start{}, end = content.size();
+        std::size_t start{}, end = content_size;
         if (mode == Mode::help) start = scroll;
         else {
             end -= scroll;
             start = end > available ? end - available : 0;
         }
-        for (std::size_t i = 0; i < available && start + i < end; ++i)
-            left.push_back(content[start + i]);
         for (std::size_t i = 0; i < body; ++i) {
-            const auto first = i < left.size() ? std::string_view(left[i]) : std::string_view{};
-            const auto second = i < side.size() ? std::string_view(side[i].text) : std::string_view{};
-            const auto first_tone = i == 0 ? TerminalTone::accent : i == 1 ? TerminalTone::subdued : output_tone(first);
-            const auto second_tone = i < side.size() ? side[i].tone : TerminalTone::text;
-            row(i + 2, theme.pane(layout, first, first_tone, second, second_tone));
+            const auto index = i >= left.size() ? start + i - left.size() : end;
+            const auto bar = theme.border(utf8_text(u8"\u2502"));
+            std::string right;
+            if (layout.split) {
+                if (i < side.size() && !side[i].glyph.empty()) {
+                    const auto& entry = side[i];
+                    const auto selected_tone = entry.text.starts_with("> ") ? TerminalTone::selected : TerminalTone::text;
+                    right = " " + theme.paint(entry.glyph, entry.tone) + " " +
+                        theme.paint(padded(entry.text, layout.right - 3), selected_tone);
+                } else right = i < side.size() ? theme.paint(padded(side[i].text, layout.right), side[i].tone) :
+                    std::string(layout.right, ' ');
+            }
+            std::string first;
+            if (mode != Mode::help && index < end) first = log[index].paint(theme, layout.left);
+            else {
+                const auto value = i < left.size() ? std::string_view(left[i]) :
+                    index < end ? std::string_view(help_lines[index]) : std::string_view{};
+                const auto tone = i == 0 ? TerminalTone::accent : i == 1 ? TerminalTone::subdued : TerminalTone::text;
+                first = theme.paint(padded(value, layout.left), tone);
+            }
+            row(i + 2, bar + first + (layout.split ? bar + right : std::string{}) + bar);
         }
         row(height - 2, theme.border(layout.separator()));
         const auto offset = [&] {
@@ -350,7 +365,7 @@ void TerminalView::configure(std::string_view project, std::string_view selected
     impl->profiles = profiles;
     impl->platforms = platforms;
     impl->completion.reset();
-    for (const auto& target : targets) impl->targets.try_emplace(target, "idle");
+    for (const auto& target : targets) impl->targets.try_emplace(target, "not built");
     impl->draw();
 }
 

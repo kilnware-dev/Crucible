@@ -1,6 +1,6 @@
 #pragma once
 
-#include "driver/daemon/terminal/frame.hpp"
+#include "driver/daemon/terminal/theme.hpp"
 
 #include <deque>
 #include <optional>
@@ -47,15 +47,52 @@ inline std::optional<DiagnosticGutter> diagnostic_gutter(std::string_view line) 
         content, prefix.find_first_not_of(' ') != std::string_view::npos};
 }
 
-// Wrap diagnostic source and underline in tandem. On narrower terminals the
-// continuation keeps the line-number gutter; the marker remains immediately
-// below the same source columns instead of wrapping independently.
-inline std::vector<std::string> wrap_terminal_log(const std::deque<std::string>& lines, std::size_t width) {
-    std::vector<std::string> rows;
+struct TerminalLogRow {
+    std::string gutter, text;
+    TerminalTone tone = TerminalTone::text;
+
+    std::string plain() const { return gutter + text; }
+    std::string paint(const TerminalTheme& theme, std::size_t width) const {
+        const auto prefix = clipped(gutter, width);
+        const auto body = clipped(text, width - characters(prefix));
+        return theme.border(prefix) + theme.paint(body, tone) +
+            std::string(width - characters(prefix) - characters(body), ' ');
+    }
+};
+
+inline bool diagnostic_marker(std::string_view content) {
+    const auto marker = utf8_text(u8"\u203e");
+    bool marked = false;
+    while (!content.empty()) {
+        if (content.starts_with(marker)) { content.remove_prefix(marker.size()); marked = true; }
+        else if (content.front() == '~') { content.remove_prefix(1); marked = true; }
+        else if (content.front() == ' ') content.remove_prefix(1);
+        else return false;
+    }
+    return marked;
+}
+
+// Classify a logical row before wrapping, and keep source and marker rows
+// paired. Every physical row has its own style and an uncoloured padding.
+inline std::vector<TerminalLogRow> wrap_terminal_log(const std::deque<std::string>& lines, std::size_t width) {
+    std::vector<TerminalLogRow> rows;
+    auto severity = TerminalTone::failure;
     for (std::size_t i = 0; i < lines.size(); ++i) {
         auto source = diagnostic_gutter(lines[i]);
         if (!source || characters(source->number) >= width) {
-            append_wrapped(rows, lines[i], width);
+            auto tone = output_tone(lines[i]);
+            const auto corner = utf8_text(u8"\u256e");
+            const auto bottom = utf8_text(u8"\u256f");
+            const auto horizontal = utf8_text(u8"\u2500");
+            if (lines[i].starts_with(horizontal) && (lines[i].ends_with(corner) || lines[i].ends_with(bottom))) {
+                tone = TerminalTone::border;
+                if (lines[i].ends_with(bottom)) severity = TerminalTone::failure;
+            } else if (tone == TerminalTone::failure || tone == TerminalTone::warning || tone == TerminalTone::subdued) {
+                severity = tone;
+            } else if (!lines[i].empty()) severity = TerminalTone::failure;
+            std::vector<std::string> wrapped;
+            append_wrapped(wrapped, lines[i], width);
+            for (auto& text : wrapped) rows.push_back({{}, std::move(text), tone});
             continue;
         }
         auto content = source->content;
@@ -63,20 +100,20 @@ inline std::vector<std::string> wrap_terminal_log(const std::deque<std::string>&
         if (source->numbered && i + 1 < lines.size()) {
             auto next = diagnostic_gutter(lines[i + 1]);
             if (next && !next->numbered && next->number.size() == source->number.size() &&
-                (next->content.find(utf8_text(u8"\u203e")) != std::string_view::npos ||
-                 next->content.find('~') != std::string_view::npos)) {
+                diagnostic_marker(next->content)) {
                 marker = next->content;
                 ++i;
             }
         }
         const auto available = width - characters(source->number);
+        const auto tone = !source->numbered && diagnostic_marker(content) ? severity : TerminalTone::text;
         bool first = true;
         do {
             auto text = take_cells(content, available);
             auto marked = take_cells(marker, available);
-            rows.push_back((first ? source->number : source->continuation) + text);
+            rows.push_back({first ? source->number : source->continuation, std::move(text), tone});
             if (marked.find_first_not_of(' ') != std::string::npos)
-                rows.push_back(source->continuation + marked);
+                rows.push_back({source->continuation, std::move(marked), severity});
             first = false;
         } while (!content.empty() || !marker.empty());
     }

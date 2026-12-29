@@ -44,10 +44,10 @@ TEST_CASE("Terminal word editing and wrapped diagnostic gutters preserve columns
     std::deque<std::string> input{" 1  " + bar + " abcdefghijk", "    " + bar + "        " + mark + mark};
     const auto output = wrap_terminal_log(input, 12);
     REQUIRE(output.size() == 3);
-    REQUIRE(output[0] == " 1  " + bar + " abcdef");
-    REQUIRE(output[1] == "    " + bar + " ghijk");
-    REQUIRE(output[2] == "    " + bar + "  " + mark + mark);
-    for (const auto& row : output) REQUIRE(characters(row) <= 12);
+    REQUIRE(output[0].plain() == " 1  " + bar + " abcdef");
+    REQUIRE(output[1].plain() == "    " + bar + " ghijk");
+    REQUIRE(output[2].plain() == "    " + bar + "  " + mark + mark);
+    for (const auto& row : output) REQUIRE(characters(row.plain()) <= 12);
 }
 
 TEST_CASE("Terminal completion uses command metadata, workspace names and history") {
@@ -89,5 +89,48 @@ TEST_CASE("Terminal theme separates pane colors and preserves uncolored frame ge
     REQUIRE(palette.command(frame, "bui", "ld ").find("\x1b[2;90mld \x1b[0m") != std::string::npos);
     REQUIRE(target_tone("ready") == TerminalTone::success);
     REQUIRE(target_tone("failed") == TerminalTone::failure);
+    REQUIRE(target_tone("not built") == TerminalTone::warning);
+    REQUIRE(target_tone("building") == TerminalTone::working);
+    REQUIRE(target_glyph("ready") != target_glyph("not built"));
+    REQUIRE(target_glyph("building") != target_glyph("failed"));
     REQUIRE(output_tone("error CAT1006: missing symbol") == TerminalTone::failure);
+}
+
+TEST_CASE("Diagnostic severity follows every wrapped message and marker, never the source or border") {
+    using namespace driver::daemon;
+    const auto bar = utf8_text(u8"\u2502");
+    const auto mark = utf8_text(u8"\u203e");
+    const std::deque<std::string> input{"source.cb(1,1): warning CAT1234: a very long warning message",
+        "", " 1  " + bar + " error CAT1006 is a string in source",
+        "    " + bar + " " + repeat_glyph(mark, 28),
+        "────╯", "error CAT1006: a long unresolved name", "next unrelated output"};
+    const TerminalTheme palette{true}, monochrome{false};
+    for (const auto width : {12, 24, 76}) {
+        auto rows = wrap_terminal_log(input, width);
+        bool seen_warning = false, seen_source = false, seen_marker = false, seen_error = false;
+        for (const auto& row : rows) {
+            const auto styled = row.paint(palette, width);
+            REQUIRE(row.paint(monochrome, width) == padded(row.plain(), width));
+            if (row.tone == TerminalTone::warning && row.gutter.empty()) seen_warning = true;
+            if (row.tone == TerminalTone::warning && !row.gutter.empty()) {
+                seen_marker = true;
+                REQUIRE(styled.starts_with("\x1b[90m"));
+                REQUIRE(styled.find("\x1b[0m\x1b[33m") != std::string::npos);
+            }
+            if (!row.gutter.empty() && row.tone == TerminalTone::text) {
+                seen_source = true;
+                REQUIRE(styled.find("\x1b[31m") == std::string::npos);
+                REQUIRE(styled.find("\x1b[33m") == std::string::npos);
+            }
+            if (row.tone == TerminalTone::failure) seen_error = true;
+        }
+        REQUIRE(seen_warning);
+        REQUIRE(seen_source);
+        REQUIRE(seen_marker);
+        REQUIRE(seen_error);
+        REQUIRE(rows.back().tone == TerminalTone::text);
+    }
+    const auto rows = wrap_terminal_log({"error CAT1006: this message wraps multiple times", "ordinary output"}, 12);
+    REQUIRE(rows.size() > 4);
+    for (std::size_t i = 0; i < rows.size() - 2; ++i) REQUIRE(rows[i].tone == TerminalTone::failure);
 }

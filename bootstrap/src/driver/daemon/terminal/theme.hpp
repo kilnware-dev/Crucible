@@ -5,7 +5,7 @@
 
 namespace driver::daemon {
 
-enum class TerminalTone { text, border, accent, subdued, success, failure, warning, suggestion, selected };
+enum class TerminalTone { text, border, accent, subdued, success, failure, warning, suggestion, selected, working };
 
 // Use the terminal's own 16-color palette. Selection and status are not
 // dependent on color: their text and markers remain visible in NO_COLOR mode.
@@ -18,6 +18,7 @@ struct TerminalTheme {
             switch (tone) {
             case TerminalTone::border: return "\x1b[90m";
             case TerminalTone::accent: return "\x1b[1;36m";
+            case TerminalTone::working: return "\x1b[36m";
             case TerminalTone::subdued: return "\x1b[90m";
             case TerminalTone::success: return "\x1b[32m";
             case TerminalTone::failure: return "\x1b[31m";
@@ -66,18 +67,32 @@ struct TerminalTheme {
 };
 
 inline TerminalTone target_tone(std::string_view state) {
-    if (state == "ready" || state == "checked") return TerminalTone::success;
-    if (state == "failed") return TerminalTone::failure;
+    if (state == "ready") return TerminalTone::success;
+    if (state == "failed" || state == "errors") return TerminalTone::failure;
     if (state == "cancelled") return TerminalTone::warning;
-    if (state == "checking" || state == "building") return TerminalTone::accent;
-    return TerminalTone::subdued;
+    if (state == "analyzing" || state == "building" || state == "queued") return TerminalTone::working;
+    return TerminalTone::warning;
+}
+
+inline std::string target_glyph(std::string_view state) {
+    switch (target_tone(state)) {
+    case TerminalTone::success: return utf8_text(u8"\u25cf");
+    case TerminalTone::failure: return utf8_text(u8"\u00d7");
+    case TerminalTone::working: return utf8_text(u8"\u25d0");
+    default: return utf8_text(u8"\u25cb");
+    }
 }
 
 inline TerminalTone output_tone(std::string_view line) {
-    if (line.find("error CAT") != std::string_view::npos || line.find("Build failed") != std::string_view::npos ||
-        line.starts_with("FAIL ") || line.find(utf8_text(u8"\u203e")) != std::string_view::npos)
+    auto heading = line;
+    if (const auto location = line.find("): "); location != std::string_view::npos)
+        heading = line.substr(location + 3);
+    if (heading.starts_with("error ") || line.find("Build failed") != std::string_view::npos ||
+        line.find("Analysis failed") != std::string_view::npos || line.starts_with("FAIL "))
         return TerminalTone::failure;
-    if (line.find("warning ") != std::string_view::npos) return TerminalTone::warning;
+    if (heading.starts_with("warning ")) return TerminalTone::warning;
+    if (heading.starts_with("note:") || heading.starts_with("help:") || heading.starts_with("info:") ||
+        line.starts_with("  = note:") || line.starts_with("  = help:")) return TerminalTone::subdued;
     if (line.starts_with("PASS ") || line.find("Build succeeded") != std::string_view::npos)
         return TerminalTone::success;
     if (line.starts_with("> ")) return TerminalTone::accent;
