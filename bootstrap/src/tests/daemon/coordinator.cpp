@@ -130,6 +130,40 @@ TEST_CASE("Editor revisions defer configured tools until an explicit check or sa
     REQUIRE(build.fields[3].find("configured interface tool not found") != std::string::npos);
 }
 
+#ifndef _WIN32
+TEST_CASE("Configured generator executable runs only when explicitly requested") {
+    Fixture fixture;
+    fixture.write("main.cb", std::string("include \"payload.blob\"; ") + good);
+    fixture.write("payload.blob", "7");
+    // Unique executable name, not a built-in or allowlisted frontend. It
+    // deliberately fails after recording actual process execution.
+    fixture.write("arbitrary-generator", "#!/bin/sh\nprintf x >> '" + fixture.path("invocations") + "'\nexit 42\n");
+    std::filesystem::permissions(fixture.root / "arbitrary-generator",
+        std::filesystem::perms::owner_exec | std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
+    Coordinator coordinator(&observer, fixture.root, {}, {}, {}, false);
+    REQUIRE(request(coordinator, {"open-target", "p", "executable", fixture.path("main.cb"),
+        "--frontend", ".c", "cc", "--interface-generator", ".blob", fixture.path("arbitrary-generator")}).fields[0] == "0");
+    settle(coordinator);
+    REQUIRE_FALSE(std::filesystem::exists(fixture.root / "invocations"));
+    auto checked = request(coordinator, {"check-result", "p"});
+    REQUIRE(request(coordinator, {"queue-check", "p"}).fields[2] == "pending");
+    settle(coordinator);
+    REQUIRE(std::filesystem::file_size(fixture.root / "invocations") == 1);
+    checked = request(coordinator, {"check-result", "p"});
+    REQUIRE(checked.fields[3].find("interface generator failed (exit 42)") != std::string::npos);
+
+    REQUIRE(request(coordinator, {"update", "p", checked.fields[1], fixture.path("main.cb"), "1",
+        std::string("include \"payload.blob\"; ") + good + "\n"}).fields[0] == "0");
+    settle(coordinator);
+    REQUIRE(request(coordinator, {"run", "p"}).fields[5].empty());
+    REQUIRE(std::filesystem::file_size(fixture.root / "invocations") == 1);
+    REQUIRE(request(coordinator, {"queue-build", "p"}).fields[2] == "pending");
+    settle(coordinator);
+    REQUIRE(std::filesystem::file_size(fixture.root / "invocations") == 2);
+    REQUIRE(request(coordinator, {"artifact", "p"}).fields[3].find("interface generator failed (exit 42)") != std::string::npos);
+}
+#endif
+
 TEST_CASE("Daemon coordinator publishes background revisions and rejects stale edits") {
     Fixture fixture; fixture.write("main.cb", good);
     Coordinator coordinator(nullptr, fixture.root);
