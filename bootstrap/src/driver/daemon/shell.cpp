@@ -142,10 +142,11 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                 if (reply.fields[0] != "0")
                     terminal.target_state(name, command == "status" && reply.fields[5].empty() &&
                         !automatic_builds ? "errors" : "failed");
-                else if (reply.fields[5].empty())
-                    terminal.target_state(name, "not built");
-                // A private artifact is not a published build. Only publish()
-                // can mark the target ready, after all output files are copied.
+                else if (reply.fields[5].empty() || !publications.publication_present(name, reply.fields[1],
+                    profile, platform, from_utf8(reply.fields[5]))) terminal.target_state(name, "not built");
+                else terminal.target_state(name, "ready");
+                // A private artifact is not a published build. Verify the
+                // receipt and public output files before indicating readiness.
             }
         }
         if (!closing.empty() && reply.fields[0] == "0") publications.forget(closing);
@@ -242,7 +243,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         PublishedBuilds::Publication receipt {result.fields[1], profile, platform, {}};
         const auto publish_file = [&](const std::filesystem::path& input, const std::filesystem::path& output) {
             publish_artifact(input, output);
-            if (!automatic_builds) receipt.files.emplace_back(input, output);
+            receipt.files.emplace_back(input, output);
         };
         const auto kind = manifest.targets.at(target).kind;
         const auto triple = core::resolve_target_triple(manifest.platforms.at(platform).triple);
@@ -268,7 +269,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
             return (a.extension() == ".cbi")<(b.extension() == ".cbi");
         });
         for (const auto& companion:companions)publish_file(companion, safe_output(destination.parent_path() / companion.filename()));
-        if (!automatic_builds) publications.record(target, std::move(receipt));
+        publications.record(target, std::move(receipt));
         terminal.target_state(target, "ready");
         return destination;
     };

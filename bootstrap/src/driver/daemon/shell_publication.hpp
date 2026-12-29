@@ -35,6 +35,22 @@ public:
         publications.insert_or_assign(target, std::move(receipt));
     }
 
+    bool publication_present(const std::string& target, const std::string& revision,
+        const std::string& profile, const std::string& platform,
+        const std::filesystem::path& artifact) const {
+        const auto found = publications.find(target);
+        if (found == publications.end()) return false;
+        const auto& receipt = found->second;
+        if (receipt.revision != revision || receipt.profile != profile || receipt.platform != platform)
+            return false;
+        bool artifact_present = false;
+        for (const auto& [source, destination] : receipt.files) {
+            artifact_present |= source == artifact;
+            if (!std::filesystem::is_regular_file(destination)) return false;
+        }
+        return artifact_present;
+    }
+
     bool publication_current(const std::string& target, const std::string& revision,
         const std::string& profile, const std::string& platform,
         const std::filesystem::path& artifact) const {
