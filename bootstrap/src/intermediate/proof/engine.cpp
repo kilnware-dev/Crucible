@@ -16,6 +16,17 @@ namespace intermediate::proof {
     throw Failure(std::move(error));
 }
 
+[[noreturn]] void Engine::undestroyed(SourceSpan exit, const State& state, Id id, std::string message) const {
+    const auto& region=state.regions.at(id);
+    core::Error error{core::ErrorCode::StateProofFailed,exit,std::move(message)};
+    if (region.construction_origin.file) error.add_label(region.construction_origin,"byte lifetimes established here");
+    else error.add_note("outstanding lifetime: " + describe_region(state,id));
+    for (auto it=call_stack.rbegin();it!=call_stack.rend();++it)
+        if (const auto* fn=program.find(*it)) error.add_note("while establishing state contract of " + std::string(identifiers.find(fn->name)));
+    error.add_help("Destroy live objects; explicitly discard their byte lifetimes before release, or return the owning storage.");
+    throw Failure(std::move(error));
+}
+
 void Engine::budget(SourceSpan span) {
     if (stop.stop_requested()) fail(span,"state verification cancelled");
     if (++steps > 200000 || paths > 4096 || call_stack.size() > 64)
@@ -97,8 +108,17 @@ void Engine::leave_frame(State& state, Id frame, Id caller, const Value& result,
     for (auto& [id, region] : state.regions) {
         if (region.owner_frame != frame) continue;
         if (region.kind == RegionKind::Stack) {
+            if (!terminated && (region.declared_bytes || !region.objects.empty())) undestroyed(span,state,id,"scope exit leaves a placement-constructed object alive");
             region.alive = Liveness::Dead;
             region.cells.clear();
+        } else if (region.kind == RegionKind::External && !terminated) {
+            const bool transfer = transferred->address.kind==AddressKind::Region && transferred->address.region==id &&
+                transferred->address.offset.exact() && transferred->address.offset.low==0 && !transferred->address.offset_symbol;
+            if (transfer) {
+                region.owner_frame=caller;
+                if (region.declared_bytes) state.effects.push_back("transfer constructed byte lifetime obligation of " + describe_region(state,id));
+            } else if (region.declared_bytes || !region.objects.empty())
+                undestroyed(span,state,id,"scope exit leaves constructed byte lifetimes undiscarded");
         } else if (region.kind == RegionKind::Resource && region.alive == Liveness::Live && !terminated) {
             if (transferred->address.kind == AddressKind::Region && transferred->address.region == id &&
                 transferred->address.offset.exact() && transferred->address.offset.low == 0) {
@@ -107,6 +127,10 @@ void Engine::leave_frame(State& state, Id frame, Id caller, const Value& result,
             } else fail(span,"scope exit leaves an owned resource unreleased: " + describe_region(state,id));
         }
     }
+    const auto* exiting=call_stack.empty()?nullptr:program.find(call_stack.back());
+    if (!terminated && caller==0 && exiting && identifiers.find(exiting->name)=="main")
+        for (const auto& [id,region]:state.regions) if (region.declared_bytes || !region.objects.empty())
+            undestroyed(span,state,id,"normal program boundary leaves a construction obligation outstanding");
     if (transferred->type.reference_access && transferred->address.kind == AddressKind::Region &&
         state.regions.at(transferred->address.region).alive == Liveness::Dead)
         fail(span,"returned reference designates an ended lifetime");
@@ -140,7 +164,8 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
             type.remove_pointers(); type.reference_access = 0;
             if (!outcome.terminated) access(outcome.state,outcome.result,type,fn.return_type.reference_access == 2,fn.span);
         }
-        leave_frame(outcome.state,frame_id,caller_frame,outcome.result,fn.span,outcome.terminated);
+        leave_frame(outcome.state,frame_id,caller_frame,outcome.result,
+            outcome.exit_span.file?outcome.exit_span:fn.span,outcome.terminated);
     }
     return outcomes;
 }
@@ -149,7 +174,14 @@ std::vector<Outcome> Engine::call(const Function& fn, State state, const std::ve
     // The local semantic body is the executable transition relation for now.
     // Summaries expose its requirements and effects; a future fixed-point
     // summary cache can replace this bounded instantiation, not weaken it.
-    return invoke(fn,std::move(state),args,caller,span);
+    try { return invoke(fn,std::move(state),args,caller,span); }
+    catch (Failure& failure) {
+        // Preserve the actual unwind, innermost call first. Reanchor only
+        // after independently checking which operation was an inferred
+        // precondition of a successfully verified callee.
+        if (span.file) failure.calls.push_back({fn.id,span});
+        throw;
+    }
 }
 
 std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame frame, Function::BasicBlock::ID block_id, usize begin) {
@@ -171,6 +203,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 auto& region = state.regions.at(address.address.region);
                 if (region.kind != RegionKind::Stack || region.owner_frame != frame.id)
                     fail(fn.span,"scope cleanup is not a local storage endpoint");
+                if (region.declared_bytes || !region.objects.empty()) undestroyed(fn.span,state,address.address.region,"storage scope ends with a placement-constructed object still alive");
                 region.alive = Liveness::Dead;
                 region.cells.clear();
             }
@@ -227,8 +260,8 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
         }
         const auto& term = block.terminator;
         switch (term.kind) {
-        case Term::Kind::Return: return {{std::move(state),lookup(frame,term.value),false}};
-        case Term::Kind::Terminate: return {{std::move(state),{},true}};
+        case Term::Kind::Return: return {{std::move(state),lookup(frame,term.value),false,term.span}};
+        case Term::Kind::Terminate: return {{std::move(state),{},true,term.span}};
         case Term::Kind::Unreachable:
             // Unreachable is a compiler assertion, not a way to make an
             // unknown path disappear from the proof.
@@ -263,6 +296,8 @@ Verification Engine::run() {
         output.report = R"({"status":"rejected","reason":"invalid trusted primitive contract"})";
         return std::move(output);
     }
+    std::vector<Failure> pending;
+    std::map<usize,std::vector<State::RequirementOrigin>> verified_requirements;
     for (const auto& fn : program.functions) {
         if (!fn.id || fn.external || fn.blocks.empty()) continue;
         if (stop.stop_requested()) { output.cancelled=true; break; }
@@ -283,6 +318,8 @@ Verification Engine::run() {
             auto results=invoke(fn,std::move(state),arguments,0,fn.span);
             entry["paths"]=Json::array();
             for (const auto& result : results) {
+                auto& origins=verified_requirements[fn.id.index()];
+                origins.insert(origins.end(),result.state.requirement_origins.begin(),result.state.requirement_origins.end());
                 entry["paths"].push_back({{"conditions",result.state.assumptions},{"requires",result.state.requirements},
                     {"effects",result.state.effects},{"return",result.terminated?"termination":describe(result.state,result.result)},
                     {"returnFact",result.terminated?Json(nullptr):value_fact(result.state,result.result)}});
@@ -292,7 +329,7 @@ Verification Engine::run() {
             if (stop.stop_requested()) { output.cancelled=true; break; }
             entry["status"]="unproved";
             entry["diagnostic"]=error.error.message();
-            output.diagnostics.push_back(std::move(error.error));
+            pending.push_back(std::move(error));
         } catch (const std::exception& error) {
             entry["status"]="unproved";
             entry["diagnostic"]="state engine could not establish a proof";
@@ -300,7 +337,42 @@ Verification Engine::run() {
                 std::string("state engine could not establish a proof: ")+error.what());
         }
         summaries.push_back(std::move(entry));
-        if (output.diagnostics.size() >= 32) break;
+        if (output.diagnostics.size()+pending.size() >= 32) break;
+    }
+    // Requirement origins are collected from independent function proofs,
+    // so source/declaration order cannot decide which call gets blamed.
+    const auto same_span=[](SourceSpan a,SourceSpan b) {
+        return a.file==b.file && a.offset==b.offset && a.length==b.length;
+    };
+    for (auto& failure:pending) {
+        auto diagnostic=std::move(failure.error);
+        for (const auto& call:failure.calls) {
+            if (same_span(call.call,diagnostic.span())) continue;
+            auto verified=verified_requirements.find(call.callee.index());
+            if (verified==verified_requirements.end()) continue;
+            const auto origin=std::find_if(verified->second.begin(),verified->second.end(),[&](const auto& item) {
+                return same_span(item.span,diagnostic.span());
+            });
+            if (origin==verified->second.end()) continue;
+            const auto* callee=program.find(call.callee);
+            core::Error at_call{core::ErrorCode::StateProofFailed,call.call,
+                "call to " + std::string(identifiers.find(callee->name)) +
+                " does not satisfy inferred requirement: " + diagnostic.message()};
+            at_call.add_label(diagnostic.span(),"requirement originates here: " + origin->message);
+            for (const auto& label:diagnostic.labels()) at_call.add_label(label.span,label.message,label.style);
+            for (const auto& note:diagnostic.notes()) at_call.add_note(note);
+            for (const auto& help:diagnostic.help()) at_call.add_help(help);
+            for (const auto& suggestion:diagnostic.suggestions())
+                at_call.add_suggestion(suggestion.message,suggestion.insertion_point,suggestion.insertion);
+            diagnostic=std::move(at_call); break;
+        }
+        if (std::none_of(output.diagnostics.begin(),output.diagnostics.end(),[&](const core::Error& prior) {
+            if (!same_span(prior.span(),diagnostic.span()) || prior.message()!=diagnostic.message() ||
+                prior.labels().size()!=diagnostic.labels().size()) return false;
+            return std::equal(prior.labels().begin(),prior.labels().end(),diagnostic.labels().begin(),[&](const auto& a,const auto& b) {
+                return same_span(a.span,b.span) && a.message==b.message && a.style==b.style;
+            });
+        })) output.diagnostics.push_back(std::move(diagnostic));
     }
     Json trusted=Json::array();
     for (const auto& [id,p]:primitives) {

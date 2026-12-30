@@ -86,6 +86,7 @@ struct Region {
     // initialization. External address origins carry no automatic access.
     bool declared_bytes{};
     bool discarded_range{};
+    SourceSpan construction_origin{}; // first explicit byte-lifetime obligation
     bool foreign_consumed{};
     std::map<i64, Type> objects;
     std::map<i64, Type> ended_objects; // forbid revival until per-object generations are modeled
@@ -100,6 +101,8 @@ struct State {
     std::map<Id, Interval> intervals;
     std::vector<std::string> assumptions;
     std::vector<std::string> requirements;
+    struct RequirementOrigin { SourceSpan span; std::string message; };
+    std::vector<RequirementOrigin> requirement_origins;
     std::vector<std::string> effects;
     std::set<std::pair<Id, Id>> disjoint;
     std::set<std::pair<Id, Id>> strict_less; // directed symbolic comparisons
@@ -123,7 +126,10 @@ struct State {
         if (v.symbol) if (auto at = intervals.find(v.symbol); at != intervals.end()) return at->second;
         return v.range;
     }
-    void require(std::string text) {
+    void require(std::string text, SourceSpan span = {}) {
+        if (span.file && std::none_of(requirement_origins.begin(),requirement_origins.end(),[&](const RequirementOrigin& origin) {
+            return origin.span.file==span.file && origin.span.offset==span.offset && origin.span.length==span.length && origin.message==text;
+        })) requirement_origins.push_back({span,text});
         if (std::find(requirements.begin(), requirements.end(), text) == requirements.end())
             requirements.push_back(std::move(text));
     }
@@ -145,7 +151,7 @@ inline void assign(Frame& frame, intermediate::Value::ID id, Value value) {
     if (id) frame.values.insert_or_assign(id.index(), std::move(value));
 }
 
-struct Outcome { State state; Value result; bool terminated{}; };
+struct Outcome { State state; Value result; bool terminated{}; SourceSpan exit_span{}; };
 
 inline bool is_pointer(Type type) { return type.pointer_depth != 0; }
 inline bool same_object_type(Type a, Type b) {
