@@ -37,6 +37,12 @@ struct TestDiagnosticProjection {
     std::optional<usize> slot;
 };
 
+// Compute the ordinary source-provider bodies outside every retained root's
+// complete direct/address reference closure. Native emission must omit these
+// definitions after successful verification, never publish them as proved.
+std::set<usize> unreachable_provider_functions(const Program&, const frontend::SourceFileTable&,
+    const IdentifierTable&, Function::ID test_entry);
+
 // Experimental, fail-closed proof profile. No codegen instructions or
 // runtime checks are added. Unsupported operations are diagnosed.
 Verification verify(const Program& program, const frontend::SourceFileTable& sources,
@@ -44,6 +50,6 @@ Verification verify(const Program& program, const frontend::SourceFileTable& sou
                     const std::set<usize>& preserving_tests = {},
                     const std::vector<HarnessBoundary>& harness_boundaries = {},
                     const TestDiagnosticProjection& test_diagnostics = {},
-                    bool executable_target = false);
+                    bool executable_target = false, const std::set<usize>& disconnected_providers = {});
 
 } // namespace intermediate::proof

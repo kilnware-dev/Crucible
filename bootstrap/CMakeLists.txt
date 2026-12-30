@@ -360,6 +360,9 @@ if(BUILD_TESTING)
     add_test(NAME default_state_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/default_state_proofs.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(default_state_proofs PROPERTIES LABELS integration TIMEOUT 180)
+    add_test(NAME provider_reachability COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/provider_reachability.py" $<TARGET_FILE:Crucible>)
+    set_tests_properties(provider_reachability PROPERTIES LABELS integration TIMEOUT 180)
     add_test(NAME daemon_scalar_loop_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/scalar_loop_proofs.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_scalar_loop_proofs PROPERTIES LABELS integration TIMEOUT 120)
