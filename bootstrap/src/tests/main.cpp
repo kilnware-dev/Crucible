@@ -21,8 +21,12 @@ struct TestStartReporter : Catch::EventListenerBase {
 };
 CATCH_REGISTER_LISTENER(TestStartReporter)
 
+int run_conformance(int argc, char** argv);
+
 int main(int argc, char* argv[]) {
     configure_noninteractive_crashes();
+    if (argc >= 2 && std::string_view(argv[1]) == "--conformance")
+        return run_conformance(argc - 1, argv + 1);
     if (argc == 2 && std::string_view(argv[1]) == "--crucible-terminal-probe") {
         driver::daemon::TerminalView terminal(true);
         if (!terminal.enabled()) return 2;

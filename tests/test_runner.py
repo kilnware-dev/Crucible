@@ -350,7 +350,7 @@ class RunnerTests(unittest.TestCase):
         with patch.object(run, "ROOT", self.root), patch.object(run, "run_cases", return_value=0) as cases, redirect_stdout(StringIO()):
             self.assertEqual(run.main(["--compiler", str(compiler), "--state-proofs"]), 0)
             self.assertTrue(cases.call_args.kwargs["state_proofs"])
-        self.assertNotIn("proofs: true", run.manifest_header(compiler, "program"))
+        self.assertIn("profiles:\n  debug:\n    optimization: O0\n    proofs: false", run.manifest_header(compiler, "program"))
         self.assertIn("profiles:\n  debug:\n    optimization: O0\n    proofs: true", run.manifest_header(compiler, "program", True))
 
     def test_manifest_semantic_platform_types(self):

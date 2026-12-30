@@ -277,8 +277,19 @@ if(BUILD_TESTING)
     find_package(Catch2 3 CONFIG REQUIRED)
     find_package(Python3 3.11 REQUIRED COMPONENTS Interpreter)
 
+    # The test-only binary embeds the validated suite catalog and exact fixture
+    # source bytes, including intentionally invalid inputs. Refreshing this
+    # catalog never requires reconfiguring when a fixture is edited or added.
+    set(CRUCIBLE_CONFORMANCE_CATALOG "${CMAKE_CURRENT_BINARY_DIR}/generated/conformance_catalog.hpp")
+    add_custom_target(CrucibleTestCatalog
+        COMMAND "${CMAKE_COMMAND}" -E env PYTHONDONTWRITEBYTECODE=1
+            "${Python3_EXECUTABLE}" -E -B "${CMAKE_CURRENT_SOURCE_DIR}/../tests/generate_conformance.py"
+            "${CRUCIBLE_CONFORMANCE_CATALOG}"
+        BYPRODUCTS "${CRUCIBLE_CONFORMANCE_CATALOG}"
+        VERBATIM)
     add_executable(CrucibleTest
         src/tests/main.cpp
+        src/tests/conformance.cpp
         src/tests/backend/native_units.cpp
         src/tests/daemon/test_verdict_cache.cpp
         src/tests/cinnabar/ast.cpp
@@ -300,6 +311,7 @@ if(BUILD_TESTING)
         src/tests/semantic/navigation.cpp
         $<TARGET_OBJECTS:CrucibleCompiler>
     )
+    add_dependencies(CrucibleTest CrucibleTestCatalog)
     set_target_properties(CrucibleTest PROPERTIES OUTPUT_NAME crucible_test)
     crucible_configure_compiler(CrucibleTest)
     target_link_libraries(CrucibleTest PRIVATE Catch2::Catch2)
@@ -482,7 +494,10 @@ if(BUILD_TESTING)
     endif()
     set_tests_properties(runner_self_test daemon_integration
         lsp_editor manifest_shell native_libraries PROPERTIES LABELS integration)
-    # The executable regression suite runs separately via tests/run.py.
+    # The dedicated compiler-test executable runs semantic and executable
+    # conformance fixtures without a separate compiler process per case.
+    add_test(NAME native_conformance COMMAND $<TARGET_FILE:CrucibleTest> --conformance)
+    set_tests_properties(native_conformance PROPERTIES LABELS conformance TIMEOUT 1800)
     # Bound the continuous LSP smoke test even if a pipe read/write stalls.
     set_tests_properties(runner_self_test lsp_editor PROPERTIES TIMEOUT 30)
     # These are multi-case runners, each with its own operation timeout.
