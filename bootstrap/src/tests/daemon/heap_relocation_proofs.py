@@ -59,15 +59,17 @@ fn main(i32 argc, char** argv) -> i32 {
 """
 
 
-def verify(name, source, valid, diagnostic="CAT1010"):
+def verify(name, source, valid, diagnostic="CAT1010", std=False):
     with tempfile.TemporaryDirectory(prefix="heap-relocation-" + name) as folder:
         root = pathlib.Path(folder)
-        (root / "cinnabar.yaml").write_text(manifest)
+        platform = "Windows" if sys.platform == "win32" else "Linux"
+        target = ('defaults:\n  platform: native\nplatforms:\n  native:\n    triple: host\n    types:\n      - std::platform::' + platform + '\n') if std else ""
+        (root / "cinnabar.yaml").write_text(manifest + target)
         (root / "main.cb").write_text(source)
         result = subprocess.run([str(compiler), "--batch", "build", "cinnabar.yaml", "app"],
                                 cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 text=True, timeout=90)
-        exe = root / ".build/debug" / ("app.exe" if sys.platform == "win32" else "app")
+        exe = root / ".build/debug" / ("native" if std else "") / ("app.exe" if sys.platform == "win32" else "app")
         if valid:
             assert result.returncode == 0, (name, result.stdout)
             assert subprocess.run([str(exe)], cwd=root, timeout=10).returncode == 0, name
@@ -130,3 +132,23 @@ heap_owner = owner.replace("  Owner old(p);\n  Owner moved($old);", """  mut Own
   discard $second[0];
   clib::free((mut void*)second);""").replace("return (i32)*p - 7;", "return observed - 7;")
 verify("consume_placement_owner_transfer", heap_owner, True)
+
+vector = """include <std>;
+import <std::vector>;
+fn main(i32 argc, char** argv) -> i32 {
+  std::vector<i32> values;
+  @values.push_back(7) ?? { case void: yield; default: return 1; };
+  @values.reserve(16) ?? { case void: yield; default: return 2; };
+  return values.data()[0] - 7;
+}
+"""
+verify("actual_std_vector_growth", vector, True, std=True)
+verify("actual_std_vector_stale_allocation_alias", vector.replace(
+    "@values.reserve(16)", "i32* stale = values.data(); @values.reserve(16)").replace(
+    "return values.data()[0] - 7;", "return stale[0] - 7;"), False, std=True)
+
+vector_owner = owner.replace("include <clib>;", "include <std>;\ninclude <clib>;\nimport <std::vector>;").replace(
+    "  Owner moved($old);", """  std::vector<Owner> values;
+  @values.push_back($old) ?? { case void: yield; default: return 1; };
+  @values.reserve(16) ?? { case void: yield; default: return 2; };""")
+verify("actual_std_vector_consuming_owner_growth", vector_owner, True, std=True)
