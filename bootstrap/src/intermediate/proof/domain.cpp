@@ -35,23 +35,51 @@ bool Engine::scalar(Type type) const {
     const auto* cls = program.find(type.class_type);
     return cls && !cls->array_element.class_type && size(type).has_value();
 }
-// Only ordinary, non-overlapping scalar-field records are currently modeled.
-// No union, virtual layout, inheritance, aggregate copy or byte reinterpretation.
+// Non-overlapping records preserve semantic constituent identities even when
+// the ABI uses padding, empty members or nested non-virtual base objects.
 bool Engine::record(Type type) const {
-    if (type.pointer_depth) return false;
-    const auto* cls=program.find(type.class_type);
-    return cls && cls->layout_complete && !cls->incomplete && !cls->untagged_union &&
-        !cls->result_type && !cls->function_signature && !cls->scoped_enum && !cls->unscoped_enum &&
-        cls->declaration.index && !cls->array_element.class_type &&
-        !cls->initializer_list_element.class_type && cls->virtual_slots.empty() &&
-        cls->builtin_type==K::none && std::all_of(cls->fields.begin(),cls->fields.end(),
-            [&](const auto& field){return !field.base && !field.type.reference_access && scalar(field.type);});
+    std::set<usize> visiting;
+    const auto supported=[&](auto&& self,Type t)->bool {
+        if (scalar(t)) return true;
+        if (t.pointer_depth || t.reference_access) return false;
+        const auto* cls=program.find(t.class_type);
+        if (!cls || !cls->layout_complete || cls->incomplete || cls->untagged_union ||
+            cls->result_type || cls->function_signature || cls->scoped_enum || cls->unscoped_enum ||
+            !cls->declaration.index || cls->array_element.class_type || cls->initializer_list_element.class_type ||
+            !cls->virtual_slots.empty() || cls->builtin_type!=K::none || !visiting.insert(t.class_type.index()).second) return false;
+        const bool ok=std::all_of(cls->fields.begin(),cls->fields.end(),
+            [&](const auto& field){return !field.type.reference_access && self(self,field.type);});
+        visiting.erase(t.class_type.index());
+        return ok;
+    };
+    return !scalar(type) && supported(supported,type);
+}
+Value Engine::field_address(State& state,const Value& pointer,Type parent_type,usize slot,SourceSpan span) {
+    access(state,pointer,parent_type,false,span);
+    const auto* cls=program.find(parent_type.class_type);
+    if (!record(parent_type) || !cls || slot>=cls->fields.size()) fail(span,"field index is not part of this class");
+    auto& parent=state.regions.at(pointer.address.region);
+    auto it=parent.fields.find(slot);
+    const auto type=cls->fields.at(slot).type;
+    if (it==parent.fields.end()) {
+        const auto id=state.fresh();
+        Region field; field.kind=parent.kind; field.alive=Liveness::Live;
+        field.nullness=Nullness::NonNull; field.parent=pointer.address.region;
+        field.owner_frame=parent.owner_frame; field.object_type=type;
+        field.extent=Interval::constant(size(type).value_or(0));
+        field.read_only=parent.read_only;
+        state.regions.emplace(id,std::move(field));
+        it=parent.fields.emplace(slot,id).first;
+    }
+    Value out;out.type=type;++out.type.pointer_depth;
+    out.address={AddressKind::Region,it->second,{0,0}};
+    return state.remember(std::move(out));
 }
 bool Engine::contextual(const Function& fn) const {
     return std::any_of(fn.parameters.begin(),fn.parameters.end(),[&](const auto& parameter){
         auto type=parameter.type;
-        if (!type.pointer_depth) return false;
-        type.remove_pointers(); type.reference_access=0;
+        if (type.pointer_depth) type.remove_pointers();
+        type.reference_access=0;
         return record(type);
     });
 }
@@ -129,6 +157,7 @@ void Engine::access(State& state, const Value& pointer, Type type, bool write, S
         if (region.kind!=RegionKind::Stack || region.alive!=Liveness::Live ||
             !same_object_type(region.object_type,type))
             fail(span,"class access requires its designated live object");
+        if (write && region.read_only) fail(span,"write requires writable storage");
         return;
     }
     const auto width = size(type);
@@ -193,6 +222,16 @@ void Engine::access(State& state, const Value& pointer, Type type, bool write, S
 
 Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan span) {
     const auto* cls=program.find(type.class_type);
+    if (record(type)) {
+        access(state,pointer,type,false,span);
+        Value value;value.type=type;
+        value.record_elements=std::make_shared<std::map<usize,Value>>();
+        for (usize index=0;index<cls->fields.size();++index) {
+            const auto field=field_address(state,pointer,type,index,span);
+            value.record_elements->emplace(index,load(state,field,cls->fields[index].type,span));
+        }
+        return state.remember(std::move(value));
+    }
     if (!type.pointer_depth && cls && cls->array_element.class_type && scalar(cls->array_element)) {
         if (pointer.address.kind!=AddressKind::Region || !pointer.address.offset.exact() ||
             pointer.address.offset.low!=0) fail(span,"array value requires its designated storage");
@@ -275,6 +314,17 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
 }
 
 void Engine::store(State& state, const Value& pointer, const Value& value, Type type, SourceSpan span) {
+    if (record(type)) {
+        access(state,pointer,type,true,span);
+        const auto* cls=program.find(type.class_type);
+        if (!same_object_type(value.type,type) || !value.record_elements ||
+            value.record_elements->size()!=cls->fields.size()) fail(span,"record store requires an initialized value of its exact type");
+        for (usize index=0;index<cls->fields.size();++index) {
+            const auto field=field_address(state,pointer,type,index,span);
+            store(state,field,value.record_elements->at(index),cls->fields[index].type,span);
+        }
+        return;
+    }
     // Array initialization stores a complete array value. The only supported
     // aggregate initialization is its compiler-generated zero initialization.
     if (!scalar(type)) {
