@@ -372,8 +372,9 @@ if "--test-log" not in sys.argv:
 # focused fixture needs no LSP socket (use --test-log in restricted CI).
 with tempfile.TemporaryDirectory(prefix="crucible-terminal-test-log-") as directory:
     root = pathlib.Path(directory)
+    # This fixture deliberately exercises raw native stdout, not foreign proofs.
     (root / "cinnabar.yaml").write_text(
-        'version: "2026.12"\nprofiles:\n  debug:\n    optimization: O0\n    tests: true\n'
+        'version: "2026.12"\nprofiles:\n  debug:\n    optimization: O0\n    tests: true\n    proofs: false\n'
         'targets:\n  app:\n    type: executable\n    entry: main.cb\n')
     (root / "main.cb").write_text(
         'extern "C" fn puts(char* text) -> discard i32;\n'
