@@ -1058,8 +1058,9 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
             std::optional<TestProgress> progress;
             if (explicit_test_run) progress.emplace(std::cout,target,terminal.enabled(),
                 [&](const TestProgressSnapshot& state) {
-                    const auto stage=state.current + " | " + std::to_string(state.elapsed.count()) + " ms elapsed";
-                    terminal.status("test",state.completed,state.totals_known ? state.total : 0,stage,target);
+                    terminal.test_status({state.target, state.current, state.completed, state.total,
+                        state.passed, state.failed, state.reused, state.blocked, state.elapsed,
+                        state.last, state.finished, state.totals_known, state.successful});
                 },std::move(test_progress_names),selection_mask);
             const ProcessOutput output = explicit_test_run ? ProcessOutput([&](std::string_view bytes) {
                 progress->write(bytes);
