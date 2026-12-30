@@ -1,4 +1,5 @@
 #include "intermediate/proof/engine.hpp"
+#include "intermediate/proof/numeric.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -578,12 +579,275 @@ std::vector<Outcome> Engine::call(const Function& fn, State state, const std::ve
     }
 }
 
+// Prove a finite, single-entry scalar loop by induction when explicit
+// exploration is exhausted. This is not a general loop interpreter: there
+// are no aliases created in the loop, placement/resource operations, nested
+// control flow, or foreign calls with memory effects in this initial domain.
+// Ordinary native code is untouched, including every scalar foreign call.
+bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,Function::BasicBlock::ID& block_id) {
+    using Block=Function::BasicBlock::ID;
+    if (state.active_child || state.child_first_id) return false;
+    const auto header=block_id;
+    const auto& test=fn.blocks.at(header.index());
+    if (test.terminator.kind!=Term::Kind::ConditionalBranch) return false;
+    const auto linear_body=[&](Block start)->std::optional<std::vector<Block>> {
+        std::vector<Block> chain;
+        std::set<usize> visited;
+        while (start!=header) {
+            if (!start || start.index()>=fn.blocks.size() || chain.size()>=32 || !visited.insert(start.index()).second)
+                return {};
+            const auto& block=fn.blocks.at(start.index());
+            if (block.terminator.kind!=Term::Kind::Branch) return {};
+            chain.push_back(start);
+            start=block.terminator.target;
+        }
+        if (chain.empty()) return {};
+        return chain;
+    };
+    auto body=linear_body(test.terminator.target);
+    auto other=linear_body(test.terminator.alternate_target);
+    if (body.has_value()==other.has_value()) return false;
+    const bool body_if_true=body.has_value();
+    if (!body) body=std::move(other);
+    const auto exit=body_if_true?test.terminator.alternate_target:test.terminator.target;
+    std::set<usize> body_blocks,loop_blocks{header.index()};
+    for (auto block:*body) {body_blocks.insert(block.index());loop_blocks.insert(block.index());}
+    if (!exit || loop_blocks.contains(exit.index())) return false;
+    const auto in_loop=[&](Block block){return loop_blocks.contains(block.index());};
+
+    const auto pointer_size=program.target_layout.pointer_size;
+    const auto integer=[&](Type type){return !type.pointer_depth && !type.reference_access && integer_width(builtin(type),pointer_size);};
+    std::map<usize,const I*> loop_defs;
+    std::set<usize> body_defs,temporaries;
+    std::map<usize,const I*> local_allocations;
+    usize instructions=0;
+    for (const auto& block:fn.blocks) for (const auto& ins:block.instructions) {
+        if (ins.kind==I::Kind::Allocate && ins.result) local_allocations.emplace(ins.result.index(),&ins);
+        if (!in_loop(block.id)) continue;
+        if (++instructions>1024) return false;
+        if (ins.result) {
+            loop_defs.emplace(ins.result.index(),&ins);
+            if (body_blocks.contains(block.id.index())) body_defs.insert(ins.result.index());
+        }
+        if (ins.kind==I::Kind::Allocate) temporaries.insert(ins.result.index());
+    }
+    const auto refers_to_body=[&](intermediate::Value::ID value){return value && body_defs.contains(value.index());};
+    if (!test.terminator.condition || refers_to_body(test.terminator.condition)) return false;
+    // No other entry into the linear body and no SSA result from the body
+    // escaping directly. Values carried between iterations are local cells,
+    // not frame values that would refer to an arbitrary skipped iteration.
+    for (const auto& block:fn.blocks) if (!in_loop(block.id)) {
+        const auto& term=block.terminator;
+        if ((term.kind==Term::Kind::Branch || term.kind==Term::Kind::ConditionalBranch) && body_blocks.contains(term.target.index()))
+            return false;
+        if (term.kind==Term::Kind::ConditionalBranch && body_blocks.contains(term.alternate_target.index())) return false;
+        if (refers_to_body(term.value) || refers_to_body(term.condition)) return false;
+        for (const auto& ins:block.instructions) for (auto arg:ins.arguments) if (refers_to_body(arg)) return false;
+    }
+    for (const auto& event:fn.lifetime_transitions)
+        if (in_loop(event.block) || refers_to_body(event.address) || refers_to_body(event.count)) return false;
+    for (const auto& event:fn.lifetime_ends) {
+        if (!in_loop(event.block)) {
+            if (refers_to_body(event.address)) return false;
+            continue;
+        }
+        if (event.block==header || !event.address || !temporaries.contains(event.address.index()) ||
+            (event.kind!=Function::LifetimeEnd::Kind::Scope && event.kind!=Function::LifetimeEnd::Kind::ConditionalScope))
+            return false;
+    }
+    // A modeled cell must be a complete frame-owned scalar allocation,
+    // with an initialized value and no overlays or pending responsibility.
+    const auto local_cell=[&](intermediate::Value::ID address,Type type)->std::optional<Id> {
+        if (!address || !local_allocations.contains(address.index()) || !integer(type)) return {};
+        const auto* allocation=local_allocations.at(address.index());
+        if (allocation->boolean || !same_object_type(allocation->operand_type,type)) return {};
+        auto at=frame.values.find(address.index());
+        if (at==frame.values.end()) return {};
+        const auto& a=at->second.address;
+        if (a.kind!=AddressKind::Region || a.sum_member || a.offset_symbol || !a.offset.exact() || a.offset.low!=0) return {};
+        const auto& r=state.regions.at(a.region);
+        if (r.kind!=RegionKind::Stack || r.alive!=Liveness::Live || r.storage_ended ||
+            r.storage_frame!=frame.id || r.owner_frame!=frame.id || r.parent || r.backing || r.placement_object ||
+            r.declared_bytes || r.discarded_range || r.occupant || !r.objects.empty() || !r.object_regions.empty() ||
+            !r.fields.empty() || state.pending_relinquish.contains(a.region) ||
+            !same_object_type(r.object_type,type) || r.cells.size()!=1 || !r.cells.contains(0) ||
+            !same_object_type(r.cells.at(0).type,type) ||
+            !r.symbolic_cells.empty() || !r.initialized_ranges.empty()) return {};
+        return a.region;
+    };
+
+    struct Carried { Type type; MathRange invariant; std::vector<const I*> stores; };
+    std::map<Id,Carried> carried;
+    std::set<usize> seen;
+    const auto check_block=[&](const Function::BasicBlock& block,bool is_header)->bool {
+        for (const auto& ins:block.instructions) {
+            for (auto arg:ins.arguments)
+                if (!arg || (loop_defs.contains(arg.index()) && !seen.contains(arg.index()))) return false;
+            switch (ins.kind) {
+            case I::Kind::Integer:case I::Kind::Boolean:case I::Kind::ZeroInitialize:
+                if (!integer(ins.type)) return false;
+                break;
+            case I::Kind::Conversion:case I::Kind::Binary:
+                if (!integer(ins.type) || !integer(ins.operand_type)) return false;
+                break;
+            case I::Kind::Allocate:
+                if (is_header || !ins.result || ins.boolean || !integer(ins.operand_type)) return false;
+                break;
+            case I::Kind::Load:case I::Kind::Store: {
+                const bool write=ins.kind==I::Kind::Store;
+                if ((is_header && write) || !integer(ins.type) || ins.arguments.size()!=(write?2:1)) return false;
+                const auto address=ins.arguments.front();
+                if (temporaries.contains(address.index())) {
+                    if (is_header || !same_object_type(local_allocations.at(address.index())->operand_type,ins.type)) return false;
+                } else {
+                    auto id=local_cell(address,ins.type);
+                    if (!id) return false;
+                    if (write) {
+                        auto [at,inserted]=carried.try_emplace(*id,Carried{ins.type,
+                            mathematical_range(state,state.regions.at(*id).cells.at(0).value,builtin(ins.type),pointer_size),{}});
+                        at->second.stores.push_back(&ins);
+                    }
+                }
+                break;
+            }
+            case I::Kind::Call: {
+                if (is_header) return false;
+                const auto primitive=primitives.find(ins.callee.index());
+                const auto* callee=program.find(ins.callee);
+                if (primitive==primitives.end() || primitive->second.kind!=Primitive::Kind::Scalar || !callee ||
+                    (builtin(ins.type)!=K::kw_void && !integer(ins.type))) return false;
+                for (const auto& p:callee->parameters) if (!integer(p.type)) return false;
+                break;
+            }
+            default:return false;
+            }
+            if (ins.result) seen.insert(ins.result.index());
+        }
+        return true;
+    };
+    if (!check_block(test,true)) return false;
+    for (auto block:*body) if (!check_block(fn.blocks.at(block.index()),false)) return false;
+    if (carried.empty() || carried.size()>8) return false;
+    // Every outwardly moving bound may be widened to its full type-domain
+    // limit once. Inductiveness is checked on the actual widened state, not
+    // inferred from a syntactic counter pattern alone.
+    for (usize attempt=0;attempt<=2*carried.size();++attempt) {
+        State induction=state;
+        Frame iteration=frame;
+        induction.infer_requirements=false;
+        std::map<Id,Value> entry_values;
+        for (const auto& [id,cell]:carried) {
+            Value value;value.type=cell.type;
+            if (wide_integer(builtin(cell.type),pointer_size)) set_math_range(value,cell.invariant);
+            else value.range=project_math(cell.invariant);
+            value=induction.remember(std::move(value));
+            induction.regions.at(id).cells.at(0).value=value;
+            entry_values.emplace(id,std::move(value));
+        }
+        const auto run_block=[&](const Function::BasicBlock& block,State& current,Frame& values)->bool {
+            for (usize index=0;index<=block.instructions.size();++index) {
+                budget(fn.span);
+                for (const auto& event:fn.lifetime_ends) if (event.block==block.id && event.before_instruction==index) {
+                    const auto a=lookup(values,event.address).address;
+                    if (a.kind!=AddressKind::Region || a.sum_member || a.offset_symbol || !a.offset.exact() || a.offset.low!=0) return false;
+                    auto& r=current.regions.at(a.region);
+                    if (r.kind!=RegionKind::Stack || r.owner_frame!=frame.id || r.storage_frame!=frame.id ||
+                        r.alive!=Liveness::Live || !integer(r.object_type) || r.parent || r.backing || r.placement_object ||
+                        r.declared_bytes || r.discarded_range || r.occupant || !r.objects.empty() || !r.object_regions.empty() ||
+                        current.pending_relinquish.contains(a.region)) return false;
+                    r.storage_ended=true;
+                    end_stack(current,a.region,event.span);
+                }
+                if (index==block.instructions.size()) break;
+                const auto& ins=block.instructions[index];
+                if (ins.kind==I::Kind::Call) {
+                    const auto* callee=program.find(ins.callee);
+                    std::vector<Value> args;
+                    for (auto arg:ins.arguments) {
+                        auto value=lookup(values,arg);
+                        if (!integer(value.type)) return false;
+                        args.push_back(std::move(value));
+                    }
+                    auto outcomes=primitive_call(*callee,std::move(current),args,frame.id,ins.span);
+                    if (outcomes.size()!=1 || outcomes.front().terminated) return false;
+                    current=std::move(outcomes.front().state);
+                    assign(values,ins.result,std::move(outcomes.front().result));
+                } else instruction(fn,ins,current,values);
+            }
+            return true;
+        };
+        try {
+            if (!run_block(test,induction,iteration)) return false;
+            const auto condition=lookup(iteration,test.terminator.condition);
+            if (condition.type.pointer_depth || builtin(condition.type)!=K::kw_bool) return false;
+            auto exiting=induction;
+            const bool can_exit=assume(exiting,condition,!body_if_true,test.terminator.span);
+            if (!assume(induction,condition,body_if_true,test.terminator.span)) return false;
+            auto exit_frame=iteration;
+            for (auto block:*body) if (!run_block(fn.blocks.at(block.index()),induction,iteration)) return false;
+            for (auto temporary:temporaries) {
+                const auto& a=iteration.values.at(temporary).address;
+                if (a.kind!=AddressKind::Region || induction.regions.at(a.region).alive!=Liveness::Dead ||
+                    !induction.regions.at(a.region).storage_ended) return false;
+            }
+            bool widen=false;
+            for (auto& [id,cell]:carried) {
+                const auto& r=induction.regions.at(id);
+                if (r.alive!=Liveness::Live || !r.cells.contains(0)) return false;
+                const auto kind=builtin(cell.type);
+                const auto width=integer_width(kind,pointer_size);
+                const auto next=mathematical_range(induction,r.cells.at(0).value,kind,pointer_size);
+                const auto domain=integer_domain(kind,width);
+                if (next.low.slt(cell.invariant.low)) {cell.invariant.low=domain.low;widen=true;}
+                if (next.high.sgt(cell.invariant.high)) {cell.invariant.high=domain.high;widen=true;}
+            }
+            if (widen) continue;
+            if (!can_exit) return false;
+            // A finite mathematical ranking measure: one carried integer
+            // changes strictly in the same direction on every backedge.
+            // Check the actual arithmetic range, including unsigned wrap,
+            // rather than treating a syntactic subtraction as progress.
+            bool progresses=false;
+            for (const auto& [id,cell]:carried) {
+                if (cell.stores.size()!=1) continue;
+                auto source=loop_defs.find(cell.stores.front()->arguments.at(1).index());
+                if (source==loop_defs.end()) continue;
+                const auto& op=*source->second;
+                if (op.kind!=I::Kind::Binary || op.arguments.size()!=2 ||
+                    !same_object_type(op.type,cell.type) || !same_object_type(op.operand_type,cell.type) ||
+                    (op.operation!=K::punc_plus && op.operation!=K::punc_minus)) continue;
+                auto left=lookup(iteration,op.arguments[0]),right=lookup(iteration,op.arguments[1]);
+                if (op.operation==K::punc_plus && right.symbol==entry_values.at(id).symbol) std::swap(left,right);
+                if (!left.symbol || left.symbol!=entry_values.at(id).symbol || !same_object_type(left.type,cell.type) ||
+                    !same_object_type(right.type,cell.type)) continue;
+                const auto kind=builtin(cell.type);
+                const auto width=integer_width(kind,pointer_size);
+                const auto x=mathematical_range(induction,left,kind,pointer_size),y=mathematical_range(induction,right,kind,pointer_size);
+                if (!(y.low.isStrictlyPositive() || y.high.isNegative())) continue;
+                const auto next=op.operation==K::punc_plus?MathRange{x.low+y.low,x.high+y.high}:MathRange{x.low-y.high,x.high-y.low};
+                if (within_math(next,integer_domain(kind,width))) {progresses=true;break;}
+            }
+            if (!progresses) return false;
+            exiting.infer_requirements=state.infer_requirements;
+            exiting.effects.push_back("verified inductive scalar loop with a strictly progressing finite integer bound");
+            // Discard speculative body facts; the continuing state is the
+            // widened header filtered by its actual exit condition.
+            for (auto value:body_defs) exit_frame.values.erase(value);
+            state=std::move(exiting);frame=std::move(exit_frame);block_id=exit;
+            return true;
+        } catch (const Failure&) {return false;}
+    }
+    return false;
+}
+
 std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame frame, Function::BasicBlock::ID block_id, usize begin) {
     for (;;) {
         budget(fn.span);
         if (!block_id || block_id.index() >= fn.blocks.size()) fail(fn.span,"invalid state transition target");
-        if (begin == 0 && ++frame.visits[block_id.index()] > 64)
+        if (begin == 0 && ++frame.visits[block_id.index()] > 64) {
+            if (summarize_scalar_loop(fn,state,frame,block_id)) continue;
             fail(fn.span,"loop did not converge within bounded exploration; an inductive invariant is required");
+        }
         const auto& block = fn.blocks.at(block_id.index());
         for (usize index = begin; index <= block.instructions.size(); ++index) {
             budget(fn.span);
