@@ -15,10 +15,12 @@ public:
 };
 
 struct Primitive {
-    enum class Kind { Acquire, Release, Terminate };
+    enum class Kind { Acquire, Release, Terminate, Copy };
     Kind kind{};
     std::string family;
     usize address_parameter{};
+    usize source_parameter{};
+    bool may_overlap{};
     std::optional<usize> extent_parameter;
     enum class FailureKind { Null, MinusOne, None, NonZero };
     FailureKind failure{FailureKind::None};

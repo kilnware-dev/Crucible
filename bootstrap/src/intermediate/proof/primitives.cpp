@@ -56,6 +56,26 @@ void Engine::register_primitives() {
             primitives.emplace(fn.id.index(),std::move(p));
             continue;
         }
+        if (operation=="copy") {
+            p.kind=Primitive::Kind::Copy;
+            p.address_parameter=*parameter("state.destination");
+            p.source_parameter=*parameter("state.source");
+            p.extent_parameter=parameter("state.extent");
+            const auto overlap=string("state.overlap");
+            if (overlap!="allow" && overlap!="forbid") fail(fn.span,"copy overlap must be allow or forbid");
+            p.may_overlap=overlap=="allow";
+            const auto dst=fn.parameters[p.address_parameter].type;
+            const auto src=fn.parameters[p.source_parameter].type;
+            const auto count=fn.parameters[*p.extent_parameter].type;
+            if (p.address_parameter==p.source_parameter || p.address_parameter==*p.extent_parameter ||
+                p.source_parameter==*p.extent_parameter || fn.parameters.size()!=3 || !dst.pointer_depth ||
+                !dst.mutable_pointee() || !src.pointer_depth || count.pointer_depth ||
+                (builtin(count)!=K::kw_usize && builtin(count)!=K::kw_u64 && builtin(count)!=K::kw_u32) ||
+                (fn.return_type!=dst && builtin(fn.return_type)!=K::kw_void) || !attrs.empty())
+                fail(fn.span,"copy contract requires writable destination, source, unsigned byte size and void or destination result");
+            primitives.emplace(fn.id.index(),std::move(p));
+            continue;
+        }
         p.family = string("state.family");
         if (p.family.empty()) fail(fn.span, "resource family must not be empty");
         const auto failure = string("state.failure");
@@ -195,6 +215,72 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
         // externally significant inputs have not been established.
         if (!proved) fail(span,"trusted "+p.family+" primitive requires argument "+
             std::to_string(condition.index+1)+" to be "+(condition.null?"null":std::to_string(condition.number)));
+    }
+    if (p.kind==Primitive::Kind::Copy) {
+        const auto destination=args.at(p.address_parameter), source=args.at(p.source_parameter);
+        const auto length=state.interval(args.at(*p.extent_parameter));
+        if (!length.exact() || length.low<0) fail(span,"copy requires a proved exact byte count");
+        const auto count=length.low;
+        const auto checked=[&](const Value& pointer,bool write)->const Region& {
+            const auto& address=pointer.address;
+            if (address.kind!=AddressKind::Region || address.sum_member || address.offset_symbol || !address.offset.exact() || address.offset.low<0)
+                fail(span,"copy requires proved source and destination storage ranges");
+            const auto& region=state.regions.at(address.region);
+            auto end=add(address.offset.low,count);
+            auto extent=state.extent(region);
+            if (region.alive!=Liveness::Live || region.nullness!=Nullness::NonNull || region.discarded_range || !end ||
+                !extent.low_known || *end>extent.low || (write?region.read_only:!region.readable))
+                fail(span,"copy range is not proven live, in bounds and accessible");
+            return region;
+        };
+        const auto& dst=checked(destination,true);
+        const auto& src=checked(source,false);
+        const auto d=destination.address.region,s=source.address.region;
+        const auto root=[&](Id id) { while (state.regions.at(id).parent) id=state.regions.at(id).parent; return id; };
+        if (d==s) {
+            const auto a=destination.address.offset.low,b=source.address.offset.low;
+            if (!p.may_overlap && count && a<b+count && b<a+count)
+                fail(span,"copy source and destination overlap");
+        } else {
+            const auto independent=[&](Id id) {
+                const auto& r=state.regions.at(id);
+                return r.kind!=RegionKind::Parameter && r.kind!=RegionKind::External && r.alive==Liveness::Live;
+            };
+            const auto dr=root(d),sr=root(s);
+            if (!(dr!=sr && independent(dr) && independent(sr)) && !state.disjoint.contains(pair(d,s)))
+                fail(span,"copy ranges may alias without a proved overlap relationship");
+        }
+        const bool scalar_copy=dst.object_type==src.object_type && scalar(dst.object_type) &&
+            destination.address.offset.low==0 && source.address.offset.low==0 && count==size(dst.object_type).value_or(-1) &&
+            (dst.kind==RegionKind::Stack || dst.kind==RegionKind::Global) && (src.kind==RegionKind::Stack || src.kind==RegionKind::Global);
+        if (scalar_copy) {
+            // A complete typed copy preserves the semantic pointer value,
+            // including provenance. It never creates a second allocation.
+            const auto type=src.object_type;
+            const auto value=load(state,source,type,span);
+            store(state,destination,value,type,span);
+        } else if (count) {
+            if (count>4096) fail(span,"copy range needs a symbolic initialization proof beyond the bounded byte domain");
+            Type byte;
+            for (const auto& cls:program.classes) if (cls.builtin_type==K::kw_u08) {byte.class_type=cls.id;break;}
+            if (!byte.class_type) fail(span,"byte type unavailable for copy contract");
+            // Snapshot before stores, including the permitted-overlap case.
+            std::vector<Value> values;
+            for (i64 i=0;i<count;++i) {
+                budget(span);
+                auto pointer=source;pointer.address.offset=Interval::constant(source.address.offset.low+i);
+                values.push_back(load(state,pointer,byte,span));
+            }
+            for (i64 i=0;i<count;++i) {
+                budget(span);
+                auto pointer=destination;pointer.address.offset=Interval::constant(destination.address.offset.low+i);
+                store(state,pointer,values.at(static_cast<usize>(i)),byte,span);
+            }
+        }
+        state.effects.push_back("copy initialized representation with preserved typed provenance");
+        Value result;
+        if (fn.return_type.pointer_depth) {result=destination;result.type=fn.return_type;}
+        return {{std::move(state),std::move(result)}};
     }
     if (p.kind == Primitive::Kind::Acquire) {
         const auto& length = args.at(*p.extent_parameter);

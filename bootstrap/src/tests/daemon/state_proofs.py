@@ -201,7 +201,54 @@ cases.update({
     "pointer_difference_dead_array": ("fn main(i32 argc, char** argv) -> i32 { i32* first; { i32[2] values; first = &values[0]; } return (i32)(first - first); }", False),
 })
 
+copy_contract='''#[ "state.operation": "copy" ]
+#[ "state.destination": 0 ]
+#[ "state.source": 1 ]
+#[ "state.extent": 2 ]
+#[ "state.overlap": "forbid" ]
+extern "C" fn memcpy(mut void* destination, void* source, usize size) -> discard mut void*;
+'''
+move_contract=copy_contract.replace('"forbid"','"allow"').replace('memcpy','memmove')
+copy_pointer=malloc+copy_contract+"""fn main(i32 argc, char** argv) -> i32 {
+    mut void* first = malloc(8);
+    if (first == nullptr) { return 0; }
+    mut void* second = nullptr;
+    memcpy((mut void*)&second, (void*)&first, #sizeof(mut void*));
+    free(second);
+    return 0;
+}
+"""
+cases.update({
+    "copy_pointer_provenance":(copy_pointer,True),
+    "copy_pointer_double_release":(copy_pointer.replace("free(second);","free(second); free(first);"),False),
+    "copy_overlap_rejected":(copy_contract+"""fn main(i32 argc, char** argv) -> i32 {
+        u08[3] bytes; bytes[0] = 7; bytes[1] = 9;
+        memcpy((mut void*)&bytes[1], (void*)&bytes[0], 2); return 0;
+    }""",False),
+    "move_bytes_overlap_snapshot":(move_contract+"""fn main(i32 argc, char** argv) -> i32 {
+        u08[3] bytes; bytes[0] = 7; bytes[1] = 9;
+        memmove((mut void*)&bytes[1], (void*)&bytes[0], 2);
+        return (i32)bytes[1] + (i32)bytes[2] - 16;
+    }""",True),
+    "copy_uninitialized_source":(malloc+copy_contract+"""fn main(i32 argc, char** argv) -> i32 {
+        mut void* source = malloc(1);
+        if (source == nullptr) { return 0; }
+        u08[1] destination;
+        memcpy((mut void*)&destination[0], (void*)source, 1);
+        free(source);
+        return 0;
+    }""",False),
+    "copy_byte_range_oob":(copy_contract+"""fn main(i32 argc, char** argv) -> i32 {
+        u08[2] source; u08[2] destination;
+        memcpy((mut void*)&destination[0], (void*)&source[0], 3); return 0;
+    }""",False),
+})
+
 expected={
+    "copy_pointer_double_release":"live resource",
+    "copy_overlap_rejected":"overlap",
+    "copy_byte_range_oob":"copy range is not proven live",
+    "copy_uninitialized_source":"initialized",
     "pointer_difference_distinct_arrays":"common object provenance",
     "pointer_difference_dead_array":"live elements of the same array or object",
     "null_call":"no such proof",

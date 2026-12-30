@@ -1,7 +1,17 @@
 export extern "C" namespace clib {
     fn abort();
     fn exit(i32 status);
+    #[ "state.operation": "copy" ]
+    #[ "state.destination": 0 ]
+    #[ "state.source": 1 ]
+    #[ "state.extent": 2 ]
+    #[ "state.overlap": "forbid" ]
     fn memcpy(mut void* destination, void* source, usize size) -> discard mut void*;
+    #[ "state.operation": "copy" ]
+    #[ "state.destination": 0 ]
+    #[ "state.source": 1 ]
+    #[ "state.extent": 2 ]
+    #[ "state.overlap": "allow" ]
     fn memmove(mut void* destination, void* source, usize size) -> discard mut void*;
     fn memset(mut void* destination, i32 value, usize size) -> discard mut void*;
     fn memcmp(void* lhs, void* rhs, usize size) -> i32;
