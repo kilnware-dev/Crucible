@@ -26,6 +26,14 @@ ShellPreparedTarget prepare_shell_target(const Manifest& manifest, const std::op
     };
     ensure_manifest();
     if (operation == "check") {
+        const auto print_check = [](const Message& result) {
+            const auto& f = result.fields;
+            std::cout << (f[2] == "ready" ? (f[0] == "0" ? "Check succeeded" : "Check failed") : f[2]) << '\n';
+            if (!f[4].empty()) std::cout << f[4] << '\n';
+            if (!f[3].empty()) std::cout << f[3] << '\n';
+            std::cout << std::flush;
+            return static_cast<int>(number(f[0]));
+        };
         graph.refresh(selected, true);
         const auto closure = graph.dependency_order(selected);
         std::map<std::string, std::string> checked;
@@ -35,7 +43,7 @@ ShellPreparedTarget prepare_shell_target(const Manifest& manifest, const std::op
             result = request({"source-check", name});
             if (result.fields[2] != "ready" || result.fields[0] != "0") {
                 if (name != selected) std::cerr << "dependency check failed: " << name << '\n';
-                return {print(result)};
+                return {print_check(result)};
             }
             checked.emplace(name, result.fields[1]);
         }
@@ -47,7 +55,7 @@ ShellPreparedTarget prepare_shell_target(const Manifest& manifest, const std::op
             if (name == selected) result = state;
         }
         progress(operation, closure.size(), closure.size(), "Ready", selected);
-        return {print(result), {}, result.fields[1]};
+        return {print_check(result), {}, result.fields[1]};
     }
     std::map<std::string, std::string> built;
     std::size_t total{};

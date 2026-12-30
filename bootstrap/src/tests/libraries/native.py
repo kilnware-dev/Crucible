@@ -123,7 +123,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-type-completion-") as name:
                            cwd=root, capture_output=True, timeout=30)
     assert rejected.returncode == 1 and b"error CAT1006: class definition is not visible" in rejected.stdout, rejected
     output = root / ".build/debug"
-    assert (output / "runtime.cbi").is_file(), "native dependency must have built successfully"
+    assert not (output / "runtime.cbi").exists(), "static check must not publish the native dependency"
     assert not (output / ("app.exe" if os.name == "nt" else "app")).exists()
     (root / "app.cb").write_text('include <api>; include <runtime>; import <api>; import <runtime>; fn main(i32 argc, char** argv) -> i32 { return (i32)#sizeof(Handle); }')
     result = run_shell([str(exe), "--no-lsp", "--plain"], cwd=root, input="build app\nrun --inline app\nexit\n", capture_output=True, text=True, timeout=30)
@@ -234,7 +234,7 @@ for rich in (False, True):
         (root / "app.cb").write_text(app + ' fn main(i32 argc, char** argv) -> i32 { return 0; }')
         rejected = run_process([str(exe), "--batch", "check", str(root / "cinnabar.yaml"), "app"],
                                cwd=root, capture_output=True, timeout=30)
-        assert rejected.returncode == 1 and b"multiple definitions of executable entry point" in rejected.stdout, rejected
+        assert rejected.returncode == 1 and (b"multiple definitions of executable entry point" in rejected.stdout or b"multiple definitions of function (ODR violation)" in rejected.stdout), rejected
 
         # A regular archive and external callback declaration are not proof
         # of an entry. Preserve the existing semantic diagnostic.

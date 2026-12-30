@@ -39,9 +39,11 @@ with tempfile.TemporaryDirectory(prefix="crucible-generated-object-") as tempora
     payload = root / "payload.blob"
     payload.write_text("7")
     executable = root / ".build/debug" / ("app.exe" if os.name == "nt" else "app")
-    command(root, "check", 0)
+    cold = command(root, "check", 1)
+    assert b"generated interface required; build the target first" in cold.stdout + cold.stderr
     assert not executable.exists()
     command(root, "build", 0)
+    command(root, "check", 0)
     standalone = root / "standalone"
     standalone.mkdir()
     copied = standalone / executable.name
@@ -54,7 +56,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-generated-object-") as tempora
     assert run_process([str(copied)], cwd=standalone, timeout=10).returncode == 9
     for value, expected in [(253, b"invalid generated native object"), (254, b"generated native object does not match target")]:
         payload.write_text(str(value))
-        result = command(root, "check", 1)
+        result = command(root, "build", 1)
         assert expected in result.stdout + result.stderr, (result.stdout, result.stderr)
     # The source contains no frontend, and declarations include an ordinary
     # Cinnabar function definition compiled beside the producer's object.
@@ -85,8 +87,10 @@ with tempfile.TemporaryDirectory(prefix="crucible-generated-object-") as tempora
         'include "private_other.cb"; import "private_other.cb"; '
         'class test_failure {} #["test"] fn embedded() -> void ! test_failure { '
         'if (actual() != 9 || first_layout() != 9 || other_layout() != 7) { raise test_failure(); } }', encoding="utf-8")
-    command(root, "check", 0, "library")
+    cold = command(root, "check", 1, "library")
+    assert b"generated interface required; build the target first" in cold.stdout + cold.stderr
     command(root, "build", 0, "library")
+    command(root, "check", 0, "library")
     with Shell([str(compiler), "--plain", "--no-lsp", str(manifest)], cwd=root, timeout=30) as shell:
         checked = shell.command("test library")
         assert b"PASS embedded" in checked and b"Test passed" in checked, checked
@@ -148,7 +152,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-generated-object-") as tempora
     main.write_text('include "payload.blob"; import "payload.blob"; '
                     'include "other.blob"; import "other.blob"; '
                     'fn main(i32 argc, char** argv) -> i32 { return (i32)#sizeof(FixturePoint); }', encoding="utf-8")
-    result = command(root, "check", 1)
+    result = command(root, "build", 1)
     assert b"ambiguous type 'FixturePoint'" in result.stdout + result.stderr
     main.write_text('module first { class FixturePoint {} } module second { class FixturePoint {} } '
                     'fn main(i32 argc, char** argv) -> i32 { return 0; }', encoding="utf-8")

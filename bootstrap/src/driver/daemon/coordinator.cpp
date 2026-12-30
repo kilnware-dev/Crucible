@@ -1006,7 +1006,7 @@ public:
                 return p.source_check && p.source_check_revision == p.revision && p.source_check_workspace_revision == sequence &&
                     current_inputs(p.source_check->inputs);
             };
-            if (command == "source-check" && !valid()) {
+            if (command == "source-check" && (!valid() || p.source_check->external_work_deferred)) {
                 if (job) { job->worker.request_stop(); settle_job(); }
                 auto settings = p.settings;
                 for (const auto& [name, dependency] : projects) {
@@ -1036,7 +1036,7 @@ public:
                 p.source_check = session.compile(CompileRequest{
                     .diagnostics = diagnostic_options, .validate_intermediate = true,
                     .lexical_caches = &p.cache->lexical, .parse_cache = &p.cache->syntax,
-                    .validation_target = p.kind, .progress = progress, .run_external_tools = true});
+                    .validation_target = p.kind, .progress = progress, .run_external_tools = false});
                 p.source_check_revision = p.revision;
                 p.source_check_workspace_revision = sequence;
             }

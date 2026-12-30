@@ -207,7 +207,7 @@ core::Result<GeneratedInterfaces> prepare_generated_interfaces(
         const bool passive = !request.run_external_tools || project.editor_only || request.semantic_highlighting;
         const auto prerequisite = [&]() -> core::Result<GeneratedInterfaces> {
             deferred = true;
-            return fail("generated interface required; build or check the target first");
+            return fail("generated interface required; build the target first");
         };
         try {
             auto fingerprint = frontend::library::artifact_fingerprint(
