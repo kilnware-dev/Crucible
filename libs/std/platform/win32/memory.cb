@@ -5,6 +5,7 @@ namespace std {
         if (alignment < #alignof(mut void*)) {
             alignment = #alignof(mut void*);
         }
+        if (bytes == 0 || (alignment & (alignment - 1)) != 0) { return nullptr; }
         return clib::_aligned_malloc(bytes, alignment);
     }
 

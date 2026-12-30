@@ -9,6 +9,7 @@ namespace std {
             return clib::malloc(bytes);
         }
 
+        if ((alignment & (alignment - 1)) != 0) { return nullptr; }
         usize remainder = bytes % alignment;
         if (remainder != 0) {
             usize padding = alignment - remainder;

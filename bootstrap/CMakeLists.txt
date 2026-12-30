@@ -333,6 +333,9 @@ if(BUILD_TESTING)
     add_test(NAME daemon_wide_range_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/wide_range_proofs.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_wide_range_proofs PROPERTIES LABELS integration TIMEOUT 120)
+    add_test(NAME daemon_aligned_state_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/aligned_state_proofs.py" $<TARGET_FILE:Crucible>)
+    set_tests_properties(daemon_aligned_state_proofs PROPERTIES LABELS integration TIMEOUT 120)
     add_test(NAME daemon_foreign_output_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/foreign_output_proofs.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_foreign_output_proofs PROPERTIES LABELS integration TIMEOUT 120)

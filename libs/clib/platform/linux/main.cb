@@ -18,6 +18,15 @@ export namespace clib {
         fn lseek(i32 fd, i64 offset, i32 origin) -> i64;
         fn close(i32 fd) -> discard i32;
         fn __errno_location() -> mut i32*;
+        #["state": {
+            "operation": "acquire",
+            "family": "heap",
+            "extent": "size",
+            "failure": nullptr,
+            "writable": true,
+            "alignment": "alignment",
+            "extent_multiple_of_alignment": true
+        }]
         fn aligned_alloc(usize alignment, usize size) -> mut void*;
         fn clock_gettime(i32 clock, mut timespec* result) -> i32;
     }

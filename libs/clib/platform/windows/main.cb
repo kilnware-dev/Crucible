@@ -1,4 +1,19 @@
 export extern "C" namespace clib {
+    #["state": {
+        "operation": "acquire",
+        "family": "aligned_heap",
+        "extent": "size",
+        "failure": nullptr,
+        "writable": true,
+        "alignment": "alignment",
+        "nonzero_extent": true
+    }]
     fn _aligned_malloc(usize size, usize alignment) -> mut void*;
+    #["state": {
+        "operation": "release",
+        "family": "aligned_heap",
+        "address": "ptr",
+        "null_allowed": true
+    }]
     fn _aligned_free(mut void* ptr);
 }

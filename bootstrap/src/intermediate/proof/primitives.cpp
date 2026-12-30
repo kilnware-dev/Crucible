@@ -1,5 +1,6 @@
 #include "intermediate/proof/engine.hpp"
 #include "intermediate/proof/numeric.hpp"
+#include "intermediate/proof/numeric.hpp"
 
 #include <charconv>
 #include "core/intrinsic.hpp"
@@ -248,16 +249,32 @@ void Engine::register_primitives() {
             p.readable=boolean("state.readable",false,true);
             p.nonnull=boolean("state.nonnull",false,p.failure==Primitive::FailureKind::Null);
             p.alignment_by_extent=boolean("state.alignment_by_extent",false,false);
+            p.extent_multiple_of_alignment=boolean("state.extent_multiple_of_alignment",false,false);
+            p.nonzero_extent=boolean("state.nonzero_extent",false,false);
             if (auto at=attrs.find("state.alignment");at!=attrs.end()) {
-                i64 alignment{};
-                if (!at->second || at->second->kind!=AttributeValue::Kind::Number) fail(fn.span,"state.alignment must be a positive power of two");
-                const auto& text=at->second->content;
-                const auto [end,error]=std::from_chars(text.data(),text.data()+text.size(),alignment);
-                if (error!=std::errc{} || end!=text.data()+text.size() || alignment<=0 || (alignment & (alignment-1)))
-                    fail(fn.span,"state.alignment must be a positive power of two");
-                p.alignment=alignment;attrs.erase(at);
+                if (structured && at->second && at->second->kind==AttributeValue::Kind::String) {
+                    p.alignment_parameter=parameter("state.alignment");
+                    const auto type=fn.parameters[*p.alignment_parameter].type;
+                    const auto kind=builtin(type);
+                    if (type.pointer_depth || type.reference_access || (kind!=K::kw_usize && kind!=K::kw_u32 && kind!=K::kw_u64) ||
+                        *p.alignment_parameter==*p.extent_parameter)
+                        fail(fn.span,"alignment role requires a distinct unsigned integer parameter");
+                } else {
+                    i64 alignment{};
+                    if (!at->second || at->second->kind!=AttributeValue::Kind::Number)
+                        fail(fn.span,"state.alignment must be a positive power of two or a named unsigned parameter");
+                    const auto& text=at->second->content;
+                    const auto [end,error]=std::from_chars(text.data(),text.data()+text.size(),alignment);
+                    if (error!=std::errc{} || end!=text.data()+text.size() || alignment<=0 || (alignment & (alignment-1)))
+                        fail(fn.span,"state.alignment must be a positive power of two");
+                    p.alignment=alignment;attrs.erase(at);
+                }
             }
-            if (p.alignment_by_extent && !p.alignment) fail(fn.span,"extent-dependent alignment needs a maximum alignment contract");
+            if (p.alignment_by_extent && (!p.alignment || p.alignment_parameter))
+                fail(fn.span,"extent-dependent alignment needs a fixed maximum alignment contract");
+            if (p.extent_multiple_of_alignment && (!p.alignment_parameter ||
+                !same_object_type(fn.parameters[*p.alignment_parameter].type,fn.parameters[*p.extent_parameter].type)))
+                fail(fn.span,"extent multiple requires named alignment and extent of the same unsigned type");
             if (auto at = attrs.find("state.zero_initialized"); at != attrs.end()) {
                 if (!at->second || at->second->kind != AttributeValue::Kind::Boolean)
                     fail(fn.span, "state.zero_initialized must be Boolean");
@@ -1044,6 +1061,21 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
         auto extent = state.interval(length);
         if (!extent.low_known || extent.low < 0)
             fail(span, "acquisition size is not a proven nonnegative byte count");
+        if (p.nonzero_extent && extent.low<=0)
+            fail(span,"acquisition requires a proved nonzero byte count");
+        auto alignment=p.alignment;
+        Id alignment_symbol{};
+        if (p.alignment_parameter) {
+            const auto& requested=args.at(*p.alignment_parameter);
+            const auto kind=builtin(requested.type);
+            const auto pointer_size=program.target_layout.pointer_size;
+            if (!positive_power_of_two(state,requested,kind,pointer_size))
+                fail(span,"acquisition alignment must be proved a positive power of two");
+            if (p.extent_multiple_of_alignment && !aligned_extent(state,length,requested,kind,pointer_size))
+                fail(span,"acquisition byte count must be proved an exact multiple of its alignment");
+            alignment=lower_power_of_two_alignment(state.interval(requested));
+            alignment_symbol=requested.symbol;
+        }
         std::vector<Outcome> outcomes;
         if (p.failure != Primitive::FailureKind::None) {
             auto failed = state;
@@ -1060,7 +1092,7 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
         region.readable = p.readable;
         region.owner_frame = caller_frame; region.family = p.family;
         region.extent = extent; region.extent_symbol = length.symbol;
-        region.alignment=p.alignment;region.alignment_by_extent=p.alignment_by_extent;
+        region.alignment=alignment;region.alignment_symbol=alignment_symbol;region.alignment_by_extent=p.alignment_by_extent;
         region.initialized_all = p.zero_initialized;
         state.regions.emplace(id, std::move(region));
         state.effects.push_back("acquire " + describe_region(state,id));
