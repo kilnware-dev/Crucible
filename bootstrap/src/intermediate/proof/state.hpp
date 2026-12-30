@@ -2,6 +2,7 @@
 
 #include "intermediate/program.hpp"
 #include <algorithm>
+#include <array>
 #include <limits>
 #include <map>
 #include <set>
@@ -44,6 +45,7 @@ struct Value {
     Type type;
     Address address;
     Interval range;
+    std::optional<std::array<u64,2>> integer_bits; // exact up-to-128-bit integer representation
     std::optional<u64> float_bits; // exact IEEE representation, otherwise unknown
     Id symbol{}; // preserves identity through loads/copies for branch refinement
     Function::ID function; // statically known indirect-call target
