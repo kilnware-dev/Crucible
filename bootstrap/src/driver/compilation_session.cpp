@@ -647,8 +647,13 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     std::string archive_provider;
     if (validation_target == backend::ArtifactKind::executable ||
         validation_target == backend::ArtifactKind::static_library) {
+        std::set<std::string> projected_archives;
+        for (const auto& link : project->native_links)
+            if (source_project_link(link) && (link.extension() == ".a" || link.extension() == ".lib"))
+                projected_archives.insert(link.stem().string());
         auto entry = validate_native_entry(*program, context, sources, interner, generated->reader(reader),
-            validation_target == backend::ArtifactKind::executable, search.editor_only, project->native_links, archive_provider);
+            validation_target == backend::ArtifactKind::executable, search.editor_only, project->native_links, archive_provider,
+            projected_archives);
         if (!entry) {
             diagnostics.errors.push_back(entry.error());
             return finish(CompilationStatus::diagnostics_error);

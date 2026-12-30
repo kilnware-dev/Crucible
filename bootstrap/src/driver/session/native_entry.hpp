@@ -71,7 +71,8 @@ inline core::Result<intermediate::Function::ID> validate_native_entry(
     const intermediate::Program& program, const frontend::ast::ast_context& context,
     const frontend::SourceFileTable& sources, const IdentifierTable& identifiers,
     const frontend::SourceFileTable::Reader& reader, bool executable, bool editor_only,
-    std::span<const std::filesystem::path> editor_links, std::string& provider) {
+    std::span<const std::filesystem::path> editor_links, std::string& provider,
+    const std::set<std::string>& projected_archives = {}) {
     const auto fail = [](SourceSpan span, std::string message) -> core::Result<intermediate::Function::ID> {
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, std::move(message)});
     };
@@ -114,6 +115,21 @@ inline core::Result<intermediate::Function::ID> validate_native_entry(
         linked_entries += *count;
         if (linked_entries > 1 || (entry && linked_entries))
             return fail({}, "multiple definitions of executable entry point");
+    }
+    // A semantic-only check has no archive to inspect. A directly linked
+    // source archive has already been checked as its own target, including
+    // the entry signature. Count its actual source definition as a provider.
+    std::set<std::string> source_entries;
+    for (const auto& declaration : declarations) {
+        if (!declaration.span.file || !declaration.body.kind || declaration.owner_class ||
+            identifiers.find(declaration.name) != "main") continue;
+        const auto& file = sources.get(declaration.span.file);
+        if (!file.imported_library_source || !projected_archives.contains(file.library_owner)) continue;
+        if (!source_entries.insert(file.library_owner).second)
+            return fail(declaration.span, "multiple definitions of executable entry point");
+        ++linked_entries;
+        if (linked_entries > 1 || entry) return fail(declaration.span, "multiple definitions of executable entry point");
+        provider = core::archive_entry_symbol(file.library_owner);
     }
     if (!entry && !linked_entries && program.foreign_sources.empty()) {
         // Source-only editor analysis intentionally does not build dependency

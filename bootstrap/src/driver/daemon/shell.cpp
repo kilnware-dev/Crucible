@@ -844,9 +844,8 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                     continue;
                 }
                 if (command == "check") {
-                    auto prepared = prepare_shell_target(manifest, manifest_snapshot, target, "check", editor_build_graph,
+                    (void)prepare_shell_target(manifest, manifest_snapshot, target, "check", editor_build_graph,
                         request, publish, invalidate_foreign, explicit_publication_current, report_progress);
-                    std::cout << (prepared.status == 0 ? "Check succeeded" : "Check failed") << '\n' << std::flush;
                     continue;
                 }
                 if (command == "test") {

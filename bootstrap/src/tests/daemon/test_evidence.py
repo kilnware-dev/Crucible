@@ -247,3 +247,22 @@ targets:
                             capture_output=True,text=True,timeout=60)
         assert test.returncode==1 and "PASS passes" in test.stdout and "FAIL fails" in test.stdout and "Test failed" in test.stdout,test
     print("PASS static/shared checks do not emit native artifacts, followed by exact batch runtime tests",flush=True)
+
+# A clean source-backed dependency is validated without compiling or
+# publishing its archive, and a dependency edit cannot reuse stale semantics.
+with tempfile.TemporaryDirectory(prefix="source-static-check-") as directory:
+    root = pathlib.Path(directory)
+    manifest = root / "cinnabar.yaml"
+    manifest.write_text('version: "2026.12"\ndefault_target: app\ntargets:\n  support:\n    type: static\n    entry: support.cb\n  app:\n    entry: app.cb\n')
+    support = root / "support.cb"
+    support.write_text('module support { export fn value() -> i32 { return 7; } }')
+    (root / "app.cb").write_text('include <support>; import <support>; fn main(i32 argc, char** argv) -> i32 { return value(); }')
+    command = [str(compiler), "--batch", "check", str(manifest), "app"]
+    outcome = subprocess.run(command, cwd=root, capture_output=True, timeout=30)
+    assert outcome.returncode == 0 and b"Check succeeded" in outcome.stdout, outcome
+    assert not (root / ".build").exists() or not any(p.is_file() for p in (root / ".build").rglob("*")), outcome
+    support.write_text('module support { export fn value() -> i32 { return missing; } }')
+    outcome = subprocess.run(command, cwd=root, capture_output=True, timeout=30)
+    assert outcome.returncode != 0 and b"missing" in outcome.stdout, outcome
+    assert not (root / ".build").exists() or not any(p.is_file() for p in (root / ".build").rglob("*")), outcome
+    print("PASS clean source-backed dependency checks validate inputs and emit no native files", flush=True)
