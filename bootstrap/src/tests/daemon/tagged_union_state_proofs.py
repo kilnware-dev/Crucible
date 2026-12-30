@@ -111,6 +111,28 @@ mut std::optional<i32> slot;
 fn main(i32 argc, char** argv) -> i32 { if (earlier) { return 1; } return 0; }
 '''
 
+class_optional = '''include <std>;
+import <std>;
+class payload {
+    i32 value;
+    fn payload(i32 number) : this.value = number {}
+    fn payload(payload& other) : this.value = other.value {}
+};
+fn main(i32 argc, char** argv) -> i32 {
+    payload fallback(1);
+    payload initial(7);
+    std::optional<payload> slot($initial);
+    payload& borrowed = slot.value_or(fallback);
+    if (borrowed.value != 7) { return 1; }
+    @slot.reset();
+    payload replacement(9);
+    @slot.set($replacement);
+    payload& fresh = slot.value_or(fallback);
+    if (fresh.value != 9) { return 2; }
+    return 0;
+}
+'''
+
 cases = [
     ("global_optional", optional, None),
     ("nested_union_distinct_object", nested, None),
@@ -120,7 +142,14 @@ cases = [
     ("reengaged_payload_alias", optional.replace("if (slot.has_value()) { return 5; }", "@slot.set(9); if (observed != 9) { return 5; }"), "invalidated lifetime"),
     ("dead_enclosing_object", scope, "live object"),
     ("uninitialized_program_storage", uninitialized, "program object is not yet initialized"),
+    ("class_payload_reset_and_reengage", class_optional, None),
+    ("class_payload_alias_after_reengage", class_optional.replace("if (fresh.value != 9)", "if (borrowed.value != 7)"), "invalidated lifetime"),
 ]
+# Exercise the real standard-library implementation, including its generated
+# union moves and placement reconstruction. Do not copy or substitute it.
+views = pathlib.Path(__file__).resolve().parents[4] / "tests/15_library/views"
+for name in ("optional", "optional_empty", "optional_mutable_payload", "optional_take", "optional_operator_access"):
+    cases.append(("stdlib_" + name, (views / (name + ".cb")).read_text(), None))
 for name, source, failure in cases:
     with tempfile.TemporaryDirectory(prefix="tagged-union-state-" + name) as folder:
         project = pathlib.Path(folder)
