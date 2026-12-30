@@ -15,12 +15,13 @@ public:
 };
 
 struct Primitive {
-    enum class Kind { Acquire, Release, Terminate, Copy, ReadString, Fill, CompareBytes, Spawn, Join };
+    enum class Kind { Acquire, Release, Terminate, Copy, ReadString, Fill, CompareBytes, Spawn, Join, ThreadClose };
     Kind kind{};
     std::string family;
     usize address_parameter{};
     usize source_parameter{};
     usize context_parameter{};
+    bool thread_pointer_handle{};
     bool may_overlap{};
     bool length_result{};
     std::optional<usize> extent_parameter;

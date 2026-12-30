@@ -714,6 +714,7 @@ Verification Engine::run() {
         case Primitive::Kind::CompareBytes:operation="compare_bytes";break;
         case Primitive::Kind::Spawn:operation="spawn";break;
         case Primitive::Kind::Join:operation="join";break;
+        case Primitive::Kind::ThreadClose:operation="close_thread_handle";break;
         }
         trusted.push_back({{"function",fn ? identifiers.find(fn->name) : std::string_view{}},
             {"operation",operation},

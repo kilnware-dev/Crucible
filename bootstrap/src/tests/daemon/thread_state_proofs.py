@@ -6,6 +6,33 @@ import subprocess
 import sys
 import tempfile
 
+if sys.platform=="win32":
+    compiler=pathlib.Path(sys.argv[1]).resolve()
+    example=pathlib.Path(__file__).resolve().parents[4]/"examples/thread-proof"
+    source=(example/"main.cb").read_text()
+    manifest=(example/"cinnabar.yaml").read_text()
+    cases={
+        "windows_joined_write":(source,None),
+        "windows_read_race":(source.replace("// i32 before_join = alias;","i32 before_join = alias;"),"access conflicts with an outstanding child thread"),
+        "windows_write_race":(source.replace("// alias = 9;","alias = 9;"),"access conflicts with an outstanding child thread"),
+        "windows_close_before_join":(source.replace("if (WaitForSingleObject(thread, (u32)0xffffffff) != 0) {\n        abort();\n    }", ""),"foreign effects while a child thread is active"),
+        "windows_double_close":(source.replace("// Successful join", "if (CloseHandle(thread) == 0) { abort(); }\n    // Successful join"),"thread close requires a live native thread handle identity"),
+        "windows_handle_leak":(source.replace("if (CloseHandle(thread) == 0) {\n        abort();\n    }", ""),"owned resource unreleased"),
+    }
+    for name,(code,diagnostic) in cases.items():
+        with tempfile.TemporaryDirectory(prefix="thread-proof-"+name+"-") as temp:
+            p=pathlib.Path(temp);(p/"main.cb").write_text(code);(p/"cinnabar.yaml").write_text(manifest)
+            result=subprocess.run([str(compiler),"--batch","build",str(p/"cinnabar.yaml"),"app"],text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=60)
+            artifact=p/".build/proof/app.exe"
+            if diagnostic:
+                assert result.returncode!=0 and "CAT1010" in result.stdout and diagnostic in result.stdout,(name,result.stdout)
+                assert not artifact.exists(),name
+            else:
+                assert result.returncode==0,(name,result.stdout)
+                assert subprocess.run([str(artifact)],timeout=10).returncode==0,name
+            print(name,"PASS",flush=True)
+    sys.exit(0)
+
 if not sys.platform.startswith("linux") or platform.machine().lower() not in ("x86_64", "amd64"):
     sys.exit(0)  # pthread_t is usize on the supported Linux x64 ABI
 compiler=pathlib.Path(sys.argv[1]).resolve()

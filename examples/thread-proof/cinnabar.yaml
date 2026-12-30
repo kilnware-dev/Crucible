@@ -1,0 +1,14 @@
+version: "2026.12"
+project:
+  name: ThreadProof
+default_target: app
+defaults:
+  profile: proof
+profiles:
+  proof:
+    optimization: O0
+    proofs: true
+targets:
+  app:
+    type: executable
+    entry: main.cb
