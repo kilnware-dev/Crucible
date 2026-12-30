@@ -2,6 +2,9 @@
 #include "intermediate/proof/numeric.hpp"
 #include "core/integer_literal.hpp"
 #include "frontend/narrow_string.hpp"
+#include "frontend/wide_string.hpp"
+#include <llvm/ADT/SmallVector.h>
+#include <llvm/Support/ConvertUTF.h>
 
 #include <charconv>
 #include <limits>
@@ -203,16 +206,33 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
         // (quotes, escape sequences and raw-string delimiters are not bytes).
         std::optional<std::string> bytes;
         if (ins.pointer_constant) bytes=ins.pointer_constant->code_units;
+        else if (frontend::string_literal_encoding(ins.string_literal)==frontend::StringLiteralEncoding::wide)
+            bytes=frontend::decode_wide_string_bytes(ins.string_literal);
         else bytes=frontend::decode_narrow_string(ins.string_literal);
-        if (!bytes) fail(ins.span,"string literal encoding lacks a checked native representation");
-        region.extent=Interval::constant(static_cast<i64>(bytes->size()+1));
-        if (ins.type.pointer_depth==1) {
-            auto element=ins.type;element.remove_pointers();
-            if (builtin(element)==K::kw_char) {
-                const auto nul=bytes->find('\0');
-                region.literal_first_nul=static_cast<i64>(nul==std::string::npos?bytes->size():nul);
+        if (!bytes || ins.type.pointer_depth!=1) fail(ins.span,"string literal encoding lacks a checked native representation");
+        auto element=ins.type;element.remove_pointers();
+        region.object_type=element;
+        const auto add_unit=[&](i64 offset,i64 value) {
+            Value unit;unit.type=element;unit.range=Interval::constant(value);
+            region.cells.emplace(offset,Cell{element,state.remember(unit)});
+        };
+        if (builtin(element)==K::kw_wchar && !ins.pointer_constant) {
+            llvm::SmallVector<llvm::UTF16,32> utf16;
+            if (!llvm::convertUTF8ToUTF16String(*bytes,utf16)) fail(ins.span,"invalid wide literal conversion");
+            region.extent=Interval::constant(static_cast<i64>(utf16.size()+1)*2);
+            if (utf16.size()<=4096) {
+                for (usize index=0;index<utf16.size();++index) add_unit(static_cast<i64>(index)*2,utf16[index]);
+                add_unit(static_cast<i64>(utf16.size())*2,0);
             }
-        }
+        } else if (builtin(element)==K::kw_char) {
+            region.extent=Interval::constant(static_cast<i64>(bytes->size()+1));
+            const auto nul=bytes->find('\0');
+            region.literal_first_nul=static_cast<i64>(nul==std::string::npos?bytes->size():nul);
+            if (bytes->size()<=4096) {
+                for (usize index=0;index<bytes->size();++index) add_unit(index,static_cast<u08>((*bytes)[index]));
+                add_unit(bytes->size(),0);
+            }
+        } else fail(ins.span,"string literal object type does not match the native encoding");
         region.read_only=true; region.initialized_all=true;
         state.regions.emplace(id,std::move(region));
         out.address={AddressKind::Region,id,{0,0}};
