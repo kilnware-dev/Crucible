@@ -1552,8 +1552,15 @@ Verification Engine::run() {
         const bool test_contextual=test_entry && diagnostic_dependent.contains(fn.id.index()) &&
             !fn.native_extern && fn.function_abi.empty() && fn.native_symbol.empty() &&
             !fn.program_lifetime_helper && (executable || !fn.exported);
-        if (fn.id != test_entry && (test_contextual || ((contextual(fn) || global_dependent.contains(fn.id.index())) &&
-            !fn.exported && !fn.native_extern && executable)) &&
+        // An ordinary source-backed executable body has no separate
+        // native receiver entry contract. Export visibility in its source
+        // interface is not a native ABI. Verify the actual receiver paths,
+        // while retaining independent checks at real native/library exports.
+        const bool source_body=fn.span.file && sources.get(fn.span.file).imported_library_source;
+        const bool local_contextual=executable && !fn.native_extern && fn.function_abi.empty() &&
+            fn.native_symbol.empty() && ((contextual(fn) && (!fn.exported || source_body)) ||
+                                         (!fn.exported && global_dependent.contains(fn.id.index())));
+        if (fn.id != test_entry && (test_contextual || local_contextual) &&
             !address_taken.contains(fn.id.index()) && identifiers.find(fn.name)!="main") {
             entry["status"]="requires_execution_context";
             summaries.push_back(std::move(entry));
