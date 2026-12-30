@@ -192,7 +192,7 @@ void Engine::end_stack(State& state,Id id,SourceSpan span) {
     auto& region=state.regions.at(id);
     for (const auto& [index,field]:region.fields) end_stack(state,field,span);
     region.alive=Liveness::Dead;
-    region.cells.clear(); region.symbolic_cells.clear();
+    region.cells.clear(); region.symbolic_cells.clear(); region.initialized_ranges.clear();
 }
 bool Engine::byte_type(Type type) const {
     return !type.pointer_depth && (builtin(type) == K::kw_u08 || builtin(type) == K::kw_i08 || builtin(type) == K::kw_char);
@@ -405,12 +405,13 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
     }
     access(state, pointer, type, false, span);
     auto& region = state.regions.at(pointer.address.region);
+    const bool initialized=region.initialized_all || (byte_type(type) && initialized_range(state,region,pointer.address,1));
     if (pointer.address.offset_symbol) {
         if (auto at=region.symbolic_cells.find(pointer.address.offset_symbol);
             at!=region.symbolic_cells.end() && same_object_type(at->second.type,type)) {
             auto value=at->second.value; value.type=type; return value;
         }
-        if (!region.initialized_all && (region.kind!=RegionKind::Parameter || region.declared_bytes))
+        if (!initialized && (region.kind!=RegionKind::Parameter || region.declared_bytes))
             fail(span,"load requires initialization of this symbolic object or byte");
     }
     if (pointer.address.offset.exact() && !pointer.address.offset_symbol) {
@@ -435,7 +436,7 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
             return state.remember(value);
         }
     }
-    if (!region.initialized_all && (region.kind != RegionKind::Parameter || region.declared_bytes)) {
+    if (!initialized && (region.kind != RegionKind::Parameter || region.declared_bytes)) {
         const auto offsets=pointer.address.offset;
         // A variable byte index can read a set of initialized elements.
         // Establish every member of that bounded range; never infer that
@@ -549,7 +550,7 @@ void Engine::invalidate(State& state, Id id, SourceSpan span) {
     auto& region = state.regions.at(id);
     if (region.alive == Liveness::Dead) fail(span, "lifetime already invalidated: " + describe_region(state, id));
     region.alive = Liveness::Dead;
-    region.cells.clear(); region.symbolic_cells.clear(); region.objects.clear();
+    region.cells.clear(); region.symbolic_cells.clear(); region.objects.clear(); region.initialized_ranges.clear();
     if (region.kind == RegionKind::Parameter) {
         for (auto& [other_id, other] : state.regions)
             if (other_id != id && other.kind == RegionKind::Parameter && !state.disjoint.contains(pair(id, other_id))) {

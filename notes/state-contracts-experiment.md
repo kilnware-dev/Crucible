@@ -368,3 +368,23 @@ unknown, wrongly typed and ended class-object accesses now have distinct
 messages with actual type names; thread conflicts distinguish reads, writes
 and lifetime ends and label the spawn site. Fixed argument diagnostics name
 the called function and its actual parameter.
+
+
+## Symbolic byte-range effects
+
+Runtime-sized byte operations no longer require a fixed enumerable byte
+count. A span may be covered by the same symbolic allocation extent, a
+proved comparison against that extent, or bounded arithmetic. Initialization
+facts track a byte-range start and length (including its original symbolic
+identity); a full allocation fill establishes complete initialization. A
+partial fill/copy establishes only its actual prefix, and subsequent reads
+need a range proof. Symbolic copies check initialized source ranges and
+non-overlap where required, then conservatively forget possibly changed
+numeric cells rather than manufacture pointer provenance. The existing
+exact typed scalar copy preserves provenance. In mixed parameter/concrete
+contexts, base-range requirements may be inferred and actual callers are
+checked as before. Unknown raw/typed representations and unproved aliasing
+are not silently admitted. Lifetime end or a new placement clears affected
+range evidence. Native tests exercise runtime full and partial fill, copy,
+compare, uninitialized or out-of-range operations, bounded stack storage,
+and large non-enumerated ranges.

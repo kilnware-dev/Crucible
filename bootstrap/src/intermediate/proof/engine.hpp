@@ -109,6 +109,7 @@ private:
     Value offset(State&, const I&, const Value&, const Value&);
     std::optional<bool> compare(const State&, K, const Value&, const Value&) const;
     bool covered(const State&, const Region&, const Address&, i64 width) const;
+    bool initialized_range(const State&,const Region&,const Address&,i64 width) const;
     void lifetime_transition(State&, Frame&, const Function::LifetimeTransition&);
     std::vector<Outcome> opaque_call(const Function&, State, const std::vector<Value>&, Id caller_frame, SourceSpan);
     void invalidate(State&, Id, SourceSpan);

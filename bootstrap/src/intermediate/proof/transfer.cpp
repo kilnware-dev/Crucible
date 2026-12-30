@@ -96,6 +96,10 @@ std::optional<bool> Engine::compare(const State& state, K op, const Value& a, co
         return op == K::punc_equalequal ? *equal : !*equal;
     }
     const auto x = state.interval(a), y = state.interval(b);
+    if (a.symbol && b.symbol && state.less_equal.contains({a.symbol,b.symbol})) {
+        if (op==K::punc_lchevron_equal) return true;
+        if (op==K::punc_rchevron) return false;
+    }
     if (a.symbol && b.symbol && state.strict_less.contains({a.symbol,b.symbol})) {
         if (op == K::punc_lchevron || op == K::punc_lchevron_equal || op == K::punc_exclamationequal) return true;
         if (op == K::punc_rchevron || op == K::punc_rchevron_equal || op == K::punc_equalequal) return false;
@@ -146,6 +150,8 @@ bool Engine::assume(State& state, const Value& condition, bool truth, SourceSpan
         if (a.symbol && b.symbol) {
             if (op == K::punc_lchevron) state.strict_less.emplace(a.symbol,b.symbol);
             if (op == K::punc_rchevron) state.strict_less.emplace(b.symbol,a.symbol);
+            if (op == K::punc_lchevron_equal) state.less_equal.emplace(a.symbol,b.symbol);
+            if (op == K::punc_rchevron_equal) state.less_equal.emplace(b.symbol,a.symbol);
         }
         auto x = state.interval(a), y = state.interval(b);
         if (!y.exact() && x.exact()) { std::swap(a,b); std::swap(x,y); op = reverse(op); }
@@ -456,8 +462,8 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
             auto value=pointer; value.type=ins.type; value.address.offset=range; value.address.offset_symbol=index.symbol;
             return state.remember(value);
         }
-        if (region.declared_bytes && region.alive == Liveness::Live && region.extent_symbol &&
-            state.strict_less.contains({index.symbol, region.extent_symbol})) {
+        Address indexed=pointer.address;indexed.offset=range;indexed.offset_symbol=index.symbol;
+        if (region.declared_bytes && region.alive == Liveness::Live && covered(state,region,indexed,1)) {
             auto value = pointer; value.type = ins.type; value.address.offset = range;
             value.address.offset_symbol = index.symbol;
             return state.remember(value);
