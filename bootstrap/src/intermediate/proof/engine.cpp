@@ -1393,7 +1393,7 @@ Verification Engine::run() {
     // The static-library proof flag is available before the producer's
     // library identity is published to the native/CBI lowering.
     const bool library=static_contracts || !program.library_name.empty();
-    const bool executable=!library && std::any_of(program.functions.begin(),program.functions.end(),
+    const bool executable=executable_target && !library && std::any_of(program.functions.begin(),program.functions.end(),
         [&](const auto& fn){return !fn.external && !fn.blocks.empty() && identifiers.find(fn.name)=="main";});
     for (const auto& function:program.functions) {
         if (function.program_lifetime_helper) global_dependent.insert(function.id.index());
@@ -1552,13 +1552,14 @@ Verification Engine::run() {
         const bool test_contextual=test_entry && diagnostic_dependent.contains(fn.id.index()) &&
             !fn.native_extern && fn.function_abi.empty() && fn.native_symbol.empty() &&
             !fn.program_lifetime_helper && (executable || !fn.exported);
-        // An ordinary source-backed executable body has no separate
-        // native receiver entry contract. Export visibility in its source
-        // interface is not a native ABI. Verify the actual receiver paths,
-        // while retaining independent checks at real native/library exports.
-        const bool source_body=fn.span.file && sources.get(fn.span.file).imported_library_source;
+        // Ordinary Cinnabar executable bodies have no separate native
+        // receiver entry contract: source export visibility alone does not
+        // create a reusable native library ABI. Check every concrete call,
+        // irrespective of whether the source was directly included or
+        // imported through a source-backed interface. Require independent
+        // checks at real library/native or address-taken boundaries.
         const bool local_contextual=executable && !fn.native_extern && fn.function_abi.empty() &&
-            fn.native_symbol.empty() && ((contextual(fn) && (!fn.exported || source_body)) ||
+            fn.native_symbol.empty() && (contextual(fn) ||
                                          (!fn.exported && global_dependent.contains(fn.id.index())));
         if (fn.id != test_entry && (test_contextual || local_contextual) &&
             !address_taken.contains(fn.id.index()) && identifiers.find(fn.name)!="main") {
@@ -1742,8 +1743,8 @@ Verification Engine::run() {
 
 Verification verify(const Program& program, const frontend::SourceFileTable& sources,
                     const IdentifierTable& identifiers, const ObjectLayouts& layouts, std::stop_token stop, bool static_contracts, Function::ID test_entry,
-                    const std::set<usize>& preserving_tests, const std::vector<HarnessBoundary>& boundaries, const TestDiagnosticProjection& diagnostics) {
-    return Engine(program,sources,identifiers,layouts,stop,static_contracts,test_entry,preserving_tests,boundaries,diagnostics).run();
+                    const std::set<usize>& preserving_tests, const std::vector<HarnessBoundary>& boundaries, const TestDiagnosticProjection& diagnostics, bool executable_target) {
+    return Engine(program,sources,identifiers,layouts,stop,static_contracts,test_entry,preserving_tests,boundaries,diagnostics,executable_target).run();
 }
 
 } // namespace intermediate::proof

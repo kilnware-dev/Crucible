@@ -43,6 +43,7 @@ Verification verify(const Program& program, const frontend::SourceFileTable& sou
                     const IdentifierTable& identifiers, const ObjectLayouts& layouts, std::stop_token stop = {}, bool static_contracts = false, Function::ID test_entry = {},
                     const std::set<usize>& preserving_tests = {},
                     const std::vector<HarnessBoundary>& harness_boundaries = {},
-                    const TestDiagnosticProjection& test_diagnostics = {});
+                    const TestDiagnosticProjection& test_diagnostics = {},
+                    bool executable_target = false);
 
 } // namespace intermediate::proof
