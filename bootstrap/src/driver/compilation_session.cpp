@@ -558,9 +558,28 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             for (const auto& test : native_tests) if (!test.harnesses.empty())
                 preserving_tests.insert((test.status_function ? test.status_function : test.function).index());
         }
-        auto layouts=backend::describe_object_layouts(*program,interner);
+        // A source-only interface emits a rich CBI containing declarations
+        // and source, not native executable bodies. Its dependency target
+        // may have a different type/profile environment from the consumer
+        // (e.g. Tests). Check foreign declaration contracts here, but defer
+        // executable state transitions to the actual resolved consumer. No
+        // inferred native contracts are published by this projection.
+        const bool source_interface=validation_target==backend::ArtifactKind::library_interface &&
+            project->foreign_link.empty();
+        std::optional<intermediate::Program> declarations_only;
+        if (source_interface) {
+            declarations_only.emplace(*program);
+            declarations_only->startup_functions.clear();
+            for (auto& fn:declarations_only->functions) fn.blocks=intermediate::Function::Blocks{};
+        }
+        const auto& verification_program=declarations_only ? *declarations_only : *program;
+        auto layouts=backend::describe_object_layouts(verification_program,interner);
         if (!layouts) {diagnostics.errors.push_back(layouts.error());return finish(CompilationStatus::diagnostics_error);}
-        auto proof = intermediate::proof::verify(*program, sources, interner, *layouts, request.cancellation, validation_target==backend::ArtifactKind::static_library,test_entry,preserving_tests,harness_boundaries,test_diagnostics,validation_target==backend::ArtifactKind::executable);
+        auto proof = intermediate::proof::verify(verification_program, sources, interner, *layouts, request.cancellation, validation_target==backend::ArtifactKind::static_library,test_entry,preserving_tests,harness_boundaries,test_diagnostics,validation_target==backend::ArtifactKind::executable);
+        if (source_interface && !proof.cancelled && proof.diagnostics.empty())
+            proof.report="{\"status\":\"deferred_source_interface\","
+                "\"reason\":\"source-only CBI carries no native bodies; executable transitions are verified in the consuming target\","
+                "\"declarationVerification\":"+proof.report+"}";
         if (test_entry) program->functions.pop_back(); // proof-only root never enters the native image
         if (test_diagnostics.slot) {
             program->thread_local_slots.erase(*test_diagnostics.slot);
