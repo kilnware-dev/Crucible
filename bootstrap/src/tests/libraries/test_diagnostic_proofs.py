@@ -187,3 +187,52 @@ targets:
 }
 fn main(i32 argc, char** argv) -> i32 { Box box; box.bad(); return 0; }
 ''',"null")
+    # A source-only interface is a portable declaration/source contract: its
+    # proof report must not imply the body is already safe. The consumer's
+    # actual selected transition graph is still verified and rejected.
+    case=root / "deferred_interface"
+    case.mkdir()
+    (case / "contract.cb").write_text('''include "body.cb";
+module contract { import "body.cb"; }
+''')
+    (case / "body.cb").write_text('''export fn invalid() {
+    mut i32* pointer = nullptr;
+    *pointer = 1;
+}
+''')
+    (case / "app.cb").write_text('''include <contract>; import <contract>;
+fn main(i32 argc, char** argv) -> i32 { invalid(); return 0; }
+''')
+    (case / "cinnabar.yaml").write_text(manifest.split('targets:')[0]+'''targets:
+  contract:
+    type: interface
+    entry: contract.cb
+  app:
+    type: executable
+    entry: app.cb
+''')
+    interface=subprocess.run([str(compiler),"--batch","build","cinnabar.yaml","contract"],cwd=case,
+                             capture_output=True,text=True,timeout=90)
+    assert interface.returncode==0,(interface.stdout,interface.stderr)
+    consumer=subprocess.run([str(compiler),"--batch","build","cinnabar.yaml","app"],cwd=case,
+                            capture_output=True,text=True,timeout=90)
+    assert consumer.returncode!=0 and "CAT1010" in consumer.stdout and "null" in consumer.stdout,consumer.stdout
+    print("PASS deferred_interface_body_checked_by_consumer")
+
+    case=root / "invalid_declaration_contract"
+    case.mkdir()
+    (case / "contract.cb").write_text('''module contract {}
+#["state.operation": "read_string"]
+#["state.address": 0]
+#["state.result": "opaque"]
+extern "C" fn bad(i32 value);
+''')
+    (case / "cinnabar.yaml").write_text(manifest.split('targets:')[0]+'''targets:
+  contract:
+    type: interface
+    entry: contract.cb
+''')
+    interface=subprocess.run([str(compiler),"--batch","build","cinnabar.yaml","contract"],cwd=case,
+                             capture_output=True,text=True,timeout=90)
+    assert interface.returncode!=0 and "CAT1010" in interface.stdout and "read-only char pointer" in interface.stdout,interface.stdout
+    print("PASS deferred_interface_still_checks_foreign_declaration_contract")
