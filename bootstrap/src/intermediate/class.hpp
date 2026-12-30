@@ -58,6 +58,8 @@ struct ClassDefinition {
     // A runtime, nonowning braced-list view: fields are readonly element*
     // and usize count. The semantic element identity is not inferred from layout.
     Type initializer_list_element{};
+    // Synthesized closure record, with captures stored in its semantic fields.
+    bool lambda_closure{};
     bool layout_complete{};
     bool layout_resolving{};
     frontend::Token::Kind builtin_type{frontend::Token::Kind::none};

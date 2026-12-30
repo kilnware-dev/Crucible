@@ -250,6 +250,7 @@ core::Result<Value::ID> ast_lowerer::lower_lambda(FunctionBuild& build, frontend
         definition.name = sources.identifier_table().intern("$lambda." + std::to_string(definition.id.index()));
         definition.span = expression.span;
         definition.layout_complete = true;
+        definition.lambda_closure = true;
         for (const auto& field : fields) definition.fields.push_back({field.syntax.name, field.storage_type, field.syntax.span});
         const auto id = definition.id;
         program.classes.push_back(std::move(definition));
