@@ -301,6 +301,8 @@ private:
     Value::ID global_address(FunctionBuild& build, usize slot, Type type, SourceSpan span);
     core::Result<std::optional<LValue>> lookup_global(FunctionBuild& build, IdentifierTable::Symbol name, SourceSpan span);
     core::Result<void> lower_for_statement(FunctionBuild& build, frontend::ast::Statement::ID statement);
+    core::Result<bool> lower_trivial_lifetime_range(FunctionBuild& build, frontend::ast::Statement::ID statement);
+    bool is_void_initializer(frontend::ast::Expression::ID expression) const;
     core::Result<void> lower_switch_statement(FunctionBuild& build, frontend::ast::Statement::ID statement);
     core::Result<void> lower_while_statement(FunctionBuild& build, frontend::ast::Statement::ID statement);
     core::Result<void> lower_object_construction(FunctionBuild& build,

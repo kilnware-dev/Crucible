@@ -37,6 +37,7 @@ struct Address {
     Interval offset{0, 0};
     std::optional<usize> sum_member; // semantic tag/payload slot, never a byte offset
     u64 sum_generation{};
+    Id offset_symbol{}; // single symbolic byte offset relative to the base
 };
 
 struct Value {
@@ -58,7 +59,7 @@ struct Value {
     std::optional<Condition> condition;
 };
 
-enum class RegionKind { Parameter, Stack, Resource, Global, Literal };
+enum class RegionKind { Parameter, Stack, Resource, Global, Literal, External };
 enum class Liveness { Unknown, Live, Dead };
 enum class Nullness { Unknown, Null, NonNull };
 struct Cell {
@@ -80,6 +81,14 @@ struct Region {
     bool initialized_all{};
     u64 sum_generation{};
     std::map<i64, Cell> cells;
+    std::map<Id, Cell> symbolic_cells;
+    // Lifetime declarations are distinct from backing memory and value
+    // initialization. External address origins carry no automatic access.
+    bool declared_bytes{};
+    bool discarded_range{};
+    bool foreign_consumed{};
+    std::map<i64, Type> objects;
+    std::map<i64, Type> ended_objects; // forbid revival until per-object generations are modeled
     // A release of another unclassified parameter may also have invalidated
     // this parameter. A subsequent access requires distinct provenance.
     std::set<Id> possible_releases;
@@ -93,6 +102,7 @@ struct State {
     std::vector<std::string> requirements;
     std::vector<std::string> effects;
     std::set<std::pair<Id, Id>> disjoint;
+    std::set<std::pair<Id, Id>> strict_less; // directed symbolic comparisons
     Id next_id{1};
     // Function parameters owned by the top-level symbolic invocation. Its
     // callers may instantiate the resulting requirements; closed roots may not.

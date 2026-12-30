@@ -15,6 +15,43 @@ no inserted null checks, bounds checks, locks or automatic resource releases.
 An operation that cannot be justified produces CAT1010 before native emission.
 Normal profiles are unchanged.
 
+## Construction-based byte lifetimes (preferred experiment)
+
+The explicit byte-lifetime approach does not require the `state.*` attributes
+shown below. `new u08(void) @ (address)` establishes a live, uninitialized
+byte, with no initialization store. This is ordinary placement construction,
+not an assertion that the byte is initialized. The language precondition is
+that the entire object representation fits in live, available, suitably
+aligned storage. Violating that precondition is undefined behavior, even when
+no machine instruction accesses the memory. The proof checker does **not**
+prove OS mapping or allocator behavior through this boundary.
+
+The included `examples/construction-proof/main.cb` calls the unannotated
+C allocator; on the non-null branch, a canonical `usize` counted loop starts
+byte lifetimes. Crucible summarizes this loop as one symbolic range and
+emits no loop, initialization stores, proof-state fields, or hidden checks.
+The count and pointer are captured from their existing symbolic values. A
+corresponding `discard $bytes[index]` counted loop ends the complete range.
+The example passes the count to its release wrapper explicitly.
+
+The proof profile supports symbolic byte indexes whose condition proves
+`index < size`, inferred byte access requirements across local functions,
+initialization of the same symbolic byte, typed scalar placement on a
+constructed byte range, explicit scalar destruction, and rejection of
+remaining typed objects at byte-range discard. An opaque foreign pointer
+return by itself gives no access or extent. Unknown foreign calls do not
+regain lost permissions and cannot silently preserve a live trusted resource.
+Unannotated native pointer production and explicit handoff of ended byte
+lifetimes are deliberately narrow; general foreign effects are not proven.
+
+Existing attributed primitive contracts remain supported for the earlier
+proof-profile cases, but the new example uses none. The approved semantic
+precondition is distinct from a full proof of physical memory safety.
+General object/class layout, partial byte lifetime ranges, repeated typed
+reconstruction (per-object generations), arbitrary symbolic typed offsets,
+whole-program foreign aliasing, concurrency and unsized release inference
+remain outside this implementation. Unsupported proof cases fail closed.
+
 ## State model
 
 A pointer address is not proof of memory access. A state consists of symbolic

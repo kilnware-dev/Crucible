@@ -79,6 +79,9 @@ private:
     Value convert(State&, const I&, const Value&);
     Value offset(State&, const I&, const Value&, const Value&);
     std::optional<bool> compare(const State&, K, const Value&, const Value&) const;
+    bool covered(const State&, const Region&, const Address&, i64 width) const;
+    void lifetime_transition(State&, const Frame&, const Function::LifetimeTransition&);
+    std::vector<Outcome> opaque_call(const Function&, State, const std::vector<Value>&, SourceSpan);
     void invalidate(State&, Id, SourceSpan);
     void release(State&, const Primitive&, const std::vector<Value>&, SourceSpan);
 };

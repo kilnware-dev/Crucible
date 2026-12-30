@@ -1,0 +1,44 @@
+extern "C" namespace clib {
+  fn malloc(usize size) -> mut void*;
+  fn free(mut void* storage);
+}
+
+fn malloc_bytes(usize size) -> mut u08* {
+  mut u08* bytes = (mut u08*)clib::malloc(size);
+  if (bytes == nullptr) {
+    return nullptr;
+  }
+  for (usize index = 0; index < size; ++index) {
+    new u08(void) @ (bytes + index);
+  }
+  return bytes;
+}
+
+fn free_bytes(mut u08* bytes, usize size) {
+  for (usize index = 0; index < size; ++index) {
+    discard $bytes[index];
+  }
+  clib::free((mut void*)bytes);
+}
+
+fn write_byte(mut u08* bytes, usize index, u08 value) {
+  bytes[index] = value;
+}
+
+fn exercise(usize size, usize index) -> i32 {
+  if (index >= size) {
+    return 0;
+  }
+  mut u08* bytes = malloc_bytes(size);
+  if (bytes == nullptr) {
+    return 0;
+  }
+  write_byte(bytes, index, (u08)7);
+  u08 value = bytes[index];
+  free_bytes(bytes, size);
+  return (i32)value - 7;
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+  return exercise((usize)argc, 0);
+}

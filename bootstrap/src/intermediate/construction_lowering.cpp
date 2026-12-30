@@ -497,11 +497,13 @@ core::Result<Value::ID> ast_lowerer::lower_value_initialization(FunctionBuild& b
         ensure_function_slot(request), std::move(arguments), type, false, span);
 }
 
+bool ast_lowerer::is_void_initializer(frontend::ast::Expression::ID expression) const {
+    return expression.kind == context.expressions.kind<frontend::ast::expr::Reference>() &&
+        sources.identifier_table().find(context.expressions.get<frontend::ast::expr::Reference>(expression).name) == "void";
+}
+
 core::Result<Value::ID> ast_lowerer::lower_placement_construction(FunctionBuild& build,
     const frontend::ast::expr::New& original, SourceSpan span) {
-    if (program.state_proofs)
-        build.function.lifetime_ends.push_back({build.current_block,
-            build.function.blocks.at(build.current_block.index()).instructions.size(), {}});
     auto construction = original;
     auto expanded = expand_arguments(build, construction.arguments);
     if (!expanded) return std::unexpected(expanded.error());
@@ -532,6 +534,23 @@ core::Result<Value::ID> ast_lowerer::lower_placement_construction(FunctionBuild&
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
                                            "placement construction requires an object type"});
     }
+    const bool scalar_placement = type->pointer_depth || definition->builtin_type != frontend::Token::Kind::none;
+    const bool no_initialization = construction.arguments.size() == 1 &&
+        is_void_initializer(construction.arguments.front());
+    if (no_initialization && !scalar_placement)
+        return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, span,
+            "void placement construction currently requires a scalar object type"});
+    const auto begin_lifetime = [&] {
+        if (program.state_proofs)
+            build.function.lifetime_transitions.push_back({build.current_block,
+                build.function.blocks.at(build.current_block.index()).instructions.size(), *storage, {}, *type, span, true});
+    };
+    if (program.state_proofs && !scalar_placement)
+        build.function.lifetime_ends.push_back({build.current_block,
+            build.function.blocks.at(build.current_block.index()).instructions.size(), {}});
+    // Explicit no-initialization begins the lifetime without evaluating a
+    // void value, performing a store, or materializing a default value.
+    if (no_initialization) { begin_lifetime(); return *storage; }
     if (definition->result_type) {
         if (construction.arguments.size() != 1)
             return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "tagged-union construction needs an initializer"});
@@ -579,6 +598,7 @@ core::Result<Value::ID> ast_lowerer::lower_placement_construction(FunctionBuild&
             return std::unexpected(value.error());
         }
 
+        begin_lifetime();
         Function::Instruction store{};
         store.kind = Function::Instruction::Kind::Store;
         store.type = *type;

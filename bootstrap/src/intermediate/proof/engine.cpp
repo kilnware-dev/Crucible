@@ -42,6 +42,9 @@ Engine::Json Engine::value_fact(const State& state, const Value& value) const {
         fact["offset"]=interval(value.address.offset);
         fact["extent"]=interval(state.extent(region));
         fact["family"]=region.family;
+        fact["declaredByteLifetimes"]=region.declared_bytes;
+        fact["extentSymbol"]=region.extent_symbol;
+        if (value.address.offset_symbol) fact["offsetSymbol"]=value.address.offset_symbol;
         fact["ownerFrame"]=region.owner_frame;
         fact["nullness"]=region.nullness==Nullness::Null?"null":region.nullness==Nullness::NonNull?"non_null":"unproved";
         if (region.parameter) fact["parameter"]=*region.parameter+1;
@@ -171,6 +174,9 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 region.alive = Liveness::Dead;
                 region.cells.clear();
             }
+            for (const auto& event : fn.lifetime_transitions)
+                if (event.block == block_id && event.before_instruction == index)
+                    lifetime_transition(state,frame,event);
             if (index == block.instructions.size()) break;
             const auto& ins = block.instructions[index];
             point(fn,state,frame,ins);
@@ -304,7 +310,7 @@ Verification Engine::run() {
             {"family",p.family},{"location",fn ? location(fn->span) : Json{}}});
     }
     Json root{{"version",1},{"trustedPrimitives",std::move(trusted)},{"status",output.cancelled?"cancelled":output.diagnostics.empty()?"proved":"unproved"},
-        {"scope","experimental scalar, pointer and explicitly trusted region contracts"},
+        {"scope","experimental scalar and pointer state contracts; explicit placement is an accessible-storage UB boundary"},
         {"functions",std::move(summaries)},{"points",std::move(points)}};
     output.report=root.dump(-1,' ',false,Json::error_handler_t::replace);
     // Never return a truncated JSON statement as if it were a proof.
