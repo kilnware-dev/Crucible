@@ -246,7 +246,21 @@ cases.update({
     }""",False),
 })
 
+string_contract='''#[ "state.operation": "read_string" ]
+#[ "state.address": 0 ]
+#[ "state.result": "length" ]
+extern "C" fn strlen(char* text) -> usize;
+'''
+cases.update({
+    "string_literal_read": (string_contract+"""fn main(i32 argc, char** argv) -> i32 { return (i32)strlen(\"hello\") - 5; }""",True),
+    "string_array_read": (string_contract+"""fn main(i32 argc, char** argv) -> i32 { u08[3] text; text[0] = 65; text[1] = 66; text[2] = 0; return (i32)strlen((char*)&text[0]) - 2; }""",True),
+    "string_missing_terminator": (string_contract+"""fn main(i32 argc, char** argv) -> i32 { u08[2] text; text[0] = 65; text[1] = 66; return (i32)strlen((char*)&text[0]); }""",False),
+    "string_null": (string_contract+"""fn main(i32 argc, char** argv) -> i32 { return (i32)strlen(nullptr); }""",False),
+})
+
 expected={
+    "string_missing_terminator":"no proved null terminator",
+    "string_null":"proved readable null-terminated",
     "inferred_copy_wrapper_oob":"copy range is not proven live",
     "copy_pointer_double_release":"live resource",
     "copy_overlap_rejected":"overlap",

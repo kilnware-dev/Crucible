@@ -82,6 +82,7 @@ struct Region {
     bool read_only{};
     bool readable{true};
     bool initialized_all{};
+    std::optional<i64> literal_first_nul;
     bool failure_storage{}; // compiler-owned heap storage for a raised payload
     bool failure_released{}; // backing release is separate from logical lifetime end
     u64 sum_generation{};

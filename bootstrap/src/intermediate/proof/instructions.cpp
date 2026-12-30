@@ -182,6 +182,13 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
         Region region;
         region.kind=RegionKind::Literal; region.alive=Liveness::Live; region.nullness=Nullness::NonNull;
         region.extent=Interval::constant(static_cast<i64>(ins.string_literal.size()+1));
+        if (ins.type.pointer_depth==1) {
+            auto element=ins.type;element.remove_pointers();
+            if (builtin(element)==K::kw_char) {
+                const auto nul=ins.string_literal.find('\0');
+                region.literal_first_nul=static_cast<i64>(nul==std::string::npos?ins.string_literal.size():nul);
+            }
+        }
         region.read_only=true; region.initialized_all=true;
         state.regions.emplace(id,std::move(region));
         out.address={AddressKind::Region,id,{0,0}};
