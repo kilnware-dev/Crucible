@@ -78,6 +78,7 @@ struct Region {
     Nullness nullness{Nullness::Unknown};
     std::optional<usize> parameter;
     std::string parameter_path; // semantic path within a root argument, not a byte offset
+    bool parameter_typed_lifetime{}; // pointer-range facts alone do not prove a class lifetime
     Id owner_frame{};
     Id storage_frame{}; // physical lifetime of an original stack allocation
     Id backing{}; // original storage identity after reconstruction

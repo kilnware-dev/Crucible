@@ -317,8 +317,9 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
                 state.require("distinct allocation identities: "+describe_region(state,killed)+" and "+describe_region(state,pointer.address.region),span);
                 state.disjoint.insert(pair(pointer.address.region,killed));
             }
-            if (region.alive!=Liveness::Live) {
+            if (!region.parameter_typed_lifetime) {
                 state.require(describe_region(state,pointer.address.region)+" must designate a live '"+name+"' object",span);
+                region.parameter_typed_lifetime=true;
                 region.alive=Liveness::Live;region.nullness=Nullness::NonNull;
                 region.extent=Interval::constant(size(type).value_or(0));region.alignment=native_alignment(type);
             }
