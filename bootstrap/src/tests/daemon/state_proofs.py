@@ -278,7 +278,17 @@ cases.update({
     "compare_uninitialized_source": (malloc+compare_contract+"""fn main(i32 argc, char** argv) -> i32 { mut void* storage = malloc(1); if (storage == nullptr) { return 0; } u08[1] bytes; discard memcmp((void*)storage, (void*)&bytes[0], 1); free(storage); return 0; }""",False),
 })
 
+cases.update({
+    "ieee_nan_comparison": ("""fn main(i32 argc, char** argv) -> i32 { f32 zero = 0; f32 nan = zero / zero; if (nan == nan || !(nan != nan)) { return 1; } return 0; }""",True),
+    "float_to_integer_exact": ("""fn main(i32 argc, char** argv) -> i32 { f64 value = -7.5; i32 truncated = (i32)value; return truncated + 7; }""",True),
+    "float_to_integer_nan": ("""fn main(i32 argc, char** argv) -> i32 { f32 zero = 0; f32 nan = zero / zero; return (i32)nan; }""",False),
+    "float_to_integer_overflow": ("""fn main(i32 argc, char** argv) -> i32 { f64 value = 2147483648; return (i32)value; }""",False),
+    "float_symbolic_arithmetic": ("""fn half(f64 number) -> f64 { f64 divisor = 2; return number / divisor; } fn main(i32 argc, char** argv) -> i32 { f64 number = half(8); return (i32)number - 4; }""",True),
+})
+
 expected={
+    "float_to_integer_nan":"floating to integer conversion is not finite and representable",
+    "float_to_integer_overflow":"floating to integer conversion is not finite and representable",
     "fill_oob":"byte range operation is not proved in live accessible storage",
     "compare_uninitialized_source":"initialized",
     "string_missing_terminator":"no proved null terminator",

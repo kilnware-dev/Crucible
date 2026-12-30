@@ -44,6 +44,7 @@ struct Value {
     Type type;
     Address address;
     Interval range;
+    std::optional<u64> float_bits; // exact IEEE representation, otherwise unknown
     Id symbol{}; // preserves identity through loads/copies for branch refinement
     Function::ID function; // statically known indirect-call target
     std::optional<usize> alternative;

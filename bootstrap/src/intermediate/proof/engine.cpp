@@ -103,8 +103,8 @@ Value Engine::symbolic_parameter(State& state, const Function::Parameter& parame
         value.address = {AddressKind::Region,id,{0,0}};
     } else {
         value.range = numeric_type_range(parameter.type);
-        if (!scalar(parameter.type) || builtin(parameter.type)==K::kw_f32 || builtin(parameter.type)==K::kw_f64)
-            fail(parameter.span,"aggregate, tagged-union or floating-point parameter needs a refined input model");
+        if (!scalar(parameter.type))
+            fail(parameter.span,"aggregate or tagged-union parameter needs a refined input model");
     }
     return state.remember(value);
 }

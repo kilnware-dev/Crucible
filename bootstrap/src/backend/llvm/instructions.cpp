@@ -503,7 +503,7 @@ core::Result<llvm::Value*> llvm_lowerer::lower_instruction(const intermediate::F
             }
 
             if (operation == frontend::Token::Kind::punc_exclamationequal) {
-                return builder.CreateFCmpONE(left->second, right->second, "ne");
+                return builder.CreateFCmpUNE(left->second, right->second, "ne");
             }
 
             if (operation == frontend::Token::Kind::punc_lchevron) {
