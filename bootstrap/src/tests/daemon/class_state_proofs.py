@@ -400,3 +400,45 @@ verify("null_class_pointer_diagnostic",record[:record.index("fn main")]+'''fn ma
     return (i32)pointer->value;
 }
 ''',"cannot access 'box' through a null pointer")
+
+# By-value arguments materialized through an implicit copy have a caller
+# construction slot and a distinct callee parameter. The former ends at the
+# call handoff, rather than surviving until the next iteration reuses it.
+by_value_loop = '''class A {
+    usize index;
+    fn A(usize index) : this.index = index {}
+    implicit fn A(A& other) : this.index = other.index {}
+    fn operator==(this, A other) -> bool { return this.index == other.index; }
+}
+fn main(i32 argc, char** argv) -> i32 {
+    A a(1);
+    A b(2);
+    for (usize index = 0; index < 2; ++index) {
+        if (a == b) { return 1; }
+    }
+    return 0;
+}
+'''
+verify("by_value_copy_in_loop",by_value_loop)
+verify("by_value_parameter_alias_invalid_at_return",by_value_loop.replace(
+    "fn main(i32 argc, char** argv) -> i32 {", "fn borrow(A value) -> usize* { return &value.index; }\nfn main(i32 argc, char** argv) -> i32 {").replace(
+    "    return 0;\n}", "    usize* old = borrow(a);\n    return (i32)*old - 1;\n}"),"lifetime")
+copy_lifetime = '''mut i32 copied = 0;
+mut i32 destroyed = 0;
+class A {
+    i32 value;
+    fn A(i32 value) : this.value = value {}
+    implicit fn A(A& other) : this.value = other.value { ++copied; }
+    fn ~A() { ++destroyed; }
+}
+fn read(A value) -> i32 { return value.value; }
+fn main(i32 argc, char** argv) -> i32 {
+    A a(7);
+    for (usize index = 0; index < 2; ++index) {
+        if (read(a) != 7) { return 1; }
+    }
+    if (copied != 2 || destroyed != 2) { return 2; }
+    return 0;
+}
+'''
+verify("by_value_copy_destroys_parameter_once",copy_lifetime)
