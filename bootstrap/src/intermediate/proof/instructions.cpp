@@ -107,6 +107,7 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
     }
     case I::Kind::Load: {
         const auto pointer=arg(0);
+        if (pointer.address.kind==AddressKind::Region) thread_access(state,pointer.address.region,false,ins.span);
         if (pointer.address.sum_member) {
             auto& storage=state.regions.at(pointer.address.region);
             if (storage.alive!=Liveness::Live || pointer.address.sum_generation!=storage.sum_generation ||
@@ -138,6 +139,7 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
     }
     case I::Kind::Store: {
         const auto pointer=arg(0), value=arg(1);
+        if (pointer.address.kind==AddressKind::Region) thread_access(state,pointer.address.region,true,ins.span);
         if (pointer.address.sum_member) {
             auto& storage=state.regions.at(pointer.address.region);
             if (storage.alive!=Liveness::Live || pointer.address.sum_generation!=storage.sum_generation ||
@@ -281,6 +283,7 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
         put(*result.payload); return;
     }
     case I::Kind::GlobalAddress: {
+        if (state.child_first_id) fail(ins.span,"child global and thread-local access is outside the initial thread proof slice");
         const auto slot=ins.field_index;
         if (!state.running_program || slot>=program.globals.size())
             fail(ins.span,"global access requires a checked program initialization context");
@@ -323,6 +326,7 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
     case I::Kind::IndirectCall: case I::Kind::Call:
         fail(ins.span,"call must be evaluated by the state-transition engine");
     case I::Kind::RegisterDestruction: {
+        if (state.child_first_id || state.active_child) fail(ins.span,"concurrent cleanup registration is outside the thread proof slice");
         if (!state.running_program || ins.boolean || !state.global_slots.contains(ins.field_index) || !ins.callee)
             fail(ins.span,"program destruction needs its established object and supported process cleanup order");
         if (std::any_of(state.global_cleanup.begin(),state.global_cleanup.end(),
@@ -342,7 +346,7 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
         if (region.declared_bytes || !region.objects.empty())
             undestroyed(ins.span,state,payload.address.region,"payload release leaves constructed lifetimes outstanding");
         region.failure_released=true;
-        end_stack(state,payload.address.region);
+        end_stack(state,payload.address.region,ins.span);
         return;
     }
     case I::Kind::VirtualFunctionAddress:

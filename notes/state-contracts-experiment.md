@@ -274,3 +274,32 @@ distinct object. These semantic identities do not depend on ABI padding.
 The concrete executable call verifier also instantiates ordinary by-value
 record arguments. Class/array combinations, general moves, virtual dispatch,
 and exported aggregate contracts remain separate coverage work.
+
+
+## Bounded concurrent state transitions
+
+Native thread primitives may describe a spawn and join transition using
+`state.operation`, `state.family`, `state.handle`, `state.entry`,
+`state.context`, `state.failure` and fixed NULL arguments. No function name
+is hardcoded. The first implemented signature is the Linux x64 pthread
+shape, with one active child, a known C ABI callback body, a complete scalar
+local or NULL context, and a NULL callback result. It is not a general
+thread/lock specification or an installed standard library contract.
+
+The verifier symbolically interprets the child from the spawn snapshot,
+collecting read/write effects on its context. The parent cannot observe the
+child's resulting value before a successful join. Shared reads can coexist;
+conflicting accesses, ending the context lifetime, unknown external alias
+access and opaque concurrent effects are rejected. A valid join requires
+the handle identity (ordinary copies preserve it) and publishes the child
+snapshot. Failed spawn confers no handle evidence; failed join retains the
+outstanding child and its interference constraints. Normal program exit
+requires no outstanding child. Explicit process termination ends all threads.
+
+This is deliberately conservative: no shared heap/record graph, globals,
+TLS, arbitrary callback return values, nested or multiple child threads,
+mutexes, atomics or detached threads yet. Unsupported child foreign calls
+and parent foreign calls during execution are rejected rather than being
+assumed safe. No native synchronization or checks are inserted. The focused
+Linux tests execute real pthread calls, reject races and unchecked joins,
+and compare proof-enabled and ordinary native artifacts byte for byte.
