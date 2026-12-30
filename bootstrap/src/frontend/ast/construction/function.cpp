@@ -533,12 +533,12 @@ core::Result<planned_function> ast_builder::build_state::parse_function(syntax_n
     for (auto& p : plan.parameters)
         if (p.type.qualifier == Token::Kind::kw_auto && !p.type.qualifier_source)
             p.type.qualifier_source = p.name;
-    if (execution_phase != Token::Kind::none &&
+    if (execution_phase == Token::Kind::kw_meta &&
         (owner_class || plan.has_receiver || plan.kind != decl::Function::Kind::Ordinary ||
          !plan.template_parameters.empty() || plan.external || plan.infer_failures || plan.infer_results ||
          !plan.failure_types.empty() || plan.result_types.size() > 1))
         return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, plan.span,
-            "phase-qualified definitions currently require ordinary non-template free functions with one explicit result and no failures"});
+            "meta definitions currently require ordinary non-template free functions with one explicit result and no failures"});
     return plan;
 }
 
