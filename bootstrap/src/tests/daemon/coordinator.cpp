@@ -763,3 +763,85 @@ TEST_CASE("Editor coordinator background checks never emit artifacts until expli
     REQUIRE(rebuilt.fields[7].find("artifact_requests=2") != std::string::npos);
     REQUIRE(test_emissions == 2);
 }
+
+TEST_CASE("Explicit source checks do not join or cancel a native emitter") {
+    Fixture fixture; fixture.write("main.cb", good);
+    emission_entered = false; release_emission = false; emission_cancelled = false;
+    Coordinator coordinator(&slow_observer, fixture.root);
+    struct Release { ~Release() { release_emission = true; } } release;
+    request(coordinator, {"open-target", "p", "executable", fixture.path("main.cb")});
+    coordinator.tick();
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    while (!emission_entered && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(1ms);
+    REQUIRE(emission_entered.load());
+    const auto active = coordinator.active_work();
+    REQUIRE(active);
+    REQUIRE(active->stage == driver::CompilationStage::emitting_native);
+    const auto checked = request(coordinator, {"source-check", "p"});
+    REQUIRE(checked.fields[0] == "0");
+    REQUIRE(checked.fields[2] == "ready");
+    REQUIRE(checked.fields[5].empty());
+    REQUIRE(checked.fields[7].find("backend passes: 0") != std::string::npos);
+    // The emitter is still blocked on its latch. A source receipt cannot
+    // make an unfinished native image runnable or cancel the save/build.
+    REQUIRE(std::chrono::steady_clock::now() < deadline);
+    REQUIRE(coordinator.active_work() == active);
+    REQUIRE(request(coordinator, {"artifact", "p"}).fields[5].empty());
+    REQUIRE_FALSE(emission_cancelled.load());
+    release_emission = true;
+    settle(coordinator);
+    REQUIRE_FALSE(emission_cancelled.load());
+    const auto published = request(coordinator, {"artifact", "p"});
+    REQUIRE(published.fields[0] == "0");
+    REQUIRE_FALSE(published.fields[5].empty());
+    REQUIRE(request(coordinator, {"source-check-result", "p"}).fields[0] == "0");
+}
+
+TEST_CASE("Explicit source checks replay ordinary body edits and reject fresh diagnostics") {
+    Fixture fixture;
+    const auto text = [](std::string value) {
+        return "fn changed(i32 x) -> i32 { return " + value + "; }\n"
+            "fn unrelated(i32 x) -> i32 { return x * 2; }\n"
+            "fn main(i32 argc, char** argv) -> i32 { return changed(unrelated(argc)); }\n";
+    };
+    fixture.write("main.cb", text("x + 1"));
+    Coordinator coordinator(nullptr, fixture.root);
+    request(coordinator, {"open-target", "p", "executable", fixture.path("main.cb")});
+    const auto first = request(coordinator, {"source-check", "p"});
+    REQUIRE(first.fields[0] == "0");
+    REQUIRE(first.fields[7].find("semantic_cache_retained=yes") != std::string::npos);
+    REQUIRE(first.fields[7].find("backend passes: 0") != std::string::npos);
+    const auto same = request(coordinator, {"source-check", "p"});
+    REQUIRE(same.fields[7].find("source_check_passes=1 source_check_cache_hits=1") != std::string::npos);
+    fixture.write("main.cb", text("x + 2"));
+    const auto edited = request(coordinator, {"source-check", "p"});
+    REQUIRE(edited.fields[0] == "0");
+    REQUIRE(edited.fields[7].find("semantic_bodies_reused=2 semantic_bodies_rebuilt=1") != std::string::npos);
+    REQUIRE(edited.fields[7].find("intermediate passes: 0") != std::string::npos);
+    REQUIRE(edited.fields[7].find("backend passes: 0") != std::string::npos);
+    REQUIRE(edited.fields[5].empty());
+    REQUIRE(request(coordinator, {"artifact", "p"}).fields[5].empty());
+    fixture.write("main.cb", text("x + missing"));
+    REQUIRE(request(coordinator, {"source-check-result", "p"}).fields[0] == "3");
+    const auto invalid = request(coordinator, {"source-check", "p"});
+    REQUIRE(invalid.fields[0] == "1");
+    REQUIRE(invalid.fields[3].find("missing") != std::string::npos);
+    REQUIRE(invalid.fields[5].empty());
+    fixture.write("main.cb", text("x + 3"));
+    REQUIRE(request(coordinator, {"source-check", "p"}).fields[0] == "0");
+    REQUIRE(request(coordinator, {"artifact", "p"}).fields[5].empty());
+}
+
+TEST_CASE("A changed editor overlay invalidates a source receipt without a native revision") {
+    Fixture fixture; fixture.write("main.cb", good);
+    Coordinator coordinator(nullptr, fixture.root, {}, {}, {}, true, {}, true);
+    request(coordinator, {"open-target", "p", "executable", fixture.path("main.cb")});
+    REQUIRE(request(coordinator, {"source-check", "p"}).fields[0] == "0");
+    coordinator.update_editor_document("p", fixture.root / "main.cb", 1, std::string(bad));
+    REQUIRE(request(coordinator, {"source-check-result", "p"}).fields[0] == "3");
+    REQUIRE(request(coordinator, {"source-check", "p"}).fields[0] == "1");
+    coordinator.update_editor_document("p", fixture.root / "main.cb", 2, std::string(good));
+    REQUIRE(request(coordinator, {"source-check-result", "p"}).fields[0] == "3");
+    REQUIRE(request(coordinator, {"source-check", "p"}).fields[0] == "0");
+}

@@ -41,12 +41,23 @@ struct BuildCache {
         if (native) native->clear_resident();
     }
 };
+// Source checks run on the coordinator thread while the native worker may
+// still own the build cache. Never lend mutable lexical, syntax or semantic
+// storage across these two lanes. The semantic graph has its own global
+// resident-budget admission and is never a native publication receipt.
+struct SourceCheckCache {
+    frontend::SourceFileTable::LexicalCaches lexical;
+    ParseCache syntax;
+    SemanticGraph semantic;
+    u64 last_used{};
+};
 struct Project {
     explicit Project(ProjectSettings settings, ArtifactEmitter emitter, std::uint64_t revision, backend::ArtifactKind kind)
         :settings(std::move(settings)), session(emitter), revision(revision), kind(kind) { session.open_project(this->settings); }
     ProjectSettings settings;
     CompilationSession session;
     std::shared_ptr<BuildCache> cache = std::make_shared<BuildCache>();
+    SourceCheckCache source_check_cache;
     std::map<std::filesystem::path, Overlay> overlays;
     std::uint64_t revision;
     backend::ArtifactKind kind;
@@ -64,7 +75,8 @@ struct Project {
     std::uint64_t timings_revision{};
     std::optional<CompilationResult> checked;
     std::optional<CompilationResult> source_check;
-    std::uint64_t source_check_revision{}, source_check_workspace_revision{};
+    std::uint64_t source_check_revision{}, source_check_workspace_revision{}, source_check_overlay_revision{};
+    std::uint64_t source_check_passes{}, source_check_cache_hits{};
     std::optional<CompilationResult> last_build;
     std::vector<DocumentSnapshot> watched;
     std::map<std::filesystem::path, FileStamp> disk_stamps;
@@ -101,6 +113,7 @@ class Coordinator::Impl {
     std::map<std::string, std::unique_ptr<Project>> projects;
     u64 cache_clock{};
     std::uint64_t sequence{random_id() & 0x3fffffffffffffffULL};
+    std::uint64_t overlay_sequence{};
     bool stopped{};
     bool automatic_builds;
     bool workspace_builds;
@@ -468,6 +481,17 @@ class Coordinator::Impl {
         if (!job) return;
         finish_job();
     }
+    void source_check_statistics(std::ostream& out, const Project& p) const {
+        out << "source_check_passes=" << p.source_check_passes
+            << " source_check_cache_hits=" << p.source_check_cache_hits << '\n';
+        if (p.source_check) {
+            // Deliberately separate from the most recent build's phase timings.
+            out << "Last explicit source check"
+                << (p.source_check_revision != p.revision || p.source_check_workspace_revision != sequence ||
+                    p.source_check_overlay_revision != overlay_sequence ? " (stale)" : "") << ":\n";
+            p.source_check->timings.print(out);
+        }
+    }
     Message describe(std::uint64_t id, Project& p, bool artifact = false, bool cached_request = false) {
         // Poll again before any publication. A dirty state never returns old
         // diagnostics or a runnable artifact, even if a last-good file exists.
@@ -501,6 +525,7 @@ class Coordinator::Impl {
             stats << "  completed revision: " << p.timings_revision << '\n';
             p.last_timings->print(stats);
         } else stats << "No compilation performed\n";
+        if (p.source_check) source_check_statistics(stats, p);
         return {id, {std::to_string(code), std::to_string(p.revision), state,
                     std::move(diagnostics), std::move(message), std::move(output),
                     std::to_string(p.last_good_revision), stats.str()}};
@@ -1004,10 +1029,14 @@ public:
             poll(p, true);
             const auto valid = [&] {
                 return p.source_check && p.source_check_revision == p.revision && p.source_check_workspace_revision == sequence &&
-                    current_inputs(p.source_check->inputs);
+                    p.source_check_overlay_revision == overlay_sequence && current_inputs(p.source_check->inputs);
             };
             if (command == "source-check" && (!valid() || p.source_check->external_work_deferred)) {
-                if (job) { job->worker.request_stop(); settle_job(); }
+                // Do not cancel or join an unrelated (or same-revision)
+                // save/build. Native emission cannot be interrupted in every
+                // LLVM/LLD call; a source check must neither emit nor wait.
+                // The worker has a private project snapshot and separate
+                // mutable caches. All owner-thread source reads remain fenced.
                 auto settings = p.settings;
                 for (const auto& [name, dependency] : projects) {
                     const auto& input = dependency->settings;
@@ -1033,18 +1062,39 @@ public:
                 const auto progress = [&](CompilationStage stage) {
                     if (foreground_progress) foreground_progress(id, stage);
                 };
+                auto& check_cache = p.source_check_cache;
+                check_cache.last_used = ++cache_clock;
+                ++p.source_check_passes;
+                // Only owner-thread check caches may be reclaimed by this
+                // lane; the native worker owns its own budget and cache.
+                const auto reclaim = [&](usize requested) {
+                    std::vector<SourceCheckCache*> inactive;
+                    for (const auto& [name, project] : projects)
+                        if (project.get() != &p) inactive.push_back(&project->source_check_cache);
+                    std::sort(inactive.begin(), inactive.end(), [](const auto* a, const auto* b) {
+                        return a->last_used < b->last_used;
+                    });
+                    for (auto* cache : inactive) {
+                        if (core::ResidentBudget::available() >= requested) break;
+                        cache->semantic.clear();
+                    }
+                };
                 p.source_check = session.compile(CompileRequest{
                     .diagnostics = diagnostic_options, .validate_intermediate = true,
-                    .lexical_caches = &p.cache->lexical, .parse_cache = &p.cache->syntax,
-                    .validation_target = p.kind, .progress = progress, .run_external_tools = false});
+                    .lexical_caches = &check_cache.lexical, .parse_cache = &check_cache.syntax,
+                    .validation_target = p.kind, .progress = progress, .run_external_tools = false,
+                    .semantic_cache = &check_cache.semantic, .reclaim_resident = reclaim});
                 p.source_check_revision = p.revision;
                 p.source_check_workspace_revision = sequence;
-            }
+                p.source_check_overlay_revision = overlay_sequence;
+            } else if (command == "source-check") ++p.source_check_cache_hits;
             if (!valid()) return {m.id, {"3", std::to_string(p.revision), "pending", "",
                 "source inputs changed during static validation", "", "0", ""}};
             const auto& result = *p.source_check;
+            std::ostringstream stats;
+            source_check_statistics(stats, p);
             return {m.id, {std::to_string(result.exit_code()), std::to_string(p.revision), "ready",
-                result.diagnostics, result.message, "", "0", ""}};
+                result.diagnostics, result.message, "", "0", stats.str()}};
         }
         if (command == "check-result") { size_is(m, 2); poll(p, true); return describe(m.id, p); }
         if (command == "queue-build" || command == "queue-check") {
@@ -1113,7 +1163,7 @@ public:
         }
         if (f.size()<3)throw std::runtime_error("mutation requires the current project revision");
         if (!editor) expect_revision(p, f[2]);
-        if (command == "close") { size_is(m, 3); stop_job(p); projects.erase(found); notifications.prune(); return {m.id, {"0", "0", "closed", "", "", "", "0", ""}}; }
+        if (command == "close") { size_is(m, 3); stop_job(p); projects.erase(found); ++overlay_sequence; notifications.prune(); return {m.id, {"0", "0", "closed", "", "", "", "0", ""}}; }
         if (command == "cancel") {
             size_is(m, 3); stop_job(p); p.pending = false; p.cancelled = true; p.checked.reset(); p.last_build.reset();
             // Cancel this queued revision, not future changes. Keep a fresh
@@ -1158,6 +1208,10 @@ public:
             else { if (!workspace_builds) p.session.close_document(path); }
             bool changed = old == p.overlays.end() ? overlay.kind != Overlay::Kind::closed :
                 old->second.kind != overlay.kind || old->second.contents != overlay.contents;
+            // A source check may observe a different source-only projection
+            // than the native watched set. Overlay edits must invalidate
+            // that receipt even when no native build revision was dirtied.
+            if (changed) ++overlay_sequence;
             if (workspace_builds) {
                 p.overlays.insert_or_assign(path, std::move(overlay));
                 if (changed && p.pending && p.editing_snapshot &&
@@ -1200,6 +1254,7 @@ public:
             for (std::size_t i = 4; i<f.size(); ++i)settings.source_paths.push_back(path_field(f[i]));
             p.session.open_project(settings); p.settings = std::move(settings);
             p.cache = std::make_shared<BuildCache>();
+            p.source_check_cache = {};
             if (incremental_native) p.cache->native = std::make_shared<backend::NativeBuildCache>();
             p.watched.clear(); p.disk_stamps.clear(); p.disk_watch.reset();
             if (!workspace_builds) for (const auto& [path, overlay]:p.overlays) {
