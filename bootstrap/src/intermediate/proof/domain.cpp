@@ -231,9 +231,12 @@ bool Engine::contextual(const Function& fn) const {
     });
 }
 void Engine::thread_access(State& state,Id id,bool write,SourceSpan span,bool lifetime) {
-    if (state.independent_library_globals && (write || lifetime) && state.regions.at(id).kind==RegionKind::Global &&
-        state.regions.at(id).read_only)
-        fail(span,"independent library entry cannot change immutable global storage or its lifetime");
+    if (state.independent_library_globals && (write || lifetime) && state.regions.at(id).kind==RegionKind::Global) {
+        if (state.regions.at(id).read_only)
+            fail(span,"independent library entry cannot change immutable global storage or its lifetime");
+        if (lifetime)
+            fail(span,"independent library entry cannot end or replace a retained global lifetime");
+    }
     if (!state.child_first_id && !state.active_child) return;
     auto root=id;
     while (state.regions.at(root).backing || state.regions.at(root).parent) {

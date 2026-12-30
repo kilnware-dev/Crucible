@@ -472,6 +472,14 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
     Id caller_frame, SourceSpan call_span) {
     budget(call_span);
     if (fn.external) {
+        // Independent mutable state is a sequential Cinnabar transition.
+        // An arbitrary native call can re-enter a library or arrange an
+        // unseen writer; only a verified scalar-only CBI operation is closed.
+        if (state.independent_library_globals && std::any_of(state.global_slots.begin(),state.global_slots.end(),[&](const auto& slot) {
+                const auto& region=state.regions.at(slot.second);
+                return region.kind==RegionKind::Global && !region.read_only && scalar(region.object_type);
+            }) && !program.imported_scalar_contracts.contains(fn.native_symbol))
+            fail(call_span,"independent mutable global transition requires a verified foreign interference contract");
         // This declaration is bound to the compiler-generated test reporter,
         // never to an imported/user-provided state transition.
         if (test_diagnostics.reporters.contains(fn.id.index()))
@@ -1544,7 +1552,7 @@ std::set<usize> unreachable_provider_functions(const Program& program, const fro
 }
 
 Verification Engine::run(const std::set<usize>& disconnected_providers,
-    const ImmutableNativeStorage& immutable_storage) {
+    const ImmutableNativeStorage& immutable_storage, bool shared_library_target) {
     // The omission list is evidence derived from the exact program, not a
     // caller-supplied permission to skip an arbitrary source definition.
     if (!disconnected_providers.empty() &&
@@ -1599,7 +1607,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
     auto diagnostic_dependent=test_diagnostics.reporters;
     // The static-library proof flag is available before the producer's
     // library identity is published to the native/CBI lowering.
-    const bool library=static_contracts || !program.library_name.empty();
+    const bool library=static_contracts || shared_library_target || !program.library_name.empty();
     const bool executable=executable_target && !library && std::any_of(program.functions.begin(),program.functions.end(),
         [&](const auto& fn){return !fn.external && !fn.blocks.empty() && identifiers.find(fn.name)=="main";});
     for (const auto& function:program.functions) {
@@ -1684,10 +1692,11 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
     // A library's startup is an actual once-only transition, not an
     // independently callable function with unknown initial storage. Prove it
     // in native initialization order, then retain only immutable, pointer-free
-    // initialized values for arbitrary later entry points. Mutable storage
-    // needs a separate inter-call state contract; replaying startup before
-    // each call would silently erase previous mutations.
+    // initialized values for arbitrary later entry points, plus scalar
+    // lifetimes whose unrestricted value domain is an inductive invariant.
+    // Replaying startup before each call would silently erase mutations.
     std::optional<State> library_globals;
+    std::set<usize> mutable_scalar_slots, mutable_scalar_dependent;
     if (library && !program.startup_functions.empty()) {
         steps=0; paths=0; record_points=true;
         State initial; initial.running_program=true; initial.infer_requirements=false;
@@ -1762,10 +1771,29 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
                     std::set<Id> graph;
                     if (immutable.contains(at->first) && freeze(freeze,at->second,graph)) {
                         retained.insert(graph.begin(),graph.end()); ++at;
+                    } else if (at->first < program.named_storage.size() &&
+                        !program.thread_local_slots.contains(at->first) &&
+                        !immutable.contains(at->first) && freeze(freeze,at->second,graph) &&
+                        graph.size()==1 && scalar_contract_domain(builtin(snapshot.regions.at(at->second).object_type))) {
+                        // Startup establishes the live, initialized scalar
+                        // lifetime, not its value on later entries. Widen to
+                        // every value of its type and use a fresh symbol.
+                        // Each independently checked transition must preserve
+                        // this same invariant. No startup relation is assumed.
+                        auto& region=snapshot.regions.at(at->second);
+                        Value value; value.type=region.object_type; value.range=numeric_type_range(value.type);
+                        region.cells.at(0).value=snapshot.remember(value);
+                        region.read_only=false;
+                        mutable_scalar_slots.insert(at->first);
+                        retained.insert(at->second); ++at;
                     } else at=snapshot.global_slots.erase(at);
                 }
                 for (auto at=snapshot.regions.begin();at!=snapshot.regions.end();) {
-                    if (retained.contains(at->first)) { at->second.read_only=true; ++at; }
+                    if (retained.contains(at->first)) {
+                        const bool mutable_scalar=std::any_of(mutable_scalar_slots.begin(),mutable_scalar_slots.end(),
+                            [&](usize slot){return snapshot.global_slots.at(slot)==at->first;});
+                        at->second.read_only=!mutable_scalar; ++at;
+                    }
                     else at=snapshot.regions.erase(at);
                 }
                 snapshot.assumptions.clear(); snapshot.requirements.clear();
@@ -1782,6 +1810,21 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
         } catch (Failure& error) {
             pending.push_back(std::move(error));
         }
+    }
+    // Find mutable scalar users transitively, independently of immutable
+    // startup users. Do not contaminate an unrelated immutable entry with a
+    // mutable-global interference obligation.
+    for (const auto& fn:program.functions) for (const auto& block:fn.blocks) for (const auto& ins:block.instructions)
+        if ((ins.kind==I::Kind::GlobalAddress && mutable_scalar_slots.contains(ins.field_index)) ||
+            (ins.kind==I::Kind::IndirectCall && !mutable_scalar_slots.empty()))
+            mutable_scalar_dependent.insert(fn.id.index());
+    changed=true;
+    while (changed) {
+        changed=false;
+        for (const auto& fn:program.functions) if (!mutable_scalar_dependent.contains(fn.id.index()))
+            for (const auto& block:fn.blocks) for (const auto& ins:block.instructions)
+                if (ins.callee && mutable_scalar_dependent.contains(ins.callee.index()))
+                    changed|=mutable_scalar_dependent.insert(fn.id.index()).second;
     }
     for (const auto& fn : program.functions) {
         if (!fn.id || fn.external || fn.blocks.empty()) continue;
@@ -1819,8 +1862,21 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
         }
         try {
             State state;
+            const bool mutable_scalar_entry=fn.id != test_entry && library && mutable_scalar_dependent.contains(fn.id.index());
+            if (mutable_scalar_entry && (fn.native_extern || !fn.native_symbol.empty() || !fn.function_abi.empty() ||
+                address_taken.contains(fn.id.index())))
+                fail(fn.span,"native or address-taken mutable global entry needs a verified external interference contract");
+            if (mutable_scalar_entry && std::any_of(fn.parameters.begin(),fn.parameters.end(),[&](const auto& parameter) {
+                    return parameter.type.pointer_depth || parameter.type.reference_access || !scalar(parameter.type);
+                }))
+                fail(fn.span,"independent mutable global entry requires value parameters without external aliases");
             if (fn.id != test_entry && library && global_dependent.contains(fn.id.index())) {
                 if (library_globals) state=*library_globals;
+                if (!mutable_scalar_entry) for (auto slot:mutable_scalar_slots) {
+                    if (auto at=state.global_slots.find(slot);at!=state.global_slots.end()) {
+                        state.regions.erase(at->second); state.global_slots.erase(at);
+                    }
+                }
                 state.running_program=true;
                 state.independent_library_globals=true;
             }
@@ -1848,11 +1904,37 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
             state.infer_requirements = fn.id != test_entry && (inferred_byte || inferred_record ||
                 !(fn.exported || fn.native_extern || identifiers.find(fn.name) == "main" ||
                     fn.program_lifetime_helper || is_private_provider_abi_definition(program, identifiers, fn)));
-            if (inferred_record) entry["interfaceState"]="requires verified caller state; no record summary published";
+            if (mutable_scalar_entry) {
+                state.infer_requirements=false;
+                entry["interfaceState"]="sequential initialized scalar global transition; exclusive calling context required; no callable CBI state summary published";
+                entry["globalTransition"]={{"requiresExclusiveExecution",true},{"publishedToCBI",false},{"entryInvariant",Json::array()}};
+                for (auto slot:mutable_scalar_slots) {
+                    const auto& region=state.regions.at(state.global_slots.at(slot));
+                    entry["globalTransition"]["entryInvariant"].push_back({{"storage",identifiers.find(program.named_storage[slot].name)},
+                        {"lifetime","live"},{"value",value_fact(state,region.cells.at(0).value)}});
+                }
+            }
+            if (inferred_record && !mutable_scalar_entry) entry["interfaceState"]="requires verified caller state; no record summary published";
             auto results=fn.id == test_entry || (executable && identifiers.find(fn.name)=="main")
                 ? run_program(fn,std::move(state),arguments) : invoke(fn,std::move(state),arguments,0,fn.span);
             if (independent_global) for (const auto& result:results) {
                 if (result.terminated) continue;
+                if (mutable_scalar_entry) {
+                    if (result.state.active_child) fail(fn.span,"mutable global transition leaves an unjoined child thread");
+                    for (auto slot:mutable_scalar_slots) {
+                        const auto found=result.state.global_slots.find(slot);
+                        if (found==result.state.global_slots.end()) fail(fn.span,"mutable global transition loses storage identity");
+                        const auto& region=result.state.regions.at(found->second);
+                        const auto cell=region.cells.find(0);
+                        if (region.alive!=Liveness::Live || region.kind!=RegionKind::Global ||
+                            region.placement_object || region.storage_ended || region.occupant || region.declared_bytes ||
+                            !region.objects.empty() || cell==region.cells.end() ||
+                            !same_object_type(cell->second.type,region.object_type) ||
+                            !same_object_type(cell->second.value.type,region.object_type) ||
+                            cell->second.value.address.kind!=AddressKind::Unknown)
+                            fail(fn.span,"mutable global transition must preserve its initialized scalar lifetime");
+                    }
+                }
                 const auto escapes_global=[&](auto&& self,const Value& value)->bool {
                     if (value.address.kind==AddressKind::Region) {
                         auto at=result.state.regions.find(value.address.region);
@@ -1897,6 +1979,14 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
                 entry["paths"].push_back({{"conditions",result.state.assumptions},{"requires",result.state.requirements},
                     {"effects",result.state.effects},{"return",result.terminated?"termination":describe(result.state,result.result)},
                     {"returnFact",result.terminated?Json(nullptr):value_fact(result.state,result.result)}});
+                if (mutable_scalar_entry && !result.terminated) {
+                    auto& transition=entry["paths"].back()["globalExitInvariant"]=Json::array();
+                    for (auto slot:mutable_scalar_slots) {
+                        const auto& region=result.state.regions.at(result.state.global_slots.at(slot));
+                        transition.push_back({{"storage",identifiers.find(program.named_storage[slot].name)},
+                            {"lifetime","live"},{"value",value_fact(result.state,region.cells.at(0).value)}});
+                    }
+                }
             }
             entry["status"]="proved_under_requirements";
         } catch (Failure& error) {
@@ -2014,8 +2104,8 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
 Verification verify(const Program& program, const frontend::SourceFileTable& sources,
                     const IdentifierTable& identifiers, const ObjectLayouts& layouts, std::stop_token stop, bool static_contracts, Function::ID test_entry,
                     const std::set<usize>& preserving_tests, const std::vector<HarnessBoundary>& boundaries, const TestDiagnosticProjection& diagnostics, bool executable_target, const std::set<usize>& disconnected_providers,
-                    const ImmutableNativeStorage& immutable_storage) {
-    return Engine(program,sources,identifiers,layouts,stop,static_contracts,test_entry,preserving_tests,boundaries,diagnostics,executable_target).run(disconnected_providers,immutable_storage);
+                    const ImmutableNativeStorage& immutable_storage, bool shared_library_target) {
+    return Engine(program,sources,identifiers,layouts,stop,static_contracts,test_entry,preserving_tests,boundaries,diagnostics,executable_target).run(disconnected_providers,immutable_storage,shared_library_target);
 }
 
 } // namespace intermediate::proof

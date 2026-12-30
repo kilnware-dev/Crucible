@@ -649,7 +649,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             validation_target==backend::ArtifactKind::shared_library;
         if (native_provider_elision)
             omitted_private_functions = intermediate::proof::unreachable_provider_functions(verification_program, sources, interner, test_entry);
-        auto proof = intermediate::proof::verify(verification_program, sources, interner, *layouts, request.cancellation, validation_target==backend::ArtifactKind::static_library,test_entry,preserving_tests,harness_boundaries,test_diagnostics,validation_target==backend::ArtifactKind::executable,omitted_private_functions,*immutable_storage);
+        auto proof = intermediate::proof::verify(verification_program, sources, interner, *layouts, request.cancellation, validation_target==backend::ArtifactKind::static_library,test_entry,preserving_tests,harness_boundaries,test_diagnostics,validation_target==backend::ArtifactKind::executable,omitted_private_functions,*immutable_storage,validation_target==backend::ArtifactKind::shared_library);
         if (source_interface && !proof.cancelled && proof.diagnostics.empty())
             proof.report="{\"status\":\"deferred_source_interface\","
                 "\"reason\":\"source-only CBI carries no native bodies; executable transitions are verified in the consuming target\","

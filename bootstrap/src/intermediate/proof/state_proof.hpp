@@ -56,6 +56,6 @@ Verification verify(const Program& program, const frontend::SourceFileTable& sou
                     const std::vector<HarnessBoundary>& harness_boundaries = {},
                     const TestDiagnosticProjection& test_diagnostics = {},
                     bool executable_target = false, const std::set<usize>& disconnected_providers = {},
-                    const ImmutableNativeStorage& immutable_storage = {});
+                    const ImmutableNativeStorage& immutable_storage = {}, bool shared_library_target = false);
 
 } // namespace intermediate::proof
