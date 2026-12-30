@@ -461,7 +461,7 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
         // The native intrinsic itself traps for unsupported orderings. No
         // memory state or cross-thread permission is published by a fence.
         state.effects.push_back("atomic fence without inter-thread proof");
-        return {{std::move(state),{}}};
+        return single_outcome({std::move(state),{}});
     }
     if (at == primitives.end()) return opaque_call(fn,std::move(state),args,caller_frame,span);
     return apply_primitive(fn,at->second,std::move(state),args,caller_frame,span);
@@ -542,7 +542,7 @@ std::vector<Outcome> Engine::report_test_diagnostic(const Function& fn, State st
     store(state,pointer,failed,type,span);
     state.effects.push_back("compiler-owned test diagnostic report (user storage unchanged)");
     Value result;result.type=fn.return_type;
-    return {{std::move(state),std::move(result)}};
+    return single_outcome({std::move(state),std::move(result)});
 }
 
 std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive& p,State state,const std::vector<Value>& args,
@@ -566,7 +566,7 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
             state.active_child.reset(); // abnormal termination ends the entire process
             state.effects.push_back("explicit process termination");
         }
-        return {{std::move(state),{},true,span}};
+        return single_outcome({std::move(state),{},true,span});
     }
     for (const auto& condition:p.conditions) {
         const auto& value=args.at(condition.index);
@@ -654,7 +654,7 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
         }
         Value result;
         if (builtin(fn.return_type)!=K::kw_void) result=unknown(unknown,state,fn.return_type);
-        return {{std::move(state),std::move(result)}};
+        return single_outcome({std::move(state),std::move(result)});
     }
     if (p.kind==Primitive::Kind::Spawn || p.kind==Primitive::Kind::Join) {
         std::vector<Outcome> outcomes;
@@ -783,7 +783,7 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
         Value result;result.type=fn.return_type;result.range=numeric_type_range(result.type);
         if (p.length_result && length.bounded()) result.range=length;
         result=state.remember(result);
-        return {{std::move(state),std::move(result)}};
+        return single_outcome({std::move(state),std::move(result)});
     }
     if (p.kind==Primitive::Kind::Fill || p.kind==Primitive::Kind::CompareBytes || p.kind==Primitive::Kind::Copy) {
         const bool fill=p.kind==Primitive::Kind::Fill, copy=p.kind==Primitive::Kind::Copy;
@@ -925,7 +925,7 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
             if (fn.return_type.pointer_depth) {result=first;result.type=fn.return_type;}
             else {result.type=fn.return_type;result.range=numeric_type_range(result.type);result=state.remember(result);}
             state.effects.push_back(fill?"initialize symbolic byte range":copy?"copy initialized symbolic byte range":"compare initialized symbolic byte ranges");
-            return {{std::move(state),std::move(result)}};
+            return single_outcome({std::move(state),std::move(result)});
         }
     }
     if (p.kind==Primitive::Kind::Fill || p.kind==Primitive::Kind::CompareBytes) {
@@ -942,7 +942,7 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
         const auto finish=[&]() {
             if (fill && fn.return_type.pointer_depth) {result=first;result.type=fn.return_type;}
             else result=state.remember(result);
-            return std::vector<Outcome>{{std::move(state),std::move(result)}};
+            return single_outcome({std::move(state),std::move(result)});
         };
         if (state.infer_requirements && is_parameter(first) && (fill || is_parameter(second)) && count_range.low_known && count_range.low>=0) {
             const auto require_range=[&](const Value& pointer,bool write) {
@@ -1056,7 +1056,7 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
             state.effects.push_back("copy representation into "+describe_region(state,d));
             Value result;
             if (fn.return_type.pointer_depth) {result=destination;result.type=fn.return_type;}
-            return {{std::move(state),std::move(result)}};
+            return single_outcome({std::move(state),std::move(result)});
         }
         if (!length.exact() || length.low<0) fail(span,"copy requires a proved exact byte count");
         const auto count=length.low;
@@ -1124,7 +1124,7 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
         state.effects.push_back("copy initialized representation with preserved typed provenance");
         Value result;
         if (fn.return_type.pointer_depth) {result=destination;result.type=fn.return_type;}
-        return {{std::move(state),std::move(result)}};
+        return single_outcome({std::move(state),std::move(result)});
     }
     if (p.kind == Primitive::Kind::Acquire) {
         const auto& length = args.at(*p.extent_parameter);
@@ -1171,11 +1171,14 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
         outcomes.push_back({std::move(state), result});
         return outcomes;
     }
-    // A failing release does not consume the resource. Still require the
-    // release's input contract on both outcomes; copy the pre-release state.
+    // An infallible release has only its actual transition. A fallible
+    // release must retain the pre-release state for the failure path.
+    if (p.failure == Primitive::FailureKind::None) {
+        release(state,p,args,span);
+        return single_outcome({std::move(state),{}});
+    }
     auto released = state;
     release(released,p,args,span);
-    if (p.failure == Primitive::FailureKind::None) return {{std::move(released), {}}};
     // The failed path inherits preconditions, not destruction effects.
     state.requirements = released.requirements;
     state.requirement_origins = released.requirement_origins;

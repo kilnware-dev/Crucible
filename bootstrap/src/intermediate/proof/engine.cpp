@@ -566,9 +566,11 @@ std::vector<Outcome> Engine::call(const Function& fn, State state, const std::ve
     // Summaries expose its requirements and effects; a future fixed-point
     // summary cache can replace this bounded instantiation, not weaken it.
     try {
-        std::set<Id> live;
+        // The region map already visits unique IDs in order. A set here
+        // only adds allocations; the resulting IDs are iterated, never looked up.
+        std::vector<Id> live;
         for (const auto& [id,region]:state.regions)
-            if (region.alive==Liveness::Live && !region.discarded_range) live.insert(id);
+            if (region.alive==Liveness::Live && !region.discarded_range) live.push_back(id);
         auto results=invoke(fn,std::move(state),args,caller,span);
         for (auto& result:results) for (auto id:live) {
             auto& region=result.state.regions.at(id);
@@ -1293,10 +1295,10 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
         switch (term.kind) {
         case Term::Kind::Return:
             if (!frame.harness_snapshots.empty()) fail(term.span,"nested harness has an outstanding restoration boundary");
-            return {{std::move(state),lookup(frame,term.value),false,term.span}};
+            return single_outcome({std::move(state),lookup(frame,term.value),false,term.span});
         case Term::Kind::Terminate:
             if (!frame.harness_snapshots.empty()) fail(term.span,"nested harness terminated before restoring the incoming state");
-            return {{std::move(state),{},true,term.span}};
+            return single_outcome({std::move(state),{},true,term.span});
         case Term::Kind::Unreachable:
             // Unreachable is a compiler assertion, not a way to make an
             // unknown path disappear from the proof.
@@ -1304,6 +1306,14 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
         case Term::Kind::Branch: block_id=term.target; begin=0; break;
         case Term::Kind::ConditionalBranch: {
             auto condition = lookup(frame,term.condition);
+            // Ask the same interval predicate used by assume() before forking
+            // a complete proof state. On an exact condition assume() does
+            // not mutate facts, record requirements, or add path assumptions.
+            if (const auto known=state.interval(condition); known.exact()) {
+                block_id=known.low!=0 ? term.target : term.alternate_target;
+                begin=0;
+                break;
+            }
             auto left = state;
             const bool yes = assume(left,condition,true,term.span);
             const bool no = assume(state,condition,false,term.span);
@@ -1326,7 +1336,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
 
 std::vector<Outcome> Engine::run_program(const Function& entry,State state,const std::vector<Value>& args) {
     state.running_program=true;
-    std::vector<Outcome> starts{{std::move(state),{}}};
+    auto starts=single_outcome({std::move(state),{}});
     for (auto id:program.startup_functions) {
         const auto* startup=program.find(id);
         if (!startup) fail(entry.span,"program initializer is unavailable");
@@ -1492,7 +1502,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers) {
     if (library && !program.startup_functions.empty()) {
         steps=0; paths=0; record_points=true;
         State initial; initial.running_program=true; initial.infer_requirements=false;
-        std::vector<Outcome> starts{{std::move(initial),{}}};
+        auto starts=single_outcome({std::move(initial),{}});
         std::set<usize> immutable;
         SourceSpan startup_span{};
         try {

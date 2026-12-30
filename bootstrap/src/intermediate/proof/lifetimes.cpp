@@ -294,7 +294,7 @@ std::vector<Outcome> Engine::opaque_call(const Function& fn, State state, const 
         Value result; result.type=fn.return_type; result.address={AddressKind::Region,id,{0,0}};
         state.effects.push_back("opaque foreign address (no byte permissions)");
         result=state.remember(result);
-        return {{std::move(state),std::move(result)}};
+        return single_outcome({std::move(state),std::move(result)});
     }
     if (builtin(fn.return_type)==K::kw_void) {
         bool handoff=false;
@@ -308,7 +308,7 @@ std::vector<Outcome> Engine::opaque_call(const Function& fn, State state, const 
         if (!handoff) unsupported();
         forget_external_values();
         state.effects.push_back("opaque foreign handoff of ended byte lifetime range");
-        return {{std::move(state),{}}};
+        return single_outcome({std::move(state),{}});
     }
     unsupported();
     return {};

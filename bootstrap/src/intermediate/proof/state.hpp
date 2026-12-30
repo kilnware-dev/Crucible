@@ -219,6 +219,15 @@ inline void assign(Frame& frame, intermediate::Value::ID id, Value value) {
 
 struct Outcome { State state; Value result; bool terminated{}; SourceSpan exit_span{}; };
 
+// std::vector's initializer_list constructor copies its const elements, even
+// when the State was moved into the Outcome. A known single transition can
+// give its complete state to the result without a second full graph copy.
+inline std::vector<Outcome> single_outcome(Outcome outcome) {
+    std::vector<Outcome> result;
+    result.push_back(std::move(outcome));
+    return result;
+}
+
 inline bool is_pointer(Type type) { return type.pointer_depth != 0; }
 inline bool same_object_type(Type a, Type b) {
     a.reference_access = b.reference_access = 0;
