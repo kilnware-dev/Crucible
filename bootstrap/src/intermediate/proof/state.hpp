@@ -117,6 +117,18 @@ struct Region {
 };
 
 struct State {
+    // Initial concurrency slice: exactly one known child, one scalar stack
+    // context, and no opaque child effects. Snapshot is published only on join.
+    struct ChildEffect {
+        Id handle_symbol{}, context{};
+        std::string family;
+        bool reads{}, writes{};
+        SourceSpan spawn_span{};
+        Region after;
+    };
+    std::shared_ptr<const ChildEffect> active_child;
+    Id child_first_id{}, child_context{};
+    bool child_reads{}, child_writes{};
     std::map<Id, Region> regions;
     std::map<usize,Id> global_slots;
     struct GlobalCleanup { Function::ID function; usize slot{}; SourceSpan span; };

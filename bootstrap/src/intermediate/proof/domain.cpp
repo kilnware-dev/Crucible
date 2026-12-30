@@ -163,9 +163,33 @@ bool Engine::contextual(const Function& fn) const {
         return record(type);
     });
 }
-void Engine::end_stack(State& state,Id id) {
+void Engine::thread_access(State& state,Id id,bool write,SourceSpan span,bool lifetime) {
+    if (!state.child_first_id && !state.active_child) return;
+    auto root=id;
+    while (state.regions.at(root).backing || state.regions.at(root).parent) {
+        const auto& region=state.regions.at(root);
+        root=region.backing?region.backing:region.parent;
+    }
+    if (state.child_first_id) {
+        if (root>=state.child_first_id) return;
+        if (root!=state.child_context || id!=root || lifetime)
+            fail(span,"child accessed storage outside its supported scalar context");
+        if (write) state.child_writes=true; else state.child_reads=true;
+        return;
+    }
+    const auto& child=*state.active_child;
+    const auto kind=state.regions.at(root).kind;
+    if (kind==RegionKind::External || kind==RegionKind::Parameter)
+        fail(span,"access with unresolved provenance while a child thread is active");
+    if (root==child.context && (child.reads || child.writes) && (write || lifetime || child.writes)) {
+        try {fail(span,"access conflicts with an outstanding child thread; prove successful join first");}
+        catch (Failure& failure) {failure.error.add_label(child.spawn_span,"child started here");throw;}
+    }
+}
+void Engine::end_stack(State& state,Id id,SourceSpan span) {
+    thread_access(state,id,true,span,true);
     auto& region=state.regions.at(id);
-    for (const auto& [index,field]:region.fields) end_stack(state,field);
+    for (const auto& [index,field]:region.fields) end_stack(state,field,span);
     region.alive=Liveness::Dead;
     region.cells.clear(); region.symbolic_cells.clear();
 }
@@ -230,6 +254,7 @@ std::string Engine::describe(const State& state, const Value& value) const {
 
 void Engine::access(State& state, const Value& designation, Type type, bool write, SourceSpan span) {
     const auto pointer=resolve_designation(state,designation,type);
+    if (pointer.address.kind==AddressKind::Region) thread_access(state,pointer.address.region,write,span);
     if (record(type)) {
         if (pointer.address.kind!=AddressKind::Region || pointer.address.offset_symbol ||
             !pointer.address.offset.exact() || pointer.address.offset.low!=0)
@@ -318,6 +343,7 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
 }
 
 Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan span) {
+    if (pointer.address.kind==AddressKind::Region) thread_access(state,pointer.address.region,false,span);
     const auto* cls=program.find(type.class_type);
     if (structured_array(type)) {
         if (pointer.address.kind!=AddressKind::Region || pointer.address.offset_symbol || pointer.address.sum_member ||
@@ -432,6 +458,7 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
 }
 
 void Engine::store(State& state, const Value& pointer, const Value& value, Type type, SourceSpan span) {
+    if (pointer.address.kind==AddressKind::Region) thread_access(state,pointer.address.region,true,span);
     if (structured_array(type)) {
         const auto* cls=program.find(type.class_type);
         if (pointer.address.kind!=AddressKind::Region || pointer.address.offset_symbol || pointer.address.sum_member ||
@@ -507,6 +534,7 @@ void Engine::store(State& state, const Value& pointer, const Value& value, Type 
 }
 
 void Engine::invalidate(State& state, Id id, SourceSpan span) {
+    thread_access(state,id,true,span,true);
     auto& region = state.regions.at(id);
     if (region.alive == Liveness::Dead) fail(span, "lifetime already invalidated: " + describe_region(state, id));
     region.alive = Liveness::Dead;

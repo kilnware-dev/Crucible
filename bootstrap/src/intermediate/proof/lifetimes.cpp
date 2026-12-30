@@ -19,6 +19,7 @@ void Engine::lifetime_transition(State& state, Frame& frame, const Function::Lif
     if (pointer.address.kind != AddressKind::Region || pointer.address.sum_member)
         fail(event.span,"placement lifetime needs a trackable address identity");
     const auto id = pointer.address.region;
+    thread_access(state,id,true,event.span,true);
     auto& region = state.regions.at(id);
     if (event.begin && !event.count && record(event.type)) {
         const auto backing=region.backing?region.backing:id;

@@ -15,11 +15,12 @@ public:
 };
 
 struct Primitive {
-    enum class Kind { Acquire, Release, Terminate, Copy, ReadString, Fill, CompareBytes };
+    enum class Kind { Acquire, Release, Terminate, Copy, ReadString, Fill, CompareBytes, Spawn, Join };
     Kind kind{};
     std::string family;
     usize address_parameter{};
     usize source_parameter{};
+    usize context_parameter{};
     bool may_overlap{};
     bool length_result{};
     std::optional<usize> extent_parameter;
@@ -74,7 +75,8 @@ private:
     Value field_address(State&, const Value&, Type, usize, SourceSpan);
     Value resolve_designation(const State&, const Value&, Type) const;
     bool contextual(const Function&) const;
-    void end_stack(State&,Id);
+    void end_stack(State&,Id,SourceSpan);
+    void thread_access(State&,Id,bool,SourceSpan,bool lifetime=false);
     std::set<usize> contextual_calls;
     bool byte_type(Type type) const;
     std::string describe(const State&, const Value&) const;

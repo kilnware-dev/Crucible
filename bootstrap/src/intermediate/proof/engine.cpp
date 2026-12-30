@@ -134,7 +134,7 @@ void Engine::leave_frame(State& state, Id frame, Id caller, const Value& result,
             if (!terminated && ((region.placement_object && region.alive==Liveness::Live) || region.declared_bytes || !region.objects.empty()))
                 undestroyed(span,state,id,"scope exit leaves a placement-constructed object alive");
             if (region.storage_frame==frame) region.storage_ended=true;
-            end_stack(state,id);
+            end_stack(state,id,span);
         } else if ((region.kind==RegionKind::External || (region.kind==RegionKind::Resource && region.alive==Liveness::Live)) && !terminated) {
             const auto denotes_base=[&](const Value& value) {
                 return value.address.kind==AddressKind::Region && value.address.region==id &&
@@ -307,6 +307,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     fail(span,"lifetime endpoint lacks complete-object storage provenance");
                 auto& region = state.regions.at(address.address.region);
                 const auto id=address.address.region;
+                thread_access(state,id,true,span,true);
                 if (event.kind==End::CheckDestroy) {
                     if (region.alive!=Liveness::Live || region.discarded_range)
                         fail(span,region.parent?"ordinary destruction would destroy an unoccupied member; reconstruct or abandon the enclosing object":"destruction requires a live occupied object");
@@ -334,7 +335,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                         for (const auto& [slot,nested]:target.fields) self(self,nested);
                     };
                     remember_end(remember_end,member.address.region);
-                    end_stack(state,member.address.region);
+                    end_stack(state,member.address.region,span);
                     continue;
                 }
                 if (event.kind==End::MemberRelinquish || event.kind==End::MemberEnd) {
@@ -366,7 +367,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                             for (const auto& [slot,child]:target.fields) self(self,child);
                         };
                         remember_end(remember_end,id);
-                        end_stack(state,id);
+                        end_stack(state,id,span);
                     }
                     continue;
                 }
@@ -377,7 +378,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                         (region.occupant && state.regions.at(region.occupant).alive==Liveness::Live))
                         undestroyed(span,state,id,"storage scope ends with a placement-constructed object still alive");
                     if (region.storage_frame==frame.id) region.storage_ended=true;
-                    end_stack(state,id);
+                    end_stack(state,id,span);
                 } else {
                     if (region.alive==Liveness::Dead || region.discarded_range)
                         fail(span,"cannot relinquish or end an invalidated object lifetime");
@@ -435,7 +436,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                             backing.object_regions.erase(overlay);backing.objects.erase(region.backing_offset);
                         }
                     }
-                    end_stack(state,id);
+                    end_stack(state,id,span);
                 }
             }
             for (const auto& event : fn.lifetime_transitions)
@@ -546,6 +547,7 @@ std::vector<Outcome> Engine::run_program(const Function& entry,State state,const
         const auto exit=result.exit_span.file?result.exit_span:entry.span;
         budget(exit);
         if (result.terminated) {completed.push_back(std::move(result));continue;}
+        if (result.state.active_child) fail(exit,"normal program exit leaves an unjoined child thread");
         if (!result.state.global_cleanup.empty()) {
             const auto cleanup=result.state.global_cleanup.back();
             result.state.global_cleanup.pop_back();
@@ -553,7 +555,7 @@ std::vector<Outcome> Engine::run_program(const Function& entry,State state,const
             if (!fn) fail(cleanup.span,"program cleanup function is unavailable");
             auto outcomes=call(*fn,std::move(result.state),{},0,cleanup.span);
             for (auto& outcome:outcomes) {
-                if (!outcome.terminated) end_stack(outcome.state,outcome.state.global_slots.at(cleanup.slot));
+                if (!outcome.terminated) end_stack(outcome.state,outcome.state.global_slots.at(cleanup.slot),cleanup.span);
                 outcome.result=result.result;outcome.exit_span=exit;
                 pending.push_back(std::move(outcome));
             }
@@ -701,8 +703,20 @@ Verification Engine::run() {
     Json trusted=Json::array();
     for (const auto& [id,p]:primitives) {
         const auto* fn=program.find(Function::ID{static_cast<u32>(id+1)});
+        const char* operation="unknown";
+        switch (p.kind) {
+        case Primitive::Kind::Acquire:operation="acquire";break;
+        case Primitive::Kind::Release:operation="release";break;
+        case Primitive::Kind::Terminate:operation="terminate";break;
+        case Primitive::Kind::Copy:operation="copy";break;
+        case Primitive::Kind::ReadString:operation="read_string";break;
+        case Primitive::Kind::Fill:operation="fill";break;
+        case Primitive::Kind::CompareBytes:operation="compare_bytes";break;
+        case Primitive::Kind::Spawn:operation="spawn";break;
+        case Primitive::Kind::Join:operation="join";break;
+        }
         trusted.push_back({{"function",fn ? identifiers.find(fn->name) : std::string_view{}},
-            {"operation",p.kind==Primitive::Kind::Acquire?"acquire":p.kind==Primitive::Kind::Release?"release":"terminate"},
+            {"operation",operation},
             {"family",p.family},{"location",fn ? location(fn->span) : Json{}}});
     }
     Json root{{"version",1},{"trustedPrimitives",std::move(trusted)},{"status",output.cancelled?"cancelled":output.diagnostics.empty()?"proved":"unproved"},
