@@ -286,7 +286,17 @@ cases.update({
     "float_symbolic_arithmetic": ("""fn half(f64 number) -> f64 { f64 divisor = 2; return number / divisor; } fn main(i32 argc, char** argv) -> i32 { f64 number = half(8); return (i32)number - 4; }""",True),
 })
 
+cases.update({
+    "wide_integer_exact_arithmetic": ("""fn main(i32 argc, char** argv) -> i32 { u128 value = (u128)1 << (u128)100; if (value / (u128)2 != ((u128)1 << (u128)99)) { return 1; } return 0; }""",True),
+    "wide_unsigned_wrap": ("""fn main(i32 argc, char** argv) -> i32 { u128 maximum = 340282366920938463463374607431768211455; if (maximum + (u128)1 != 0) { return 1; } return 0; }""",True),
+    "wide_signed_overflow": ("""fn main(i32 argc, char** argv) -> i32 { i128 maximum = 170141183460469231731687303715884105727; return (i32)(maximum + (i128)1); }""",False),
+    "wide_shift_overflow": ("""fn main(i32 argc, char** argv) -> i32 { u128 shift = 128; return (i32)((u128)1 << shift); }""",False),
+    "wide_to_float_rounding": ("""fn main(i32 argc, char** argv) -> i32 { u128 large = (u128)1 << (u128)100; u128 half = (u128)1 << (u128)76; f32 next = 1267650751343956853325350043648; if ((f32)(large + half + (u128)1) != next) { return 1; } return 0; }""",True),
+})
+
 expected={
+    "wide_signed_overflow":"signed arithmetic requires proof",
+    "wide_shift_overflow":"shift count is not proved",
     "float_to_integer_nan":"floating to integer conversion is not finite and representable",
     "float_to_integer_overflow":"floating to integer conversion is not finite and representable",
     "fill_oob":"byte range operation is not proved in live accessible storage",

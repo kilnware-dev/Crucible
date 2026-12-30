@@ -1,4 +1,5 @@
 #include "intermediate/proof/engine.hpp"
+#include "intermediate/proof/numeric.hpp"
 
 #include <charconv>
 #include <limits>
@@ -10,9 +11,6 @@ namespace {
 constexpr auto minimum = std::numeric_limits<i64>::min();
 constexpr auto maximum = std::numeric_limits<i64>::max();
 bool floating(K kind) {return kind==K::kw_f32 || kind==K::kw_f64;}
-bool signed_integer_kind(K kind) {
-    return kind==K::kw_i08 || kind==K::kw_i16 || kind==K::kw_i32 || kind==K::kw_i64 || kind==K::kw_i128 || kind==K::kw_ptrdiff;
-}
 const llvm::fltSemantics& float_semantics(K kind) {
     return kind==K::kw_f32?llvm::APFloat::IEEEsingle():llvm::APFloat::IEEEdouble();
 }
@@ -215,6 +213,50 @@ Value Engine::binary(State& state, const I& ins, const Value& a, const Value& b)
         }
         return state.remember(value);
     }
+    const auto ai=exact_integer(a,state.interval(a),ak,program.target_layout.pointer_size);
+    const auto bi=exact_integer(b,state.interval(b),bk,program.target_layout.pointer_size);
+    if (ai && bi) {
+        const auto sign=signed_integer_kind(ak);const auto& x=*ai;const auto& y=*bi;
+        const auto same=x.getBitWidth()==y.getBitWidth() && ak==bk;
+        if (relation(ins.operation) && same) {
+            const bool less=sign?x.slt(y):x.ult(y),greater=sign?x.sgt(y):x.ugt(y);
+            switch(ins.operation) {
+            case K::punc_equalequal:value.range=Interval::constant(x==y);break;
+            case K::punc_exclamationequal:value.range=Interval::constant(x!=y);break;
+            case K::punc_lchevron:value.range=Interval::constant(less);break;
+            case K::punc_lchevron_equal:value.range=Interval::constant(!greater);break;
+            case K::punc_rchevron:value.range=Interval::constant(greater);break;
+            case K::punc_rchevron_equal:value.range=Interval::constant(!less);break;
+            default:break;
+            }
+            return state.remember(value);
+        }
+        llvm::APInt bits=x;bool overflow=false,handled=true;
+        if (ins.operation==K::punc_lchevron_lchevron || ins.operation==K::punc_rchevron_rchevron) {
+            const auto width=x.getBitWidth();
+            if ((signed_integer_kind(bk) && y.isNegative()) || y.getLimitedValue(width)>=width)
+                fail(ins.span,"shift count is not proved to be within the operand width");
+            const auto amount=static_cast<unsigned>(y.getLimitedValue(width));
+            bits=ins.operation==K::punc_lchevron_lchevron?x.shl(amount):(sign?x.ashr(amount):x.lshr(amount));
+        } else if (same) switch (ins.operation) {
+            case K::punc_plus:bits=sign?x.sadd_ov(y,overflow):x+y;break;
+            case K::punc_minus:bits=sign?x.ssub_ov(y,overflow):x-y;break;
+            case K::punc_star:bits=sign?x.smul_ov(y,overflow):x*y;break;
+            case K::punc_slash:case K::punc_percent:
+                if (y.isZero()) fail(ins.span,"division requires a proven nonzero divisor");
+                if (sign && x.isMinSignedValue() && y.isAllOnes()) fail(ins.span,"signed division requires a representable quotient");
+                bits=ins.operation==K::punc_slash?(sign?x.sdiv(y):x.udiv(y)):(sign?x.srem(y):x.urem(y));break;
+            case K::punc_ampersand:bits=x&y;break;
+            case K::punc_pipe:bits=x|y;break;
+            case K::punc_caret:bits=x^y;break;
+            default:handled=false;break;
+        } else handled=false;
+        if (handled) {
+            if (overflow) fail(ins.span,"signed arithmetic requires proof that its result is representable");
+            set_exact_integer(value,bits,signed_integer_kind(builtin(ins.type)));
+            return state.remember(value);
+        }
+    }
     if (relation(ins.operation)) {
         if (auto known = compare(state, ins.operation, a, b)) value.range = Interval::constant(*known);
         else if (a.symbol && b.symbol)
@@ -324,10 +366,9 @@ Value Engine::convert(State& state, const I& ins, const Value& source) {
                 number.convert(float_semantics(target_kind),llvm::APFloat::rmNearestTiesToEven,&loses);
                 out.float_bits=number.bitcastToAPInt().getZExtValue();
             } else if (!floating(source_kind) && !source.type.pointer_depth) {
-                const auto range=state.interval(source);
-                if (range.exact()) {
+                if (auto integer=exact_integer(source,state.interval(source),source_kind,program.target_layout.pointer_size)) {
                     llvm::APFloat number(float_semantics(target_kind));
-                    number.convertFromAPInt(llvm::APInt(64,static_cast<u64>(range.low)),signed_integer_kind(source_kind),llvm::APFloat::rmNearestTiesToEven);
+                    number.convertFromAPInt(*integer,signed_integer_kind(source_kind),llvm::APFloat::rmNearestTiesToEven);
                     out.float_bits=number.bitcastToAPInt().getZExtValue();
                 }
             } else if (source.type.pointer_depth) fail(ins.span,"pointer to floating conversion is not modeled");
@@ -343,11 +384,20 @@ Value Engine::convert(State& state, const I& ins, const Value& source) {
                 llvm::APSInt converted(width,!signed_result);bool exact=false;
                 const auto status=number.convertToInteger(converted,llvm::APFloat::rmTowardZero,&exact);
                 if (status&llvm::APFloat::opInvalidOp) fail(ins.span,"floating to integer conversion is not finite and representable");
-                if (signed_result && converted.isSignedIntN(64)) out.range=Interval::constant(converted.getSExtValue());
-                else if (!signed_result && converted.getActiveBits()<64) out.range=Interval::constant(static_cast<i64>(converted.getZExtValue()));
+                set_exact_integer(out,converted,signed_result);
             }
         }
         return state.remember(out);
+    }
+    if (!ins.type.pointer_depth && !source.type.pointer_depth) {
+        const auto width=integer_width(target_kind,program.target_layout.pointer_size);
+        if (width) if (auto number=exact_integer(source,state.interval(source),source_kind,program.target_layout.pointer_size)) {
+            Value out;out.type=ins.type;out.range=numeric_type_range(ins.type);
+            auto bits=target_kind==K::kw_bool?llvm::APInt(1,!number->isZero()):
+                (signed_integer_kind(source_kind)?number->sextOrTrunc(width):number->zextOrTrunc(width));
+            set_exact_integer(out,bits,signed_integer_kind(target_kind));
+            return state.remember(out);
+        }
     }
     if (ins.type.pointer_depth && source.type.pointer_depth) {
         auto out = source;

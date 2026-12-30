@@ -1,4 +1,6 @@
 #include "intermediate/proof/engine.hpp"
+#include "intermediate/proof/numeric.hpp"
+#include "core/integer_literal.hpp"
 
 #include <charconv>
 #include <limits>
@@ -28,7 +30,18 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
         put(std::move(value)); return;
     }
     case I::Kind::Integer:
-        if (auto parsed=integer(ins.integer)) {
+        if (const auto width=integer_width(builtin(ins.type),program.target_layout.pointer_size)) {
+            auto digits=ins.integer;
+            const auto radix=core::normalize_integer_digits(digits);
+            const bool negative=!digits.empty() && digits.front()=='-';
+            if (negative || (!digits.empty() && digits.front()=='+')) digits.erase(0,1);
+            llvm::APInt magnitude;
+            if (digits.empty() || llvm::StringRef(digits).getAsInteger(radix,magnitude) || magnitude.getActiveBits()>width)
+                fail(ins.span,"invalid checked integer representation");
+            auto bits=magnitude.zextOrTrunc(width);
+            if (negative) bits=-bits;
+            set_exact_integer(out,bits,signed_integer_kind(builtin(ins.type)));
+        } else if (auto parsed=integer(ins.integer)) {
             const auto r=out.range;
             if ((!r.low_known || *parsed>=r.low) && (!r.high_known || *parsed<=r.high))
                 out.range=Interval::constant(*parsed);
