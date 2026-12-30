@@ -61,10 +61,11 @@ lifetimes are deliberately narrow; general foreign effects are not proven.
 Existing attributed primitive contracts remain supported for the earlier
 proof-profile cases, but the new example uses none. The approved semantic
 precondition is distinct from a full proof of physical memory safety.
-General object/class layout, partial byte lifetime ranges, repeated typed
-reconstruction (per-object generations), arbitrary symbolic typed offsets,
-whole-program foreign aliasing, concurrency and unsized release inference
-remain outside this implementation. Unsupported proof cases fail closed.
+The verifier now models ordinary non-virtual record fields and structured
+arrays with bounded element indexes. Partial byte lifetime ranges, repeated
+typed reconstruction (per-object generations), arbitrary symbolic typed
+offsets, whole-program foreign aliasing, concurrency and unsized release
+inference remain outside this implementation. Unsupported proof cases fail closed.
 
 ## State model
 
@@ -145,6 +146,28 @@ every call creates independent writable storage would be wrong. The explicit
 that never returns; a program may explicitly use such a function for an
 unrecoverable error. The compiler does not generate termination calls.
 
+The foreign copy contract identifies the source, destination and extent by
+parameter position. It does not specify a resource family. For example:
+
+```cinnabar
+#[ "state.operation": "copy" ]
+#[ "state.destination": 0 ]
+#[ "state.source": 1 ]
+#[ "state.extent": 2 ]
+#[ "state.overlap": "forbid" ]
+extern "C" fn memcpy(mut void* destination, void* source, usize bytes) -> discard mut void*;
+```
+
+The same contract with `state.overlap: "allow"` describes memmove. The current
+implementation checks concrete bounded byte ranges, including initialization,
+and snapshots the source before writes. A complete copy between matching live
+scalar objects preserves the value's provenance, including a copied pointer.
+Freeing one copy therefore invalidates the other. It does not yet model
+arbitrary reconstruction of typed pointers through intermediate raw buffers.
+Symbolic parameter-only wrappers infer readable, writable and disjointness
+requirements; concrete callers instantiate the actual transition. Non-exact
+concrete byte counts and other unsupported representation copies remain rejected.
+
 ## Daemon inspection
 
 After a completed build or check of a proof-enabled profile, use
@@ -160,12 +183,15 @@ proof snapshot, not an automatic test run.
 
 This is not yet a whole-language soundness result or Rust-equivalent safety
 guarantee. Unsupported operations are rejected in the experimental profile,
-not treated as proved. The slice supports scalar and pointer state, small
-bounded paths and loops, local scalar-array storage, pointer-only/result
-payloads, and explicitly trusted raw-memory resource contracts. General class
-construction/destruction, placement/reconstruction, physical relocation,
+not treated as proved. The slice supports scalar and pointer state, small bounded paths and loops,
+local scalar and structured arrays, ordinary non-virtual record fields and
+copies, scalar and pointer lambda captures, direct complete-local consuming
+calls and generated non-failing relocation, explicit local destructors,
+closed-program global initialization and cleanup, scalar/result payloads, and
+explicitly trusted raw-memory resource and copy contracts. General class
+placement/reconstruction, subobject relocation, owning result payloads,
 arbitrary dynamic calls, recursive fixed points, wide/floating arithmetic,
-globals and thread interference need additional semantics. The full standard
+imported globals and thread interference need additional semantics. The full standard
 unique/vector/arena implementations are not claimed verified. Function
 contracts are inferred, reported and instantiated from local semantic bodies;
 incremental contract caching and CBI export/import of proof certificates are

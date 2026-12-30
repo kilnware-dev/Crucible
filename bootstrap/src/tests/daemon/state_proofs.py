@@ -220,6 +220,8 @@ copy_pointer=malloc+copy_contract+"""fn main(i32 argc, char** argv) -> i32 {
 """
 cases.update({
     "copy_pointer_provenance":(copy_pointer,True),
+    "inferred_copy_wrapper":(copy_pointer.replace("fn main", "fn copy(mut void* destination, void* source, usize size) { memcpy(destination, source, size); }\nfn main").replace("memcpy((mut void*)&second", "copy((mut void*)&second"),True),
+    "inferred_copy_wrapper_oob":(copy_pointer.replace("fn main", "fn copy(mut void* destination, void* source, usize size) { memcpy(destination, source, size); }\nfn main").replace("memcpy((mut void*)&second, (void*)&first, #sizeof(mut void*));", "copy((mut void*)&second, (void*)&first, #sizeof(mut void*) + 1);"),False),
     "copy_pointer_double_release":(copy_pointer.replace("free(second);","free(second); free(first);"),False),
     "copy_overlap_rejected":(copy_contract+"""fn main(i32 argc, char** argv) -> i32 {
         u08[3] bytes; bytes[0] = 7; bytes[1] = 9;
@@ -245,6 +247,7 @@ cases.update({
 })
 
 expected={
+    "inferred_copy_wrapper_oob":"copy range is not proven live",
     "copy_pointer_double_release":"live resource",
     "copy_overlap_rejected":"overlap",
     "copy_byte_range_oob":"copy range is not proven live",
