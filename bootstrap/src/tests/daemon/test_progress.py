@@ -99,3 +99,76 @@ fn main(i32 argc, char** argv) -> i32 { return 0; }
     assert interrupted.returncode==9 and b"Progress incomplete: 0/1" in interrupted.stdout,interrupted.stdout
     assert b"0 passed, 0 failed, 0 blocked, 0 reused, 1 remaining" in interrupted.stdout,interrupted.stdout
     print("PASS forged progress cannot establish a test verdict and interrupted child retains remaining count")
+
+# A full source provider already declares the platform's monotonic clock.
+# In particular, WinAPI uses the system calling convention, a BOOL enum
+# result and mutable pointers, unlike the runner's ordinary CRT functions.
+# Linux's provider has a named timespec record. Generated bindings must
+# share these native symbols with their ABI-compatible declarations.
+with tempfile.TemporaryDirectory(prefix="native-test-provider-clock-") as directory:
+    root=pathlib.Path(directory)
+    provider=pathlib.Path(__file__).resolve().parents[4]/"libs"
+    manifest=root/"cinnabar.yaml"
+    manifest.write_text('''version: "2026.12"
+defaults:
+  profile: checks
+  platform: host
+platforms:
+  host:
+    triple: host
+    inherit-target-types: true
+  windows:
+    triple: x86_64-pc-windows-msvc
+    types:
+      - std::platform::Windows
+  linux:
+    triple: x86_64-unknown-linux-gnu
+    types:
+      - std::platform::Linux
+profiles:
+  checks:
+    optimization: O0
+    proofs: false
+    tests: true
+providers:
+  - type: directory
+    path: "PROVIDER"
+targets:
+  app:
+    type: executable
+    entry: main.cb
+'''.replace("PROVIDER",provider.as_posix()))
+    (root/"main.cb").write_text('''
+include <std>;
+import <std::chrono>;
+#["test"] fn provider_clock() ! bool {
+    std::timepoint first = std::monotonic_now();
+    std::timepoint last = std::monotonic_now();
+    std::timespan interval(first, last);
+    std::duration elapsed = interval.elapsed();
+    if (elapsed.nanoseconds() < 0) { raise true; }
+}
+fn main(i32 argc, char** argv) -> i32 { return 0; }
+''')
+    native=subprocess.run([str(compiler),"--batch","test",str(manifest),"app"],cwd=root,capture_output=True,timeout=90)
+    assert native.returncode==0 and b"1 passed, 0 failed, 0 blocked, 0 reused, 0 remaining" in native.stdout,(native.stdout,native.stderr)
+    assert re.search(rb"PASS provider_clock \([0-9.]+ (ns|us|ms|s)\)",native.stdout),(native.stdout,native.stderr)
+    print("PASS generated native timing shares the actual source provider's platform clock ABI")
+
+    # The backend may coalesce only ABI-compatible native declarations.
+    # An incompatible result type must still fail closed before execution.
+    if os.name=="nt":
+        incompatible='''extern "system" fn QueryPerformanceCounter(mut i64* result) -> i64;
+#["test"] fn incompatible() { i64 value; discard QueryPerformanceCounter(&value); }
+'''
+        clock_symbol=b"QueryPerformanceCounter"
+    else:
+        incompatible='''extern "C" fn clock_gettime(i32 id, mut i64* result) -> i64;
+#["test"] fn incompatible() { i64 value; discard clock_gettime(1, &value); }
+'''
+        clock_symbol=b"clock_gettime"
+    (root/"main.cb").write_text(incompatible+"fn main(i32 argc, char** argv) -> i32 { return 0; }\n")
+    rejected=subprocess.run([str(compiler),"--batch","build",str(manifest),"app"],cwd=root,capture_output=True,timeout=90)
+    diagnostics=rejected.stdout+rejected.stderr
+    assert rejected.returncode!=0 and b"duplicate native function symbol" in diagnostics and clock_symbol in diagnostics,diagnostics
+    print("PASS incompatible native clock ABI remains a build error")

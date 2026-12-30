@@ -426,6 +426,9 @@ if(BUILD_TESTING)
     add_test(NAME daemon_test_evidence COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/test_evidence.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_test_evidence PROPERTIES LABELS integration TIMEOUT 120)
+    add_test(NAME daemon_test_progress COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/test_progress.py" $<TARGET_FILE:Crucible>)
+    set_tests_properties(daemon_test_progress PROPERTIES LABELS integration TIMEOUT 180)
     add_test(NAME daemon_native_function_granularity COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/native_function_granularity.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_native_function_granularity PROPERTIES LABELS integration TIMEOUT 180)
