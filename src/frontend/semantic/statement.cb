@@ -6,6 +6,7 @@ import "frontend/shared/token.cb";
 import "frontend/parser/syntax.cb";
 import "frontend/parser/main.cb";
 import "frontend/semantic/program.cb";
+import "frontend/semantic/namespace.cb";
 
 import "frontend/semantic/types.cb";
 import "frontend/semantic/context.cb";
@@ -17,6 +18,7 @@ namespace frontend {
         usize count = state.program->function_data()[function.value() - 1].parameter_count;
         syntax_node_id body = state.program->function_data()[function.value() - 1].body;
         semantic_type result = state.program->function_data()[function.value() - 1].result;
+        state.scope = state.program->function_data()[function.value() - 1].scope;
         @state.active.clear();
         for (usize index = 0; index < count; ++index) {
             usize ordinal = first + index;

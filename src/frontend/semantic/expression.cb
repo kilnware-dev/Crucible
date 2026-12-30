@@ -6,6 +6,7 @@ import "frontend/shared/token.cb";
 import "frontend/parser/syntax.cb";
 import "frontend/parser/main.cb";
 import "frontend/semantic/program.cb";
+import "frontend/semantic/namespace.cb";
 
 import "frontend/semantic/types.cb";
 import "frontend/semantic/context.cb";
@@ -90,19 +91,25 @@ namespace frontend {
         if (state.node(callee).kind != syntax_kind::qualified_name) {
             return state.omit(unsupported_semantics_kind::expression_form, callee);
         }
-        if (!state.simple_name(callee)) {
-            return state.omit(unsupported_semantics_kind::qualified_name, callee);
-        }
-        syntax_node_id part = state.child(callee, 0);
+        bool simple = state.simple_name(callee);
+        syntax_node_id first_part = state.child(callee, 0);
+        syntax_node_id part = state.last_name_part(callee);
         identifier<usize> name = state.symbol(part);
-        semantic_binding_id binding = state.lookup_binding(name);
+        semantic_binding_id binding = state.lookup_binding(state.symbol(first_part));
         if (binding.valid()) {
+            if (!simple) { return state.omit(unsupported_semantics_kind::qualified_name, callee); }
             if (state.program->binding_data()[binding.value() - 1].type == semantic_type::argument_vector) {
                 return state.omit(unsupported_semantics_kind::pointer_use, callee);
             }
             return state.fail(semantic_error_kind::not_callable, callee);
         }
-        semantic_function_id function = state.lookup_function(name);
+        semantic_function_id function;
+        if (simple) {
+            function = state.lookup_function(name);
+        } else {
+            semantic_namespace_id owner = state.qualified_scope(state.scope, callee);
+            if (owner.valid()) { function = state.lookup_function_in(owner, name); }
+        }
         if (!function.valid()) {
             return state.fail(semantic_error_kind::unknown_name, callee);
         }

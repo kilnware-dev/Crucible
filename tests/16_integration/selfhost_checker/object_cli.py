@@ -33,6 +33,14 @@ with tempfile.TemporaryDirectory() as directory:
         actual = subprocess.run([root / "ordinary", *arguments], cwd=root, capture_output=True, timeout=10)
         assert (actual.returncode, actual.stdout, actual.stderr) == (expected, b"", b""), actual
 
+    (root / "namespaces.cb").write_bytes((fixtures / "namespaces.cb").read_bytes())
+    scoped = invoke(compiler, "namespaces.cb", "--emit-object", cwd=root, capture_output=True)
+    assert scoped.returncode == 0 and not scoped.stderr and scoped.stdout.startswith(b"\x7fELF"), scoped
+    (root / "namespaces.o").write_bytes(scoped.stdout)
+    subprocess.run([os.environ.get("CC", "cc"), "namespaces.o", "-o", "namespaces"], cwd=root, check=True, timeout=30)
+    outcome = subprocess.run([root / "namespaces"], cwd=root, capture_output=True, timeout=10)
+    assert (outcome.returncode, outcome.stdout, outcome.stderr) == (42, b"", b""), outcome
+
     disabled = invoke(default, "ordinary.cb", "--emit-object", cwd=root, capture_output=True)
     assert disabled.returncode == 3 and not disabled.stdout and b"provider is not configured" in disabled.stderr, disabled
     (root / "invalid.cb").write_bytes((fixtures / "type_mismatch.cb").read_bytes())

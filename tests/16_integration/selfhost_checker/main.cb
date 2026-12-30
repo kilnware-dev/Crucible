@@ -12,6 +12,7 @@ include "../../../src/frontend/parser/expression.cb";
 include "../../../src/frontend/parser/statement.cb";
 include "../../../src/frontend/parser/declaration.cb";
 include "../../../src/frontend/parser/main.cb";
+include "../../../src/frontend/semantic/namespace.cb";
 include "../../../src/frontend/semantic/program.cb";
 include "../../../src/frontend/semantic/types.cb";
 include "../../../src/frontend/semantic/context.cb";
@@ -28,6 +29,7 @@ import "frontend/shared/token.cb";
 import "frontend/parser/syntax.cb";
 import "frontend/parser/main.cb";
 import "frontend/semantic/program.cb";
+import "frontend/semantic/namespace.cb";
 import "frontend/semantic/main.cb";
 import "driver/source.cb";
 
@@ -187,6 +189,58 @@ fn omitted_and_invalid() -> void ! assert_failure {
         case frontend::parse_error: return;
         default: raise assert_failure();
     };
+}
+
+#[ "test" ]
+fn namespace_identity() -> void ! assert_failure {
+    frontend::namespace_registry scopes;
+    frontend::semantic_namespace_id root;
+    frontend::identifier<usize> a(1);
+    frontend::identifier<usize> b(2);
+    frontend::semantic_namespace_id outer = @scopes.intern(root, a) ?? {
+        case frontend::semantic_namespace_id value: yield value;
+        default: raise assert_failure();
+    };
+    frontend::semantic_namespace_id inner = @scopes.intern(outer, b) ?? {
+        case frontend::semantic_namespace_id value: yield value;
+        default: raise assert_failure();
+    };
+    frontend::semantic_namespace_id reopened = @scopes.intern(root, a) ?? {
+        case frontend::semantic_namespace_id value: yield value;
+        default: raise assert_failure();
+    };
+    frontend::semantic_namespace_id sibling = @scopes.intern(root, b) ?? {
+        case frontend::semantic_namespace_id value: yield value;
+        default: raise assert_failure();
+    };
+    exec assert(outer.valid() && inner.valid() && sibling.valid());
+    exec assert(reopened == outer && inner != sibling && scopes.size() == 3);
+    exec assert(scopes.parent(outer) == root && scopes.parent(inner) == outer);
+    exec assert(scopes.find(root, b) == sibling && scopes.find(outer, b) == inner);
+    exec assert(!scopes.find(inner, a).valid());
+}
+
+
+#[ "test" ]
+fn namespace_resolution() -> void ! assert_failure {
+    std::string source = read_source("fixtures/namespaces.cb") ?? {
+        case std::string value: yield $value;
+        default: raise assert_failure();
+    };
+    frontend::checked_program program = frontend::check_executable(source) ?? {
+        case frontend::checked_program value: yield $value;
+        default: raise assert_failure();
+    };
+    exec assert(program.namespace_count() == 5 && program.function_count() == 9);
+    exec assert(program.entry().value() == 9);
+    exec assert(program.function_data()[5].scope == program.function_data()[6].scope
+        && program.function_data()[6].scope == program.function_data()[7].scope);
+    exec assert(program.function_data()[2].scope != program.function_data()[4].scope);
+    exec assert(rejected("namespace a { namespace b { fn value() -> i32 { return 1; } } namespace c { fn read() -> i32 { return value(); } } } fn main(i32 argc, char** argv) -> i32 { return a::c::read(); }", frontend::semantic_error_kind::unknown_name));
+    exec assert(rejected("namespace a { fn value() -> i32 { return 1; } namespace b { fn value(i32 x) -> i32 { return x; } fn read() -> i32 { return value(); } } } fn main(i32 argc, char** argv) -> i32 { return a::b::read(); }", frontend::semantic_error_kind::wrong_argument_count));
+    exec assert(rejected("namespace a { fn value() {} } namespace a { fn value() {} } fn main(i32 argc, char** argv) -> i32 { return 0; }", frontend::semantic_error_kind::duplicate_definition));
+    exec assert(rejected("namespace a { fn main() -> i32 { return 0; } }", frontend::semantic_error_kind::invalid_entry));
+    exec assert(accepted("namespace a { fn main() -> i32 { return 1; } } fn main(i32 argc, char** argv) -> i32 { return a::main(); }"));
 }
 
 #[ "test" ]

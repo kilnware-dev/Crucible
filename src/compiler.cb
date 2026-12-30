@@ -12,6 +12,7 @@ include "frontend/parser/expression.cb";
 include "frontend/parser/statement.cb";
 include "frontend/parser/declaration.cb";
 include "frontend/parser/main.cb";
+include "frontend/semantic/namespace.cb";
 include "frontend/semantic/program.cb";
 include "frontend/semantic/types.cb";
 include "frontend/semantic/context.cb";

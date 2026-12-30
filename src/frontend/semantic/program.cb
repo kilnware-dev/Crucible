@@ -2,6 +2,7 @@ import <std::vector>;
 import <std::error>;
 import "frontend/parser/syntax.cb";
 import "frontend/shared/identifier.cb";
+import "frontend/semantic/namespace.cb";
 
 namespace frontend {
     // The width and signedness are semantic identity, not promotion ranks.
@@ -89,6 +90,7 @@ namespace frontend {
         // Name symbols belong to the owning parsed source, independently of
         // the one-based function IDs.
         identifier<usize> name_symbol;
+        semantic_namespace_id scope;
         syntax_node_id declaration;
         syntax_node_id body;
         usize first_parameter;
@@ -98,13 +100,14 @@ namespace frontend {
 
         fn function_semantics(
             identifier<usize> name_symbol,
+            semantic_namespace_id scope,
             syntax_node_id declaration,
             syntax_node_id body,
             usize first_parameter,
             usize parameter_count,
             semantic_type result,
             bool exported
-        ) : this.name_symbol = name_symbol, this.declaration = declaration,
+        ) : this.name_symbol = name_symbol, this.scope = scope, this.declaration = declaration,
             this.body = body, this.first_parameter = first_parameter,
             this.parameter_count = parameter_count, this.result = result, this.exported = exported {}
     }
@@ -194,6 +197,13 @@ namespace frontend {
 
         fn syntax(this) -> parsed_source& { return this.source; }
         fn annotation_data(this) -> node_semantics* { return this.annotations.data(); }
+        fn namespace_count(this) -> usize { return this.namespaces.size(); }
+        fn lookup_namespace(this, semantic_namespace_id parent, identifier<usize> name) -> semantic_namespace_id {
+            return this.namespaces.find(parent, name);
+        }
+        fn enclosing_namespace(this, semantic_namespace_id scope) -> semantic_namespace_id {
+            return this.namespaces.parent(scope);
+        }
         fn function_data(this) -> function_semantics* { return this.functions.data(); }
         fn function_count(this) -> usize { return this.functions.size(); }
         fn parameter_data(this) -> parameter_semantics* { return this.parameters.data(); }
@@ -226,6 +236,11 @@ namespace frontend {
             return @this.parameters.push_back($parameter);
         }
 
+        fn intern_namespace(mut this, semantic_namespace_id parent, identifier<usize> name)
+            -> semantic_namespace_id | std::allocation_failure | std::overflow {
+            return @this.namespaces.intern(parent, name);
+        }
+
         fn add_function(mut this, function_semantics function)
             -> semantic_function_id | std::allocation_failure | std::overflow {
             @this.functions.push_back($function) ?? void;
@@ -243,6 +258,7 @@ namespace frontend {
       private:
         parsed_source source;
         std::vector<node_semantics> annotations;
+        namespace_registry namespaces;
         std::vector<function_semantics> functions;
         std::vector<parameter_semantics> parameters;
         std::vector<binding_semantics> bindings;

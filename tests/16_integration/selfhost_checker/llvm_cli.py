@@ -38,6 +38,20 @@ with tempfile.TemporaryDirectory() as directory:
         actual = subprocess.run([native, *arguments], cwd=root, capture_output=True, timeout=10)
         assert (actual.returncode, actual.stdout, actual.stderr) == (expected, b"", b""), actual
 
+    # Reopened namespace blocks and out-of-line qualified definitions share
+    # stable function IDs; LLVM receives one real definition for each body.
+    (root / "namespaces.cb").write_bytes((fixtures / "namespaces.cb").read_bytes())
+    scoped = invoke("namespaces.cb", "--emit-llvm", cwd=root)
+    assert scoped.returncode == 0 and not scoped.stderr and scoped.stdout.count(b"define ") == 9, scoped
+    (root / "namespaces.ll").write_bytes(scoped.stdout)
+    subprocess.run(["llvm-as", "namespaces.ll", "-o", "namespaces.bc"], cwd=root, check=True, timeout=30)
+    subprocess.run(["opt", "-passes=verify", "-disable-output", "namespaces.bc"], cwd=root, check=True, timeout=30)
+    subprocess.run(["llc", "-filetype=obj", "-relocation-model=pic", "namespaces.bc", "-o", "namespaces.o"],
+                   cwd=root, check=True, timeout=30)
+    subprocess.run([os.environ.get("CC", "cc"), "namespaces.o", "-o", "namespaces"], cwd=root, check=True, timeout=30)
+    outcome = subprocess.run([root / "namespaces"], cwd=root, capture_output=True, timeout=10)
+    assert (outcome.returncode, outcome.stdout, outcome.stderr) == (42, b"", b""), outcome
+
     # Frontend failure must not emit anything to stdout; preserve the exact
     # diagnostic from --check instead of passing malformed text to LLVM.
     (root / "mismatch.cb").write_bytes((fixtures / "type_mismatch.cb").read_bytes())
