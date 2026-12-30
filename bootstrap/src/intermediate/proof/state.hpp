@@ -72,6 +72,8 @@ struct Region {
     Nullness nullness{Nullness::Unknown};
     std::optional<usize> parameter;
     Id owner_frame{};
+    Id parent{}; // semantic field subregion; never an inferred byte layout
+    std::map<usize,Id> fields;
     Interval extent{0, std::numeric_limits<i64>::max(), true, false};
     Id extent_symbol{};
     Type object_type;
@@ -86,6 +88,7 @@ struct Region {
     // initialization. External address origins carry no automatic access.
     bool declared_bytes{};
     bool discarded_range{};
+    SourceSpan invalidating_call{};
     SourceSpan construction_origin{}; // first explicit byte-lifetime obligation
     bool foreign_consumed{};
     std::map<i64, Type> objects;

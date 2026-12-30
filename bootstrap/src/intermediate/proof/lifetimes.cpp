@@ -149,6 +149,24 @@ std::vector<Outcome> Engine::opaque_call(const Function& fn, State state, const 
     for (const auto& [id,region]:state.regions)
         if (region.kind==RegionKind::Resource && region.alive==Liveness::Live && !region.discarded_range)
             fail(span,"opaque foreign call cannot prove preservation of an existing owned resource");
+    // A native call cannot end an already established Cinnabar object
+    // lifetime: doing so violates the accessible-storage semantic boundary.
+    // It may change bytes. Preserve initialization only for byte objects
+    // (every bit pattern represents a byte), not values or typed provenance.
+    const auto forget_external_values=[&] {
+        for (auto& [id,region]:state.regions) if (region.kind==RegionKind::External && region.alive==Liveness::Live) {
+            for (auto it=region.cells.begin();it!=region.cells.end();) {
+                if (!byte_type(it->second.type)) { it=region.cells.erase(it); continue; }
+                Value value; value.type=it->second.type; value.range=numeric_type_range(value.type);
+                it->second.value=state.remember(value); ++it;
+            }
+            for (auto it=region.symbolic_cells.begin();it!=region.symbolic_cells.end();) {
+                if (!byte_type(it->second.type)) { it=region.symbolic_cells.erase(it); continue; }
+                Value value; value.type=it->second.type; value.range=numeric_type_range(value.type);
+                it->second.value=state.remember(value); ++it;
+            }
+        }
+    };
     if (fn.return_type.pointer_depth) {
         for (const auto& arg:args)
             if (arg.type.pointer_depth && arg.address.kind != AddressKind::Null) unsupported();
@@ -156,9 +174,7 @@ std::vector<Outcome> Engine::opaque_call(const Function& fn, State state, const 
         // obligation. Other bytes may have changed, so forget value evidence
         // while retaining the logical lifetime and its debt. Releasing
         // occupied backing without ending the objects is semantic UB.
-        for (auto& [id,region]:state.regions) if (region.kind==RegionKind::External && region.alive==Liveness::Live) {
-            region.cells.clear(); region.symbolic_cells.clear(); region.initialized_all=false;
-        }
+        forget_external_values();
         const auto id=state.fresh(); Region region; region.kind=RegionKind::External; region.owner_frame=caller_frame;
         state.regions.emplace(id,std::move(region));
         Value result; result.type=fn.return_type; result.address={AddressKind::Region,id,{0,0}};
@@ -176,9 +192,7 @@ std::vector<Outcome> Engine::opaque_call(const Function& fn, State state, const 
             region.foreign_consumed=true; handoff=true;
         }
         if (!handoff) unsupported();
-        for (auto& [id,region]:state.regions) if (region.kind==RegionKind::External && region.alive==Liveness::Live) {
-            region.cells.clear(); region.symbolic_cells.clear(); region.initialized_all=false;
-        }
+        forget_external_values();
         state.effects.push_back("opaque foreign handoff of ended byte lifetime range");
         return {{std::move(state),{}}};
     }

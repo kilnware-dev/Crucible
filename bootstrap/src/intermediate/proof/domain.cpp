@@ -35,6 +35,32 @@ bool Engine::scalar(Type type) const {
     const auto* cls = program.find(type.class_type);
     return cls && !cls->array_element.class_type && size(type).has_value();
 }
+// Only ordinary, non-overlapping scalar-field records are currently modeled.
+// No union, virtual layout, inheritance, aggregate copy or byte reinterpretation.
+bool Engine::record(Type type) const {
+    if (type.pointer_depth) return false;
+    const auto* cls=program.find(type.class_type);
+    return cls && cls->layout_complete && !cls->incomplete && !cls->untagged_union &&
+        !cls->result_type && !cls->function_signature && !cls->scoped_enum && !cls->unscoped_enum &&
+        cls->declaration.index && !cls->array_element.class_type &&
+        !cls->initializer_list_element.class_type && cls->virtual_slots.empty() &&
+        cls->builtin_type==K::none && std::all_of(cls->fields.begin(),cls->fields.end(),
+            [&](const auto& field){return !field.base && !field.type.reference_access && scalar(field.type);});
+}
+bool Engine::contextual(const Function& fn) const {
+    return std::any_of(fn.parameters.begin(),fn.parameters.end(),[&](const auto& parameter){
+        auto type=parameter.type;
+        if (!type.pointer_depth) return false;
+        type.remove_pointers(); type.reference_access=0;
+        return record(type);
+    });
+}
+void Engine::end_stack(State& state,Id id) {
+    auto& region=state.regions.at(id);
+    for (const auto& [index,field]:region.fields) end_stack(state,field);
+    region.alive=Liveness::Dead;
+    region.cells.clear(); region.symbolic_cells.clear();
+}
 bool Engine::byte_type(Type type) const {
     return !type.pointer_depth && (builtin(type) == K::kw_u08 || builtin(type) == K::kw_i08 || builtin(type) == K::kw_char);
 }
@@ -95,6 +121,16 @@ std::string Engine::describe(const State& state, const Value& value) const {
 }
 
 void Engine::access(State& state, const Value& pointer, Type type, bool write, SourceSpan span) {
+    if (record(type)) {
+        if (pointer.address.kind!=AddressKind::Region || pointer.address.offset_symbol ||
+            !pointer.address.offset.exact() || pointer.address.offset.low!=0)
+            fail(span,"class access requires its designated live object");
+        const auto& region=state.regions.at(pointer.address.region);
+        if (region.kind!=RegionKind::Stack || region.alive!=Liveness::Live ||
+            !same_object_type(region.object_type,type))
+            fail(span,"class access requires its designated live object");
+        return;
+    }
     const auto width = size(type);
     if (!width || !scalar(type)) fail(span, "memory access has no supported object-lifetime proof");
     if (pointer.address.kind != AddressKind::Region)
@@ -106,8 +142,13 @@ void Engine::access(State& state, const Value& pointer, Type type, bool write, S
         state.infer_requirements && pointer.address.offset_symbol && *width==1 && offset.low_known && offset.low>=0;
     if ((!offset.bounded() || offset.low < 0 || !end) && !infer_symbolic && !covered(state,region,pointer.address,*width))
         fail(span, "memory access range is not proven to be in bounds");
-    if (region.alive == Liveness::Dead || region.discarded_range)
-        fail(span, "memory access uses an invalidated lifetime: " + describe_region(state, pointer.address.region));
+    if (region.alive == Liveness::Dead || region.discarded_range) {
+        try { fail(span, "memory access uses an invalidated lifetime: " + describe_region(state, pointer.address.region)); }
+        catch (Failure& failure) {
+            if (region.invalidating_call.file) failure.error.add_label(region.invalidating_call,"lifetime invalidated by this call");
+            throw;
+        }
+    }
     if (region.nullness == Nullness::Null && region.kind == RegionKind::Parameter)
         fail(span, "memory access on a path proven to contain a null pointer with no live region");
     if (region.kind == RegionKind::Parameter && !region.declared_bytes) {

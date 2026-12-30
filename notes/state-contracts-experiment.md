@@ -178,3 +178,35 @@ lifetime transitions; region-based access/interference summaries with reusable
 function-granular evidence; and CBI contracts whose validity is bound to the
 actual foreign or Cinnabar implementation. General user-defined states should
 use that same checked vocabulary, not compiler special cases.
+
+## Ordinary class receiver state and reallocation
+
+The executable-only class slice now tracks ordinary non-overlapping classes
+with scalar fields. A field has its own identity within a live parent;
+constructor stores, member loads, writes, and references use that identity.
+Ending the parent's stack lifetime also ends its field regions. No spelling
+of a class, member, or container is special to the verifier.
+
+Private functions with ordinary class-address parameters are interpreted in
+their checked executable call contexts rather than supplied an invented
+initialized receiver. Unreached bodies are explicitly reported as such, not
+independently proved; externally callable and address-taken functions still
+need standalone contracts. This is bounded path interpretation, not a
+general inferred inductive class summary. Inheritance, unions, aggregate
+copy/move, arbitrary class placement, virtual dispatch, unbounded loops,
+and concurrency remain outside this slice.
+
+A live byte range stored in a surviving field transfers its destruction
+obligation toward the owning caller. Discard invalidates all aliases to that
+range. Native allocation/release is still the explicit physical-storage UB
+boundary: preserving live Cinnabar bytes does not imply preserving their
+numerical values across an opaque call. The byte lifetime and initialized
+state remain; numerical values are forgotten. No allocator name is special.
+
+See examples/construction-proof/vector/main.cb: reserving two slots, taking
+a reference to the first element, and pushing another preserves the reference.
+Reserving one instead forces relocation and rejects the later use, labeling
+the mutating call. Taking a fresh reference, a no-op reserve, and an explicit
+runtime size-versus-capacity check before push also verify. The regression
+suite checks initialized reads, out-of-bounds calls, forgotten destruction,
+and references to distinct fields and ended parent lifetimes.

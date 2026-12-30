@@ -109,11 +109,22 @@ void Engine::leave_frame(State& state, Id frame, Id caller, const Value& result,
         if (region.owner_frame != frame) continue;
         if (region.kind == RegionKind::Stack) {
             if (!terminated && (region.declared_bytes || !region.objects.empty())) undestroyed(span,state,id,"scope exit leaves a placement-constructed object alive");
-            region.alive = Liveness::Dead;
-            region.cells.clear();
+            end_stack(state,id);
         } else if (region.kind == RegionKind::External && !terminated) {
-            const bool transfer = transferred->address.kind==AddressKind::Region && transferred->address.region==id &&
-                transferred->address.offset.exact() && transferred->address.offset.low==0 && !transferred->address.offset_symbol;
+            const auto denotes_base=[&](const Value& value) {
+                return value.address.kind==AddressKind::Region && value.address.region==id &&
+                    value.address.offset.exact() && value.address.offset.low==0 && !value.address.offset_symbol;
+            };
+            // A live pointer stored in an enclosing object's field transports
+            // the destruction debt to its owner; merely storing into a local
+            // about to die cannot discharge it.
+            bool transfer=denotes_base(*transferred);
+            if (!transfer && caller) for (const auto& [other_id,other]:state.regions) {
+                if (other.kind!=RegionKind::Stack || other.owner_frame==frame ||
+                    other.alive!=Liveness::Live || !other.parent) continue;
+                for (const auto& [offset,cell]:other.cells)
+                    if (denotes_base(cell.value)) transfer=true;
+            }
             if (transfer) {
                 region.owner_frame=caller;
                 if (region.declared_bytes) state.effects.push_back("transfer constructed byte lifetime obligation of " + describe_region(state,id));
@@ -144,6 +155,7 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
     if (std::find(call_stack.begin(),call_stack.end(),fn.id) != call_stack.end())
         fail(call_span,"recursive function requires a converged recursive state summary");
     if (fn.blocks.empty() || args.size() != fn.parameters.size()) fail(call_span,"function body or parameter contract is incomplete");
+    if (contextual(fn)) contextual_calls.insert(fn.id.index());
     call_stack.push_back(fn.id);
     struct Pop { std::vector<Function::ID>& stack; ~Pop(){stack.pop_back();} } pop{call_stack};
     Frame frame;
@@ -174,7 +186,17 @@ std::vector<Outcome> Engine::call(const Function& fn, State state, const std::ve
     // The local semantic body is the executable transition relation for now.
     // Summaries expose its requirements and effects; a future fixed-point
     // summary cache can replace this bounded instantiation, not weaken it.
-    try { return invoke(fn,std::move(state),args,caller,span); }
+    try {
+        std::set<Id> live;
+        for (const auto& [id,region]:state.regions)
+            if (region.alive==Liveness::Live && !region.discarded_range) live.insert(id);
+        auto results=invoke(fn,std::move(state),args,caller,span);
+        for (auto& result:results) for (auto id:live) {
+            auto& region=result.state.regions.at(id);
+            if (region.alive==Liveness::Dead || region.discarded_range) region.invalidating_call=span;
+        }
+        return results;
+    }
     catch (Failure& failure) {
         // Preserve the actual unwind, innermost call first. Reanchor only
         // after independently checking which operation was an inferred
@@ -204,8 +226,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 if (region.kind != RegionKind::Stack || region.owner_frame != frame.id)
                     fail(fn.span,"scope cleanup is not a local storage endpoint");
                 if (region.declared_bytes || !region.objects.empty()) undestroyed(fn.span,state,address.address.region,"storage scope ends with a placement-constructed object still alive");
-                region.alive = Liveness::Dead;
-                region.cells.clear();
+                end_stack(state,address.address.region);
             }
             for (const auto& event : fn.lifetime_transitions)
                 if (event.block == block_id && event.before_instruction == index)
@@ -298,6 +319,10 @@ Verification Engine::run() {
     }
     std::vector<Failure> pending;
     std::map<usize,std::vector<State::RequirementOrigin>> verified_requirements;
+    std::set<usize> address_taken;
+    for (const auto& function:program.functions)
+        for (const auto& block:function.blocks) for (const auto& ins:block.instructions)
+            if (ins.kind==I::Kind::FunctionAddress && ins.callee) address_taken.insert(ins.callee.index());
     for (const auto& fn : program.functions) {
         if (!fn.id || fn.external || fn.blocks.empty()) continue;
         if (stop.stop_requested()) { output.cancelled=true; break; }
@@ -308,6 +333,17 @@ Verification Engine::run() {
             if (ins.callee) if (const auto* callee=program.find(ins.callee))
                 dependencies.insert(std::string(identifiers.find(callee->name)));
         entry["dependencies"]=dependencies;
+        // A private class receiver has no arbitrary initialized layout to
+        // assume. In an executable, instantiate its real transition graph
+        // at every interpreted call instead. Exported/native/library entry
+        // points still need an independent proof and cannot use this rule.
+        if (contextual(fn) && !fn.exported && !fn.native_extern &&
+            !fn.program_lifetime_helper && !address_taken.contains(fn.id.index()) &&
+            program.library_name.empty() && identifiers.find(fn.name)!="main") {
+            entry["status"]="requires_concrete_receiver";
+            summaries.push_back(std::move(entry));
+            continue;
+        }
         try {
             State state;
             std::vector<Value> arguments;
@@ -349,16 +385,21 @@ Verification Engine::run() {
         for (const auto& call:failure.calls) {
             if (same_span(call.call,diagnostic.span())) continue;
             auto verified=verified_requirements.find(call.callee.index());
-            if (verified==verified_requirements.end()) continue;
-            const auto origin=std::find_if(verified->second.begin(),verified->second.end(),[&](const auto& item) {
-                return same_span(item.span,diagnostic.span());
-            });
-            if (origin==verified->second.end()) continue;
             const auto* callee=program.find(call.callee);
+            std::string requirement;
+            if (verified!=verified_requirements.end()) {
+                const auto origin=std::find_if(verified->second.begin(),verified->second.end(),[&](const auto& item) {
+                    return same_span(item.span,diagnostic.span());
+                });
+                if (origin!=verified->second.end()) requirement=origin->message;
+            }
+            if (requirement.empty() && callee && contextual(*callee))
+                requirement="receiver and arguments must establish this operation's state";
+            if (requirement.empty()) continue;
             core::Error at_call{core::ErrorCode::StateProofFailed,call.call,
                 "call to " + std::string(identifiers.find(callee->name)) +
                 " does not satisfy inferred requirement: " + diagnostic.message()};
-            at_call.add_label(diagnostic.span(),"requirement originates here: " + origin->message);
+            at_call.add_label(diagnostic.span(),"requirement originates here: " + requirement);
             for (const auto& label:diagnostic.labels()) at_call.add_label(label.span,label.message,label.style);
             for (const auto& note:diagnostic.notes()) at_call.add_note(note);
             for (const auto& help:diagnostic.help()) at_call.add_help(help);
@@ -374,6 +415,10 @@ Verification Engine::run() {
             });
         })) output.diagnostics.push_back(std::move(diagnostic));
     }
+    for (auto& entry:summaries) if (entry["status"]=="requires_concrete_receiver") {
+        const auto id=entry["id"].get<usize>()-1;
+        entry["status"]=contextual_calls.contains(id) ? "checked_in_call_contexts" : "not_reached";
+    }
     Json trusted=Json::array();
     for (const auto& [id,p]:primitives) {
         const auto* fn=program.find(Function::ID{static_cast<u32>(id+1)});
@@ -382,7 +427,7 @@ Verification Engine::run() {
             {"family",p.family},{"location",fn ? location(fn->span) : Json{}}});
     }
     Json root{{"version",1},{"trustedPrimitives",std::move(trusted)},{"status",output.cancelled?"cancelled":output.diagnostics.empty()?"proved":"unproved"},
-        {"scope","experimental scalar and pointer state contracts; explicit placement is an accessible-storage UB boundary"},
+        {"scope","experimental scalar, pointer and ordinary scalar-field record state contracts; class calls checked in executable contexts; explicit placement is an accessible-storage UB boundary"},
         {"functions",std::move(summaries)},{"points",std::move(points)}};
     output.report=root.dump(-1,' ',false,Json::error_handler_t::replace);
     // Never return a truncated JSON statement as if it were a proof.

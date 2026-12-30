@@ -59,7 +59,7 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
         auto width=size(ins.operand_type);
         const auto* cls=program.find(ins.operand_type.class_type);
         const bool sum=cls && !ins.operand_type.pointer_depth && cls->result_type;
-        if (!width && !sum) fail(ins.span,"storage allocation for this object type lacks a lifetime model");
+        if (!width && !sum && !record(ins.operand_type)) fail(ins.span,"storage allocation for this object type lacks a lifetime model");
         const auto id=state.fresh();
         Region region;
         region.kind=RegionKind::Stack; region.alive=Liveness::Live;
@@ -158,6 +158,25 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
             Value index;
             index.range=Interval::constant(static_cast<i64>(ins.field_index));
             put(offset(state,element,arg(0),index)); return;
+        }
+        if (record(ins.operand_type)) {
+            auto pointer=arg(0);
+            access(state,pointer,ins.operand_type,false,ins.span);
+            if (ins.field_index>=cls->fields.size()) fail(ins.span,"field index is not part of this class");
+            auto& parent=state.regions.at(pointer.address.region);
+            auto it=parent.fields.find(ins.field_index);
+            if (it==parent.fields.end()) {
+                const auto type=cls->fields.at(ins.field_index).type;
+                const auto id=state.fresh();
+                Region field; field.kind=RegionKind::Stack; field.alive=Liveness::Live;
+                field.nullness=Nullness::NonNull; field.parent=pointer.address.region;
+                field.owner_frame=parent.owner_frame; field.object_type=type;
+                field.extent=Interval::constant(*size(type));
+                state.regions.emplace(id,std::move(field));
+                it=parent.fields.emplace(ins.field_index,id).first;
+            }
+            out.address={AddressKind::Region,it->second,{0,0}};
+            put(state.remember(out)); return;
         }
         fail(ins.span,"general field addresses require a proved parent object lifetime and layout");
     }
