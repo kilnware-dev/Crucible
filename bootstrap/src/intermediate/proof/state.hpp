@@ -198,7 +198,7 @@ struct PreservationSnapshot {
     std::map<usize,Id> global_slots;
     std::vector<State::GlobalCleanup> global_cleanup;
     std::map<Id,Id> pending_lifetimes;
-    Id excluded{};
+    Id excluded{}, diagnostic{};
 };
 struct Frame {
     Id id{};

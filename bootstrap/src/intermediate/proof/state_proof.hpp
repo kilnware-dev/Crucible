@@ -29,11 +29,20 @@ struct HarnessBoundary {
     SourceSpan span;
 };
 
+// Issued only by native test-runner generation after validating its private
+// reporting ABI. The slot is its synthetic diagnostic-state storage; neither
+// arbitrary native declarations nor user state attributes can grant this effect.
+struct TestDiagnosticProjection {
+    std::set<usize> reporters;
+    std::optional<usize> slot;
+};
+
 // Experimental, fail-closed proof profile. No codegen instructions or
 // runtime checks are added. Unsupported operations are diagnosed.
 Verification verify(const Program& program, const frontend::SourceFileTable& sources,
                     const IdentifierTable& identifiers, const ObjectLayouts& layouts, std::stop_token stop = {}, bool static_contracts = false, Function::ID test_entry = {},
                     const std::set<usize>& preserving_tests = {},
-                    const std::vector<HarnessBoundary>& harness_boundaries = {});
+                    const std::vector<HarnessBoundary>& harness_boundaries = {},
+                    const TestDiagnosticProjection& test_diagnostics = {});
 
 } // namespace intermediate::proof

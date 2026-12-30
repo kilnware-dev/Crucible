@@ -52,6 +52,7 @@ core::Result<void> install_test_entry(intermediate::Program& program,
     intermediate::Function::ID application, const std::vector<NativeTest>& tests,
     const frontend::SourceFileTable& sources, IdentifierTable& identifiers, bool library = false,
     std::string_view library_symbol = library_test_entry, bool selective = false, bool proof_only = false,
-    std::vector<intermediate::proof::HarnessBoundary>* proof_boundaries = nullptr);
+    std::vector<intermediate::proof::HarnessBoundary>* proof_boundaries = nullptr,
+    intermediate::proof::TestDiagnosticProjection* proof_diagnostics = nullptr);
 
 } // namespace driver

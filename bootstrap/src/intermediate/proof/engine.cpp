@@ -471,6 +471,10 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
     Id caller_frame, SourceSpan call_span) {
     budget(call_span);
     if (fn.external) {
+        // This declaration is bound to the compiler-generated test reporter,
+        // never to an imported/user-provided state transition.
+        if (test_diagnostics.reporters.contains(fn.id.index()))
+            return report_test_diagnostic(fn,std::move(state),args,call_span);
         if (auto contract=program.imported_record_contracts.find(fn.native_symbol);contract!=program.imported_record_contracts.end())
             return imported_record_call(fn,contract->second,std::move(state),args,caller_frame,call_span);
         if (auto contract=program.imported_byte_contracts.find(fn.native_symbol);contract!=program.imported_byte_contracts.end())
@@ -940,10 +944,13 @@ std::optional<Engine::Json> Engine::preservation_region(const State& state, cons
 PreservationSnapshot Engine::capture_preservation(const State& state, Id excluded) const {
     PreservationSnapshot snapshot;
     snapshot.excluded=excluded;
+    if (test_diagnostics.slot)
+        if (auto found=state.global_slots.find(*test_diagnostics.slot);found!=state.global_slots.end())
+            snapshot.diagnostic=found->second;
     snapshot.global_slots=state.global_slots;
     snapshot.global_cleanup=state.global_cleanup;
     snapshot.pending_lifetimes=state.pending_relinquish;
-    for (const auto& [id,region]:state.regions) if (region.alive==Liveness::Live && id!=excluded) {
+    for (const auto& [id,region]:state.regions) if (region.alive==Liveness::Live && id!=excluded && id!=snapshot.diagnostic) {
         auto precise=preservation_region(state,region);
         snapshot.witnesses.emplace(id,precise ? std::optional<std::string>(precise->dump()) : std::nullopt);
     }
@@ -968,7 +975,7 @@ void Engine::check_preservation(State& after, const PreservationSnapshot& before
             before.global_cleanup[i].function!=after.global_cleanup[i].function)
             fail(span,"shared harness test changes the incoming cleanup obligations");
     for (const auto& [id,region]:after.regions)
-        if (region.alive==Liveness::Live && id!=before.excluded && !before.witnesses.contains(id) && region.kind!=RegionKind::Literal)
+        if (region.alive==Liveness::Live && id!=before.excluded && id!=before.diagnostic && !before.witnesses.contains(id) && region.kind!=RegionKind::Literal)
             fail(span,"shared harness test leaves a new externally live object or resource");
     after.effects.push_back("shared harness test restores precise incoming values and lifetime identities");
 }
@@ -1382,6 +1389,7 @@ Verification Engine::run() {
     std::vector<Failure> pending;
     std::map<usize,std::vector<State::RequirementOrigin>> verified_requirements;
     std::set<usize> address_taken, global_dependent;
+    auto diagnostic_dependent=test_diagnostics.reporters;
     // The static-library proof flag is available before the producer's
     // library identity is published to the native/CBI lowering.
     const bool library=static_contracts || !program.library_name.empty();
@@ -1405,6 +1413,16 @@ Verification Engine::run() {
             for (const auto& block:function.blocks) for (const auto& ins:block.instructions)
                 if (ins.callee && global_dependent.contains(ins.callee.index()))
                     changed|=global_dependent.insert(function.id.index()).second;
+        }
+    }
+    changed=true;
+    while (changed) {
+        changed=false;
+        for (const auto& function:program.functions) {
+            if (diagnostic_dependent.contains(function.id.index())) continue;
+            for (const auto& block:function.blocks) for (const auto& ins:block.instructions)
+                if (ins.callee && diagnostic_dependent.contains(ins.callee.index()))
+                    changed|=diagnostic_dependent.insert(function.id.index()).second;
         }
     }
     // A library's startup is an actual once-only transition, not an
@@ -1526,8 +1544,17 @@ Verification Engine::run() {
         // assume. In an executable, instantiate its real transition graph
         // at every interpreted call instead. Exported/native/library entry
         // points still need an independent proof and cannot use this rule.
-        if (fn.id != test_entry && (contextual(fn) || global_dependent.contains(fn.id.index())) && !fn.exported && !fn.native_extern &&
-            !address_taken.contains(fn.id.index()) && executable && identifiers.find(fn.name)!="main") {
+        // The compiler-owned reporter requires a live test step. On an
+        // executable's Cinnabar call graph, even a source-level exported
+        // declaration can be instantiated in its actual calling context.
+        // Foreign/native entry points or exported library boundaries never
+        // acquire this permission by annotation or contextual skipping.
+        const bool test_contextual=test_entry && diagnostic_dependent.contains(fn.id.index()) &&
+            !fn.native_extern && fn.function_abi.empty() && fn.native_symbol.empty() &&
+            !fn.program_lifetime_helper && (executable || !fn.exported);
+        if (fn.id != test_entry && (test_contextual || ((contextual(fn) || global_dependent.contains(fn.id.index())) &&
+            !fn.exported && !fn.native_extern && executable)) &&
+            !address_taken.contains(fn.id.index()) && identifiers.find(fn.name)!="main") {
             entry["status"]="requires_execution_context";
             summaries.push_back(std::move(entry));
             continue;
@@ -1551,7 +1578,7 @@ Verification Engine::run() {
             // The initializer proof is local to this library. Imported
             // CBI operations must not silently acquire a global dependency.
             const bool independent_global=fn.id != test_entry && library && global_dependent.contains(fn.id.index());
-            const bool inferred_byte=!independent_global && byte_wrapper(fn);
+            const bool inferred_byte=!independent_global && !diagnostic_dependent.contains(fn.id.index()) && byte_wrapper(fn);
             // Ordinary Cinnabar static-library record entry points may infer
             // requirements from their bodies just like source-local functions.
             // Proof-enabled consumers must then discharge an exported state
@@ -1596,9 +1623,9 @@ Verification Engine::run() {
                 if (!contract) fail(fn.span,"cannot export a complete inferred byte-operation contract for this function");
                 output.byte_contracts.emplace(fn.id.index(),std::move(*contract));
             }
-            if (!independent_global)
+            if (!independent_global && !diagnostic_dependent.contains(fn.id.index()))
                 if (auto contract=infer_scalar_contract(fn,arguments,results)) output.scalar_contracts.emplace(fn.id.index(),std::move(*contract));
-            if (static_contracts && !independent_global && !inferred_byte && !address_taken.contains(fn.id.index()))
+            if (static_contracts && !independent_global && !inferred_byte && !address_taken.contains(fn.id.index()) && !diagnostic_dependent.contains(fn.id.index()))
                 if (auto contract=infer_record_contract(fn)) {
                     output.record_contracts.emplace(fn.id.index(),std::move(*contract));
                     entry["interfaceState"]="ordered record transition inferred; requires standalone static CBI";
@@ -1692,6 +1719,13 @@ Verification Engine::run() {
     Json root{{"version",1},{"trustedPrimitives",std::move(trusted)},{"status",output.cancelled?"cancelled":output.diagnostics.empty()?"proved":"unproved"},
         {"scope","experimental scalar, pointer and ordinary scalar-field record state contracts; class calls checked in executable contexts; explicit placement is an accessible-storage UB boundary"},
         {"functions",std::move(summaries)},{"points",std::move(points)}};
+    if (!test_diagnostics.reporters.empty()) {
+        auto reporters=Json::array();
+        for (auto index:test_diagnostics.reporters) if (const auto* fn=program.find(Function::ID{static_cast<u32>(index+1)}))
+            reporters.push_back({{"id",index+1},{"function",identifiers.find(fn->name)},{"location",location(fn->span)}});
+        root["testDiagnosticProjection"]={{"reporters",std::move(reporters)},
+            {"scope","active serial test/harness step; bounded C-string reads; compiler-owned diagnostic flag only"}};
+    }
     output.report=root.dump(-1,' ',false,Json::error_handler_t::replace);
     // Never return a truncated JSON statement as if it were a proof.
     if (output.report.size() > 900000)
@@ -1701,8 +1735,8 @@ Verification Engine::run() {
 
 Verification verify(const Program& program, const frontend::SourceFileTable& sources,
                     const IdentifierTable& identifiers, const ObjectLayouts& layouts, std::stop_token stop, bool static_contracts, Function::ID test_entry,
-                    const std::set<usize>& preserving_tests, const std::vector<HarnessBoundary>& boundaries) {
-    return Engine(program,sources,identifiers,layouts,stop,static_contracts,test_entry,preserving_tests,boundaries).run();
+                    const std::set<usize>& preserving_tests, const std::vector<HarnessBoundary>& boundaries, const TestDiagnosticProjection& diagnostics) {
+    return Engine(program,sources,identifiers,layouts,stop,static_contracts,test_entry,preserving_tests,boundaries,diagnostics).run();
 }
 
 } // namespace intermediate::proof
