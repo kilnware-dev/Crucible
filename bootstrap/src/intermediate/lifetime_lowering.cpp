@@ -833,6 +833,17 @@ core::Result<void> ast_lowerer::move_object(FunctionBuild& build, Type type, Val
 core::Result<Value::ID> ast_lowerer::finish_move(FunctionBuild& build, Type type, Value::ID destination, Value::ID source, SourceSpan span, bool placement) {
     auto outcome = move_object_outcome(build, type, destination, source, span);
     if (!outcome) return outcome;
+    if (program.state_proofs && !placement && !*outcome) {
+        // A generated non-failing relocation ends the source only after the
+        // actual destination fields have been initialized. A user-defined
+        // consuming constructor already ends it through its call boundary.
+        auto selected=move_constructor(type,span);
+        if (!selected) return std::unexpected(selected.error());
+        if (!*selected || function(*selected).defaulted)
+            build.function.lifetime_ends.push_back({build.current_block,
+                build.function.blocks.at(build.current_block.index()).instructions.size(),source,span,
+                Function::LifetimeEnd::Kind::Discard});
+    }
     if (*outcome) {
         auto finished = finish_call(build, *outcome, build.value_types.at(*outcome), builtin_type(frontend::Token::Kind::kw_void),
             span, build.failure_storage.contains(destination) ? destination : Value::ID{});

@@ -194,7 +194,7 @@ core::Result<Value::ID> ast_lowerer::lower_class_constructor_call(FunctionBuild&
                 call.mutable_receiver = true;
                 return lower_member_call(build, call, span, object_type, address, object_type, false);
             }
-            auto source = relocate_location(build, argument->expression);
+            auto source = relocate_location(build, argument->expression, false, true);
             if (!source) return std::unexpected(source.error());
             const auto address = allocate_construction_storage(build, object_type, span, true);
             return finish_move(build, object_type, address, source->address, span);
