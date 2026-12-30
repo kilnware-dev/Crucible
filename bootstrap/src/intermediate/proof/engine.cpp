@@ -887,8 +887,8 @@ std::optional<Engine::Json> Engine::preservation_value(const State& state, const
     }
     if (value.integer_bits) result.push_back(Json::array({"integer", *value.integer_bits}));
     else if (value.float_bits) result.push_back(Json::array({"floating", *value.float_bits}));
-    else if (builtin(value.type)!=K::kw_f32 && builtin(value.type)!=K::kw_f64 && state.interval(value).exact())
-        result.push_back(Json::array({"exact",state.interval(value).low}));
+    else if (builtin(value.type)!=K::kw_f32 && builtin(value.type)!=K::kw_f64 && value.range.exact())
+        result.push_back(Json::array({"exact",value.range.low}));
     else if (value.symbol) result.push_back(Json::array({"identity",value.symbol}));
     else return {};
     return result;
