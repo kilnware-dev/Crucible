@@ -269,9 +269,18 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
         thread_access(state,pointer.address.region,write,span);
         // Field pointers do not outlive their complete object. Releases of
         // potentially aliased abstract roots remain caller requirements.
-        for (auto ancestor=state.regions.at(pointer.address.region).parent;ancestor;ancestor=state.regions.at(ancestor).parent) {
+        const auto& designated=state.regions.at(pointer.address.region);
+        for (auto ancestor=designated.parent;ancestor;ancestor=state.regions.at(ancestor).parent) {
             const auto& owner=state.regions.at(ancestor);
-            if (owner.alive==Liveness::Dead || owner.discarded_range) fail(span,"memory access uses an invalidated enclosing lifetime");
+            if ((owner.alive==Liveness::Dead || owner.discarded_range) &&
+                designated.alive!=Liveness::Dead && !designated.discarded_range) {
+                try { fail(span,"memory access uses an invalidated lifetime of the enclosing object"); }
+                catch (Failure& failure) {
+                    if (owner.invalidating_call.file) failure.error.add_label(owner.invalidating_call,"lifetime invalidated by this call");
+                    else if (owner.explicit_end_origin.file) failure.error.add_label(owner.explicit_end_origin,"lifetime ended by this operation");
+                    throw;
+                }
+            }
             if (owner.kind==RegionKind::Parameter) for (auto killed:owner.possible_releases)
                 if (!state.disjoint.contains(pair(ancestor,killed))) {
                     if (!state.infer_requirements) fail(span,"enclosing object may have been invalidated by an aliased release");
