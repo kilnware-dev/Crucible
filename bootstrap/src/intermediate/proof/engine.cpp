@@ -233,7 +233,7 @@ std::optional<ScalarContract> Engine::infer_scalar_contract(const Function& fn,c
         if (!value_type(parameter.type)) return {};
         contract.parameters.push_back(builtin(parameter.type));
     }
-    for (const auto& event:fn.lifetime_ends) if (event.kind!=Function::LifetimeEnd::Kind::Scope) return {};
+    for (const auto& event:fn.lifetime_ends) if (event.kind!=Function::LifetimeEnd::Kind::Scope && event.kind!=Function::LifetimeEnd::Kind::ConditionalScope) return {};
     for (const auto& block:fn.blocks) for (const auto& ins:block.instructions) {
         switch (ins.kind) {
         case I::Kind::Integer:case I::Kind::Boolean:case I::Kind::Parameter:case I::Kind::ZeroInitialize:
@@ -324,7 +324,7 @@ bool Engine::byte_wrapper(const Function& fn) const {
         type.remove_pointers();return builtin(type)==K::kw_void;
     };
     for (const auto& parameter:fn.parameters) if (!argument_type(parameter.type)) return false;
-    for (const auto& event:fn.lifetime_ends) if (event.kind!=Function::LifetimeEnd::Kind::Scope) return false;
+    for (const auto& event:fn.lifetime_ends) if (event.kind!=Function::LifetimeEnd::Kind::Scope && event.kind!=Function::LifetimeEnd::Kind::ConditionalScope) return false;
     std::set<usize> locals;
     for (const auto& block:fn.blocks) for (const auto& ins:block.instructions)
         if (ins.kind==I::Kind::Allocate) {
@@ -593,6 +593,23 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 const auto span=event.span.file?event.span:fn.span;
                 if (!event.address || event.kind==End::Unsupported) fail(span,
                     "physical relocation, explicit destruction or placement construction needs an object-lifetime transition proof");
+                if (event.kind==End::ConditionalScope) {
+                    // Only a compiler-materialized trivial temporary uses
+                    // this conditional endpoint. Its allocation can have
+                    // been skipped, or its previous loop iteration already
+                    // ended. Never kill a live object at allocation reentry.
+                    const auto previous=frame.values.find(event.address.index());
+                    if (previous==frame.values.end()) continue;
+                    const auto& address=previous->second.address;
+                    if (address.kind!=AddressKind::Region || address.sum_member || address.offset_symbol ||
+                        !address.offset.exact() || address.offset.low!=0)
+                        fail(span,"temporary cleanup lacks complete-object storage provenance");
+                    const auto& temporary=state.regions.at(address.region);
+                    if (temporary.kind!=RegionKind::Stack || temporary.storage_frame!=frame.id ||
+                        temporary.parent || temporary.backing || !scalar(temporary.object_type))
+                        fail(span,"conditional temporary cleanup requires its own trivial stack storage");
+                    if (temporary.storage_ended) continue;
+                }
                 auto address = lookup(frame,event.address);
                 if (address.type.pointer_depth) {auto type=address.type;type.remove_pointers();type.reference_access=0;
                     address=resolve_designation(state,address,type);}
@@ -665,13 +682,14 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     }
                     continue;
                 }
-                if (event.kind==End::Scope) {
+                if (event.kind==End::Scope || event.kind==End::ConditionalScope) {
                     if (region.kind != RegionKind::Stack || region.owner_frame != frame.id)
                         fail(span,"scope cleanup is not a local storage endpoint");
                     if (region.declared_bytes || !region.objects.empty() || (region.placement_object && region.alive==Liveness::Live) ||
                         (region.occupant && state.regions.at(region.occupant).alive==Liveness::Live))
                         undestroyed(span,state,id,"storage scope ends with a placement-constructed object still alive");
                     if (region.storage_frame==frame.id) region.storage_ended=true;
+                    if (event.kind==End::ConditionalScope) region.explicit_end_origin=span;
                     end_stack(state,id,span);
                 } else {
                     if (region.alive==Liveness::Dead || region.discarded_range)

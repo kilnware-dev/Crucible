@@ -46,8 +46,8 @@ struct FunctionBuild {
     std::vector<AssociatedScope> associated_scopes;
     struct ExpressionTemporary {
         Type type;
-        Value::ID pointer_slot;
-        Value::ID active_flag;
+        Value::ID pointer_slot; // direct trivial address if active_flag is absent
+        Value::ID active_flag; // absent for proof-only trivial cleanup
         usize scope_depth{};
         usize binding_count{};
     };

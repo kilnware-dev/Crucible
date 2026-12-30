@@ -513,6 +513,14 @@ core::Result<Value::ID> ast_lowerer::lower_call_expression(FunctionBuild& build,
                 // full-expression cleanup order, rather than a lexical scope.
                 if (!actual.pointer_depth && builtin_kind(actual) == frontend::Token::Kind::none)
                     temporary_flags[index] = register_expression_temporary(build, actual, address, argument.span);
+                else if (program.state_proofs) {
+                    // A scalar/pointer rvalue still has a temporary object
+                    // identity when materialized for reference binding. It
+                    // needs no runtime destructor or activity flag, but its
+                    // full-expression endpoint must invalidate every alias.
+                    build.expression_temporaries.push_back({actual, address, {}, build.scopes.size(),
+                        build.scopes.empty()?usize{0}:build.scopes.back().size()});
+                }
                 designations[index].location = {address, actual, true};
             }
         }
