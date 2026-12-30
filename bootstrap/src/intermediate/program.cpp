@@ -948,6 +948,7 @@ core::Result<Program> ast_lowerer::lower(std::stop_token stop, const RootFilter&
         for (const auto& prior : overloads) {
             if (prior.parameters != signature.parameters || prior.result != signature.result ||
                 prior.declaration->function_abi != declaration.function_abi ||
+                prior.declaration->execution_phase != declaration.execution_phase ||
                 prior.declaration->native_extern != declaration.native_extern ||
                 !constraint_implies(*prior.declaration, declaration) ||
                 !constraint_implies(declaration, *prior.declaration)) continue;
@@ -962,6 +963,7 @@ core::Result<Program> ast_lowerer::lower(std::stop_token stop, const RootFilter&
     }
 
     std::erase_if(roots, [&](const auto& key) { return declarations[key.declaration.index.index()].deleted ||
+        declarations[key.declaration.index.index()].execution_phase == frontend::Token::Kind::kw_meta ||
         excluded_roots.contains(key.declaration.index); });
     const auto& classes = context.declarations.pool<frontend::ast::decl::Class>();
     roots.reserve(roots.size() + classes.size());

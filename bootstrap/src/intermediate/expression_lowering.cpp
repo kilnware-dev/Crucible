@@ -621,6 +621,7 @@ core::Result<std::pair<frontend::ast::Declaration::ID, Type>> ast_lowerer::selec
         const auto& fn = declarations[index];
         const frontend::ast::Declaration::ID id{kind, frontend::ast::Declaration::Index{static_cast<u32>(index + 1)}, fn.span};
         if ((fn.name != name && fn.name != qualified) || fn.owner_class ||
+            fn.execution_phase == frontend::Token::Kind::kw_meta ||
             !context.template_parameter_lists.at(fn.template_parameters.index()).parameters.empty() ||
             !declaration_is_visible(id, span.file, span.offset)) continue;
         if (fn.c_variadic) { variadic_address = true; continue; }

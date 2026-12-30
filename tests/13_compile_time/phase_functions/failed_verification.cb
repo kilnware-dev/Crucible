@@ -1,0 +1,7 @@
+meta fn verify(bool condition) {
+    if (!condition) { #error("meta verification failed"); }
+}
+fn main(i32 argc, char** argv) -> i32 {
+    meta verify(false);
+    return 0;
+}

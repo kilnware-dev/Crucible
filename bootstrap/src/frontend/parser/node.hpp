@@ -137,6 +137,8 @@ enum class syntax_kind : u08 {
     meta_inline_function,
     attribute_table,
     attribute_table_entry,
+    phase_function,
+    phase_call,
 };
 
 struct syntax_node {

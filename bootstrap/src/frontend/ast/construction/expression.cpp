@@ -194,6 +194,12 @@ Expression::ID ast_builder::build_state::build_expression(syntax_node::ID node_i
         return context.expressions.emplace<expr::AlignOf>(span_of(node_id), expr::AlignOf{operand_type});
     }
 
+    if (expression_rule == syntax_kind::phase_call) {
+        const auto operand = build_expression(match.at(1).id);
+        auto call = context.expressions.get<expr::Call>(operand);
+        call.execution_phase = match.front().value.terminal;
+        return context.expressions.emplace<expr::Call>(span_of(node_id), std::move(call));
+    }
     if (expression_rule == syntax_kind::parenthesized_expression) {
         return build_expression(match.at(1).id);
     }

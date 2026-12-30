@@ -266,6 +266,8 @@ private:
         std::vector<InstanceRequest::ID> dependencies;
     };
     usize constant_operator_depth{};
+    usize constant_function_depth{};
+    usize constant_function_steps{};
     core::Result<std::optional<EvaluatedConstant>> lookup_enum_constant(IdentifierTable::Symbol name,
         IdentifierTable::Symbol enclosing, SourceSpan span);
     core::Result<EvaluatedConstant> evaluate_constant_operator(frontend::Token::Kind operation,
@@ -280,7 +282,8 @@ private:
     core::Result<EvaluatedConstant> evaluate_constant_expression(frontend::ast::Expression::ID expression,
         Type target, IdentifierTable::Symbol enclosing, TypeSubstitution substitution, SourceSpan span, SourceSpan dependent_lookup = {},
         std::span<const std::pair<IdentifierTable::Symbol, EvaluatedConstant>> locals = {},
-        const frontend::ast::AttributeOccurrence* attribute = nullptr);
+        const frontend::ast::AttributeOccurrence* attribute = nullptr,
+        const FunctionBuild* runtime_caller = nullptr);
     core::Result<IdentifierTable::Symbol> evaluate_identifier(frontend::ast::Expression::ID expression,
         IdentifierTable::Symbol enclosing, TypeSubstitution substitution, SourceSpan span);
     core::Result<void> validate_constants();

@@ -365,6 +365,12 @@ class descent {
         ID value;
         ID marked;
         auto k = peek();
+        if (k == K::kw_meta || k == K::kw_exec) {
+            const auto phase = take(k);
+            const auto invocation = primary();
+            if (result.tree.get(invocation).kind != L::call) fail({}, "phase qualifier requires a function call");
+            return make(L::phase_call, {phase, invocation});
+        }
         if (k == K::punc_at && ahead() == K::punc_lparen) {
             marked = take(k);
             k = peek();
@@ -488,7 +494,7 @@ class descent {
             kind == L::parenthesized_expression || kind == L::member_access || kind == L::subscript_expression;
     }
     bool starts_expression(K k) const {
-        return builtin(k) || k == K::kw_identifier || (k >= K::kw_length && k <= K::kw_error) || is(k, {K::identifier, K::number_literal, K::character_literal, K::string_literal, K::kw_true, K::kw_false, K::kw_nullptr, K::kw_this, K::kw_new, K::kw_sizeof, K::kw_alignof, K::kw_countof, K::punc_hash, K::punc_lparen, K::punc_lbracket, K::punc_at, K::punc_star, K::punc_ampersand, K::punc_dollar, K::punc_minus, K::punc_plus, K::punc_exclamation, K::punc_tilde, K::punc_plusplus, K::punc_minusminus});
+        return builtin(k) || k == K::kw_meta || k == K::kw_exec || k == K::kw_identifier || (k >= K::kw_length && k <= K::kw_error) || is(k, {K::identifier, K::number_literal, K::character_literal, K::string_literal, K::kw_true, K::kw_false, K::kw_nullptr, K::kw_this, K::kw_new, K::kw_sizeof, K::kw_alignof, K::kw_countof, K::punc_hash, K::punc_lparen, K::punc_lbracket, K::punc_at, K::punc_star, K::punc_ampersand, K::punc_dollar, K::punc_minus, K::punc_plus, K::punc_exclamation, K::punc_tilde, K::punc_plusplus, K::punc_minusminus});
     }
     ID dispatch(ID lhs) {
         auto op = take(K::punc_questionquestion);
@@ -870,6 +876,7 @@ class descent {
             break;
         }
         case K::kw_meta: {
+            if (ahead() != K::kw_for) { value = expression_statement(); break; }
             value = make(L::meta_iteration, {take(k), take(K::kw_for), take(K::punc_lparen),
                 take(K::kw_typename), take(K::identifier), take(K::punc_colon),
                 take(K::identifier), take(K::punc_rparen), block()});
@@ -1002,6 +1009,10 @@ class descent {
         p.push_back(declaration_only || ((templ || (!member && (rule == L::function || rule == L::fallible_function || rule == L::operator_function))) && peek() == K::punc_semicolon)
             ? take(K::punc_semicolon) : block());
         return make(rule, p);
+    }
+    ID phase_function(ID templ = {}) {
+        auto phase = take(peek());
+        return make(L::phase_function, {phase, function(templ)});
     }
     ID meta_inline_function(ID templ = {}, bool member = false) {
         auto meta = take(K::kw_meta), inl = take(K::kw_inline);
@@ -1283,7 +1294,7 @@ class descent {
                 item.push_back(directive(static_cast<bool>(exported), exported));
             } else {
                 if (exported) item.push_back(exported);
-                ID templ; if (peek() == K::kw_template) { templ = template_head(); if (!is(peek(), {K::kw_fn, K::kw_class, K::kw_using, K::kw_concept, K::kw_meta})) fail({K::kw_fn, K::kw_class, K::kw_using, K::kw_concept}); }
+                ID templ; if (peek() == K::kw_template) { templ = template_head(); if (!is(peek(), {K::kw_fn, K::kw_class, K::kw_using, K::kw_concept, K::kw_meta, K::kw_exec})) fail({K::kw_fn, K::kw_class, K::kw_using, K::kw_concept}); }
                 switch (peek()) {
                 case K::punc_lbrace:
                     if (!exported) fail({K::kw_fn, K::kw_class, K::kw_using});
@@ -1292,7 +1303,9 @@ class descent {
                     if (exported || templ) fail({K::kw_fn, K::kw_class, K::kw_using});
                     item.push_back(expression_statement()); break;
                 case K::kw_delete: item.push_back(deleted_declaration(false)); break;
+                case K::kw_exec: item.push_back(phase_function(templ)); break;
                 case K::kw_meta:
+                    if (ahead() == K::kw_fn) { item.push_back(phase_function(templ)); break; }
                     if (ahead() == K::kw_inline) {
                         if (ahead(2) != K::kw_fn) fail({K::kw_fn});
                         if (ahead(3) != K::identifier || ahead(4) != K::string_literal) {

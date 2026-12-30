@@ -1,0 +1,6 @@
+meta fn choose(i32 value) -> i32 { return value; }
+meta const i32 shadow = 1;
+fn main(i32 argc, char** argv) -> i32 {
+    i32 shadow = argc;
+    return meta choose(shadow);
+}

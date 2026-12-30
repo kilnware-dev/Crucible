@@ -1,0 +1,3 @@
+exec fn choose(i32 value) -> i32 { return value; }
+meta const i32 A = choose(2);
+fn main(i32 argc, char** argv) -> i32 { return A; }

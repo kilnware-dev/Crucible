@@ -140,6 +140,7 @@ struct planned_function {
     bool qualified_member{};
     bool virtual_member{};
     bool meta_inline{};
+    Token::Kind execution_phase{Token::Kind::none};
     bool override_member{};
     bool native_extern{};
     bool c_variadic{};
