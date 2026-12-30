@@ -54,6 +54,8 @@ inline constexpr ShellCommandHelp shell_help[] = {
         "Lists the configured target triples. Changing platform reopens targets. Example: platform host", ShellCompletionKind::platform},
     {"status", "status [target]", "Show the current revision's readiness or diagnostics.",
         "Use 'stats' for detailed compiler work and cache counters.", ShellCompletionKind::target},
+    {"test-evidence", "test-evidence [target]", "Inspect current test dependency evidence.",
+        "Shows resolved function dependencies, evidence digests, and independent verdict eligibility. Does not execute or skip tests.", ShellCompletionKind::target},
     {"proofs", "proofs [target]", "Read the current state-proof report.",
         "Available for targets in a profile with proofs: true; never runs new code.", ShellCompletionKind::target},
     {"stats", "stats [target]", "Show phase timings and incremental-work counters.",
