@@ -240,6 +240,18 @@ Value Engine::binary(State& state, const I& ins, const Value& a, const Value& b)
     value.type = ins.type;
     value.range = numeric_type_range(ins.type);
     const auto ak=builtin(a.type),bk=builtin(b.type);
+    const auto pointer_size=program.target_layout.pointer_size;
+    const bool unsigned_origin=ak==bk && ak==builtin(ins.type) && a.symbol && b.symbol &&
+        !a.type.pointer_depth && !b.type.pointer_depth && integer_width(ak,pointer_size) && !signed_integer_kind(ak);
+    if (unsigned_origin && (ins.operation==K::punc_plus || ins.operation==K::punc_minus ||
+        ins.operation==K::punc_percent || ins.operation==K::punc_ampersand))
+        value.numeric_origin=Value::NumericOrigin{ins.operation,a.symbol,b.symbol,false};
+    const auto remember_numeric=[&](Value v) {
+        auto remembered=state.remember(std::move(v));
+        if (remembered.numeric_origin && remembered.numeric_origin->operation==K::punc_percent &&
+            remembered.numeric_origin->no_wrap) state.strict_less.emplace(remembered.symbol,b.symbol);
+        return remembered;
+    };
     if (floating(ak) || floating(bk)) {
         if (ak!=bk || !floating(ak)) fail(ins.span,"floating proof requires matching operand formats");
         if (relation(ins.operation)) {
@@ -318,8 +330,14 @@ Value Engine::binary(State& state, const I& ins, const Value& a, const Value& b)
         } else handled=false;
         if (handled) {
             if (overflow) fail(ins.span,"signed arithmetic requires proof that its result is representable");
+            if (value.numeric_origin) {
+                bool unsigned_overflow=false;
+                if (ins.operation==K::punc_plus) { (void)x.uadd_ov(y,unsigned_overflow); }
+                else if (ins.operation==K::punc_minus) unsigned_overflow=x.ult(y);
+                value.numeric_origin->no_wrap=!unsigned_overflow;
+            }
             set_exact_integer(value,bits,signed_integer_kind(builtin(ins.type)));
-            return state.remember(value);
+            return remember_numeric(std::move(value));
         }
     }
     if (relation(ins.operation)) {
@@ -385,8 +403,7 @@ Value Engine::binary(State& state, const I& ins, const Value& a, const Value& b)
         if (!state.infer_requirements) fail(ins.span,std::move(message));
         state.require(std::move(message) + " at byte " + std::to_string(ins.span.offset),ins.span);
     };
-    const auto pointer_size=program.target_layout.pointer_size;
-    if (ak==bk && wide_integer(ak,pointer_size) && builtin(ins.type)==ak) {
+    if (ak==bk && (wide_integer(ak,pointer_size) || ak==K::kw_usize || ak==K::kw_u32) && builtin(ins.type)==ak) {
         const auto width=integer_width(ak,pointer_size);
         const auto domain=integer_domain(ak,width);
         const auto x=mathematical_range(state,a,ak,pointer_size),y=mathematical_range(state,b,bk,pointer_size);
@@ -415,9 +432,17 @@ Value Engine::binary(State& state, const I& ins, const Value& a, const Value& b)
         default:break;
         }
         if (result) {
-            if (within_math(*result,domain)) set_math_range(value,*result);
-            else if (signed_integer) obligation("signed arithmetic requires proof that its result is representable");
-            return state.remember(value);
+            if (!signed_integer && ins.operation==K::punc_minus && a.symbol && b.symbol) {
+                if (state.strict_less.contains({b.symbol,a.symbol})) result->low=math_max(result->low,one);
+                else if (state.less_equal.contains({b.symbol,a.symbol})) result->low=math_max(result->low,zero);
+            }
+            if (!signed_integer && ins.operation==K::punc_plus && guarded_unsigned_sum(state,a,b,ak,pointer_size,domain))
+                result->high=math_min(result->high,domain.high);
+            if (within_math(*result,domain)) {
+                if (value.numeric_origin) value.numeric_origin->no_wrap=true;
+                set_math_range(value,*result);
+            } else if (signed_integer) obligation("signed arithmetic requires proof that its result is representable");
+            return remember_numeric(std::move(value));
         }
         if (ins.operation==K::punc_slash || ins.operation==K::punc_percent)
             return state.remember(value); // failed obligation; never assume a quotient
@@ -454,8 +479,11 @@ Value Engine::binary(State& state, const I& ins, const Value& a, const Value& b)
     if (signed_integer && (ins.operation==K::punc_plus || ins.operation==K::punc_minus || ins.operation==K::punc_star) &&
         (!result_range.bounded() || !representable))
         obligation("signed arithmetic requires proof that its result is representable");
-    if (representable) value.range=candidate;
-    return state.remember(value);
+    if (representable) {
+        value.range=candidate;
+        if (value.numeric_origin) value.numeric_origin->no_wrap=true;
+    }
+    return remember_numeric(std::move(value));
 }
 
 Value Engine::convert(State& state, const I& ins, const Value& source) {

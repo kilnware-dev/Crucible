@@ -96,4 +96,86 @@ inline void set_math_range(Value& v,const MathRange& r) {
 inline bool within_math(const MathRange& value,const MathRange& domain) {
     return value.low.sge(domain.low) && value.high.sle(domain.high);
 }
+inline const Value* symbol_value(const State& state,Id id) {
+    auto at=state.symbols.find(id);
+    return at==state.symbols.end()?nullptr:&at->second;
+}
+inline bool math_constant(const State& state,const Value& value,K kind,unsigned pointer_size,const llvm::APInt& expected) {
+    const auto r=mathematical_range(state,value,kind,pointer_size);
+    return r.exact() && r.low==expected;
+}
+// A guarded unsigned addition x + y is representable when the path
+// established x <= max - y (or y <= max - x).
+inline bool guarded_unsigned_sum(const State& state,const Value& x,const Value& y,K kind,unsigned pointer_size,const MathRange& domain) {
+    if (!x.symbol || !y.symbol) return false;
+    const auto prove=[&](const auto& comparisons,Id addend,Id other) {
+        for (const auto& [left,right]:comparisons) if (left==addend) {
+            const auto* limit=symbol_value(state,right);
+            if (!limit || !same_object_type(limit->type,x.type) || !limit->numeric_origin) continue;
+            const auto& origin=*limit->numeric_origin;
+            if (origin.operation!=K::punc_minus || !origin.no_wrap || origin.right!=other) continue;
+            const auto* maximum=symbol_value(state,origin.left);
+            if (maximum && same_object_type(maximum->type,x.type) && math_constant(state,*maximum,kind,pointer_size,domain.high)) return true;
+        }
+        return false;
+    };
+    return prove(state.less_equal,x.symbol,y.symbol) || prove(state.strict_less,x.symbol,y.symbol) ||
+        prove(state.less_equal,y.symbol,x.symbol) || prove(state.strict_less,y.symbol,x.symbol);
+}
+inline bool positive_power_of_two(const State& state,const Value& value,K kind,unsigned pointer_size) {
+    const auto r=mathematical_range(state,value,kind,pointer_size);
+    if (!r.low.isStrictlyPositive()) return false;
+    if (r.exact()) return r.low.isPowerOf2();
+    if (!value.symbol) return false;
+    for (const auto& [id,mask]:state.symbols) {
+        if (!same_object_type(mask.type,value.type) || !mask.numeric_origin ||
+            mask.numeric_origin->operation!=K::punc_ampersand ||
+            !math_constant(state,mask,kind,pointer_size,math_integer(0))) continue;
+        const auto& op=*mask.numeric_origin;
+        const auto other=op.left==value.symbol?op.right:op.right==value.symbol?op.left:Id{};
+        const auto* decrement=symbol_value(state,other);
+        if (!decrement || !same_object_type(decrement->type,value.type) || !decrement->numeric_origin) continue;
+        const auto& minus=*decrement->numeric_origin;
+        const auto* one=symbol_value(state,minus.right);
+        if (minus.operation==K::punc_minus && minus.left==value.symbol && one &&
+            same_object_type(one->type,value.type) && math_constant(state,*one,kind,pointer_size,math_integer(1))) return true;
+    }
+    return false;
+}
+// The requested extent may be an exact multiple, a proved zero remainder,
+// or an overflow-checked round-up n + (alignment - n % alignment).
+inline bool aligned_extent(const State& state,const Value& extent,const Value& alignment,K kind,unsigned pointer_size) {
+    if (!same_object_type(extent.type,alignment.type)) return false;
+    const auto x=mathematical_range(state,extent,kind,pointer_size),y=mathematical_range(state,alignment,kind,pointer_size);
+    if (!y.low.isStrictlyPositive()) return false;
+    if (x.exact() && x.low.isZero()) return true;
+    if (x.exact() && y.exact()) return x.low.urem(y.low).isZero();
+    if (!extent.symbol || !alignment.symbol) return false;
+    if (extent.symbol==alignment.symbol) return true;
+    for (const auto& [id,remainder]:state.symbols) {
+        if (!same_object_type(remainder.type,extent.type) || !remainder.numeric_origin) continue;
+        const auto& op=*remainder.numeric_origin;
+        if (op.operation==K::punc_percent && op.no_wrap && op.left==extent.symbol && op.right==alignment.symbol &&
+            math_constant(state,remainder,kind,pointer_size,math_integer(0))) return true;
+    }
+    if (!extent.numeric_origin || extent.numeric_origin->operation!=K::punc_plus || !extent.numeric_origin->no_wrap) return false;
+    const auto round_up=[&](Id original,Id padding_id) {
+        const auto* padding=symbol_value(state,padding_id);
+        if (!padding || !same_object_type(padding->type,extent.type) || !padding->numeric_origin) return false;
+        const auto& sub=*padding->numeric_origin;
+        if (sub.operation!=K::punc_minus || !sub.no_wrap || sub.left!=alignment.symbol) return false;
+        const auto* remainder=symbol_value(state,sub.right);
+        if (!remainder || !same_object_type(remainder->type,extent.type) || !remainder->numeric_origin) return false;
+        const auto& mod=*remainder->numeric_origin;
+        return mod.operation==K::punc_percent && mod.no_wrap && mod.left==original && mod.right==alignment.symbol;
+    };
+    return round_up(extent.numeric_origin->left,extent.numeric_origin->right) ||
+        round_up(extent.numeric_origin->right,extent.numeric_origin->left);
+}
+inline i64 lower_power_of_two_alignment(Interval interval) {
+    i64 alignment=1;
+    const auto low=interval.low_known?interval.low:1;
+    while (alignment<low && alignment<=std::numeric_limits<i64>::max()/2) alignment*=2;
+    return alignment;
+}
 } // namespace intermediate::proof

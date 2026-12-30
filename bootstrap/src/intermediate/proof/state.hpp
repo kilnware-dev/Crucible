@@ -63,6 +63,10 @@ struct Value {
         Id left{}, right{};
     };
     std::optional<Condition> condition;
+    // Symbolic unsigned arithmetic identity. no_wrap certifies that the
+    // mathematical operation (including a nonzero modulo divisor) is valid.
+    struct NumericOrigin { K operation{K::none}; Id left{},right{}; bool no_wrap{}; };
+    std::optional<NumericOrigin> numeric_origin;
 };
 
 enum class RegionKind { Parameter, Stack, Resource, Global, Literal, External };
@@ -91,6 +95,7 @@ struct Region {
     Interval extent{0, std::numeric_limits<i64>::max(), true, false};
     Id extent_symbol{};
     std::optional<i64> alignment;
+    Id alignment_symbol{}; // proved power of two, captured at acquisition
     bool alignment_by_extent{};
     Type object_type;
     std::string family; // nonempty only for a trusted resource origin

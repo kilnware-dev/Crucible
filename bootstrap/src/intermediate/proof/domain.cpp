@@ -1,4 +1,5 @@
 #include "intermediate/proof/engine.hpp"
+#include "intermediate/proof/numeric.hpp"
 #include <charconv>
 #include <limits>
 
@@ -25,6 +26,11 @@ std::optional<i64> Engine::native_alignment(Type type) const {
 
 std::optional<i64> Engine::proved_alignment(const State& state,const Region& region) const {
     if (!region.alignment) return {};
+    if (region.alignment_symbol) {
+        if (auto at=state.intervals.find(region.alignment_symbol);at!=state.intervals.end())
+            return std::max(*region.alignment,lower_power_of_two_alignment(at->second));
+        return region.alignment;
+    }
     if (!region.alignment_by_extent) return region.alignment;
     // Weak allocation alignment guarantees any fundamental object that
     // fits in the requested extent, not the maximum for a tiny allocation.

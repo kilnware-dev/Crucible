@@ -36,6 +36,9 @@ struct Primitive {
     bool nonnull{};
     bool null_allowed{};
     std::optional<i64> alignment;
+    std::optional<usize> alignment_parameter;
+    bool extent_multiple_of_alignment{};
+    bool nonzero_extent{};
     bool alignment_by_extent{};
     struct ArgumentCondition { usize index{}; bool null{}; i64 number{}; };
     std::vector<ArgumentCondition> conditions;
