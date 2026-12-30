@@ -836,6 +836,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                 }
                 open(target);
                 if (command == "build" || command == "await-build") {
+                    if (terminal.enabled()) terminal.clear_completed_test_status();
                     // Explicit Build selects the current editing snapshot and
                     // its strict native dependency graph.
                     auto prepared = prepare_shell_target(manifest, manifest_snapshot, target, "build", editor_build_graph,
@@ -845,6 +846,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                     continue;
                 }
                 if (command == "check") {
+                    if (terminal.enabled()) terminal.clear_completed_test_status();
                     auto prepared = prepare_shell_target(manifest, manifest_snapshot, target, "check", editor_build_graph,
                         request, publish, invalidate_foreign, explicit_publication_current, report_progress);
                     if (terminal.enabled()) terminal.operation_duration("check", target, prepared.elapsed);
