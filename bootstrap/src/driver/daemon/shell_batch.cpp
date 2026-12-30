@@ -54,7 +54,10 @@ ShellPreparedTarget prepare_shell_target(const Manifest& manifest, const std::op
             result = request({"source-check", name});
             if (result.fields[2] != "ready" || result.fields[0] != "0") {
                 if (name != selected) std::cerr << "dependency check failed: " << name << '\n';
-                return finish({print_check(result)});
+                const auto code = print_check(result);
+                // A failed prerequisite blocks checking the selected target;
+                // it is not a diagnostic verdict about that target.
+                return finish({name != selected && code != 3 ? 2 : code});
             }
             checked.emplace(name, result.fields[1]);
         }
