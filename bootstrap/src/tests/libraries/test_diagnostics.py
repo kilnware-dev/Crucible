@@ -173,7 +173,20 @@ fn main(i32 argc, char** argv) -> i32 {
     assert disabled_build.returncode == 0, (disabled_build.stdout, disabled_build.stderr)
     disabled_run = subprocess.run([str(released)], cwd=root, capture_output=True, text=True, timeout=10)
     assert disabled_run.returncode == 7 and "argument evaluated" in disabled_run.stdout and "assertion failed" not in disabled_run.stdout, disabled_run
+    assert b"assertion failed" not in released.read_bytes()
     print("PASS test::no_assert disables only the runtime check, not evaluation of ordinary call arguments")
+
+    (root / "cinnabar.yaml").write_text(disabled.replace("profile: release", "profile: debug"))
+    (root / "app.cb").write_text('include <test>; import <test>;\n'
+                                 'meta if (concept { typename std::build::Tests; }) { include "checks.cb"; }\n'
+                                 'fn main(i32 argc, char** argv) -> i32 { return 7; }\n')
+    marked_tests = subprocess.run([str(compiler), "--batch", "build", "cinnabar.yaml", "app"],
+                                  cwd=root, capture_output=True, text=True, timeout=90)
+    assert marked_tests.returncode == 0, (marked_tests.stdout, marked_tests.stderr)
+    marked_run = subprocess.run([str(executable)], cwd=root, capture_output=True, text=True, timeout=10,
+                                env={**os.environ, "CRUCIBLE_CHECK": "1"})
+    assert marked_run.returncode == 1 and "FAIL terminal: raised assert_failure" in marked_run.stdout and "PASS second" in marked_run.stdout, marked_run
+    print("PASS test::no_assert does not disable raised test assertion failures")
 
     # The disable marker governs runtime checks only. Meta assertion remains
     # a compile-time invariant in both normal and test builds.
