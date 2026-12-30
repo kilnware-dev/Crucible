@@ -512,6 +512,16 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
         auto& region=state.regions.at(address.region);
         auto pending=state.pending_relinquish.find(address.region);
         bool bearer=region.owner_frame==caller_frame;
+        if (!bearer && region.placement_object && region.backing && !region.parent) {
+            // A standalone placement object has no ordinary local
+            // destruction bearer. Its backing retains the storage obligation;
+            // the caller's checked indirect relinquishment transfers only
+            // this object's lifetime to the consuming constructor.
+            const auto& backing=state.regions.at(region.backing);
+            const auto live=backing.object_regions.find(region.backing_offset);
+            bearer=backing.alive==Liveness::Live && !backing.read_only &&
+                live!=backing.object_regions.end() && live->second==address.region;
+        }
         if (region.parent) {
             const auto& parent=state.regions.at(region.parent);
             bearer=parent.alive==Liveness::Live && parent.owner_frame==region.owner_frame && !region.read_only &&
@@ -1057,8 +1067,43 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     assign(frame,event.address,state.remember(std::move(address)));
                     continue;
                 }
-                if (address.type.pointer_depth) {auto type=address.type;type.remove_pointers();type.reference_access=0;
-                    address=resolve_designation(state,address,type);}
+                if (address.type.pointer_depth) {
+                    auto type=address.type;type.remove_pointers();type.reference_access=0;
+                    address=resolve_designation(state,address,type);
+                    // A scalar placement in a raw allocation has its own live
+                    // object obligation. Bind the consuming SSA operand to a
+                    // separate lifetime identity before reading the value;
+                    // retain uninitialized state if no store was proved.
+                    if (event.kind==End::IndirectRelinquish && scalar(type) &&
+                        address.address.kind==AddressKind::Region && !address.address.sum_member &&
+                        !address.address.offset_symbol && address.address.offset.exact()) {
+                        const auto backing=address.address.region;
+                        auto& root=state.regions.at(backing);
+                        const auto offset=address.address.offset.low;
+                        if (!root.backing && !root.read_only && root.alive==Liveness::Live &&
+                            root.nullness==Nullness::NonNull && !root.discarded_range &&
+                            !root.foreign_consumed && root.objects.contains(offset) &&
+                            same_object_type(root.objects.at(offset),type) && !root.object_regions.contains(offset)) {
+                            thread_access(state,backing,true,span,true);
+                            const auto width=size(type);
+                            if (!width || !covered(state,root,address.address,*width))
+                                fail(span,"relocation must establish the live complete object within its backing");
+                            const auto child=state.fresh();
+                            Region object;object.kind=RegionKind::Stack;object.alive=Liveness::Live;
+                            object.nullness=Nullness::NonNull;object.owner_frame=root.owner_frame;
+                            object.backing=backing;object.backing_offset=offset;object.placement_object=true;
+                            object.object_type=type;object.extent=Interval::constant(*width);
+                            object.alignment=native_alignment(type);
+                            if (auto cell=root.cells.find(offset);cell!=root.cells.end() && same_object_type(cell->second.type,type))
+                                object.cells.emplace(0,cell->second);
+                            root.cells.erase(offset);root.symbolic_cells.clear();root.initialized_ranges.clear();
+                            root.object_regions.emplace(offset,child);
+                            state.regions.emplace(child,std::move(object));
+                            address.address={AddressKind::Region,child,{0,0}};
+                            assign(frame,event.address,state.remember(address));
+                        }
+                    }
+                }
                 if (address.address.kind != AddressKind::Region || address.address.offset_symbol ||
                     !address.address.offset.exact() || address.address.offset.low!=0)
                     fail(span,"lifetime endpoint lacks complete-object storage provenance");
@@ -1162,6 +1207,11 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                         if (region.placement_object && !region.parent) {
                             if (!state.pending_relinquish.emplace(id,frame.id).second)
                                 fail(span,"object destruction responsibility has already been relinquished");
+                            // The actual consuming call must receive the
+                            // resolved live object identity, not its raw
+                            // backing designation. Only this SSA operand is
+                            // rebound; previously acquired aliases remain.
+                            assign(frame,event.address,state.remember(address));
                             continue;
                         }
                         if (region.kind==RegionKind::Stack)
@@ -1207,6 +1257,15 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                         auto& backing=state.regions.at(region.backing);
                         auto overlay=backing.object_regions.find(region.backing_offset);
                         if (overlay!=backing.object_regions.end() && overlay->second==id) {
+                            // Scalar backing designations do not carry a
+                            // generation. Keep the retired slot tombstone so
+                            // neither raw stale aliases nor reconstruction
+                            // can silently revive that identity.
+                            if (scalar(region.object_type)) {
+                                backing.ended_objects.emplace(region.backing_offset,region.object_type);
+                                backing.cells.erase(region.backing_offset);
+                                backing.initialized_all=false;backing.initialized_ranges.clear();
+                            }
                             backing.object_regions.erase(overlay);backing.objects.erase(region.backing_offset);
                         }
                     }

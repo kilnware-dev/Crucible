@@ -151,10 +151,15 @@ core::Result<LValue> ast_lowerer::relocate_location(FunctionBuild& build, fronte
     if (program.state_proofs && consuming_call) {
         using End=Function::LifetimeEnd::Kind;
         auto event=operand.kind==context.expressions.kind<frontend::ast::expr::MemberAccess>()?End::MemberRelinquish:End::Unsupported;
+        if (operand.kind==context.expressions.kind<frontend::ast::expr::Subscript>() ||
+            (operand.kind==context.expressions.kind<frontend::ast::expr::Unary>() &&
+             context.expressions.get<frontend::ast::expr::Unary>(operand).operation==frontend::Token::Kind::punc_star))
+            event=End::IndirectRelinquish;
         if (operand.kind==context.expressions.kind<frontend::ast::expr::Reference>()) {
             const auto name=context.expressions.get<frontend::ast::expr::Reference>(operand).name;
             if (const auto* local=lookup_local(build.scopes,build.lookup_scope_floor,name,LocalLookupMode::addressable)) {
-                if (!local->borrowed && !local->temporary_union_owner) event=End::DirectRelinquish;
+                if (!local->temporary_union_owner)
+                    event=local->borrowed?End::IndirectRelinquish:End::DirectRelinquish;
                 // A dispatch binding can designate its branch's anonymous
                 // owner. Relocating it transfers that real responsibility,
                 // unlike an arbitrary borrowed reference.
@@ -884,7 +889,7 @@ core::Result<void> ast_lowerer::move_object(FunctionBuild& build, Type type, Val
 core::Result<Value::ID> ast_lowerer::finish_move(FunctionBuild& build, Type type, Value::ID destination, Value::ID source, SourceSpan span, bool placement) {
     auto outcome = move_object_outcome(build, type, destination, source, span);
     if (!outcome) return outcome;
-    if (program.state_proofs && !placement && !*outcome) {
+    if (program.state_proofs && !*outcome) {
         // A generated non-failing relocation ends the source only after the
         // actual destination fields have been initialized. A user-defined
         // consuming constructor already ends it through its call boundary.

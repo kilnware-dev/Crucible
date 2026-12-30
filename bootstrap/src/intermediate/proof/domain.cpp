@@ -396,10 +396,12 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
     if (!write && !region.readable) fail(span, "read requires readable storage");
     const auto placed = offset.exact() && !pointer.address.offset_symbol && region.objects.contains(offset.low) &&
         same_object_type(region.objects.at(offset.low), type);
-    if (byte_type(type) && !region.declared_bytes && builtin(type)==K::kw_u08)
-        for (const auto& [start,ended]:region.ended_objects)
-            if (same_object_type(ended,type) && (!offset.bounded() || !end || (offset.low<=start && start<*end)))
+    if (byte_type(type) && !region.declared_bytes)
+        for (const auto& [start,ended]:region.ended_objects) {
+            const auto finish=add(start,size(ended).value_or(0));
+            if (!offset.bounded() || !end || !finish || (offset.low<*finish && start<*end))
                 fail(span,"byte access uses an invalidated lifetime");
+        }
     if (region.kind == RegionKind::External || region.declared_bytes) {
         if (!placed && !(region.declared_bytes && builtin(type) == K::kw_u08 && !type.pointer_depth))
             fail(span,"access has no live placement-constructed object of the requested type");

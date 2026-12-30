@@ -583,8 +583,9 @@ core::Result<Value::ID> ast_lowerer::lower_placement_construction(FunctionBuild&
         construction.arguments.front().kind == context.expressions.kind<frontend::ast::expr::Unary>()) {
         const auto& unary = context.expressions.get<frontend::ast::expr::Unary>(construction.arguments.front());
         if (unary.operation == frontend::Token::Kind::punc_dollar) {
-            auto source = relocate_location(build, unary.operand);
+            auto source = relocate_location(build, unary.operand, false, true);
             if (!source) return std::unexpected(source.error());
+            if (scalar_placement) begin_lifetime();
             if (source->type != *type)
                 return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "relocation requires matching object types"});
             return finish_move(build, *type, *storage, source->address, span, true);
