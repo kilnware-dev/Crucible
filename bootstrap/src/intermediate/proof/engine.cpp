@@ -1633,6 +1633,54 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
                     changed|=diagnostic_dependent.insert(function.id.index()).second;
         }
     }
+    // Function-pointer parameters do not identify their target by type alone.
+    // In a closed executable, a private, non-address-taken Cinnabar function
+    // can instead be checked in every concrete caller context. Do not waive
+    // independent checking for orphan callback functions (or cycles) with no
+    // path from a retained independent root. Native and exported entries
+    // remain arbitrary-input roots, even if they also have concrete callers.
+    const auto takes_callback = [&](const Function& fn) {
+        return std::any_of(fn.parameters.begin(),fn.parameters.end(),[&](const auto& parameter) {
+            const auto& type=parameter.type;
+            const auto* cls=program.find(type.class_type);
+            return type.pointer_depth==1 && !type.reference_access && cls && cls->function_signature;
+        });
+    };
+    const auto existing_contextual = [&](const Function& fn) {
+        if (takes_callback(fn)) return false;
+        const bool test_contextual=test_entry && diagnostic_dependent.contains(fn.id.index()) &&
+            !fn.native_extern && fn.function_abi.empty() && fn.native_symbol.empty() &&
+            !fn.program_lifetime_helper && (executable || !fn.exported);
+        const bool local_contextual=executable && !fn.native_extern && fn.function_abi.empty() &&
+            fn.native_symbol.empty() && (contextual(fn) ||
+                                         (!fn.exported && global_dependent.contains(fn.id.index())));
+        return fn.id != test_entry && (test_contextual || local_contextual) &&
+            !address_taken.contains(fn.id.index()) && identifiers.find(fn.name)!="main";
+    };
+    const auto callback_candidate = [&](const Function& fn) {
+        if (!executable || !fn.id || fn.id==test_entry || fn.exported || fn.external ||
+            fn.native_extern || !fn.function_abi.empty() || !fn.native_symbol.empty() ||
+            fn.program_lifetime_helper || address_taken.contains(fn.id.index()) ||
+            identifiers.find(fn.name)=="main") return false;
+        return takes_callback(fn);
+    };
+    std::set<usize> direct_reachable, contextual_callbacks;
+    std::vector<Function::ID> direct_pending;
+    for (const auto& fn:program.functions) {
+        if (!fn.id || fn.external || fn.blocks.empty() || disconnected_providers.contains(fn.id.index())) continue;
+        if (!existing_contextual(fn) && !callback_candidate(fn)) direct_pending.push_back(fn.id);
+    }
+    direct_pending.insert(direct_pending.end(),program.startup_functions.begin(),program.startup_functions.end());
+    while (!direct_pending.empty()) {
+        const auto id=direct_pending.back(); direct_pending.pop_back();
+        if (!direct_reachable.insert(id.index()).second) continue;
+        const auto* fn=program.find(id);
+        if (!fn || fn->external || fn->blocks.empty()) continue;
+        if (callback_candidate(*fn)) contextual_callbacks.insert(id.index());
+        for (const auto& block:fn->blocks) for (const auto& ins:block.instructions)
+            if ((ins.kind==I::Kind::Call || ins.kind==I::Kind::RegisterDestruction) && ins.callee)
+                direct_pending.push_back(ins.callee);
+    }
     // A library's startup is an actual once-only transition, not an
     // independently callable function with unknown initial storage. Prove it
     // in native initialization order, then retain only immutable, pointer-free
@@ -1764,20 +1812,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
         // declaration can be instantiated in its actual calling context.
         // Foreign/native entry points or exported library boundaries never
         // acquire this permission by annotation or contextual skipping.
-        const bool test_contextual=test_entry && diagnostic_dependent.contains(fn.id.index()) &&
-            !fn.native_extern && fn.function_abi.empty() && fn.native_symbol.empty() &&
-            !fn.program_lifetime_helper && (executable || !fn.exported);
-        // Ordinary Cinnabar executable bodies have no separate native
-        // receiver entry contract: source export visibility alone does not
-        // create a reusable native library ABI. Check every concrete call,
-        // irrespective of whether the source was directly included or
-        // imported through a source-backed interface. Require independent
-        // checks at real library/native or address-taken boundaries.
-        const bool local_contextual=executable && !fn.native_extern && fn.function_abi.empty() &&
-            fn.native_symbol.empty() && (contextual(fn) ||
-                                         (!fn.exported && global_dependent.contains(fn.id.index())));
-        if (fn.id != test_entry && (test_contextual || local_contextual) &&
-            !address_taken.contains(fn.id.index()) && identifiers.find(fn.name)!="main") {
+        if (existing_contextual(fn) || contextual_callbacks.contains(fn.id.index())) {
             entry["status"]="requires_execution_context";
             summaries.push_back(std::move(entry));
             continue;
