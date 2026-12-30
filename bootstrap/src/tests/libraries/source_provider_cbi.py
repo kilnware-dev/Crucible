@@ -161,6 +161,16 @@ fn main(i32 argc, char** argv) -> i32 { return get() - 7; }
     result = run(root, "build", "cinnabar.yaml", "app")
     assert "Build succeeded" in result.stdout, output(result)
 
+    # The provider source can have an ordinary requires declaration whose
+    # selection depends on the target types without changing source text.
+    # A test-enabled native producer and a release consumer are not paired by
+    # identical source bytes alone.
+    (root / "cinnabar.yaml").write_text(external.replace("profile: checks", "profile: release"))
+    result = run(root, "build", "cinnabar.yaml", "app")
+    assert "Build failed" in output(result) and "source provider snapshot does not match native library: producer requires" in output(result), output(result)
+    (root / "cinnabar.yaml").write_text(external)
+    print("PASS external CBI fails closed when provider target type environment changes")
+
     # Offset of value changes: same spelling, different layout. The stale
     # producer must never be treated as compatible with this source snapshot.
     record.write_text(first_record.replace("i32 value;", "i32 prefix;\n        i32 value;")

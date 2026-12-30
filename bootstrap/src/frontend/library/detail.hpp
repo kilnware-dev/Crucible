@@ -114,7 +114,11 @@ static std::string source_provider_fingerprint(const SourceFileTable& sources, c
     require(!files.empty(), "missing source provider snapshot");
     const auto base = files.front()->canonical_path.parent_path();
     std::ostringstream snapshot;
-    snapshot << std::quoted(owner) << ' ' << files.size() << '\n';
+    // Requires/concept selection uses target types even when preprocessing
+    // left the same source bytes. Include the resolved target environment.
+    snapshot << std::quoted(owner) << ' ' << sources.target_defines().size() << '\n';
+    for (const auto& define : sources.target_defines()) snapshot << std::quoted(define) << '\n';
+    snapshot << files.size() << '\n';
     for (const auto* file : files) {
         snapshot << std::quoted(source_path_to_utf8(file->canonical_path.lexically_relative(base))) << '\n'
                  << std::quoted(file->contents) << '\n';
