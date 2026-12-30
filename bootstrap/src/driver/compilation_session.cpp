@@ -85,7 +85,15 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
 
     // A published editor index owns its previous source/token interner. Never
     // mutate it from another revision. Otherwise reclaim only at policy limits.
-    const bool retain_semantics = !project->state_proofs && request.semantic_cache && request.artifact == backend::ArtifactKind::executable &&
+    // A check can retain a semantic snapshot, but not a native artifact
+    // certificate. Keep the initial static-only lane limited to the proven
+    // ordinary executable/import frontier (no projected project libraries or
+    // passive interface generators); proofs always run from fresh lowering.
+    const bool retained_check = !request.artifact && request.validate_intermediate &&
+        request.validation_target == backend::ArtifactKind::executable && !request.run_external_tools &&
+        project->editor_projects.empty() && project->interface_generators.empty();
+    const bool retain_semantics = !project->state_proofs && request.semantic_cache &&
+        (request.artifact == backend::ArtifactKind::executable || retained_check) &&
         !request.semantic_highlighting && !project->target.debug &&
         project->frontends.empty() && !project->editor_only;
     auto cached_names = retain_semantics ? request.semantic_cache->identifiers() : nullptr;
@@ -701,8 +709,34 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         for (usize i = test_suffix; i < program->functions.size(); ++i)
             if (!program->functions[i].external) program->semantic_revision->rebuilt.push_back(program->functions[i].id);
     }
+    const auto publish_semantics = [&] {
+        if (!semantic_candidate || request.cancellation.stop_requested()) return;
+        const auto started=std::chrono::steady_clock::now();
+        // Preserve the pre-test semantic program and stable logical links.
+        // Private generated archive copies and launcher functions are only
+        // products of the disposable emission pass, never cache identities.
+        auto& retained_program = pre_test_program ? *pre_test_program : *program;
+        retained_program.native_objects=std::move(semantic_candidate->native_objects);
+        retained_program.native_include_paths=std::move(semantic_candidate->native_include_paths);
+        retained_program.native_links=std::move(semantic_candidate->native_links);
+        // The accepted frontend path leaves its AST untouched by replay
+        // lowering (which owns a private candidate). Move it into the next
+        // immutable AST snapshot instead of copying that aggregate again.
+        if(frontend_accepted)retained_ast=RetainedAST::capture_moved(std::move(context),builder.indexed_environment(),frontend_revisions,std::move(frontend_roots));
+        const auto& retained_context=frontend_accepted&&retained_ast?retained_ast->context:context;
+        auto retention=request.semantic_cache->publish(identifiers,std::move(retained_program),
+            replay ? std::move(replay->instances) : std::move(instantiator),std::move(semantic_state),
+            retained_context,sources,std::move(semantic_inputs),std::move(retained_ast),replay?&*replay:nullptr,std::move(native_tests),request.reclaim_resident);
+        phase_timings.ast_cache_bytes=retention.ast_bytes;
+        phase_timings.semantic_cache_bytes=retention.bytes;
+        phase_timings.semantic_cache_retained=retention.stored;
+        phase_timings.semantic_cache_commit=std::chrono::steady_clock::now()-started;
+    };
     result.validated = !request.artifact || project->foreign_link.empty();
-    if (!request.artifact) return finish(CompilationStatus::success);
+    if (!request.artifact) {
+        publish_semantics();
+        return finish(CompilationStatus::success);
+    }
     if (diagnostics.has_warnings() || diagnostics.has_information()) {
         result.validation_diagnostics = frontend::render_source_diagnostics(sources, diagnostics, request.diagnostics);
         auto structured = request.diagnostics;
@@ -777,28 +811,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         result.static_test_plan = StaticTestPlan{program->library_name, program->target_triple,
             program->native_links, program->runtime_libraries};
     report(CompilationStage::finalizing);
-    if (semantic_candidate && !request.cancellation.stop_requested()) {
-        const auto started=std::chrono::steady_clock::now();
-        // Preserve the pre-test semantic program and stable logical links.
-        // Private generated archive copies and launcher functions are only
-        // products of the disposable emission pass, never cache identities.
-        auto& retained_program = pre_test_program ? *pre_test_program : *program;
-        retained_program.native_objects=std::move(semantic_candidate->native_objects);
-        retained_program.native_include_paths=std::move(semantic_candidate->native_include_paths);
-        retained_program.native_links=std::move(semantic_candidate->native_links);
-        // The accepted frontend path leaves its AST untouched by replay
-        // lowering (which owns a private candidate). Move it into the next
-        // immutable AST snapshot instead of copying that aggregate again.
-        if(frontend_accepted)retained_ast=RetainedAST::capture_moved(std::move(context),builder.indexed_environment(),frontend_revisions,std::move(frontend_roots));
-        const auto& retained_context=frontend_accepted&&retained_ast?retained_ast->context:context;
-        auto retention=request.semantic_cache->publish(identifiers,std::move(retained_program),
-            replay ? std::move(replay->instances) : std::move(instantiator),std::move(semantic_state),
-            retained_context,sources,std::move(semantic_inputs),std::move(retained_ast),replay?&*replay:nullptr,std::move(native_tests),request.reclaim_resident);
-        phase_timings.ast_cache_bytes=retention.ast_bytes;
-        phase_timings.semantic_cache_bytes=retention.bytes;
-        phase_timings.semantic_cache_retained=retention.stored;
-        phase_timings.semantic_cache_commit=std::chrono::steady_clock::now()-started;
-    }
+    publish_semantics();
     result.artifact = output;
     return finish(CompilationStatus::success);
 }

@@ -67,9 +67,16 @@ static core::Result<std::unique_ptr<llvm::TargetMachine>> target_machine_for(con
         return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, {}, std::move(message)});
     };
     if (!core::supported_target_triple(triple)) return fail("unsupported target triple: " + triple.str());
-    llvm::InitializeNativeTarget();
-    llvm::InitializeNativeTargetAsmPrinter();
-    llvm::InitializeNativeTargetAsmParser();
+    // Independent semantic sessions may query a target layout while the
+    // native worker is emitting. LLVM target registration mutates global
+    // registries; guard first initialization before either reader uses them.
+    static const bool target_initialized = [] {
+        bool failed = llvm::InitializeNativeTarget();
+        failed |= llvm::InitializeNativeTargetAsmPrinter();
+        failed |= llvm::InitializeNativeTargetAsmParser();
+        return !failed;
+    }();
+    if (!target_initialized) return fail("could not initialize LLVM native target");
     std::string target_error;
     const llvm::Target* target = llvm::TargetRegistry::lookupTarget(llvm_target_triple(triple), target_error);
     if (!target) return fail("could not find LLVM target: " + target_error);
