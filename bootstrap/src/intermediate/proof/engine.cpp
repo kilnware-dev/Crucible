@@ -21,6 +21,7 @@ namespace intermediate::proof {
     core::Error error{core::ErrorCode::StateProofFailed,exit,std::move(message)};
     if (region.construction_origin.file) error.add_label(region.construction_origin,"byte lifetimes established here");
     else error.add_note("outstanding lifetime: " + describe_region(state,id));
+    if (region.abandonment_origin.file) error.add_label(region.abandonment_origin,"owner abandoned without ending these byte lifetimes");
     for (auto it=call_stack.rbegin();it!=call_stack.rend();++it)
         if (const auto* fn=program.find(*it)) error.add_note("while establishing state contract of " + std::string(identifiers.find(fn->name)));
     error.add_help("Destroy live objects; explicitly discard their byte lifetimes before release, or return the owning storage.");
@@ -217,16 +218,57 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
             budget(fn.span);
             for (const auto& event : fn.lifetime_ends) {
                 if (event.block != block_id || event.before_instruction != index) continue;
-                if (!event.address) fail(fn.span,
+                using End=Function::LifetimeEnd::Kind;
+                const auto span=event.span.file?event.span:fn.span;
+                if (!event.address || event.kind==End::Unsupported) fail(span,
                     "physical relocation, explicit destruction or placement construction needs an object-lifetime transition proof");
                 auto address = lookup(frame,event.address);
-                if (address.address.kind != AddressKind::Region)
-                    fail(fn.span,"scope exit lacks storage provenance");
+                if (address.address.kind != AddressKind::Region || address.address.offset_symbol ||
+                    !address.address.offset.exact() || address.address.offset.low!=0)
+                    fail(span,"lifetime endpoint lacks complete-object storage provenance");
                 auto& region = state.regions.at(address.address.region);
-                if (region.kind != RegionKind::Stack || region.owner_frame != frame.id)
-                    fail(fn.span,"scope cleanup is not a local storage endpoint");
-                if (region.declared_bytes || !region.objects.empty()) undestroyed(fn.span,state,address.address.region,"storage scope ends with a placement-constructed object still alive");
-                end_stack(state,address.address.region);
+                const auto id=address.address.region;
+                if (event.kind==End::Scope) {
+                    if (region.kind != RegionKind::Stack || region.owner_frame != frame.id)
+                        fail(span,"scope cleanup is not a local storage endpoint");
+                    if (region.declared_bytes || !region.objects.empty()) undestroyed(span,state,id,"storage scope ends with a placement-constructed object still alive");
+                    end_stack(state,id);
+                } else {
+                    if (region.alive==Liveness::Dead || region.discarded_range)
+                        fail(span,"cannot relinquish or end an invalidated object lifetime");
+                    // Owning stack locals already have a destruction bearer.
+                    // Ordinary pointers do not acquire that existing debt.
+                    if (event.kind==End::IndirectRelinquish) {
+                        if (region.kind==RegionKind::Stack)
+                            fail(span,"indirect relinquishment requires an object without a destruction responsibility bearer");
+                        fail(span,"indirect lifetime end requires a supported independent object lifetime");
+                    }
+                    if (region.kind!=RegionKind::Stack || region.owner_frame!=frame.id || region.parent ||
+                        (!scalar(region.object_type) && !record(region.object_type)))
+                        fail(span,"explicit lifetime end requires a supported complete local object");
+                    if (event.kind==End::DirectRelinquish) continue;
+                    if (region.declared_bytes || !region.objects.empty())
+                        undestroyed(span,state,id,"explicit lifetime end does not destroy independently constructed objects");
+                    if (event.kind==End::Abandon) {
+                        const auto note=[&](const Region& owner) {
+                            for (const auto& [offset,cell]:owner.cells) {
+                                const auto& value=cell.value;
+                                if (value.address.kind!=AddressKind::Region) continue;
+                                auto& target=state.regions.at(value.address.region);
+                                if (target.declared_bytes || !target.objects.empty()) target.abandonment_origin=span;
+                            }
+                        };
+                        note(region);
+                        for (const auto& [field,child]:region.fields) note(state.regions.at(child));
+                    }
+                    const auto remember_end=[&](auto&& self,Id ended)->void {
+                        auto& target=state.regions.at(ended);
+                        target.explicit_end_origin=span;
+                        for (const auto& [field,child]:target.fields) self(self,child);
+                    };
+                    remember_end(remember_end,id);
+                    end_stack(state,id);
+                }
             }
             for (const auto& event : fn.lifetime_transitions)
                 if (event.block == block_id && event.before_instruction == index)

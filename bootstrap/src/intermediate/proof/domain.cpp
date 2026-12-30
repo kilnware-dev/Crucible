@@ -146,6 +146,7 @@ void Engine::access(State& state, const Value& pointer, Type type, bool write, S
         try { fail(span, "memory access uses an invalidated lifetime: " + describe_region(state, pointer.address.region)); }
         catch (Failure& failure) {
             if (region.invalidating_call.file) failure.error.add_label(region.invalidating_call,"lifetime invalidated by this call");
+            else if (region.explicit_end_origin.file) failure.error.add_label(region.explicit_end_origin,"lifetime ended by this operation");
             throw;
         }
     }

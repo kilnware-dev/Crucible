@@ -50,7 +50,8 @@ core::Result<Value::ID> ast_lowerer::lower_explicit_destruction(FunctionBuild& b
     const frontend::ast::expr::Call& call, SourceSpan span) {
     if (program.state_proofs)
         build.function.lifetime_ends.push_back({build.current_block,
-            build.function.blocks.at(build.current_block.index()).instructions.size(), {}});
+            build.function.blocks.at(build.current_block.index()).instructions.size(), {}, span,
+            Function::LifetimeEnd::Kind::Unsupported});
     if (!build.associated_scopes.empty())
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
             "explicit destruction in an associated block is not supported"});
@@ -106,10 +107,11 @@ core::Result<Value::ID> ast_lowerer::lower_explicit_destruction(FunctionBuild& b
     return Value::ID{};
 }
 
-core::Result<LValue> ast_lowerer::relocate_location(FunctionBuild& build, frontend::ast::Expression::ID operand) {
-    if (program.state_proofs)
+core::Result<LValue> ast_lowerer::relocate_location(FunctionBuild& build, frontend::ast::Expression::ID operand, bool explicit_lifetime_end) {
+    if (program.state_proofs && !explicit_lifetime_end)
         build.function.lifetime_ends.push_back({build.current_block,
-            build.function.blocks.at(build.current_block.index()).instructions.size(), {}});
+            build.function.blocks.at(build.current_block.index()).instructions.size(), {}, operand.span,
+            Function::LifetimeEnd::Kind::Unsupported});
     if (!build.associated_scopes.empty()) {
         auto root = operand;
         while (root.kind == context.expressions.kind<frontend::ast::expr::MemberAccess>())
@@ -1016,7 +1018,7 @@ core::Result<void> ast_lowerer::destroy_local_binding(FunctionBuild& build, cons
     const auto end_storage = [&] {
         if (program.state_proofs)
             build.function.lifetime_ends.push_back({build.current_block,
-                build.function.blocks.at(build.current_block.index()).instructions.size(), binding.address});
+                build.function.blocks.at(build.current_block.index()).instructions.size(), binding.address, span});
     };
     if (binding.relocated) {
         if (binding.owns_failure_storage) free_failure_storage(build, binding.address, span);
