@@ -218,7 +218,47 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
     }
     if (p.kind==Primitive::Kind::Copy) {
         const auto destination=args.at(p.address_parameter), source=args.at(p.source_parameter);
-        const auto length=state.interval(args.at(*p.extent_parameter));
+        const auto count_value=args.at(*p.extent_parameter);
+        const auto length=state.interval(count_value);
+        const auto symbolic_base=[&](const Value& pointer) {
+            return pointer.address.kind==AddressKind::Region && !pointer.address.sum_member &&
+                !pointer.address.offset_symbol && pointer.address.offset.exact() && pointer.address.offset.low==0 &&
+                state.regions.at(pointer.address.region).kind==RegionKind::Parameter &&
+                state.regions.at(pointer.address.region).parameter.has_value();
+        };
+        if (state.infer_requirements && symbolic_base(destination) && symbolic_base(source) && length.low_known && length.low>=0) {
+            // Infer the exact relational obligation for callers. Actual calls
+            // instantiate the transition using their concrete regions, rather
+            // than trusting an invented postcondition about pointer bytes.
+            const auto d=destination.address.region,s=source.address.region;
+            const auto amount=length.exact()?std::to_string(length.low):"symbol #"+std::to_string(count_value.symbol);
+            for (const auto& [id,write]:{std::pair{d,true},std::pair{s,false}}) {
+                auto& region=state.regions.at(id);
+                if (region.alive==Liveness::Dead || region.nullness==Nullness::Null || region.discarded_range)
+                    fail(span,"copy requires a live non-null parameter region");
+                for (auto killed:region.possible_releases) if (!state.disjoint.contains(pair(id,killed))) {
+                    state.require("distinct allocation identities: "+describe_region(state,killed)+" and "+describe_region(state,id),span);
+                    state.disjoint.insert(pair(id,killed));
+                }
+                state.require(describe_region(state,id)+" requires live "+(write?"writable":"readable initialized")+" representation of "+amount+" bytes",span);
+                region.alive=Liveness::Live;region.nullness=Nullness::NonNull;
+            }
+            if (!p.may_overlap && (!length.exact() || length.low!=0)) {
+                if (d==s) fail(span,"copy source and destination overlap unless the count is proved zero");
+                state.require("disjoint copy ranges of "+amount+" bytes: "+describe_region(state,d)+" and "+describe_region(state,s),span);
+            }
+            // Until the caller supplies the range and its precise typed
+            // representation, do not manufacture initialization or pointer
+            // provenance. Forget facts that an unresolved alias could change.
+            for (auto& [id,region]:state.regions) if (region.kind==RegionKind::Parameter &&
+                (id==d || !state.disjoint.contains(pair(id,d)))) {
+                region.cells.clear();region.symbolic_cells.clear();
+            }
+            state.effects.push_back("copy representation into "+describe_region(state,d));
+            Value result;
+            if (fn.return_type.pointer_depth) {result=destination;result.type=fn.return_type;}
+            return {{std::move(state),std::move(result)}};
+        }
         if (!length.exact() || length.low<0) fail(span,"copy requires a proved exact byte count");
         const auto count=length.low;
         const auto checked=[&](const Value& pointer,bool write)->const Region& {
