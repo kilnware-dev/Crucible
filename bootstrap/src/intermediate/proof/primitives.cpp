@@ -171,8 +171,7 @@ void Engine::release(State& state, const Primitive& primitive, const std::vector
 std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, const std::vector<Value>& args,
     Id caller_frame, SourceSpan span) {
     const auto at = primitives.find(fn.id.index());
-    if (at == primitives.end()) fail(span, "foreign call has no trusted state-transition contract: " +
-        std::string(identifiers.find(fn.name)));
+    if (at == primitives.end()) return opaque_call(fn,std::move(state),args,span);
     const auto& p = at->second;
     if (p.kind==Primitive::Kind::Terminate) {
         state.effects.push_back("explicit process termination");

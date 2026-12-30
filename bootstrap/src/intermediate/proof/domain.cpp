@@ -61,7 +61,8 @@ std::string Engine::describe_region(const State& state, Id id) const {
     const auto& region = state.regions.at(id);
     if (region.parameter) return "parameter " + std::to_string(*region.parameter + 1);
     const char* kind = region.kind == RegionKind::Stack ? "stack" :
-        region.kind == RegionKind::Resource ? "resource" : region.kind == RegionKind::Global ? "global" : "literal";
+        region.kind == RegionKind::Resource ? "resource" : region.kind == RegionKind::Global ? "global" :
+        region.kind == RegionKind::External ? "external-address" : "literal";
     return std::string(kind) + " #" + std::to_string(id) +
         (region.family.empty() ? "" : " (" + region.family + ")");
 }
@@ -100,35 +101,45 @@ void Engine::access(State& state, const Value& pointer, Type type, bool write, S
         fail(span, "memory access requires a live region; " + describe(state, pointer) + " has no such proof");
     auto& region = state.regions.at(pointer.address.region);
     const auto offset = pointer.address.offset;
-    const auto end = add(offset.high, *width);
-    if (!offset.bounded() || offset.low < 0 || !end) fail(span, "memory access range is not proven to be in bounds");
-    if (region.alive == Liveness::Dead)
+    const auto end = offset.bounded() ? add(offset.high, *width) : std::optional<i64>{};
+    const bool infer_symbolic = region.kind==RegionKind::Parameter && !region.declared_bytes &&
+        state.infer_requirements && pointer.address.offset_symbol && *width==1 && offset.low_known && offset.low>=0;
+    if ((!offset.bounded() || offset.low < 0 || !end) && !infer_symbolic && !covered(state,region,pointer.address,*width))
+        fail(span, "memory access range is not proven to be in bounds");
+    if (region.alive == Liveness::Dead || region.discarded_range)
         fail(span, "memory access uses an invalidated lifetime: " + describe_region(state, pointer.address.region));
     if (region.nullness == Nullness::Null && region.kind == RegionKind::Parameter)
         fail(span, "memory access on a path proven to contain a null pointer with no live region");
-    if (region.kind == RegionKind::Parameter) {
-        if (!state.infer_requirements || !region.parameter) fail(span, "caller has not established a live region");
+    if (region.kind == RegionKind::Parameter && !region.declared_bytes) {
+        if (!state.infer_requirements || !region.parameter || (!end && !infer_symbolic)) fail(span, "caller has not established a live region");
         for (const auto killed : region.possible_releases) {
             if (state.disjoint.contains(pair(killed, pointer.address.region))) continue;
             state.require("distinct allocation identities: " + describe_region(state, killed) + " and " +
                 describe_region(state, pointer.address.region));
             state.disjoint.insert(pair(killed, pointer.address.region));
         }
+        auto range_description=infer_symbolic ? " byte at symbolic offset #" + std::to_string(pointer.address.offset_symbol) :
+            " bytes [" + std::to_string(offset.low) + ", " + std::to_string(*end) + ")";
         state.require(describe_region(state, pointer.address.region) +
-            " requires live " + (write ? "writable" : "readable and initialized") +
-            " bytes [" + std::to_string(offset.low) + ", " + std::to_string(*end) + ")");
+            " requires live " + (write ? "writable" : "readable and initialized") + range_description);
         region.alive = Liveness::Live;
         region.nullness = Nullness::NonNull;
         return;
     }
     if (region.alive != Liveness::Live) fail(span, "region lifetime is not proven");
-    if (*end > state.extent(region).low) fail(span, "access ends at byte " + std::to_string(*end) +
-        " but only " + std::to_string(state.extent(region).low) + " bytes are proven available");
+    if (!covered(state,region,pointer.address,*width)) fail(span, end ? "access ends at byte " + std::to_string(*end) +
+        " but only " + std::to_string(state.extent(region).low) + " bytes are proven available" :
+        "symbolic access is not proven within the declared lifetime range");
     if (write && region.read_only) fail(span, "write requires writable storage");
     if (!write && !region.readable) fail(span, "read requires readable storage");
-    if ((region.kind == RegionKind::Resource || region.kind == RegionKind::Literal) && !byte_type(type))
+    const auto placed = offset.exact() && !pointer.address.offset_symbol && region.objects.contains(offset.low) &&
+        same_object_type(region.objects.at(offset.low), type);
+    if (region.kind == RegionKind::External || region.declared_bytes) {
+        if (!placed && !(region.declared_bytes && builtin(type) == K::kw_u08 && !type.pointer_depth))
+            fail(span,"access has no live placement-constructed object of the requested type");
+    } else if ((region.kind == RegionKind::Resource || region.kind == RegionKind::Literal) && !byte_type(type) && !placed)
         fail(span, "allocated bytes do not establish a typed object lifetime; only byte access is supported in this proof slice");
-    if (region.kind == RegionKind::Stack) {
+    if (region.kind == RegionKind::Stack && !placed && !region.declared_bytes) {
         auto object = region.object_type;
         const auto* cls = program.find(object.class_type);
         if (!object.pointer_depth && cls && cls->array_element.class_type) object = cls->array_element;
@@ -163,7 +174,15 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
     }
     access(state, pointer, type, false, span);
     auto& region = state.regions.at(pointer.address.region);
-    if (pointer.address.offset.exact()) {
+    if (pointer.address.offset_symbol) {
+        if (auto at=region.symbolic_cells.find(pointer.address.offset_symbol);
+            at!=region.symbolic_cells.end() && same_object_type(at->second.type,type)) {
+            auto value=at->second.value; value.type=type; return value;
+        }
+        if (!region.initialized_all && (region.kind!=RegionKind::Parameter || region.declared_bytes))
+            fail(span,"load requires initialization of this symbolic object or byte");
+    }
+    if (pointer.address.offset.exact() && !pointer.address.offset_symbol) {
         auto at = region.cells.find(pointer.address.offset.low);
         if (at != region.cells.end() && same_object_type(at->second.type, type)) {
             auto value = at->second.value;
@@ -171,7 +190,16 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
             return value;
         }
     }
-    if (!region.initialized_all && region.kind != RegionKind::Parameter) {
+    // A typed write initializes its object representation. A byte view may
+    // read that representation without learning an invented numeric value.
+    if (builtin(type)==K::kw_u08 && !type.pointer_depth && pointer.address.offset.exact() && !pointer.address.offset_symbol) {
+        const auto at=pointer.address.offset.low;
+        for (const auto& [start,cell]:region.cells) if (auto last=add(start,size(cell.type).value_or(0));
+            last && start<=at && at<*last) {
+            Value value; value.type=type; value.range=numeric_type_range(type); return state.remember(value);
+        }
+    }
+    if (!region.initialized_all && (region.kind != RegionKind::Parameter || region.declared_bytes)) {
         const auto offsets=pointer.address.offset;
         // A variable byte index can read a set of initialized elements.
         // Establish every member of that bounded range; never infer that
@@ -233,14 +261,19 @@ void Engine::store(State& state, const Value& pointer, const Value& value, Type 
     if (region.kind == RegionKind::Parameter)
         for (auto& [id, other] : state.regions)
             if (id != pointer.address.region && other.kind == RegionKind::Parameter &&
-                !state.disjoint.contains(pair(id, pointer.address.region))) other.cells.clear();
-    const auto written_end = *add(pointer.address.offset.high, *size(type));
-    for (auto at = region.cells.begin(); at != region.cells.end();) {
-        auto last = add(at->first, size(at->second.type).value_or(0));
-        if (!last || (*last > pointer.address.offset.low && at->first < written_end)) at = region.cells.erase(at);
-        else ++at;
-    }
-    if (pointer.address.offset.exact())
+                !state.disjoint.contains(pair(id, pointer.address.region))) { other.cells.clear(); other.symbolic_cells.clear(); }
+    region.symbolic_cells.clear(); // unknown overlap cannot preserve value facts
+    if (const auto written_end = add(pointer.address.offset.high,*size(type));
+        pointer.address.offset.bounded() && written_end) {
+        for (auto at = region.cells.begin(); at != region.cells.end();) {
+            auto last = add(at->first, size(at->second.type).value_or(0));
+            if (!last || (*last > pointer.address.offset.low && at->first < *written_end)) at = region.cells.erase(at);
+            else ++at;
+        }
+    } else region.cells.clear();
+    if (pointer.address.offset_symbol)
+        region.symbolic_cells.insert_or_assign(pointer.address.offset_symbol, Cell{type,value});
+    else if (pointer.address.offset.exact())
         region.cells.insert_or_assign(pointer.address.offset.low, Cell{type, value});
     if (region.kind == RegionKind::Parameter)
         state.effects.push_back("write " + describe_region(state, pointer.address.region));
@@ -250,7 +283,7 @@ void Engine::invalidate(State& state, Id id, SourceSpan span) {
     auto& region = state.regions.at(id);
     if (region.alive == Liveness::Dead) fail(span, "lifetime already invalidated: " + describe_region(state, id));
     region.alive = Liveness::Dead;
-    region.cells.clear();
+    region.cells.clear(); region.symbolic_cells.clear(); region.objects.clear();
     if (region.kind == RegionKind::Parameter) {
         for (auto& [other_id, other] : state.regions)
             if (other_id != id && other.kind == RegionKind::Parameter && !state.disjoint.contains(pair(id, other_id))) {

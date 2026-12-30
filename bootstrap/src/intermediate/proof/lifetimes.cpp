@@ -1,0 +1,184 @@
+#include "intermediate/proof/engine.hpp"
+
+namespace intermediate::proof {
+
+bool Engine::covered(const State& state, const Region& region, const Address& address, i64 width) const {
+    if (address.offset_symbol && width == 1 && region.extent_symbol &&
+        state.strict_less.contains({address.offset_symbol, region.extent_symbol})) return true;
+    const auto end = add(address.offset.high,width);
+    return address.offset.bounded() && address.offset.low >= 0 && end &&
+        state.extent(region).low_known && *end <= state.extent(region).low;
+}
+
+void Engine::lifetime_transition(State& state, const Frame& frame, const Function::LifetimeTransition& event) {
+    auto pointer = lookup(frame,event.address);
+    if (event.count && pointer.type.pointer_depth == 2) {
+        auto stored_type=pointer.type; stored_type.remove_pointers(); stored_type.reference_access=0;
+        pointer=load(state,pointer,stored_type,event.span);
+    }
+    if (pointer.address.kind != AddressKind::Region || pointer.address.sum_member)
+        fail(event.span,"placement lifetime needs a trackable address identity");
+    const auto id = pointer.address.region;
+    auto& region = state.regions.at(id);
+    const auto width = size(event.type);
+    if (!width || !scalar(event.type)) fail(event.span,"placement lifetime needs a supported scalar type");
+    const bool is_byte = builtin(event.type) == K::kw_u08 && !event.type.pointer_depth;
+    const auto base = pointer.address.offset.exact() && pointer.address.offset.low == 0 && !pointer.address.offset_symbol;
+    const auto end_range = [&] {
+        region.declared_bytes = false;
+        region.discarded_range = true;
+        region.initialized_all = false;
+        region.cells.clear(); region.symbolic_cells.clear();
+        if (region.kind != RegionKind::Resource) region.alive = Liveness::Dead;
+        state.effects.push_back("end byte lifetimes of " + describe_region(state,id));
+    };
+    if (event.count) {
+        if (!is_byte || !base) fail(event.span,"byte lifetime range requires its base address");
+        auto count = lookup(frame,event.count);
+        if (count.type.pointer_depth) {
+            auto stored_type=count.type; stored_type.remove_pointers(); stored_type.reference_access=0;
+            count=load(state,count,stored_type,event.span);
+        }
+        const auto length = state.interval(count);
+        if (!length.low_known || length.low < 0) fail(event.span,"byte lifetime count must be nonnegative");
+        if (event.begin) {
+            if (region.alive == Liveness::Dead || region.foreign_consumed || region.nullness == Nullness::Null)
+                fail(event.span,"cannot construct byte lifetimes through an ended or null address");
+            if (region.declared_bytes || !region.objects.empty()) fail(event.span,"overlapping live byte lifetime ranges");
+            if (region.kind == RegionKind::External) {
+                // The language's placement precondition (actual accessible,
+                // aligned storage) is a semantic UB boundary, not inferred
+                // from the foreign function's signature or runtime address.
+                region.alive = Liveness::Live;
+                region.nullness = Nullness::NonNull;
+                region.extent = length; region.extent_symbol = count.symbol;
+            } else if (region.kind == RegionKind::Parameter && state.infer_requirements) {
+                state.require(describe_region(state,id) + " placement requires accessible backing by language semantics");
+                region.alive = Liveness::Live; region.nullness = Nullness::NonNull;
+                region.extent = length; region.extent_symbol = count.symbol;
+            } else {
+                const bool same = region.extent_symbol && region.extent_symbol == count.symbol;
+                if (region.alive != Liveness::Live || region.read_only ||
+                    (!same && (!length.high_known || length.high > state.extent(region).low)))
+                    fail(event.span,"byte lifetime range exceeds the existing backing region");
+                // A prefix declaration must not grant the remainder of an
+                // independently known allocation as typed bytes.
+                if (!same && !(length.exact() && state.extent(region).exact() && length.low == state.extent(region).low))
+                    fail(event.span,"partial byte lifetime declarations are not yet modeled");
+            }
+            region.declared_bytes = true; region.discarded_range = false;
+            region.initialized_all = false; region.cells.clear(); region.symbolic_cells.clear();
+            state.effects.push_back("construct uninitialized u08 range of " + describe_region(state,id) +
+                " with symbolic extent #" + std::to_string(count.symbol));
+        } else {
+            if (region.kind == RegionKind::Parameter && state.infer_requirements && !region.declared_bytes) {
+                if (region.alive == Liveness::Dead || region.nullness == Nullness::Null)
+                    fail(event.span,"cannot discard ended byte lifetimes");
+                state.require(describe_region(state,id) + " requires the complete live byte lifetime range of argument size");
+                region.extent = length; region.extent_symbol = count.symbol;
+            } else {
+                const auto existing = state.extent(region);
+                const bool same = region.extent_symbol && region.extent_symbol == count.symbol;
+                if (region.alive != Liveness::Live || !region.declared_bytes ||
+                    (!same && !(length.exact() && existing.exact() && length.low == existing.low)))
+                    fail(event.span,"discard must consume the complete declared byte range");
+            }
+            if (!region.objects.empty()) fail(event.span,"destroy typed objects before discarding their byte storage");
+            end_range();
+        }
+        return;
+    }
+    if (!pointer.address.offset.exact() || pointer.address.offset_symbol)
+        fail(event.span,"scalar placement requires one established symbolic object location (range form supports runtime extent)");
+    const auto offset = pointer.address.offset.low;
+    if (region.alive == Liveness::Dead || region.nullness == Nullness::Null)
+        fail(event.span,"cannot change lifetime of an ended or null address");
+    if (event.begin) {
+        if (region.kind == RegionKind::External && !region.declared_bytes && is_byte && base) {
+            region.alive = Liveness::Live; region.nullness = Nullness::NonNull;
+            region.extent = Interval::constant(1); region.extent_symbol = 0;
+            region.declared_bytes = true;
+        } else if (region.alive != Liveness::Live || region.read_only || !covered(state,region,pointer.address,*width))
+            fail(event.span,"placement lacks the required typed backing range");
+        // Byte storage can carry an overlapping typed object. Two live
+        // incompatible typed objects cannot occupy the same interval.
+        const auto last = add(offset,*width);
+        if (!last) fail(event.span,"placement range overflows");
+        for (const auto& [start,type]:region.objects) {
+            auto end = add(start,size(type).value_or(0));
+            if (!end || (start < *last && *end > offset))
+                fail(event.span,"placement overlaps an existing live typed object");
+        }
+        for (const auto& [start,type]:region.ended_objects) {
+            auto end=add(start,size(type).value_or(0));
+            if (!end || (start < *last && *end > offset))
+                fail(event.span,"reconstruction requires per-object lifetime generations to exclude stale aliases");
+        }
+        if (!is_byte) region.objects.emplace(offset,event.type);
+        region.initialized_all = false;
+        for (auto at=region.cells.begin();at!=region.cells.end();) {
+            auto end=add(at->first,size(at->second.type).value_or(0));
+            if (!end || (at->first < *last && *end > offset)) at=region.cells.erase(at); else ++at;
+        }
+        region.symbolic_cells.clear();
+        state.effects.push_back("begin uninitialized object lifetime of " + describe_region(state,id));
+    } else {
+        if (is_byte && base && region.declared_bytes && state.extent(region).exact() && state.extent(region).low==1) {
+            if (!region.objects.empty()) fail(event.span,"destroy typed objects before discarding their byte storage");
+            end_range(); return;
+        }
+        auto at=region.objects.find(offset);
+        if (at==region.objects.end() || !same_object_type(at->second,event.type))
+            fail(event.span,"discard requires the matching live typed object");
+        region.ended_objects.emplace(offset,at->second);
+        region.objects.erase(at); region.cells.erase(offset); region.symbolic_cells.clear();
+        state.effects.push_back("end typed object lifetime of " + describe_region(state,id));
+    }
+}
+
+std::vector<Outcome> Engine::opaque_call(const Function& fn, State state, const std::vector<Value>& args, SourceSpan span) {
+    const auto unsupported = [&] { fail(span,"foreign call has no trusted state-transition contract: " +
+        std::string(identifiers.find(fn.name))); };
+    // Opaque native address production conveys no access, extent, ownership,
+    // initialization, freshness or non-null guarantee. The placement
+    // operation's semantic precondition is the only byte-lifetime boundary.
+    if (fn.c_variadic || (!fn.native_extern && fn.function_abi != "\"C\"" && fn.function_abi != "\"system\"")) unsupported();
+    for (const auto& [id,region]:state.regions)
+        if (region.kind==RegionKind::Resource && region.alive==Liveness::Live && !region.discarded_range)
+            fail(span,"opaque foreign call cannot prove preservation of an existing owned resource");
+    if (fn.return_type.pointer_depth) {
+        for (const auto& arg:args)
+            if (arg.type.pointer_depth && arg.address.kind != AddressKind::Null) unsupported();
+        // Arbitrary foreign operations might release or change opaque
+        // ranges. Do not retain earlier typed claims across that boundary.
+        for (auto& [id,region]:state.regions) if (region.kind==RegionKind::External && region.alive==Liveness::Live) {
+            region.alive=Liveness::Dead; region.cells.clear(); region.symbolic_cells.clear(); region.objects.clear();
+        }
+        const auto id=state.fresh(); Region region; region.kind=RegionKind::External;
+        state.regions.emplace(id,std::move(region));
+        Value result; result.type=fn.return_type; result.address={AddressKind::Region,id,{0,0}};
+        state.effects.push_back("opaque foreign address (no byte permissions)");
+        result=state.remember(result);
+        return {{std::move(state),std::move(result)}};
+    }
+    if (builtin(fn.return_type)==K::kw_void) {
+        bool handoff=false;
+        for (const auto& arg:args) if (arg.type.pointer_depth) {
+            if (arg.address.kind!=AddressKind::Region || !arg.address.offset.exact() || arg.address.offset.low!=0 || arg.address.offset_symbol)
+                unsupported();
+            auto& region=state.regions.at(arg.address.region);
+            if (!region.discarded_range || region.foreign_consumed || !region.objects.empty()) unsupported();
+            region.foreign_consumed=true; handoff=true;
+        }
+        if (!handoff) unsupported();
+        for (auto& [id,region]:state.regions) if (region.kind==RegionKind::External && region.alive==Liveness::Live) {
+            region.alive=Liveness::Dead; region.cells.clear(); region.symbolic_cells.clear(); region.objects.clear();
+        }
+        state.effects.push_back("opaque foreign handoff of ended byte lifetime range");
+        return {{std::move(state),{}}};
+    }
+    unsupported();
+    return {};
+}
+
+} // namespace intermediate::proof

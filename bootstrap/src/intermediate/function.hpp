@@ -129,6 +129,19 @@ struct Function {
     };
     std::vector<LifetimeEnd> lifetime_ends;
 
+    // Placement begins/ends a typed lifetime; a count denotes a contiguous
+    // range of elements. Metadata only, never a native initialization loop.
+    struct LifetimeTransition {
+        BasicBlock::ID block;
+        usize before_instruction{};
+        Value::ID address;
+        Value::ID count;
+        Type type;
+        SourceSpan span;
+        bool begin{};
+    };
+    std::vector<LifetimeTransition> lifetime_transitions;
+
     ID id;
     frontend::ast::Declaration::ID declaration;
     IdentifierTable::Symbol name;

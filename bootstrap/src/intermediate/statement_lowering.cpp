@@ -559,6 +559,36 @@ core::Result<void> ast_lowerer::lower_statement(FunctionBuild& build, frontend::
         if (statement.expression.kind == context.expressions.kind<frontend::ast::expr::Unary>()) {
             const auto& unary = context.expressions.get<frontend::ast::expr::Unary>(statement.expression);
             if (unary.operation == frontend::Token::Kind::punc_dollar) {
+                // Trivial indirect destruction is an object-lifetime effect,
+                // not a relocation load of the object's potentially
+                // uninitialized value. Keep other relocation paths unchanged.
+                if (program.state_proofs && !statement.abandon) {
+                    frontend::ast::Expression::ID base;
+                    if (unary.operand.kind == context.expressions.kind<frontend::ast::expr::Subscript>())
+                        base = context.expressions.get<frontend::ast::expr::Subscript>(unary.operand).object;
+                    else if (unary.operand.kind == context.expressions.kind<frontend::ast::expr::Unary>()) {
+                        const auto& dereference=context.expressions.get<frontend::ast::expr::Unary>(unary.operand);
+                        if (dereference.operation == frontend::Token::Kind::punc_star) base=dereference.operand;
+                    }
+                    if (base.kind == context.expressions.kind<frontend::ast::expr::Reference>()) {
+                        const auto name=context.expressions.get<frontend::ast::expr::Reference>(base).name;
+                        const auto* local=lookup_local(build.scopes,build.lookup_scope_floor,name,LocalLookupMode::read);
+                        if (local && local->type.pointer_depth && local->type.mutable_pointee() && !local->relocated) {
+                            auto designated=local->type; designated.remove_pointers();
+                            const auto kind=builtin_kind(designated);
+                            if (designated.pointer_depth || (kind != frontend::Token::Kind::none && kind != frontend::Token::Kind::kw_void)) {
+                                auto location=lower_lvalue(build,unary.operand);
+                                if (!location) return std::unexpected(location.error());
+                                if (location->readonly) return std::unexpected(core::Error{core::ErrorCode::SemanticError,
+                                    unary.operand.span,"cannot discard immutable storage"});
+                                build.function.lifetime_transitions.push_back({build.current_block,
+                                    build.function.blocks.at(build.current_block.index()).instructions.size(),
+                                    location->address,{},location->type,unary.operand.span,false});
+                                return destroy_object(build,location->type,location->address,unary.operand.span);
+                            }
+                        }
+                    }
+                }
                 const auto member_kind = context.expressions.kind<frontend::ast::expr::MemberAccess>();
                 if (unary.operand.kind == member_kind) {
                     auto root = unary.operand;
