@@ -270,7 +270,7 @@ class Example {
 )";
     fixture.write("main.cb", declarations + "fn main(i32 argc, char** argv) -> i32 { return 0; }");
     CompilationSession session;
-    session.open_project(ProjectSettings{.entry = entry});
+    session.open_project(ProjectSettings{.entry = entry, .state_proofs = false});
     for (const std::string body : {
         "discard required(); optional(); (optional()); nothing(); puts(\"ok\");",
         "i32 x = 0; x = required(); ++x; for (x = 0; x < 2; ++x) {}",
@@ -323,7 +323,7 @@ TEST_CASE("Function pointers retain signatures through storage and indirect call
         }
     )cb");
     CompilationSession session(&backend::compile);
-    session.open_project(ProjectSettings{.entry = fixture.dir / "main.cb"});
+    session.open_project(ProjectSettings{.entry = fixture.dir / "main.cb", .state_proofs = false});
     REQUIRE(session.validate().status == CompilationStatus::success);
     REQUIRE(session.request_artifact(backend::ArtifactKind::object, fixture.dir / "callbacks.obj").status ==
             CompilationStatus::success);
@@ -375,7 +375,7 @@ TEST_CASE("Wide strings lower to null-terminated UTF-16 data") {
         "extern \"C\" fn consume(wchar* text); "
         "fn main(i32 argc, char** argv) -> i32 { consume(L\"Hi\"); return 0; }");
     CompilationSession session(&backend::compile);
-    session.open_project(ProjectSettings{.entry = fixture.dir / "main.cb"});
+    session.open_project(ProjectSettings{.entry = fixture.dir / "main.cb", .state_proofs = false});
     const auto ir = fixture.dir / "wide.ll";
     REQUIRE(session.request_artifact(backend::ArtifactKind::llvm_ir, ir).status == CompilationStatus::success);
     std::ifstream input(ir);
@@ -531,7 +531,7 @@ TEST_CASE("Qualified calls in namespaces respect relative imports and disk edits
     const auto body = "namespace std { export fn probe() -> i32 { clib::puts(\"malloc called\"); return clib::platform(); } }";
     fixture.write("windows/memory.cb", std::string("import \"clib.cb\"; ") + body);
     CompilationSession session;
-    session.open_project(ProjectSettings{.entry = fixture.dir / "main.cb"});
+    session.open_project(ProjectSettings{.entry = fixture.dir / "main.cb", .state_proofs = false});
     const auto missing = session.validate(json_diagnostics());
     INFO(missing.diagnostics);
     INFO(missing.message);
@@ -642,7 +642,7 @@ TEST_CASE("Lexical and syntax caches retain a many-file target by bytes") {
     }
     fixture.write("main.cb", main + "fn main() -> i32 { return value_0(); }");
     CompilationSession session;
-    session.open_project(ProjectSettings{.entry = fixture.dir / "main.cb"});
+    session.open_project(ProjectSettings{.entry = fixture.dir / "main.cb", .state_proofs = false});
     frontend::SourceFileTable::LexicalCaches lexical;
     ParseCache syntax;
     auto compile = [&] {
@@ -975,7 +975,7 @@ extern "C" fn entry(i32 n) -> i32 { return external_value(n) + platform_marker()
         return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
     };
     for (bool windows : {true, false}) {
-        ProjectSettings settings {.entry = fixture.dir / "main.cb"};
+        ProjectSettings settings {.entry = fixture.dir / "main.cb", .state_proofs = false};
         settings.target.triple = windows ? "x86_64-pc-windows-msvc" : "x86_64-unknown-linux-gnu";
         settings.defines.insert(windows ? "std::platform::Windows" : "std::platform::Linux");
         CompilationSession session(&backend::compile);

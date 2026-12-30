@@ -15,7 +15,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-native-debug-retained-") as di
     manifest = root / "cinnabar.yaml"
     manifest.write_text(
         'version: "2026.12"\ndefault_target: app\nprofiles:\n  debug:\n'
-        '    optimization: O0\n    debug: true\n    tests: false\ntargets:\n  app:\n'
+        '    optimization: O0\n    proofs: false\n    debug: true\n    tests: false\ntargets:\n  app:\n'
         '    type: executable\n    entry: main.cb\n'
     )
     # Select a different physical debug bucket deterministically even when

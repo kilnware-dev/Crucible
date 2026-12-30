@@ -13,7 +13,7 @@ compiler = pathlib.Path(sys.argv[1]).resolve()
 with tempfile.TemporaryDirectory(prefix="crucible-semantic-replay-") as temporary:
     root = pathlib.Path(temporary)
     manifest=root/'cinnabar.yaml'; source=root/'main.cb'
-    manifest.write_text('version: "2026.12"\ndefault_target: app\nprofiles:\n  debug:\n    optimization: O2\n    debug: false\n    tests: false\ntargets:\n  app:\n    type: executable\n    entry: main.cb\n')
+    manifest.write_text('version: "2026.12"\ndefault_target: app\nprofiles:\n  debug:\n    optimization: O2\n    proofs: false\n    debug: false\n    tests: false\ntargets:\n  app:\n    type: executable\n    entry: main.cb\n')
     (root/'helper.cb').write_text('export fn helper(i32 x) -> i32 { return x + 7; }\n')
     def text(body,interface='i32'):
         return ('include "helper.cb"; import "helper.cb";\n'

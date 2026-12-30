@@ -16,7 +16,7 @@ for optimization in ("O0", "O2"):
         manifest.write_text(
             'version: "2026.12"\ndefault_target: app\nprofiles:\n  debug:\n'
             f'    optimization: {optimization}\n'
-            '    debug: false\n    tests: false\ntargets:\n  app:\n'
+            '    proofs: false\n    debug: false\n    tests: false\ntargets:\n  app:\n'
             '    type: executable\n    entry: main.cb\n'
         )
         source = root / "main.cb"

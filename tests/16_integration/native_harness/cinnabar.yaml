@@ -6,9 +6,11 @@ defaults:
 profiles:
   checks:
     optimization: O0
+    proofs: false
     tests: true
   release:
     optimization: O2
+    proofs: false
     tests: false
 targets:
   nested:

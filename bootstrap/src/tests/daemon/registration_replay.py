@@ -11,7 +11,7 @@ compiler=pathlib.Path(sys.argv[1]).resolve()
 with tempfile.TemporaryDirectory(prefix='crucible-registration-replay-') as temporary:
     root=pathlib.Path(temporary)
     manifest=root/'cinnabar.yaml'
-    manifest.write_text('version: "2026.12"\ndefault_target: app\nprofiles:\n  debug:\n    optimization: O0\n    debug: false\n    tests: false\ntargets:\n  app:\n    type: executable\n    entry: main.cb\n    source-paths:\n      - shared\n')
+    manifest.write_text('version: "2026.12"\ndefault_target: app\nprofiles:\n  debug:\n    optimization: O0\n    proofs: false\n    debug: false\n    tests: false\ntargets:\n  app:\n    type: executable\n    entry: main.cb\n    source-paths:\n      - shared\n')
     (root/'main.cb').write_text('include "bridge.cb"; import "bridge.cb";\nfn main(i32 argc, char** argv) -> i32 { return chosen(); }\n')
     bridge=root/'bridge.cb'
     exported='include "chosen.cb"; export { import "chosen.cb"; }\n'

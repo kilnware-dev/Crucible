@@ -58,6 +58,10 @@ with tempfile.TemporaryDirectory(prefix="crucible-incremental-") as directory:
     (root / "cinnabar.yaml").write_text(
         'version: "2026.12"\n' +
         """default_target: app
+profiles:
+  debug:
+    optimization: O0
+    proofs: false
 targets:
   app:
     type: executable
