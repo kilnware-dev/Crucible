@@ -1,0 +1,132 @@
+"""Actual placement construction and relocation over independent heap storage."""
+import json
+import pathlib
+import subprocess
+import sys
+import tempfile
+
+compiler = pathlib.Path(sys.argv[1]).resolve()
+providers = pathlib.Path(__file__).resolve().parents[4] / "libs"
+manifest = ('version: "2026.12"\nproviders:\n  - type: directory\n    path: ' +
+            json.dumps(providers.as_posix()) +
+            '\ntargets:\n  app:\n    type: executable\n    entry: main.cb\n')
+
+scalar = """include <clib>;
+import <clib>;
+fn main(i32 argc, char** argv) -> i32 {
+  mut i32* a = (mut i32*)clib::malloc(8);
+  if (a == nullptr) { return 0; }
+  mut i32* b = (mut i32*)clib::malloc(8);
+  if (b == nullptr) { clib::free((mut void*)a); return 0; }
+  i32 x = 7;
+  new i32($x) @ (a);
+  new i32(9) @ (a + 1);
+  new i32($a[0]) @ (b);
+  new i32($a[1]) @ (b + 1);
+  clib::free((mut void*)a);
+  i32 result = b[0] + b[1] - 16;
+  discard $b[0];
+  discard $b[1];
+  clib::free((mut void*)b);
+  return result;
+}
+"""
+
+record = """include <clib>;
+import <clib>;
+class A {
+  i32 x;
+  fn A(i32 x) : this.x = x {}
+  fn ~A() {}
+}
+fn main(i32 argc, char** argv) -> i32 {
+  mut A* a = (mut A*)clib::malloc(#sizeof(A) * 2);
+  if (a == nullptr) { return 0; }
+  mut A* b = (mut A*)clib::malloc(#sizeof(A) * 2);
+  if (b == nullptr) { clib::free((mut void*)a); return 0; }
+  A x(7);
+  new A($x) @ (a);
+  new A(9) @ (a + 1);
+  new A($a[0]) @ (b);
+  new A($a[1]) @ (b + 1);
+  clib::free((mut void*)a);
+  i32 result = b[0].x + b[1].x - 16;
+  discard $b[0];
+  discard $b[1];
+  clib::free((mut void*)b);
+  return result;
+}
+"""
+
+
+def verify(name, source, valid, diagnostic="CAT1010"):
+    with tempfile.TemporaryDirectory(prefix="heap-relocation-" + name) as folder:
+        root = pathlib.Path(folder)
+        (root / "cinnabar.yaml").write_text(manifest)
+        (root / "main.cb").write_text(source)
+        result = subprocess.run([str(compiler), "--batch", "build", "cinnabar.yaml", "app"],
+                                cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, timeout=90)
+        exe = root / ".build/debug" / ("app.exe" if sys.platform == "win32" else "app")
+        if valid:
+            assert result.returncode == 0, (name, result.stdout)
+            assert subprocess.run([str(exe)], cwd=root, timeout=10).returncode == 0, name
+        else:
+            assert result.returncode != 0 and diagnostic in result.stdout, (name, result.stdout)
+            assert not exe.exists(), name
+        print(name, "PASS", flush=True)
+
+
+verify("scalar", scalar, True)
+verify("class", record, True)
+verify("uninitialized_move", scalar.replace("new i32(9)", "new i32(void)"), False)
+verify("overlapping_move", scalar.replace("new i32($a[0]) @ (b)", "new i32($a[0]) @ (a)"), False)
+verify("old_object_alias", scalar.replace("new i32($a[0]) @ (b);",
+    "i32* stale = &a[0]; new i32($a[0]) @ (b); discard *stale;"), False)
+verify("old_allocation_alias", scalar.replace("i32 result = b[0] + b[1] - 16;",
+    "i32 result = a[0] + b[1] - 16;"), False)
+verify("double_free", scalar.replace("i32 result = b[0] + b[1] - 16;",
+    "clib::free((mut void*)a); i32 result = b[0] + b[1] - 16;"), False)
+verify("forgotten_relocation", scalar.replace("new i32($a[1]) @ (b + 1);", "new i32(9) @ (b + 1);"), False)
+verify("double_end", scalar.replace("discard $b[0];", "discard $b[0]; discard $b[0];"), False)
+verify("class_alias", record.replace("new A($a[0]) @ (b);",
+    "A& stale = a[0]; new A($a[0]) @ (b); discard stale.x;"), False)
+
+owner = """include <clib>;
+import <clib>;
+class Owner {
+  mut u08* p;
+  fn Owner(mut u08* p) : this.p = p {}
+  fn Owner(Owner$ other) : this.p = other.p { abandon $other; }
+  fn ~Owner() { clib::free((mut void*)this.p); }
+}
+fn main(i32 argc, char** argv) -> i32 {
+  mut u08* p = (mut u08*)clib::malloc(1);
+  if (p == nullptr) { return 0; }
+  *p = 7;
+  Owner old(p);
+  Owner moved($old);
+  return (i32)*p - 7;
+}
+"""
+verify("consume_abandon_resource_transfer", owner, True)
+verify("consume_abandon_requires_temporary_reference", owner.replace("abandon $other;", "abandon other;"), False, "abandon requires a responsibility-bearing temporary reference")
+verify("consume_abandon_orphan_resource", owner.replace("this.p = other.p", "this.p = nullptr"), False)
+verify("consume_abandon_stale_shell", owner.replace("Owner moved($old);", "Owner& stale = old; Owner moved($old); discard stale.p;"), False)
+verify("consume_abandon_duplicate_release", owner.replace("abandon $other;", "clib::free((mut void*)other.p); abandon $other;"), False)
+verify("retired_slot_does_not_revive_stale_scalar", scalar.replace("new i32($a[0]) @ (b);",
+    "i32* stale = &a[0]; new i32($a[0]) @ (b); new i32(11) @ (a); discard *stale;"), False)
+
+heap_owner = owner.replace("  Owner old(p);\n  Owner moved($old);", """  mut Owner* first = (mut Owner*)clib::malloc(#sizeof(Owner));
+  if (first == nullptr) { clib::free((mut void*)p); return 0; }
+  mut Owner* second = (mut Owner*)clib::malloc(#sizeof(Owner));
+  if (second == nullptr) {
+    clib::free((mut void*)first); clib::free((mut void*)p); return 0;
+  }
+  new Owner(p) @ (first);
+  new Owner($first[0]) @ (second);
+  clib::free((mut void*)first);
+  i32 observed = (i32)*p;
+  discard $second[0];
+  clib::free((mut void*)second);""").replace("return (i32)*p - 7;", "return observed - 7;")
+verify("consume_placement_owner_transfer", heap_owner, True)

@@ -570,11 +570,12 @@ core::Result<void> ast_lowerer::lower_statement(FunctionBuild& build, frontend::
                         const auto& dereference=context.expressions.get<frontend::ast::expr::Unary>(unary.operand);
                         if (dereference.operation == frontend::Token::Kind::punc_star) base=dereference.operand;
                     }
-                    if (base.kind == context.expressions.kind<frontend::ast::expr::Reference>()) {
-                        const auto name=context.expressions.get<frontend::ast::expr::Reference>(base).name;
-                        const auto* local=lookup_local(build.scopes,build.lookup_scope_floor,name,LocalLookupMode::read);
-                        if (local && local->type.pointer_depth && local->type.mutable_pointee() && !local->relocated) {
-                            auto designated=local->type; designated.remove_pointers();
+                    if (base.kind) {
+                        auto info=inspect_argument(build,base);
+                        if (!info) return std::unexpected(info.error());
+                        auto pointer=info->location.type;
+                        if (pointer.pointer_depth && pointer.mutable_pointee()) {
+                            auto designated=pointer; designated.remove_pointers();
                             const auto kind=builtin_kind(designated);
                             if (designated.pointer_depth || (kind != frontend::Token::Kind::none && kind != frontend::Token::Kind::kw_void)) {
                                 auto location=lower_lvalue(build,unary.operand);
@@ -644,7 +645,8 @@ core::Result<void> ast_lowerer::lower_statement(FunctionBuild& build, frontend::
                 }
                 const bool indirect=unary.operand.kind==context.expressions.kind<frontend::ast::expr::Unary>() &&
                     context.expressions.get<frontend::ast::expr::Unary>(unary.operand).operation==frontend::Token::Kind::punc_star;
-                const bool modeled=program.state_proofs && (named || indirect);
+                const bool modeled=program.state_proofs && (named || indirect ||
+                    unary.operand.kind==context.expressions.kind<frontend::ast::expr::Subscript>());
                 auto source = relocate_location(build, unary.operand, modeled);
                 if (!source) return std::unexpected(source.error());
                 const auto mark=[&](Function::LifetimeEnd::Kind kind) {
