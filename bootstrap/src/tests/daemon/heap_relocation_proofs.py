@@ -190,3 +190,38 @@ borrowed_cast = borrowed_copy.replace("mut i32* copied = borrowed;",
     "mut void* erased = (mut void*)borrowed; mut i32* copied = (mut i32*)erased;")
 verify("borrowed_scalar_pointer_cast_does_not_revive", borrowed_cast,
     False, "invalidated lifetime of a scalar placement object")
+
+# A pointer returned by vector.data() can already designate its first
+# placement object's identity. Indexing must navigate its proved backing
+# allocation without losing the generation of either the source or target.
+record_vector = '''include <std>;
+import <std::vector>;
+class A {
+    usize first;
+    usize second;
+    fn A(usize first, usize second) : this.first = first, this.second = second {}
+}
+fn main(i32 argc, char** argv) -> i32 {
+    std::vector<A> values;
+    @values.push_back(A(1,2)) ?? { case void: yield; default: return 1; };
+    @values.push_back(A(3,4)) ?? { case void: yield; default: return 2; };
+    for (usize index = 0; index < values.size(); ++index) {
+        A& element = values.data()[index];
+        if (element.first != index * 2 + 1) { return 3; }
+    }
+    return (i32)values.data()[1].second - 4;
+}
+'''
+verify("actual_std_vector_multiple_record_elements", record_vector, True, std=True)
+retired_record=record_vector.replace("return (i32)values.data()[1].second - 4;", """A* old = values.data() + 1;
+    @values.pop_back();
+    @values.push_back(A(5,6)) ?? { case void: yield; default: return 4; };
+    return (i32)old[0].second - 6;""")
+verify("actual_std_vector_record_alias_does_not_revive", retired_record, False, "object lifetime has ended", std=True)
+verify("actual_std_vector_record_fresh_reconstruction", retired_record.replace("old[0].second", "values.data()[1].second"), True, std=True)
+verify("actual_std_vector_record_unconstructed_element", record_vector.replace("values.data()[1].second", "values.data()[2].second"), False, "CAT1010", std=True)
+verify("actual_std_vector_record_retired_base_offset", record_vector.replace("return (i32)values.data()[1].second - 4;", """A* old = values.data();
+    @values.clear();
+    @values.push_back(A(5,6)) ?? { case void: yield; default: return 4; };
+    @values.push_back(A(7,8)) ?? { case void: yield; default: return 5; };
+    return (i32)old[1].second - 8;"""), False, "object lifetime has ended", std=True)

@@ -581,7 +581,32 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
         fail(ins.span,"pointer offset derives from an invalid region: its object lifetime has ended");
     const auto range = state.interval(index);
     if (pointer.address.kind==AddressKind::Region) {
-        const auto array=state.regions.at(pointer.address.region).object_type;
+        const auto& object=state.regions.at(pointer.address.region);
+        // A pointer to an independently placed class retains the identity of
+        // that live object as well as its verified backing allocation. Offset
+        // from the live element's actual backing position, then bind a new
+        // exact designation to its own overlay. Do not recover backing from
+        // an ended object, a field, or an incompatible cast.
+        if (object.placement_object && object.backing && !object.parent &&
+            record(ins.operand_type) && same_object_type(object.object_type,ins.operand_type) &&
+            !pointer.address.sum_member && !pointer.address.offset_symbol &&
+            pointer.address.offset.exact() && pointer.address.offset.low==0) {
+            const auto root=state.regions.find(object.backing);
+            if (object.alive!=Liveness::Live || root==state.regions.end() ||
+                root->second.alive!=Liveness::Live || root->second.nullness!=Nullness::NonNull)
+                fail(ins.span,"pointer offset requires live placement backing");
+            const auto owner=root->second.object_regions.find(object.backing_offset);
+            if (owner==root->second.object_regions.end() || owner->second!=pointer.address.region)
+                fail(ins.span,"pointer offset uses an invalidated placement identity");
+            if (range.exact() && range.low==0) {
+                auto value=pointer;value.type=ins.type;
+                return state.remember(value);
+            }
+            auto base=pointer;
+            base.address={AddressKind::Region,object.backing,{object.backing_offset,object.backing_offset}};
+            return offset(state,ins,base,index);
+        }
+        const auto array=object.object_type;
         if (structured_array(array)) {
             const auto* cls=program.find(array.class_type);
             if (!same_object_type(cls->array_element,ins.operand_type) || !range.exact() || range.low<0)
@@ -648,6 +673,8 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
         }
     }
     value=bind_scalar_lifetime(state,std::move(value),ins.operand_type);
-    return state.remember(value);
+    // Preserve the actual generation of a live record reached by arithmetic;
+    // an alias may not silently rebind after destruction or reconstruction.
+    return state.remember(resolve_designation(state,value,ins.operand_type));
 }
 } // namespace intermediate::proof
