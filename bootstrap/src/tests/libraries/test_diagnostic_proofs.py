@@ -153,3 +153,37 @@ fn main(i32 argc, char** argv) -> i32 {
     return 0;
 }
 ''',"cannot be redefined by user state attributes")
+    # Exercise the installed-style source-provider resolution too: source
+    # bodies are ordinary executable definitions, not native interfaces.
+    case=root / "directory_provider"
+    (case / "libraries/std").mkdir(parents=True)
+    shutil.copyfile(repo / "libs/std/source_location.cb",case / "libraries/std/source_location.cb")
+    shutil.copytree(repo / "libs/test",case / "libraries/test")
+    (case / "libraries/std/main.cb").write_text('include "source_location.cb";\n'
+        'module std { module source_location { import "source_location.cb"; } }\n')
+    (case / "cinnabar.yaml").write_text(manifest.split('targets:')[0]+'''providers:
+  - type: directory
+    path: libraries
+targets:
+  app:
+    type: executable
+    entry: app.cb
+''')
+    (case / "app.cb").write_text('''include <test>; import <test>;
+#["test"] fn check() ! assert_failure { assert(false); }
+'''+main)
+    result=subprocess.run([str(compiler),"--batch","build","cinnabar.yaml","app"],
+                          cwd=case,capture_output=True,text=True,timeout=90)
+    exe=case / ".build/checks" / ("app.exe" if sys.platform=="win32" else "app")
+    assert result.returncode==0 and exe.exists(), (result.stdout,result.stderr)
+    native=subprocess.run([str(exe)],cwd=case,capture_output=True,text=True,timeout=10,
+                          env={**os.environ,"CRUCIBLE_CHECK":"1"})
+    assert native.returncode==1 and "FAIL check: raised assert_failure" in native.stdout,native.stdout
+    print("PASS directory_provider")
+    verify("exported_receiver_invalid_actual_call",'''export class Box {
+    mut i32* pointer;
+    fn Box() : this.pointer = nullptr {}
+    fn bad(this) { *this.pointer = 1; }
+}
+fn main(i32 argc, char** argv) -> i32 { Box box; box.bad(); return 0; }
+''',"null")

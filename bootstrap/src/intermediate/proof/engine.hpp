@@ -58,6 +58,7 @@ class Engine {
     usize steps{}, paths{};
     bool record_points{};
     bool static_contracts{};
+    bool executable_target{};
     Function::ID test_entry;
     const std::set<usize>& preserving_tests;
     const std::vector<HarnessBoundary>& harness_boundaries;
@@ -67,8 +68,8 @@ class Engine {
 public:
     Engine(const Program& p, const frontend::SourceFileTable& s,
            const IdentifierTable& i, const ObjectLayouts& native_layouts, std::stop_token token, bool contracts,
-           Function::ID proof_root, const std::set<usize>& preserved, const std::vector<HarnessBoundary>& boundaries, const TestDiagnosticProjection& diagnostics)
-        : program(p), sources(s), identifiers(i), layouts(native_layouts), stop(token), static_contracts(contracts),
+           Function::ID proof_root, const std::set<usize>& preserved, const std::vector<HarnessBoundary>& boundaries, const TestDiagnosticProjection& diagnostics, bool is_executable)
+        : program(p), sources(s), identifiers(i), layouts(native_layouts), stop(token), static_contracts(contracts), executable_target(is_executable),
           test_entry(proof_root), preserving_tests(preserved), harness_boundaries(boundaries), test_diagnostics(diagnostics) {}
     Verification run();
 

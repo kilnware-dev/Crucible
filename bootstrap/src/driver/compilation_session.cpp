@@ -560,7 +560,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         }
         auto layouts=backend::describe_object_layouts(*program,interner);
         if (!layouts) {diagnostics.errors.push_back(layouts.error());return finish(CompilationStatus::diagnostics_error);}
-        auto proof = intermediate::proof::verify(*program, sources, interner, *layouts, request.cancellation, validation_target==backend::ArtifactKind::static_library,test_entry,preserving_tests,harness_boundaries,test_diagnostics);
+        auto proof = intermediate::proof::verify(*program, sources, interner, *layouts, request.cancellation, validation_target==backend::ArtifactKind::static_library,test_entry,preserving_tests,harness_boundaries,test_diagnostics,validation_target==backend::ArtifactKind::executable);
         if (test_entry) program->functions.pop_back(); // proof-only root never enters the native image
         if (test_diagnostics.slot) {
             program->thread_local_slots.erase(*test_diagnostics.slot);
