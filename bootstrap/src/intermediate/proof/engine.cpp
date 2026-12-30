@@ -135,7 +135,7 @@ void Engine::leave_frame(State& state, Id frame, Id caller, const Value& result,
                 undestroyed(span,state,id,"scope exit leaves a placement-constructed object alive");
             if (region.storage_frame==frame) region.storage_ended=true;
             end_stack(state,id);
-        } else if (region.kind == RegionKind::External && !terminated) {
+        } else if ((region.kind==RegionKind::External || (region.kind==RegionKind::Resource && region.alive==Liveness::Live)) && !terminated) {
             const auto denotes_base=[&](const Value& value) {
                 return value.address.kind==AddressKind::Region && value.address.region==id &&
                     value.address.offset.exact() && value.address.offset.low==0 && !value.address.offset_symbol;
@@ -157,7 +157,7 @@ void Engine::leave_frame(State& state, Id frame, Id caller, const Value& result,
             for (const auto& [other_id,other]:state.regions) {
                 if (other.alive!=Liveness::Live) continue;
                 const bool global=other.kind==RegionKind::Global;
-                if (!global && (!caller || other.kind!=RegionKind::Stack || other.owner_frame==frame || !other.parent)) continue;
+                if (!global && (!caller || other.kind!=RegionKind::Stack || other.owner_frame==frame)) continue;
                 for (const auto& [offset,cell]:other.cells) if (denotes_base(cell.value)) {
                     transfer=true;
                     global_transfer|=global;
@@ -165,15 +165,16 @@ void Engine::leave_frame(State& state, Id frame, Id caller, const Value& result,
             }
             if (transfer) {
                 region.owner_frame=global_transfer?0:caller;
+                const auto reown=[&](auto&& self,Id child)->void {
+                    auto& object=state.regions.at(child);object.owner_frame=region.owner_frame;
+                    for (const auto& [slot,field]:object.fields) self(self,field);
+                };
+                for (const auto& [offset,child]:region.object_regions) reown(reown,child);
+                if (region.kind==RegionKind::Resource) state.effects.push_back("transfer ownership of " + describe_region(state,id));
                 if (region.declared_bytes) state.effects.push_back("transfer constructed byte lifetime obligation of " + describe_region(state,id));
             } else if (region.declared_bytes || !region.objects.empty())
                 undestroyed(span,state,id,"scope exit leaves constructed byte lifetimes undiscarded");
-        } else if (region.kind == RegionKind::Resource && region.alive == Liveness::Live && !terminated) {
-            if (transferred->address.kind == AddressKind::Region && transferred->address.region == id &&
-                transferred->address.offset.exact() && transferred->address.offset.low == 0) {
-                region.owner_frame = caller;
-                state.effects.push_back("transfer ownership of " + describe_region(state,id));
-            } else fail(span,"scope exit leaves an owned resource unreleased: " + describe_region(state,id));
+            else if (region.kind==RegionKind::Resource) fail(span,"scope exit leaves an owned resource unreleased: " + describe_region(state,id));
         }
     }
     const auto* exiting=call_stack.empty()?nullptr:program.find(call_stack.back());

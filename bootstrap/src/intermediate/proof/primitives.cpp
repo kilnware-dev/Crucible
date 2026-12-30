@@ -145,6 +145,12 @@ void Engine::register_primitives() {
             p.kind = Primitive::Kind::Release;
             p.address_parameter = *parameter("state.address");
             p.extent_parameter = parameter("state.extent", false);
+            if (auto at=attrs.find("state.null_allowed");at!=attrs.end()) {
+                if (!at->second || at->second->kind!=AttributeValue::Kind::Boolean)
+                    fail(fn.span,"state.null_allowed must be Boolean");
+                p.null_allowed=at->second->content=="true" || at->second->content=="1";
+                attrs.erase(at);
+            }
             if (!fn.parameters[p.address_parameter].type.pointer_depth)
                 fail(fn.span, "release address parameter must be a pointer");
             if (failure == "none") {
@@ -155,6 +161,8 @@ void Engine::register_primitives() {
                     fail(fn.span, "conditional release requires an i32 success/error status");
                 p.failure = Primitive::FailureKind::NonZero;
             } else fail(fn.span, "release failure must be none or nonzero");
+            if (p.null_allowed && (p.failure!=Primitive::FailureKind::None || p.extent_parameter))
+                fail(fn.span,"null no-op release requires an infallible base-address release");
         } else fail(fn.span, "unknown state primitive operation");
         if (p.extent_parameter) {
             auto type = fn.parameters[*p.extent_parameter].type;
@@ -188,7 +196,10 @@ void Engine::register_primitives() {
 
 void Engine::release(State& state, const Primitive& primitive, const std::vector<Value>& args, SourceSpan span) {
     const auto& pointer = args.at(primitive.address_parameter);
-    if (pointer.address.kind != AddressKind::Region || pointer.address.sum_member || !pointer.address.offset.exact() ||
+    if (primitive.null_allowed && (pointer.address.kind==AddressKind::Null ||
+        (pointer.address.kind==AddressKind::Region && pointer.address.offset.exact() && pointer.address.offset.low==0 &&
+            !pointer.address.offset_symbol && state.regions.at(pointer.address.region).nullness==Nullness::Null))) return;
+    if (pointer.address.kind != AddressKind::Region || pointer.address.sum_member || pointer.address.offset_symbol || !pointer.address.offset.exact() ||
         pointer.address.offset.low != 0)
         fail(span, "release requires the base address of an owned " + primitive.family + " resource");
     auto& region = state.regions.at(pointer.address.region);
