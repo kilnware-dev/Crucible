@@ -404,6 +404,9 @@ core::Result<Value::ID> ast_lowerer::lower_initializer_list(FunctionBuild& build
         // Fixed-size storage is allocated once per activation, even when the
         // expression occurs inside a loop. Construction still happens here.
         auto& entry = build.function.blocks.front().instructions;
+        const auto entry_id=build.function.blocks.front().id;
+        for (auto& event:build.function.lifetime_ends) if (event.block==entry_id) ++event.before_instruction;
+        for (auto& event:build.function.lifetime_transitions) if (event.block==entry_id) ++event.before_instruction;
         entry.insert(entry.begin(), std::move(instruction));
         return address;
     };

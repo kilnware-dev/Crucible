@@ -127,7 +127,7 @@ struct Function {
         usize before_instruction{};
         Value::ID address;
         SourceSpan span{};
-        enum class Kind : u08 { Scope, Unsupported, DirectRelinquish, IndirectRelinquish, Discard, Abandon, MemberRelinquish, MemberEnd, CheckDestroy, DestroyMember };
+        enum class Kind : u08 { Scope, Unsupported, DirectRelinquish, IndirectRelinquish, Discard, Abandon, MemberRelinquish, MemberEnd, CheckDestroy, DestroyMember, ConditionalScope };
         Kind kind{Kind::Scope};
         usize member_index{}; // semantic field/element slot for ordinary destruction
     };

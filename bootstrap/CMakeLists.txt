@@ -323,6 +323,9 @@ if(BUILD_TESTING)
     add_test(NAME daemon_state_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/state_proofs.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_state_proofs PROPERTIES LABELS integration TIMEOUT 120)
+    add_test(NAME daemon_scalar_temporary_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/scalar_temporary_proofs.py" $<TARGET_FILE:Crucible>)
+    set_tests_properties(daemon_scalar_temporary_proofs PROPERTIES LABELS integration TIMEOUT 120)
     add_test(NAME daemon_wide_range_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/wide_range_proofs.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_wide_range_proofs PROPERTIES LABELS integration TIMEOUT 120)

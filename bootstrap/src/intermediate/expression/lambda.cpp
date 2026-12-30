@@ -563,6 +563,12 @@ Value::ID ast_lowerer::register_expression_temporary(FunctionBuild& build, Type 
     I store {};
     store.kind = I::Kind::Store; store.type = boolean; store.arguments = {flag, inactive}; store.span = span;
     setup.push_back(store);
+    // Hoisting these hidden slots must not move existing proof lifetime
+    // endpoints to an earlier instruction. They remain attached to their
+    // original operations, including scalar temporaries cleaned up above.
+    const auto entry_id=build.function.blocks.front().id;
+    for (auto& event:build.function.lifetime_ends) if (event.block==entry_id) event.before_instruction+=setup.size();
+    for (auto& event:build.function.lifetime_transitions) if (event.block==entry_id) event.before_instruction+=setup.size();
     entry.insert(entry.begin(), setup.begin(), setup.end());
     I save {};
     save.kind = I::Kind::Store; save.type = pointer; save.arguments = {slot, address}; save.span = span;
@@ -575,6 +581,15 @@ Value::ID ast_lowerer::register_expression_temporary(FunctionBuild& build, Type 
 
 core::Result<void> ast_lowerer::cleanup_expression_temporary(FunctionBuild& build,
     const FunctionBuild::ExpressionTemporary& temporary, SourceSpan span) {
+    if (!temporary.active_flag) {
+        // Unlike nontrivial expression objects, scalar materializations do
+        // not require emitted destructor dispatch. The proof endpoint is
+        // conditional because short-circuiting may skip the expression.
+        if (program.state_proofs) build.function.lifetime_ends.push_back({build.current_block,
+            build.function.blocks.at(build.current_block.index()).instructions.size(),temporary.pointer_slot,span,
+            Function::LifetimeEnd::Kind::ConditionalScope});
+        return {};
+    }
     using I = Function::Instruction;
     using Term = Function::BasicBlock::Terminator;
     const auto boolean = builtin_type(frontend::Token::Kind::kw_bool);
