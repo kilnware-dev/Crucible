@@ -44,6 +44,7 @@ LLD_HAS_DRIVER(coff);
 #include <fstream>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <system_error>
@@ -595,6 +596,11 @@ static core::Result<void> compile_impl(const intermediate::Program& program, con
     const lld::DriverDef linker_driver{lld::WinLink, &lld::coff::link};
     if (stop.stop_requested()) return fail("compilation cancelled");
     const auto linking_begin = std::chrono::steady_clock::now();
+    // The in-process COFF linker has process-wide driver state. It is not
+    // reentrant even when independent LLVM code emission is concurrent.
+    static std::mutex coff_linker_mutex;
+    std::lock_guard linker_lock(coff_linker_mutex);
+    if (stop.stop_requested()) return fail("compilation cancelled");
     const lld::Result linker_result{lld::lldMain(linker_arguments, llvm::outs(), llvm::errs(), linker_driver)};
     timings.linking = std::chrono::steady_clock::now() - linking_begin;
     std::error_code remove_error{};

@@ -130,7 +130,7 @@ def manifest_header(compiler, default_target, state_proofs=False):
     )
     return ('version: "2026.12"\ncompiler: ' + json.dumps(compiler.resolve().as_posix(), ensure_ascii=False)
             + '\ndefault_target: ' + default_target + '\n' + platforms
-            + ('profiles:\n  debug:\n    optimization: O0\n    proofs: true\n' if state_proofs else '') + 'targets:\n')
+            + ('profiles:\n  debug:\n    optimization: O0\n    proofs: ' + ('true' if state_proofs else 'false') + '\n') + 'targets:\n')
 
 
 def library_targets(libraries, repo):
@@ -142,15 +142,17 @@ def library_targets(libraries, repo):
     return text
 
 
-def library_requirements(source):
+def library_requirements(source, host_windows=None):
     # Preserve the existing runner's registration policy and exact closure.
     libraries = set(re.findall(r"\binclude\s*<\s*(std|clib|windows|amalgam)\s*>\s*;",
                                source.read_text(encoding="utf-8")))
+    if host_windows is None:
+        host_windows = os.name == "nt"
     if "amalgam" in libraries:
         libraries.add("std")
     if "std" in libraries:
         libraries.add("clib")
-        if os.name == "nt":
+        if host_windows:
             libraries.add("windows")
     return libraries
 
