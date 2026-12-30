@@ -39,6 +39,10 @@ struct Address {
     std::optional<usize> sum_member; // semantic tag/payload slot, never a byte offset
     u64 sum_generation{};
     Id offset_symbol{}; // single symbolic byte offset relative to the base
+    // A designation formed while a scalar object is live bears that
+    // object's generation; a raw backing address carries no such witness.
+    Id scalar_lifetime{};
+    i64 scalar_origin{};
 };
 
 struct Value {
@@ -121,7 +125,8 @@ struct Region {
     bool foreign_consumed{};
     std::map<i64, Type> objects;
     std::map<i64,Id> object_regions; // live independent class overlays
-    std::map<i64, Type> ended_objects; // forbid revival until per-object generations are modeled
+    std::map<i64, Type> ended_objects; // retired byte ranges not yet reconstructed
+    std::map<i64, Id> scalar_lifetimes; // exact placed scalar object generations
     // A release of another unclassified parameter may also have invalidated
     // this parameter. A subsequent access requires distinct provenance.
     std::set<Id> possible_releases;

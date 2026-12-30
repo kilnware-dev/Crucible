@@ -452,6 +452,7 @@ void Engine::release(State& state, const Primitive& primitive, const std::vector
 
 std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, const std::vector<Value>& args,
     Id caller_frame, SourceSpan span) {
+    for (const auto& arg:args) check_scalar_lifetime(state,arg,span);
     const auto at = primitives.find(fn.id.index());
     if (state.child_first_id) fail(span,"foreign effects are outside the initial child thread proof slice");
     if (state.active_child && (at==primitives.end() || (at->second.kind!=Primitive::Kind::Join && at->second.kind!=Primitive::Kind::Terminate)))
@@ -468,6 +469,7 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
 }
 
 Interval Engine::read_string(State& state, const Value& text, SourceSpan span) {
+    check_scalar_lifetime(state,text,span);
     const auto& address=text.address;
     if (address.kind!=AddressKind::Region || address.sum_member || address.offset_symbol || !address.offset.exact() || address.offset.low<0)
         fail(span,"string read requires proved readable null-terminated character storage");
@@ -547,6 +549,7 @@ std::vector<Outcome> Engine::report_test_diagnostic(const Function& fn, State st
 
 std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive& p,State state,const std::vector<Value>& args,
     Id caller_frame,SourceSpan span) {
+    for (const auto& arg:args) check_scalar_lifetime(state,arg,span);
     if (p.kind==Primitive::Kind::Terminate) {
         if (p.program_cleanup) {
             // A normal process exit runs registered program cleanup, but

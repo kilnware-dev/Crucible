@@ -83,8 +83,10 @@ std::optional<bool> Engine::compare(const State& state, K op, const Value& a, co
                 left.alive == Liveness::Live && right.alive == Liveness::Live &&
                 left.kind != RegionKind::Parameter && right.kind != RegionKind::Parameter &&
                 left.kind != RegionKind::External && right.kind != RegionKind::External &&
-                // The backend may coalesce string literals by address.
-                left.kind != RegionKind::Literal && right.kind != RegionKind::Literal &&
+                // The backend may coalesce two literal regions. A live
+                // allocation and a literal have distinct backing: neither
+                // literal interning nor address reuse can overlap them.
+                !(left.kind == RegionKind::Literal && right.kind == RegionKind::Literal) &&
                 a.address.offset.bounded() && b.address.offset.bounded() &&
                 a.address.offset.low >= 0 && b.address.offset.low >= 0 &&
                 a.address.offset.high < state.extent(left).low && b.address.offset.high < state.extent(right).low)
@@ -540,6 +542,8 @@ Value Engine::convert(State& state, const I& ins, const Value& source) {
         auto out = source;
         out.type = ins.type;
         auto designated=ins.type;designated.remove_pointers();designated.reference_access=0;
+        check_scalar_lifetime(state,out,ins.span);
+        if (ins.type.reference_access) out=bind_scalar_lifetime(state,std::move(out),designated);
         return resolve_designation(state,out,designated); // casts never revive old object provenance
     }
     Value out;
@@ -568,6 +572,7 @@ Value Engine::convert(State& state, const I& ins, const Value& source) {
 }
 
 Value Engine::offset(State& state, const I& ins, const Value& pointer, const Value& index) {
+    check_scalar_lifetime(state,pointer,ins.span);
     if (pointer.address.kind == AddressKind::Null ||
         (pointer.address.kind == AddressKind::Region && state.regions.at(pointer.address.region).nullness == Nullness::Null))
         fail(ins.span,"indexing a null pointer has no live constructed object on this path");
@@ -626,10 +631,23 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
     auto value = pointer;
     value.type = ins.type;
     value.address.offset = {*low,*high};
+    if (*low!=*high && !region.scalar_lifetimes.empty())
+        fail(ins.span,"a varying index requires a proved set of scalar object lifetime generations");
     if (region.declared_bytes && *width == 1 && index.symbol && !range.exact() &&
         pointer.address.offset.exact() && pointer.address.offset.low == 0 && !pointer.address.offset_symbol)
         value.address.offset_symbol = index.symbol;
     else value.address.offset_symbol = 0;
+    if (value.address.scalar_lifetime) {
+        const auto& object=region.objects.at(value.address.scalar_origin);
+        const auto object_end=add(value.address.scalar_origin,size(object).value_or(0));
+        const auto accessed=add(*high,*width);
+        if (!object_end || !accessed || *low<value.address.scalar_origin || *accessed>*object_end) {
+            // Derivation must first prove the old generation live. It can
+            // then designate a different extant object, or raw vacant storage.
+            value.address.scalar_lifetime=0;value.address.scalar_origin=0;
+        }
+    }
+    value=bind_scalar_lifetime(state,std::move(value),ins.operand_type);
     return state.remember(value);
 }
 } // namespace intermediate::proof

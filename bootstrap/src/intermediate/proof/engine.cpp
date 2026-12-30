@@ -565,7 +565,10 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
         if (fn.return_type.reference_access) {
             auto type = fn.return_type;
             type.remove_pointers(); type.reference_access = 0;
-            if (!outcome.terminated) access(outcome.state,outcome.result,type,fn.return_type.reference_access == 2,fn.span);
+            if (!outcome.terminated) {
+                access(outcome.state,outcome.result,type,fn.return_type.reference_access == 2,fn.span);
+                outcome.result=bind_scalar_lifetime(outcome.state,std::move(outcome.result),type);
+            }
         }
         leave_frame(outcome.state,frame_id,caller_frame,outcome.result,
             outcome.exit_span.file?outcome.exit_span:fn.span,outcome.terminated);
@@ -905,7 +908,8 @@ std::optional<Engine::Json> Engine::preservation_value(const State& state, const
             // Region identity is a lifetime generation, not a byte address.
             result.push_back(Json::array({"region",address.region,address.offset_symbol,
                 address.offset_symbol ? 0 : address.offset.low,
-                address.sum_member ? Json(*address.sum_member) : Json(nullptr),address.sum_generation}));
+                address.sum_member ? Json(*address.sum_member) : Json(nullptr),address.sum_generation,
+                address.scalar_lifetime,address.scalar_origin}));
         } else if (value.symbol) result.push_back(Json::array({"opaque_pointer_identity",value.symbol}));
         else return {};
         return result;
@@ -1036,6 +1040,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     if (temporary.storage_ended) continue;
                 }
                 auto address = lookup(frame,event.address);
+                check_scalar_lifetime(state,address,span);
                 const bool destroying_payload=event.kind==End::CheckDestroy && address.address.sum_member.has_value();
                 if (event.kind==End::SumPayloadRelinquish || destroying_payload) {
                     const auto& designation=address.address;
@@ -1312,7 +1317,8 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                             // neither raw stale aliases nor reconstruction
                             // can silently revive that identity.
                             if (scalar(region.object_type)) {
-                                backing.ended_objects.emplace(region.backing_offset,region.object_type);
+                                backing.ended_objects.insert_or_assign(region.backing_offset,region.object_type);
+                                backing.scalar_lifetimes.erase(region.backing_offset);
                                 backing.cells.erase(region.backing_offset);
                                 backing.initialized_all=false;backing.initialized_ranges.clear();
                             }

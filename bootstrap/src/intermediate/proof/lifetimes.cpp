@@ -34,6 +34,7 @@ void Engine::lifetime_transition(State& state, Frame& frame, const Function::Lif
         auto stored_type=pointer.type; stored_type.remove_pointers(); stored_type.reference_access=0;
         pointer=load(state,pointer,stored_type,event.span);
     }
+    check_scalar_lifetime(state,pointer,event.span);
     if (pointer.address.kind != AddressKind::Region || pointer.address.sum_member)
         fail(event.span,"placement lifetime needs a trackable address identity");
     const auto id = pointer.address.region;
@@ -218,10 +219,16 @@ void Engine::lifetime_transition(State& state, Frame& frame, const Function::Lif
             if (!end || (start < *last && *end > offset))
                 fail(event.span,"placement overlaps an existing live typed object");
         }
-        for (const auto& [start,type]:region.ended_objects) {
-            auto end=add(start,size(type).value_or(0));
-            if (!end || (start < *last && *end > offset))
-                fail(event.span,"reconstruction requires per-object lifetime generations to exclude stale aliases");
+        for (auto retired=region.ended_objects.begin();retired!=region.ended_objects.end();) {
+            const auto end=add(retired->first,size(retired->second).value_or(0));
+            if (!end) fail(event.span,"retired object has no checked layout");
+            if (retired->first < *last && *end > offset) {
+                if (retired->first<offset || *end>*last)
+                    fail(event.span,"placement partially overlaps a retired object range");
+                // All aliases bearing the old immutable generation remain
+                // invalid, even if a fresh object has the same byte address.
+                retired=region.ended_objects.erase(retired);
+            } else ++retired;
         }
         // A single explicitly constructed u08 is a real lifetime too.
         // A one-byte backing uses the same range model as counted placement;
@@ -231,7 +238,14 @@ void Engine::lifetime_transition(State& state, Frame& frame, const Function::Lif
             whole_byte_range=true;
         if (whole_byte_range) {
             region.declared_bytes=true;region.construction_origin=event.span;
-        } else region.objects.emplace(offset,event.type);
+        } else {
+            region.objects.emplace(offset,event.type);
+            const auto generation=state.fresh();
+            region.scalar_lifetimes.insert_or_assign(offset,generation);
+            pointer.address.scalar_origin=offset;
+            pointer.address.scalar_lifetime=generation;
+            assign(frame,event.address,state.remember(pointer));
+        }
         region.initialized_all = false; region.initialized_ranges.clear();
         for (auto at=region.cells.begin();at!=region.cells.end();) {
             auto end=add(at->first,size(at->second.type).value_or(0));
@@ -247,7 +261,8 @@ void Engine::lifetime_transition(State& state, Frame& frame, const Function::Lif
         auto at=region.objects.find(offset);
         if (at==region.objects.end() || !same_object_type(at->second,event.type))
             fail(event.span,"discard requires the matching live typed object");
-        region.ended_objects.emplace(offset,at->second);
+        region.ended_objects.insert_or_assign(offset,at->second);
+        region.scalar_lifetimes.erase(offset);
         region.objects.erase(at); region.cells.erase(offset); region.symbolic_cells.clear(); region.initialized_ranges.clear();
         state.effects.push_back("end typed object lifetime of " + describe_region(state,id));
     }

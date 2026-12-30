@@ -133,6 +133,38 @@ Value Engine::array_element_address(State& state,const Value& pointer,Type array
     result.address={AddressKind::Region,it->second,{0,0}};
     return state.remember(std::move(result));
 }
+void Engine::check_scalar_lifetime(const State& state,const Value& pointer,SourceSpan span) const {
+    const auto& address=pointer.address;
+    if (!address.scalar_lifetime) return;
+    if (address.kind!=AddressKind::Region) fail(span,"scalar object designation has no backing provenance");
+    const auto& region=state.regions.at(address.region);
+    const auto found=region.scalar_lifetimes.find(address.scalar_origin);
+    if (region.alive!=Liveness::Live || found==region.scalar_lifetimes.end() || found->second!=address.scalar_lifetime)
+        fail(span,"memory access uses an invalidated lifetime of a scalar placement object");
+}
+
+Value Engine::bind_scalar_lifetime(const State& state,Value pointer,Type type) const {
+    auto& address=pointer.address;
+    if (address.scalar_lifetime || !scalar(type) || address.kind!=AddressKind::Region ||
+        address.sum_member || address.offset_symbol || !address.offset.exact()) return pointer;
+    const auto& region=state.regions.at(address.region);
+    if (region.alive!=Liveness::Live) return pointer;
+    const auto width=size(type);
+    const auto last=width?add(address.offset.low,*width):std::optional<i64>{};
+    if (!last) return pointer;
+    auto containing=region.scalar_lifetimes.upper_bound(address.offset.low);
+    if (containing==region.scalar_lifetimes.begin()) return pointer;
+    --containing;
+    const auto found=region.objects.find(containing->first);
+    if (found==region.objects.end()) return pointer;
+    const auto extent=size(found->second);
+    const auto end=extent?add(found->first,*extent):std::optional<i64>{};
+    if (!end || *last>*end || (!same_object_type(found->second,type) && !byte_type(type))) return pointer;
+    address.scalar_origin=containing->first;
+    address.scalar_lifetime=containing->second;
+    return pointer;
+}
+
 Value Engine::resolve_designation(const State& state,const Value& pointer,Type type) const {
     if (pointer.address.kind!=AddressKind::Region || pointer.address.offset_symbol ||
         !pointer.address.offset.exact()) return pointer;
@@ -329,6 +361,7 @@ std::string Engine::describe(const State& state, const Value& value) const {
 }
 
 void Engine::access(State& state, const Value& designation, Type type, bool write, SourceSpan span) {
+    check_scalar_lifetime(state,designation,span);
     const auto pointer=resolve_designation(state,designation,type);
     if (pointer.address.kind==AddressKind::Region) {
         thread_access(state,pointer.address.region,write,span);
@@ -793,6 +826,7 @@ void Engine::invalidate(State& state, Id id, SourceSpan span) {
     auto& region = state.regions.at(id);
     if (region.alive == Liveness::Dead) fail(span, "lifetime already invalidated: " + describe_region(state, id));
     region.alive = Liveness::Dead;
+    region.scalar_lifetimes.clear();
     region.cells.clear(); region.symbolic_cells.clear(); region.objects.clear(); region.initialized_ranges.clear();
     if (region.kind == RegionKind::Parameter) {
         for (auto& [other_id, other] : state.regions)

@@ -360,6 +360,9 @@ if(BUILD_TESTING)
     add_test(NAME daemon_heap_relocation_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/heap_relocation_proofs.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_heap_relocation_proofs PROPERTIES LABELS integration TIMEOUT 180)
+    add_test(NAME daemon_string_storage_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/string_storage_proofs.py" $<TARGET_FILE:Crucible>)
+    set_tests_properties(daemon_string_storage_proofs PROPERTIES LABELS integration TIMEOUT 180)
     add_test(NAME default_state_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/default_state_proofs.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(default_state_proofs PROPERTIES LABELS integration TIMEOUT 180)
