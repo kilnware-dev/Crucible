@@ -71,7 +71,8 @@ public:
            Function::ID proof_root, const std::set<usize>& preserved, const std::vector<HarnessBoundary>& boundaries, const TestDiagnosticProjection& diagnostics, bool is_executable)
         : program(p), sources(s), identifiers(i), layouts(native_layouts), stop(token), static_contracts(contracts), executable_target(is_executable),
           test_entry(proof_root), preserving_tests(preserved), harness_boundaries(boundaries), test_diagnostics(diagnostics) {}
-    Verification run(const std::set<usize>& disconnected_providers);
+    Verification run(const std::set<usize>& disconnected_providers,
+        const ImmutableNativeStorage& immutable_storage);
 
 private:
     [[noreturn]] void fail(SourceSpan span, std::string message) const;

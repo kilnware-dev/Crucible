@@ -311,6 +311,21 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
             out.address={AddressKind::Region,it->second,{0,0}};
             put(state.remember(std::move(out)));return;
         }
+        // The only named immutable literal regions in global_slots are
+        // seeded from checked generated native object evidence. Their
+        // allocation predates initialization and has no writable interference.
+        if (!ins.boolean && slot < program.named_storage.size() && slot < program.globals.size()) {
+            const auto& named = program.named_storage[slot];
+            if (named.external && !named.native_symbol.empty())
+                if (auto actual=state.global_slots.find(slot); actual!=state.global_slots.end()) {
+                    const auto& region=state.regions.at(actual->second);
+                    if (region.kind==RegionKind::Literal && region.read_only && region.initialized_all &&
+                        region.alive==Liveness::Live && same_object_type(region.object_type,ins.operand_type)) {
+                        out.address={AddressKind::Region,actual->second,{0,0}};
+                        put(state.remember(std::move(out))); return;
+                    }
+                }
+        }
         if (state.child_first_id) fail(ins.span,"child global and thread-local access is outside the initial thread proof slice");
         if (!state.running_program || slot>=program.globals.size())
             fail(ins.span,"global access requires a checked program initialization context");
