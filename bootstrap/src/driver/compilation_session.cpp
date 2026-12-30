@@ -40,6 +40,19 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         return result;
     }
     result.settings = *project;
+    // The ordinary direct check/compile API must also establish safety;
+    // the editor's explicitly requested syntax/navigation-only pass is not
+    // a verified source check and never certifies a native artifact.
+    if (project->state_proofs && !request.artifact &&
+        (!request.semantic_highlighting || request.validate_intermediate)) {
+        request.validate_intermediate = true;
+        if (!request.validation_target) {
+            if (project->editor_target) request.validation_target = project->editor_target;
+            else if (!project->foreign_link.empty()) request.validation_target = backend::ArtifactKind::library_interface;
+            else if (!project->library_name.empty()) request.validation_target = backend::ArtifactKind::static_library;
+            else request.validation_target = backend::ArtifactKind::executable;
+        }
+    }
     if (request.cancellation.stop_requested()) {
         result.status = CompilationStatus::cancelled;
         return result;

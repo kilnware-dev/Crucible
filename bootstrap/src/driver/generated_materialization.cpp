@@ -125,6 +125,7 @@ std::optional<Path> cache_path(const ProjectSettings& project, std::string_view 
     append(project.target.cpu); append(project.target.features); append(project.target.abi);
     append(project.target.data_layout); append(project.target.optimization);
     append(project.target.debug ? "debug" : "no-debug"); append(shared ? "shared" : "executable");
+    append(project.state_proofs ? "verified-state" : "legacy-unverified-state");
     for (const auto& define : project.defines) append(define);
     const auto tool_key = PersistentBuilds::configuration_key(*compiler, tool, "generated-interface-tool-v1", "", "", options);
     auto key = PersistentBuilds::configuration_key(tool_key, source, "generated-interface-input-v1", triple, source_name);
@@ -290,6 +291,7 @@ core::Result<GeneratedInterfaces> prepare_generated_interfaces(
                 settings.native_objects = {product->object_bytes};
                 settings.target = project.target;
                 settings.defines = project.defines;
+                settings.state_proofs = project.state_proofs;
                 settings.library_name = identity;
                 CompilationSession producer(backend::compile);
                 producer.open_project(std::move(settings));

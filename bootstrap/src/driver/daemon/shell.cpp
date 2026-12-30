@@ -60,6 +60,10 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
     auto manifest = read_manifest(file);
     auto manifest_snapshot = capture_manifest(manifest);
     std::string selected = manifest.default_target, profile = manifest.default_profile, platform = manifest.default_platform;
+    const auto proofs_enabled = [&] {
+        const auto setting = manifest.profile_proofs.find(profile);
+        return setting == manifest.profile_proofs.end() || setting->second;
+    };
     const auto build_root = [&]{
         auto root = manifest.output_directory / profile;
         return platform == "host" ? root : root / platform;
@@ -223,8 +227,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
             fields.push_back(linux_link.dynamic_linker);
         }
         fields.push_back("--profile"); fields.push_back(profile + "/"+platform); fields.push_back(manifest.profiles.at(profile));
-        if (manifest.profile_proofs.contains(profile) && manifest.profile_proofs.at(profile))
-            fields.push_back("--state-proofs");
+        fields.push_back(proofs_enabled() ? "--state-proofs" : "--no-state-proofs");
         if (manifest.profile_debug.contains(profile)) {
             fields.push_back("--debug-info"); fields.push_back(manifest.profile_debug.at(profile) ? "true" : "false");
         }
@@ -268,7 +271,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         return safe_output(destination);
     };
     const auto receipt_key = [&](const std::string& target) {
-        if (!workspace_builds || (manifest.profile_proofs.contains(profile) && manifest.profile_proofs.at(profile)) ||
+        if (!workspace_builds || proofs_enabled() ||
             !manifest_snapshot || capture_manifest(manifest) != manifest_snapshot)
             return std::optional<std::string>{};
         return persistent.key(manifest_snapshot, manifest.file, profile, platform, target);
@@ -773,7 +776,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                     if (!active.contains(target)) { std::cout << "No proof analysis for " << target << '\n'; continue; }
                     const auto state = request({"status",target});
                     auto report = coordinator.state_proofs(target,state.fields[1]);
-                    if (report.empty()) std::cout << "No current proof report; enable proofs in the profile and build/check the target.\n";
+                    if (report.empty()) std::cout << "No current proof report; build/check the target with state proofs enabled (the default).\n";
                     else std::cout << report << '\n';
                     continue;
                 }

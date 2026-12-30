@@ -130,6 +130,8 @@ def manifest_header(compiler, default_target, state_proofs=False):
     )
     return ('version: "2026.12"\ncompiler: ' + json.dumps(compiler.resolve().as_posix(), ensure_ascii=False)
             + '\ndefault_target: ' + default_target + '\n' + platforms
+            # The historical language/ABI test lane deliberately isolates
+            # lowering from the state verifier; the proof lane opts in.
             + ('profiles:\n  debug:\n    optimization: O0\n    proofs: ' + ('true' if state_proofs else 'false') + '\n') + 'targets:\n')
 
 
