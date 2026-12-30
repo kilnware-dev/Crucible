@@ -249,6 +249,15 @@ if "--probe" in sys.argv:
             terminal.wait_text(b"app", since=before)
             terminal.send_raw(b"\x1b[C\r")
             terminal.wait_text(b"Accepted run app")
+            terminal.wait_text(b"Check 1.23s")
+            terminal.wait_text(b"P 1 F 0 R 1 Left 3")
+            terminal.send("progress")
+            terminal.wait_text(b"Tests failed")
+            terminal.wait_text(b"P 3 F 1 R 1 Left 0")
+            terminal.wait_text(b"FAIL invariant")
+            before_clear = len(terminal.snapshot())
+            terminal.send("clear")
+            terminal.wait_text(b"No diagnostics", since=before_clear)
             terminal.send("exit")
             assert terminal.finish() == 0
             if os.name != "nt":

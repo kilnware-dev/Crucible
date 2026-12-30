@@ -40,6 +40,17 @@ int main(int argc, char* argv[]) {
         std::cout << "Accepted build app\n";
         if (!terminal.read(command) || command != "run app") return 4;
         std::cout << "Accepted run app\n";
+        terminal.operation_duration("check", "app", std::chrono::milliseconds(1234));
+        terminal.test_status({"app", "nested harness / a much longer currently running test", 2, 5, 1, 0, 1, 0,
+            std::chrono::milliseconds(123), std::chrono::milliseconds(10), false});
+        if (!terminal.read(command) || command != "progress") return 6;
+        terminal.test_status({"app", "short", 5, 5, 3, 1, 1, 0, std::chrono::milliseconds(2345),
+            std::chrono::milliseconds(25), true, true, false});
+        terminal.set_mode("log");
+        std::cout << "├── nested harness\n│   └── FAIL invariant (25ms)\n";
+        terminal.diagnostics("app", "├── nested harness\n│   └── FAIL invariant (25ms)\n");
+        if (!terminal.read(command) || command != "clear") return 7;
+        terminal.diagnostics("app", "");
         if (!terminal.read(command) || command != "exit") return 5;
         return 0;
     }

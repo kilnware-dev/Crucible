@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -16,6 +17,7 @@ struct TerminalTestProgress {
     std::chrono::milliseconds elapsed{}, last{};
     bool finished{};
     bool totals_known{true};
+    std::optional<bool> successful;
 };
 
 // Interactive presentation only. Compilation, revision control, and artifact
@@ -34,6 +36,7 @@ public:
         std::string_view stage, std::string_view target);
     void phase(std::string_view stage, std::string_view target);
     void test_status(const TerminalTestProgress& progress);
+    void operation_duration(std::string_view operation, std::string_view target, std::chrono::milliseconds elapsed);
     void check_duration(std::string_view target, std::chrono::milliseconds elapsed);
     void diagnostics(std::string_view target, std::string_view text);
     bool copy(std::string_view what);

@@ -47,6 +47,27 @@ inline bool diagnostic_rule(std::string_view line) {
     return line == top || line == bottom;
 }
 
+struct TreeGutter {
+    std::string first, continuation;
+    std::string_view content;
+};
+
+inline std::optional<TreeGutter> tree_gutter(std::string_view line) {
+    const auto vertical = utf8_text(u8"│   ");
+    const auto branch = utf8_text(u8"├── ");
+    const auto last = utf8_text(u8"└── ");
+    std::string indentation;
+    while (line.starts_with(vertical) || line.starts_with("    ")) {
+        const auto size = line.starts_with(vertical) ? vertical.size() : 4;
+        indentation += line.substr(0, size);
+        line.remove_prefix(size);
+    }
+    const bool more = line.starts_with(branch);
+    if (!more && !line.starts_with(last)) return {};
+    return TreeGutter{indentation + (more ? branch : last), indentation + (more ? vertical : "    "),
+        line.substr(branch.size())};
+}
+
 struct DiagnosticGutter {
     std::string number, continuation;
     std::string_view content;
@@ -99,6 +120,25 @@ inline std::vector<TerminalLogRow> wrap_terminal_log(const std::deque<std::strin
     std::vector<TerminalLogRow> rows;
     auto severity = TerminalTone::failure;
     for (std::size_t i = 0; i < lines.size(); ++i) {
+        if (auto tree = tree_gutter(lines[i]); tree && width > 4) {
+            if (characters(tree->first) >= width) {
+                // Very deep harnesses still show their branch and status.
+                tree->first = utf8_text(u8"…") + tree->first.substr(tree->first.size() - utf8_text(u8"├── ").size());
+                tree->continuation = " " + tree->continuation.substr(tree->continuation.size() -
+                    (tree->continuation.ends_with("    ") ? 4 : utf8_text(u8"│   ").size()));
+            }
+            if (characters(tree->first) < width) {
+                auto content = tree->content;
+                const auto tone = output_tone(content);
+                const auto available = width - characters(tree->first);
+                bool first = true;
+                do {
+                    rows.push_back({first ? tree->first : tree->continuation, take_words(content, available), tone});
+                    first = false;
+                } while (!content.empty());
+                continue;
+            }
+        }
         auto source = diagnostic_gutter(lines[i]);
         if (!source || characters(source->number) >= width) {
             auto tone = output_tone(lines[i]);

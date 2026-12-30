@@ -80,7 +80,7 @@ struct TerminalFrame {
     bool split;
 
     TerminalFrame(std::size_t width, std::size_t height)
-        : width(width), height(height), left(width - 2), right(0), split(width >= 42) {
+        : width(width), height(height), left(width - 2), right(0), split(width >= 64 && height >= 15) {
         if (split) {
             left = (width - 3) * 3 / 5;
             right = width - 3 - left;

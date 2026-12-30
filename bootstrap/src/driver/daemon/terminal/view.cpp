@@ -1,6 +1,7 @@
 #include "driver/daemon/terminal/view.hpp"
 #include "driver/daemon/terminal/input.hpp"
 #include "driver/daemon/terminal/frame.hpp"
+#include "driver/daemon/terminal/workspace.hpp"
 #include "driver/daemon/terminal/completion.hpp"
 #include "driver/daemon/terminal/theme.hpp"
 #include "driver/daemon/terminal/log.hpp"
@@ -9,9 +10,12 @@
 
 #include <algorithm>
 #include <deque>
+#include <condition_variable>
+#include <thread>
 #include <iostream>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <streambuf>
 
@@ -48,6 +52,13 @@ struct TerminalView::Impl {
     std::vector<TerminalLogRow> wrapped_log;
     std::size_t log_width{}, log_generation{}, wrapped_generation{}, displayed_width{};
     std::map<std::string, std::string> targets, diagnostic_text;
+    struct Duration { std::string operation; std::chrono::milliseconds elapsed; };
+    std::map<std::string, Duration> durations;
+    std::string last_duration_target, last_diagnostic_target;
+    std::optional<TerminalTestProgress> test_progress;
+    std::chrono::steady_clock::time_point test_updated_at{};
+    std::condition_variable_any animation_wake;
+    std::jthread animation;
     std::vector<std::string> target_names, runnable_targets, profiles, platforms;
     std::string project, selected, profile, platform, stage_text, working_target, input;
     std::string operation{"workspace"};
@@ -68,10 +79,23 @@ struct TerminalView::Impl {
         std::cout.rdbuf(&output);
         std::cerr.rdbuf(&error);
         std::clog.rdbuf(&logging);
+        animation = std::jthread([this](std::stop_token stop) {
+            std::unique_lock lock(mutex);
+            const auto running = [&] { return active && test_progress && !test_progress->finished; };
+            while (!stop.stop_requested()) {
+                animation_wake.wait(lock, stop, running);
+                if (stop.stop_requested()) break;
+                animation_wake.wait_for(lock, stop, std::chrono::milliseconds(100), [&] { return !running(); });
+                if (!stop.stop_requested() && running()) draw();
+            }
+        });
     }
 
     ~Impl() {
         if (!enabled) return;
+        animation.request_stop();
+        animation_wake.notify_all();
+        if (animation.joinable()) animation.join();
         std::cout.rdbuf(output.original);
         std::cerr.rdbuf(error.original);
         std::clog.rdbuf(logging.original);
@@ -127,10 +151,52 @@ struct TerminalView::Impl {
     }
 
     TerminalTone progress_tone() const {
-        if (stage_text.starts_with("Failed")) return TerminalTone::failure;
+        if (stage_text.starts_with("Failed") || stage_text.starts_with("Tests failed")) return TerminalTone::failure;
         if (stage_text.starts_with("Ready") || stage_text.starts_with("Settled") ||
-            stage_text.starts_with("Reused")) return TerminalTone::success;
+            stage_text.starts_with("Reused") || stage_text.starts_with("Tests passed") ||
+            stage_text.starts_with("Analysis complete")) return TerminalTone::success;
         return stage_text.empty() ? TerminalTone::subdued : TerminalTone::accent;
+    }
+
+    std::string diagnostic_target() const {
+        if (const auto current = diagnostic_text.find(selected); current != diagnostic_text.end()) return current->first;
+        if (const auto latest = diagnostic_text.find(last_diagnostic_target); latest != diagnostic_text.end()) return latest->first;
+        return diagnostic_text.empty() ? std::string{} : diagnostic_text.begin()->first;
+    }
+
+    // Keep diagnostic source text separate from the log: wrapping or clipping
+    // the small inspection panel cannot change the verbatim clipboard value.
+    std::deque<std::string> diagnostic_lines(const std::string& name) const {
+        std::deque<std::string> result;
+        auto at = diagnostic_text.find(name);
+        if (at == diagnostic_text.end()) return result;
+        std::string line;
+        for (const char ch : at->second) {
+            if (ch == '\n') { result.push_back(std::move(line)); line.clear(); }
+            else if (ch == '\t') line += "    ";
+            else if (static_cast<unsigned char>(ch) >= 32 && ch != 127) line.push_back(ch);
+        }
+        if (!line.empty()) result.push_back(std::move(line));
+        // Output accompanying a compiler diagnostic can include ordinary
+        // status prose. Start with the first actual diagnostic header.
+        if (std::any_of(result.begin(), result.end(), [](const auto& text) { return tree_gutter(text).has_value(); })) return result;
+        const auto first = std::find_if(result.begin(), result.end(), [](const auto& text) {
+            const auto tone = output_tone(text);
+            return tone == TerminalTone::failure || tone == TerminalTone::warning;
+        });
+        if (first != result.end()) result.erase(result.begin(), first);
+        return result;
+    }
+
+    std::string last_duration() const {
+        auto duration = durations.find(last_duration_target);
+        if (duration == durations.end()) duration = durations.find(selected);
+        if (duration == durations.end()) duration = durations.find(working_target);
+        if (duration == durations.end()) return {};
+        auto title = duration->second.operation;
+        if (!title.empty() && title.front() >= 'a' && title.front() <= 'z') title.front() -= 'a' - 'A';
+        return title + " " + terminal_duration(duration->second.elapsed) +
+            (duration->first == selected ? std::string{} : " / " + duration->first);
     }
 
     void draw() {
@@ -147,55 +213,126 @@ struct TerminalView::Impl {
         const auto row = [&](std::size_t y, std::string text) {
             screen.at(y - 1) = std::move(text);
         };
-        TerminalFrame layout(width, height);
+        TerminalWorkspaceLayout geometry(width, height, targets.size());
+        const auto& layout = geometry.frame;
         row(1, theme.top(layout, "Crucible / " + project, "TARGETS"));
-        const auto body = height - 4;
+        const auto body = geometry.body;
         const auto left_width = layout.left - 2;
         const auto right_width = layout.split ? layout.right - 2 : left_width;
         std::string tabs = mode == Mode::workspace ? "[WORKSPACE] " : "Workspace ";
         tabs += mode == Mode::log ? " [LOG] " : " Log ";
         tabs += mode == Mode::help ? " [HELP]" : " Help";
-        struct Line { std::string text; TerminalTone tone; std::string glyph; };
-        std::vector<Line> side;
-        const auto side_line = [&](std::string text, TerminalTone tone = TerminalTone::text) {
-            side.push_back({std::move(text), tone, {}});
-        };
-        side_line(selected, TerminalTone::selected);
-        side_line(profile + " / " + platform + (automatic ? " / build" : " / editor"), TerminalTone::subdued);
-        side_line("");
-        const auto tone = progress_tone();
-        if (!stage_text.empty()) {
-            side_line(operation + (total ? " " + std::to_string(complete) + "/" + std::to_string(total) : ""), tone);
-            if (total && layout.split && layout.right > 4) {
-                const auto bar_width = std::min<std::size_t>(right_width, 20);
-                const auto filled = std::min(complete, total) * bar_width / total;
-                side_line(repeat_glyph(utf8_text(u8"\u2501"), filled) +
-                    repeat_glyph(utf8_text(u8"\u2500"), bar_width - filled), tone);
+
+        // A background build cannot replace the progress of a running test
+        // process. After completion the log view retains its last test result;
+        // switching back to Workspace restores the ordinary build status.
+        const bool showing_tests = test_progress && (!test_progress->finished || mode == Mode::log);
+        const auto current_complete = showing_tests ? test_progress->completed : complete;
+        const auto current_total = showing_tests ? test_progress->total : total;
+        const bool known = showing_tests ? test_progress->totals_known : current_total != 0;
+        auto tone = progress_tone();
+        std::string heading = operation;
+        std::string stage = stage_text.empty() ? "Idle" : stage_text + (working_target.empty() ? "" : " " + working_target);
+        std::string counters, elapsed = last_duration();
+        if (showing_tests) {
+            const auto& tests = *test_progress;
+            heading = "Tests " + tests.target;
+            if (!tests.finished) tone = TerminalTone::working;
+            else if (tests.successful == false || tests.failed || tests.blocked || (known && tests.completed < tests.total) || stage_text.starts_with("Tests failed"))
+                tone = TerminalTone::failure;
+            else if (tests.successful == true || known || stage_text.starts_with("Tests passed")) tone = TerminalTone::success;
+            else tone = TerminalTone::subdued;
+            stage = tests.finished ? (tone == TerminalTone::failure ? "Tests failed" : tone == TerminalTone::success ? "Tests passed" : "Tests complete") :
+                tests.current.empty() ? "Running tests" : tests.current;
+            counters = "P " + std::to_string(tests.passed) + " F " + std::to_string(tests.failed) + " R " + std::to_string(tests.reused);
+            if (tests.blocked) counters += " B " + std::to_string(tests.blocked);
+            if (known) counters += " Left " + std::to_string(tests.total - std::min(tests.completed, tests.total));
+            const auto live_elapsed = tests.elapsed + (tests.finished ? std::chrono::milliseconds{} :
+                std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - test_updated_at));
+            elapsed = "Elapsed " + terminal_duration(live_elapsed) + " / Last " + terminal_duration(tests.last);
+            if (characters(elapsed) > right_width) elapsed = terminal_duration(live_elapsed) + " / last " + terminal_duration(tests.last);
+            if (characters(counters) > right_width) {
+                counters = "P" + std::to_string(tests.passed) + " F" + std::to_string(tests.failed) + " R" + std::to_string(tests.reused);
+                if (tests.blocked) counters += " B" + std::to_string(tests.blocked);
+                if (known) counters += " L" + std::to_string(tests.total - std::min(tests.completed, tests.total));
             }
-            std::vector<std::string> stages;
-            append_wrapped(stages, stage_text + " " + working_target,
-                right_width);
-            for (auto& stage : stages) side_line(std::move(stage), tone);
-        } else side_line("Idle", TerminalTone::subdued);
-        side_line(target_glyph("ready") + " built " + target_glyph("not built") + " none", TerminalTone::subdued);
-        side_line(target_glyph("building") + " work " + target_glyph("failed") + " error", TerminalTone::subdued);
-        const auto space_for_targets = body > side.size() ? body - side.size() : 0;
-        auto target = targets.begin();
-        if (auto active_target = targets.find(selected); active_target != targets.end() && space_for_targets) {
-            const auto index = static_cast<std::size_t>(std::distance(targets.begin(), active_target));
-            if (index >= space_for_targets) std::advance(target, index - (space_for_targets - 1));
-        }
-        for (std::size_t i = 0; i < space_for_targets && target != targets.end(); ++i, ++target) {
-            const auto marker = target->first == selected ? "> " : "  ";
-            side.push_back({marker + target->first, target_tone(target->second), target_glyph(target->second)});
+        } else if (heading.empty()) heading = "workspace";
+        if (!heading.empty() && heading.front() >= 'a' && heading.front() <= 'z') heading.front() -= 'a' - 'A';
+        // Keep counts at the start of the row so long target names do not
+        // consume the only visible progress numbers.
+        if (known) heading = std::to_string(current_complete) + "/" + std::to_string(current_total) + " " + heading;
+        const auto bar_width = std::min<std::size_t>(right_width, 28);
+        const auto filled = known && current_total ? static_cast<std::size_t>(
+            static_cast<long double>(std::min(current_complete, current_total)) * bar_width / current_total) : 0;
+        const std::string bar = repeat_glyph(utf8_text(u8"\u2501"), filled) +
+            repeat_glyph(utf8_text(u8"\u2500"), bar_width - filled);
+        const auto profile_text = profile + " / " + platform + (automatic ? " / build" : " / editor");
+
+        std::vector<std::string> right(body, std::string(right_width, ' '));
+        std::vector<bool> right_connect(body);
+        const auto put_right = [&](std::size_t at, std::string_view text, TerminalTone style = TerminalTone::text) {
+            if (at < right.size()) right[at] = theme.paint(padded(terminal_ellipsis(text, right_width), right_width), style);
+        };
+        std::string diagnostic_heading;
+        if (layout.split) {
+            put_right(TerminalWorkspaceLayout::selected_row, selected, TerminalTone::selected);
+            put_right(TerminalWorkspaceLayout::profile_row, profile_text, TerminalTone::subdued);
+            put_right(TerminalWorkspaceLayout::operation_row, heading, tone);
+            put_right(TerminalWorkspaceLayout::bar_row, bar, tone);
+            // Exactly three reserved rows under the bar, even when idle.
+            put_right(TerminalWorkspaceLayout::detail_begin, stage, tone);
+            put_right(TerminalWorkspaceLayout::detail_begin + 1, counters, TerminalTone::text);
+            put_right(TerminalWorkspaceLayout::detail_begin + 2, elapsed, TerminalTone::subdued);
+            put_right(TerminalWorkspaceLayout::targets_heading, "Targets " + std::to_string(targets.size()), TerminalTone::accent);
+            auto target = targets.begin();
+            if (auto active_target = targets.find(selected); active_target != targets.end() && geometry.target_rows) {
+                const auto index = static_cast<std::size_t>(std::distance(targets.begin(), active_target));
+                if (index >= geometry.target_rows) std::advance(target, index - (geometry.target_rows - 1));
+            }
+            for (std::size_t i = 0; i < geometry.target_rows && target != targets.end(); ++i, ++target) {
+                const auto marker = target->first == selected ? "> " : "  ";
+                const auto selected_tone = target->first == selected ? TerminalTone::selected : TerminalTone::text;
+                const auto label = terminal_ellipsis(marker + target->first, right_width - 2);
+                right[TerminalWorkspaceLayout::targets_begin + i] = theme.paint(target_glyph(target->second), target_tone(target->second)) + " " +
+                    theme.paint(padded(label, right_width - 2), selected_tone);
+            }
+            const auto name = diagnostic_target();
+            diagnostic_heading = "Diagnostics" + (name.empty() ? std::string{} : " / " + name);
+            auto diagnostic_rows = wrap_terminal_log(diagnostic_lines(name), right_width);
+            if (diagnostic_rows.empty()) put_right(geometry.diagnostics_begin, "No diagnostics", TerminalTone::subdued);
+            else {
+                const auto count = std::min(diagnostic_rows.size(), geometry.diagnostics_rows);
+                const auto hidden = diagnostic_rows.size() - count;
+                for (std::size_t i = 0; i < count; ++i) {
+                    const auto at = geometry.diagnostics_begin + i;
+                    if (hidden && count > 1 && i + 1 == count) {
+                        put_right(at, "+" + std::to_string(hidden + 1) + " rows / copy diagnostics", TerminalTone::subdued);
+                    } else {
+                        right[at] = diagnostic_rows[i].paint(theme, right_width);
+                        right_connect[at] = diagnostic_rows[i].connect_left;
+                    }
+                }
+            }
         }
 
-        std::vector<std::string> left{tabs};
-        append_wrapped(left, left_width < 30 ? "F1 Help F2 Workspace F3 Log" :
-            "Tab complete  Shift+Tab views  F1 Help  F2 Workspace  F3 Log  Copy log", left_width);
-        if (!layout.split) {
-            left.push_back(selected + " / " + profile + " / " + platform);
-            if (!stage_text.empty()) append_wrapped(left, stage_text + " " + working_target, left_width);
+        std::vector<std::string> left;
+        std::vector<TerminalTone> left_tones;
+        const auto left_line = [&](std::string text, TerminalTone style) {
+            left.push_back(terminal_ellipsis(text, left_width));
+            left_tones.push_back(style);
+        };
+        if (layout.split) {
+            left_line(tabs, TerminalTone::accent);
+            left_line("Tab complete  Shift+Tab views  F1 Help  F2 Workspace  F3 Log  Copy log", TerminalTone::subdued);
+        } else {
+            // A narrow viewport keeps a compact, dimension-dependent header;
+            // the complete scrolling log remains available in the same view.
+            const auto slots = geometry.compact_status_rows;
+            if (slots >= 5) left_line(tabs, TerminalTone::accent);
+            if (slots >= 4) left_line(selected + " / " + profile + " / " + platform, TerminalTone::subdued);
+            if (slots >= 3) left_line(heading + " " + repeat_glyph(utf8_text(u8"\u2501"), std::min<std::size_t>(filled, 8)), tone);
+            if (slots >= 2) left_line(stage + (counters.empty() ? "" : " / " + counters), tone);
+            if (slots >= 1) left_line(elapsed.empty() ? heading + " / " + stage : elapsed, elapsed.empty() ? tone : TerminalTone::subdued);
         }
         const auto& log = log_rows(left_width);
         std::vector<std::string> wrapped_help;
@@ -212,26 +349,19 @@ struct TerminalView::Impl {
         }
         for (std::size_t i = 0; i < body; ++i) {
             const auto index = i >= left.size() ? start + i - left.size() : end;
-            std::string right;
-            if (layout.split) {
-                if (i < side.size() && !side[i].glyph.empty()) {
-                    const auto& entry = side[i];
-                    const auto selected_tone = entry.text.starts_with("> ") ? TerminalTone::selected : TerminalTone::text;
-                    right = theme.paint(entry.glyph, entry.tone) + " " +
-                        theme.paint(padded(entry.text, right_width - 2), selected_tone);
-                } else right = i < side.size() ? theme.paint(padded(side[i].text, right_width), side[i].tone) :
-                    std::string(right_width, ' ');
-            }
             std::string first;
             const bool connection = mode != Mode::help && index < end && log[index].connect_left;
             if (mode != Mode::help && index < end) first = log[index].paint(theme, left_width);
             else {
                 const auto value = i < left.size() ? std::string_view(left[i]) :
                     index < end ? std::string_view(wrapped_help[index]) : std::string_view{};
-                const auto tone = i == 0 ? TerminalTone::accent : i == 1 ? TerminalTone::subdued : TerminalTone::text;
-                first = theme.paint(padded(value, left_width), tone);
+                const auto style = i < left_tones.size() ? left_tones[i] : TerminalTone::text;
+                first = theme.paint(padded(value, left_width), style);
             }
-            row(i + 2, theme.inset_panes(layout, first, right, connection));
+            if (layout.split && i == geometry.diagnostics_heading)
+                row(i + 2, theme.right_divider(layout, first, diagnostic_heading, connection));
+            else row(i + 2, theme.inset_panes(layout, first, layout.split ? right[i] : std::string{}, connection,
+                layout.split && right_connect[i]));
         }
         row(height - 2, theme.border(layout.separator()));
         const auto offset = [&] {
@@ -262,6 +392,7 @@ struct TerminalView::Impl {
 
     void progress(std::string_view op, std::size_t finished, std::size_t count,
         std::string_view stage, std::string_view target) {
+        if (op == "test" && stage == "Running tests") test_progress.reset();
         operation = op;
         complete = finished;
         total = count;
@@ -274,7 +405,7 @@ struct TerminalView::Impl {
         std::string text;
         if (what == "log") {
             for (const auto& line : lines) text += line + '\n';
-        } else if (auto at = diagnostic_text.find(selected); at != diagnostic_text.end()) text = at->second;
+        } else if (auto at = diagnostic_text.find(diagnostic_target()); at != diagnostic_text.end()) text = at->second;
         push(terminal.copy_text(text));
         draw();
     }
@@ -371,6 +502,10 @@ void TerminalView::configure(std::string_view project, std::string_view selected
     if (impl->profile != profile || impl->platform != platform) {
         impl->targets.clear();
         impl->diagnostic_text.clear();
+        impl->last_diagnostic_target.clear();
+        impl->durations.clear();
+        impl->last_duration_target.clear();
+        impl->test_progress.reset();
         impl->stage_text.clear();
         impl->working_target.clear();
         impl->complete = impl->total = 0;
@@ -409,11 +544,41 @@ void TerminalView::phase(std::string_view stage, std::string_view target) {
     impl->progress(operation, impl->complete, impl->total, stage, target);
 }
 
-void TerminalView::diagnostics(std::string_view target, std::string_view text) {
-    if (!enabled() || text.empty()) return;
+void TerminalView::test_status(const TerminalTestProgress& progress) {
+    if (!enabled()) return;
     std::lock_guard lock(impl->mutex);
-    if (auto old = impl->diagnostic_text.find(std::string(target)); old != impl->diagnostic_text.end() && old->second == text) return;
-    impl->diagnostic_text.insert_or_assign(std::string(target), std::string(text));
+    impl->test_progress = progress;
+    impl->test_updated_at = std::chrono::steady_clock::now();
+    impl->animation_wake.notify_all();
+    impl->draw();
+}
+
+void TerminalView::operation_duration(std::string_view operation, std::string_view target, std::chrono::milliseconds elapsed) {
+    if (!enabled()) return;
+    std::lock_guard lock(impl->mutex);
+    if (impl->test_progress && impl->test_progress->finished) impl->test_progress.reset();
+    impl->last_duration_target = target;
+    impl->durations.insert_or_assign(std::string(target), Impl::Duration{std::string(operation), elapsed});
+    impl->draw();
+}
+
+void TerminalView::check_duration(std::string_view target, std::chrono::milliseconds elapsed) {
+    operation_duration("check", target, elapsed);
+}
+
+void TerminalView::diagnostics(std::string_view target, std::string_view text) {
+    if (!enabled()) return;
+    std::lock_guard lock(impl->mutex);
+    const std::string key(target);
+    if (text.empty()) {
+        if (!impl->diagnostic_text.erase(key)) return;
+        if (impl->last_diagnostic_target == key) impl->last_diagnostic_target.clear();
+    } else {
+        if (auto old = impl->diagnostic_text.find(key); old != impl->diagnostic_text.end() && old->second == text) return;
+        impl->diagnostic_text.insert_or_assign(key, std::string(text));
+        impl->last_diagnostic_target = key;
+    }
+    impl->draw();
 }
 
 bool TerminalView::copy(std::string_view what) {
@@ -443,6 +608,7 @@ void TerminalView::suspend() {
     if (!enabled()) return;
     std::lock_guard lock(impl->mutex);
     impl->active = false;
+    impl->animation_wake.notify_all();
     impl->terminal.leave();
 }
 
@@ -450,6 +616,7 @@ void TerminalView::resume() {
     if (!enabled()) return;
     std::lock_guard lock(impl->mutex);
     impl->active = impl->terminal.enter();
+    impl->animation_wake.notify_all();
     impl->displayed_rows.clear();
     impl->draw();
 }
