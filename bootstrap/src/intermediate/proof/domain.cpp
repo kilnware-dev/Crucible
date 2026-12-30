@@ -81,6 +81,17 @@ bool Engine::record(Type type) const {
             visiting.erase(t.class_type.index());
             return ok;
         }
+        // A non-overlapping record can contain a semantic tagged union.
+        // Its payload is not a second ordinary field: only the active
+        // alternative can be accessed by the tagged-union model below.
+        if (cls && cls->result_type && !cls->failure_transport) {
+            if (!visiting.insert(t.class_type.index()).second) return false;
+            const bool ok=std::all_of(cls->result_alternatives.begin(),cls->result_alternatives.end(),
+                [&](Type alternative){return !alternative.reference_access &&
+                    (builtin(alternative)==K::kw_void || self(self,alternative));});
+            visiting.erase(t.class_type.index());
+            return ok;
+        }
         if (!cls || !cls->layout_complete || cls->incomplete || cls->untagged_union ||
             cls->result_type || cls->function_signature || cls->scoped_enum || cls->unscoped_enum ||
             (!cls->declaration.index && !cls->lambda_closure) || cls->array_element.class_type || cls->initializer_list_element.class_type ||
@@ -91,7 +102,7 @@ bool Engine::record(Type type) const {
         return ok;
     };
     const auto* cls=program.find(type.class_type);
-    return cls && !cls->array_element.class_type && !scalar(type) && supported(supported,type);
+    return cls && !cls->result_type && !cls->array_element.class_type && !scalar(type) && supported(supported,type);
 }
 bool Engine::structured_array(Type type) const {
     if (type.pointer_depth || type.reference_access) return false;
@@ -139,6 +150,8 @@ Value Engine::resolve_designation(const State& state,const Value& pointer,Type t
 
 Value Engine::field_address(State& state,const Value& designation,Type parent_type,usize slot,SourceSpan span) {
     const auto pointer=resolve_designation(state,designation,parent_type);
+    if (pointer.address.sum_member)
+        fail(span,"nested payload fields require their own checked object identity");
     access(state,pointer,parent_type,false,span);
     const auto* cls=program.find(parent_type.class_type);
     if (!record(parent_type) || !cls || slot>=cls->fields.size()) fail(span,"field index is not part of this class");
@@ -297,6 +310,38 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
                 }
         }
     }
+    if (pointer.address.sum_member) {
+        if (pointer.address.kind!=AddressKind::Region)
+            fail(span,"tagged-union member requires its parent storage");
+        const auto& storage=state.regions.at(pointer.address.region);
+        auto parent=pointer;
+        parent.address.sum_member.reset();
+        access(state,parent,storage.object_type,write,span);
+        if (pointer.address.sum_generation!=storage.sum_generation ||
+            !storage.cells.contains(0) || !storage.cells.at(0).value.alternative)
+            fail(span,"tagged-union member pointer has an invalidated lifetime");
+        const auto& sum=storage.cells.at(0).value;
+        if (*pointer.address.sum_member==0) {
+            if (write || (builtin(type)!=K::kw_u32 && builtin(type)!=K::kw_i32))
+                fail(span,"tag access requires its actual read-only tag type");
+        } else if (*pointer.address.sum_member!=*sum.alternative+1 || !sum.payload ||
+            !same_object_type(sum.payload->type,type))
+            fail(span,"tagged-union member pointer does not designate the active payload");
+        return;
+    }
+    const auto* sum_class=program.find(type.class_type);
+    if (!type.pointer_depth && !type.reference_access && sum_class && sum_class->result_type) {
+        if (pointer.address.kind!=AddressKind::Region || pointer.address.offset_symbol ||
+            !pointer.address.offset.exact() || pointer.address.offset.low!=0)
+            fail(span,"tagged result access requires intact designated storage");
+        const auto& region=state.regions.at(pointer.address.region);
+        if ((region.kind!=RegionKind::Stack && region.kind!=RegionKind::Global) ||
+            region.alive!=Liveness::Live || region.discarded_range ||
+            !same_object_type(region.object_type,type))
+            fail(span,"tagged result access requires a live object of its exact type");
+        if (write && region.read_only) fail(span,"write requires writable storage");
+        return;
+    }
     if (record(type)) {
         const auto* cls=program.find(type.class_type);
         const auto name=cls?std::string(identifiers.find(cls->name)):std::string("class");
@@ -422,7 +467,23 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
 
 Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan span) {
     if (pointer.address.kind==AddressKind::Region) thread_access(state,pointer.address.region,false,span);
+    if (pointer.address.sum_member) {
+        access(state,pointer,type,false,span);
+        const auto& sum=state.regions.at(pointer.address.region).cells.at(0).value;
+        if (*pointer.address.sum_member==0) {
+            Value tag;tag.type=type;tag.range=Interval::constant(static_cast<i64>(*sum.alternative));
+            return state.remember(std::move(tag));
+        }
+        return *sum.payload;
+    }
     const auto* cls=program.find(type.class_type);
+    if (!type.pointer_depth && !type.reference_access && cls && cls->result_type) {
+        access(state,pointer,type,false,span);
+        const auto& region=state.regions.at(pointer.address.region);
+        if (!region.cells.contains(0) || !region.cells.at(0).value.alternative)
+            fail(span,"tagged result has no live initialized alternative");
+        return region.cells.at(0).value;
+    }
     if (structured_array(type)) {
         if (pointer.address.kind!=AddressKind::Region || pointer.address.offset_symbol || pointer.address.sum_member ||
             !pointer.address.offset.exact() || pointer.address.offset.low!=0)
@@ -549,6 +610,30 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
 
 void Engine::store(State& state, const Value& pointer, const Value& value, Type type, SourceSpan span) {
     if (pointer.address.kind==AddressKind::Region) thread_access(state,pointer.address.region,true,span);
+    if (pointer.address.sum_member) {
+        access(state,pointer,type,true,span);
+        if (!same_object_type(value.type,type)) fail(span,"store requires the active tagged-union payload type");
+        auto& sum=state.regions.at(pointer.address.region).cells.at(0).value;
+        sum.payload=std::make_shared<Value>(value);
+        return;
+    }
+    const auto* sum_class=program.find(type.class_type);
+    if (!type.pointer_depth && !type.reference_access && sum_class && sum_class->result_type) {
+        access(state,pointer,type,true,span);
+        if (!same_object_type(value.type,type) || !value.alternative ||
+            *value.alternative>=sum_class->result_alternatives.size())
+            fail(span,"tagged result store requires an established alternative of its exact type");
+        auto& region=state.regions.at(pointer.address.region);
+        // A compiler materialized relocation payload may not silently be
+        // replaced while its responsibility is still outstanding.
+        for (const auto& [slot,id]:region.fields)
+            if (state.regions.at(id).alive!=Liveness::Dead || state.pending_relinquish.contains(id))
+                fail(span,"tagged result replacement leaves a live relocated payload");
+        region.fields.clear();
+        ++region.sum_generation;
+        region.cells.insert_or_assign(0,Cell{type,value});
+        return;
+    }
     if (structured_array(type)) {
         const auto* cls=program.find(type.class_type);
         if (pointer.address.kind!=AddressKind::Region || pointer.address.offset_symbol || pointer.address.sum_member ||
