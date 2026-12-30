@@ -34,8 +34,19 @@ leak=source.replace('    clib::exit(0);','''    mut u08* bytes = (mut u08*)clib:
 released=leak.replace('    clib::exit(0);','    discard $*bytes;\n    clib::free(bytes);\n    clib::exit(0);')
 automatic=source.replace('fn main','class sample { public: fn sample() {} fn ~sample() {} };\nfn main').replace('    clib::exit(0);','    sample value;\n    clib::exit(0);')
 discarded=automatic.replace('    clib::exit(0);','    discard $value;\n    clib::exit(0);')
+partial=source.replace('    clib::exit(0);','''    mut u08* bytes = (mut u08*)clib::malloc(2);
+    if (bytes == nullptr) { return 0; }
+    new u08(void) @ (bytes);
+    *bytes = 7;
+    discard $*bytes;
+    clib::free(bytes);
+    clib::exit(0);''')
+partial_stale=partial.replace('    clib::free(bytes);','    u08 stale = *bytes;\n    clib::free(bytes);')
+partial_double=partial.replace('    *bytes = 7;','    new u08(void) @ (bytes);\n    *bytes = 7;')
 for name,code,failure in [('normal_exit',source,None),('normal_exit_with_storage',leak,'construction obligation'),('normal_exit_after_release',released,None),
-                          ('normal_exit_with_automatic_object',automatic,'construction obligation'),('normal_exit_after_discard',discarded,None)]:
+                          ('normal_exit_with_automatic_object',automatic,'construction obligation'),('normal_exit_after_discard',discarded,None),
+                          ('partial_byte_lifetime',partial,None),('partial_stale_byte',partial_stale,'invalidated lifetime'),
+                          ('partial_double_construction',partial_double,'placement overlaps')]:
     with tempfile.TemporaryDirectory(prefix=name) as tmp:
         path=pathlib.Path(tmp)
         (path/'main.cb').write_text(code)

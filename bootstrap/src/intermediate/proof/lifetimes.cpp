@@ -134,6 +134,8 @@ void Engine::lifetime_transition(State& state, Frame& frame, const Function::Lif
         const auto length = state.interval(count);
         if (!length.low_known || length.low < 0) fail(event.span,"byte lifetime count must be nonnegative");
         if (event.begin) {
+            if (region.discarded_range)
+                fail(event.span,"byte-range reconstruction requires fresh lifetime provenance");
             if (region.alive == Liveness::Dead || region.foreign_consumed || region.nullness == Nullness::Null)
                 fail(event.span,"cannot construct byte lifetimes through an ended or null address");
             if (region.declared_bytes || !region.objects.empty()) fail(event.span,"overlapping live byte lifetime ranges");
@@ -188,10 +190,13 @@ void Engine::lifetime_transition(State& state, Frame& frame, const Function::Lif
     if (region.alive == Liveness::Dead || region.nullness == Nullness::Null)
         fail(event.span,"cannot change lifetime of an ended or null address");
     if (event.begin) {
+        if (region.discarded_range) fail(event.span,"reconstruction requires fresh lifetime provenance");
+        if (is_byte && region.declared_bytes) fail(event.span,"placement overlaps an existing live byte lifetime");
+        bool whole_byte_range=false;
         if (region.kind == RegionKind::External && !region.declared_bytes && is_byte && base) {
             region.alive = Liveness::Live; region.nullness = Nullness::NonNull;
             region.extent = Interval::constant(1); region.extent_symbol = 0;
-            region.declared_bytes = true; region.construction_origin=event.span;
+            whole_byte_range=true;
             if (!region.owner_frame) region.owner_frame=frame.id;
         } else if (region.alive != Liveness::Live || region.read_only || !covered(state,region,pointer.address,*width))
             fail(event.span,"placement lacks the required typed backing range");
@@ -212,7 +217,15 @@ void Engine::lifetime_transition(State& state, Frame& frame, const Function::Lif
             if (!end || (start < *last && *end > offset))
                 fail(event.span,"reconstruction requires per-object lifetime generations to exclude stale aliases");
         }
-        if (!is_byte) region.objects.emplace(offset,event.type);
+        // A single explicitly constructed u08 is a real lifetime too.
+        // A one-byte backing uses the same range model as counted placement;
+        // a partial placement records just its exact object, not the rest of
+        // the allocation.
+        if (is_byte && base && region.kind==RegionKind::Resource && state.extent(region).exact() && state.extent(region).low==1)
+            whole_byte_range=true;
+        if (whole_byte_range) {
+            region.declared_bytes=true;region.construction_origin=event.span;
+        } else region.objects.emplace(offset,event.type);
         region.initialized_all = false; region.initialized_ranges.clear();
         for (auto at=region.cells.begin();at!=region.cells.end();) {
             auto end=add(at->first,size(at->second.type).value_or(0));

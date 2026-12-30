@@ -438,7 +438,7 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
             state.active_child.reset(); // abnormal termination ends the entire process
             state.effects.push_back("explicit process termination");
         }
-        return {{std::move(state),{},true}};
+        return {{std::move(state),{},true,span}};
     }
     for (const auto& condition:p.conditions) {
         const auto& value=args.at(condition.index);
