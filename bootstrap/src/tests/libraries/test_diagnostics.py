@@ -31,21 +31,52 @@ extern "C" fn puts(char* text) -> discard i32;
 meta fn assert(bool condition) {
     if (!condition) { #error("meta assertion failed"); }
 }
-exec fn assert(bool condition, std::source_location where = std::source_location::current()) {
+class assert_failure {}
+exec fn assert(bool condition, std::source_location where = std::source_location::current()) -> void | assert_failure {
     if (!condition) {
         __crucible_test_report_failure_v1("assertion failed", where.file_name(), where.line(), where.column(), where.function_name());
+        return assert_failure();
     }
+    return;
 }
 #["test"] fn first() {
     meta assert(true);
-    assert(false);
+    discard assert(false);
     puts("continued");
-    exec assert(false);
+    discard exec assert(false);
 }
 #["test"] fn second() {
-    assert(true);
+    discard assert(true);
     puts("second reached");
 }
+#["test"] fn terminal() -> void | assert_failure {
+    assert(false) ?? { case void: yield; case assert_failure failure: return $failure; };
+    puts("terminal should not continue");
+    return;
+}
+class returned_failure {
+    fn returned_failure() {}
+    fn ~returned_failure() { puts("returned payload destroyed"); }
+}
+#["test"] fn returned() -> void | returned_failure {
+    return returned_failure();
+}
+#["test"] class completed_setup {
+    fn completed_setup() {
+        discard assert(false);
+        puts("completed setup constructed");
+    }
+    fn ~completed_setup() { puts("completed setup destroyed"); }
+}
+#["test"] fn completed_setup::child(this) { puts("completed setup child ran"); }
+#["test"] class propagated_setup {
+    fn propagated_setup() ! assert_failure {
+        assert(false) ?? { case void: yield; case assert_failure failure: raise $failure; };
+        puts("propagated setup should not continue");
+    }
+    fn ~propagated_setup() { puts("propagated setup should not destroy"); }
+}
+#["test"] fn propagated_setup::child(this) { puts("propagated setup child ran"); }
 fn main(i32 argc, char** argv) -> i32 { return 7; }
 '''
     (root / "app.cb").write_text(source)
@@ -59,13 +90,21 @@ fn main(i32 argc, char** argv) -> i32 { return 7; }
                             env={**os.environ, "CRUCIBLE_CHECK": "1"})
     assert result.returncode == 1, (result.returncode, result.stdout, result.stderr)
     for index, line in enumerate(source.splitlines(), 1):
-        if line.strip() not in {"assert(false);", "exec assert(false);"}:
+        if line.strip() not in {"discard assert(false);", "discard exec assert(false);"} or index > source.splitlines().index('#["test"] fn second() {') + 1:
             continue
-        column = len(line) - len(line.lstrip()) + 1
+        column = line.index("exec assert" if "exec assert" in line else "assert") + 1
         expected = f":{index}:{column}: assertion failed (first)"
         assert expected in result.stdout, (expected, result.stdout)
     assert "continued" in result.stdout and "second reached" in result.stdout, result.stdout
     assert "FAIL first: diagnostic failure" in result.stdout and "PASS second" in result.stdout, result.stdout
     assert "PASS first" not in result.stdout, result.stdout
+    assert "FAIL terminal: returned assert_failure" in result.stdout, result.stdout
+    assert "terminal should not continue" not in result.stdout, result.stdout
+    assert "FAIL returned: returned returned_failure" in result.stdout, result.stdout
+    assert result.stdout.count("returned payload destroyed") == 1, result.stdout
+    assert "completed setup constructed" in result.stdout and "completed setup destroyed" in result.stdout, result.stdout
+    assert "BLOCKED completed_setup::child" in result.stdout and "completed setup child ran" not in result.stdout, result.stdout
+    assert "BLOCKED propagated_setup::child" in result.stdout, result.stdout
+    assert "propagated setup should not continue" not in result.stdout and "propagated setup should not destroy" not in result.stdout and "propagated setup child ran" not in result.stdout, result.stdout
     assert subprocess.run([str(executable)], cwd=root, timeout=10).returncode == 7
-    print("PASS ordinary assert reports exact call sites, continues and fails only its current test")
+    print("PASS ordinary assert reports, continues or propagates; setup diagnostics block children and destroy only completed harness lifetimes")

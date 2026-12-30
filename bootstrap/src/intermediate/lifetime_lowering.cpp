@@ -253,9 +253,9 @@ core::Result<ast_lowerer::TestOutcomeAdapter> ast_lowerer::lower_native_test_sta
     const auto* definition = program.find(transport.class_type);
     const auto ordinary = builtin_type(K::kw_void);
     if (transport.pointer_depth || transport.reference_access || !definition ||
-        !definition->result_type || !definition->failure_transport || definition->result_alternatives.size() < 2 ||
+        !definition->result_type || definition->result_alternatives.size() < 2 ||
         definition->result_alternatives.front() != ordinary)
-        return invalid("native test outcome adapter requires concrete raised alternatives and ordinary void");
+        return invalid("native test outcome adapter requires concrete returned or raised alternatives and ordinary void");
     const auto alternatives = definition->result_alternatives;
     const auto parameters = function->parameters;
     if (alternatives.size() > static_cast<usize>(std::numeric_limits<i32>::max()) ||
