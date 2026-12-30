@@ -166,6 +166,32 @@ core::Result<void> install_test_entry(intermediate::Program& program,
     const Type argv_type {string.class_type, 2};
     const Type ordinary {program.find_builtin(K::kw_void)->id};
     const Type void_pointer {ordinary.class_type, 1};
+    const Type size {program.find_builtin(K::kw_usize)->id};
+    const Type diagnostic_state {program.find_builtin(K::kw_u08)->id};
+    const Type diagnostic_pointer {diagnostic_state.class_type, 1};
+    // This is a private test-runtime ABI, not a language keyword or a special
+    // case for the spelling of an assertion function. Its ordinary caller
+    // supplies the message and already captured source-location coordinates.
+    constexpr std::string_view report_symbol = "__crucible_test_report_failure_v1";
+    bool diagnostics_requested = false;
+    const std::string report_implementation = "$crucible.test.report." +
+        (library ? std::string(library_symbol) : "application");
+    const std::vector<Type> report_parameters {string, string, size, size, string};
+    for (auto& function : program.functions) {
+        const auto name = identifiers.find(function.name);
+        const auto separator = name.rfind("::");
+        const auto leaf = separator == std::string_view::npos ? name : name.substr(separator + 2);
+        if (function.native_symbol != report_symbol &&
+            (function.function_abi != "\"C\"" || leaf != report_symbol)) continue;
+        if (!function.external || function.dynamic_import || function.c_variadic ||
+            function.function_abi != "\"C\"" || function.return_type != ordinary ||
+            function.parameters.size() != report_parameters.size() ||
+            !std::equal(report_parameters.begin(), report_parameters.end(), function.parameters.begin(),
+                [](Type type, const Function::Parameter& parameter) { return type == parameter.type; }))
+            return error(function.span, "invalid or conflicting native test diagnostic ABI declaration");
+        function.native_symbol = report_implementation;
+        diagnostics_requested = true;
+    }
 
     const auto declaration_location = [&](SourceSpan span) {
         const auto& file = sources.get(span.file);
@@ -184,7 +210,7 @@ core::Result<void> install_test_entry(intermediate::Program& program,
         std::string_view(source_entry->native_symbol).starts_with(core::archive_entry_prefix);
     if (!library && (!source_entry || (source_entry->external && !provider_entry)))
         return error({}, "test runner requires a defined Cinnabar application entry");
-    if (program.functions.size() > std::numeric_limits<u32>::max() - 6)
+    if (program.functions.size() > std::numeric_limits<u32>::max() - 10)
         return error({}, "too many test runner functions or instructions");
     // Reserve conservatively for the fixed launcher, per-test branches,
     // and the typed-status report chain.
@@ -193,7 +219,7 @@ core::Result<void> install_test_entry(intermediate::Program& program,
         return error({}, "invalid selective test runner configuration");
     u64 instruction_budget = 48 + (selective ? tests.size() * 20 : 0);
     for (const auto& test : tests) {
-        instruction_budget += 24 + 8 * static_cast<u64>(test.raised_types.size()) + 32 * static_cast<u64>(test.harnesses.size());
+        instruction_budget += 64 + 8 * static_cast<u64>(test.raised_types.size()) + 80 * static_cast<u64>(test.harnesses.size());
         if (instruction_budget > std::numeric_limits<u32>::max())
             return error({}, "too many test runner functions or instructions");
         for (const auto& harness : test.harnesses)
@@ -249,6 +275,71 @@ core::Result<void> install_test_entry(intermediate::Program& program,
     const auto fputs = selective ? external("fputs", integer, {string, void_pointer}) : Function::ID{};
     const auto fputc = selective ? external("fputc", integer, {integer, void_pointer}) : Function::ID{};
     const auto fclose = selective ? external("fclose", integer, {void_pointer}) : Function::ID{};
+    usize diagnostic_slot{};
+    if (diagnostics_requested) {
+        // The launcher executes steps serially. A diagnostic is associated
+        // with its invoking thread's active step; a worker without a bound
+        // context fails explicitly instead of racing another test's state.
+        diagnostic_slot = program.globals.size();
+        program.globals.push_back(diagnostic_state);
+        program.thread_local_slots.insert(diagnostic_slot);
+        const auto printer = external("printf", integer, {string});
+        program.functions.at(printer.index()).c_variadic = true;
+        const auto abort = external("abort", ordinary, {});
+        Function reporter{};
+        reporter.id = Function::ID{static_cast<u32>(program.functions.size() + 1)};
+        reporter.name = identifiers.intern(report_symbol);
+        reporter.native_symbol = report_implementation;
+        reporter.function_abi = "\"C\"";
+        reporter.return_type = ordinary;
+        for (auto parameter : report_parameters) reporter.parameters.push_back({.type = parameter});
+        reporter.blocks = {Block{.id = Block::ID{1}}, Block{.id = Block::ID{2}}, Block{.id = Block::ID{3}}};
+        reporter.has_return = true;
+        u32 count{};
+        auto emit_report = [&](usize block, Instr instruction) {
+            instruction.result = Value::ID{++count};
+            const auto result = instruction.result;
+            reporter.blocks.at(block).instructions.push_back(std::move(instruction));
+            return result;
+        };
+        std::vector<Value::ID> arguments;
+        for (usize index = 0; index < report_parameters.size(); ++index)
+            arguments.push_back(emit_report(0, Instr{.kind = Instr::Kind::Parameter,
+                .type = report_parameters[index], .parameter_index = index}));
+        const auto address = emit_report(0, Instr{.kind = Instr::Kind::GlobalAddress,
+            .type = diagnostic_pointer, .field_index = diagnostic_slot});
+        const auto state = emit_report(0, Instr{.kind = Instr::Kind::Load,
+            .type = diagnostic_state, .arguments = {address}});
+        const auto inactive = emit_report(0, Instr{.kind = Instr::Kind::Integer,
+            .type = diagnostic_state, .integer = "0"});
+        const auto invalid = emit_report(0, Instr{.kind = Instr::Kind::Binary, .type = boolean,
+            .arguments = {state, inactive}, .operation = K::punc_equalequal, .operand_type = diagnostic_state});
+        reporter.blocks.at(0).terminator = Term{.kind = Term::Kind::ConditionalBranch, .condition = invalid,
+            .target = Block::ID{2}, .alternate_target = Block::ID{3}};
+        const auto protocol_error = emit_report(1, Instr{.kind = Instr::Kind::String, .type = string,
+            .pointer_constant = PointerConstant{.code_units = "Test diagnostic has no active runtime context"}});
+        emit_report(1, Instr{.kind = Instr::Kind::Call, .type = integer, .callee = puts,
+            .arguments = {protocol_error}});
+        const auto protocol_streams = emit_report(1, Instr{.kind = Instr::Kind::NullPointer, .type = void_pointer});
+        emit_report(1, Instr{.kind = Instr::Kind::Call, .type = integer, .callee = fflush,
+            .arguments = {protocol_streams}});
+        reporter.blocks.at(1).instructions.push_back(Instr{.kind = Instr::Kind::Call, .type = ordinary, .callee = abort});
+        reporter.blocks.at(1).terminator = Term{.kind = Term::Kind::Unreachable};
+
+        const auto failed_state = emit_report(2, Instr{.kind = Instr::Kind::Integer,
+            .type = diagnostic_state, .integer = "2"});
+        reporter.blocks.at(2).instructions.push_back(Instr{.kind = Instr::Kind::Store,
+            .type = diagnostic_state, .arguments = {address, failed_state}});
+        const auto format = emit_report(2, Instr{.kind = Instr::Kind::String, .type = string,
+            .pointer_constant = PointerConstant{.code_units = "%s:%zu:%zu: %s (%s)\n"}});
+        emit_report(2, Instr{.kind = Instr::Kind::Call, .type = integer, .callee = printer,
+            .arguments = {format, arguments[1], arguments[2], arguments[3], arguments[0], arguments[4]}});
+        const auto streams = emit_report(2, Instr{.kind = Instr::Kind::NullPointer, .type = void_pointer});
+        emit_report(2, Instr{.kind = Instr::Kind::Call, .type = integer, .callee = fflush,
+            .arguments = {streams}});
+        reporter.blocks.at(2).terminator = Term{.kind = Term::Kind::Return};
+        program.functions.push_back(std::move(reporter));
+    }
     // The bootstrap supports native targets only: platform selection and
     // CompilationSession reject non-host target settings, and the backend uses
     // the LLVM default host triple. This is the target CRT as well as our CRT.
@@ -459,21 +550,69 @@ core::Result<void> install_test_entry(intermediate::Program& program,
     set_success(true);
     const auto mark_failed = [&] { set_success(false); };
     if (tests.empty()) report("No tests discovered");
+    const auto set_diagnostic_state = [&](const char* state) {
+        if (!diagnostics_requested) return;
+        const auto address = emit(Instr{.kind = Instr::Kind::GlobalAddress,
+            .type = diagnostic_pointer, .field_index = diagnostic_slot});
+        const auto value = emit(Instr{.kind = Instr::Kind::Integer, .type = diagnostic_state, .integer = state});
+        entry.blocks.at(current.index()).instructions.push_back(Instr{.kind = Instr::Kind::Store,
+            .type = diagnostic_state, .arguments = {address, value}});
+    };
+    const auto diagnostic_passed = [&] {
+        if (!diagnostics_requested)
+            return emit(Instr{.kind = Instr::Kind::Boolean, .type = boolean, .boolean = true});
+        const auto address = emit(Instr{.kind = Instr::Kind::GlobalAddress,
+            .type = diagnostic_pointer, .field_index = diagnostic_slot});
+        const auto state = emit(Instr{.kind = Instr::Kind::Load, .type = diagnostic_state, .arguments = {address}});
+        const auto expected = emit(Instr{.kind = Instr::Kind::Integer, .type = diagnostic_state, .integer = "1"});
+        const auto passed = emit(Instr{.kind = Instr::Kind::Binary, .type = boolean,
+            .arguments = {state, expected}, .operation = K::punc_equalequal, .operand_type = diagnostic_state});
+        set_diagnostic_state("0");
+        return passed;
+    };
+    const auto diagnose_step = [&](std::string name) {
+        if (!diagnostics_requested) return;
+        const auto passed = diagnostic_passed();
+        const auto fail = block(), next = block();
+        condition(passed, next, fail);
+        current = fail;
+        mark_failed();
+        report("FAIL " + name + ": diagnostic failure");
+        branch(next);
+        current = next;
+    };
     const auto run_test = [&](const NativeTest& test, Value::ID receiver) {
         std::vector<Value::ID> arguments;
         if (receiver) arguments.push_back(receiver);
+        set_diagnostic_state("1");
         if (!test.status_function) {
             // Infallible void completion is success; no result value exists.
             entry.blocks.at(current.index()).instructions.push_back(Instr {
                 .kind = Instr::Kind::Call, .type = ordinary, .callee = test.function, .arguments = arguments});
-            report("PASS " + test.name);
+            if (diagnostics_requested) {
+                const auto passed = diagnostic_passed();
+                const auto pass = block(), fail = block(), next = block();
+                condition(passed, pass, fail);
+                current = pass;
+                report("PASS " + test.name);
+                branch(next);
+                current = fail;
+                mark_failed();
+                report("FAIL " + test.name + ": diagnostic failure");
+                branch(next);
+                current = next;
+            } else report("PASS " + test.name);
             return;
         }
         // The adapter converts an actual captured and destroyed raised
         // alternative into its index. No user-level boolean convention.
         const auto status = call(test.status_function, integer, arguments);
-        const auto passed = emit(Instr {.kind = Instr::Kind::Binary, .type = boolean,
+        const auto ordinary_passed = emit(Instr {.kind = Instr::Kind::Binary, .type = boolean,
             .arguments = {status, number("0")}, .operation = K::punc_equalequal, .operand_type = integer});
+        auto passed = ordinary_passed;
+        if (diagnostics_requested)
+            passed = emit(Instr{.kind = Instr::Kind::Binary, .type = boolean,
+                .arguments = {ordinary_passed, diagnostic_passed()}, .operation = K::punc_ampersand, .operand_type = boolean});
         const auto pass = block(), fail = block(), next = block();
         condition(passed, pass, fail);
         current = pass;
@@ -481,6 +620,14 @@ core::Result<void> install_test_entry(intermediate::Program& program,
         branch(next);
         current = fail;
         mark_failed();
+        if (diagnostics_requested) {
+            const auto failed_diagnostic = block(), raised = block();
+            condition(ordinary_passed, failed_diagnostic, raised);
+            current = failed_diagnostic;
+            report("FAIL " + test.name + ": diagnostic failure");
+            branch(next);
+            current = raised;
+        }
         const auto location = declaration_location(test.span);
         for (usize index = 0; index < test.raised_types.size(); ++index) {
             const auto matched = block(), following = block();
@@ -520,16 +667,20 @@ core::Result<void> install_test_entry(intermediate::Program& program,
                     .arguments = {enclosing}, .conversion = Instr::ConversionKind::Identity, .operand_type = enclosing_type});
                 arguments.push_back(borrowed);
             }
+            const std::string name = prefix + harness.name;
+            set_diagnostic_state("1");
             const auto status = call(harness.initialize, integer, std::move(arguments));
+            diagnose_step(name + " setup");
             const auto initialized = emit(Instr {.kind = Instr::Kind::Binary, .type = boolean,
                 .arguments = {status, number("0")}, .operation = K::punc_equalequal, .operand_type = integer});
             const auto ready = block(), failed = block(), after = block();
             condition(initialized, ready, failed);
             current = ready;
-            const std::string name = prefix + harness.name;
             recurse(recurse, index, following, depth + 1, storage, pointer, name + "::");
+            set_diagnostic_state("1");
             entry.blocks.at(current.index()).instructions.push_back(Instr {.kind = Instr::Kind::Call,
                 .type = ordinary, .callee = harness.destroy, .arguments = {storage}});
+            diagnose_step(name + " teardown");
             branch(after);
             current = failed;
             mark_failed();
