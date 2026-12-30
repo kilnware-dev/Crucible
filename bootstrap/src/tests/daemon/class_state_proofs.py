@@ -81,3 +81,69 @@ scope=record[:record.index("fn main")]+"""fn main(i32 argc, char** argv) -> i32 
 }
 """
 verify("field_reference_after_scope",scope,"invalidated lifetime")
+
+# Explicit complete-object endings: abandoning the shell cannot erase a
+# separate allocation's construction debt. Indirect relinquishment cannot
+# steal the still-owned local object's destruction responsibility.
+root=source[:source.index("fn main")]
+verify("abandon_empty_vector",root+"""fn main(i32 argc, char** argv) -> i32 {
+  byte_vector bytes;
+  abandon $bytes;
+  return 0;
+}
+""")
+verify("discard_live_vector",source.replace("  return (i32)first + (i32)bytes[1] - 16;","  discard $bytes;\n  return 0;"))
+verify("abandon_live_vector",source.replace("  return (i32)first + (i32)bytes[1] - 16;","  abandon $bytes;\n  return 0;"),
+    "constructed byte lifetimes undiscarded",("owner abandoned without ending these byte lifetimes",))
+verify("indirect_relinquishment_while_owned",root+"""fn main(i32 argc, char** argv) -> i32 {
+  byte_vector bytes;
+  byte_vector* vector = &bytes;
+  discard $*vector;
+  abandon $bytes;
+  return 0;
+}
+""","indirect relinquishment requires an object without a destruction responsibility bearer",("main.cb(", "discard $*vector;"))
+verify("double_abandon_alias",root+"""fn main(i32 argc, char** argv) -> i32 {
+  byte_vector bytes;
+  byte_vector* vector = &bytes;
+  abandon $bytes;
+  abandon $*vector;
+  return 0;
+}
+""","cannot relinquish or end an invalidated object lifetime",("abandon $*vector;",))
+verify("field_reference_after_explicit_abandon",record.replace("  @second.set((u08)9);","  abandon $first;"),"invalidated lifetime")
+
+# These are the user's interactive experiments: the reserve outcome itself
+# need not be inspected if the later capacity guard selects its success path.
+discarded_outcome=source.replace("  if (!@bytes.reserve(2)) {\n    return 1;\n  }",
+    "  discard @bytes.reserve(2);\n  if (bytes.capacity() < 1) { return 0; }")
+verify("discarded_reserve_result_capacity_guard",discarded_outcome)
+two_pushes="  if (!@bytes.push_back((u08)7)) { return 1; }\n  if (!@bytes.push_back((u08)7)) { return 1; }"
+retry=discarded_outcome.replace("  if (!@bytes.push_back((u08)7)) {\n    return 1;\n  }",two_pushes).replace(
+    "  u08& first = bytes[0];","  u08& first = bytes[0];\n  if (@bytes.reserve(4)) { return 0; }")
+verify("failed_reserve_can_succeed_on_retry",retry,"invalidated lifetime")
+verify("abandoned_pointer_shell_other_alias_releases",source[:source.index("class byte_vector")]+"""fn main(i32 argc, char** argv) -> i32 {
+  mut u08* bytes = (mut u08*)clib::malloc(2);
+  if (bytes == nullptr) { return 0; }
+  for (usize index = 0; index < 2; ++index) {
+    new u08(void) @ (bytes + index);
+  }
+  mut u08* alias = bytes;
+  abandon $bytes;
+  for (usize index = 0; index < 2; ++index) {
+    discard $alias[index];
+  }
+  clib::free((mut void*)alias);
+  return 0;
+}
+""")
+verify("failed_reserve_then_abandon_owner",retry[:retry.index("  if (!@bytes.push_back((u08)9))")]+
+    "  abandon $bytes;\n  return 0;\n}\n","constructed byte lifetimes undiscarded",("owner abandoned without ending these byte lifetimes",))
+verify("two_live_references",source.replace("  u08& first = bytes[0];","  u08& first = bytes[0];\n  u08& second = bytes[0];")
+    .replace("return (i32)first + (i32)bytes[1] - 16;","return (i32)first + (i32)second - 14;"))
+verify("two_references_after_owner_destruction",source.replace("  u08& first = bytes[0];","  u08& first = bytes[0];\n  u08& second = bytes[0];")
+    .replace("return (i32)first + (i32)bytes[1] - 16;","discard $bytes;\n  return (i32)second + (i32)first - 14;"),
+    "invalidated lifetime")
+verify("two_mutable_reference_aliases",source.replace("  u08& first = bytes[0];",
+    "  mut u08& first = @bytes[0];\n  mut u08& second = @bytes[0];\n  second = (u08)11;")
+    .replace("return (i32)first + (i32)bytes[1] - 16;","return (i32)first + (i32)second - 22;"))

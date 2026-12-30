@@ -621,10 +621,34 @@ core::Result<void> ast_lowerer::lower_statement(FunctionBuild& build, frontend::
                         return destroy_object(build, source->type, address, statement.expression.span);
                     }
                 }
-                auto source = relocate_location(build, unary.operand);
+                // An explicit complete-object lifetime end is not a physical
+                // relocation. A direct identity transfers its responsibility;
+                // an ordinary pointer/reference must not already have a bearer.
+                const bool named=unary.operand.kind==context.expressions.kind<frontend::ast::expr::Reference>();
+                bool direct=false;
+                if (named) {
+                    const auto name=context.expressions.get<frontend::ast::expr::Reference>(unary.operand).name;
+                    if (const auto* local=lookup_local(build.scopes,build.lookup_scope_floor,name,LocalLookupMode::addressable))
+                        direct=!local->borrowed && !local->temporary_union_owner;
+                }
+                const bool indirect=unary.operand.kind==context.expressions.kind<frontend::ast::expr::Unary>() &&
+                    context.expressions.get<frontend::ast::expr::Unary>(unary.operand).operation==frontend::Token::Kind::punc_star;
+                const bool modeled=program.state_proofs && (named || indirect);
+                auto source = relocate_location(build, unary.operand, modeled);
                 if (!source) return std::unexpected(source.error());
-                if (statement.abandon) return {};
-                return destroy_object(build, source->type, source->address, statement.expression.span);
+                const auto mark=[&](Function::LifetimeEnd::Kind kind) {
+                    if (modeled) build.function.lifetime_ends.push_back({build.current_block,
+                        build.function.blocks.at(build.current_block.index()).instructions.size(),source->address,
+                        statement_id.span,kind});
+                };
+                mark(direct?Function::LifetimeEnd::Kind::DirectRelinquish:Function::LifetimeEnd::Kind::IndirectRelinquish);
+                if (statement.abandon) {
+                    mark(Function::LifetimeEnd::Kind::Abandon);
+                    return {};
+                }
+                auto destroyed=destroy_object(build, source->type, source->address, statement.expression.span);
+                if (destroyed) mark(Function::LifetimeEnd::Kind::Discard);
+                return destroyed;
             }
         }
         if (statement.abandon)

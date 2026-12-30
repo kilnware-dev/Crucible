@@ -126,6 +126,9 @@ struct Function {
         BasicBlock::ID block;
         usize before_instruction{};
         Value::ID address;
+        SourceSpan span{};
+        enum class Kind : u08 { Scope, Unsupported, DirectRelinquish, IndirectRelinquish, Discard, Abandon };
+        Kind kind{Kind::Scope};
     };
     std::vector<LifetimeEnd> lifetime_ends;
 

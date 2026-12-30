@@ -210,3 +210,12 @@ the mutating call. Taking a fresh reference, a no-op reserve, and an explicit
 runtime size-versus-capacity check before push also verify. The regression
 suite checks initialized reads, out-of-bounds calls, forgotten destruction,
 and references to distinct fields and ended parent lifetimes.
+
+Explicit complete-local `discard $object` and `abandon $object` now end the
+same object and subobject lifetimes, with and without destructor evaluation,
+respectively. The destruction debt of separately constructed byte storage
+survives abandonment of a pointer-bearing shell. Indirect relinquishment
+through an ordinary reference/pointer cannot acquire responsibility for an
+already-owned local, as specified by direct-relocation-responsibility.
+Diagnostics for unsupported lifetime operations and explicit endpoints use
+the actual source operation span instead of the entire containing function.

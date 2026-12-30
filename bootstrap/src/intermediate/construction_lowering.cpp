@@ -547,7 +547,8 @@ core::Result<Value::ID> ast_lowerer::lower_placement_construction(FunctionBuild&
     };
     if (program.state_proofs && !scalar_placement)
         build.function.lifetime_ends.push_back({build.current_block,
-            build.function.blocks.at(build.current_block.index()).instructions.size(), {}});
+            build.function.blocks.at(build.current_block.index()).instructions.size(), {}, span,
+            Function::LifetimeEnd::Kind::Unsupported});
     // Explicit no-initialization begins the lifetime without evaluating a
     // void value, performing a store, or materializing a default value.
     if (no_initialization) { begin_lifetime(); return *storage; }

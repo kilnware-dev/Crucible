@@ -89,6 +89,8 @@ struct Region {
     bool declared_bytes{};
     bool discarded_range{};
     SourceSpan invalidating_call{};
+    SourceSpan explicit_end_origin{};
+    SourceSpan abandonment_origin{};
     SourceSpan construction_origin{}; // first explicit byte-lifetime obligation
     bool foreign_consumed{};
     std::map<i64, Type> objects;

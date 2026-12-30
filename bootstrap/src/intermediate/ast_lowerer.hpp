@@ -355,7 +355,7 @@ private:
     core::Result<Value::ID> copy_value(FunctionBuild& build, Type type, Value::ID source, SourceSpan span);
     core::Result<std::optional<LValue>> copy_source(FunctionBuild& build, frontend::ast::Expression::ID expression, Type type);
     core::Result<Value::ID> copy_for_value(FunctionBuild& build, Value::ID value, SourceSpan span);
-    core::Result<LValue> relocate_location(FunctionBuild& build, frontend::ast::Expression::ID operand);
+    core::Result<LValue> relocate_location(FunctionBuild& build, frontend::ast::Expression::ID operand, bool explicit_lifetime_end = false);
     core::Result<void> complete_class(Type type, SourceSpan span);
     core::Result<void> destroy_local_binding(FunctionBuild& build, const LocalBinding& binding, SourceSpan span);
     core::Result<void> lower_scope_destruction(FunctionBuild& build, usize first_scope, SourceSpan span);
