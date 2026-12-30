@@ -6,6 +6,7 @@ import "frontend/shared/token.cb";
 import "frontend/parser/syntax.cb";
 import "frontend/parser/main.cb";
 import "frontend/semantic/program.cb";
+import "frontend/semantic/namespace.cb";
 
 import "frontend/semantic/types.cb";
 import "frontend/semantic/context.cb";
@@ -13,24 +14,50 @@ import "frontend/semantic/signature.cb";
 import "frontend/semantic/statement.cb";
 
 namespace frontend {
-    export fn check_run(mut semantic_checker& state) -> check_status {
-        @state.program->prepare() ?? void;
-        syntax_node_id root = state.program->syntax().root();
-        syntax_node_id current = state.child(root, 0);
+    // Register the namespace graph before function signatures so reopening
+    // and later declarations share one identity independent of source order.
+    fn register_namespaces(mut semantic_checker& state, syntax_node_id parent,
+        semantic_namespace_id scope, usize depth) -> check_status {
+        state.depth_check(parent, depth) ?? void;
+        syntax_node_id current = state.child(parent, 0);
+        if (state.node(parent).kind == syntax_kind::namespace_declaration) { current = state.next(current); }
+        while (current.valid()) {
+            if (state.node(current).kind == syntax_kind::namespace_declaration) {
+                if (state.node(current).exported) { return state.omit(unsupported_semantics_kind::namespace_scope, current); }
+                semantic_namespace_id owner = @state.namespace_path(scope, state.child(current, 0)) ?? semantic_namespace_id;
+                register_namespaces(@state, current, owner, depth + 1) ?? void;
+            }
+            current = state.next(current);
+        }
+    }
+
+    fn check_declarations(mut semantic_checker& state, syntax_node_id parent,
+        semantic_namespace_id scope, usize depth) -> check_status {
+        state.depth_check(parent, depth) ?? void;
+        syntax_node_id current = state.child(parent, 0);
+        if (state.node(parent).kind == syntax_kind::namespace_declaration) { current = state.next(current); }
         while (current.valid()) {
             syntax_kind kind = state.node(current).kind;
             if (kind == syntax_kind::function) {
-                check_signature(@state, current) ?? void;
+                check_signature(@state, current, scope) ?? void;
             } else if (kind == syntax_kind::source_registration || kind == syntax_kind::symbol_import) {
                 return state.omit(unsupported_semantics_kind::dependency, current);
             } else if (kind == syntax_kind::namespace_declaration) {
-                return state.omit(unsupported_semantics_kind::namespace_scope, current);
+                semantic_namespace_id owner = state.declared_namespace(scope, state.child(current, 0));
+                if (!owner.valid()) { return state.omit(unsupported_semantics_kind::namespace_scope, current); }
+                check_declarations(@state, current, owner, depth + 1) ?? void;
             } else if (kind != syntax_kind::empty_statement) {
                 return state.omit(unsupported_semantics_kind::expression_form, current);
             }
             current = state.next(current);
         }
+    }
 
+    export fn check_run(mut semantic_checker& state) -> check_status {
+        @state.program->prepare() ?? void;
+        syntax_node_id root = state.program->syntax().root();
+        register_namespaces(@state, root, semantic_namespace_id(), 0) ?? void;
+        check_declarations(@state, root, semantic_namespace_id(), 0) ?? void;
         check_entry(state, root) ?? void;
         for (usize index = 0; index < state.program->function_count(); ++index) {
             check_function(@state, semantic_function_id(index + 1)) ?? void;

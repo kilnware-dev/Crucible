@@ -6,6 +6,7 @@ import "frontend/shared/token.cb";
 import "frontend/parser/syntax.cb";
 import "frontend/parser/main.cb";
 import "frontend/semantic/program.cb";
+import "frontend/semantic/namespace.cb";
 
 import "frontend/semantic/types.cb";
 
@@ -17,6 +18,7 @@ namespace frontend {
       public:
         mut checked_program* program;
         std::vector<semantic_binding_id> active;
+        semantic_namespace_id scope;
 
         fn node(this, syntax_node_id id) -> syntax_node& {
             return this.program->syntax().data()[id.value() - 1];
@@ -173,13 +175,89 @@ namespace frontend {
             return resolved_type(type, readonly);
         }
 
-        fn lookup_function(this, identifier<usize> name_symbol) -> semantic_function_id {
+        fn lookup_namespace(this, semantic_namespace_id parent, identifier<usize> name_symbol) -> semantic_namespace_id {
+            return this.program->lookup_namespace(parent, name_symbol);
+        }
+
+        fn enclosing_namespace(this, semantic_namespace_id scope) -> semantic_namespace_id {
+            return this.program->enclosing_namespace(scope);
+        }
+
+        fn namespace_path(mut this, semantic_namespace_id parent, syntax_node_id name)
+            -> semantic_namespace_id | std::allocation_failure | std::overflow {
+            semantic_namespace_id current = parent;
+            syntax_node_id part = this.child(name, 0);
+            while (part.valid()) {
+                current = @this.program->intern_namespace(current, this.symbol(part)) ?? semantic_namespace_id;
+                part = this.next(part);
+            }
+            return current;
+        }
+
+        fn declared_namespace(this, semantic_namespace_id parent, syntax_node_id name) -> semantic_namespace_id {
+            semantic_namespace_id current = parent;
+            syntax_node_id part = this.child(name, 0);
+            while (part.valid()) {
+                current = this.lookup_namespace(current, this.symbol(part));
+                if (!current.valid()) { return semantic_namespace_id(); }
+                part = this.next(part);
+            }
+            return current;
+        }
+
+        fn last_name_part(this, syntax_node_id name) -> syntax_node_id {
+            syntax_node_id part = this.child(name, 0);
+            while (this.next(part).valid()) { part = this.next(part); }
+            return part;
+        }
+
+        // For a qualified function name the first qualifier is searched in
+        // the surrounding lexical namespaces, then each following qualifier
+        // must be a child of the namespace already selected. Never search
+        // sibling namespaces or fall back after selecting a qualifier.
+        fn qualified_scope(this, semantic_namespace_id scope, syntax_node_id name) -> semantic_namespace_id {
+            syntax_node_id part = this.child(name, 0);
+            if (!this.next(part).valid()) { return scope; }
+            semantic_namespace_id current = scope;
+            semantic_namespace_id found;
+            while (true) {
+                found = this.lookup_namespace(current, this.symbol(part));
+                if (found.valid()) { break; }
+                if (!current.valid()) { return semantic_namespace_id(); }
+                current = this.enclosing_namespace(current);
+            }
+            part = this.next(part);
+            while (this.next(part).valid()) {
+                found = this.lookup_namespace(found, this.symbol(part));
+                if (!found.valid()) { return semantic_namespace_id(); }
+                part = this.next(part);
+            }
+            return found;
+        }
+
+        fn lookup_function_in(this, semantic_namespace_id scope, identifier<usize> name_symbol) -> semantic_function_id {
             for (usize index = 0; index < this.program->function_count(); ++index) {
-                if (this.program->function_data()[index].name_symbol == name_symbol) {
+                function_semantics& candidate = this.program->function_data()[index];
+                if (candidate.scope == scope && candidate.name_symbol == name_symbol) {
                     return semantic_function_id(index + 1);
                 }
             }
             return semantic_function_id();
+        }
+
+        fn lookup_function(this, identifier<usize> name_symbol) -> semantic_function_id {
+            semantic_namespace_id current = this.scope;
+            while (current.valid()) {
+                semantic_function_id found = this.lookup_function_in(current, name_symbol);
+                if (found.valid()) { return found; }
+                // A namespace with the same spelling hides an enclosing
+                // function, even though it cannot itself be called.
+                if (this.lookup_namespace(current, name_symbol).valid()) {
+                    return semantic_function_id();
+                }
+                current = this.enclosing_namespace(current);
+            }
+            return this.lookup_function_in(current, name_symbol);
         }
 
         fn lookup_binding(this, identifier<usize> name_symbol) -> semantic_binding_id {
