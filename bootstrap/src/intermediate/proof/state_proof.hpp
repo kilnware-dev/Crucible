@@ -37,6 +37,11 @@ struct TestDiagnosticProjection {
     std::optional<usize> slot;
 };
 
+// Compiler-generated immutable storage evidence, produced exclusively by
+// validating a captured data-only native object (not by source attributes).
+// A slot designates the actual linked backing object of these exact bytes.
+using ImmutableNativeStorage = std::map<usize, std::shared_ptr<const std::string>>;
+
 // Compute the ordinary source-provider bodies outside every retained root's
 // complete direct/address reference closure. Native emission must omit these
 // definitions after successful verification, never publish them as proved.
@@ -50,6 +55,7 @@ Verification verify(const Program& program, const frontend::SourceFileTable& sou
                     const std::set<usize>& preserving_tests = {},
                     const std::vector<HarnessBoundary>& harness_boundaries = {},
                     const TestDiagnosticProjection& test_diagnostics = {},
-                    bool executable_target = false, const std::set<usize>& disconnected_providers = {});
+                    bool executable_target = false, const std::set<usize>& disconnected_providers = {},
+                    const ImmutableNativeStorage& immutable_storage = {});
 
 } // namespace intermediate::proof

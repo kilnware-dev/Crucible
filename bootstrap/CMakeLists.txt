@@ -446,6 +446,9 @@ if(BUILD_TESTING)
     add_test(NAME manifest_generated_object COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/manifest/generated_object.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(manifest_generated_object PROPERTIES LABELS integration TIMEOUT 180)
+    add_test(NAME manifest_generated_immutable_storage COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/manifest/generated_immutable_storage.py" $<TARGET_FILE:Crucible>)
+    set_tests_properties(manifest_generated_immutable_storage PROPERTIES LABELS integration TIMEOUT 180)
     add_test(NAME manifest_shell_no_lsp COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/manifest/no_lsp.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(manifest_shell_no_lsp PROPERTIES LABELS integration TIMEOUT 90)

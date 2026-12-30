@@ -451,7 +451,8 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
         if (pointer.address.kind!=AddressKind::Region || !pointer.address.offset.exact() ||
             pointer.address.offset.low!=0) fail(span,"array value requires its designated storage");
         auto& storage=state.regions.at(pointer.address.region);
-        if ((storage.kind!=RegionKind::Stack && storage.kind!=RegionKind::Global) || storage.alive!=Liveness::Live ||
+        if ((storage.kind!=RegionKind::Stack && storage.kind!=RegionKind::Global &&
+                !(storage.kind==RegionKind::Literal && storage.read_only)) || storage.alive!=Liveness::Live ||
             !same_object_type(storage.object_type,type)) fail(span,"array value has no live object");
         if (!storage.initialized_all) {
             if (cls->array_count>4096) fail(span,"array initialization coverage exceeds proof budget");

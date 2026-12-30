@@ -607,6 +607,11 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
 
     std::set<usize> omitted_private_functions;
     if (project->state_proofs) {
+        auto immutable_storage = generated->bind_verified_storage(sources, context, *program, project->native_objects);
+        if (!immutable_storage) {
+            diagnostics.errors.push_back(immutable_storage.error());
+            return finish(CompilationStatus::diagnostics_error);
+        }
         intermediate::Function::ID test_entry;
         std::set<usize> preserving_tests;
         std::vector<intermediate::proof::HarnessBoundary> harness_boundaries;
@@ -644,7 +649,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             validation_target==backend::ArtifactKind::shared_library;
         if (native_provider_elision)
             omitted_private_functions = intermediate::proof::unreachable_provider_functions(verification_program, sources, interner, test_entry);
-        auto proof = intermediate::proof::verify(verification_program, sources, interner, *layouts, request.cancellation, validation_target==backend::ArtifactKind::static_library,test_entry,preserving_tests,harness_boundaries,test_diagnostics,validation_target==backend::ArtifactKind::executable,omitted_private_functions);
+        auto proof = intermediate::proof::verify(verification_program, sources, interner, *layouts, request.cancellation, validation_target==backend::ArtifactKind::static_library,test_entry,preserving_tests,harness_boundaries,test_diagnostics,validation_target==backend::ArtifactKind::executable,omitted_private_functions,*immutable_storage);
         if (source_interface && !proof.cancelled && proof.diagnostics.empty())
             proof.report="{\"status\":\"deferred_source_interface\","
                 "\"reason\":\"source-only CBI carries no native bodies; executable transitions are verified in the consuming target\","
@@ -881,7 +886,10 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     if (project->target.debug) capture_debug_sources(*program, sources, capture);
     report(CompilationStage::emitting_native);
     ++phase_timings.backend_passes;
-    auto compiled = request.native_cache && emitter == &backend::compile
+    auto compiled = !generated->verified_native_archives.empty() && emitter == &backend::compile
+        ? backend::compile_verified_archives(*program, output, kind, interner, phase_timings.backend,
+            request.native_cache, request.cancellation, request.reclaim_resident, generated->verified_native_archives)
+        : request.native_cache && emitter == &backend::compile
         ? backend::compile_incremental(*program, output, kind, interner, phase_timings.backend,
             *request.native_cache, request.cancellation, request.reclaim_resident)
         : emitter(*program, output, kind, interner, phase_timings.backend, request.cancellation);

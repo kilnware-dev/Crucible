@@ -48,4 +48,9 @@ core::Result<bool> emit_native_units(NativeBuildCache&, llvm::Module&,
 core::Result<void> compile_incremental(const intermediate::Program&, const std::filesystem::path&,
     ArtifactKind, const IdentifierTable&, CompilationTimings&, NativeBuildCache&, std::stop_token = {}, const core::ReclaimResident& = {});
 
+// Force the exact validated native payload archives into a proof-enabled link.
+core::Result<void> compile_verified_archives(const intermediate::Program&, const std::filesystem::path&,
+    ArtifactKind, const IdentifierTable&, CompilationTimings&, NativeBuildCache*, std::stop_token,
+    const core::ReclaimResident&, const std::vector<std::filesystem::path>&);
+
 } // namespace backend

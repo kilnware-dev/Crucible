@@ -196,7 +196,8 @@ static core::Result<void> link_linux_executable(const intermediate::LinuxLinkSet
 static core::Result<void> compile_impl(const intermediate::Program& program, const std::filesystem::path& output,
                            ArtifactKind artifact, const IdentifierTable& identifiers, CompilationTimings& timings,
                            NativeBuildCache* cache, std::unique_ptr<NativeIRState>* unpublished, std::stop_token stop,
-                           const core::ReclaimResident& reclaim = {}) {
+                           const core::ReclaimResident& reclaim = {},
+                           const std::vector<std::filesystem::path>& verified_archives = {}) {
     const auto fail = [](std::string message) {
         return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, {}, std::move(message)});
     };
@@ -587,7 +588,10 @@ static core::Result<void> compile_impl(const intermediate::Program& program, con
         }
     }
     for (const auto& object:foreign_objects)argument_storage.push_back(object.string());
-    for (const auto& link:program.native_links)argument_storage.push_back(link.string());
+    for (const auto& link:program.native_links) {
+        const bool verified_private = std::find(verified_archives.begin(),verified_archives.end(),link)!=verified_archives.end();
+        argument_storage.push_back(verified_private ? "/wholearchive:"+link.string() : link.string());
+    }
     for (const auto& path : frontend::library::msvc_library_paths())
         argument_storage.push_back("/libpath:" + path.string());
 
@@ -639,7 +643,16 @@ static core::Result<void> compile_impl(const intermediate::Program& program, con
     if (!program.native_links.empty())argument_storage.push_back("-Wl,--start-group");
     for (const auto& link : program.private_native_links) argument_storage.push_back("-Wl,--exclude-libs," + link.filename().string());
 #endif
-    for (const auto& link:program.native_links)argument_storage.push_back(link.string());
+    for (const auto& link:program.native_links) {
+        const bool verified_private = std::find(verified_archives.begin(),verified_archives.end(),link)!=verified_archives.end();
+#if defined(__linux__)
+        if (verified_private) argument_storage.push_back("-Wl,--whole-archive");
+#endif
+        argument_storage.push_back(link.string());
+#if defined(__linux__)
+        if (verified_private) argument_storage.push_back("-Wl,--no-whole-archive");
+#endif
+    }
 #if defined(__linux__)
     if (!program.native_links.empty())argument_storage.push_back("-Wl,--end-group");
 #endif
@@ -684,6 +697,20 @@ core::Result<void> compile_incremental(const intermediate::Program& program, con
     if (result && !stop.stop_requested()) {
         timings.native_retained_ir_bytes = unpublished ? unpublished->charge : 0;
         cache.store_lowered_ir(std::move(unpublished));
+    }
+    return result;
+}
+
+core::Result<void> compile_verified_archives(const intermediate::Program& program, const std::filesystem::path& output,
+    ArtifactKind artifact, const IdentifierTable& identifiers, CompilationTimings& timings,
+    NativeBuildCache* cache, std::stop_token stop, const core::ReclaimResident& reclaim,
+    const std::vector<std::filesystem::path>& verified_archives) {
+    std::unique_ptr<NativeIRState> unpublished;
+    auto result=compile_impl(program,output,artifact,identifiers,timings,cache,cache ? &unpublished : nullptr,
+        stop,reclaim,verified_archives);
+    if (cache && result && !stop.stop_requested()) {
+        timings.native_retained_ir_bytes=unpublished ? unpublished->charge : 0;
+        cache->store_lowered_ir(std::move(unpublished));
     }
     return result;
 }

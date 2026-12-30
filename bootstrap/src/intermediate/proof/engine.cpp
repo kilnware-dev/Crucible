@@ -1442,7 +1442,8 @@ std::set<usize> unreachable_provider_functions(const Program& program, const fro
     return disconnected_providers;
 }
 
-Verification Engine::run(const std::set<usize>& disconnected_providers) {
+Verification Engine::run(const std::set<usize>& disconnected_providers,
+    const ImmutableNativeStorage& immutable_storage) {
     // The omission list is evidence derived from the exact program, not a
     // caller-supplied permission to skip an arbitrary source definition.
     if (!disconnected_providers.empty() &&
@@ -1458,6 +1459,39 @@ Verification Engine::run(const std::set<usize>& disconnected_providers) {
         output.report = R"({"status":"rejected","reason":"invalid trusted primitive contract"})";
         return std::move(output);
     }
+    // Native readonly byte objects exist before any program initializer.
+    // Install each actual backing once per independent proof state. Keep
+    // exact byte facts for small payloads, and initialized extent (not
+    // invented byte values) for large generated binaries.
+    const auto seed_native_storage = [&](State& state) {
+        for (const auto& [slot, bytes] : immutable_storage) {
+            if (!bytes || bytes->empty() || slot >= program.globals.size() ||
+                slot >= program.named_storage.size())
+                fail({}, "invalid verified native immutable storage evidence");
+            const auto& named = program.named_storage[slot];
+            const auto type = program.globals[slot];
+            const auto* cls = program.find(type.class_type);
+            if (!named.external || named.native_symbol.empty() || type.pointer_depth || type.reference_access ||
+                !cls || !cls->array_element.class_type || cls->array_count != bytes->size() ||
+                builtin(cls->array_element) != K::kw_u08 || cls->array_element.pointer_depth)
+                fail({}, "verified native byte object does not match its resolved declaration");
+            if (state.global_slots.contains(slot)) fail({}, "duplicate verified native byte object identity");
+            const auto id = state.fresh();
+            Region region; region.kind=RegionKind::Literal; region.alive=Liveness::Live;
+            region.nullness=Nullness::NonNull; region.object_type=type;
+            region.extent=Interval::constant(static_cast<i64>(bytes->size()));
+            region.alignment=1; region.read_only=true; region.initialized_all=true;
+            const auto nul=bytes->find('\0');
+            if (nul!=std::string::npos) region.literal_first_nul=static_cast<i64>(nul);
+            if (bytes->size()<=64) for (usize index=0; index<bytes->size(); ++index) {
+                Value unit; unit.type=cls->array_element;
+                unit.range=Interval::constant(static_cast<u08>((*bytes)[index]));
+                region.cells.emplace(static_cast<i64>(index), Cell{unit.type,state.remember(unit)});
+            }
+            state.regions.emplace(id,std::move(region));
+            state.global_slots.emplace(slot,id);
+        }
+    };
     std::vector<Failure> pending;
     std::map<usize,std::vector<State::RequirementOrigin>> verified_requirements;
     std::set<usize> address_taken, global_dependent;
@@ -1508,10 +1542,11 @@ Verification Engine::run(const std::set<usize>& disconnected_providers) {
     if (library && !program.startup_functions.empty()) {
         steps=0; paths=0; record_points=true;
         State initial; initial.running_program=true; initial.infer_requirements=false;
-        auto starts=single_outcome({std::move(initial),{}});
         std::set<usize> immutable;
         SourceSpan startup_span{};
         try {
+            seed_native_storage(initial);
+            auto starts=single_outcome({std::move(initial),{}});
             for (auto id:program.startup_functions) {
                 const auto* startup=program.find(id);
                 if (!startup) fail(startup_span,"library initializer is unavailable");
@@ -1653,6 +1688,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers) {
                 state.running_program=true;
                 state.independent_library_globals=true;
             }
+            seed_native_storage(state);
             std::vector<Value> arguments;
             for (usize i=0;i<fn.parameters.size();++i) {
                 arguments.push_back(symbolic_parameter(state,fn.parameters[i],i));
@@ -1817,6 +1853,14 @@ Verification Engine::run(const std::set<usize>& disconnected_providers) {
         {"scope","experimental scalar, pointer and ordinary scalar-field record state contracts for retained code; class calls checked in executable contexts; disconnected provider definitions are omitted, not proved; explicit placement is an accessible-storage UB boundary"},
         {"deferredUnreachableProviderBodies",disconnected_providers.size()},
         {"functions",std::move(summaries)},{"points",std::move(points)}};
+    if (!immutable_storage.empty()) {
+        auto storage=Json::array();
+        for (const auto& [slot, bytes] : immutable_storage)
+            if (slot<program.named_storage.size() && bytes)
+                storage.push_back({{"symbol",program.named_storage[slot].native_symbol},
+                    {"bytes",bytes->size()},{"status","verified_readonly_native_payload"}});
+        root["verifiedImmutableNativeStorage"]=std::move(storage);
+    }
     if (!test_diagnostics.reporters.empty()) {
         auto reporters=Json::array();
         for (auto index:test_diagnostics.reporters) if (const auto* fn=program.find(Function::ID{static_cast<u32>(index+1)}))
@@ -1833,8 +1877,9 @@ Verification Engine::run(const std::set<usize>& disconnected_providers) {
 
 Verification verify(const Program& program, const frontend::SourceFileTable& sources,
                     const IdentifierTable& identifiers, const ObjectLayouts& layouts, std::stop_token stop, bool static_contracts, Function::ID test_entry,
-                    const std::set<usize>& preserving_tests, const std::vector<HarnessBoundary>& boundaries, const TestDiagnosticProjection& diagnostics, bool executable_target, const std::set<usize>& disconnected_providers) {
-    return Engine(program,sources,identifiers,layouts,stop,static_contracts,test_entry,preserving_tests,boundaries,diagnostics,executable_target).run(disconnected_providers);
+                    const std::set<usize>& preserving_tests, const std::vector<HarnessBoundary>& boundaries, const TestDiagnosticProjection& diagnostics, bool executable_target, const std::set<usize>& disconnected_providers,
+                    const ImmutableNativeStorage& immutable_storage) {
+    return Engine(program,sources,identifiers,layouts,stop,static_contracts,test_entry,preserving_tests,boundaries,diagnostics,executable_target).run(disconnected_providers,immutable_storage);
 }
 
 } // namespace intermediate::proof
