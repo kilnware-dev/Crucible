@@ -10,6 +10,18 @@ sys.path.insert(0,str(pathlib.Path(__file__).resolve().parents[4]/"tests"))
 from shell_runner import Shell
 compiler=pathlib.Path(sys.argv[1]).resolve()
 
+# The positive selective-verdict fixture requires an eligible native
+# execution context. A test launcher may itself need loader overrides
+# (e.g. CTest distributed with a private toolchain); those overrides
+# intentionally disable reuse when inherited by Crucible. Give this
+# isolated compiler/child process tree a controlled loader environment,
+# without modifying the test launcher's environment or production policy.
+selective_environment={
+    key:value for key,value in os.environ.items()
+    if not (key.upper()=="__COMPAT_LAYER" if sys.platform=="win32" else
+            key.startswith(("LD_","DYLD_")) or key=="GLIBC_TUNABLES")
+}
+
 with tempfile.TemporaryDirectory(prefix="test-evidence-") as directory:
     root=pathlib.Path(directory)
     source=root/"main.cb"
@@ -36,7 +48,7 @@ fn other() -> i32 { return 4; }
 fn main(i32 argc, char** argv) -> i32 { return 0; }
 '''
     source.write_text(text)
-    with Shell([str(compiler),"--plain","--no-lsp","--incremental-native",str(manifest)],root,timeout=60) as shell:
+    with Shell([str(compiler),"--plain","--no-lsp","--incremental-native",str(manifest)],root,timeout=60,env=selective_environment) as shell:
         shell.wait_for(lambda data:b"[app] Build succeeded" in data)
         def evidence():
             report=shell.command("test-evidence app").decode(errors="replace")
@@ -70,7 +82,7 @@ fn main(i32 argc, char** argv) -> i32 { return 0; }
         assert b"[crucible] Test passed" in completed and b"REUSED " not in completed,completed
         assert b"3 passed, 0 failed, 0 blocked, 0 reused, 0 remaining" in completed,completed
         report=evidence()
-        assert report["runtimeVerdict"]=="passed" and report["executed"]==3 and report["reused"]==0,report
+        assert report["runtimeVerdict"]=="passed" and report.get("executed")==3 and report["reused"]==0,(completed,report)
         repeated=shell.command("test app")
         assert all(f"REUSED {name}".encode() in repeated for name in ("a","b","c")),repeated
         assert b"PASS " not in repeated and b"Test passed" in repeated,repeated
@@ -95,7 +107,7 @@ fn main(i32 argc, char** argv) -> i32 { return 0; }
         assert b"PASS c" not in selective and b"Test passed" in selective,selective
         assert b"2 passed, 0 failed, 0 blocked, 1 reused, 0 remaining" in selective,selective
         report=evidence()
-        assert report["runtimeVerdict"]=="passed" and report["executed"]==2 and report["reused"]==1,report
+        assert report["runtimeVerdict"]=="passed" and report.get("executed")==2 and report["reused"]==1,(selective,report)
         print("PASS exact resident selection reruns only transitive users",flush=True)
 
         # The private generated runner accepts only exact selection bits,
@@ -103,7 +115,7 @@ fn main(i32 argc, char** argv) -> i32 { return 0; }
         artifact=root/".build/checks"/("app.exe" if sys.platform=="win32" else "app")
         for selector, code in (("S000",73),("S101",73),("S00",2),("S0000",2),("S0x0",2),("1",0)):
             receipt=root/("receipt-"+selector)
-            outcome=subprocess.run([str(artifact)],env={**os.environ,"CRUCIBLE_CHECK":selector,
+            outcome=subprocess.run([str(artifact)],env={**selective_environment,"CRUCIBLE_CHECK":selector,
                 "CRUCIBLE_CHECK_RECEIPT":str(receipt)},capture_output=True,text=True,timeout=10)
             assert outcome.returncode==code,(selector,outcome.returncode,outcome.stdout,outcome.stderr)
             if code==73:
@@ -113,11 +125,11 @@ fn main(i32 argc, char** argv) -> i32 { return 0; }
             if selector=="S101":
                 assert "PASS a" in outcome.stdout and "PASS c" in outcome.stdout and "PASS b" not in outcome.stdout,outcome.stdout
             if code==2: assert "PASS " not in outcome.stdout,outcome.stdout
-        no_receipt=subprocess.run([str(artifact)],env={**os.environ,"CRUCIBLE_CHECK":"S000"},capture_output=True,timeout=10)
+        no_receipt=subprocess.run([str(artifact)],env={**selective_environment,"CRUCIBLE_CHECK":"S000"},capture_output=True,timeout=10)
         assert no_receipt.returncode==2,no_receipt
         existing=root/"existing-receipt"
         existing.write_bytes(b"untouched")
-        rejected=subprocess.run([str(artifact)],env={**os.environ,"CRUCIBLE_CHECK":"S000",
+        rejected=subprocess.run([str(artifact)],env={**selective_environment,"CRUCIBLE_CHECK":"S000",
             "CRUCIBLE_CHECK_RECEIPT":str(existing)},capture_output=True,timeout=10)
         assert rejected.returncode==2 and existing.read_bytes()==b"untouched",rejected
 
@@ -173,7 +185,7 @@ targets:
     entry: main.cb
 """)
     source.write_text(text)
-    environment={**os.environ}
+    environment={**selective_environment}
     if sys.platform=="win32":
         environment["__COMPAT_LAYER"]="CrucibleUnsupportedTestLayer"
     else:
