@@ -91,10 +91,20 @@ inline TerminalTone target_tone(std::string_view state) {
 
 inline std::string target_glyph(std::string_view state) {
     switch (target_tone(state)) {
+#ifdef _WIN32
+    // Classic Windows console fonts may lack geometric circle glyphs,
+    // rendering status as indistinguishable tofu. These one-cell markers
+    // preserve status even when colour is unavailable.
+    case TerminalTone::success: return "+";
+    case TerminalTone::failure: return "x";
+    case TerminalTone::working: return "~";
+    default: return "o";
+#else
     case TerminalTone::success: return utf8_text(u8"\u25cf");
     case TerminalTone::failure: return utf8_text(u8"\u00d7");
     case TerminalTone::working: return utf8_text(u8"\u25d0");
     default: return utf8_text(u8"\u25cb");
+#endif
     }
 }
 

@@ -11,14 +11,12 @@ namespace driver::daemon {
 // dimensions and number of targets determine the diagnostics divider; neither
 // a long stage name nor a new diagnostic can move the targets.
 struct TerminalWorkspaceLayout {
-    static constexpr std::size_t selected_row = 0;
-    static constexpr std::size_t profile_row = 1;
-    static constexpr std::size_t operation_row = 2;
-    static constexpr std::size_t bar_row = 3;
-    static constexpr std::size_t detail_begin = 4;
+    static constexpr std::size_t profile_row = 0;
+    static constexpr std::size_t operation_row = 1;
+    static constexpr std::size_t bar_row = 2;
+    static constexpr std::size_t detail_begin = 3;
     static constexpr std::size_t detail_count = 3;
-    static constexpr std::size_t targets_heading = detail_begin + detail_count;
-    static constexpr std::size_t targets_begin = targets_heading + 1;
+    static constexpr std::size_t targets_begin = detail_begin + detail_count;
 
     TerminalFrame frame;
     std::size_t body, target_rows{}, diagnostics_heading{}, diagnostics_begin{}, diagnostics_rows{};
@@ -27,11 +25,11 @@ struct TerminalWorkspaceLayout {
     TerminalWorkspaceLayout(std::size_t width, std::size_t height, std::size_t target_count)
         : frame(width, height), body(height > 4 ? height - 4 : 0) {
         if (frame.split) {
-            // Leave room for the divider and at least one diagnostic row,
-            // even if the workspace has hundreds of targets.
+            // Targets are a compact list, not half the inspection space.
+            // After reserving the divider, give diagnostics the majority.
             const auto remaining = body - targets_begin;
-            const auto target_budget = std::max<std::size_t>(1, (remaining - 1) / 2);
-            target_rows = std::min(std::max<std::size_t>(target_count, 1), target_budget);
+            const auto target_budget = std::max<std::size_t>(1, (remaining - 1) / 3);
+            target_rows = std::min(target_count, target_budget);
             diagnostics_heading = targets_begin + target_rows;
             diagnostics_begin = diagnostics_heading + 1;
             diagnostics_rows = body - diagnostics_begin;

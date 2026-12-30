@@ -42,6 +42,8 @@ int main(int argc, char* argv[]) {
         std::string command;
         if (!terminal.read(command) || command != "build app") return 3;
         std::cout << "Accepted build app\n";
+        for (int i = 0; i < 50; ++i) std::cout << "Scrollable log record " << i << " with wrapping words around the terminal edge\n";
+        std::cout << "LOG TAIL SENTINEL\n";
         if (!terminal.read(command) || command != "run app") return 4;
         std::cout << "Accepted run app\n";
         terminal.operation_duration("check", "app", std::chrono::milliseconds(1234));
@@ -51,7 +53,10 @@ int main(int argc, char* argv[]) {
         terminal.test_status({"app", "short", 5, 5, 3, 1, 1, 0, std::chrono::milliseconds(2345),
             std::chrono::milliseconds(25), true, true, false});
         std::cout << "├── nested harness\n│   └── FAIL invariant (25ms)\n";
-        terminal.diagnostics("app", "├── nested harness\n│   └── FAIL invariant (25ms)\n");
+        std::string diagnostics = "├── nested harness\n│   └── FAIL invariant (25ms)\n";
+        for (int i = 0; i < 50; ++i) diagnostics += "Diagnostic record " + std::to_string(i) + "\n";
+        diagnostics += "DIAGNOSTIC TAIL SENTINEL\n";
+        terminal.diagnostics("app", diagnostics);
         if (!terminal.read(command) || command != "clear") return 7;
         terminal.diagnostics("app", "");
         if (!terminal.read(command) || command != "exit") return 5;
