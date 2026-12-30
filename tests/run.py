@@ -117,7 +117,7 @@ def normalized_output(value):
 LIBRARY_TARGETS = (("clib", "interface"), ("windows", "static"), ("std", "static"), ("amalgam", "static"))
 
 
-def manifest_header(compiler, default_target):
+def manifest_header(compiler, default_target, state_proofs=False):
     # Match the root manifest's semantic platform environment. Keep host
     # selection native; the compiler resolves the matching target types.
     platforms = (
@@ -129,7 +129,8 @@ def manifest_header(compiler, default_target):
         "    types:\n      - std::platform::Linux\n"
     )
     return ('version: "2026.12"\ncompiler: ' + json.dumps(compiler.resolve().as_posix(), ensure_ascii=False)
-            + '\ndefault_target: ' + default_target + '\n' + platforms + 'targets:\n')
+            + '\ndefault_target: ' + default_target + '\n' + platforms
+            + ('profiles:\n  debug:\n    optimization: O0\n    proofs: true\n' if state_proofs else '') + 'targets:\n')
 
 
 def library_targets(libraries, repo):
@@ -319,7 +320,7 @@ class SharedLibraries:
         return private
 
 
-def run_case(compiler, case, work, timeout, shared_libraries=None, batch=False, residents=None):
+def run_case(compiler, case, work, timeout, shared_libraries=None, batch=False, residents=None, state_proofs=False):
     label, source, kind, expected = case[:4]
     output = work / ".build" / "debug" / ("program.exe" if os.name == "nt" else "program")
     manifest = work / "cinnabar.yaml"
@@ -329,7 +330,7 @@ def run_case(compiler, case, work, timeout, shared_libraries=None, batch=False, 
     private_libraries = None
     if shared_libraries is not None and not fixture.is_file():
         private_libraries = shared_libraries.materialize(libraries, work)
-    manifest.write_text(manifest_header(compiler, "program") +
+    manifest.write_text(manifest_header(compiler, "program", state_proofs) +
         '  program:\n    type: executable\n    entry: ' + json.dumps(source.resolve().as_posix(), ensure_ascii=False) + '\n',
         encoding="utf-8")
     if len(case) > 6 and case[6]:
@@ -431,23 +432,24 @@ def run_case(compiler, case, work, timeout, shared_libraries=None, batch=False, 
                 raise TestError(f"unexpected {stream}; expected {expected[stream]!r}\n{context}")
 
 
-def run_worker(compiler, case, work, timeout, shared_libraries=None, batch=False, residents=None):
+def run_worker(compiler, case, work, timeout, shared_libraries=None, batch=False, residents=None, state_proofs=False):
+    proof_options = {"state_proofs": True} if state_proofs else {}
     try:
         work.mkdir()
         if residents is not None:
-            run_case(compiler, case, work, timeout, shared_libraries, batch=True, residents=residents)
+            run_case(compiler, case, work, timeout, shared_libraries, batch=True, residents=residents, **proof_options)
         elif batch:
-            run_case(compiler, case, work, timeout, shared_libraries, batch=True)
+            run_case(compiler, case, work, timeout, shared_libraries, batch=True, **proof_options)
         elif shared_libraries is None:
-            run_case(compiler, case, work, timeout)
+            run_case(compiler, case, work, timeout, **proof_options)
         else:
-            run_case(compiler, case, work, timeout, shared_libraries)
+            run_case(compiler, case, work, timeout, shared_libraries, **proof_options)
         return None
     except (TestError, OSError) as exc:
         return str(exc)
 
 
-def run_cases(compiler, cases, root, timeout, jobs, failed_ids=None, shared_libraries=None, batch=False, resident=False):
+def run_cases(compiler, cases, root, timeout, jobs, failed_ids=None, shared_libraries=None, batch=False, resident=False, state_proofs=False):
     failures = 0
     # Numbered top-level groups form execution stages. Finish a stage before
     # scheduling the next one, while keeping independent cases parallel.
@@ -459,7 +461,7 @@ def run_cases(compiler, cases, root, timeout, jobs, failed_ids=None, shared_libr
     with (Residents(compiler, root) if resident else nullcontext()) as residents, \
             ThreadPoolExecutor(max_workers=min(jobs, len(cases))) as pool:
         for stage in sorted(stages):
-            pending = {pool.submit(run_worker, compiler, case, root / str(index), timeout, shared_libraries, batch, residents): case[0]
+            pending = {pool.submit(run_worker, compiler, case, root / str(index), timeout, shared_libraries, batch, residents, state_proofs): case[0]
                        for index, case in stages[stage]}
             for future in as_completed(pending):
                 label = pending[future]
@@ -496,10 +498,16 @@ def main(argv=None):
                         help="opt in to one-shot compilation; custom library fixtures retain the manifest shell")
     parser.add_argument("--resident", action="store_true",
                         help="opt in to bounded persistent batch compiler workers (fresh session per case)")
+    parser.add_argument("--state-proofs", action="store_true",
+                        help="audit the existing suites with static state verification enabled")
     args = parser.parse_args(argv)
+    if args.state_proofs and args.library_cache:
+        parser.error("--state-proofs requires source library verification, not --library-cache")
     if args.resident:
         args.batch = True
     worker_options = {"resident": True} if args.resident else {}
+    if args.state_proofs:
+        worker_options["state_proofs"] = True
     if args.jobs < 1:
         parser.error("--jobs must be positive")
     if not 0 < args.timeout < float("inf"):

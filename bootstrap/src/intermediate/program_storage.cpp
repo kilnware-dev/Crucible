@@ -748,6 +748,9 @@ core::Result<void> ast_lowerer::promote_program_storage(FunctionBuild& build, Lo
         type.reference_access = binding.readonly ? 1 : 2;
         program.globals.at(slot) = type;
         const auto target = global_address(build, slot, type, span);
+        // This address establishes this declaration's program storage;
+        // ordinary GlobalAddress instructions only designate existing storage.
+        build.function.blocks.at(build.current_block.index()).instructions.back().boolean=true;
         Function::Instruction store{};
         store.kind = Function::Instruction::Kind::Store;
         store.type = type;
@@ -764,6 +767,7 @@ core::Result<void> ast_lowerer::promote_program_storage(FunctionBuild& build, Lo
             if (instruction.result != binding.address || instruction.kind != Function::Instruction::Kind::Allocate) continue;
             instruction.kind = Function::Instruction::Kind::GlobalAddress;
             instruction.field_index = slot;
+            instruction.boolean = true; // declaration initialization, not an ordinary use
             found = true;
         }
     }
@@ -793,6 +797,7 @@ core::Result<void> ast_lowerer::promote_program_storage(FunctionBuild& build, Lo
     Function::Instruction registration{};
     registration.kind = Function::Instruction::Kind::RegisterDestruction;
     registration.callee = callee;
+    registration.field_index = slot;
     registration.boolean = thread_local_storage;
     registration.span = span;
     append_instruction(build, std::move(registration));

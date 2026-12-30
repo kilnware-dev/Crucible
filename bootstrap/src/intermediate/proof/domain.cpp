@@ -154,7 +154,7 @@ void Engine::access(State& state, const Value& pointer, Type type, bool write, S
             !pointer.address.offset.exact() || pointer.address.offset.low!=0)
             fail(span,"class access requires its designated live object");
         const auto& region=state.regions.at(pointer.address.region);
-        if (region.kind!=RegionKind::Stack || region.alive!=Liveness::Live ||
+        if ((region.kind!=RegionKind::Stack && region.kind!=RegionKind::Global) || region.alive!=Liveness::Live ||
             !same_object_type(region.object_type,type))
             fail(span,"class access requires its designated live object");
         if (write && region.read_only) fail(span,"write requires writable storage");
@@ -210,7 +210,7 @@ void Engine::access(State& state, const Value& pointer, Type type, bool write, S
             fail(span,"access has no live placement-constructed object of the requested type");
     } else if ((region.kind == RegionKind::Resource || region.kind == RegionKind::Literal) && !byte_type(type) && !placed)
         fail(span, "allocated bytes do not establish a typed object lifetime; only byte access is supported in this proof slice");
-    if (region.kind == RegionKind::Stack && !placed && !region.declared_bytes) {
+    if ((region.kind == RegionKind::Stack || region.kind == RegionKind::Global) && !placed && !region.declared_bytes) {
         auto object = region.object_type;
         const auto* cls = program.find(object.class_type);
         if (!object.pointer_depth && cls && cls->array_element.class_type) object = cls->array_element;
@@ -236,7 +236,7 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
         if (pointer.address.kind!=AddressKind::Region || !pointer.address.offset.exact() ||
             pointer.address.offset.low!=0) fail(span,"array value requires its designated storage");
         auto& storage=state.regions.at(pointer.address.region);
-        if (storage.kind!=RegionKind::Stack || storage.alive!=Liveness::Live ||
+        if ((storage.kind!=RegionKind::Stack && storage.kind!=RegionKind::Global) || storage.alive!=Liveness::Live ||
             !same_object_type(storage.object_type,type)) fail(span,"array value has no live object");
         if (!storage.initialized_all) {
             if (cls->array_count>4096) fail(span,"array initialization coverage exceeds proof budget");
@@ -335,7 +335,7 @@ void Engine::store(State& state, const Value& pointer, const Value& value, Type 
             (!value.array_initialized && (!value.range.exact() || value.range.low != 0)))
             fail(span, "aggregate store is outside the proof slice");
         auto& region = state.regions.at(pointer.address.region);
-        if (region.kind != RegionKind::Stack || region.alive != Liveness::Live ||
+        if ((region.kind != RegionKind::Stack && region.kind!=RegionKind::Global) || region.alive != Liveness::Live ||
             !same_object_type(region.object_type, type)) fail(span, "array initialization requires its live stack storage");
         region.initialized_all = true;
         region.cells.clear();

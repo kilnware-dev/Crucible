@@ -343,6 +343,16 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(run.main(["--compiler", str(compiler), "--library-cache"]), 0)
             self.assertIsInstance(cases.call_args.kwargs["shared_libraries"], run.SharedLibraries)
 
+    def test_state_proof_audit_is_opt_in(self):
+        compiler = self.root / "compiler"
+        compiler.write_bytes(b"compiler fixture")
+        (self.root / "suite.toml").write_text('[example]\nsource = "main.cb"\ncompile = true\n', encoding="utf-8")
+        with patch.object(run, "ROOT", self.root), patch.object(run, "run_cases", return_value=0) as cases, redirect_stdout(StringIO()):
+            self.assertEqual(run.main(["--compiler", str(compiler), "--state-proofs"]), 0)
+            self.assertTrue(cases.call_args.kwargs["state_proofs"])
+        self.assertNotIn("proofs: true", run.manifest_header(compiler, "program"))
+        self.assertIn("profiles:\n  debug:\n    optimization: O0\n    proofs: true", run.manifest_header(compiler, "program", True))
+
     def test_manifest_semantic_platform_types(self):
         result = subprocess.CompletedProcess([], 0, b"Build failed\nerror CAT1009: constraints", b"")
         with patch.object(run, "execute", return_value=result):
