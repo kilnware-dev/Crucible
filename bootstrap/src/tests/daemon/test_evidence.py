@@ -46,6 +46,21 @@ fn main(i32 argc, char** argv) -> i32 { return 0; }
         original=evidence()
         assert original["selectiveRunner"] and original["runtimeVerdict"]=="not-run",original
         first={test["name"]:test for test in original["tests"]}
+        # Static check on an already published generation must not run tests
+        # or replace the executable, and Run still launches the same artifact.
+        artifact=root/".build/checks"/("app.exe" if sys.platform=="win32" else "app")
+        initial_bytes=artifact.read_bytes()
+        initial_stats=shell.command("stats app")
+        semantic=shell.command("check app")
+        assert b"Check succeeded" in semantic and b"PASS " not in semantic and b"Process exited with code" not in semantic,semantic
+        after_check=shell.command("stats app")
+        import re
+        for counter in (b"artifact_requests",b"validation_count"):
+            pattern=counter+rb"=(\d+)"
+            assert re.search(pattern,initial_stats).group(1)==re.search(pattern,after_check).group(1),(initial_stats,after_check)
+        assert artifact.read_bytes()==initial_bytes and evidence()["runtimeVerdict"]=="not-run"
+        application=shell.command("run --inline app")
+        assert b"Process exited with code 0" in application and b"PASS " not in application,application
         assert set(first)=={"a","b","c"},first
         assert all(test["reusable"] for test in first.values()),first
         assert any("shared_value(" in name for name in first["a"]["dependencies"]),first
@@ -204,3 +219,31 @@ fn main(i32 argc, char** argv) -> i32 { return 7; }
     checked=batch("check")
     assert checked.returncode==0 and "FAIL failure" not in checked.stdout and binary.read_bytes()==before,checked
     print("PASS one-shot check is non-emitting and does not execute runtime tests; batch test executes the exact target",flush=True)
+
+# Static/shared test commands execute their native dispatcher only on test;
+# semantic batch checking the same registered cases creates no archive or DLL.
+with tempfile.TemporaryDirectory(prefix="check-test-library-batch-") as directory:
+    root=pathlib.Path(directory)
+    manifest=root/"cinnabar.yaml"
+    manifest.write_text("""version: "2026.12"
+profiles:
+  debug:
+    optimization: O0
+    tests: true
+targets:
+  stat:
+    type: static
+    entry: stat.cb
+  dynamic_lib:
+    type: shared
+    entry: dynamic.cb
+""")
+    for target,source in (("stat","stat.cb"),("dynamic_lib","dynamic.cb")):
+        (root/source).write_text('#["test"] fn passes() {}\n#["test"] fn fails() ! bool { raise true; }\n')
+        check=subprocess.run([str(compiler),"--batch","check",str(manifest),target],cwd=root,
+                             capture_output=True,text=True,timeout=60)
+        assert check.returncode==0 and "PASS passes" not in check.stdout and not list((root/".build/debug").glob(target+"*")),check
+        test=subprocess.run([str(compiler),"--batch","test",str(manifest),target],cwd=root,
+                            capture_output=True,text=True,timeout=60)
+        assert test.returncode==1 and "PASS passes" in test.stdout and "FAIL fails" in test.stdout and "Test failed" in test.stdout,test
+    print("PASS static/shared checks do not emit native artifacts, followed by exact batch runtime tests",flush=True)
