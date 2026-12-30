@@ -36,6 +36,7 @@ struct Interface {
     std::vector<SourceRecord> sources;
     std::map<std::string, std::vector<usize>> source_modules;
     std::map<std::string,intermediate::proof::ScalarContract> scalar_contracts;
+    std::map<std::string,intermediate::proof::ByteContract> byte_contracts;
 };
 inline bool is_library(backend::ArtifactKind kind) {
     return kind == backend::ArtifactKind::static_library || kind == backend::ArtifactKind::shared_library;

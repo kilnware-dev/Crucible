@@ -269,10 +269,176 @@ std::vector<Outcome> Engine::imported_scalar_call(const Function& fn,const Scala
     return outcomes;
 }
 
+bool Engine::byte_wrapper(const Function& fn) const {
+    if (!static_contracts || !fn.exported || fn.external || fn.meta_inline || fn.inline_imported || fn.native_extern || fn.c_variadic ||
+        !fn.function_abi.empty() || !fn.lifetime_transitions.empty() || fn.parameters.size()>16 ||
+        fn.return_type.pointer_depth || fn.return_type.reference_access) return false;
+    const auto result=builtin(fn.return_type);
+    if (result!=K::kw_void && result!=K::kw_i32 && result!=K::kw_bool) return false;
+    const auto integral=[&](Type type) {
+        if (type.pointer_depth || type.reference_access) return false;
+        const auto* cls=program.find(type.class_type);
+        if (!cls || cls->scoped_enum || cls->unscoped_enum) return false;
+        switch (builtin(type)) {
+        case K::kw_bool:case K::kw_i08:case K::kw_i16:case K::kw_i32:case K::kw_i64:
+        case K::kw_u08:case K::kw_u16:case K::kw_u32:case K::kw_u64:case K::kw_usize:return true;
+        default:return false;
+        }
+    };
+    const auto argument_type=[&](Type type) {
+        if (!type.pointer_depth) return integral(type);
+        if (type.pointer_depth!=1 || type.reference_access) return false;
+        type.remove_pointers();return builtin(type)==K::kw_void;
+    };
+    for (const auto& parameter:fn.parameters) if (!argument_type(parameter.type)) return false;
+    for (const auto& event:fn.lifetime_ends) if (event.kind!=Function::LifetimeEnd::Kind::Scope) return false;
+    std::set<usize> locals;
+    for (const auto& block:fn.blocks) for (const auto& ins:block.instructions)
+        if (ins.kind==I::Kind::Allocate) {
+            if (ins.boolean || !argument_type(ins.operand_type) || !ins.result) return false;
+            locals.insert(ins.result.index());
+        }
+    // A summary must describe every reachable return, not silently omit
+    // an execution that loops or terminates before performing its effect.
+    using T=Function::BasicBlock::Terminator::Kind;
+    std::set<usize> visiting,visited;
+    const auto acyclic=[&](auto&& self,Function::BasicBlock::ID id)->bool {
+        if (!id || id.index()>=fn.blocks.size()) return false;
+        if (visited.contains(id.index())) return true;
+        if (!visiting.insert(id.index()).second) return false;
+        const auto& term=fn.blocks.at(id.index()).terminator;
+        const bool ok=term.kind==T::Return ||
+            (term.kind==T::Branch && self(self,term.target)) ||
+            (term.kind==T::ConditionalBranch && self(self,term.target) && self(self,term.alternate_target));
+        visiting.erase(id.index());if (ok) visited.insert(id.index());
+        return ok;
+    };
+    if (fn.blocks.empty() || !acyclic(acyclic,fn.blocks.front().id)) return false;
+    usize calls=0;
+    for (const auto& block:fn.blocks) for (const auto& ins:block.instructions) {
+        switch(ins.kind) {
+        case I::Kind::Allocate:break;
+        case I::Kind::Parameter:case I::Kind::Integer:case I::Kind::Boolean:case I::Kind::ZeroInitialize:case I::Kind::NullPointer:
+            if (!argument_type(ins.type)) return false;
+            break;
+        case I::Kind::Load:case I::Kind::Store:
+            if (!argument_type(ins.type) || ins.arguments.empty() || !locals.contains(ins.arguments.front().index())) return false;
+            break;
+        case I::Kind::Conversion:
+            if (!integral(ins.type) || !integral(ins.operand_type)) return false;
+            break;
+        case I::Kind::Binary:
+            if (!integral(ins.type) || !integral(ins.operand_type) || (ins.operation!=K::punc_equalequal && ins.operation!=K::punc_exclamationequal)) return false;
+            break;
+        case I::Kind::Call: {
+            const auto at=primitives.find(ins.callee.index());
+            if (at==primitives.end() || !at->second.conditions.empty() ||
+                (at->second.kind!=Primitive::Kind::Copy && at->second.kind!=Primitive::Kind::Fill && at->second.kind!=Primitive::Kind::CompareBytes)) return false;
+            ++calls;break;
+        }
+        default:return false;
+        }
+    }
+    return calls==1;
+}
+
+std::optional<ByteContract> Engine::infer_byte_contract(const Function& fn,const std::vector<Value>& args,
+    const std::vector<Outcome>& outcomes) const {
+    if (!byte_wrapper(fn) || outcomes.empty() || outcomes.size()>2) return {};
+    ByteContract contract;contract.result=builtin(fn.return_type);
+    for (const auto& parameter:fn.parameters) {
+        auto type=parameter.type;const bool pointer=type.pointer_depth!=0,writable=type.mutable_pointee();
+        if (pointer) type.remove_pointers();
+        contract.parameters.push_back({builtin(type),pointer,writable});
+    }
+    const Outcome* active=nullptr;const Outcome* zero=nullptr;
+    for (const auto& outcome:outcomes) {
+        if (outcome.terminated || outcome.state.inferred_byte_effects.size()>1) return {};
+        if (outcome.state.inferred_byte_effects.empty()) {if (zero || !outcome.state.requirements.empty()) return {};zero=&outcome;}
+        else {if (active) return {};active=&outcome;}
+    }
+    if (!active) return {};
+    contract.effect=active->state.inferred_byte_effects.front();
+    if (contract.effect.kind==ByteEffect::Kind::Fill) contract.effect.second=contract.parameters.size();
+    if (contract.effect.count>=args.size()) return {};
+    contract.skip_zero=zero!=nullptr;
+    // The only allowed path discriminator is the count. Validate that the
+    // two boxes cover the full unsigned domain (or one unguarded path).
+    for (usize index=0;index<args.size();++index) {
+        if (args[index].type.pointer_depth) continue;
+        const auto original=args[index].range;
+        auto wanted=original;
+        if (index==contract.effect.count && zero) wanted.low=1;
+        if (active->state.interval(args[index])!=wanted) return {};
+        if (zero) {
+            if (index==contract.effect.count) wanted=Interval::constant(0);else wanted=original;
+            if (zero->state.interval(args[index])!=wanted) return {};
+        }
+    }
+    if (zero && contract.result!=K::kw_void) {
+        const auto result=zero->state.interval(zero->result);if (!result.exact()) return {};
+        contract.zero_result=result.low;
+    }
+    if (!valid_byte_contract(contract)) return {};
+    return contract;
+}
+
+std::vector<Outcome> Engine::imported_byte_call(const Function& fn,const ByteContract& contract,State state,
+    const std::vector<Value>& args,Id caller_frame,SourceSpan span) {
+    if (state.child_first_id || state.active_child) fail(span,"imported byte transition during concurrent execution requires interference proof");
+    if (!valid_byte_contract(contract) || !fn.function_abi.empty() || fn.native_extern || fn.c_variadic || primitives.contains(fn.id.index()) ||
+        fn.return_type.pointer_depth || fn.return_type.reference_access || builtin(fn.return_type)!=contract.result || args.size()!=contract.parameters.size() || fn.parameters.size()!=args.size())
+        fail(span,"inferred CBI byte contract does not match the call signature");
+    for (usize i=0;i<args.size();++i) {
+        auto type=fn.parameters[i].type;const auto expected=contract.parameters[i];
+        if (type.reference_access || type.pointer_depth!=(expected.pointer?1:0) || type.mutable_pointee()!=expected.writable)
+            fail(span,"inferred CBI byte contract does not match the parameter type");
+        if (type.pointer_depth) type.remove_pointers();
+        if (builtin(type)!=expected.builtin) fail(span,"inferred CBI byte contract does not match the parameter type");
+    }
+    const auto& length=args[contract.effect.count];const auto range=state.interval(length);
+    if (!range.low_known || range.low<0) fail(span,"inferred CBI byte operation requires a nonnegative count");
+    std::vector<Outcome> results;
+    if (contract.skip_zero && range.low==0) {
+        auto zero=state;
+        if (length.symbol) zero.intervals.insert_or_assign(length.symbol,Interval::constant(0));
+        Value result;
+        if (contract.zero_result) {result.type=fn.return_type;result.range=Interval::constant(*contract.zero_result);result=zero.remember(result);}
+        results.push_back({std::move(zero),std::move(result)});
+        if (range.exact()) return results;
+        if (length.symbol) {auto positive=range;positive.low=1;state.intervals.insert_or_assign(length.symbol,positive);}
+    }
+    Primitive primitive;primitive.address_parameter=contract.effect.first;primitive.source_parameter=contract.effect.second;
+    primitive.extent_parameter=contract.effect.count;primitive.may_overlap=contract.effect.overlap;
+    primitive.kind=contract.effect.kind==ByteEffect::Kind::Copy?Primitive::Kind::Copy:
+        contract.effect.kind==ByteEffect::Kind::Fill?Primitive::Kind::Fill:Primitive::Kind::CompareBytes;
+    auto operands=args;
+    if (primitive.kind==Primitive::Kind::Fill) {
+        Value value;value.type={program.find_builtin(K::kw_i32)->id};
+        value.range=contract.effect.fill_literal?Interval::constant(*contract.effect.fill_literal):Interval{0,255};
+        value=state.remember(value);primitive.source_parameter=operands.size();operands.push_back(value);
+    }
+    Function effect_fn=fn;
+    effect_fn.return_type={program.find_builtin(primitive.kind==Primitive::Kind::CompareBytes?K::kw_i32:K::kw_void)->id};
+    auto paths=apply_primitive(effect_fn,primitive,std::move(state),operands,caller_frame,span);
+    for (auto& path:paths) {
+        Value result;
+        // The wrapper's actual return expression may transform the primitive
+        // status. Only the exact zero case was certified; retain its full type
+        // domain in the nonzero case rather than claiming extra facts.
+        if (contract.result!=K::kw_void) {result.type=fn.return_type;result.range=numeric_type_range(result.type);result=path.state.remember(result);}
+        path.state.effects.push_back("apply inferred CBI byte transition for "+std::string(identifiers.find(fn.name)));
+        results.push_back({std::move(path.state),std::move(result)});
+    }
+    return results;
+}
+
 std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::vector<Value>& args,
     Id caller_frame, SourceSpan call_span) {
     budget(call_span);
     if (fn.external) {
+        if (auto contract=program.imported_byte_contracts.find(fn.native_symbol);contract!=program.imported_byte_contracts.end())
+            return imported_byte_call(fn,contract->second,std::move(state),args,caller_frame,call_span);
         if (auto contract=program.imported_scalar_contracts.find(fn.native_symbol);contract!=program.imported_scalar_contracts.end())
             return imported_scalar_call(fn,contract->second,std::move(state),args,call_span);
         for (const auto& parameter:fn.parameters)
@@ -715,9 +881,15 @@ Verification Engine::run() {
             for (usize i=0;i<fn.parameters.size();++i) arguments.push_back(symbolic_parameter(state,fn.parameters[i],i));
             // An unannotated externally callable root cannot silently acquire
             // a new precondition. Native consumers cannot be checked here.
-            state.infer_requirements = !(fn.exported || fn.native_extern || identifiers.find(fn.name) == "main" || fn.program_lifetime_helper);
+            const bool inferred_byte=byte_wrapper(fn);
+            state.infer_requirements = inferred_byte || !(fn.exported || fn.native_extern || identifiers.find(fn.name) == "main" || fn.program_lifetime_helper);
             auto results=executable && identifiers.find(fn.name)=="main"
                 ? run_program(fn,std::move(state),arguments) : invoke(fn,std::move(state),arguments,0,fn.span);
+            if (inferred_byte) {
+                auto contract=infer_byte_contract(fn,arguments,results);
+                if (!contract) fail(fn.span,"cannot export a complete inferred byte-operation contract for this function");
+                output.byte_contracts.emplace(fn.id.index(),std::move(*contract));
+            }
             if (auto contract=infer_scalar_contract(fn,arguments,results)) output.scalar_contracts.emplace(fn.id.index(),std::move(*contract));
             entry["paths"]=Json::array();
             for (const auto& result : results) {
@@ -816,8 +988,8 @@ Verification Engine::run() {
 }
 
 Verification verify(const Program& program, const frontend::SourceFileTable& sources,
-                    const IdentifierTable& identifiers, const ObjectLayouts& layouts, std::stop_token stop) {
-    return Engine(program,sources,identifiers,layouts,stop).run();
+                    const IdentifierTable& identifiers, const ObjectLayouts& layouts, std::stop_token stop, bool static_contracts) {
+    return Engine(program,sources,identifiers,layouts,stop,static_contracts).run();
 }
 
 } // namespace intermediate::proof

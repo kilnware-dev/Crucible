@@ -6,6 +6,7 @@
 #include "intermediate/class.hpp"
 #include "intermediate/function.hpp"
 #include "intermediate/proof/scalar_contract.hpp"
+#include "intermediate/proof/byte_contract.hpp"
 #include <map>
 #include "intermediate/instantiation/instantiator.hpp"
 
@@ -99,6 +100,8 @@ struct Program {
     bool state_proofs{};
     std::map<std::string,proof::ScalarContract> imported_scalar_contracts;
     std::map<usize,proof::ScalarContract> exported_scalar_contracts;
+    std::map<std::string,proof::ByteContract> imported_byte_contracts;
+    std::map<usize,proof::ByteContract> exported_byte_contracts;
     struct DebugSource {
         std::filesystem::path path;
         std::shared_ptr<const std::string> raw;

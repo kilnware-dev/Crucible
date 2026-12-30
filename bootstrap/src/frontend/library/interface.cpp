@@ -93,6 +93,18 @@ std::string encode(const Interface& value) {
             }
         }
     }
+    if (!value.byte_contracts.empty()) {
+        out<<"STATE-BYTE-1 "<<value.byte_contracts.size()<<'\n';
+        for (const auto& [symbol,c]:value.byte_contracts) {
+            require(intermediate::proof::valid_byte_contract(c),"invalid inferred byte contract");
+            out<<std::quoted(symbol)<<' '<<static_cast<unsigned>(c.result)<<' '<<c.parameters.size();
+            for (const auto& p:c.parameters) out<<' '<<static_cast<unsigned>(p.builtin)<<' '<<p.pointer<<' '<<p.writable;
+            const auto& e=c.effect;
+            out<<' '<<static_cast<unsigned>(e.kind)<<' '<<e.first<<' '<<e.second<<' '<<e.count<<' '<<e.overlap
+                <<' '<<e.fill_literal.has_value()<<' '<<e.fill_literal.value_or(0)
+                <<' '<<c.skip_zero<<' '<<c.zero_result.has_value()<<' '<<c.zero_result.value_or(0)<<'\n';
+        }
+    }
     auto bytes = out.str(); require(bytes.size() <= max_interface, "interface exceeds size limit"); return bytes;
 }
 Interface decode(std::string_view bytes) {
@@ -149,14 +161,47 @@ Interface decode(std::string_view bytes) {
         for (usize i = 0, n = count(); i<n; ++i) { std::string package; require(static_cast<bool>(in>>std::quoted(package)) && valid_native_package_name(package) && seen.insert(package).second, "invalid native package requirement"); value.native_packages.push_back(std::move(package)); }
     }
     in>>std::ws;
-    if (!in.eof()) {
+    std::set<std::string> extensions;
+    while (!in.eof()) {
         using namespace intermediate::proof;
         std::string extension;
-        require(static_cast<bool>(in>>extension) && extension=="STATE-SCALAR-1" && !value.foreign &&
-            !value.link_file.empty() && !value.link_fingerprint.empty() && value.runtime_file.empty(), "invalid scalar contract extension");
+        require(static_cast<bool>(in>>extension) && extensions.insert(extension).second && !value.foreign &&
+            !value.link_file.empty() && !value.link_fingerprint.empty() && value.runtime_file.empty(), "invalid state contract extension");
         std::set<std::string> symbols;
         for (const auto& fn:value.functions) symbols.insert(fn.symbol);
         for (const auto& source:value.sources) for (const auto& [ord,symbol]:source.symbols) symbols.insert(symbol);
+        if (extension=="STATE-BYTE-1") {
+            for (usize i=0,n=count();i<n;++i) {
+                std::string symbol;ByteContract c;unsigned result{};
+                require(static_cast<bool>(in>>std::quoted(symbol)>>result) && symbols.contains(symbol) &&
+                    !value.scalar_contracts.contains(symbol),"byte contract lacks a unique native declaration");
+                c.result=static_cast<Token::Kind>(result);
+                const auto parameters=count();require(parameters<=16,"too many byte contract parameters");
+                for (usize j=0;j<parameters;++j) {
+                    unsigned builtin{};ByteContractType p;
+                    require(static_cast<bool>(in>>builtin>>p.pointer>>p.writable),"invalid byte contract parameter");
+                    p.builtin=static_cast<Token::Kind>(builtin);c.parameters.push_back(p);
+                }
+                unsigned effect{};bool has_fill{},has_zero{};i64 fill{},zero{};
+                auto& e=c.effect;
+                require(static_cast<bool>(in>>effect>>e.first>>e.second>>e.count>>e.overlap>>has_fill>>fill>>c.skip_zero>>has_zero>>zero)
+                    && effect<=static_cast<unsigned>(ByteEffect::Kind::Compare),"invalid byte contract effect");
+                e.kind=static_cast<ByteEffect::Kind>(effect);
+                if (has_fill) e.fill_literal=fill;
+                if (has_zero) c.zero_result=zero;
+                require(valid_byte_contract(c),"invalid byte contract");
+                if (auto fn=std::find_if(value.functions.begin(),value.functions.end(),[&](const auto& f){return f.symbol==symbol;});fn!=value.functions.end()) {
+                    require(fn->function_abi.empty() && fn->result.pointers==0 && fn->result.builtin==c.result && fn->parameters.size()==parameters,
+                        "byte contract signature does not match native declaration");
+                    for (usize j=0;j<parameters;++j) require(fn->parameters[j].pointers==static_cast<unsigned>(c.parameters[j].pointer) &&
+                        fn->parameters[j].builtin==c.parameters[j].builtin && !c.parameters[j].writable,
+                        "byte contract parameter does not match native declaration");
+                }
+                require(value.byte_contracts.emplace(symbol,std::move(c)).second,"duplicate byte contract");
+            }
+            in>>std::ws;continue;
+        }
+        require(extension=="STATE-SCALAR-1","unknown state contract extension");
         const auto kind=[&]() {
             unsigned code{};require(static_cast<bool>(in>>code),"missing scalar contract type");
             auto k=static_cast<Token::Kind>(code);require(scalar_contract_domain(k).has_value(),"unsupported scalar contract type");return k;
@@ -167,7 +212,7 @@ Interface decode(std::string_view bytes) {
         };
         for (usize i=0,n=count();i<n;++i) {
             std::string symbol;ScalarContract contract;
-            require(static_cast<bool>(in>>std::quoted(symbol)) && symbols.contains(symbol),"scalar contract lacks a native declaration");
+            require(static_cast<bool>(in>>std::quoted(symbol)) && symbols.contains(symbol) && !value.byte_contracts.contains(symbol),"scalar contract lacks a unique native declaration");
             contract.result=kind();const auto parameters=count();require(parameters<=16,"too many scalar contract parameters");
             for (usize j=0;j<parameters;++j) contract.parameters.push_back(kind());
             if (auto fn=std::find_if(value.functions.begin(),value.functions.end(),[&](const auto& f){return f.symbol==symbol;});fn!=value.functions.end()) {
@@ -191,6 +236,7 @@ Interface decode(std::string_view bytes) {
             require(scalar_contract_total(contract),"scalar contract does not cover the complete parameter domain");
             require(value.scalar_contracts.emplace(symbol,std::move(contract)).second,"duplicate scalar contract");
         }
+        in>>std::ws;
     }
     in>>std::ws; require(in.eof(), "unexpected trailing interface data"); return value;
 }

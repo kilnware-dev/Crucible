@@ -31,10 +31,13 @@ core::Result<Interface> build(std::string name, backend::ArtifactKind kind, cons
     const bool scalar_contracts=kind==backend::ArtifactKind::static_library && program.state_proofs &&
         program.globals.empty() && program.startup_functions.empty() && value.dependencies.empty() && value.native_packages.empty() &&
         program.native_objects.empty() && program.native_links.empty() && program.foreign_sources.empty();
-    const auto publish_scalar=[&](const intermediate::Function& fn,const std::string& symbol) {
-        if (!scalar_contracts) return;
-        if (auto at=program.exported_scalar_contracts.find(fn.id.index());at!=program.exported_scalar_contracts.end())
-            value.scalar_contracts.emplace(symbol,at->second);
+    const auto publish_contracts=[&](const intermediate::Function& fn,const std::string& symbol) {
+        if (scalar_contracts)
+            if (auto at=program.exported_scalar_contracts.find(fn.id.index());at!=program.exported_scalar_contracts.end())
+                value.scalar_contracts.emplace(symbol,at->second);
+        if (kind==backend::ArtifactKind::static_library && program.state_proofs)
+            if (auto at=program.exported_byte_contracts.find(fn.id.index());at!=program.exported_byte_contracts.end())
+                value.byte_contracts.emplace(symbol,at->second);
     };
     const auto& declarations = context.declarations.pool<ast::decl::Function>();
     // Rich interface: retain declaration/layout/template syntax and resolved
@@ -78,7 +81,10 @@ core::Result<Interface> build(std::string name, backend::ArtifactKind kind, cons
             }
         }
     }
-    if (is_library(kind) && !has_module)return value;
+    if (is_library(kind) && !has_module) {
+        if (!program.exported_byte_contracts.empty()) return fail("inferred byte contracts require a public Cinnabar interface");
+        return value;
+    }
     // The compact interface cannot carry attributed declarations; retain the
     // producer's source-backed interface and its original import visibility.
     if (has_module && std::any_of(context.attributes.begin(), context.attributes.end(), [&](const auto& attribute) {
@@ -149,9 +155,10 @@ core::Result<Interface> build(std::string name, backend::ArtifactKind kind, cons
                 symbol = separator == std::string::npos ? source_name : source_name.substr(separator + 2);
             }
             if (!value.sources[file].symbols.emplace(ordinal[idx], symbol).second)return fail("multiple concrete instances for one declaration", decl.span);
-            publish_scalar(fn,symbol);
+            publish_contracts(fn,symbol);
             fn.native_symbol = std::move(symbol);
         }
+        if (value.byte_contracts.size()!=program.exported_byte_contracts.size()) return fail("could not publish all inferred byte contracts");
         return value;
     }
 
@@ -206,11 +213,12 @@ core::Result<Interface> build(std::string name, backend::ArtifactKind kind, cons
                 continue;
             }
             fn->native_symbol = record.symbol;
-            publish_scalar(*fn,record.symbol);
+            publish_contracts(*fn,record.symbol);
             auto index = value.functions.size(); function_records.emplace(i, index); ids.push_back(index); value.functions.push_back(std::move(record));
         }
     }
     if (value.modules.empty())return fail("library must declare at least one module");
+    if (value.byte_contracts.size()!=program.exported_byte_contracts.size()) return fail("could not publish all inferred byte contracts");
     return value;
 }
 void write_interface(const std::filesystem::path& file, const Interface& value) {
