@@ -147,3 +147,9 @@ fn main(i32 argc, char** argv) -> i32 {
     return 0;
 }
 ''',"requires an active verified test execution context")
+    verify("empty_registry_reporter_user_state", '#["state.operation": "scalar"]\n'+reporter+'''
+fn main(i32 argc, char** argv) -> i32 {
+    __crucible_test_report_failure_v1("message", "file", 1, 1, "main");
+    return 0;
+}
+''',"cannot be redefined by user state attributes")
