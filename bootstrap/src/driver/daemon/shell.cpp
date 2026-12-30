@@ -840,12 +840,14 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                     // its strict native dependency graph.
                     auto prepared = prepare_shell_target(manifest, manifest_snapshot, target, "build", editor_build_graph,
                         request, publish, invalidate_foreign, explicit_publication_current, report_progress);
+                    if (terminal.enabled()) terminal.operation_duration("build", target, prepared.elapsed);
                     if (prepared.status == 0) active.at(target) = prepared.revision;
                     continue;
                 }
                 if (command == "check") {
-                    (void)prepare_shell_target(manifest, manifest_snapshot, target, "check", editor_build_graph,
+                    auto prepared = prepare_shell_target(manifest, manifest_snapshot, target, "check", editor_build_graph,
                         request, publish, invalidate_foreign, explicit_publication_current, report_progress);
+                    if (terminal.enabled()) terminal.operation_duration("check", target, prepared.elapsed);
                     continue;
                 }
                 if (command == "test") {
