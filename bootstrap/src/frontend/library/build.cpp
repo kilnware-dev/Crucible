@@ -9,10 +9,12 @@ core::Result<Interface> build(std::string name, backend::ArtifactKind kind, cons
     if (!valid_library_name(name))return fail("library name must be a Cinnabar identifier");
     Interface value; value.native_packages = sources.native_binding_names(); value.name = name; value.abi = host_abi(); value.link_file = link_path(output, kind).filename().string();
     if (kind == backend::ArtifactKind::shared_library)value.runtime_file = output.filename().string();
-    for (const auto& dep:sources.library_dependencies())if (dep != name && !sources.is_source_library(dep) && !sources.is_private_generated_library(dep))value.dependencies.push_back(dep);
+    for (const auto& dep:sources.library_dependencies())if (dep != name && !sources.is_private_generated_library(dep))value.dependencies.push_back(dep);
     const bool contract = kind == backend::ArtifactKind::library_interface && foreign_link.empty();
     value.foreign = kind == backend::ArtifactKind::library_interface && !contract;
     if (contract)value.link_file.clear();
+    if (!contract) for (const auto& dep : value.dependencies) if (sources.is_source_library(dep))
+        value.source_provider_fingerprints.emplace(dep, source_provider_fingerprint(sources, dep));
     if (value.foreign) {
         if (foreign_link.empty())return fail("foreign interface requires a native link file");
         value.link_file = foreign_link.string();
@@ -42,6 +44,9 @@ core::Result<Interface> build(std::string name, backend::ArtifactKind kind, cons
             if (auto at=program.exported_byte_contracts.find(fn.id.index());at!=program.exported_byte_contracts.end())
                 value.byte_contracts.emplace(symbol,at->second);
     };
+    const auto own_source = [](const SourceFile& file) {
+        return !file.imported_library_source && file.library_owner.empty();
+    };
     const auto& declarations = context.declarations.pool<ast::decl::Function>();
     // Rich interface: retain declaration/layout/template syntax and resolved
     // file import edges. Concrete non-template instances use native symbols;
@@ -56,15 +61,15 @@ core::Result<Interface> build(std::string name, backend::ArtifactKind kind, cons
     };
     bool rich = contract;
     for (const auto& literal : context.literal_functions)
-        if (!sources.get(literal.span.file).imported_library_source) rich = true;
+        if (own_source(sources.get(literal.span.file))) rich = true;
     for (const auto& global : context.globals)
-        if (!sources.get(global.declaration.span.file).imported_library_source && (global.exported || symbol_context(sources.get(global.declaration.span.file), global.declaration.span.offset))) rich = true;
+        if (own_source(sources.get(global.declaration.span.file)) && (global.exported || symbol_context(sources.get(global.declaration.span.file), global.declaration.span.offset))) rich = true;
     // Native implementation modules may expose only type completions or extern definitions.
     if (is_library(kind)) for (const auto& fn : declarations)
-        if (fn.native_extern && !sources.get(fn.span.file).imported_library_source) rich = true;
+        if (fn.native_extern && own_source(sources.get(fn.span.file))) rich = true;
     // Native-only archives need no public module or exported CBI declarations.
     bool has_module = false;
-    for (const auto& file:sources.all())if (!file->imported_library_source && !file->modules.empty())has_module = true;
+    for (const auto& file:sources.all())if (own_source(*file) && !file->modules.empty())has_module = true;
     // Explicit exports also matter when a function is not part of a public
     // Cinnabar module (a plugin may only be accessed via a native loader).
     if (kind == backend::ArtifactKind::shared_library) {
@@ -72,7 +77,7 @@ core::Result<Interface> build(std::string name, backend::ArtifactKind kind, cons
             if (fn.external || !fn.exported || !fn.native_symbol.empty() ||
                 fn.declaration.kind != context.declarations.kind<ast::decl::Function>()) continue;
             const auto& decl = declarations.at(fn.declaration.index.index());
-            if (sources.get(decl.span.file).imported_library_source || decl.owner_class ||
+            if (!own_source(sources.get(decl.span.file)) || decl.owner_class ||
                 (sources.get(decl.span.file).private_generated_source && decl.function_abi.empty() && !decl.native_extern) ||
                 deduced_mutability(decl) || !context.template_parameter_lists.at(decl.template_parameters.index()).parameters.empty()) continue;
             if (!decl.function_abi.empty() || decl.native_extern) {
@@ -91,9 +96,9 @@ core::Result<Interface> build(std::string name, backend::ArtifactKind kind, cons
     // The compact interface cannot carry attributed declarations; retain the
     // producer's source-backed interface and its original import visibility.
     if (has_module && std::any_of(context.attributes.begin(), context.attributes.end(), [&](const auto& attribute) {
-            return attribute.span.file && !sources.get(attribute.span.file).imported_library_source;
+            return attribute.span.file && own_source(sources.get(attribute.span.file));
         })) rich = true;
-    for (const auto& file:sources.all())if (!file->imported_library_source)for (const auto& module:file->modules) {
+    for (const auto& file:sources.all())if (own_source(*file))for (const auto& module:file->modules) {
         const auto exposed = [&](SourceSpan span, bool exported) { return module_exposes(sources, module.name, span, exported); };
         for (const auto& cls:context.declarations.pool<ast::decl::Class>())if (exposed(cls.span, cls.exported))rich = true;
         for (const auto& alias:context.type_aliases)if (exposed(alias.span, alias.exported))rich = true;
@@ -108,12 +113,12 @@ core::Result<Interface> build(std::string name, backend::ArtifactKind kind, cons
     if (rich) {
         if (value.foreign) {
             for (const auto& decl : declarations)
-                if (!decl.external && (decl.exported || symbol_context(sources.get(decl.span.file), decl.span.offset))) return fail("foreign interface contains a function definition", decl.span);
+                if (own_source(sources.get(decl.span.file)) && !decl.external && (decl.exported || symbol_context(sources.get(decl.span.file), decl.span.offset))) return fail("foreign interface contains a function definition", decl.span);
         }
         // Import edges resolve against the producer's dependency scope.
         // Re-exporting whole external modules still needs explicit provenance.
         std::unordered_map<SourceFile::ID, usize, SourceFile::ID::Hash> indices;
-        for (const auto& file:sources.all())if (!file->interface_only && !file->imported_library_source && !file->foreign_source && !file->private_generated_source) { indices.emplace(file->id, value.sources.size()); value.sources.push_back(SourceRecord{.contents = file->contents}); }
+        for (const auto& file:sources.all())if (!file->interface_only && own_source(*file) && !file->foreign_source && !file->private_generated_source) { indices.emplace(file->id, value.sources.size()); value.sources.push_back(SourceRecord{.contents = file->contents}); }
         for (const auto& file:sources.all())if (indices.contains(file->id)) {
             auto& record = value.sources[indices.at(file->id)];
             const auto append_file = [&](const SourceFile::Import& edge) {
@@ -148,6 +153,12 @@ core::Result<Interface> build(std::string name, backend::ArtifactKind kind, cons
         for (auto& fn:program.functions) {
             if ((contract && fn.native_symbol.empty()) || (fn.external && fn.native_symbol.empty()) || fn.declaration.kind != context.declarations.kind<ast::decl::Function>())continue;
             const auto idx = fn.declaration.index.index(); const auto& decl = declarations.at(idx);
+            if (decl.external && !decl.function_abi.empty() && !fn.native_symbol.empty()) {
+                const auto source_name = sources.identifier_table().find(decl.name);
+                const auto separator = source_name.rfind("::");
+                if (fn.native_symbol != (separator == std::string_view::npos ? source_name : source_name.substr(separator + 2)))
+                    continue;
+            }
             if (!indices.contains(decl.span.file) || deduced_mutability(decl) || !context.template_parameter_lists.at(decl.template_parameters.index()).parameters.empty())continue;
             if (decl.owner_class && !context.template_parameter_lists.at(classes.at(decl.owner_class.index()).template_parameters.index()).parameters.empty())continue;
             auto file = indices.at(decl.span.file); auto symbol = std::string(name) + "::"+intermediate::NativeMangler(program, sources.identifier_table()).function(fn);
@@ -167,7 +178,7 @@ core::Result<Interface> build(std::string name, backend::ArtifactKind kind, cons
 
     std::map<usize, usize> function_records; std::set<std::string> symbols;
     std::set<std::string> seen_modules;
-    for (const auto& file:sources.all())if (!file->imported_library_source)for (const auto& module:file->modules) {
+    for (const auto& file:sources.all())if (own_source(*file))for (const auto& module:file->modules) {
         if (!seen_modules.insert(module.name).second || sources.library_modules.contains(module.name))
             return fail("ambiguous exported module: "+module.name, SourceSpan{module.offset, 0, file->id});
         auto& ids = value.modules[module.name];

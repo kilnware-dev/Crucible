@@ -38,6 +38,9 @@ struct Interface {
     std::map<std::string,intermediate::proof::ScalarContract> scalar_contracts;
     std::map<std::string,intermediate::proof::ByteContract> byte_contracts;
     std::map<std::string,std::string> record_contracts;
+    // A native artifact compiling a directory provider privately must be
+    // consumed against the same semantic provider snapshot.
+    std::map<std::string,std::string> source_provider_fingerprints;
 };
 inline bool is_library(backend::ArtifactKind kind) {
     return kind == backend::ArtifactKind::static_library || kind == backend::ArtifactKind::shared_library;

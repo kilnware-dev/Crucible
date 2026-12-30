@@ -558,6 +558,17 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         return finish(CompilationStatus::diagnostics_error);
     }
 
+    // A directory source provider exposes names to this target's source
+    // imports, but its ordinary definitions are private native implementations
+    // in the consuming artifact, not entries exported by this target's CBI.
+    // Keep independently callable foreign/native entry points unchanged.
+    for (auto& fn : program->functions) if (sources.contains(fn.span.file) &&
+        !fn.external && !fn.native_extern && fn.function_abi.empty() && fn.native_symbol.empty()) {
+        const auto& file = sources.get(fn.span.file);
+        if (!file.imported_library_source && sources.is_source_library(file.library_owner))
+            fn.exported = false;
+    }
+
     if (project->state_proofs) {
         intermediate::Function::ID test_entry;
         std::set<usize> preserving_tests;

@@ -82,6 +82,12 @@ std::string encode(const Interface& value) {
         for (const auto& [name, ids]:value.source_modules) { out<<std::quoted(name) << ' '<<ids.size(); for (auto id:ids)out<<' '<<id; out<<'\n'; }
     }
     out<<value.native_packages.size() << '\n'; for (const auto& package:value.native_packages)out<<std::quoted(package) << '\n';
+    if (!value.source_provider_fingerprints.empty()) {
+        require(!value.link_file.empty(), "source provider snapshot binding requires a native artifact");
+        out << "SOURCE-PROVIDER-1 " << value.source_provider_fingerprints.size() << '\n';
+        for (const auto& [name, fingerprint] : value.source_provider_fingerprints)
+            out << std::quoted(name) << ' ' << std::quoted(fingerprint) << '\n';
+    }
     if (!value.scalar_contracts.empty()) {
         out<<"STATE-SCALAR-1 "<<value.scalar_contracts.size()<<'\n';
         for (const auto& [symbol,contract]:value.scalar_contracts) {
@@ -173,8 +179,30 @@ Interface decode(std::string_view bytes) {
     while (!in.eof()) {
         using namespace intermediate::proof;
         std::string extension;
-        require(static_cast<bool>(in>>extension) && extensions.insert(extension).second && !value.foreign &&
-            !value.link_file.empty() && !value.link_fingerprint.empty() && value.runtime_file.empty(), "invalid state contract extension");
+        require(static_cast<bool>(in>>extension) && extensions.insert(extension).second, "invalid interface extension");
+        if (extension == "SOURCE-PROVIDER-1") {
+            require(!value.link_file.empty() && !value.link_fingerprint.empty(), "source provider binding requires a native artifact");
+            for (usize i=0,n=count(); i<n; ++i) {
+                std::string name, fingerprint;
+                require(static_cast<bool>(in >> std::quoted(name) >> std::quoted(fingerprint)) &&
+                        std::find(value.dependencies.begin(), value.dependencies.end(), name) != value.dependencies.end(),
+                        "source provider binding must name a dependency");
+                const auto separator = fingerprint.find(':');
+                const auto valid_number = [](std::string_view number) {
+                    std::uint64_t parsed{};
+                    const auto result = std::from_chars(number.data(), number.data() + number.size(), parsed);
+                    return result.ec == std::errc{} && result.ptr == number.data() + number.size();
+                };
+                require(separator != std::string::npos && valid_number(std::string_view(fingerprint).substr(0, separator)) &&
+                    valid_number(std::string_view(fingerprint).substr(separator + 1)) &&
+                    value.source_provider_fingerprints.emplace(name, fingerprint).second,
+                    "invalid or duplicate source provider fingerprint");
+            }
+            in >> std::ws;
+            continue;
+        }
+        require(!value.foreign && !value.link_file.empty() && !value.link_fingerprint.empty() &&
+            value.runtime_file.empty(), "invalid state contract extension");
         std::set<std::string> symbols;
         for (const auto& fn:value.functions) symbols.insert(fn.symbol);
         for (const auto& source:value.sources) for (const auto& [ord,symbol]:source.symbols) symbols.insert(symbol);

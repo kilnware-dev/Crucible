@@ -102,6 +102,36 @@ std::optional<LocatedLibrary> locate(const Search& search, const Read& read, con
 }
 
 }
+// Preserve registration order and the actual resolved source graph, without
+// embedding an absolute installation path in a portable native descriptor.
+static std::string source_provider_fingerprint(const SourceFileTable& sources, const std::string& owner) {
+    std::vector<const SourceFile*> files;
+    std::map<usize, usize> indices;
+    for (const auto& file : sources.all()) if (file->library_owner == owner && !file->imported_library_source) {
+        indices.emplace(file->id.index(), files.size());
+        files.push_back(file.get());
+    }
+    require(!files.empty(), "missing source provider snapshot");
+    const auto base = files.front()->canonical_path.parent_path();
+    std::ostringstream snapshot;
+    snapshot << std::quoted(owner) << ' ' << files.size() << '\n';
+    for (const auto* file : files) {
+        snapshot << std::quoted(source_path_to_utf8(file->canonical_path.lexically_relative(base))) << '\n'
+                 << std::quoted(file->contents) << '\n';
+        const auto append = [&](const SourceFile::Import& edge) {
+            require(indices.contains(edge.target.index()), "source provider imports a file owned by another target or library");
+            snapshot << indices.at(edge.target.index()) << ' ' << edge.offset << ' ' << edge.exported << '\n';
+        };
+        snapshot << file->imports.size() << '\n';
+        for (const auto& edge : file->imports) append(edge);
+        snapshot << file->modules.size() << '\n';
+        for (const auto& module : file->modules) {
+            snapshot << std::quoted(module.name) << ' ' << module.offset << ' ' << module.imports.size() << '\n';
+            for (const auto& edge : module.imports) append(edge);
+        }
+    }
+    return artifact_fingerprint(snapshot.str());
+}
 static bool valid_module_name(std::string_view name) {
     for (;;) {
         auto separator = name.find("::");
