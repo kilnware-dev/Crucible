@@ -72,6 +72,24 @@ void Engine::register_primitives() {
             primitives.emplace(fn.id.index(),std::move(p));
             continue;
         }
+        if (operation=="fill" || operation=="compare_bytes") {
+            p.kind=operation=="fill"?Primitive::Kind::Fill:Primitive::Kind::CompareBytes;
+            const bool fill=p.kind==Primitive::Kind::Fill;
+            p.address_parameter=*parameter(fill?"state.destination":"state.left");
+            p.source_parameter=*parameter(fill?"state.value":"state.right");
+            p.extent_parameter=parameter("state.extent");
+            const auto first=fn.parameters[p.address_parameter].type;
+            const auto second=fn.parameters[p.source_parameter].type;
+            const auto count=fn.parameters[*p.extent_parameter].type;
+            if (fn.parameters.size()!=3 || p.address_parameter==p.source_parameter || p.address_parameter==*p.extent_parameter ||
+                p.source_parameter==*p.extent_parameter || !first.pointer_depth || count.pointer_depth ||
+                (builtin(count)!=K::kw_usize && builtin(count)!=K::kw_u64 && builtin(count)!=K::kw_u32) ||
+                (fill?(!first.mutable_pointee() || builtin(second)!=K::kw_i32 || (fn.return_type!=first && builtin(fn.return_type)!=K::kw_void)):
+                    (!second.pointer_depth || builtin(fn.return_type)!=K::kw_i32)) || !attrs.empty())
+                fail(fn.span,"byte range primitive signature does not match its contract");
+            primitives.emplace(fn.id.index(),std::move(p));
+            continue;
+        }
         if (operation=="copy") {
             p.kind=Primitive::Kind::Copy;
             p.address_parameter=*parameter("state.destination");
@@ -279,6 +297,91 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
         result=state.remember(result);
         state.effects.push_back("read initialized null-terminated character representation");
         return {{std::move(state),std::move(result)}};
+    }
+    if (p.kind==Primitive::Kind::Fill || p.kind==Primitive::Kind::CompareBytes) {
+        const bool fill=p.kind==Primitive::Kind::Fill;
+        const auto first=args.at(p.address_parameter), second=args.at(p.source_parameter);
+        const auto count_value=args.at(*p.extent_parameter);
+        const auto count_range=state.interval(count_value);
+        const auto is_parameter=[&](const Value& pointer) {
+            const auto& address=pointer.address;
+            return address.kind==AddressKind::Region && !address.sum_member && !address.offset_symbol && address.offset.exact() &&
+                address.offset.low==0 && state.regions.at(address.region).kind==RegionKind::Parameter && state.regions.at(address.region).parameter.has_value();
+        };
+        Value result;result.type=fn.return_type;result.range=numeric_type_range(result.type);
+        const auto finish=[&]() {
+            if (fill && fn.return_type.pointer_depth) {result=first;result.type=fn.return_type;}
+            else result=state.remember(result);
+            return std::vector<Outcome>{{std::move(state),std::move(result)}};
+        };
+        if (state.infer_requirements && is_parameter(first) && (fill || is_parameter(second)) && count_range.low_known && count_range.low>=0) {
+            const auto require_range=[&](const Value& pointer,bool write) {
+                auto& region=state.regions.at(pointer.address.region);
+                if (region.alive==Liveness::Dead || region.nullness==Nullness::Null || region.discarded_range)
+                    fail(span,"byte range operation requires live non-null parameter storage");
+                for (auto killed:region.possible_releases) if (!state.disjoint.contains(pair(pointer.address.region,killed))) {
+                    state.require("distinct allocation identities: "+describe_region(state,killed)+" and "+describe_region(state,pointer.address.region),span);
+                    state.disjoint.insert(pair(pointer.address.region,killed));
+                }
+                const auto amount=count_range.exact()?std::to_string(count_range.low):"symbol #"+std::to_string(count_value.symbol);
+                state.require(describe_region(state,pointer.address.region)+" requires live "+(write?"writable":"readable initialized")+" representation of "+amount+" bytes",span);
+                region.alive=Liveness::Live;region.nullness=Nullness::NonNull;
+            };
+            require_range(first,fill);
+            if (!fill) require_range(second,false);
+            else for (auto& [id,region]:state.regions) if (region.kind==RegionKind::Parameter &&
+                (id==first.address.region || !state.disjoint.contains(pair(id,first.address.region)))) {
+                region.cells.clear();region.symbolic_cells.clear();
+            }
+            state.effects.push_back(fill?"fill representation":"compare initialized representations");
+            return finish();
+        }
+        if (!count_range.exact() || count_range.low<0 || count_range.low>4096)
+            fail(span,"byte range operation requires a proved bounded exact count");
+        const auto count=count_range.low;
+        const auto check=[&](const Value& pointer,bool write) {
+            const auto& address=pointer.address;
+            if (address.kind!=AddressKind::Region || address.sum_member || address.offset_symbol || !address.offset.exact() || address.offset.low<0)
+                fail(span,"byte range operation requires proved storage provenance");
+            const auto& region=state.regions.at(address.region);
+            const auto end=add(address.offset.low,count); const auto extent=state.extent(region);
+            if (region.alive!=Liveness::Live || region.nullness!=Nullness::NonNull || region.discarded_range || !end ||
+                !extent.low_known || *end>extent.low || (write?region.read_only:!region.readable))
+                fail(span,"byte range operation is not proved in live accessible storage");
+        };
+        check(first,fill);if (!fill) check(second,false);
+        Type byte;
+        for (const auto& cls:program.classes) if (cls.builtin_type==K::kw_u08) {byte.class_type=cls.id;break;}
+        if (!byte.class_type) fail(span,"byte type unavailable for range contract");
+        Value value;value.type=byte;value.range=numeric_type_range(byte);
+        if (fill) {
+            const auto number=state.interval(second);
+            if (number.exact()) value.range=Interval::constant(static_cast<u08>(number.low));
+            value=state.remember(value);
+        }
+        bool equal=true;
+        for(i64 index=0;index<count;++index) {
+            budget(span);
+            auto left=first;left.address.offset=Interval::constant(first.address.offset.low+index);
+            if (fill) store(state,left,value,byte,span);
+            else {
+                auto right=second;right.address.offset=Interval::constant(second.address.offset.low+index);
+                const auto a=load(state,left,byte,span),b=load(state,right,byte,span);
+                if (equal) {
+                    const auto x=state.interval(a),y=state.interval(b);
+                    if (a.symbol && a.symbol==b.symbol) continue;
+                    if (x.exact() && y.exact() && x.low==y.low) continue;
+                    if (x.high_known && y.low_known && x.high<y.low)
+                        result.range={std::numeric_limits<i32>::min(),-1};
+                    else if (x.low_known && y.high_known && x.low>y.high)
+                        result.range={1,std::numeric_limits<i32>::max()};
+                    equal=false;
+                }
+            }
+        }
+        if (!fill && equal) result.range=Interval::constant(0);
+        state.effects.push_back(fill?"fill byte representation":"compare initialized byte representations");
+        return finish();
     }
     if (p.kind==Primitive::Kind::Copy) {
         const auto destination=args.at(p.address_parameter), source=args.at(p.source_parameter);
