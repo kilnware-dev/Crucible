@@ -609,7 +609,21 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         }
         application_entry = *entry;
     }
-    if (native_test_target) result.test_evidence = build_test_evidence(*program, native_tests, sources, interner);
+    if (native_test_target) {
+        result.test_evidence = build_test_evidence(*program, native_tests, sources, interner);
+        // Only a proof-closed executable has the sealed subset protocol.
+        // Foreign symbols anywhere could override compiler-generated runtime
+        // calls, even if not reachable by the test dependency closure.
+        result.test_selective_runner = emitter == &backend::compile && validation_target == backend::ArtifactKind::executable &&
+            application_entry && archive_provider.empty() && !native_tests.empty() &&
+            native_tests.size() <= max_selective_tests &&
+            std::all_of(result.test_evidence.begin(), result.test_evidence.end(), [](const auto& test) { return test.reusable; }) &&
+            std::none_of(program->functions.begin(), program->functions.end(), [&](const auto& function) {
+                return function.external || function.native_extern || function.dynamic_import ||
+                    (!function.function_abi.empty() && function.id != application_entry) ||
+                    (!function.native_symbol.empty() && function.id != application_entry);
+            });
+    }
     // The test runner rewrites application entry symbols and appends its
     // own functions. Keep the semantic snapshot before that rewrite, sharing
     // immutable function blocks while the disposable emission copy changes.
@@ -624,7 +638,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         }
         auto installed = install_test_entry(*program, application_entry, native_tests, sources, interner,
             static_library || validation_target == backend::ArtifactKind::shared_library,
-            static_library ? core::archive_test_symbol(project->library_name) : library_test_entry);
+            static_library ? core::archive_test_symbol(project->library_name) : library_test_entry, result.test_selective_runner);
         if (!installed) {
             diagnostics.errors.push_back(installed.error());
             return finish(CompilationStatus::diagnostics_error);

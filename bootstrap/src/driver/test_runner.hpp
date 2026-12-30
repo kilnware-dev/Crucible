@@ -12,6 +12,14 @@ namespace driver {
 // Standalone and explicit-receiver harness tests may declare typed raised failures.
 // The environment selector is reserved to the Crucible executable launcher.
 inline constexpr char test_launch_environment[] = "CRUCIBLE_CHECK";
+// The proof-closed selective entry validates every bit of its input; only
+// successful return from the generated entry emits this completion code.
+inline constexpr char test_selection_prefix = 'S';
+inline constexpr char test_selection_receipt_environment[] = "CRUCIBLE_CHECK_RECEIPT";
+inline constexpr char test_selection_receipt_header[] = "cinnabar-selective-v1\n";
+inline constexpr char test_selection_receipt_footer[] = "\ncomplete\n";
+inline constexpr int test_selection_completed = 73;
+inline constexpr usize max_selective_tests = 1024;
 inline constexpr char library_test_entry[] = "__crucible_library_tests_v1";
 
 bool is_test_root(const intermediate::Program& program,
@@ -42,6 +50,6 @@ core::Result<std::vector<NativeTest>> discover_native_tests(const intermediate::
 core::Result<void> install_test_entry(intermediate::Program& program,
     intermediate::Function::ID application, const std::vector<NativeTest>& tests,
     const frontend::SourceFileTable& sources, IdentifierTable& identifiers, bool library = false,
-    std::string_view library_symbol = library_test_entry);
+    std::string_view library_symbol = library_test_entry, bool selective = false);
 
 } // namespace driver

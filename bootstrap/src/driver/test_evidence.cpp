@@ -62,7 +62,7 @@ class EvidenceBuilder {
     const frontend::SourceFileTable& sources;
     NativeMangler m;
     std::map<std::string,std::string> records, types, display;
-    std::unordered_set<usize> visited, typed;
+    std::unordered_set<usize> visited, active, typed;
     std::string reason;
     std::size_t charge{}, call_depth{}, type_depth{};
     bool oversized{};
@@ -102,7 +102,11 @@ public:
         if (!types.emplace(key,std::move(bytes)).second) disallow("ambiguous semantic type identity");
     }
     void visit(const Function& fn) {
-        if (!fn.id || !visited.insert(fn.id.index()).second) return;
+        if (!fn.id) {disallow("missing function identity");return;}
+        if (active.contains(fn.id.index())) {disallow("recursive call termination not independently certified");return;}
+        if (!visited.insert(fn.id.index()).second) return;
+        active.insert(fn.id.index());
+        struct RemoveActive { std::unordered_set<usize>& set; usize id; ~RemoveActive(){set.erase(id);} } remove_active{active,fn.id.index()};
         if (++call_depth>128) {oversized=true;disallow("function dependency depth exhausted");--call_depth;return;}
         struct PopCall { std::size_t& depth; ~PopCall(){--depth;} } pop{call_depth};
         if (visited.size()>4096 || typed.size()>4096 || charge>8*1024*1024) {oversized=true;disallow("dependency closure exceeds tracking budget");return;}

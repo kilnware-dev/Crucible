@@ -206,6 +206,7 @@ struct CompilationResult {
     std::vector<std::filesystem::path> companions;
     std::optional<StaticTestPlan> static_test_plan;
     std::vector<TestEvidence> test_evidence;
+    bool test_selective_runner{};
     CompilationPhaseTimings timings;
     int exit_code() const noexcept {
         switch (status) {

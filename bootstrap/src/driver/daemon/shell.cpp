@@ -13,6 +13,8 @@
 #include "driver/daemon/mcp/workspace.hpp"
 #include "driver/daemon/editor_inspection.hpp"
 #include "driver/daemon/private_check_image.hpp"
+#include "driver/test_runner.hpp"
+#include <nlohmann/json.hpp>
 
 namespace driver::daemon {
 namespace {
@@ -120,6 +122,16 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
     bool inline_running = false;
     std::ostringstream deferred;
     std::map<std::string, std::string> active; // last announced ready revision
+    // Runtime reports are revision-owned, while reusable proof evidence
+    // remains separately keyed by semantic dependency digests.
+    struct RuntimeVerdict {
+        std::string revision, profile, platform;
+        bool passed{};
+        std::optional<usize> executed;
+        usize reused{};
+    };
+    std::map<std::string, RuntimeVerdict> runtime_verdicts;
+    std::map<std::string, TestVerdictCache> test_verdict_caches;
     std::set<std::string> explicit_waits; // automated commands own their terminal report
     std::map<std::string, std::map<std::filesystem::path, std::uint64_t>> versions;
     std::function<void(const std::string&)> target_opened;
@@ -165,6 +177,8 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         if (!closing.empty() && reply.fields[0] == "0") {
             publications.forget(closing);
             persistent.forget(closing);
+            test_verdict_caches.erase(closing);
+            runtime_verdicts.erase(closing);
         }
         if (command == "update" || command == "delete" || command == "close-document" ||
             command == "open" || command == "open-target" || command == "config" || command == "cancel")
@@ -642,9 +656,13 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         if (command == "exit" || command == "quit")break;
         std::filesystem::path run_path;
         std::string run_lease;
-        PrivateCheckImage check_image;
+        PrivateCheckImage check_image, selection_receipt;
         bool inline_run = false, test_run = false, library_test_run = false, check_run = false;
         bool static_test_run = false;
+        std::optional<TestVerdictCache::Plan> selection_plan;
+        std::string selection_mask, check_revision;
+        std::vector<std::string> reused_names;
+        usize executed_tests{};
         // Hold the workspace revision/publication fence through successful
         // process creation, not while waiting for the test process.
         std::unique_lock<std::mutex> check_launch_lock;
@@ -728,7 +746,18 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                     const auto state=request({"status",target});
                     auto report=request({"test-evidence",target,state.fields[1]});
                     if (report.fields[0]!="0") std::cout << "No current compiled test evidence. Build the target first.\n";
-                    else std::cout << report.fields[4] << '\n';
+                    else {
+                        auto evidence = nlohmann::json::parse(report.fields[4]);
+                        const auto found = runtime_verdicts.find(target);
+                        if (found != runtime_verdicts.end() && found->second.revision == state.fields[1] &&
+                            found->second.profile == profile && found->second.platform == platform) {
+                            const auto& verdict = found->second;
+                            evidence["runtimeVerdict"] = verdict.passed ? "passed" : "failed";
+                            if (verdict.executed) evidence["executed"] = *verdict.executed;
+                            evidence["reused"] = verdict.reused;
+                        } else evidence["runtimeVerdict"] = "not-run";
+                        std::cout << evidence.dump() << '\n';
+                    }
                     continue;
                 }
                 if (command == "proofs") {
@@ -804,6 +833,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                     if (!core::native_target_matches(core::resolve_target_triple(manifest.platforms.at(platform).triple)))
                         throw std::runtime_error("cross-target execution is not supported");
                     check_run = test_run = inline_run = true;
+                    runtime_verdicts.erase(target);
                     static_test_run = manifest.targets.at(target).kind == backend::ArtifactKind::static_library;
                     library_test_run = static_test_run || manifest.targets.at(target).kind == backend::ArtifactKind::shared_library;
                     // Explicit test preparation needs the transitive CBI
@@ -812,6 +842,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                     auto prepared = prepare_shell_target(manifest, manifest_snapshot, target, "build", editor_build_graph,
                         request, publish, invalidate_foreign, explicit_publication_current, report_progress);
                     if (prepared.status != 0) {
+                        test_verdict_caches.erase(target);
                         std::cout << "[crucible] Tests not run: target preparation failed\n";
                         continue;
                     }
@@ -852,13 +883,92 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                     if (!manifest_snapshot || capture_manifest(manifest) != manifest_snapshot)
                         throw std::runtime_error("manifest changed during check preparation");
                     active.at(target) = current.fields[1];
+                    check_revision = current.fields[1];
+                    // Obtain the ordered registrations from this exact
+                    // compiled generation, never a previous proof report.
+                    std::vector<TestEvidence> evidence;
+                    bool selective = false;
+                    std::string compiled_digest;
+                    try {
+                        auto report = request({"test-evidence",target,check_revision});
+                        if (report.fields[0] == "0" && report.fields[1] == check_revision) {
+                            auto payload = nlohmann::json::parse(report.fields[4]);
+                            selective = payload.at("selectiveRunner").get<bool>();
+                            compiled_digest = payload.at("artifactDigest").get<std::string>();
+                            for (const auto& test : payload.at("tests")) {
+                                evidence.push_back({test.at("identity").get<std::string>(),
+                                    test.at("name").get<std::string>(), test.at("dependencyDigest").get<std::string>(),
+                                    test.at("unavailableReason").get<std::string>(), test.at("dependencies").get<std::vector<std::string>>(),
+                                    test.at("reusable").get<bool>()});
+                                selective &= evidence.back().reusable;
+                            }
+                        }
+                    } catch (const std::exception&) {
+                        selective = false;
+                        evidence.clear();
+                    }
+                    if (!coordinator.explicit_build_current(target, check_revision)) {
+                        test_verdict_caches.erase(target);
+                        throw std::runtime_error("target inputs changed while capturing test evidence");
+                    }
+                    executed_tests = evidence.size();
                     if (library_test_run) run_path = check_image.path;
                     else {
                         auto image = acquire_launch(target, current.fields[1], from_utf8(current.fields[5]));
                         if (image.executable.empty()) throw std::runtime_error("no exact test executable");
-                        run_path = std::move(image.executable);
+                        try {
+                            if (selective && !evidence.empty() && evidence.size() <= max_selective_tests) {
+                                const auto private_digest = PersistentBuilds::product_fingerprint(from_utf8(current.fields[5]));
+                                const auto launched_digest = PersistentBuilds::product_fingerprint(image.executable);
+                                if (!private_digest || !launched_digest || *private_digest != compiled_digest || *launched_digest != compiled_digest)
+                                    throw std::runtime_error("test image differs from the exact compiled generation");
+                                if (const auto context = test_selection_context()) {
+                                    const auto execution_context = PersistentBuilds::configuration_key(
+                                        "crucible-test-selection-v1", *manifest_snapshot, profile, platform, target, *context);
+                                    auto plan = test_verdict_caches[target].select(evidence, *private_digest, execution_context);
+                                    if (plan.valid) {
+                                        // Launch a private copy owned by the shell, so
+                                        // a concurrent public artifact replacement cannot
+                                        // change the program after the verified snapshot.
+                                        for (int attempt = 0; attempt < 20; ++attempt) {
+                                            auto candidate = scratch.path / ("selection-" + std::to_string(random_id()));
+                                            candidate += image.executable.extension();
+                                            std::error_code error;
+                                            if (std::filesystem::copy_file(image.executable, candidate, error)) {
+                                                check_image.path = std::move(candidate);
+                                                break;
+                                            }
+                                            if (error != std::errc::file_exists)
+                                                throw std::filesystem::filesystem_error("could not capture selective test image", image.executable, candidate, error);
+                                        }
+                                        if (check_image.path.empty() || !PersistentBuilds::matches_product(check_image.path, compiled_digest))
+                                            throw std::runtime_error("could not capture exact selective test image");
+                                        selection_receipt.path = check_image.path;
+                                        selection_receipt.path += ".receipt";
+                                        if (std::filesystem::exists(selection_receipt.path)) {
+                                            selection_receipt.path.clear();
+                                            throw std::runtime_error("could not reserve selective test receipt");
+                                        }
+                                        const std::set<std::string> reused(plan.reused.begin(), plan.reused.end());
+                                        for (const auto& test : evidence) {
+                                            const bool reuse = reused.contains(test.identity);
+                                            selection_mask += reuse ? '0' : '1';
+                                            if (reuse) reused_names.push_back(test.name);
+                                        }
+                                        executed_tests = plan.run.size();
+                                        selection_plan.emplace(std::move(plan));
+                                    }
+                                }
+                            }
+                            run_path = selection_plan ? check_image.path : image.executable;
+                        } catch (...) {
+                            publications.release(image.lease);
+                            test_verdict_caches.erase(target);
+                            throw;
+                        }
                         run_lease = std::move(image.lease);
                     }
+                    if (!selection_plan) test_verdict_caches.erase(target);
                     check_launch_lock = std::move(lock);
                 } else {
                     if (command == "check")
@@ -907,9 +1017,41 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
             else run_lock.unlock();
             const auto finish = [&] { if (!run_lock.owns_lock()) run_lock.lock(); };
             try {
-                auto code = library_test_run ? execute_library_tests(run_path, std::filesystem::absolute(file).parent_path(), started) :
+                bool sealed_completion = false;
+                auto code = selection_plan ? execute_test_selection(run_path, selection_mask, selection_receipt.path, started) :
+                    library_test_run ? execute_library_tests(run_path, std::filesystem::absolute(file).parent_path(), started) :
                     test_run ? execute_tests(run_path, started) : execute(run_path);
                 finish();
+                if (selection_plan) {
+                    const auto launched = PersistentBuilds::product_fingerprint(run_path);
+                    const auto context = test_selection_context();
+                    const auto fingerprint = context ? PersistentBuilds::configuration_key(
+                        "crucible-test-selection-v1", *manifest_snapshot, profile, platform, target, *context) : std::string{};
+                    std::map<std::string,bool> verdicts;
+                    // The generated private runner emits the completion code
+                    // only after every selected call returns, in a closed
+                    // proof domain incapable of terminating the process or
+                    // emitting an independent result. Never parse PASS text.
+                    const auto expected_receipt = std::string(test_selection_receipt_header) + selection_mask + test_selection_receipt_footer;
+                    const auto actual_receipt = read_disk(selection_receipt.path, expected_receipt.size());
+                    const bool completed = code == test_selection_completed && actual_receipt && *actual_receipt == expected_receipt;
+                    if (completed) for (const auto& id : selection_plan->run) verdicts.emplace(id,true);
+                    const auto recorded = launched && test_verdict_caches[target].record(
+                        *selection_plan, *launched, fingerprint, verdicts, completed);
+                    if (recorded) {
+                        sealed_completion = true;
+                        for (const auto& name : reused_names) std::cout << "REUSED " << name << '\n';
+                        code = 0;
+                    } else {
+                        test_verdict_caches.erase(target);
+                        reused_names.clear();
+                        if (code == 0 || code == test_selection_completed) code = 2;
+                        std::cerr << "[crucible] Selective test completion could not be established\n";
+                    }
+                }
+                if (check_run) runtime_verdicts.insert_or_assign(target, RuntimeVerdict{
+                    check_revision, profile, platform, code == 0,
+                    sealed_completion ? std::optional<usize>(executed_tests) : std::nullopt, reused_names.size()});
                 if (!run_lease.empty()) publications.release(run_lease);
                 terminal.resume();
                 std::cout << "\n\n----------------------------------------\n[crucible] Process exited with code " << code << "\n";
@@ -917,6 +1059,8 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                 std::cout << '\n';
             } catch (const std::exception& e) {
                 finish();
+                if (check_run) { runtime_verdicts.erase(target); test_verdict_caches.erase(target); }
+                if (!run_lease.empty()) publications.release(run_lease);
                 terminal.resume();
                 std::cerr << "\n[crucible] " << e.what() << '\n';
             }

@@ -94,7 +94,8 @@ int print(const Message& reply, bool detailed) {
     std::cout<<std::flush;
     return static_cast<int>(number(f[0]));
 }
-static int execute_with_mode(const std::filesystem::path& path, bool tests, const std::function<void()>& started
+static int execute_with_mode(const std::filesystem::path& path, std::string_view test_selector, const std::function<void()>& started,
+    const std::filesystem::path& receipt
 #ifdef _WIN32
             , std::wstring_view arguments
 #endif
@@ -109,6 +110,8 @@ static int execute_with_mode(const std::filesystem::path& path, bool tests, cons
     const std::string_view selector = test_launch_environment;
     const std::wstring prefix(selector.begin(), selector.end());
     const auto assignment = prefix + L"=";
+    const std::string_view receipt_selector = test_selection_receipt_environment;
+    const auto receipt_assignment = std::wstring(receipt_selector.begin(), receipt_selector.end()) + L"=";
     struct Environment {
         wchar_t* data = GetEnvironmentStringsW();
         ~Environment() { if (data) FreeEnvironmentStringsW(data); }
@@ -116,8 +119,10 @@ static int execute_with_mode(const std::filesystem::path& path, bool tests, cons
     if (!environment.data) throw std::runtime_error("could not read child environment");
     std::vector<std::wstring> entries;
     for (const wchar_t* item = environment.data; *item; item += std::wcslen(item) + 1)
-        if (_wcsnicmp(item, assignment.c_str(), assignment.size()) != 0) entries.emplace_back(item);
-    if (tests) entries.push_back(assignment + L"1");
+        if (_wcsnicmp(item, assignment.c_str(), assignment.size()) != 0 &&
+            _wcsnicmp(item, receipt_assignment.c_str(), receipt_assignment.size()) != 0) entries.emplace_back(item);
+    if (!test_selector.empty()) entries.push_back(assignment + std::wstring(test_selector.begin(), test_selector.end()));
+    if (!receipt.empty()) entries.push_back(receipt_assignment + receipt.wstring());
     std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) { return _wcsicmp(a.c_str(), b.c_str()) < 0; });
     std::wstring child_environment;
     for (const auto& item : entries) { child_environment += item; child_environment += L'\0'; }
@@ -138,10 +143,13 @@ static int execute_with_mode(const std::filesystem::path& path, bool tests, cons
     pid_t pid{};
     auto str = path.string(); char* args[] = {str.data(), nullptr};
     const std::string assignment = std::string(test_launch_environment) + "=";
+    const std::string receipt_assignment = std::string(test_selection_receipt_environment) + "=";
     std::vector<std::string> entries;
     for (char** item = environ; *item; ++item)
-        if (!std::string_view(*item).starts_with(assignment)) entries.emplace_back(*item);
-    if (tests) entries.push_back(assignment + "1");
+        if (!std::string_view(*item).starts_with(assignment) &&
+            !std::string_view(*item).starts_with(receipt_assignment)) entries.emplace_back(*item);
+    if (!test_selector.empty()) entries.push_back(assignment + std::string(test_selector));
+    if (!receipt.empty()) entries.push_back(receipt_assignment + receipt.string());
     std::vector<char*> child_environment;
     for (auto& item : entries) child_environment.push_back(item.data());
     child_environment.push_back(nullptr);
@@ -158,7 +166,7 @@ int execute(const std::filesystem::path& path
             , std::wstring_view arguments
 #endif
 ) {
-    return execute_with_mode(path, false, {}
+    return execute_with_mode(path, {}, {}, {}
 #ifdef _WIN32
         , arguments
 #endif
@@ -166,7 +174,67 @@ int execute(const std::filesystem::path& path
 }
 
 int execute_tests(const std::filesystem::path& path, const std::function<void()>& started) {
-    return execute_with_mode(path, true, started
+    return execute_with_mode(path, "1", started, {}
+#ifdef _WIN32
+        , {}
+#endif
+    );
+}
+
+std::optional<std::string> test_selection_context() {
+    // Bind checks to the exact inherited execution context. Known native
+    // loader interposition mechanisms are not independently certified.
+    // The test runner strips CRUCIBLE_CHECK from the child, then inserts its
+    // own protocol value; exclude the incoming value from this fingerprint.
+    const auto cwd = path_text(std::filesystem::current_path());
+    auto context = std::to_string(cwd.size()) + ":" + cwd;
+#ifdef _WIN32
+    auto* environment = GetEnvironmentStringsW();
+    if (!environment) return {};
+    struct Cleanup { wchar_t* entries; ~Cleanup() { FreeEnvironmentStringsW(entries); } } cleanup{environment};
+    std::vector<std::wstring> entries;
+    const std::string_view selector = test_launch_environment;
+    const auto assignment = std::wstring(selector.begin(), selector.end()) + L"=";
+    const std::string_view receipt_selector = test_selection_receipt_environment;
+    const auto receipt_assignment = std::wstring(receipt_selector.begin(), receipt_selector.end()) + L"=";
+    for (const wchar_t* item = environment; *item; item += std::wcslen(item) + 1) {
+        if (_wcsnicmp(item, assignment.c_str(), assignment.size()) == 0 ||
+            _wcsnicmp(item, receipt_assignment.c_str(), receipt_assignment.size()) == 0) continue;
+        if (_wcsnicmp(item, L"__COMPAT_LAYER=", 15) == 0) return {};
+        entries.emplace_back(item);
+    }
+    std::sort(entries.begin(), entries.end());
+    for (const auto& entry : entries) {
+        const auto size = entry.size() * sizeof(wchar_t);
+        context += std::to_string(size) + ":";
+        context.append(reinterpret_cast<const char*>(entry.data()), size);
+    }
+#else
+    std::vector<std::string> entries;
+    const auto assignment = std::string(test_launch_environment) + "=";
+    const auto receipt_assignment = std::string(test_selection_receipt_environment) + "=";
+    for (char** item = environ; *item; ++item) {
+        const std::string_view entry(*item);
+        if (entry.starts_with(assignment) || entry.starts_with(receipt_assignment)) continue;
+        if (entry.starts_with("LD_") || entry.starts_with("DYLD_") || entry.starts_with("GLIBC_TUNABLES=")) return {};
+        entries.emplace_back(entry);
+    }
+    std::sort(entries.begin(), entries.end());
+    for (const auto& entry : entries) {
+        context += std::to_string(entry.size()) + ":";
+        context += entry;
+    }
+#endif
+    return context;
+}
+
+int execute_test_selection(const std::filesystem::path& path, std::string_view mask,
+    const std::filesystem::path& receipt, const std::function<void()>& started) {
+    if (mask.empty() || mask.size() > max_selective_tests ||
+        !std::all_of(mask.begin(), mask.end(), [](char bit) { return bit == '0' || bit == '1'; }) ||
+        !test_selection_context() || !receipt.is_absolute() || std::filesystem::exists(receipt))
+        throw std::runtime_error("invalid proof-closed test selection");
+    return execute_with_mode(path, std::string(1, test_selection_prefix) + std::string(mask), started, receipt
 #ifdef _WIN32
         , {}
 #endif
@@ -180,12 +248,12 @@ int library_test_child(const std::filesystem::path& path) {
         return 2;
     }
 #ifdef _WIN32
-    if (_putenv_s(test_launch_environment, "") != 0) { std::cerr << "could not clear test launch selector\n"; return 2; }
+    if (_putenv_s(test_launch_environment, "") != 0 || _putenv_s(test_selection_receipt_environment, "") != 0) { std::cerr << "could not clear test launch selector\n"; return 2; }
     auto module = LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
     if (!module) { std::cerr << "could not load test library: " << GetLastError() << '\n'; return 2; }
     auto entry = reinterpret_cast<int(*)()>(GetProcAddress(module, library_test_entry));
 #else
-    if (unsetenv(test_launch_environment) != 0) { std::cerr << "could not clear test launch selector\n"; return 2; }
+    if (unsetenv(test_launch_environment) != 0 || unsetenv(test_selection_receipt_environment) != 0) { std::cerr << "could not clear test launch selector\n"; return 2; }
     auto module = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!module) { std::cerr << "could not load test library: " << dlerror() << '\n'; return 2; }
     auto entry = reinterpret_cast<int(*)()>(dlsym(module, library_test_entry));
