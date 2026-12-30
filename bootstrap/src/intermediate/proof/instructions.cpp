@@ -105,66 +105,10 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
         out.address={AddressKind::Region,id,{0,0}};
         put(state.remember(out)); return;
     }
-    case I::Kind::Load: {
-        const auto pointer=arg(0);
-        if (pointer.address.kind==AddressKind::Region) thread_access(state,pointer.address.region,false,ins.span);
-        if (pointer.address.sum_member) {
-            auto& storage=state.regions.at(pointer.address.region);
-            if (storage.alive!=Liveness::Live || pointer.address.sum_generation!=storage.sum_generation ||
-                !storage.cells.contains(0) || !storage.cells.at(0).value.alternative)
-                fail(ins.span,"tagged-union member pointer has an invalidated lifetime");
-            const auto& sum=storage.cells.at(0).value;
-            if (*pointer.address.sum_member==0) {
-                if (builtin(ins.type)!=K::kw_u32 && builtin(ins.type)!=K::kw_i32)
-                    fail(ins.span,"tag access requires its actual tag type");
-                out.range=Interval::constant(static_cast<i64>(*sum.alternative));
-                put(state.remember(out)); return;
-            }
-            if (*pointer.address.sum_member!=*sum.alternative+1 || !sum.payload ||
-                !same_object_type(sum.payload->type,ins.type))
-                fail(ins.span,"tagged-union member pointer does not designate the active payload");
-            put(*sum.payload);return;
-        }
-        const auto* cls=program.find(ins.type.class_type);
-        if (!ins.type.pointer_depth && cls && cls->result_type) {
-            if (pointer.address.kind!=AddressKind::Region || !pointer.address.offset.exact() ||
-                pointer.address.offset.low!=0) fail(ins.span,"tagged result load requires intact local storage");
-            auto& region=state.regions.at(pointer.address.region);
-            if (region.kind!=RegionKind::Stack || region.alive!=Liveness::Live ||
-                !same_object_type(region.object_type,ins.type) || !region.cells.contains(0))
-                fail(ins.span,"tagged result has no live initialized alternative");
-            put(region.cells.at(0).value); return;
-        }
-        put(load(state,pointer,ins.type,ins.span)); return;
-    }
-    case I::Kind::Store: {
-        const auto pointer=arg(0), value=arg(1);
-        if (pointer.address.kind==AddressKind::Region) thread_access(state,pointer.address.region,true,ins.span);
-        if (pointer.address.sum_member) {
-            auto& storage=state.regions.at(pointer.address.region);
-            if (storage.alive!=Liveness::Live || pointer.address.sum_generation!=storage.sum_generation ||
-                !storage.cells.contains(0)) fail(ins.span,"store through invalidated tagged-union member");
-            auto& sum=storage.cells.at(0).value;
-            if (!sum.alternative || *pointer.address.sum_member!=*sum.alternative+1 || !sum.payload ||
-                !same_object_type(sum.payload->type,ins.type))
-                fail(ins.span,"store requires the active tagged-union payload");
-            sum.payload=std::make_shared<Value>(value);
-            return;
-        }
-        const auto* cls=program.find(ins.type.class_type);
-        if (!ins.type.pointer_depth && cls && cls->result_type) {
-            if (pointer.address.kind!=AddressKind::Region || !pointer.address.offset.exact() ||
-                pointer.address.offset.low!=0 || !value.alternative)
-                fail(ins.span,"tagged result store requires an established alternative and local storage");
-            auto& region=state.regions.at(pointer.address.region);
-            if (region.kind!=RegionKind::Stack || region.alive!=Liveness::Live ||
-                !same_object_type(region.object_type,ins.type))
-                fail(ins.span,"tagged result store has no live designated object");
-            ++region.sum_generation;
-            region.cells.insert_or_assign(0,Cell{ins.type,value}); return;
-        }
-        store(state,pointer,value,ins.type,ins.span); return;
-    }
+    case I::Kind::Load:
+        put(load(state,arg(0),ins.type,ins.span)); return;
+    case I::Kind::Store:
+        store(state,arg(0),arg(1),ins.type,ins.span); return;
     case I::Kind::Binary: put(binary(state,ins,arg(0),arg(1))); return;
     case I::Kind::Conversion: put(convert(state,ins,arg(0))); return;
     case I::Kind::PointerOffset: put(offset(state,ins,arg(0),arg(1))); return;
@@ -172,12 +116,9 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
         const auto* cls=program.find(ins.operand_type.class_type);
         if (cls && cls->result_type) {
             auto pointer=arg(0);
-            if (pointer.address.kind!=AddressKind::Region || pointer.address.sum_member ||
-                !pointer.address.offset.exact() || pointer.address.offset.low!=0)
-                fail(ins.span,"tagged-union field requires its live parent");
+            access(state,pointer,ins.operand_type,false,ins.span);
             const auto& storage=state.regions.at(pointer.address.region);
-            if (storage.kind!=RegionKind::Stack || storage.alive!=Liveness::Live ||
-                !same_object_type(storage.object_type,ins.operand_type) || !storage.cells.contains(0))
+            if (!storage.cells.contains(0))
                 fail(ins.span,"tagged-union field requires initialized parent storage");
             const auto& sum=storage.cells.at(0).value;
             if (!sum.alternative || (ins.field_index && ins.field_index!=*sum.alternative+1))
@@ -350,7 +291,9 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
         }
         if (it==state.global_slots.end()) {
             const auto type=program.globals[slot];
-            if (!same_object_type(type,ins.operand_type) || (!scalar(type) && !record(type) && !size(type) && !structured_array(type)))
+            const auto* cls=program.find(type.class_type);
+            const bool sum=cls && !type.pointer_depth && cls->result_type && !cls->failure_transport;
+            if (!same_object_type(type,ins.operand_type) || (!scalar(type) && !record(type) && !sum && !size(type) && !structured_array(type)))
                 fail(ins.span,"program storage type lacks a supported lifetime model");
             const auto id=state.fresh();
             Region region;region.kind=RegionKind::Global;region.alive=Liveness::Live;
