@@ -104,6 +104,9 @@ manifest.write_text(base + f"""output-directory: {scalar(output / "build")}
   std:
     type: static
     entry: {scalar(repo / "libs/std/main.cb")}
+  test:
+    type: interface
+    entry: {scalar(repo / "libs/test/main.cb")}
   crucible:
     type: executable
     entry: {scalar(repo / "src/object_main.cb")}

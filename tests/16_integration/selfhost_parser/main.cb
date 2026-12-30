@@ -1,4 +1,5 @@
 include <std>;
+include <test>;
 include "../../../src/frontend/shared/identifier.cb";
 include "../../../src/frontend/shared/token.cb";
 include "../../../src/frontend/lexer/operator_trie.cb";
@@ -14,6 +15,7 @@ include "../../../src/frontend/parser/main.cb";
 include "../../../src/driver/source.cb";
 
 import <std>;
+import <test>;
 import "frontend/shared/token.cb";
 import "frontend/parser/syntax.cb";
 import "frontend/parser/main.cb";
@@ -89,40 +91,32 @@ fn well_formed(frontend::parsed_source& tree) -> bool {
     return true;
 }
 
-class parser_test_failure {}
-
 #["test"]
-fn ordinary_tree() -> void ! parser_test_failure {
+fn ordinary_tree() -> void ! assert_failure {
     std::string source = read_source("fixtures/ordinary.cb") ?? {
         case std::string value: yield $value;
-        default: raise parser_test_failure();
+        default: raise assert_failure();
     };
     frontend::parsed_source tree = frontend::parse(source) ?? {
         case frontend::parsed_source result: yield $result;
-        default: raise parser_test_failure();
+        default: raise assert_failure();
     };
     discard $source;
     frontend::parsed_source moved = $tree;
-    if (!well_formed(moved)) {
-        raise parser_test_failure();
-    }
+    exec assert(well_formed(moved));
     node_id root = moved.root();
     node_id registration = child(moved, root, 0);
     node_id imported = child(moved, root, 1);
     node_id space = child(moved, root, 2);
     node_id entry = child(moved, root, 3);
-    if (!is_kind(moved, registration, frontend::syntax_kind::source_registration)
-        || !is_kind(moved, imported, frontend::syntax_kind::symbol_import)
-        || !is_kind(moved, space, frontend::syntax_kind::namespace_declaration)
-        || !is_kind(moved, entry, frontend::syntax_kind::function)) {
-        raise parser_test_failure();
-    }
+    exec assert(is_kind(moved, registration, frontend::syntax_kind::source_registration)
+        && is_kind(moved, imported, frontend::syntax_kind::symbol_import)
+        && is_kind(moved, space, frontend::syntax_kind::namespace_declaration)
+        && is_kind(moved, entry, frontend::syntax_kind::function));
     node_id function_name = child(moved, entry, 0);
     node_id name_part = child(moved, function_name, 0);
     usize name_token = moved.data()[name_part.value() - 1].payload;
-    if (!moved.spelling(moved.token_data()[name_token - 1].symbol).equals("main")) {
-        raise parser_test_failure();
-    }
+    exec assert(moved.spelling(moved.token_data()[name_token - 1].symbol).equals("main"));
 
     node_id body = child(moved, entry, 3);
     node_id variable = child(moved, body, 0);
@@ -130,12 +124,10 @@ fn ordinary_tree() -> void ! parser_test_failure {
     node_id call = child(moved, plus, 0);
     node_id product = child(moved, plus, 1);
     node_id group = child(moved, product, 1);
-    if (!operation(moved, plus, frontend::token_kind::punc_plus)
-        || !is_kind(moved, call, frontend::syntax_kind::call)
-        || !operation(moved, product, frontend::token_kind::punc_star)
-        || !is_kind(moved, group, frontend::syntax_kind::group)) {
-        raise parser_test_failure();
-    }
+    exec assert(operation(moved, plus, frontend::token_kind::punc_plus)
+        && is_kind(moved, call, frontend::syntax_kind::call)
+        && operation(moved, product, frontend::token_kind::punc_star)
+        && is_kind(moved, group, frontend::syntax_kind::group));
     node_id branch = child(moved, body, 2);
     node_id alternative = child(moved, branch, 2);
     node_id then_body = child(moved, branch, 1);
@@ -143,15 +135,13 @@ fn ordinary_tree() -> void ! parser_test_failure {
     node_id nested = child(moved, body, 4);
     node_id empty = child(moved, body, 5);
     node_id returned = child(moved, body, 6);
-    if (!(is_kind(moved, branch, frontend::syntax_kind::conditional_statement)
+    exec assert(is_kind(moved, branch, frontend::syntax_kind::conditional_statement)
         && is_kind(moved, then_body, frontend::syntax_kind::block)
         && is_kind(moved, alternative, frontend::syntax_kind::conditional_statement)
         && is_kind(moved, loop, frontend::syntax_kind::while_statement)
         && is_kind(moved, nested, frontend::syntax_kind::block)
         && is_kind(moved, empty, frontend::syntax_kind::empty_statement)
-        && is_kind(moved, returned, frontend::syntax_kind::return_statement))) {
-        raise parser_test_failure();
-    }
+        && is_kind(moved, returned, frontend::syntax_kind::return_statement));
     return;
 }
 
@@ -177,57 +167,43 @@ fn omitted(std::string_view source, frontend::token_kind actual) -> bool {
 }
 
 #["test"]
-fn diagnostic_distinctions() -> void ! parser_test_failure {
-    if (!expected_error("fn f() { return 1 }", frontend::parse_error_kind::unexpected_token,
-        frontend::token_kind::punc_rbrace, frontend::token_kind::punc_semicolon)) {
-        raise parser_test_failure();
-    }
-    if (!expected_error("fn f() { return;", frontend::parse_error_kind::unexpected_eof,
-        frontend::token_kind::end_of_file, frontend::token_kind::punc_rbrace)) {
-        raise parser_test_failure();
-    }
-    if (!expected_error("fn f() { discard a < b < c; }", frontend::parse_error_kind::unexpected_token,
-        frontend::token_kind::punc_lchevron, frontend::token_kind::punc_semicolon)) {
-        raise parser_test_failure();
-    }
-    if (!expected_error("fn f() { while (true)", frontend::parse_error_kind::unexpected_eof,
+fn diagnostic_distinctions() -> void ! assert_failure {
+    exec assert(expected_error("fn f() { return 1 }", frontend::parse_error_kind::unexpected_token,
+        frontend::token_kind::punc_rbrace, frontend::token_kind::punc_semicolon));
+    exec assert(expected_error("fn f() { return;", frontend::parse_error_kind::unexpected_eof,
+        frontend::token_kind::end_of_file, frontend::token_kind::punc_rbrace));
+    exec assert(expected_error("fn f() { discard a < b < c; }", frontend::parse_error_kind::unexpected_token,
+        frontend::token_kind::punc_lchevron, frontend::token_kind::punc_semicolon));
+    exec assert(expected_error("fn f() { while (true)", frontend::parse_error_kind::unexpected_eof,
             frontend::token_kind::end_of_file, frontend::token_kind::punc_lbrace)
-        || !expected_error("fn f() { while (true) }", frontend::parse_error_kind::unexpected_token,
-            frontend::token_kind::punc_rbrace, frontend::token_kind::punc_lbrace)) {
-        raise parser_test_failure();
-    }
-    if (!omitted("class Marker {}", frontend::token_kind::kw_class)
-        || !omitted("template<typename value_t> fn f(value_t x) {}", frontend::token_kind::kw_template)
-        || !omitted("fn f() { return value ?? i32; }", frontend::token_kind::punc_questionquestion)
-        || !omitted("fn f() { return a ? b : c; }", frontend::token_kind::punc_question)
-        || !omitted("fn f() { guard() {} }", frontend::token_kind::punc_lbrace)
-        || !omitted("fn f() { T value; }", frontend::token_kind::identifier)) {
-        raise parser_test_failure();
-    }
+        && expected_error("fn f() { while (true) }", frontend::parse_error_kind::unexpected_token,
+            frontend::token_kind::punc_rbrace, frontend::token_kind::punc_lbrace));
+    exec assert(omitted("class Marker {}", frontend::token_kind::kw_class)
+        && omitted("template<typename value_t> fn f(value_t x) {}", frontend::token_kind::kw_template)
+        && omitted("fn f() { return value ?? i32; }", frontend::token_kind::punc_questionquestion)
+        && omitted("fn f() { return a ? b : c; }", frontend::token_kind::punc_question)
+        && omitted("fn f() { guard() {} }", frontend::token_kind::punc_lbrace)
+        && omitted("fn f() { T value; }", frontend::token_kind::identifier));
     frontend::parse(std::string_view(" \r\n\0", 4)) ?? {
         case frontend::parse_error failure:
-            if (!(failure.reason == frontend::parse_error_kind::lexical
-                && failure.extent.offset == 3 && failure.extent.length == 1)) {
-                raise parser_test_failure();
-            }
+            exec assert(failure.reason == frontend::parse_error_kind::lexical
+                && failure.extent.offset == 3 && failure.extent.length == 1);
             return;
-        default: raise parser_test_failure();
+        default: raise assert_failure();
     };
 }
 
 #["test"]
-fn mandatory_branches() -> void ! parser_test_failure {
-    if (!(expected_error("fn f() { if (true) return; }", frontend::parse_error_kind::unexpected_token,
+fn mandatory_branches() -> void ! assert_failure {
+    exec assert(expected_error("fn f() { if (true) return; }", frontend::parse_error_kind::unexpected_token,
             frontend::token_kind::kw_return, frontend::token_kind::punc_lbrace)
         && expected_error("fn f() { if (true) {} else return; }", frontend::parse_error_kind::unexpected_token,
             frontend::token_kind::kw_return, frontend::token_kind::punc_lbrace)
         && expected_error("fn f() { while (true) ; }", frontend::parse_error_kind::unexpected_token,
-            frontend::token_kind::punc_semicolon, frontend::token_kind::punc_lbrace))) {
-        raise parser_test_failure();
-    }
+            frontend::token_kind::punc_semicolon, frontend::token_kind::punc_lbrace));
     frontend::parse("fn f() { if (false) {} else if (false) {} else while (false) {} }") ?? {
         case frontend::parsed_source tree: return;
-        default: raise parser_test_failure();
+        default: raise assert_failure();
     };
 }
 
@@ -259,91 +235,79 @@ fn fixture_error(
 }
 
 #["test"]
-fn fixture_parity() -> void ! parser_test_failure {
-    if (!fixture_error("fixtures/missing_semicolon.cb", "}", frontend::token_kind::punc_rbrace,
+fn fixture_parity() -> void ! assert_failure {
+    exec assert(fixture_error("fixtures/missing_semicolon.cb", "}", frontend::token_kind::punc_rbrace,
             frontend::token_kind::punc_semicolon, 1)
-        || !fixture_error("fixtures/relational_chain.cb", "< 3", frontend::token_kind::punc_lchevron,
+        && fixture_error("fixtures/relational_chain.cb", "< 3", frontend::token_kind::punc_lchevron,
             frontend::token_kind::punc_semicolon, 1)
-        || !fixture_error("fixtures/bare_branch.cb", "return 0", frontend::token_kind::kw_return,
-            frontend::token_kind::punc_lbrace, 6)) {
-        raise parser_test_failure();
-    }
+        && fixture_error("fixtures/bare_branch.cb", "return 0", frontend::token_kind::kw_return,
+            frontend::token_kind::punc_lbrace, 6));
     std::string source = read_source("fixtures/omitted_feature.cb") ?? {
         case std::string value: yield $value;
-        default: raise parser_test_failure();
+        default: raise assert_failure();
     };
     frontend::parse(source) ?? {
         case frontend::unsupported_syntax result:
-            if (!(result.actual == frontend::token_kind::kw_class
-                && result.extent.offset == 0 && result.extent.length == 5)) {
-                raise parser_test_failure();
-            }
+            exec assert(result.actual == frontend::token_kind::kw_class
+                && result.extent.offset == 0 && result.extent.length == 5);
             return;
-        default: raise parser_test_failure();
+        default: raise assert_failure();
     };
 }
 
 #["test"]
-fn offsets_and_precedence() -> void ! parser_test_failure {
+fn offsets_and_precedence() -> void ! assert_failure {
     std::string_view source("// ä\r\nfn f() { a = b = 1 + 2 * 3; }");
     frontend::parsed_source tree = frontend::parse(source) ?? {
         case frontend::parsed_source result: yield $result;
-        default: raise parser_test_failure();
+        default: raise assert_failure();
     };
     node_id root = tree.root();
     node_id function = child(tree, root, 0);
-    frontend::source_extent extent = tree.extent(function) ?? { case frontend::source_extent value: yield $value; default: raise parser_test_failure(); };
-    if (extent.offset != 7 || extent.offset + extent.length != source.size() || !well_formed(tree)) {
-        raise parser_test_failure();
-    }
+    frontend::source_extent extent = tree.extent(function) ?? { case frontend::source_extent value: yield $value; default: raise assert_failure(); };
+    exec assert(extent.offset == 7 && extent.offset + extent.length == source.size() && well_formed(tree));
     node_id block = child(tree, function, 2);
     node_id statement = child(tree, block, 0);
     node_id expression = child(tree, statement, 0);
     node_id right = child(tree, expression, 1);
     node_id addition = child(tree, right, 1);
     node_id product = child(tree, addition, 1);
-    if (!(operation(tree, expression, frontend::token_kind::punc_equal)
+    exec assert(operation(tree, expression, frontend::token_kind::punc_equal)
         && operation(tree, right, frontend::token_kind::punc_equal)
         && operation(tree, addition, frontend::token_kind::punc_plus)
-        && operation(tree, product, frontend::token_kind::punc_star))) {
-        raise parser_test_failure();
-    }
+        && operation(tree, product, frontend::token_kind::punc_star));
     return;
 }
 
 #["test"]
-fn bounded_growth() -> void ! parser_test_failure {
+fn bounded_growth() -> void ! assert_failure {
     std::string flat;
-    @flat.append("fn f() {") ?? { case void: yield; default: raise parser_test_failure(); };
+    @flat.append("fn f() {") ?? { case void: yield; default: raise assert_failure(); };
     for (usize i = 0; i < 400; ++i) {
-        @flat.append(";") ?? { case void: yield; default: raise parser_test_failure(); };
+        @flat.append(";") ?? { case void: yield; default: raise assert_failure(); };
     }
-    @flat.append("}") ?? { case void: yield; default: raise parser_test_failure(); };
+    @flat.append("}") ?? { case void: yield; default: raise assert_failure(); };
     frontend::parsed_source tree = frontend::parse(flat) ?? {
         case frontend::parsed_source value: yield $value;
-        default: raise parser_test_failure();
+        default: raise assert_failure();
     };
-    if (tree.size() < 400 || !well_formed(tree)) {
-        raise parser_test_failure();
-    }
+    exec assert(tree.size() >= 400 && well_formed(tree));
 
     std::string deep;
-    @deep.append("fn f() { return ") ?? { case void: yield; default: raise parser_test_failure(); };
+    @deep.append("fn f() { return ") ?? { case void: yield; default: raise assert_failure(); };
     for (usize i = 0; i < 200; ++i) {
-        @deep.append("(") ?? { case void: yield; default: raise parser_test_failure(); };
+        @deep.append("(") ?? { case void: yield; default: raise assert_failure(); };
     }
-    @deep.append("1") ?? { case void: yield; default: raise parser_test_failure(); };
+    @deep.append("1") ?? { case void: yield; default: raise assert_failure(); };
     for (usize i = 0; i < 200; ++i) {
-        @deep.append(")") ?? { case void: yield; default: raise parser_test_failure(); };
+        @deep.append(")") ?? { case void: yield; default: raise assert_failure(); };
     }
-    @deep.append("; }") ?? { case void: yield; default: raise parser_test_failure(); };
+    @deep.append("; }") ?? { case void: yield; default: raise assert_failure(); };
     frontend::parse(deep) ?? {
         case frontend::parse_error failure:
-            if (!(failure.reason == frontend::parse_error_kind::nesting_limit)) {
-                raise parser_test_failure();
-            }
+            exec assert(failure.reason == frontend::parse_error_kind::nesting_limit);
             return;
-        default: raise parser_test_failure();
+        default: raise assert_failure();
     };
 }
 
@@ -389,18 +353,16 @@ fn operand(
 }
 
 #["test"]
-fn postfix_shapes() -> void ! parser_test_failure {
+fn postfix_shapes() -> void ! assert_failure {
     std::string source = read_source("fixtures/postfix_shapes.cb") ?? {
         case std::string value: yield $value;
-        default: raise parser_test_failure();
+        default: raise assert_failure();
     };
     frontend::parsed_source tree = frontend::parse(source) ?? {
         case frontend::parsed_source result: yield $result;
-        default: raise parser_test_failure();
+        default: raise assert_failure();
     };
-    if (!well_formed(tree)) {
-        raise parser_test_failure();
-    }
+    exec assert(well_formed(tree));
     node_id root = tree.root();
     node_id function = child(tree, root, 0);
     node_id block = child(tree, function, 2);
@@ -412,16 +374,14 @@ fn postfix_shapes() -> void ! parser_test_failure {
     node_id bar = child(tree, first, 0);
     node_id bar_access = child(tree, bar, 0);
     node_id owner = child(tree, bar_access, 0);
-    if (!is_kind(tree, chain, frontend::syntax_kind::call)
-        || !payload(tree, baz, frontend::syntax_kind::member_access, frontend::token_kind::punc_dot)
-        || !payload(tree, first, frontend::syntax_kind::marked_call, frontend::token_kind::punc_at)
-        || !is_kind(tree, bar, frontend::syntax_kind::call)
-        || !payload(tree, bar_access, frontend::syntax_kind::member_access, frontend::token_kind::punc_dot)
-        || !is_kind(tree, owner, frontend::syntax_kind::qualified_name)
-        || !extent_is(tree, first, source, "@foo.bar()")
-        || !extent_is(tree, chain, source, "@foo.bar().baz()")) {
-        raise parser_test_failure();
-    }
+    exec assert(is_kind(tree, chain, frontend::syntax_kind::call)
+        && payload(tree, baz, frontend::syntax_kind::member_access, frontend::token_kind::punc_dot)
+        && payload(tree, first, frontend::syntax_kind::marked_call, frontend::token_kind::punc_at)
+        && is_kind(tree, bar, frontend::syntax_kind::call)
+        && payload(tree, bar_access, frontend::syntax_kind::member_access, frontend::token_kind::punc_dot)
+        && is_kind(tree, owner, frontend::syntax_kind::qualified_name)
+        && extent_is(tree, first, source, "@foo.bar()")
+        && extent_is(tree, chain, source, "@foo.bar().baz()"));
 
     node_id update = operand(tree, block, 1);
     node_id update_call = child(tree, update, 0);
@@ -429,36 +389,30 @@ fn postfix_shapes() -> void ! parser_test_failure {
     node_id indexed = child(tree, update_access, 0);
     node_id item = child(tree, indexed, 0);
     node_id index = child(tree, indexed, 1);
-    if (!payload(tree, update, frontend::syntax_kind::marked_call, frontend::token_kind::punc_at)
-        || !is_kind(tree, update_call, frontend::syntax_kind::call)
-        || !payload(tree, indexed, frontend::syntax_kind::subscript, frontend::token_kind::punc_lbracket)
-        || !is_kind(tree, item, frontend::syntax_kind::qualified_name)
-        || !is_kind(tree, index, frontend::syntax_kind::qualified_name)) {
-        raise parser_test_failure();
-    }
+    exec assert(payload(tree, update, frontend::syntax_kind::marked_call, frontend::token_kind::punc_at)
+        && is_kind(tree, update_call, frontend::syntax_kind::call)
+        && payload(tree, indexed, frontend::syntax_kind::subscript, frontend::token_kind::punc_lbracket)
+        && is_kind(tree, item, frontend::syntax_kind::qualified_name)
+        && is_kind(tree, index, frontend::syntax_kind::qualified_name));
 
     node_id append = operand(tree, block, 2);
     node_id append_call = child(tree, append, 0);
     node_id arrow = child(tree, append_call, 0);
     node_id field = child(tree, arrow, 0);
     node_id self = child(tree, field, 0);
-    if (!payload(tree, append, frontend::syntax_kind::marked_call, frontend::token_kind::punc_at)
-        || !payload(tree, arrow, frontend::syntax_kind::member_access, frontend::token_kind::punc_arrow)
-        || !payload(tree, field, frontend::syntax_kind::member_access, frontend::token_kind::punc_dot)
-        || !payload(tree, self, frontend::syntax_kind::this_expression, frontend::token_kind::kw_this)) {
-        raise parser_test_failure();
-    }
+    exec assert(payload(tree, append, frontend::syntax_kind::marked_call, frontend::token_kind::punc_at)
+        && payload(tree, arrow, frontend::syntax_kind::member_access, frontend::token_kind::punc_arrow)
+        && payload(tree, field, frontend::syntax_kind::member_access, frontend::token_kind::punc_dot)
+        && payload(tree, self, frontend::syntax_kind::this_expression, frontend::token_kind::kw_this));
 
     node_id subscript = operand(tree, block, 3);
     node_id source_call = child(tree, subscript, 0);
     node_id position = child(tree, subscript, 1);
     node_id position_self = child(tree, position, 0);
-    if (!payload(tree, subscript, frontend::syntax_kind::subscript, frontend::token_kind::punc_lbracket)
-        || !is_kind(tree, source_call, frontend::syntax_kind::call)
-        || !payload(tree, position, frontend::syntax_kind::member_access, frontend::token_kind::punc_dot)
-        || !payload(tree, position_self, frontend::syntax_kind::this_expression, frontend::token_kind::kw_this)) {
-        raise parser_test_failure();
-    }
+    exec assert(payload(tree, subscript, frontend::syntax_kind::subscript, frontend::token_kind::punc_lbracket)
+        && is_kind(tree, source_call, frontend::syntax_kind::call)
+        && payload(tree, position, frontend::syntax_kind::member_access, frontend::token_kind::punc_dot)
+        && payload(tree, position_self, frontend::syntax_kind::this_expression, frontend::token_kind::kw_this));
 
     node_id modify = operand(tree, block, 4);
     node_id argument = child(tree, modify, 1);
@@ -471,19 +425,17 @@ fn postfix_shapes() -> void ! parser_test_failure {
     node_id addressed = child(tree, address, 0);
     node_id increment = operand(tree, block, 9);
     node_id incremented = child(tree, increment, 0);
-    if (!is_kind(tree, modify, frontend::syntax_kind::call)
-        || !payload(tree, argument, frontend::syntax_kind::prefix, frontend::token_kind::punc_at)
-        || !payload(tree, grouped, frontend::syntax_kind::prefix, frontend::token_kind::punc_at)
-        || !is_kind(tree, group, frontend::syntax_kind::group)
-        || !payload(tree, relocation, frontend::syntax_kind::prefix, frontend::token_kind::punc_dollar)
-        || !payload(tree, relocated, frontend::syntax_kind::member_access, frontend::token_kind::punc_dot)
-        || !payload(tree, dereference, frontend::syntax_kind::prefix, frontend::token_kind::punc_star)
-        || !payload(tree, address, frontend::syntax_kind::prefix, frontend::token_kind::punc_ampersand)
-        || !payload(tree, addressed, frontend::syntax_kind::subscript, frontend::token_kind::punc_lbracket)
-        || !payload(tree, increment, frontend::syntax_kind::postfix, frontend::token_kind::punc_plusplus)
-        || !payload(tree, incremented, frontend::syntax_kind::member_access, frontend::token_kind::punc_dot)) {
-        raise parser_test_failure();
-    }
+    exec assert(is_kind(tree, modify, frontend::syntax_kind::call)
+        && payload(tree, argument, frontend::syntax_kind::prefix, frontend::token_kind::punc_at)
+        && payload(tree, grouped, frontend::syntax_kind::prefix, frontend::token_kind::punc_at)
+        && is_kind(tree, group, frontend::syntax_kind::group)
+        && payload(tree, relocation, frontend::syntax_kind::prefix, frontend::token_kind::punc_dollar)
+        && payload(tree, relocated, frontend::syntax_kind::member_access, frontend::token_kind::punc_dot)
+        && payload(tree, dereference, frontend::syntax_kind::prefix, frontend::token_kind::punc_star)
+        && payload(tree, address, frontend::syntax_kind::prefix, frontend::token_kind::punc_ampersand)
+        && payload(tree, addressed, frontend::syntax_kind::subscript, frontend::token_kind::punc_lbracket)
+        && payload(tree, increment, frontend::syntax_kind::postfix, frontend::token_kind::punc_plusplus)
+        && payload(tree, incremented, frontend::syntax_kind::member_access, frontend::token_kind::punc_dot));
 
     node_id write = operand(tree, block, 10);
     node_id write_call = child(tree, write, 0);
@@ -498,7 +450,7 @@ fn postfix_shapes() -> void ! parser_test_failure {
     node_id pending_call = child(tree, pending, 0);
     node_id indirect = operand(tree, block, 14);
     node_id indirect_group = child(tree, indirect, 0);
-    if (!(payload(tree, write, frontend::syntax_kind::marked_call, frontend::token_kind::punc_at)
+    exec assert(payload(tree, write, frontend::syntax_kind::marked_call, frontend::token_kind::punc_at)
         && payload(tree, write_argument, frontend::syntax_kind::literal, frontend::token_kind::number_literal)
         && is_kind(tree, mixed, frontend::syntax_kind::call)
         && payload(tree, mixed_index, frontend::syntax_kind::subscript, frontend::token_kind::punc_lbracket)
@@ -508,101 +460,87 @@ fn postfix_shapes() -> void ! parser_test_failure {
         && is_kind(tree, pending_call, frontend::syntax_kind::call)
         && extent_is(tree, pending, source, "@make().field.update()")
         && is_kind(tree, indirect, frontend::syntax_kind::call)
-        && is_kind(tree, indirect_group, frontend::syntax_kind::group))) {
-        raise parser_test_failure();
-    }
+        && is_kind(tree, indirect_group, frontend::syntax_kind::group));
     return;
 }
 
 #["test"]
-fn postfix_native_slice() -> void ! parser_test_failure {
+fn postfix_native_slice() -> void ! assert_failure {
     std::string source = read_source("fixtures/postfix_native.cb") ?? {
         case std::string value: yield $value;
-        default: raise parser_test_failure();
+        default: raise assert_failure();
     };
     std::string_view view = source;
     // The first occurrence is in the introductory comment; select the
     // indented actual statement and parse the exact remainder inside a wrapper.
     usize offset = view.find("    i32 calls = 0;");
-    if (offset == usize::max) {
-        raise parser_test_failure();
-    }
+    exec assert(offset != usize::max);
     std::string snippet;
-    @snippet.append("fn inspect() {\n") ?? { case void: yield; default: raise parser_test_failure(); };
-    @snippet.append(view.data() + offset, view.size() - offset) ?? { case void: yield; default: raise parser_test_failure(); };
+    @snippet.append("fn inspect() {\n") ?? { case void: yield; default: raise assert_failure(); };
+    @snippet.append(view.data() + offset, view.size() - offset) ?? { case void: yield; default: raise assert_failure(); };
     frontend::parsed_source tree = frontend::parse(snippet) ?? {
         case frontend::parsed_source result: yield $result;
-        default: raise parser_test_failure();
+        default: raise assert_failure();
     };
-    if (!(well_formed(tree) && tree.size() > 40)) {
-        raise parser_test_failure();
-    }
+    exec assert(well_formed(tree) && tree.size() > 40);
     return;
 }
 
 #["test"]
-fn postfix_diagnostics() -> void ! parser_test_failure {
-    if (!fixture_error("fixtures/missing_member.cb", ";", frontend::token_kind::punc_semicolon,
+fn postfix_diagnostics() -> void ! assert_failure {
+    exec assert(fixture_error("fixtures/missing_member.cb", ";", frontend::token_kind::punc_semicolon,
             frontend::token_kind::identifier, 1)
-        || !fixture_error("fixtures/missing_subscript_end.cb", ";", frontend::token_kind::punc_semicolon,
+        && fixture_error("fixtures/missing_subscript_end.cb", ";", frontend::token_kind::punc_semicolon,
             frontend::token_kind::punc_rbracket, 1)
-        || !expected_error("fn f() { discard a->", frontend::parse_error_kind::unexpected_eof,
+        && expected_error("fn f() { discard a->", frontend::parse_error_kind::unexpected_eof,
             frontend::token_kind::end_of_file, frontend::token_kind::identifier)
-        || !omitted("fn f() { discard obj.Base::field; }", frontend::token_kind::punc_coloncolon)
-        || !omitted("fn f() { discard obj.operator+(); }", frontend::token_kind::kw_operator)
-        || !omitted("fn f() { discard obj.~Type(); }", frontend::token_kind::punc_tilde)
-        || !omitted("fn f() { discard obj.method<i32>(); }", frontend::token_kind::punc_lchevron)
-        || !omitted("fn f() { discard new Type() @ (ptr); }", frontend::token_kind::kw_new)
-        || !omitted("fn f() { discard (i32)value; }", frontend::token_kind::punc_lparen)
-        || !omitted("fn f() { discard call() ?? i32; }", frontend::token_kind::punc_questionquestion)
-        || !omitted("fn f() { discard obj.method()(); }", frontend::token_kind::punc_lparen)) {
-        raise parser_test_failure();
-    }
+        && omitted("fn f() { discard obj.Base::field; }", frontend::token_kind::punc_coloncolon)
+        && omitted("fn f() { discard obj.operator+(); }", frontend::token_kind::kw_operator)
+        && omitted("fn f() { discard obj.~Type(); }", frontend::token_kind::punc_tilde)
+        && omitted("fn f() { discard obj.method<i32>(); }", frontend::token_kind::punc_lchevron)
+        && omitted("fn f() { discard new Type() @ (ptr); }", frontend::token_kind::kw_new)
+        && omitted("fn f() { discard (i32)value; }", frontend::token_kind::punc_lparen)
+        && omitted("fn f() { discard call() ?? i32; }", frontend::token_kind::punc_questionquestion)
+        && omitted("fn f() { discard obj.method()(); }", frontend::token_kind::punc_lparen));
     std::string_view empty("fn f() { discard a[]; }");
     frontend::parse(empty) ?? {
         case frontend::parse_error failure:
-            if (!(failure.reason == frontend::parse_error_kind::unexpected_token
+            exec assert(failure.reason == frontend::parse_error_kind::unexpected_token
                 && failure.actual == frontend::token_kind::punc_rbracket && !failure.has_expected
-                && failure.extent.offset == empty.find("]") && failure.extent.length == 1)) {
-                raise parser_test_failure();
-            }
+                && failure.extent.offset == empty.find("]") && failure.extent.length == 1);
             return;
-        default: raise parser_test_failure();
+        default: raise assert_failure();
     };
 }
 
 #["test"]
-fn postfix_growth() -> void ! parser_test_failure {
+fn postfix_growth() -> void ! assert_failure {
     std::string flat;
-    @flat.append("fn f() { discard a") ?? { case void: yield; default: raise parser_test_failure(); };
+    @flat.append("fn f() { discard a") ?? { case void: yield; default: raise assert_failure(); };
     for (usize index = 0; index < 400; ++index) {
-        @flat.append(".field[0]") ?? { case void: yield; default: raise parser_test_failure(); };
+        @flat.append(".field[0]") ?? { case void: yield; default: raise assert_failure(); };
     }
-    @flat.append("; }") ?? { case void: yield; default: raise parser_test_failure(); };
+    @flat.append("; }") ?? { case void: yield; default: raise assert_failure(); };
     frontend::parsed_source tree = frontend::parse(flat) ?? {
         case frontend::parsed_source result: yield $result;
-        default: raise parser_test_failure();
+        default: raise assert_failure();
     };
-    if (!well_formed(tree) || tree.size() < 1600) {
-        raise parser_test_failure();
-    }
+    exec assert(well_formed(tree) && tree.size() >= 1600);
     std::string deep;
-    @deep.append("fn f() { discard ") ?? { case void: yield; default: raise parser_test_failure(); };
+    @deep.append("fn f() { discard ") ?? { case void: yield; default: raise assert_failure(); };
     for (usize index = 0; index < 200; ++index) {
-        @deep.append("a[") ?? { case void: yield; default: raise parser_test_failure(); };
+        @deep.append("a[") ?? { case void: yield; default: raise assert_failure(); };
     }
-    @deep.append("0") ?? { case void: yield; default: raise parser_test_failure(); };
+    @deep.append("0") ?? { case void: yield; default: raise assert_failure(); };
     for (usize index = 0; index < 200; ++index) {
-        @deep.append("]") ?? { case void: yield; default: raise parser_test_failure(); };
+        @deep.append("]") ?? { case void: yield; default: raise assert_failure(); };
     }
-    @deep.append("; }") ?? { case void: yield; default: raise parser_test_failure(); };
+    @deep.append("; }") ?? { case void: yield; default: raise assert_failure(); };
     frontend::parse(deep) ?? {
         case frontend::parse_error failure:
-            if (!(failure.reason == frontend::parse_error_kind::nesting_limit)) {
-                raise parser_test_failure();
-            }
+            exec assert(failure.reason == frontend::parse_error_kind::nesting_limit);
             return;
-        default: raise parser_test_failure();
+        default: raise assert_failure();
     };
 }
 

@@ -381,9 +381,10 @@ def run_case(compiler, case, work, timeout, shared_libraries=None, batch=False, 
         # Exit 2 (including dependency failure), cancellation and crashes must
         # never be mistaken for an expected source diagnostic.
         expected_code = 1 if kind == "reject" else 0
-        terminal = b"Build failed" if kind == "reject" else b"Build succeeded"
+        terminal = b"Check failed" if kind == "reject" else b"Build succeeded"
         statuses = STATUS.findall(result.stdout)
-        if result.returncode != expected_code or not statuses or statuses[-1] != terminal:
+        if (result.returncode != expected_code or not statuses or statuses[-1] != terminal or
+                b"dependency check failed:" in result.stderr):
             raise TestError(f"unexpected batch compilation result (expected exit {expected_code})\n{context}")
         if kind == "reject" and output.exists():
             raise TestError(f"batch check unexpectedly produced an executable\n{context}")
@@ -392,7 +393,8 @@ def run_case(compiler, case, work, timeout, shared_libraries=None, batch=False, 
         startup, marker, _ = result.stdout.partition(b"[startup] Opening selected target")
         if not marker:
             startup, marker, _ = result.stdout.partition(b"[startup] Opening default target")
-        if marker and (b"Build failed" in startup or b"dependency cycle" in result.stderr):
+        if (b"dependency check failed:" in result.stderr or
+                (marker and (b"Build failed" in startup or b"dependency cycle" in result.stderr))):
             raise TestError(f"library startup failed\n{context}")
         # Libraries are now built asynchronously after the startup announcement.
         dependency_failures = re.findall(rb"\[([^\]\r\n]+)\] Build failed", result.stdout)
@@ -404,10 +406,10 @@ def run_case(compiler, case, work, timeout, shared_libraries=None, batch=False, 
             if not statuses:
                 raise TestError(f"missing terminal compilation status\n{context}")
             terminal = statuses[-1]
-            if terminal != (b"Build failed" if kind == "reject" else b"Build succeeded"):
+            if terminal != (b"Check failed" if kind == "reject" else b"Build succeeded"):
                 raise TestError(f"unexpected terminal compilation status {terminal!r}\n{context}")
     if kind == "reject":
-        if not batch and (result.returncode != 0 or b"Build failed" not in result.stdout):
+        if not batch and (result.returncode != 0 or b"Check failed" not in result.stdout):
             raise TestError(f"expected diagnostic failure from check\n{context}")
         diagnostics = getattr(result, "command_results", [result.stdout])[-1]
         errors = re.findall(rb"error (CAT[0-9]+):([^\r\n]*)", diagnostics)

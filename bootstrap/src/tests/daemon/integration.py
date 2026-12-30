@@ -102,7 +102,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-it-") as directory:
         assert endpoint(restarted) != original_endpoint
         if native:
             status = restarted.complete("check", "app")
-            assert STATUS.findall(status)[-1] == b"Build failed", status
+            assert STATUS.findall(status)[-1] == b"Check failed", status
         entry.write_text(good)
         success(restarted, "build" if native else "check")
         assert restarted.finish().returncode == 0
