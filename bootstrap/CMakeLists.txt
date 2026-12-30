@@ -405,6 +405,11 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/manifest/shell.py" $<TARGET_FILE:Crucible> --native)
     add_test(NAME native_libraries COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/libraries/native.py" $<TARGET_FILE:Crucible>)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_test(NAME native_tls_dso COMMAND "${Python3_EXECUTABLE}" -E -u
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/libraries/tls.py" $<TARGET_FILE:Crucible>)
+        set_tests_properties(native_tls_dso PROPERTIES LABELS integration TIMEOUT 150)
+    endif()
     set_tests_properties(runner_self_test daemon_integration
         lsp_editor manifest_shell native_libraries PROPERTIES LABELS integration)
     # The executable regression suite runs separately via tests/run.py.

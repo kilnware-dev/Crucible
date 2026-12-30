@@ -33,3 +33,9 @@ run = { exit = 0, stdout = "global\nmain done\nsecond\nfirst\nglobal\n" }
 proofs = ["thread-local-block-retry"]
 source = "fallible_shared.cb"
 run = { exit = 0, stdout = "attempt\nattempt\nconstructed\nmain done\ndestroyed\n" }
+
+[threads_linux]
+basis = "implementation"
+source = "threads_linux.cb"
+platforms = ["linux"]
+run = { exit = 0, stdout = "global\nglobal\nworker returned\nsecond\nfirst\nglobal\njoined\nsecond\nfirst\nglobal\n" }

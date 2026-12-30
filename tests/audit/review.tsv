@@ -608,6 +608,7 @@ test_id	basis	review_verdict	reason
 14_concurrency/thread_local/shared	conformance	aligned	Shared thread-local block counter initializes once and retains values in that thread.
 14_concurrency/thread_local/shared_destruction	conformance	aligned	Thread-local objects destroy in reverse construction order at thread termination including main thread.
 14_concurrency/thread_local/threads	implementation	implementation	Windows thread API regression verifies isolation and reverse thread-local cleanup after native join.
+14_concurrency/thread_local/threads_linux	implementation	implementation	Linux pthread join regression verifies thread isolation, lazy construction, and once-only reverse TLS cleanup on worker and main exit.
 14_concurrency/threading/join	conformance	aligned	Thread destructor requests stop and joins, with atomic synchronization for shared state.
 14_concurrency/threading/stop	conformance	aligned	First stop request triggers one callback; repeated request false; late registration invokes synchronously.
 14_concurrency/threading/token_lifetime	conformance	aligned	Token retains state after sources disappear; stop_possible reflects requested state or remaining source.

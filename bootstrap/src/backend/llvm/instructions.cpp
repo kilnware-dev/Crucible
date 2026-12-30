@@ -239,10 +239,55 @@ core::Result<llvm::Value*> llvm_lowerer::lower_instruction(const intermediate::F
         return global;
     }
     if (instruction.kind == intermediate::Function::Instruction::Kind::RegisterDestruction) {
-        auto* signature = llvm::FunctionType::get(builder.getInt32Ty(), {builder.getPtrTy()}, false);
-        // The Windows CRT keeps a separate LIFO destructor list for each thread.
-        auto registration = module.getOrInsertFunction(instruction.boolean ? "__tlregdtor" : "atexit", signature);
-        builder.CreateCall(registration, {functions.at(instruction.callee)});
+        auto* cleanup = functions.at(instruction.callee);
+        auto* ptr = builder.getPtrTy();
+        if (instruction.boolean && llvm::Triple(module.getTargetTriple()).isOSLinux()) {
+            // The Linux ELF runtime registers a void(void*) callback and associates
+            // it with a DSO. The cleanup itself has a void() signature and resolves
+            // its TLS storage in the exiting thread. Adapt that signature explicitly;
+            // the DSO handle also keeps a dynamically loaded library alive until its
+            // pending TLS destructors have run.
+            auto* adapter_type = llvm::FunctionType::get(builder.getVoidTy(), {ptr}, false);
+            auto* adapter = module.getFunction("$tls.cleanup");
+            if (!adapter) {
+                adapter = llvm::Function::Create(adapter_type,
+                    llvm::GlobalValue::InternalLinkage, "$tls.cleanup", module);
+                auto* entry = llvm::BasicBlock::Create(context, "entry", adapter);
+                llvm::IRBuilder<> callback(entry);
+                callback.CreateCall(llvm::FunctionType::get(builder.getVoidTy(), false),
+                    adapter->getArg(0));
+                callback.CreateRetVoid();
+            }
+
+            // crtbegin defines this hidden, per-linked-image ELF symbol. Pass its
+            // address, not its contents, to the runtime (the Itanium C++ ABI uses
+            // the same identity for TLS destructors).
+            auto* dso = module.getNamedGlobal("__dso_handle");
+            if (!dso) {
+                dso = new llvm::GlobalVariable(module, builder.getInt8Ty(), false,
+                    llvm::GlobalValue::ExternalLinkage, nullptr, "__dso_handle");
+                dso->setVisibility(llvm::GlobalValue::HiddenVisibility);
+            }
+            auto* signature = llvm::FunctionType::get(builder.getInt32Ty(),
+                {ptr, ptr, ptr}, false);
+            auto registration = module.getOrInsertFunction("__cxa_thread_atexit_impl", signature);
+            auto* status = builder.CreateCall(registration, {adapter, cleanup, dso});
+            auto* parent = builder.GetInsertBlock()->getParent();
+            auto* failed = llvm::BasicBlock::Create(context, "tls.cleanup.failed", parent);
+            auto* ready = llvm::BasicBlock::Create(context, "tls.cleanup.ready", parent);
+            builder.CreateCondBr(builder.CreateICmpNE(status, builder.getInt32(0)), failed, ready);
+            builder.SetInsertPoint(failed);
+            auto abort = module.getOrInsertFunction("abort",
+                llvm::FunctionType::get(builder.getVoidTy(), false));
+            builder.CreateCall(abort);
+            builder.CreateUnreachable();
+            builder.SetInsertPoint(ready);
+        } else {
+            auto* signature = llvm::FunctionType::get(builder.getInt32Ty(), {ptr}, false);
+            // The Windows CRT keeps a separate LIFO destructor list for each thread.
+            auto registration = module.getOrInsertFunction(instruction.boolean ? "__tlregdtor" : "atexit", signature);
+            builder.CreateCall(registration, {cleanup});
+        }
         return static_cast<llvm::Value*>(nullptr);
     }
     if (instruction.kind == intermediate::Function::Instruction::Kind::Allocate) {

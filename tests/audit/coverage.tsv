@@ -606,6 +606,7 @@ test_id	source	expected_kind	expected_outcome	basis	platforms	related_spec_label
 14_concurrency/thread_local/member_without_shared	14_concurrency/thread_local/member_without_shared.cb	reject	"""CAT1003"""	conformance		sec:program-storage sec:destruction
 14_concurrency/thread_local/nontrivial	14_concurrency/thread_local/nontrivial.cb	run	"{""exit"":0,""stdout"":""first visit returned\nsecond visit returned\ndestroyed\n""}"	conformance		sec:program-storage sec:destruction
 14_concurrency/thread_local/threads	14_concurrency/thread_local/threads.cb	run	"{""exit"":0,""stdout"":""worker returned\nworker second\nworker first\njoined\n""}"	implementation	win32	sec:program-storage sec:destruction
+14_concurrency/thread_local/threads_linux	14_concurrency/thread_local/threads_linux.cb	run	"{""exit"":0,""stdout"":""global\nglobal\nworker returned\nsecond\nfirst\nglobal\njoined\nsecond\nfirst\nglobal\n""}"	implementation	linux	sec:program-storage sec:destruction
 14_concurrency/thread_local/shared	14_concurrency/thread_local/shared.cb	run	"{""exit"":0}"	conformance		sec:program-storage sec:destruction
 14_concurrency/thread_local/shared_destruction	14_concurrency/thread_local/shared_destruction.cb	run	"{""exit"":0,""stdout"":""global\nmain done\nsecond\nfirst\nglobal\n""}"	conformance		sec:program-storage sec:destruction
 14_concurrency/threading/stop	14_concurrency/threading/stop.cb	run	"{""exit"":0}"	conformance		sec:standard-threading sec:concurrent-execution
