@@ -326,3 +326,13 @@ fn main(i32 argc, char** argv) -> i32 {
   return *escape();
 }
 """, "invalidated lifetime")
+
+# Physical storage can survive destruction, but replacement must have a new
+# lifetime identity. Address equality never restores the old typed alias.
+reuse=(Path(__file__).resolve().parents[4] / "tests/06_memory/pointers_and_references/pointer_storage_reuse.cb").read_text()
+verify("complete_class_storage_reuse",reuse)
+verify("old_alias_after_class_reconstruction",reuse.replace("    discard $fresh;",
+    "    if (old->value != 42) { return 7; }\n    discard $fresh;"),"invalidated lifetime")
+verify("replacement_lifetime_requires_destroy",reuse.replace("    discard $fresh;", "    return 0;"),"placement-constructed object still alive")
+verify("class_placement_over_live_object",reuse.replace("    item.~Item();", "    // leave the original object alive").replace("if (destroyed != 7)", "if (destroyed != 0)"),
+    "vacant complete-object storage")

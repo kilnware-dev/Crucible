@@ -76,6 +76,11 @@ struct Region {
     Nullness nullness{Nullness::Unknown};
     std::optional<usize> parameter;
     Id owner_frame{};
+    Id storage_frame{}; // physical lifetime of an original stack allocation
+    Id backing{}; // original storage identity after reconstruction
+    Id occupant{}; // latest replacement lifetime in this original storage
+    bool storage_ended{};
+    bool placement_object{};
     Id parent{}; // semantic field subregion; never an inferred byte layout
     std::map<usize,Id> fields;
     Interval extent{0, std::numeric_limits<i64>::max(), true, false};

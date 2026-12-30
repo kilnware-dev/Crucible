@@ -190,6 +190,14 @@ void Engine::access(State& state, const Value& pointer, Type type, bool write, S
             !pointer.address.offset.exact() || pointer.address.offset.low!=0)
             fail(span,"class access requires its designated live object");
         const auto& region=state.regions.at(pointer.address.region);
+        if (region.alive==Liveness::Dead) {
+            try {fail(span,"class access uses an invalidated lifetime: "+describe_region(state,pointer.address.region));}
+            catch (Failure& failure) {
+                if (region.invalidating_call.file) failure.error.add_label(region.invalidating_call,"lifetime invalidated by this call");
+                else if (region.explicit_end_origin.file) failure.error.add_label(region.explicit_end_origin,"lifetime ended by this operation");
+                throw;
+            }
+        }
         if ((region.kind!=RegionKind::Stack && region.kind!=RegionKind::Global) || region.alive!=Liveness::Live ||
             !same_object_type(region.object_type,type))
             fail(span,"class access requires its designated live object");

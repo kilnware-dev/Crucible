@@ -545,10 +545,19 @@ core::Result<Value::ID> ast_lowerer::lower_placement_construction(FunctionBuild&
             build.function.lifetime_transitions.push_back({build.current_block,
                 build.function.blocks.at(build.current_block.index()).instructions.size(), *storage, {}, *type, span, true});
     };
-    if (program.state_proofs && !scalar_placement)
-        build.function.lifetime_ends.push_back({build.current_block,
-            build.function.blocks.at(build.current_block.index()).instructions.size(), {}, span,
-            Function::LifetimeEnd::Kind::Unsupported});
+    if (program.state_proofs && !scalar_placement) {
+        // A fresh SSA designation lets the verifier bind the new lifetime
+        // without changing any existing alias to the old object. Native
+        // conversion of the same pointer type is an identity operation.
+        const auto fresh=make_value(build,storage_type,span);
+        Function::Instruction identity{};
+        identity.kind=Function::Instruction::Kind::Conversion;
+        identity.result=fresh;identity.type=storage_type;identity.operand_type=storage_type;
+        identity.arguments={*storage};identity.span=span;
+        append_instruction(build,std::move(identity));
+        storage=fresh;
+        begin_lifetime();
+    }
     // Explicit no-initialization begins the lifetime without evaluating a
     // void value, performing a store, or materializing a default value.
     if (no_initialization) { begin_lifetime(); return *storage; }
