@@ -275,12 +275,12 @@ core::Result<void> install_test_entry(intermediate::Program& program,
                 return error(function.span, "reserved library test entry symbol is already defined");
     }
 
-    const auto external = [&](const char* name, Type result, std::vector<Type> parameters) {
+    const auto external = [&](const char* name, Type result, std::vector<Type> parameters, std::string_view abi = "\"C\"") {
         Function function {};
         function.id = Function::ID {static_cast<u32>(program.functions.size() + 1)};
         function.name = identifiers.intern(name);
         function.native_symbol = name;
-        function.function_abi = "\"C\"";
+        function.function_abi = abi;
         function.external = true;
         function.return_type = result;
         for (auto parameter : parameters) function.parameters.push_back({.type = parameter});
@@ -312,7 +312,11 @@ core::Result<void> install_test_entry(intermediate::Program& program,
         // On 32-bit Windows the WinAPI stdcall convention would need a
         // different declaration; preserve execution and mark timing absent.
         if constexpr (sizeof(void*) == 8) {
-            monotonic_clock = external("QueryPerformanceCounter", integer, {clock_pointer});
+            // Use the platform ABI, not merely an equivalent machine
+            // instruction sequence. The backend merges declarations only
+            // when their lowered signatures and calling conventions agree,
+            // including the provider's BOOL and mutable pointer types.
+            monotonic_clock = external("QueryPerformanceCounter", integer, {clock_pointer}, "\"system\"");
             timestamp = clock_integer;
         }
 #else
@@ -332,7 +336,7 @@ core::Result<void> install_test_entry(intermediate::Program& program,
 #endif
     }
 #ifdef _WIN32
-    const auto clock_frequency = !monotonic_clock ? Function::ID{} : external("QueryPerformanceFrequency", integer, {clock_pointer});
+    const auto clock_frequency = !monotonic_clock ? Function::ID{} : external("QueryPerformanceFrequency", integer, {clock_pointer}, "\"system\"");
 #endif
     usize diagnostic_slot{};
     if (diagnostics_requested) {
