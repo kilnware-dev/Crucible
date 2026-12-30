@@ -297,3 +297,32 @@ verify("scalar_relocation_invalidates_alias", """fn main(i32 argc, char** argv) 
   return alias - moved;
 }
 """, "invalidated lifetime")
+
+# Raised payloads own their compiler-provided backing; propagation transfers
+# that backing and the dispatch handler consumes it exactly once.
+raised_payload="""mut i32 destroyed = 0;
+class failure {
+  i32 code;
+  fn failure(i32 value) { this.code = value; }
+  fn ~failure() { ++destroyed; }
+}
+fn fail() ! failure { raise failure(7); }
+fn propagate() ! failure { fail(); }
+fn main(i32 argc, char** argv) -> i32 {
+  propagate() ?? { case failure problem: if (problem.code != 7) { return 1; } return 0; };
+  return 2;
+}
+"""
+verify("raised_payload_propagates_owned_storage",raised_payload.replace("fn main(i32 argc, char** argv) -> i32 {", "fn handle() -> i32 {") + """fn main(i32 argc, char** argv) -> i32 {
+  if (handle() != 0 || destroyed != 1) { return 1; }
+  return 0;
+}
+""")
+verify("raised_payload_pointer_dangles_after_handler",raised_payload[:raised_payload.index("fn main")]+"""fn escape() -> i32* {
+  propagate() ?? { case failure problem: return &problem.code; };
+  return nullptr;
+}
+fn main(i32 argc, char** argv) -> i32 {
+  return *escape();
+}
+""", "invalidated lifetime")

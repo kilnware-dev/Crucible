@@ -73,6 +73,7 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
         const auto id=state.fresh();
         Region region;
         region.kind=RegionKind::Stack; region.alive=Liveness::Live;
+        region.failure_storage=ins.boolean;
         region.nullness=Nullness::NonNull; region.owner_frame=frame.id;
         // A sum occupies an opaque semantic slot. Its internal bytes cannot
         // be offset or reinterpreted in this analysis.
@@ -194,8 +195,23 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
         if (!cls || !cls->result_type || ins.result_alternative_index>=cls->result_alternatives.size())
             fail(ins.span,"result alternative does not exist");
         const auto type=cls->result_alternatives[ins.result_alternative_index];
-        if (!scalar(type) && builtin(type)!=K::kw_void)
-            fail(ins.span,"object-valued result requires a constructed payload lifetime");
+        const auto storage=program.result_storage_type(ins.type,ins.result_alternative_index);
+        if (storage!=type) {
+            if (ins.arguments.size()!=1) fail(ins.span,"raised alternative lacks its owned payload storage");
+            const auto payload=arg(0);
+            if (!same_object_type(payload.type,storage) || payload.address.kind!=AddressKind::Region ||
+                payload.address.sum_member || payload.address.offset_symbol || !payload.address.offset.exact() || payload.address.offset.low!=0)
+                fail(ins.span,"raised alternative requires its exact payload storage");
+            const auto& region=state.regions.at(payload.address.region);
+            if (!region.failure_storage || region.owner_frame!=frame.id || region.alive!=Liveness::Live ||
+                !same_object_type(region.object_type,type)) fail(ins.span,"raised alternative does not own a live payload");
+            // Validate initialization of the actual object, not just the fact
+            // that storage was reserved by the failure transport ABI.
+            (void)load(state,payload,type,ins.span);
+        } else if (!scalar(type) && builtin(type)!=K::kw_void) {
+            if (!record(type) || ins.arguments.size()!=1 || !arg(0).record_elements || !same_object_type(arg(0).type,type))
+                fail(ins.span,"object-valued result requires a constructed payload lifetime");
+        }
         out.alternative=ins.result_alternative_index;
         if (!ins.arguments.empty()) out.payload=std::make_shared<Value>(arg(0));
         put(state.remember(out)); return;
@@ -262,8 +278,20 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
         state.global_cleanup.push_back({ins.callee,ins.field_index,ins.span});
         return;
     }
-    case I::Kind::FreePayload:
-        fail(ins.span,"owning aggregate lifetime transport is not yet modeled");
+    case I::Kind::FreePayload: {
+        const auto payload=arg(0);
+        if (payload.address.kind!=AddressKind::Region || payload.address.sum_member || payload.address.offset_symbol ||
+            !payload.address.offset.exact() || payload.address.offset.low!=0)
+            fail(ins.span,"payload release requires its exact base storage");
+        auto& region=state.regions.at(payload.address.region);
+        if (!region.failure_storage || region.owner_frame!=frame.id || region.alive!=Liveness::Live || region.parent)
+            fail(ins.span,"payload release requires live owned failure storage");
+        if (region.declared_bytes || !region.objects.empty())
+            undestroyed(ins.span,state,payload.address.region,"payload release leaves constructed lifetimes outstanding");
+        region.failure_released=true;
+        end_stack(state,payload.address.region);
+        return;
+    }
     case I::Kind::VirtualFunctionAddress:
         fail(ins.span,"virtual dispatch requires a checked set of possible state contracts");
     case I::Kind::Floating: case I::Kind::AlignOf:
