@@ -367,6 +367,17 @@ core::Result<std::vector<core::SourceLabel>> ast_lowerer::unsatisfied_requiremen
             if (result->integer == "0") failures.push_back({requirement.span, "Boolean requirement is false"});
             continue;
         }
+        if (!requirement.name && requirement.owner_type && !requirement.required_member_type) {
+            // A direct named type requirement may ask for a capability supplied
+            // by the target's declaration environment, without constructing a
+            // runtime class or allowing that marker in ordinary object types.
+            const auto* syntax = type_syntax(requirement.owner_type);
+            using S = frontend::ast::TypeSyntax;
+            using K = frontend::Token::Kind;
+            if (syntax && syntax->kind == S::Kind::Named && !syntax->pointer_depth && !syntax->member_type &&
+                syntax->reference_kind == K::none && syntax->qualifier == K::none && syntax->template_arguments.empty() &&
+                syntax->suffixes.empty() && sources.has_target_type(interner.find(syntax->name))) continue;
+        }
         auto target = resolve_type(requirement.owner_type, substitution, evaluation_span);
         if (!requirement.name && requirement.owner_type) {
             if (!target) {
