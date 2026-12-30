@@ -23,6 +23,7 @@ namespace driver::daemon {
 
 struct TerminalView::Impl {
     enum class Mode { workspace, log, help };
+    enum class Focus { input, log, diagnostics, help };
     struct LogBuffer : std::streambuf {
         Impl& owner;
         std::streambuf* original;
@@ -50,7 +51,12 @@ struct TerminalView::Impl {
     std::deque<std::string> lines;
     std::vector<std::string> help_lines, history, displayed_rows;
     std::vector<TerminalLogRow> wrapped_log;
-    std::size_t log_width{}, log_generation{}, wrapped_generation{}, displayed_width{};
+    std::size_t log_width{}, log_generation{}, wrapped_generation{}, displayed_width{}, first_log_line{};
+    struct LogAnchor { std::size_t line, row; };
+    std::optional<LogAnchor> log_anchor;
+    std::size_t log_start{}, log_max{}, log_page{1}, help_start{}, diagnostic_start{}, diagnostic_max{}, diagnostic_page{1};
+    std::string displayed_diagnostic_target;
+    bool split_view{};
     std::map<std::string, std::string> targets, diagnostic_text;
     struct Duration { std::string operation; std::chrono::milliseconds elapsed; };
     std::map<std::string, Duration> durations;
@@ -62,9 +68,10 @@ struct TerminalView::Impl {
     std::vector<std::string> target_names, runnable_targets, profiles, platforms;
     std::string project, selected, profile, platform, stage_text, working_target, input;
     std::string operation{"workspace"};
-    std::size_t complete{}, total{}, cursor{}, history_index{}, scroll{};
+    std::size_t complete{}, total{}, cursor{}, history_index{};
     bool automatic{};
     Mode mode{Mode::workspace};
+    Focus focus{Focus::input};
 
     explicit Impl(bool requested) : terminal(requested), output(*this, std::cout.rdbuf()),
         error(*this, std::cerr.rdbuf()), logging(*this, std::clog.rdbuf()) {
@@ -105,8 +112,7 @@ struct TerminalView::Impl {
     void push(std::string row) {
         lines.push_back(std::move(row));
         ++log_generation;
-        if (lines.size() > 4000) lines.pop_front();
-        if (scroll && mode != Mode::help) ++scroll;
+        if (lines.size() > 4000) { lines.pop_front(); ++first_log_line; }
     }
 
     void append(LogBuffer& sink, std::string_view bytes) {
@@ -128,7 +134,7 @@ struct TerminalView::Impl {
                 sink.pending.push_back(ch);
             }
         }
-        if (new_line) draw();
+        if (new_line && !(test_progress && !test_progress->finished)) draw();
     }
 
     const std::vector<TerminalLogRow>& log_rows(std::size_t width) {
@@ -215,7 +221,11 @@ struct TerminalView::Impl {
         };
         TerminalWorkspaceLayout geometry(width, height, targets.size());
         const auto& layout = geometry.frame;
-        row(1, theme.top(layout, "Crucible / " + project, "TARGETS"));
+        split_view = layout.split;
+        if (!split_view && focus == Focus::diagnostics) focus = Focus::log;
+        const auto target_heading = "TARGETS " + std::to_string(targets.size()) +
+            (geometry.target_rows < targets.size() ? " (" + std::to_string(geometry.target_rows) + " shown)" : "");
+        row(1, theme.top(layout, "Crucible / " + project, target_heading));
         const auto body = geometry.body;
         const auto left_width = layout.left - 2;
         const auto right_width = layout.split ? layout.right - 2 : left_width;
@@ -277,7 +287,6 @@ struct TerminalView::Impl {
         };
         std::string diagnostic_heading;
         if (layout.split) {
-            put_right(TerminalWorkspaceLayout::selected_row, selected, TerminalTone::selected);
             put_right(TerminalWorkspaceLayout::profile_row, profile_text, TerminalTone::subdued);
             put_right(TerminalWorkspaceLayout::operation_row, heading, tone);
             put_right(TerminalWorkspaceLayout::bar_row, bar, tone);
@@ -285,34 +294,39 @@ struct TerminalView::Impl {
             put_right(TerminalWorkspaceLayout::detail_begin, stage, tone);
             put_right(TerminalWorkspaceLayout::detail_begin + 1, counters, TerminalTone::text);
             put_right(TerminalWorkspaceLayout::detail_begin + 2, elapsed, TerminalTone::subdued);
-            put_right(TerminalWorkspaceLayout::targets_heading, "Targets " + std::to_string(targets.size()), TerminalTone::accent);
             auto target = targets.begin();
-            if (auto active_target = targets.find(selected); active_target != targets.end() && geometry.target_rows) {
-                const auto index = static_cast<std::size_t>(std::distance(targets.begin(), active_target));
-                if (index >= geometry.target_rows) std::advance(target, index - (geometry.target_rows - 1));
-            }
-            for (std::size_t i = 0; i < geometry.target_rows && target != targets.end(); ++i, ++target) {
+            const auto active_target = targets.find(selected);
+            for (std::size_t i = 0; i < geometry.target_rows; ++i) {
+                // Leave the selected target as the last item in the compact
+                // list, directly above its diagnostic panel.
+                if (i + 1 == geometry.target_rows && active_target != targets.end()) target = active_target;
+                else if (target == active_target) ++target;
+                if (target == targets.end()) break;
                 const auto marker = target->first == selected ? "> " : "  ";
                 const auto selected_tone = target->first == selected ? TerminalTone::selected : TerminalTone::text;
                 const auto label = terminal_ellipsis(marker + target->first, right_width - 2);
                 right[TerminalWorkspaceLayout::targets_begin + i] = theme.paint(target_glyph(target->second), target_tone(target->second)) + " " +
                     theme.paint(padded(label, right_width - 2), selected_tone);
+                ++target;
             }
             const auto name = diagnostic_target();
             diagnostic_heading = "Diagnostics" + (name.empty() ? std::string{} : " / " + name);
             auto diagnostic_rows = wrap_terminal_log(diagnostic_lines(name), right_width);
+            if (displayed_diagnostic_target != name) diagnostic_start = 0;
+            displayed_diagnostic_target = name;
+            diagnostic_page = geometry.diagnostics_rows;
+            diagnostic_max = diagnostic_rows.size() > diagnostic_page ? diagnostic_rows.size() - diagnostic_page : 0;
+            diagnostic_start = std::min(diagnostic_start, diagnostic_max);
+            if (diagnostic_max) diagnostic_heading += " " + std::to_string(diagnostic_start + 1) + "/" +
+                std::to_string(diagnostic_rows.size());
             if (diagnostic_rows.empty()) put_right(geometry.diagnostics_begin, "No diagnostics", TerminalTone::subdued);
             else {
-                const auto count = std::min(diagnostic_rows.size(), geometry.diagnostics_rows);
-                const auto hidden = diagnostic_rows.size() - count;
+                const auto count = std::min(diagnostic_rows.size() - diagnostic_start, diagnostic_page);
                 for (std::size_t i = 0; i < count; ++i) {
                     const auto at = geometry.diagnostics_begin + i;
-                    if (hidden && count > 1 && i + 1 == count) {
-                        put_right(at, "+" + std::to_string(hidden + 1) + " rows / copy diagnostics", TerminalTone::subdued);
-                    } else {
-                        right[at] = diagnostic_rows[i].paint(theme, right_width);
-                        right_connect[at] = diagnostic_rows[i].connect_left;
-                    }
+                    auto& item = diagnostic_rows[diagnostic_start + i];
+                    right[at] = item.paint(theme, right_width);
+                    right_connect[at] = item.connect_left;
                 }
             }
         }
@@ -325,7 +339,7 @@ struct TerminalView::Impl {
         };
         if (layout.split) {
             left_line(tabs, TerminalTone::accent);
-            left_line("Tab complete  Shift+Tab views  F1 Help  F2 Workspace  F3 Log  Copy log", TerminalTone::subdued);
+            left_line("Tab complete  F1 Help  F2 Input  F3 Scroll", TerminalTone::subdued);
         } else {
             // A narrow viewport keeps a compact, dimension-dependent header;
             // the complete scrolling log remains available in the same view.
@@ -341,14 +355,29 @@ struct TerminalView::Impl {
         if (mode == Mode::help) for (const auto& line : help_lines) append_wrapped(wrapped_help, line, left_width);
         const auto content_size = mode == Mode::help ? wrapped_help.size() : log.size();
         const auto available = body > left.size() ? body - left.size() : 0;
-        const auto max_scroll = content_size > available ? content_size - available : 0;
-        scroll = std::min(scroll, max_scroll);
+        log_page = std::max<std::size_t>(1, available);
+        log_max = content_size > available ? content_size - available : 0;
         std::size_t start{}, end = content_size;
-        if (mode == Mode::help) start = scroll;
-        else {
-            end -= scroll;
-            start = end > available ? end - available : 0;
+        if (mode == Mode::help) {
+            start = help_start = std::min(help_start, log_max);
+        } else {
+            start = log_max;
+            if (log_anchor) {
+                const auto relative = log_anchor->line > first_log_line ? log_anchor->line - first_log_line : 0;
+                const auto row = log_anchor->line >= first_log_line ? log_anchor->row : 0;
+                auto it = std::lower_bound(log.begin(), log.end(), std::pair{relative, row},
+                    [](const auto& entry, const auto& location) {
+                        return std::pair{entry.logical_line, entry.logical_row} < location;
+                    });
+                // A narrower/wider wrap may remove the sub-row. Keep the
+                // same source record when possible, rather than jumping one.
+                if (it != log.begin() && (it == log.end() || it->logical_line > relative) &&
+                    std::prev(it)->logical_line == relative) --it;
+                start = std::min(log_max, static_cast<std::size_t>(std::distance(log.begin(), it)));
+            }
         }
+        log_start = start;
+        end = std::min(content_size, start + available);
         for (std::size_t i = 0; i < body; ++i) {
             const auto index = i >= left.size() ? start + i - left.size() : end;
             std::string first;
@@ -372,7 +401,13 @@ struct TerminalView::Impl {
                 start = next_character(input, start);
             return start;
         }();
-        row(height - 1, theme.command(layout, std::string_view(input).substr(offset), ghost()));
+        if (focus == Focus::input) row(height - 1, theme.command(layout, std::string_view(input).substr(offset), ghost()));
+        else {
+            const auto focused = focus == Focus::log ? "LOG" : focus == Focus::diagnostics ? "DIAGNOSTICS" : "HELP";
+            const auto label = std::string("[") + focused + " SCROLL] ↑↓ PgUp/PgDn Home/End" +
+                (layout.split && focus != Focus::help ? "  Tab switch" : "") + "  Ctrl+C copy  Esc/F2 input";
+            row(height - 1, theme.inset_panes(TerminalFrame(width, 6), theme.paint(padded(label, width - 4), TerminalTone::accent), {}));
+        }
         row(height, theme.border(layout.bottom()));
         std::ostringstream frame;
         const bool full = displayed_rows.size() != screen.size() || displayed_width != width;
@@ -385,12 +420,43 @@ struct TerminalView::Impl {
             frame << "\x1b[" << i + 1 << ";1H\x1b[2K" << screen[i];
         }
         displayed_rows = std::move(screen);
-        frame << "\x1b[" << height - 1 << ';' << (5 + characters(std::string_view(input).substr(offset, cursor - offset))) << 'H';
-        if (repaint) frame << "\x1b[?25h";
+        if (focus == Focus::input) {
+            frame << "\x1b[" << height - 1 << ';' << (5 + characters(std::string_view(input).substr(offset, cursor - offset))) << 'H';
+            if (repaint) frame << "\x1b[?25h";
+        } else if (repaint) frame << "\x1b[?25l";
         terminal.write(frame.str());
     }
 
-    void choose(Mode value) { mode = value; scroll = 0; draw(); }
+    void choose(Mode value, Focus next = Focus::input) {
+        mode = value;
+        focus = next;
+        draw();
+    }
+
+    void navigate(TerminalKeyKind key) {
+        using K = TerminalKeyKind;
+        const bool right = focus == Focus::diagnostics;
+        const auto page = right ? diagnostic_page : log_page;
+        const auto maximum = right ? diagnostic_max : log_max;
+        auto at = right ? diagnostic_start : mode == Mode::help ? help_start : log_start;
+        switch (key) {
+        case K::up: if (at) --at; break;
+        case K::down: at = std::min(maximum, at + 1); break;
+        case K::page_up: at = at > page ? at - page : 0; break;
+        case K::page_down: at = std::min(maximum, at + page); break;
+        case K::home: at = 0; break;
+        case K::end: at = maximum; break;
+        default: return;
+        }
+        if (right) diagnostic_start = at;
+        else if (mode == Mode::help) help_start = at;
+        else if (at == maximum || wrapped_log.empty()) log_anchor.reset();
+        else {
+            const auto& entry = wrapped_log.at(at);
+            log_anchor = LogAnchor{first_log_line + entry.logical_line, entry.logical_row};
+        }
+        draw();
+    }
 
     void progress(std::string_view op, std::size_t finished, std::size_t count,
         std::string_view stage, std::string_view target) {
@@ -418,6 +484,37 @@ struct TerminalView::Impl {
             const auto key = terminal.read_key();
             std::lock_guard lock(mutex);
             if (key.kind != K::tab && key.kind != K::resize && key.kind != K::ignored) completion.reset();
+            if (focus != Focus::input) {
+                switch (key.kind) {
+                case K::eof: return false;
+                case K::escape: case K::workspace: choose(Mode::workspace); break;
+                case K::help: choose(Mode::help, Focus::help); break;
+                case K::log: choose(Mode::log, Focus::log); break;
+                case K::tab: case K::cycle_view:
+                    if (split_view && focus != Focus::help) {
+                        focus = focus == Focus::log ? Focus::diagnostics : Focus::log;
+                        draw();
+                    }
+                    break;
+                case K::copy: case K::interrupt:
+                    if (focus == Focus::help) {
+                        std::string text;
+                        for (const auto& line : help_lines) text += line + '\n';
+                        push(terminal.copy_text(text));
+                        draw();
+                    } else copy(focus == Focus::diagnostics ? "diagnostics" : "log");
+                    break;
+                case K::up: case K::down: case K::page_up: case K::page_down: case K::home: case K::end:
+                    // Test output may have coalesced without updating the
+                    // wrapped rows. Refresh immediately before navigation.
+                    draw();
+                    navigate(key.kind);
+                    break;
+                case K::resize: draw(); break;
+                default: break;
+                }
+                continue;
+            }
             switch (key.kind) {
             case K::eof: return false;
             case K::enter:
@@ -463,13 +560,9 @@ struct TerminalView::Impl {
                 if (history_index < history.size()) ++history_index;
                 input = history_index < history.size() ? history[history_index] : std::string{};
                 cursor = input.size(); break;
-            case K::page_up:
-                if (mode == Mode::help) scroll = scroll > 5 ? scroll - 5 : 0;
-                else scroll += 5;
-                break;
-            case K::page_down:
-                if (mode == Mode::help) scroll += 5;
-                else scroll = scroll > 5 ? scroll - 5 : 0;
+            case K::page_up: case K::page_down:
+                choose(mode == Mode::help ? Mode::help : Mode::log, mode == Mode::help ? Focus::help : Focus::log);
+                navigate(key.kind);
                 break;
             case K::tab: {
                 const auto chosen = completion.accept(input, cursor, completion_context());
@@ -477,12 +570,14 @@ struct TerminalView::Impl {
                 break;
             }
             case K::cycle_view:
-                choose(mode == Mode::workspace ? Mode::log : mode == Mode::log ? Mode::help : Mode::workspace);
+                if (mode == Mode::workspace) choose(Mode::log, Focus::log);
+                else if (mode == Mode::log) choose(Mode::help, Focus::help);
+                else choose(Mode::workspace);
                 break;
             case K::copy: copy(mode == Mode::log ? "log" : "diagnostics"); break;
-            case K::help: choose(Mode::help); break;
+            case K::help: choose(Mode::help, Focus::help); break;
             case K::workspace: choose(Mode::workspace); break;
-            case K::log: choose(Mode::log); break;
+            case K::log: choose(Mode::log, Focus::log); break;
             case K::escape: case K::interrupt: input.clear(); cursor = 0; break;
             default: break;
             }
@@ -512,7 +607,10 @@ void TerminalView::configure(std::string_view project, std::string_view selected
         impl->working_target.clear();
         impl->complete = impl->total = 0;
     }
-    if (impl->selected != selected && impl->test_progress && impl->test_progress->finished) impl->test_progress.reset();
+    if (impl->selected != selected) {
+        impl->diagnostic_start = 0;
+        if (impl->test_progress && impl->test_progress->finished) impl->test_progress.reset();
+    }
     impl->project = project; impl->selected = selected; impl->profile = profile;
     impl->platform = platform; impl->automatic = automatic;
     impl->target_names = targets;
@@ -550,10 +648,11 @@ void TerminalView::phase(std::string_view stage, std::string_view target) {
 void TerminalView::test_status(const TerminalTestProgress& progress) {
     if (!enabled()) return;
     std::lock_guard lock(impl->mutex);
+    const bool immediate = !impl->test_progress || impl->test_progress->finished || progress.finished;
     impl->test_progress = progress;
     impl->test_updated_at = std::chrono::steady_clock::now();
     impl->animation_wake.notify_all();
-    impl->draw();
+    if (immediate) impl->draw();
 }
 
 void TerminalView::clear_completed_test_status() {

@@ -92,6 +92,7 @@ struct TerminalLogRow {
     std::string gutter, text;
     TerminalTone tone = TerminalTone::text;
     bool connect_left{};
+    std::size_t logical_line{}, logical_row{};
 
     std::string plain() const { return gutter + text; }
     std::string paint(const TerminalTheme& theme, std::size_t width) const {
@@ -120,6 +121,13 @@ inline std::vector<TerminalLogRow> wrap_terminal_log(const std::deque<std::strin
     std::vector<TerminalLogRow> rows;
     auto severity = TerminalTone::failure;
     for (std::size_t i = 0; i < lines.size(); ++i) {
+        const auto first_row = rows.size(), source_line = i;
+        const auto mark_rows = [&] {
+            for (auto k = first_row; k < rows.size(); ++k) {
+                rows[k].logical_line = source_line;
+                rows[k].logical_row = k - first_row;
+            }
+        };
         if (auto tree = tree_gutter(lines[i]); tree && width > 4) {
             if (characters(tree->first) >= width) {
                 // Very deep harnesses still show their branch and status.
@@ -136,6 +144,7 @@ inline std::vector<TerminalLogRow> wrap_terminal_log(const std::deque<std::strin
                     rows.push_back({first ? tree->first : tree->continuation, take_words(content, available), tone});
                     first = false;
                 } while (!content.empty());
+                mark_rows();
                 continue;
             }
         }
@@ -153,6 +162,7 @@ inline std::vector<TerminalLogRow> wrap_terminal_log(const std::deque<std::strin
             std::vector<std::string> wrapped;
             append_wrapped(wrapped, lines[i], width);
             for (auto& text : wrapped) rows.push_back({{}, std::move(text), tone, rule && wrapped.size() == 1});
+            mark_rows();
             continue;
         }
         auto content = source->content;
@@ -176,6 +186,7 @@ inline std::vector<TerminalLogRow> wrap_terminal_log(const std::deque<std::strin
                 rows.push_back({source->continuation, std::move(marked), severity});
             first = false;
         } while (!content.empty() || !marker.empty());
+        mark_rows();
     }
     return rows;
 }

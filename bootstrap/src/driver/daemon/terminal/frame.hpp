@@ -80,9 +80,12 @@ struct TerminalFrame {
     bool split;
 
     TerminalFrame(std::size_t width, std::size_t height)
-        : width(width), height(height), left(width - 2), right(0), split(width >= 64 && height >= 15) {
+        : width(width), height(height), left(width - 2), right(0), split(width >= 64 && height >= 13) {
         if (split) {
-            left = (width - 3) * 3 / 5;
+            // Source diagnostics need more cells than the status/log pane.
+            // Keep at least a balanced split when the overall width is small.
+            const auto inner = width - 3;
+            left = inner * (50 - std::min<std::size_t>(5, (width - 64) / 5)) / 100;
             right = width - 3 - left;
         }
     }

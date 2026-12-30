@@ -218,7 +218,7 @@ if "--probe" in sys.argv:
         terminal = TerminalSession([str(exe), "--crucible-terminal-probe"], pathlib.Path(directory))
         try:
             terminal.wait_text(b"TARGETS")
-            for glyph in ("\u00d7", "\u25cf", "\u25d0", "\u25cb"):
+            for glyph in (("x", "+", "~", "o") if os.name == "nt" else ("\u00d7", "\u25cf", "\u25d0", "\u25cb")):
                 terminal.wait_text(glyph.encode("utf-8"))
             terminal.wait_text(b"ordinary output")
             if os.name != "nt":
@@ -244,9 +244,29 @@ if "--probe" in sys.argv:
             assert b"Accepted build app" not in terminal.snapshot()
             terminal.send_raw(b"\r")
             terminal.wait_text(b"Accepted build app")
+            terminal.wait_text(b"LOG TAIL SENTINEL")
             before = len(terminal.snapshot())
             terminal.send_raw(b"run ")
             terminal.wait_text(b"app", since=before)
+            terminal.send_raw(b"\x1bOR")
+            terminal.wait_text(b"[LOG SCROLL]")
+            before = len(terminal.snapshot())
+            terminal.send_raw(b"\x1b[H")
+            terminal.wait_text(b"error CAT1006", since=before)
+            before = len(terminal.snapshot())
+            terminal.send_raw(b"\x1b[6~")
+            terminal.wait_text(b"Scrollable log record", since=before)
+            if os.name != "nt":
+                before = len(terminal.snapshot())
+                terminal.send_raw(b"\x03")
+                terminal.wait_text(b"\x07", since=before)
+                import re, base64
+                clip = re.findall(rb"\x1b\]52;c;([A-Za-z0-9+/=]+)\x07", terminal.snapshot()[before:])
+                assert clip
+                copied = base64.b64decode(clip[-1])
+                assert b"Scrollable log record 0" in copied and b"LOG TAIL SENTINEL" in copied
+            terminal.send_raw(b"\x1b[F")
+            terminal.send_raw(b"\x1bOQ")
             terminal.send_raw(b"\x1b[C\r")
             terminal.wait_text(b"Accepted run app")
             terminal.wait_text(b"Check 1.23s")
@@ -255,6 +275,20 @@ if "--probe" in sys.argv:
             terminal.wait_text(b"Tests failed")
             terminal.wait_text(b"P 3 F 1 R 1 Left 0")
             terminal.wait_text(b"FAIL invariant")
+            terminal.send_raw(b"\x1bOR\t")
+            terminal.wait_text(b"[DIAGNOSTICS SCROLL]")
+            before = len(terminal.snapshot())
+            terminal.send_raw(b"\x1b[F")
+            terminal.wait_text(b"DIAGNOSTIC TAIL SENTINEL", since=before)
+            if os.name != "nt":
+                before = len(terminal.snapshot())
+                terminal.send_raw(b"\x03")
+                terminal.wait_text(b"Clipboard requested", since=before)
+                clip = re.findall(rb"\x1b\]52;c;([A-Za-z0-9+/=]+)\x07", terminal.snapshot()[before:])
+                assert clip
+                copied = base64.b64decode(clip[-1])
+                assert b"FAIL invariant" in copied and b"DIAGNOSTIC TAIL SENTINEL" in copied
+            terminal.send_raw(b"\x1bOQ")
             before_clear = len(terminal.snapshot())
             terminal.send("clear")
             terminal.wait_text(b"No diagnostics", since=before_clear)

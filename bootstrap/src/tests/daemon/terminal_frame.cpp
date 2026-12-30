@@ -180,7 +180,10 @@ TEST_CASE("Workspace progress reserves three rows and diagnostics retain a fixed
                 const TerminalWorkspaceLayout layout(width, height, count);
                 if (layout.frame.split) {
                     REQUIRE(layout.detail_begin == layout.bar_row + 1);
-                    REQUIRE(layout.targets_heading == layout.detail_begin + 3);
+                    REQUIRE(layout.targets_begin == layout.detail_begin + 3);
+                    REQUIRE(layout.frame.right >= layout.frame.left);
+                    if (width >= 92) REQUIRE(layout.frame.right * 100 >= (width - 3) * 55);
+                    REQUIRE(layout.diagnostics_rows >= layout.target_rows);
                     REQUIRE(layout.diagnostics_heading == layout.targets_begin + layout.target_rows);
                     REQUIRE(layout.diagnostics_rows >= 1);
                     REQUIRE(layout.diagnostics_begin + layout.diagnostics_rows == layout.body);
