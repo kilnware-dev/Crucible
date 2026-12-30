@@ -121,7 +121,9 @@ class returned_failure {
                              cwd=root, capture_output=True, text=True, timeout=90)
     assert release.returncode == 0, (release.stdout, release.stderr)
     released = root / ".build/release" / executable.name
-    assert b"__crucible_test_report_failure_v1" not in released.read_bytes()
+    release_bytes = released.read_bytes()
+    assert b"__crucible_test_report_failure_v1" not in release_bytes
+    assert b"Test diagnostic has no active runtime context" not in release_bytes
     run = subprocess.run([str(released)], cwd=root, capture_output=True, text=True, timeout=10,
                          env={**os.environ, "CRUCIBLE_CHECK": "1"})
     assert run.returncode == 7 and "PASS" not in run.stdout and "FAIL" not in run.stdout, run
@@ -132,3 +134,13 @@ class returned_failure {
                                  cwd=root, capture_output=True, text=True, timeout=90)
     assert unavailable.returncode != 0 and "concept constraints not satisfied" in (unavailable.stdout + unavailable.stderr), unavailable
     print("PASS ordinary requires clause rejects an assertion in the release build")
+    (root / "app.cb").write_text('include <test>; import <std::test>;\n'
+        'fn main(i32 argc, char** argv) -> i32 { meta std::test::assert(false); return 7; }\n')
+    unavailable_meta = subprocess.run([str(compiler), "--batch", "build", "cinnabar.yaml", "app"],
+                                      cwd=root, capture_output=True, text=True, timeout=90)
+    assert unavailable_meta.returncode != 0 and "concept constraints not satisfied" in (unavailable_meta.stdout + unavailable_meta.stderr), unavailable_meta
+    (root / "cinnabar.yaml").write_text(manifest)
+    failed_meta = subprocess.run([str(compiler), "--batch", "build", "cinnabar.yaml", "app"],
+                                 cwd=root, capture_output=True, text=True, timeout=90)
+    assert failed_meta.returncode != 0 and "assertion failed" in (failed_meta.stdout + failed_meta.stderr), failed_meta
+    print("PASS meta assertion also requires the test capability and reports a false compile-time invariant")
