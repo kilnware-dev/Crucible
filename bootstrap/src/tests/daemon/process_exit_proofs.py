@@ -29,7 +29,7 @@ fn main(i32 argc, char** argv) -> i32 {
 '''
 leak=source.replace('    clib::exit(0);','''    mut u08* bytes = (mut u08*)clib::malloc(1);
     if (bytes == nullptr) { return 0; }
-    new u08(void) @ bytes;
+    new u08(void) @ (bytes);
     clib::exit(0);''')
 released=leak.replace('    clib::exit(0);','    discard $*bytes;\n    clib::free(bytes);\n    clib::exit(0);')
 automatic=source.replace('fn main','class sample { public: fn sample() {} fn ~sample() {} };\nfn main').replace('    clib::exit(0);','    sample value;\n    clib::exit(0);')

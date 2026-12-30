@@ -56,6 +56,7 @@ unsafe_library = '''export class view {
     u08* data;
 };
 export fn unsafe_read(view value) -> u08 { return value.data[0]; }
+export fn bad() -> u08 { view value; return unsafe_read(value); }
 '''
 cases = [
     ('by_value_record',body,False,None),

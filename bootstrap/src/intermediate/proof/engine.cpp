@@ -1068,7 +1068,16 @@ Verification Engine::run() {
             // CBI operations must not silently acquire a global dependency.
             const bool independent_global=library && global_dependent.contains(fn.id.index());
             const bool inferred_byte=!independent_global && byte_wrapper(fn);
-            state.infer_requirements = inferred_byte || !(fn.exported || fn.native_extern || identifiers.find(fn.name) == "main" || fn.program_lifetime_helper);
+            // Ordinary Cinnabar static-library record entry points may infer
+            // requirements from their bodies just like source-local functions.
+            // Proof-enabled consumers must then discharge an exported state
+            // summary; until that summary exists, an imported call is rejected.
+            // Native ABI and address-taken boundaries remain closed roots.
+            const bool inferred_record=static_contracts && contextual(fn) && fn.exported && !fn.native_extern &&
+                fn.function_abi.empty() && !address_taken.contains(fn.id.index()) && !fn.program_lifetime_helper;
+            state.infer_requirements = inferred_byte || inferred_record ||
+                !(fn.exported || fn.native_extern || identifiers.find(fn.name) == "main" || fn.program_lifetime_helper);
+            if (inferred_record) entry["interfaceState"]="requires verified caller state; no record summary published";
             auto results=executable && identifiers.find(fn.name)=="main"
                 ? run_program(fn,std::move(state),arguments) : invoke(fn,std::move(state),arguments,0,fn.span);
             if (independent_global) for (const auto& result:results) {
