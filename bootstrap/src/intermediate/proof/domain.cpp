@@ -147,6 +147,13 @@ Value Engine::field_address(State& state,const Value& designation,Type parent_ty
         field.extent=Interval::constant(size(type).value_or(0));
         field.alignment=native_alignment(type);
         field.read_only=parent.read_only;
+        field.parameter=parent.parameter;
+        if (parent.parameter) {
+            field.parameter_path=parent.parameter_path+"."+std::string(identifiers.find(cls->fields[slot].name));
+            // An enclosing lifetime alone does not establish that a member
+            // was not explicitly destroyed. Infer that member's requirement.
+            field.alive=Liveness::Unknown;
+        }
         state.regions.emplace(id,std::move(field));
         it=parent.fields.emplace(slot,id).first;
     }
@@ -218,7 +225,7 @@ Interval Engine::numeric_type_range(Type type) const {
 
 std::string Engine::describe_region(const State& state, Id id) const {
     const auto& region = state.regions.at(id);
-    if (region.parameter) return "parameter " + std::to_string(*region.parameter + 1);
+    if (region.parameter) return "parameter " + std::to_string(*region.parameter + 1)+region.parameter_path;
     const char* kind = region.kind == RegionKind::Stack ? "stack" :
         region.kind == RegionKind::Resource ? "resource" : region.kind == RegionKind::Global ? "global" :
         region.kind == RegionKind::External ? "external-address" : "literal";
@@ -255,7 +262,21 @@ std::string Engine::describe(const State& state, const Value& value) const {
 
 void Engine::access(State& state, const Value& designation, Type type, bool write, SourceSpan span) {
     const auto pointer=resolve_designation(state,designation,type);
-    if (pointer.address.kind==AddressKind::Region) thread_access(state,pointer.address.region,write,span);
+    if (pointer.address.kind==AddressKind::Region) {
+        thread_access(state,pointer.address.region,write,span);
+        // Field pointers do not outlive their complete object. Releases of
+        // potentially aliased abstract roots remain caller requirements.
+        for (auto ancestor=state.regions.at(pointer.address.region).parent;ancestor;ancestor=state.regions.at(ancestor).parent) {
+            const auto& owner=state.regions.at(ancestor);
+            if (owner.alive==Liveness::Dead || owner.discarded_range) fail(span,"memory access uses an invalidated enclosing lifetime");
+            if (owner.kind==RegionKind::Parameter) for (auto killed:owner.possible_releases)
+                if (!state.disjoint.contains(pair(ancestor,killed))) {
+                    if (!state.infer_requirements) fail(span,"enclosing object may have been invalidated by an aliased release");
+                    state.require("distinct allocation identities: "+describe_region(state,killed)+" and "+describe_region(state,ancestor),span);
+                    state.disjoint.insert(pair(ancestor,killed));
+                }
+        }
+    }
     if (record(type)) {
         const auto* cls=program.find(type.class_type);
         const auto name=cls?std::string(identifiers.find(cls->name)):std::string("class");
@@ -264,7 +285,7 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
         if (pointer.address.kind!=AddressKind::Region) fail(span,"cannot prove that this pointer refers to a constructed '"+name+"' object");
         if (pointer.address.offset_symbol || !pointer.address.offset.exact() || pointer.address.offset.low!=0)
             fail(span,"pointer does not provably address the start of a '"+name+"' object");
-        const auto& region=state.regions.at(pointer.address.region);
+        auto& region=state.regions.at(pointer.address.region);
         if (region.alive==Liveness::Dead) {
             try {fail(span,"class access uses an invalidated lifetime: "+describe_region(state,pointer.address.region));}
             catch (Failure& failure) {
@@ -274,8 +295,24 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
             }
         }
         if (region.nullness==Nullness::Null) fail(span,"cannot access '"+name+"' through a null pointer on this path");
-        if (region.kind==RegionKind::Parameter && region.alive!=Liveness::Live)
-            fail(span,"cannot prove that the argument refers to a live '"+name+"' object");
+        if (region.kind==RegionKind::Parameter) {
+            // Private/source function inference may ask its caller for a
+            // real typed lifetime. This is not an exported unconditional
+            // guarantee, and each concrete call still replays the body.
+            if (!state.infer_requirements || !region.parameter || !same_object_type(region.object_type,type))
+                fail(span,"cannot prove that the argument refers to a live '"+name+"' object");
+            for (auto killed:region.possible_releases) if (!state.disjoint.contains(pair(pointer.address.region,killed))) {
+                state.require("distinct allocation identities: "+describe_region(state,killed)+" and "+describe_region(state,pointer.address.region),span);
+                state.disjoint.insert(pair(pointer.address.region,killed));
+            }
+            if (region.alive!=Liveness::Live) {
+                state.require(describe_region(state,pointer.address.region)+" must designate a live '"+name+"' object",span);
+                region.alive=Liveness::Live;region.nullness=Nullness::NonNull;
+                region.extent=Interval::constant(size(type).value_or(0));region.alignment=native_alignment(type);
+            }
+            if (write && region.read_only) fail(span,"write requires writable storage");
+            return;
+        }
         if ((region.kind!=RegionKind::Stack && region.kind!=RegionKind::Global) || region.alive!=Liveness::Live)
             fail(span,"no live constructed '"+name+"' object is known at this address");
         if (!same_object_type(region.object_type,type)) {
@@ -307,6 +344,9 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
     if (region.nullness == Nullness::Null && region.kind == RegionKind::Parameter)
         fail(span, "memory access on a path proven to contain a null pointer with no live region");
     if (region.kind == RegionKind::Parameter && !region.declared_bytes) {
+        if (write && region.read_only) fail(span,"write requires writable storage");
+        if (region.parent && (!end || offset.low<0 || !region.extent.low_known || *end>region.extent.low))
+            fail(span,"access exceeds the designated parameter member");
         if (!state.infer_requirements || !region.parameter || (!end && !infer_symbolic)) fail(span, "caller has not established a live region");
         for (const auto killed : region.possible_releases) {
             if (state.disjoint.contains(pair(killed, pointer.address.region))) continue;
@@ -461,6 +501,16 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
         }
         Value value;value.type=type;value.range=contents;
         return state.remember(value);
+    }
+    // A semantic input member has a symbolic value, not invented
+    // pointee liveness. Preserve its identity until a possibly aliasing
+    // write clears the cell; actual calls check the required initialization.
+    if (region.kind==RegionKind::Parameter && region.parent && region.parameter &&
+        same_object_type(region.object_type,type) && pointer.address.offset.exact() &&
+        pointer.address.offset.low==0 && !pointer.address.offset_symbol && state.infer_requirements) {
+        auto value=symbolic_input(state,type,*region.parameter,region.parameter_path,span);
+        region.cells.insert_or_assign(0,Cell{type,value});
+        return value;
     }
     // Previously initialized bytes are not proof of pointer provenance.
     Value value;

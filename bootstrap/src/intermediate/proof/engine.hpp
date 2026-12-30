@@ -26,6 +26,7 @@ struct Primitive {
     bool status_exact_success{true};
     bool may_overlap{};
     bool length_result{};
+    bool program_cleanup{};
     std::optional<usize> extent_parameter;
     enum class FailureKind { Null, MinusOne, None, NonZero };
     FailureKind failure{FailureKind::None};
@@ -88,6 +89,7 @@ private:
     Json location(SourceSpan) const;
     Json value_fact(const State&, const Value&) const;
     void point(const Function&, const State&, const Frame&, const I&, bool after = false);
+    Value symbolic_input(State&,Type,usize index,std::string path,SourceSpan);
     Value symbolic_parameter(State&, const Function::Parameter&, usize index);
     void register_primitives();
     std::vector<Outcome> primitive_call(const Function&, State, const std::vector<Value>&, Id, SourceSpan);

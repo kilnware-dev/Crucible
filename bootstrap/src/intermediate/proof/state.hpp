@@ -77,6 +77,7 @@ struct Region {
     Liveness alive{Liveness::Unknown};
     Nullness nullness{Nullness::Unknown};
     std::optional<usize> parameter;
+    std::string parameter_path; // semantic path within a root argument, not a byte offset
     Id owner_frame{};
     Id storage_frame{}; // physical lifetime of an original stack allocation
     Id backing{}; // original storage identity after reconstruction
@@ -138,6 +139,7 @@ struct State {
     struct GlobalCleanup { Function::ID function; usize slot{}; SourceSpan span; };
     std::vector<GlobalCleanup> global_cleanup;
     bool running_program{};
+    bool normal_termination{}; // non-returning normal exit requests program cleanup
     std::map<Id,Id> pending_relinquish; // complete local -> responsibility-bearing frame
     std::map<Id, Value> symbols;
     std::map<Id, Interval> intervals;

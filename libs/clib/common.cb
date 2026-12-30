@@ -1,6 +1,7 @@
 export extern "C" namespace clib {
     #["state": {"operation": "terminate"}]
     fn abort();
+    #["state": {"operation": "terminate", "cleanup": "program", "status": "status"}]
     fn exit(i32 status);
     #["state": {
         "operation": "copy",
