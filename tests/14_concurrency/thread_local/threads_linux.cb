@@ -1,0 +1,44 @@
+extern "C" fn puts(char* text) -> discard i32;
+
+extern "C" fn pthread_create(mut usize* thread, void* attributes,
+    (extern "C" fn(mut void*) -> mut void*)* start, mut void* parameter) -> i32;
+extern "C" fn pthread_join(usize thread, mut void** result) -> i32;
+
+class trace {
+    char* label;
+    fn trace(char* label) : this.label = label {}
+    fn ~trace() { puts(this.label); }
+}
+
+thread_local trace global("global");
+thread_local mut i32 counter = 0;
+
+fn visit() {
+    thread_local shared trace first("first");
+    thread_local shared trace second("second");
+    ++counter;
+}
+
+extern "C" fn worker(mut void* parameter) -> mut void* {
+    puts(global.label);
+    if (counter != 0) { return parameter; }
+    visit();
+    visit();
+    if (counter != 2) { return parameter; }
+    puts("worker returned");
+    return nullptr;
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    puts(global.label);
+    visit();
+    visit();
+    mut i32 failed;
+    mut usize thread;
+    if (pthread_create(&thread, nullptr, &worker, &failed) != 0) { return 1; }
+    mut void* result;
+    if (pthread_join(thread, &result) != 0 || result != nullptr) { return 2; }
+    if (counter != 2) { return 3; }
+    puts("joined");
+    return 0;
+}
