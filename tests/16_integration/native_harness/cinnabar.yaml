@@ -1,0 +1,33 @@
+version: "2026.12"
+project:
+  name: NativeHarnessProof
+defaults:
+  platform: host
+  profile: checks
+platforms:
+  host:
+    triple: host
+    inherit-target-types: true
+profiles:
+  checks:
+    optimization: O0
+    tests: true
+  release:
+    optimization: O2
+    tests: false
+targets:
+  nested:
+    type: executable
+    entry: nested/main.cb
+  failure:
+    type: executable
+    entry: failure/main.cb
+  missing_destructor:
+    type: executable
+    entry: missing_destructor/main.cb
+  missing_parent_constructor:
+    type: executable
+    entry: missing_parent_constructor/main.cb
+  invalid_name:
+    type: executable
+    entry: invalid_name/main.cb

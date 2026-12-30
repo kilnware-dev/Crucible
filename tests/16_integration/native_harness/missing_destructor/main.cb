@@ -1,0 +1,7 @@
+#["test": nullptr]
+class broken {
+    fn broken() {}
+    #["test": nullptr]
+    fn check(this) {}
+}
+fn main(i32 argc, char** argv) -> i32 { return 0; }

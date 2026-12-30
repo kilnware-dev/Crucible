@@ -247,7 +247,7 @@ core::Result<ast_lowerer::TestOutcomeAdapter> ast_lowerer::lower_native_test_sta
         return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, std::move(message)});
     };
     const auto* function = program.find(test);
-    if (!function || function->external || !function->parameters.empty() || function->blocks.empty())
+    if (!function || function->external || function->blocks.empty())
         return invalid("invalid native test outcome adapter target");
     const auto transport = function->return_type;
     const auto* definition = program.find(transport.class_type);
@@ -257,6 +257,7 @@ core::Result<ast_lowerer::TestOutcomeAdapter> ast_lowerer::lower_native_test_sta
         definition->result_alternatives.front() != ordinary)
         return invalid("native test outcome adapter requires concrete raised alternatives and ordinary void");
     const auto alternatives = definition->result_alternatives;
+    const auto parameters = function->parameters;
     if (alternatives.size() > static_cast<usize>(std::numeric_limits<i32>::max()) ||
         program.functions.size() >= std::numeric_limits<u32>::max())
         return invalid("too many native test outcome alternatives or functions");
@@ -273,8 +274,16 @@ core::Result<ast_lowerer::TestOutcomeAdapter> ast_lowerer::lower_native_test_sta
     build.function.return_type = build.ordinary_return_type = builtin_type(K::kw_i32);
     build.function.has_return = true;
     add_block(build);
+    std::vector<Value::ID> arguments;
+    build.function.parameters = parameters;
+    for (usize index = 0; index < parameters.size(); ++index) {
+        const auto value = make_value(build, parameters[index].type, span);
+        append_instruction(build, I {.kind = I::Kind::Parameter, .result = value,
+            .type = parameters[index].type, .span = span, .parameter_index = index});
+        arguments.push_back(value);
+    }
     const auto result = make_value(build, transport, span);
-    append_instruction(build, I {.kind = I::Kind::Call, .result = result, .type = transport, .span = span, .callee = test});
+    append_instruction(build, I {.kind = I::Kind::Call, .result = result, .type = transport, .span = span, .callee = test, .arguments = std::move(arguments)});
     const auto return_status = [&](usize index) {
         const auto status = make_value(build, build.ordinary_return_type, span);
         append_instruction(build, I {.kind = I::Kind::Integer, .result = status,

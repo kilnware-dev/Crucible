@@ -9,7 +9,7 @@
 namespace driver {
 
 // Tool convention, not a language attribute: presence of the string key "test".
-// Directly compiled free fn() -> void tests may declare typed raised failures.
+// Standalone and explicit-receiver harness tests may declare typed raised failures.
 // The environment selector is reserved to the Crucible executable launcher.
 inline constexpr char test_launch_environment[] = "CRUCIBLE_CHECK";
 inline constexpr char library_test_entry[] = "__crucible_library_tests_v1";
@@ -18,12 +18,21 @@ bool is_test_root(const intermediate::Program& program,
     const frontend::ast::ast_context& context,
     const intermediate::instantiation::InstanceKey& root);
 
+struct NativeHarness {
+    intermediate::Class::ID type;
+    std::string name;
+    SourceSpan span;
+    intermediate::Function::ID initialize, destroy;
+};
+
 struct NativeTest {
     intermediate::Function::ID function;
     std::string name;
     SourceSpan span;
     intermediate::Function::ID status_function;
     std::vector<std::string> raised_types;
+    std::vector<NativeHarness> harnesses;
+    bool independently_reusable{};
 };
 
 core::Result<std::vector<NativeTest>> discover_native_tests(const intermediate::Program& program,

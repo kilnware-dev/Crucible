@@ -995,6 +995,26 @@ core::Result<Program> ast_lowerer::lower(std::stop_token stop, const RootFilter&
         if (auto constants = validate_constants(); !constants) return std::unexpected(constants.error());
         if (auto attributes = validate_attributes(); !attributes) return std::unexpected(attributes.error());
     }
+    if (finalize) {
+        // Test methods are compiler roots even if no ordinary caller uses them.
+        for (const auto& attribute : program.entity_attributes) {
+            if (attribute.entity.kind != frontend::ast::EntitySite::Kind::Function ||
+                attribute.entity.declaration.kind != function_kind || !attribute.entity.declaration.index) continue;
+            const auto& key = program.attribute_values.at(attribute.key.index());
+            if (key.kind != AttributeValue::Kind::String || key.content != "test") continue;
+            const auto& decl = declarations.at(attribute.entity.declaration.index.index());
+            if (!decl.owner_class || !decl.has_receiver || decl.forward_declaration || decl.deleted ||
+                !context.template_parameter_lists.at(decl.template_parameters.index()).parameters.empty()) continue;
+            const auto& owner = classes.at(decl.owner_class.index());
+            if (!context.template_parameter_lists.at(owner.template_parameters.index()).parameters.empty()) continue;
+            const auto& file = sources.get(decl.span.file);
+            if (file.imported_library_source || file.interface_only || file.foreign_source) continue;
+            InstanceKey key_instance {};
+            key_instance.declaration = attribute.entity.declaration;
+            key_instance.definition_lookup = {decl.span.file, decl.span.offset};
+            roots.push_back(std::move(key_instance));
+        }
+    }
     if (auto globals = lower_global_variables(); !globals) return std::unexpected(globals.error());
     const auto process = [this, stop, &cancelled](Instantiator&, InstanceRequest::ID request) -> core::Result<void> {
         if (stop.stop_requested()) return cancelled();

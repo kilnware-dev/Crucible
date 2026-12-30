@@ -111,6 +111,7 @@ set(CRUCIBLE_COMPILER_SOURCES
     src/intermediate/function_instance.cpp
     src/intermediate/instantiation/instantiator.cpp
     src/intermediate/lifetime_lowering.cpp
+    src/intermediate/test_harness_lowering.cpp
     src/intermediate/loop_lowering.cpp
     src/intermediate/lvalue_lowering.cpp
     src/intermediate/program.cpp

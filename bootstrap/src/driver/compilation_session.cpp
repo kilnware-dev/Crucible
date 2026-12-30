@@ -429,7 +429,20 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             if (!discovered) return std::unexpected(discovered.error());
             native_tests = std::move(*discovered);
             const intermediate::Type ordinary {candidate.find_builtin(frontend::Token::Kind::kw_void)->id};
+            std::unordered_map<intermediate::Class::ID, intermediate::ast_lowerer::TestHarnessLifecycle, intermediate::Class::ID::Hash> lifecycles;
             for (auto& test : native_tests) {
+                intermediate::Class::ID parent{};
+                for (auto& harness : test.harnesses) {
+                    auto previous = lifecycles.find(harness.type);
+                    if (previous == lifecycles.end()) {
+                        auto lifecycle = semantic.lower_native_test_harness(harness.type, parent, harness.span);
+                        if (!lifecycle) return std::unexpected(lifecycle.error());
+                        previous = lifecycles.emplace(harness.type, *lifecycle).first;
+                    }
+                    harness.initialize = previous->second.initialize;
+                    harness.destroy = previous->second.destroy;
+                    parent = harness.type;
+                }
                 if (candidate.find(test.function)->return_type == ordinary) continue;
                 auto adapter = semantic.lower_native_test_status(test.function, test.span);
                 if (!adapter) return std::unexpected(adapter.error());
@@ -463,6 +476,16 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
                     exact = false;
                     break;
                 }
+                if (current.harnesses.size() != old.harnesses.size()) { exact = false; break; }
+                for (usize h = 0; h < current.harnesses.size(); ++h) {
+                    auto& now = current.harnesses[h];
+                    const auto& prior = old.harnesses[h];
+                    if (now.type != prior.type || now.name != prior.name ||
+                        !replay->program.find(prior.initialize) || !replay->program.find(prior.destroy)) { exact = false; break; }
+                    now.initialize = prior.initialize;
+                    now.destroy = prior.destroy;
+                }
+                if (!exact) break;
                 current.status_function = old.status_function;
                 current.raised_types = old.raised_types;
             }

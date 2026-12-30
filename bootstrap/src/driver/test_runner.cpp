@@ -5,6 +5,7 @@
 #include <limits>
 #include <string>
 #include <vector>
+#include <map>
 
 namespace driver {
 
@@ -44,21 +45,53 @@ core::Result<std::vector<NativeTest>> discover_native_tests(const intermediate::
         const auto& source = sources.get(span.file);
         return !source.imported_library_source && !source.interface_only && !source.foreign_source;
     };
+    const auto test_name = [&](const EntityAttribute& attribute, std::string inferred) -> core::Result<std::string> {
+        if (!attribute.value) return inferred;
+        const auto& value = program.attribute_values.at(attribute.value.index());
+        if (value.kind == AttributeValue::Kind::Null) return inferred;
+        if (value.kind != AttributeValue::Kind::String || value.content.empty() ||
+            value.content.find_first_of("\r\n\0", 0, 3) != std::string::npos)
+            return std::unexpected(core::Error {core::ErrorCode::SemanticError, attribute.span,
+                "test attribute expects a nonempty name string or null"});
+        return value.content;
+    };
+    std::map<std::string, NativeHarness> harnesses;
+    for (const auto& attribute : program.entity_attributes) {
+        const auto& key = program.attribute_values.at(attribute.key.index());
+        if (key.kind != AttributeValue::Kind::String || key.content != "test" ||
+            !directly_compiled(attribute.span) || attribute.entity.kind != Kind::Class) continue;
+        const ClassDefinition* instance = nullptr;
+        for (const auto& cls : program.classes) {
+            if ((cls.declaration.kind != attribute.entity.declaration.kind || cls.declaration.index != attribute.entity.declaration.index) || !cls.template_arguments.empty()) continue;
+            if (instance) return error(attribute.span, "multiple test harness instances");
+            instance = &cls;
+        }
+        if (!instance || instance->incomplete || instance->result_type || instance->unscoped_enum ||
+            instance->scoped_enum || instance->untagged_union)
+            return error(attribute.span, "test harness requires a concrete defined class");
+        const std::string identity(identifiers.find(instance->name));
+        const auto separator = identity.rfind("::");
+        auto name = test_name(attribute, separator == std::string::npos ? identity : identity.substr(separator + 2));
+        if (!name) return std::unexpected(name.error());
+        if (!harnesses.emplace(identity, NativeHarness{instance->id, std::move(*name), attribute.span}).second)
+            return error(attribute.span, "duplicate test harness attribute");
+    }
     for (const auto& attribute : program.entity_attributes) {
         const auto& key = program.attribute_values.at(attribute.key.index());
         if (key.kind != AttributeValue::Kind::String || key.content != "test" ||
             !directly_compiled(attribute.span)) continue;
+        if (attribute.entity.kind == Kind::Class) continue;
         if (attribute.entity.kind != Kind::Function || attribute.entity.declaration.kind != function_kind ||
             !attribute.entity.declaration.index)
-            return error(attribute.span, "test runner expects a free function");
+            return error(attribute.span, "test attribute expects a class or function");
         const auto index = attribute.entity.declaration.index.index();
         const auto& declaration = declarations.at(index);
-        if (!directly_compiled(declaration.span) || declaration.owner_class || declaration.has_receiver ||
+        if (!directly_compiled(declaration.span) || declaration.receiver_deduced ||
             declaration.kind != Decl::Kind::Ordinary || declaration.deleted || declaration.external ||
             !declaration.body.kind || declaration.infer_results ||
             !declaration.specialization_arguments.empty() ||
             !context.template_parameter_lists.at(declaration.template_parameters.index()).parameters.empty())
-            return error(attribute.span, "test runner requires a directly defined non-template free function with an explicit ordinary void result");
+            return error(attribute.span, "test runner requires a directly defined non-template function with an explicit ordinary void result");
         const Function* instance = nullptr;
         for (const auto& function : program.functions) {
             if (function.declaration.kind != function_kind || function.declaration.index != attribute.entity.declaration.index ||
@@ -66,7 +99,7 @@ core::Result<std::vector<NativeTest>> discover_native_tests(const intermediate::
             if (instance) return error(attribute.span, "test runner found multiple instances for a test");
             instance = &function;
         }
-        if (!instance || !instance->parameters.empty() || instance->blocks.empty())
+        if (!instance || instance->parameters.size() != (declaration.has_receiver ? 1u : 0u) || instance->blocks.empty())
             return error(attribute.span, "test runner requires a defined fn() -> void with optional typed raised failures");
         const auto result = instance->return_type;
         const auto* transport = program.find(result.class_type);
@@ -77,9 +110,33 @@ core::Result<std::vector<NativeTest>> discover_native_tests(const intermediate::
             return error(attribute.span, "test runner requires a defined fn() -> void with optional typed raised failures");
         if (identifiers.find(instance->name) == "main")
             return error(attribute.span, "the application entry cannot be a registered test");
-        tests.push_back({instance->id, std::string(identifiers.find(instance->name)), declaration.span});
+        std::string identity(identifiers.find(instance->name));
+        std::vector<NativeHarness> parents;
+        std::string inferred = identity;
+        if (declaration.has_receiver) {
+            const auto* cls = program.find(instance->parameters.front().type.class_type);
+            if (!cls) return error(attribute.span, "invalid test receiver class");
+            const std::string owner(identifiers.find(cls->name));
+            if (!harnesses.contains(owner)) return error(attribute.span, "test method belongs to no attributed harness");
+            for (const auto& [scope, harness] : harnesses)
+                if (scope == owner || owner.starts_with(scope + "::")) parents.push_back(harness);
+            if (const auto separator = identity.rfind("::"); separator != std::string::npos)
+                inferred = identity.substr(separator + 2);
+        }
+        auto name = test_name(attribute, std::move(inferred));
+        if (!name) return std::unexpected(name.error());
+        std::string display;
+        for (const auto& harness : parents) display += harness.name + "::";
+        display += *name;
+        if (std::any_of(tests.begin(), tests.end(), [&](const NativeTest& test) { return test.name == display; }))
+            return error(attribute.span, "duplicate test name: " + display);
+        const bool standalone = parents.empty();
+        tests.push_back({instance->id, std::move(display), declaration.span, {}, {}, std::move(parents), standalone});
     }
     std::sort(tests.begin(), tests.end(), [&](const NativeTest& a, const NativeTest& b) {
+        const auto group_less = [](const auto& lhs, const auto& rhs) { return lhs.type.index() < rhs.type.index(); };
+        if (std::lexicographical_compare(a.harnesses.begin(), a.harnesses.end(), b.harnesses.begin(), b.harnesses.end(), group_less)) return true;
+        if (std::lexicographical_compare(b.harnesses.begin(), b.harnesses.end(), a.harnesses.begin(), a.harnesses.end(), group_less)) return false;
         const auto& af = sources.get(a.span.file).canonical_path;
         const auto& bf = sources.get(b.span.file).canonical_path;
         if (af != bf) return af < bf;
@@ -131,9 +188,11 @@ core::Result<void> install_test_entry(intermediate::Program& program,
     // and the typed-status report chain.
     u64 instruction_budget = 48;
     for (const auto& test : tests) {
-        instruction_budget += 16 + 8 * static_cast<u64>(test.raised_types.size());
+        instruction_budget += 24 + 8 * static_cast<u64>(test.raised_types.size()) + 32 * static_cast<u64>(test.harnesses.size());
         if (instruction_budget > std::numeric_limits<u32>::max())
             return error({}, "too many test runner functions or instructions");
+        for (const auto& harness : test.harnesses)
+            if (!harness.initialize || !harness.destroy) return error(harness.span, "invalid test harness lifecycle adapters");
         if (static_cast<bool>(test.status_function) != !test.raised_types.empty())
             return error(test.span, "invalid native test outcome adapter");
     }
@@ -275,30 +334,40 @@ core::Result<void> install_test_entry(intermediate::Program& program,
         current = ready;
     }
 
-    // Accumulate success in SSA. Every test runs even if a prior test failed.
-    auto all_passed = emit(Instr {.kind = Instr::Kind::Boolean, .type = boolean, .boolean = true});
+    // A harness has a conditional lifetime: only a successful constructor
+    // opens its subtree, and teardown occurs exactly once on that path.
+    const Type boolean_pointer{boolean.class_type, 1};
+    const auto all_passed_storage = emit(Instr {.kind = Instr::Kind::Allocate, .type = boolean_pointer, .operand_type = boolean});
+    const auto set_success = [&](bool passed) {
+        const auto value = emit(Instr {.kind = Instr::Kind::Boolean, .type = boolean, .boolean = passed});
+        entry.blocks.at(current.index()).instructions.push_back(Instr {.kind = Instr::Kind::Store,
+            .type = boolean, .arguments = {all_passed_storage, value}});
+    };
+    set_success(true);
+    const auto mark_failed = [&] { set_success(false); };
     if (tests.empty()) report("No tests discovered");
-    for (const auto& test : tests) {
+    const auto run_test = [&](const NativeTest& test, Value::ID receiver) {
+        std::vector<Value::ID> arguments;
+        if (receiver) arguments.push_back(receiver);
         if (!test.status_function) {
             // Infallible void completion is success; no result value exists.
             entry.blocks.at(current.index()).instructions.push_back(Instr {
-                .kind = Instr::Kind::Call, .type = ordinary, .callee = test.function});
+                .kind = Instr::Kind::Call, .type = ordinary, .callee = test.function, .arguments = arguments});
             report("PASS " + test.name);
-            continue;
+            return;
         }
         // The adapter converts an actual captured and destroyed raised
         // alternative into its index. No user-level boolean convention.
-        const auto status = call(test.status_function, integer);
+        const auto status = call(test.status_function, integer, arguments);
         const auto passed = emit(Instr {.kind = Instr::Kind::Binary, .type = boolean,
             .arguments = {status, number("0")}, .operation = K::punc_equalequal, .operand_type = integer});
-        all_passed = emit(Instr {.kind = Instr::Kind::Binary, .type = boolean,
-            .arguments = {all_passed, passed}, .operation = K::punc_ampersand, .operand_type = boolean});
         const auto pass = block(), fail = block(), next = block();
         condition(passed, pass, fail);
         current = pass;
         report("PASS " + test.name);
         branch(next);
         current = fail;
+        mark_failed();
         const auto location = declaration_location(test.span);
         for (usize index = 0; index < test.raised_types.size(); ++index) {
             const auto matched = block(), following = block();
@@ -314,7 +383,52 @@ core::Result<void> install_test_entry(intermediate::Program& program,
         report("FAIL " + test.name + ": invalid native test outcome");
         branch(next);
         current = next;
-    }
+    };
+    const auto run_group = [&](auto&& recurse, usize begin, usize end, usize depth, Value::ID enclosing,
+                               Type enclosing_type, std::string prefix) -> void {
+        for (usize index = begin; index < end;) {
+            const auto& test = tests[index];
+            if (test.harnesses.size() == depth) {
+                run_test(test, enclosing);
+                ++index;
+                continue;
+            }
+            const auto& harness = test.harnesses[depth];
+            usize following = index + 1;
+            while (following < end && tests[following].harnesses.size() > depth &&
+                   tests[following].harnesses[depth].type == harness.type) ++following;
+            const Type object{harness.type};
+            const Type pointer{harness.type, 1};
+            const auto storage = emit(Instr {.kind = Instr::Kind::Allocate, .type = pointer, .operand_type = object});
+            std::vector<Value::ID> arguments{storage};
+            if (enclosing) {
+                const Type reference{enclosing_type.class_type, 1, 2};
+                const auto borrowed = emit(Instr {.kind = Instr::Kind::Conversion, .type = reference,
+                    .arguments = {enclosing}, .conversion = Instr::ConversionKind::Identity, .operand_type = enclosing_type});
+                arguments.push_back(borrowed);
+            }
+            const auto status = call(harness.initialize, integer, std::move(arguments));
+            const auto initialized = emit(Instr {.kind = Instr::Kind::Binary, .type = boolean,
+                .arguments = {status, number("0")}, .operation = K::punc_equalequal, .operand_type = integer});
+            const auto ready = block(), failed = block(), after = block();
+            condition(initialized, ready, failed);
+            current = ready;
+            const std::string name = prefix + harness.name;
+            recurse(recurse, index, following, depth + 1, storage, pointer, name + "::");
+            entry.blocks.at(current.index()).instructions.push_back(Instr {.kind = Instr::Kind::Call,
+                .type = ordinary, .callee = harness.destroy, .arguments = {storage}});
+            branch(after);
+            current = failed;
+            mark_failed();
+            report("FAIL " + name + ": harness construction raised a failure (declared at " + declaration_location(harness.span) + ")");
+            for (usize blocked = index; blocked < following; ++blocked) report("BLOCKED " + tests[blocked].name);
+            branch(after);
+            current = after;
+            index = following;
+        }
+    };
+    run_group(run_group, 0, tests.size(), 0, {}, {}, {});
+    const auto all_passed = emit(Instr {.kind = Instr::Kind::Load, .type = boolean, .arguments = {all_passed_storage}});
     const auto success = block(), failure = block();
     condition(all_passed, success, failure);
     current = success;

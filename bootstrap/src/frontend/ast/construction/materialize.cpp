@@ -300,12 +300,12 @@ for (const planned_class& parsed_class : classes) {
             .index = i, .name = parsed_class.enumerators[i].first, .span = parsed_class.enumerator_spans[i]},
             attribute_scope(), template_id);
 }
-// Qualified conversion declarations enter the established source type
+// Qualified member declarations enter the established source type
 // just as an in-class declaration does. Selection separately checks their
 // declaration visibility.
 for (usize i = 0; i < functions.size(); ++i) {
     const auto& function = functions[i];
-    if (function.qualified_conversion && function.owner_class)
+    if ((function.qualified_conversion || function.qualified_member) && function.owner_class)
         context.declarations.pool<decl::Class>().at(function.owner_class.index()).methods.push_back(function_ids[i]);
 }
 return declarations_out;
