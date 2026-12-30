@@ -108,10 +108,28 @@ struct FunctionBuild {
 struct DefaultArgumentScope {
     FunctionBuild& build;
     usize previous;
-    explicit DefaultArgumentScope(FunctionBuild& state) : build(state), previous(state.lookup_scope_floor) {
+    // A default expression is evaluated in the calling function. Nested
+    // defaults inherit its outer call site, but a separately instantiated
+    // function body must never borrow that source context.
+    inline static thread_local const FunctionBuild* active_build{};
+    inline static thread_local SourceSpan active_site{};
+    const FunctionBuild* previous_build;
+    SourceSpan previous_site;
+    explicit DefaultArgumentScope(FunctionBuild& state, SourceSpan call_site)
+        : build(state), previous(state.lookup_scope_floor),
+          previous_build(active_build), previous_site(active_site) {
         build.lookup_scope_floor = build.scopes.size();
+        if (active_build != &state || !active_site.file) active_site = call_site;
+        active_build = &state;
     }
-    ~DefaultArgumentScope() { build.lookup_scope_floor = previous; }
+    ~DefaultArgumentScope() {
+        build.lookup_scope_floor = previous;
+        active_build = previous_build;
+        active_site = previous_site;
+    }
+    static SourceSpan caller(const FunctionBuild& state, SourceSpan ordinary_site) {
+        return active_build == &state && active_site.file ? active_site : ordinary_site;
+    }
 };
 
 } // namespace intermediate

@@ -571,7 +571,7 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
     for (usize index = call_arguments.size(); index < selected_parameters.types.size(); ++index) {
         if (index >= selected_parameters.defaults.size() || !selected_parameters.defaults[index].kind) break;
         const auto argument = selected_parameters.defaults[index];
-        DefaultArgumentScope default_scope(build);
+        DefaultArgumentScope default_scope(build, span);
         auto parameter_type = resolve_parameter_at(selected_parameters, index, default_substitution, selected_method.span);
         if (!parameter_type) return std::unexpected(parameter_type.error());
         auto info = inspect_argument(build, argument);

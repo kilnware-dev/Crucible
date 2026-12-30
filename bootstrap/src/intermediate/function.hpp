@@ -32,6 +32,8 @@ struct Function {
         Type type;
         SourceSpan span;
         std::string integer; // Numeric literal spelling for Integer and Floating.
+        // Boolean literal, per-kind flag, or source-coordinate dependence
+        // on String and Integer constants emitted by call-site intrinsics.
         bool boolean{};
         std::string string_literal;
         usize parameter_index{};

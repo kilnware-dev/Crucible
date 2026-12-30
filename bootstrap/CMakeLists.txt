@@ -436,6 +436,9 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/manifest/shell.py" $<TARGET_FILE:Crucible> --native)
     add_test(NAME native_libraries COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/libraries/native.py" $<TARGET_FILE:Crucible>)
+    add_test(NAME source_location COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/libraries/source_location.py" $<TARGET_FILE:Crucible>)
+    set_tests_properties(source_location PROPERTIES LABELS integration TIMEOUT 150)
     add_test(NAME library_global_state COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/libraries/global_state.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(library_global_state PROPERTIES LABELS integration TIMEOUT 300)

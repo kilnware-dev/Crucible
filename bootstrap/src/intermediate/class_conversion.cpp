@@ -186,7 +186,7 @@ core::Result<Value::ID> ast_lowerer::lower_constructor_conversion(FunctionBuild&
     std::vector<Value::ID> call_arguments{address, argument};
     const auto& signature = context.parameter_lists.at(constructor.parameters.index());
     for (usize n = 1; n < signature.types.size(); ++n) {
-        DefaultArgumentScope scope(build);
+        DefaultArgumentScope scope(build, span);
         auto parameter = resolve_parameter_at(signature, n, substitution, constructor.span);
         if (!parameter) return std::unexpected(parameter.error());
         auto value = parameter->reference_access ? bind_reference(build, signature.defaults[n], *parameter)
