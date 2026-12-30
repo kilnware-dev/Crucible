@@ -2,6 +2,7 @@
 
 #include "core/diagnostic.hpp"
 #include "intermediate/program.hpp"
+#include "intermediate/object_layout.hpp"
 
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/CallingConv.h>
@@ -56,6 +57,7 @@ public:
                  const IdentifierTable& identifiers, RetainedLoweringState* retained = nullptr);
 
     core::Result<void> lower(std::stop_token stop = {});
+    core::Result<intermediate::ObjectLayouts> object_layouts();
     core::Result<LoweredBodyReplay> replay(std::span<const intermediate::Function::ID> dirty,
         std::stop_token stop = {});
 

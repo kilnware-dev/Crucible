@@ -1,6 +1,7 @@
 #pragma once
 
 #include "intermediate/program.hpp"
+#include "intermediate/object_layout.hpp"
 #include "frontend/source.hpp"
 #include <stop_token>
 
@@ -15,6 +16,6 @@ struct Verification {
 // Experimental, fail-closed proof profile. No codegen instructions or
 // runtime checks are added. Unsupported operations are diagnosed.
 Verification verify(const Program& program, const frontend::SourceFileTable& sources,
-                    const IdentifierTable& identifiers, std::stop_token stop = {});
+                    const IdentifierTable& identifiers, const ObjectLayouts& layouts, std::stop_token stop = {});
 
 } // namespace intermediate::proof

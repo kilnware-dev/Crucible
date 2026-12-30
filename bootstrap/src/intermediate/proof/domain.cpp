@@ -10,10 +10,24 @@ K Engine::builtin(Type type) const {
     return cls ? cls->builtin_type : K::none;
 }
 
+std::optional<i64> Engine::native_size(Type type) const {
+    if (type.pointer_depth) return static_cast<i64>(program.target_layout.pointer_size);
+    if (!type.class_type || type.class_type.index()>=layouts.size() || !layouts[type.class_type.index()]) return {};
+    const auto bytes=layouts[type.class_type.index()]->bytes;
+    return bytes<=static_cast<u64>(std::numeric_limits<i64>::max())?std::optional<i64>(bytes):std::nullopt;
+}
+std::optional<i64> Engine::native_alignment(Type type) const {
+    if (type.pointer_depth) return static_cast<i64>(program.target_layout.pointer_alignment);
+    if (!type.class_type || type.class_type.index()>=layouts.size() || !layouts[type.class_type.index()]) return {};
+    const auto alignment=layouts[type.class_type.index()]->alignment;
+    return alignment<=static_cast<u64>(std::numeric_limits<i64>::max())?std::optional<i64>(alignment):std::nullopt;
+}
+
 std::optional<i64> Engine::size(Type type) const {
     if (type.pointer_depth) return static_cast<i64>(program.target_layout.pointer_size);
     const auto* cls = program.find(type.class_type);
     if (!cls) return {};
+    if (record(type)) return native_size(type);
     if (cls->array_element.class_type) {
         auto element = size(cls->array_element);
         if (!element || cls->array_count > static_cast<usize>(std::numeric_limits<i64>::max())) return {};
@@ -33,7 +47,7 @@ std::optional<i64> Engine::size(Type type) const {
 bool Engine::scalar(Type type) const {
     if (type.pointer_depth) return true;
     const auto* cls = program.find(type.class_type);
-    return cls && !cls->array_element.class_type && size(type).has_value();
+    return cls && !cls->array_element.class_type && cls->builtin_type!=K::none && cls->builtin_type!=K::kw_void;
 }
 // Non-overlapping records preserve semantic constituent identities even when
 // the ABI uses padding, empty members or nested non-virtual base objects.

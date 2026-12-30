@@ -92,6 +92,17 @@ core::Result<intermediate::TargetLayout> describe_target_layout(std::string_view
         layout.getABITypeAlign(llvm::Type::getInt128Ty(context)).value()};
 }
 
+core::Result<intermediate::ObjectLayouts> describe_object_layouts(const intermediate::Program& program,const IdentifierTable& ids) {
+    const auto triple=core::resolve_target_triple(program.target_triple);
+    auto machine=target_machine_for(triple,"O0");
+    if (!machine) return std::unexpected(machine.error());
+    llvm::LLVMContext context;
+    llvm::Module module("cinnabar.proof.layout",context);
+    module.setTargetTriple(llvm_target_triple(triple));
+    module.setDataLayout((*machine)->createDataLayout());
+    return llvm_lowerer(program,module,context,ids).object_layouts();
+}
+
 // This deliberately supports only an explicitly provisioned glibc startup
 // and libc, and never invokes the host compiler driver or searches its libs.
 core::Result<std::vector<std::filesystem::path>> linux_link_inputs(const intermediate::LinuxLinkSettings& settings) {
