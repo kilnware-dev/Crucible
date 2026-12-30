@@ -50,14 +50,14 @@ fn main(i32 argc, char** argv) -> i32 { return 0; }
         assert all(test["reusable"] for test in first.values()),first
         assert any("shared_value(" in name for name in first["a"]["dependencies"]),first
         assert any("transitive(" in name for name in first["a"]["dependencies"]),first
-        completed=shell.command("check app")
+        completed=shell.command("test app")
         assert all(f"PASS {name}".encode() in completed for name in ("a","b","c")),completed
-        assert b"[crucible] Check passed" in completed and b"REUSED " not in completed,completed
+        assert b"[crucible] Test passed" in completed and b"REUSED " not in completed,completed
         report=evidence()
         assert report["runtimeVerdict"]=="passed" and report["executed"]==3 and report["reused"]==0,report
-        repeated=shell.command("check app")
+        repeated=shell.command("test app")
         assert all(f"REUSED {name}".encode() in repeated for name in ("a","b","c")),repeated
-        assert b"PASS " not in repeated and b"Check passed" in repeated,repeated
+        assert b"PASS " not in repeated and b"Test passed" in repeated,repeated
         # Run is an explicit application/test launch, not selective check.
         full=shell.command("run --tests app")
         assert all(f"PASS {name}".encode() in full for name in ("a","b","c")) and b"REUSED " not in full,full
@@ -72,9 +72,9 @@ fn main(i32 argc, char** argv) -> i32 { return 0; }
             assert (first[test]["dependencyDigest"]!=second[test]["dependencyDigest"])==(test in {"a","b"}),(first,second)
         print("PASS transitive test dependency digests change only for users; unrelated c retains identity and evidence",flush=True)
 
-        selective=shell.command("check app")
+        selective=shell.command("test app")
         assert b"PASS a" in selective and b"PASS b" in selective and b"REUSED c" in selective,selective
-        assert b"PASS c" not in selective and b"Check passed" in selective,selective
+        assert b"PASS c" not in selective and b"Test passed" in selective,selective
         report=evidence()
         assert report["runtimeVerdict"]=="passed" and report["executed"]==2 and report["reused"]==1,report
         print("PASS exact resident selection reruns only transitive users",flush=True)
@@ -116,8 +116,8 @@ fn main(i32 argc, char** argv) -> i32 { return 0; }
         shell.wait_for(lambda data:b"[app] Build succeeded" in data,start=start)
         mixed=evidence()
         assert not mixed["selectiveRunner"] and mixed["runtimeVerdict"]=="not-run",mixed
-        failed=shell.command("check app")
-        assert b"FAIL error_case" in failed and b"Check failed" in failed and b"REUSED " not in failed,failed
+        failed=shell.command("test app")
+        assert b"FAIL error_case" in failed and b"Test failed" in failed and b"REUSED " not in failed,failed
         assert all(f"PASS {name}".encode() in failed for name in ("a","b","c")),failed
         report=evidence()
         assert report["runtimeVerdict"]=="failed" and report["reused"]==0,report
@@ -127,8 +127,8 @@ fn main(i32 argc, char** argv) -> i32 { return 0; }
         source.write_text(text)
         shell.wait_for(lambda data:b"[app] Build succeeded" in data,start=start)
         assert evidence()["runtimeVerdict"]=="not-run"
-        recovered=shell.command("check app")
-        assert b"Check passed" in recovered and b"REUSED " not in recovered,recovered
+        recovered=shell.command("test app")
+        assert b"Test passed" in recovered and b"REUSED " not in recovered,recovered
         assert evidence()["runtimeVerdict"]=="passed"
         print("PASS malformed selection, build failure, runtime failure, and recovery cannot forge or reuse a stale verdict",flush=True)
 
@@ -162,11 +162,45 @@ targets:
     with Shell([str(compiler),"--plain","--no-lsp","--incremental-native",str(manifest)],root,timeout=60,env=environment) as shell:
         shell.wait_for(lambda data:b"[app] Build succeeded" in data)
         for _ in range(2):
-            checked=shell.command("check app")
+            checked=shell.command("test app")
             assert b"running all tests without verdict reuse" in checked,checked
-            assert b"Check passed" in checked and b"REUSED " not in checked,checked
+            assert b"Test passed" in checked and b"REUSED " not in checked,checked
             assert all(f"PASS {name}".encode() in checked for name in ("a","b","c")),checked
         report=shell.command("test-evidence app").decode(errors="replace")
         result=next(json.loads(line) for line in report.splitlines() if line.startswith("{") and '"tests"' in line)
         assert result["runtimeVerdict"]=="passed" and result["reused"]==0 and "executed" not in result,result
     print("PASS unsupported runtime environment safely runs all tests with an explanatory diagnostic",flush=True)
+
+# One-shot check is static even when runtime cases are enabled and will fail at
+# execution. Batch test and interactive test share the native launch convention.
+with tempfile.TemporaryDirectory(prefix="check-test-separation-") as directory:
+    root=pathlib.Path(directory)
+    manifest=root/"cinnabar.yaml"
+    manifest.write_text("""version: "2026.12"
+defaults:
+  profile: checks
+profiles:
+  checks:
+    optimization: O0
+    tests: true
+targets:
+  app:
+    type: executable
+    entry: main.cb
+""")
+    (root/"main.cb").write_text('''#["test"] fn failure() ! bool { raise true; }
+fn main(i32 argc, char** argv) -> i32 { return 7; }
+''')
+    binary=root/".build/checks"/("app.exe" if sys.platform=="win32" else "app")
+    def batch(operation):
+        return subprocess.run([str(compiler),"--batch",operation,str(manifest),"app"],cwd=root,
+                              capture_output=True,text=True,timeout=60)
+    checked=batch("check")
+    assert checked.returncode==0 and "FAIL failure" not in checked.stdout and not binary.exists(),checked
+    tested=batch("test")
+    assert tested.returncode==1 and "FAIL failure" in tested.stdout and "Test failed" in tested.stdout,tested
+    assert binary.is_file()
+    before=binary.read_bytes()
+    checked=batch("check")
+    assert checked.returncode==0 and "FAIL failure" not in checked.stdout and binary.read_bytes()==before,checked
+    print("PASS one-shot check is non-emitting and does not execute runtime tests; batch test executes the exact target",flush=True)

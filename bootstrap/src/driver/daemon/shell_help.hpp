@@ -14,7 +14,8 @@ inline void print_usage(std::ostream& out) {
         "  crucible --incremental-native [manifest] Select resident incremental native emission for the workspace.\n"
         "  crucible --editor <manifest>             Open an editor session; automatically build on open and save.\n"
         "  crucible --batch build <manifest> <target>  Build a target and its prerequisites, then exit.\n"
-        "  crucible --batch check <manifest> <target>  Validate a target (run configured static checks).\n"
+        "  crucible --batch check <manifest> <target>  Validate source and enabled static proofs without running tests.\n"
+        "  crucible --batch test <manifest> <target>   Build if needed and run native tests.\n"
         "  crucible --enable-mcp <manifest>         Expose an MCP workspace endpoint.\n"
         "  crucible --mcp --workspace <identity>    Connect to an existing MCP workspace.\n"
         "  crucible --version                       Show compiler, language and CBI versions.\n"
@@ -37,15 +38,18 @@ inline constexpr ShellCommandHelp shell_help[] = {
     {"build", "build [target]", "Build a native artifact and its dependencies.",
         "With no target, builds the selected target. The workspace also builds saved targets automatically on open and save.\n"
         "Use 'build list' to list available targets. Reuses valid artifacts. Example: build 01_triangle", ShellCompletionKind::target_list},
-    {"check", "check [target]", "Validate the target; run same-target tests when enabled.",
-        "With tests: true and a native executable or library, prepares and runs the target's tests. Otherwise performs semantic checking.\n"
+    {"check", "check [target]", "Validate source and enabled static proofs.",
+        "Checks semantics without building, linking or executing the selected target. Use test for runtime tests.\n"
         "Examples: check rt_vulkan; check list", ShellCompletionKind::target_list},
+    {"test", "test [target]", "Run same-target runtime tests.",
+        "Requires a native executable or library and tests: true in the active profile. Prepares the current generation, runs invalidated tests where independently certified, and keeps results in the terminal log. Otherwise runs all tests.\n"
+        "Examples: test rt_vulkan; test list", ShellCompletionKind::target_list},
     {"run", "run [--inline | --tests] [target]", "Launch an existing artifact without building.",
-        "Run defaults to the selected target. --inline runs in this console; --tests runs embedded tests in an already built test-enabled executable; use check for library tests.\n"
+        "Run defaults to the selected target. --inline runs in this console; --tests runs embedded tests in an already built test-enabled executable; use test for library tests.\n"
         "Both the shell and Visual Studio Run/F5 launch the last successful published build without recompiling.\n"
         "'run list' lists runnable executables.", ShellCompletionKind::run},
     {"list", "list", "List targets with their artifact kind and source entry.",
-        "Use 'target <name>' to choose a default, or pass the name directly to build, check and run."},
+        "Use 'target <name>' to choose a default, or pass the name directly to build, check, test and run."},
     {"target", "target [name | list]", "Select a default target, or list targets.",
         "Selecting also opens the target for background work. Example: target 08_voxel_renderer", ShellCompletionKind::target_list},
     {"profile", "profile [name | list]", "Select a build profile, or list profiles.",

@@ -22,7 +22,8 @@ ShellPreparedTarget prepare_shell_target(const Manifest& manifest,
     const ProgressReporter& report_progress = {});
 
 int run_shell_batch(const Manifest& manifest, const std::optional<std::string>& manifest_snapshot,
-    const std::string& selected, std::string_view operation, ShellDependencyGraph& graph,
+    const std::string& selected, std::string_view operation, const std::string& profile,
+    const std::string& platform, ShellDependencyGraph& graph,
     const std::function<void()>& start_profile,
     const std::function<Message(std::vector<std::string>)>& request,
     const std::function<std::filesystem::path(const std::string&, const Message&)>& publish,

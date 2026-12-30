@@ -240,9 +240,10 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         versions.erase(name); // A newly opened coordinator target starts at version zero.
         if (target_opened) target_opened(name);
     };
-    const auto list = [&](bool executable_only) {
+    const auto list = [&](bool executable_only, bool test_only = false) {
         for (const auto& [name, target]:manifest.targets) {
             if (executable_only && target.kind != backend::ArtifactKind::executable)continue;
+            if (test_only && !tests_enabled(manifest, profile, target.kind)) continue;
             std::cout<<name<<"  "<<artifact_kind_name(target.kind) << "  "<<path_text(target.entry)
                 << (name == manifest.default_target ? "  [default]":"") << '\n';
         }
@@ -485,10 +486,10 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         }
     };
     if (!batch_operation.empty()) {
-        if (batch_operation != "build" && batch_operation != "check")
+        if (batch_operation != "build" && batch_operation != "check" && batch_operation != "test")
             throw std::runtime_error("invalid batch operation");
         selected = std::string(batch_target);
-        return run_shell_batch(manifest, manifest_snapshot, selected, batch_operation, graph,
+        return run_shell_batch(manifest, manifest_snapshot, selected, batch_operation, profile, platform, graph,
             start_profile, request, publish, invalidate_foreign);
     }
     // Each ordinary invocation owns a private endpoint. The listener accepts
@@ -659,7 +660,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         std::filesystem::path run_path;
         std::string run_lease;
         PrivateCheckImage check_image, selection_receipt;
-        bool inline_run = false, test_run = false, library_test_run = false, check_run = false;
+        bool inline_run = false, test_run = false, library_test_run = false, explicit_test_run = false;
         bool static_test_run = false;
         std::optional<TestVerdictCache::Plan> selection_plan;
         std::string selection_mask, check_revision;
@@ -719,8 +720,8 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                         << "\nOutput: " << path_text(build_root()) << '\n';
                     continue;
                 }
-                if (command == "list" || ((command == "run" || command == "build" || command == "check") && target == "list")) {
-                    list(command == "run"); continue;
+                if (command == "list" || ((command == "run" || command == "build" || command == "check" || command == "test") && target == "list")) {
+                    list(command == "run", command == "test"); continue;
                 }
                 if (command == "target") {
                     if (target.empty() || target == "list") {
@@ -743,7 +744,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                     explicit_waits.erase(target);
                     continue;
                 }
-                if (command != "test-evidence"&&command != "proofs"&&command != "status"&&command != "stats"&&command != "check"&&command != "build"&&command != "run"&&command != "await-build"&&command != "await-check")
+                if (command != "test-evidence"&&command != "proofs"&&command != "status"&&command != "stats"&&command != "check"&&command != "test"&&command != "build"&&command != "run"&&command != "await-build"&&command != "await-check")
                     throw std::runtime_error("unknown command; type help");
                 if (command == "test-evidence") {
                     if (!active.contains(target)) { std::cout << "No test evidence for " << target << '\n'; continue; }
@@ -785,7 +786,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                 if (command == "run") {
                     if (!manifest.targets.contains(target) ||
                         manifest.targets.at(target).kind != backend::ArtifactKind::executable)
-                        throw std::runtime_error(test_run ? "use check to run library tests" : "run requires an executable target");
+                        throw std::runtime_error(test_run ? "use test to run library tests" : "run requires an executable target");
                     if (test_run && !tests_enabled(manifest, profile, backend::ArtifactKind::executable))
                         throw std::runtime_error("test execution requires tests: true in the profile");
                     if (!core::native_target_matches(core::resolve_target_triple(manifest.platforms.at(platform).triple)))
@@ -826,6 +827,13 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                         lock.lock();
                     }
                 } else {
+                if (command == "test") {
+                    if (!manifest.targets.contains(target)) throw std::runtime_error("unknown target: "+target);
+                    if (!tests_enabled(manifest, profile, manifest.targets.at(target).kind))
+                        throw std::runtime_error("test execution requires an executable or library target and tests: true in the profile");
+                    if (!core::native_target_matches(core::resolve_target_triple(manifest.platforms.at(platform).triple)))
+                        throw std::runtime_error("cross-target execution is not supported");
+                }
                 open(target);
                 if (command == "build" || command == "await-build") {
                     // Explicit Build selects the current editing snapshot and
@@ -835,10 +843,8 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                     if (prepared.status == 0) active.at(target) = prepared.revision;
                     continue;
                 }
-                if (command == "check" && tests_enabled(manifest, profile, manifest.targets.at(target).kind)) {
-                    if (!core::native_target_matches(core::resolve_target_triple(manifest.platforms.at(platform).triple)))
-                        throw std::runtime_error("cross-target execution is not supported");
-                    check_run = test_run = inline_run = true;
+                if (command == "test") {
+                    explicit_test_run = test_run = inline_run = true;
                     runtime_verdicts.erase(target);
                     static_test_run = manifest.targets.at(target).kind == backend::ArtifactKind::static_library;
                     library_test_run = static_test_run || manifest.targets.at(target).kind == backend::ArtifactKind::shared_library;
@@ -985,8 +991,8 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                     if (!selection_plan) test_verdict_caches.erase(target);
                     check_launch_lock = std::move(lock);
                 } else {
-                    if (command == "check")
-                        std::cout << "[crucible] Tests not enabled for this target and profile; semantic check only\n";
+                    const bool user_check = command == "check";
+                    // Static checks never prepare, link or launch tests.
                     // The automated runner owns reporting for explicitly awaited targets.
                     // Background validation still publishes artifacts and reports dependencies.
                     if (command == "await-build" || command == "await-check") {
@@ -1000,7 +1006,12 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                         active.at(target) = result.fields[1];
                         explicit_waits.erase(target);
                     }
-                    print(result, command == "stats");
+                    if (user_check && result.fields[2] == "ready") {
+                        std::cout << (result.fields[0] == "0" ? "Check succeeded" : "Check failed") << '\n';
+                        if (!result.fields[4].empty()) std::cout << result.fields[4] << '\n';
+                        if (!result.fields[3].empty()) std::cout << result.fields[3] << '\n';
+                        std::cout << std::flush;
+                    } else print(result, command == "stats");
                 }
                 }
             } catch (const std::exception& e) { std::cerr<<"Crucible: "<<e.what() << '\n'; }
@@ -1024,17 +1035,26 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
             if (check_launch_lock.owns_lock()) run_lock = std::move(check_launch_lock);
             else run_lock.lock();
             inline_running = true;
-            terminal.suspend();
-            std::cout << "\n--- " << (check_run ? "Testing " : "Running ") << target << " ---\n" << std::flush;
+            if (explicit_test_run) {
+                // Preserve the alternate screen and the test log. Only a
+                // direct application Run hands its console to the child.
+                terminal.set_mode("log");
+                terminal.status("test", 0, 0, "Running tests", target);
+            } else terminal.suspend();
+            const ProcessOutput output = explicit_test_run ? ProcessOutput([](std::string_view bytes) {
+                std::cout.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+                std::cout << std::flush;
+            }) : ProcessOutput{};
+            std::cout << "\n--- " << (explicit_test_run ? "Testing " : "Running ") << target << " ---\n" << std::flush;
             std::function<void()> started;
-            if (check_run) started = [&] { run_lock.unlock(); };
+            if (explicit_test_run) started = [&] { run_lock.unlock(); };
             else run_lock.unlock();
             const auto finish = [&] { if (!run_lock.owns_lock()) run_lock.lock(); };
             try {
                 bool sealed_completion = false;
-                auto code = selection_plan ? execute_test_selection(run_path, selection_mask, selection_receipt.path, started) :
-                    library_test_run ? execute_library_tests(run_path, std::filesystem::absolute(file).parent_path(), started) :
-                    test_run ? execute_tests(run_path, started) : execute(run_path);
+                auto code = selection_plan ? execute_test_selection(run_path, selection_mask, selection_receipt.path, started, output) :
+                    library_test_run ? execute_library_tests(run_path, std::filesystem::absolute(file).parent_path(), started, output) :
+                    test_run ? execute_tests(run_path, started, output) : execute(run_path);
                 finish();
                 if (selection_plan) {
                     const auto launched = PersistentBuilds::product_fingerprint(run_path);
@@ -1063,19 +1083,21 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                         std::cerr << "[crucible] Selective test completion could not be established\n";
                     }
                 }
-                if (check_run && !check_artifact_digest.empty()) runtime_verdicts.insert_or_assign(target, RuntimeVerdict{
+                if (explicit_test_run && !check_artifact_digest.empty()) runtime_verdicts.insert_or_assign(target, RuntimeVerdict{
                     check_revision, profile, platform, check_compiler_artifact, check_artifact_digest, code == 0,
                     sealed_completion ? std::optional<usize>(executed_tests) : std::nullopt, reused_names.size()});
                 if (!run_lease.empty()) publications.release(run_lease);
-                terminal.resume();
+                if (explicit_test_run) terminal.status("test", 1, 1, code == 0 ? "Tests passed" : "Tests failed", target);
+                else terminal.resume();
                 std::cout << "\n\n----------------------------------------\n[crucible] Process exited with code " << code << "\n";
-                if (check_run) std::cout << "[crucible] " << (code == 0 ? "Check passed" : "Check failed") << "\n";
+                if (explicit_test_run) std::cout << "[crucible] " << (code == 0 ? "Test passed" : "Test failed") << "\n";
                 std::cout << '\n';
             } catch (const std::exception& e) {
                 finish();
-                if (check_run) { runtime_verdicts.erase(target); test_verdict_caches.erase(target); }
+                if (explicit_test_run) { runtime_verdicts.erase(target); test_verdict_caches.erase(target); }
                 if (!run_lease.empty()) publications.release(run_lease);
-                terminal.resume();
+                if (explicit_test_run) terminal.status("test", 0, 1, "Tests failed", target);
+                else terminal.resume();
                 std::cerr << "\n[crucible] " << e.what() << '\n';
             }
             inline_running = false;

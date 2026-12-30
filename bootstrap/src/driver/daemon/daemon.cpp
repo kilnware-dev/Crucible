@@ -5,9 +5,14 @@
 #include "driver/daemon/workspace_console.hpp"
 #include "driver/test_runner.hpp"
 #include <cwchar>
+#include <array>
+#include <cstddef>
 #include <nlohmann/json.hpp>
 #ifndef _WIN32
 #include <dlfcn.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/ioctl.h>
 #endif
 
 namespace driver::daemon {
@@ -94,14 +99,200 @@ int print(const Message& reply, bool detailed) {
     std::cout<<std::flush;
     return static_cast<int>(number(f[0]));
 }
+// A test command leaves the workspace renderer active. Its child receives a
+// noninteractive input and one merged output stream; the owner forwards bytes
+// as they arrive. Normal Run and the explicit direct-console Run --tests retain
+// their original inherited terminal handles.
+struct TestChildOutput {
+    const ProcessOutput& output;
+    explicit TestChildOutput(const ProcessOutput& sink) : output(sink) {}
+#ifdef _WIN32
+    STARTUPINFOEXW startup{};
+    HANDLE reader{}, writer{}, input{};
+    std::vector<std::byte> attributes;
+    std::array<HANDLE,2> inherited_handles{};
+    bool attributes_initialized{};
+    DWORD flags{};
+    ~TestChildOutput() {
+        if (attributes_initialized) DeleteProcThreadAttributeList(startup.lpAttributeList);
+        if (reader) CloseHandle(reader);
+        if (writer) CloseHandle(writer);
+        if (input) CloseHandle(input);
+    }
+    void initialize() {
+        startup.StartupInfo.cb = sizeof(STARTUPINFOW);
+        if (!output) return;
+        SECURITY_ATTRIBUTES inheritable{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+        if (!CreatePipe(&reader, &writer, &inheritable, 0) ||
+            !SetHandleInformation(reader, HANDLE_FLAG_INHERIT, 0))
+            throw std::runtime_error("could not capture test process output");
+        input = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+            &inheritable, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (input == INVALID_HANDLE_VALUE) {
+            input = nullptr;
+            throw std::runtime_error("could not create noninteractive test input");
+        }
+        SIZE_T bytes{};
+        InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes);
+        if (!bytes) throw std::runtime_error("could not size test handle inheritance");
+        attributes.resize(bytes);
+        startup.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributes.data());
+        if (!InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &bytes))
+            throw std::runtime_error("could not initialize test handle inheritance");
+        attributes_initialized = true;
+        inherited_handles = {writer, input};
+        if (!UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                inherited_handles.data(), sizeof(inherited_handles), nullptr, nullptr))
+            throw std::runtime_error("could not restrict inherited test handles");
+        startup.StartupInfo.cb = sizeof(STARTUPINFOEXW);
+        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        startup.StartupInfo.hStdOutput = writer;
+        startup.StartupInfo.hStdError = writer;
+        startup.StartupInfo.hStdInput = input;
+        flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW;
+    }
+    void spawned() {
+        if (writer) { CloseHandle(writer); writer = nullptr; }
+        if (input) { CloseHandle(input); input = nullptr; }
+    }
+    int wait(HANDLE process) {
+        struct Cleanup { HANDLE handle; ~Cleanup() { CloseHandle(handle); } } cleanup{process};
+        if (output) {
+            std::array<char, 8192> bytes;
+            for (;;) {
+                const auto state = WaitForSingleObject(process, 0);
+                if (state != WAIT_OBJECT_0 && state != WAIT_TIMEOUT)
+                    throw std::runtime_error("could not wait for test process");
+                DWORD available{};
+                if (!PeekNamedPipe(reader, nullptr, 0, nullptr, &available, nullptr)) {
+                    if (GetLastError() == ERROR_BROKEN_PIPE) break;
+                    throw std::runtime_error("could not inspect test output");
+                }
+                // Once the direct child has exited, drain the snapshot of
+                // already written bytes, not a descendant that may keep the
+                // inherited pipe open indefinitely.
+                const bool exited = state == WAIT_OBJECT_0;
+                do {
+                    if (!available) break;
+                    DWORD received{};
+                    const auto count = static_cast<DWORD>(std::min<std::size_t>(bytes.size(), available));
+                    if (!ReadFile(reader, bytes.data(), count, &received, nullptr) || !received)
+                        throw std::runtime_error("could not read test output");
+                    output(std::string_view(bytes.data(), received));
+                    available -= received;
+                } while (available && exited);
+                if (exited) break;
+                if (!available && WaitForSingleObject(process, 10) == WAIT_FAILED)
+                    throw std::runtime_error("could not wait for test process");
+            }
+        }
+        const auto waited = WaitForSingleObject(process, INFINITE);
+        DWORD code{};
+        if (waited != WAIT_OBJECT_0 || !GetExitCodeProcess(process, &code))
+            throw std::runtime_error("could not wait for requested executable");
+        return static_cast<int>(code);
+    }
+#else
+    int reader{-1}, writer{-1};
+    posix_spawn_file_actions_t actions{};
+    bool initialized{};
+    ~TestChildOutput() {
+        if (initialized) posix_spawn_file_actions_destroy(&actions);
+        if (reader >= 0) close(reader);
+        if (writer >= 0) close(writer);
+    }
+    void initialize() {
+        if (!output) return;
+        int endpoints[2];
+#ifdef __linux__
+        if (pipe2(endpoints, O_CLOEXEC) != 0)
+#else
+        if (pipe(endpoints) != 0)
+#endif
+            throw std::runtime_error("could not capture test process output");
+        reader = endpoints[0]; writer = endpoints[1];
+        // stdout/stderr may have been closed by the outer launcher. Never
+        // close a descriptor that was just made a child standard handle.
+        const auto move_descriptor = [](int& descriptor) {
+            if (descriptor > STDERR_FILENO) return;
+            const auto replacement = fcntl(descriptor, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+            if (replacement < 0) throw std::runtime_error("could not reserve test output descriptor");
+            close(descriptor); descriptor = replacement;
+        };
+        move_descriptor(reader); move_descriptor(writer);
+        if (fcntl(reader, F_SETFD, FD_CLOEXEC) < 0 || fcntl(writer, F_SETFD, FD_CLOEXEC) < 0 ||
+            fcntl(reader, F_SETFL, O_NONBLOCK) < 0)
+            throw std::runtime_error("could not configure test output descriptors");
+        if (posix_spawn_file_actions_init(&actions) != 0)
+            throw std::runtime_error("could not initialize test child file actions");
+        initialized = true;
+        if (posix_spawn_file_actions_adddup2(&actions, writer, STDOUT_FILENO) != 0 ||
+            posix_spawn_file_actions_adddup2(&actions, writer, STDERR_FILENO) != 0 ||
+            posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0) != 0 ||
+            posix_spawn_file_actions_addclose(&actions, reader) != 0 ||
+            posix_spawn_file_actions_addclose(&actions, writer) != 0)
+            throw std::runtime_error("could not configure test child file actions");
+    }
+    void spawned() { if (writer >= 0) { close(writer); writer = -1; } }
+    int wait(pid_t pid) {
+        int status{};
+        bool exited = false;
+        if (output) {
+            std::array<char,8192> bytes;
+            for (;;) {
+                auto state = waitpid(pid, &status, WNOHANG);
+                if (state < 0 && errno == EINTR) continue;
+                if (state < 0) throw std::runtime_error("waitpid failed");
+                exited = state == pid;
+                // FIONREAD snapshots the bytes after the direct child exits;
+                // spawned descendants cannot hold the test command open.
+                int available{};
+                if (exited && ioctl(reader, FIONREAD, &available) != 0)
+                    throw std::runtime_error("could not inspect final test output");
+                do {
+                    if (exited && available == 0) break;
+                    const auto count = exited ? std::min<std::size_t>(bytes.size(), available) : bytes.size();
+                    const auto received = read(reader, bytes.data(), count);
+                    if (received == 0) {
+                        if (!exited) {
+                            while (waitpid(pid, &status, 0) < 0)
+                                if (errno != EINTR) throw std::runtime_error("waitpid failed");
+                            exited = true;
+                        }
+                        break;
+                    }
+                    if (received < 0) {
+                        if (errno == EINTR) continue;
+                        if (errno != EAGAIN && errno != EWOULDBLOCK)
+                            throw std::runtime_error("could not read test output");
+                        break;
+                    }
+                    output(std::string_view(bytes.data(), static_cast<std::size_t>(received)));
+                    if (exited) available -= static_cast<int>(received);
+                    else break;
+                } while (true);
+                if (exited) break;
+                pollfd descriptor{reader, POLLIN, 0};
+                if (poll(&descriptor, 1, 10) < 0 && errno != EINTR)
+                    throw std::runtime_error("could not wait for test output");
+            }
+        }
+        if (!exited) while (waitpid(pid, &status, 0) < 0)
+            if (errno != EINTR) throw std::runtime_error("waitpid failed");
+        return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+    }
+#endif
+};
+
 static int execute_with_mode(const std::filesystem::path& path, std::string_view test_selector, const std::function<void()>& started,
-    const std::filesystem::path& receipt
+    const std::filesystem::path& receipt, const ProcessOutput& output
 #ifdef _WIN32
             , std::wstring_view arguments
 #endif
 ) {
+    TestChildOutput capture(output);
+    capture.initialize();
 #ifdef _WIN32
-    STARTUPINFOW startup{}; startup.cb = sizeof(startup);
     PROCESS_INFORMATION process{};
     auto cmd = L"\""+path.wstring() + L"\"";
     if (!arguments.empty()) { cmd += L" "; cmd += arguments; }
@@ -128,17 +319,14 @@ static int execute_with_mode(const std::filesystem::path& path, std::string_view
     for (const auto& item : entries) { child_environment += item; child_environment += L'\0'; }
     if (child_environment.empty()) child_environment += L'\0';
     child_environment += L'\0';
-    if (!CreateProcessW(path.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_UNICODE_ENVIRONMENT,
-                        child_environment.data(), nullptr, &startup, &process))
+    if (!CreateProcessW(path.c_str(), cmd.data(), nullptr, nullptr, static_cast<BOOL>(static_cast<bool>(output)),
+                        CREATE_UNICODE_ENVIRONMENT | capture.flags, child_environment.data(), nullptr,
+                        &capture.startup.StartupInfo, &process))
         throw std::runtime_error("could not launch requested executable");
     CloseHandle(process.hThread);
+    capture.spawned();
     if (started) started();
-    const auto waited = WaitForSingleObject(process.hProcess, INFINITE);
-    DWORD code {};
-    const bool success = waited == WAIT_OBJECT_0 && GetExitCodeProcess(process.hProcess, &code);
-    CloseHandle(process.hProcess);
-    if (!success) throw std::runtime_error("could not wait for requested executable");
-    return static_cast<int>(code);
+    return capture.wait(process.hProcess);
 #else
     pid_t pid{};
     auto str = path.string(); char* args[] = {str.data(), nullptr};
@@ -153,11 +341,12 @@ static int execute_with_mode(const std::filesystem::path& path, std::string_view
     std::vector<char*> child_environment;
     for (auto& item : entries) child_environment.push_back(item.data());
     child_environment.push_back(nullptr);
-    if (const int error = posix_spawn(&pid, str.c_str(), nullptr, nullptr, args, child_environment.data()); error != 0)
+    if (const int error = posix_spawn(&pid, str.c_str(), capture.initialized ? &capture.actions : nullptr,
+            nullptr, args, child_environment.data()); error != 0)
         throw std::system_error(error, std::generic_category(), "could not launch requested executable");
+    capture.spawned();
     if (started) started();
-    int status{}; while (waitpid(pid, &status, 0)<0) { if (errno != EINTR)throw std::runtime_error("waitpid failed"); }
-    return WIFEXITED(status) ? WEXITSTATUS(status):128 + WTERMSIG(status);
+    return capture.wait(pid);
 #endif
 }
 
@@ -166,15 +355,15 @@ int execute(const std::filesystem::path& path
             , std::wstring_view arguments
 #endif
 ) {
-    return execute_with_mode(path, {}, {}, {}
+    return execute_with_mode(path, {}, {}, {}, {}
 #ifdef _WIN32
         , arguments
 #endif
     );
 }
 
-int execute_tests(const std::filesystem::path& path, const std::function<void()>& started) {
-    return execute_with_mode(path, "1", started, {}
+int execute_tests(const std::filesystem::path& path, const std::function<void()>& started, const ProcessOutput& output) {
+    return execute_with_mode(path, "1", started, {}, output
 #ifdef _WIN32
         , {}
 #endif
@@ -240,12 +429,12 @@ std::optional<std::string> test_selection_context() {
 }
 
 int execute_test_selection(const std::filesystem::path& path, std::string_view mask,
-    const std::filesystem::path& receipt, const std::function<void()>& started) {
+    const std::filesystem::path& receipt, const std::function<void()>& started, const ProcessOutput& output) {
     if (mask.empty() || mask.size() > max_selective_tests ||
         !std::all_of(mask.begin(), mask.end(), [](char bit) { return bit == '0' || bit == '1'; }) ||
         !test_selection_context() || !receipt.is_absolute() || std::filesystem::exists(receipt))
         throw std::runtime_error("invalid proof-closed test selection");
-    return execute_with_mode(path, std::string(1, test_selection_prefix) + std::string(mask), started, receipt
+    return execute_with_mode(path, std::string(1, test_selection_prefix) + std::string(mask), started, receipt, output
 #ifdef _WIN32
         , {}
 #endif
@@ -282,8 +471,10 @@ int library_test_child(const std::filesystem::path& path) {
 }
 
 int execute_library_tests(const std::filesystem::path& path, const std::filesystem::path& working_directory,
-    const std::function<void()>& started) {
+    const std::function<void()>& started, const ProcessOutput& output) {
     const auto library = std::filesystem::absolute(path);
+    TestChildOutput capture(output);
+    capture.initialize();
 #ifdef _WIN32
     std::wstring self(32768, L'\0');
     const auto length = GetModuleFileNameW(nullptr, self.data(), static_cast<DWORD>(self.size()));
@@ -291,19 +482,14 @@ int execute_library_tests(const std::filesystem::path& path, const std::filesyst
     self.resize(length);
     // An absolute existing file path contains no quotes and no final slash.
     auto command = L"\"" + self + L"\" --library-test-child \"" + library.wstring() + L"\"";
-    STARTUPINFOW startup{}; startup.cb = sizeof(startup);
     PROCESS_INFORMATION process{};
-    if (!CreateProcessW(self.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr,
-            working_directory.c_str(), &startup, &process))
+    if (!CreateProcessW(self.c_str(), command.data(), nullptr, nullptr, static_cast<BOOL>(static_cast<bool>(output)),
+            capture.flags, nullptr, working_directory.c_str(), &capture.startup.StartupInfo, &process))
         throw std::runtime_error("could not launch library test child");
     CloseHandle(process.hThread);
+    capture.spawned();
     if (started) started();
-    const auto waited = WaitForSingleObject(process.hProcess, INFINITE);
-    DWORD code{};
-    const bool success = waited == WAIT_OBJECT_0 && GetExitCodeProcess(process.hProcess, &code);
-    CloseHandle(process.hProcess);
-    if (!success) throw std::runtime_error("could not wait for library test child");
-    return static_cast<int>(code);
+    return capture.wait(process.hProcess);
 #else
     auto self = std::filesystem::read_symlink("/proc/self/exe").string();
     auto argument = library.string();
@@ -311,12 +497,12 @@ int execute_library_tests(const std::filesystem::path& path, const std::filesyst
     char mode[] = "--library-test-child";
     char* args[] = {self.data(), mode, argument.data(), directory.data(), nullptr};
     pid_t pid{};
-    if (const int error = posix_spawn(&pid, self.c_str(), nullptr, nullptr, args, environ); error != 0)
+    if (const int error = posix_spawn(&pid, self.c_str(), capture.initialized ? &capture.actions : nullptr,
+            nullptr, args, environ); error != 0)
         throw std::system_error(error, std::generic_category(), "could not launch library test child");
+    capture.spawned();
     if (started) started();
-    int status{};
-    while (waitpid(pid, &status, 0) < 0) if (errno != EINTR) throw std::runtime_error("waitpid failed");
-    return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+    return capture.wait(pid);
 #endif
 }
 
@@ -409,7 +595,7 @@ int batch_worker(ArtifactEmitter emitter, const std::filesystem::path& installed
         const auto operation = message.at("operation").get<std::string>();
         const auto manifest = from_utf8(message.at("manifest").get<std::string>());
         const auto target = message.at("target").get<std::string>();
-        if (token.empty() || token.size() > 64 || (operation != "build" && operation != "check") || target.empty() ||
+        if (token.empty() || token.size() > 64 || (operation != "build" && operation != "check" && operation != "test") || target.empty() ||
             !manifest.is_absolute() || (manifest.extension() != ".yaml" && manifest.extension() != ".yml")) return 2;
         std::ostringstream standard, errors;
         auto* stdout_buffer = std::cout.rdbuf(standard.rdbuf());
@@ -507,7 +693,7 @@ int dispatch(int argc, char** argv, ArtifactEmitter emitter) {
         }
     }
     const std::string_view operation = batch ? std::string_view(argv[2]) : std::string_view{};
-    if (batch && operation != "build" && operation != "check") { usage(); return 2; }
+    if (batch && operation != "build" && operation != "check" && operation != "test") { usage(); return 2; }
     auto installed = std::filesystem::absolute(from_utf8(argv[0])).parent_path() / "libraries";
 #ifdef _WIN32
     std::wstring executable(32768, L'\0');

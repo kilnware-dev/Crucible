@@ -1,4 +1,4 @@
-"""Exercise the same-target nested test runtime through the actual workspace check."""
+"""Exercise the same-target nested test runtime through the actual workspace test command."""
 import os
 import pathlib
 import shutil
@@ -49,14 +49,14 @@ with tempfile.TemporaryDirectory(prefix='native-harness-') as directory:
         rejected = build(target)
         assert 'Build failed' in rejected.stdout and diagnostic in rejected.stdout, rejected.stdout
     interactive = run([str(compiler), '--plain', '--no-lsp', str(manifest)], cwd=root,
-                      input='check nested\ncheck failure\nexit\n')
-    assert 'Check passed' in interactive.stdout and 'Check failed' in interactive.stdout, interactive.stdout
+                      input='test nested\ntest failure\nexit\n')
+    assert 'Test passed' in interactive.stdout and 'Test failed' in interactive.stdout, interactive.stdout
     manifest.write_text(manifest.read_text().replace('profile: checks', 'profile: release'))
     release = build('nested')
     assert release.returncode == 0 and 'Build succeeded' in release.stdout, release.stdout
     release = application('nested', 'release', checks=True)
     assert release.returncode == 0 and release.stdout.splitlines() == ['ordinary entry'], release.stdout
-    print('PASS native nested harness, constructor failure, sibling continuation, release exclusion, and CLI check')
+    print('PASS native nested harness, constructor failure, sibling continuation, release exclusion, and CLI test')
 
     proof_root = root / 'proof'
     proof_root.mkdir()
