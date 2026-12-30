@@ -12,7 +12,6 @@ namespace intermediate::proof {
     for (auto it = call_stack.rbegin(); it != call_stack.rend(); ++it)
         if (const auto* fn = program.find(*it))
             error.add_note("while establishing state contract of " + std::string(identifiers.find(fn->name)));
-    error.add_help("Establish the missing state explicitly; Crucible will not insert a runtime check.");
     throw Failure(std::move(error));
 }
 
@@ -799,7 +798,6 @@ Verification Engine::run() {
         case Primitive::Kind::CompareBytes:operation="compare_bytes";break;
         case Primitive::Kind::Spawn:operation="spawn";break;
         case Primitive::Kind::Join:operation="join";break;
-        case Primitive::Kind::ThreadClose:operation="close_thread_handle";break;
         }
         trusted.push_back({{"function",fn ? identifiers.find(fn->name) : std::string_view{}},
             {"operation",operation},

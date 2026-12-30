@@ -104,7 +104,7 @@ with tempfile.TemporaryDirectory(prefix='cbi-state-proofs-') as tmp:
     unproved=producer(root/'unproved',api,False)
     assert 'STATE-SCALAR-1' not in (unproved/'base.cbi').read_text()
     app(root/'unproved_archive',unproved,diagnostic='CAT1010')
-    rich=producer(root/'rich','#["example.metadata": true]\n'+api)
+    rich=producer(root/'rich','#["example.metadata": {"nested": {"count": 7}, "name": "value"}]\n'+api)
     assert 'STATE-SCALAR-1 3' in (rich/'base.cbi').read_text()
     app(root/'source_backed_interface',rich)
     malformed=root/'malformed';shutil.copytree(valid,malformed)

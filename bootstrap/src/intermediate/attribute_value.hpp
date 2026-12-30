@@ -3,6 +3,8 @@
 #include "intermediate/type.hpp"
 
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace intermediate {
 
@@ -10,11 +12,12 @@ namespace intermediate {
 // separate from reference identity and ordinary runtime pointer equality.
 struct AttributeValue {
     using ID = identifier<AttributeValue>;
-    enum class Kind : u08 { Number, Boolean, String, Enumeration, Null };
+    enum class Kind : u08 { Number, Boolean, String, Enumeration, Null, Table };
 
     Kind kind{};
     Type type;
     std::string content;
+    std::vector<std::pair<ID,ID>> entries;
 };
 
 inline bool attribute_keys_equal(const AttributeValue& left, const AttributeValue& right) {

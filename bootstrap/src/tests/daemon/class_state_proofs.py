@@ -394,3 +394,9 @@ fn main(i32 argc, char** argv) -> i32 {
 verify("native_record_size_and_alignment",abi_layout)
 verify("native_record_layout_refines_path",abi_layout.replace("  return 0;",
     "  u08[1] bytes; u08* pointer = &bytes[0]; return (i32)pointer[1];"),"bytes are proven available")
+
+verify("null_class_pointer_diagnostic",record[:record.index("fn main")]+'''fn main(i32 argc, char** argv) -> i32 {
+    box* pointer = nullptr;
+    return (i32)pointer->value;
+}
+''',"cannot access 'box' through a null pointer")

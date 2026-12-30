@@ -48,24 +48,52 @@ void ast_builder::build_state::attach_attributes(EntitySite target,
                 return false;
             }
         };
-        if (!supported(supported, attribute.key) || (attribute.value && !supported(supported, attribute.value))) {
-            attribute_error = core::Error {core::ErrorCode::UnsupportedFeature, span_of(attribute.syntax),
-                "attribute compile-time object or expression form is not implemented"};
-            return;
-        }
-        auto key = validate_expression(attribute.key);
-        if (!key) { attribute_error = key.error(); return; }
+        const auto valid_scalar=[&](syntax_node::ID id)->bool {
+            if (!supported(supported,id)) {
+                attribute_error=core::Error{core::ErrorCode::UnsupportedFeature,span_of(id),"attribute compile-time object or expression form is not implemented"};
+                return false;
+            }
+            auto checked=validate_expression(id);
+            if (!checked) {attribute_error=checked.error();return false;}
+            return true;
+        };
+        using Entry=AttributeOccurrence::TableEntry;
+        const auto build_table=[&](auto&& self,syntax_node::ID id)->std::optional<std::vector<Entry>> {
+            std::vector<Entry> entries;
+            const auto children=tree.children(id);
+            for (usize i=1;i+1<children.size();++i) {
+                const auto pair=tree.children(children.at(i).id);
+                const auto key=pair.at(0).id,value=pair.at(2).id;
+                if (!valid_scalar(key)) return {};
+                Entry entry;entry.key=build_expression(key);
+                if (tree.get(value).kind==syntax_kind::attribute_table) {
+                    auto nested=self(self,value);if (!nested) return {};
+                    entry.table=std::move(*nested);
+                } else {
+                    if (!valid_scalar(value)) return {};
+                    entry.value=build_expression(value);
+                }
+                entries.push_back(std::move(entry));
+            }
+            return entries;
+        };
+        if (!valid_scalar(attribute.key)) return;
+        std::optional<std::vector<Entry>> table;
+        Expression::ID value;
         if (attribute.value) {
-            auto value = validate_expression(attribute.value);
-            if (!value) { attribute_error = value.error(); return; }
+            if (tree.get(attribute.value).kind==syntax_kind::attribute_table) {
+                table=build_table(build_table,attribute.value);if (!table) return;
+            } else {
+                if (!valid_scalar(attribute.value)) return;
+                value=build_expression(attribute.value);
+            }
         }
         std::vector<IdentifierTable::Symbol> dependent_names;
         for (const auto& parameter : active_type_parameters)
             dependent_names.push_back(parameter.name);
-        context.attributes.push_back({target, build_expression(attribute.key),
-            attribute.value ? build_expression(attribute.value) : Expression::ID{},
+        context.attributes.push_back({target, build_expression(attribute.key),value,
             enclosing, span_of(attribute.syntax), parameters,
-            attribute_runtime_names, std::move(dependent_names)});
+            attribute_runtime_names, std::move(dependent_names),std::move(table)});
     }
 }
 

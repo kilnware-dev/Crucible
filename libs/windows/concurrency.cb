@@ -12,11 +12,37 @@ export namespace win32 {
     extern "system" fn QueryPerformanceCounter(mut i64* result) -> BOOL;
     extern "system" fn QueryPerformanceFrequency(mut i64* result) -> BOOL;
     extern "system" fn GetSystemTimePreciseAsFileTime(mut FILETIME* result);
+    #["state": {
+        "operation": "release",
+        "family": "native_handle",
+        "address": "handle",
+        "failure": BOOL::FALSE
+    }]
     extern "system" fn CloseHandle(HANDLE handle) -> BOOL;
+    #["state": {
+        "operation": "join",
+        "family": "native_handle",
+        "handle": "handle",
+        "success": WAIT_OBJECT_0,
+        "arguments": {"milliseconds": INFINITE}
+    }]
     extern "system" fn WaitForSingleObject(HANDLE handle, u32 milliseconds) -> u32;
     extern "system" fn GetCurrentThreadId() -> u32;
     extern "system" fn Sleep(u32 milliseconds);
     extern "system" fn GetActiveProcessorCount(u16 group) -> u32;
     extern "system" fn SwitchToThread() -> BOOL;
+    #["state": {
+        "operation": "spawn",
+        "family": "native_handle",
+        "entry": "entry",
+        "context": "context",
+        "failure": nullptr,
+        "arguments": {
+            "attributes": nullptr,
+            "stack_size": 0,
+            "flags": 0,
+            "thread_id": nullptr
+        }
+    }]
     extern "system" fn CreateThread(mut void* attributes, usize stack_size, (extern "system" fn(mut void*) -> u32)* entry, mut void* context, u32 flags, mut u32* thread_id) -> HANDLE;
 }

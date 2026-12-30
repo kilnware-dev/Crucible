@@ -4,6 +4,8 @@
 #include "frontend/ast/decl/declaration.hpp"
 #include "frontend/ast/expr/expression.hpp"
 #include "frontend/ast/stmt/statement.hpp"
+#include <optional>
+#include <vector>
 
 namespace frontend::ast {
 
@@ -38,6 +40,11 @@ struct AttributeOccurrence {
     TemplateParameterList::ID parameters;
     std::vector<IdentifierTable::Symbol> runtime_names;
     std::vector<IdentifierTable::Symbol> dependent_names;
+    struct TableEntry {
+        Expression::ID key, value;
+        std::optional<std::vector<TableEntry>> table;
+    };
+    std::optional<std::vector<TableEntry>> table;
 };
 
 } // namespace frontend::ast

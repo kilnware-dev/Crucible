@@ -1,5 +1,6 @@
 """Bounded native pthread state proofs, not a general concurrency guarantee."""
 import hashlib
+import json
 import pathlib
 import platform
 import subprocess
@@ -11,13 +12,17 @@ if sys.platform=="win32":
     example=pathlib.Path(__file__).resolve().parents[4]/"examples/thread-proof"
     source=(example/"main.cb").read_text()
     manifest=(example/"cinnabar.yaml").read_text()
+    libraries=example.parents[1]/"libs"
+    if libraries.is_dir():
+        manifest += "  windows:\n    type: interface\n    entry: "+json.dumps((libraries/"windows/main.cb").as_posix())+"\n"
+        manifest += "  clib:\n    type: interface\n    entry: "+json.dumps((libraries/"clib/main.cb").as_posix())+"\n"
     cases={
         "windows_joined_write":(source,None),
         "windows_read_race":(source.replace("// i32 before_join = alias;","i32 before_join = alias;"),"access conflicts with an outstanding child thread"),
         "windows_write_race":(source.replace("// alias = 9;","alias = 9;"),"access conflicts with an outstanding child thread"),
-        "windows_close_before_join":(source.replace("if (WaitForSingleObject(thread, 0xffffffff) != 0) {\n        abort();\n    }", ""),"foreign effects while a child thread is active"),
-        "windows_double_close":(source.replace("// Successful join", "if (CloseHandle(thread) == 0) { abort(); }\n    // Successful join"),"thread close requires a live native thread handle identity"),
-        "windows_handle_leak":(source.replace("if (CloseHandle(thread) == 0) {\n        abort();\n    }", ""),"owned resource unreleased"),
+        "windows_close_before_join":(source.replace("if (win32::WaitForSingleObject(thread, win32::INFINITE) != win32::WAIT_OBJECT_0) {\n        clib::abort();\n    }", ""),"foreign effects while a child thread is active"),
+        "windows_double_close":(source.replace("// Successful join", "if (win32::CloseHandle(thread) == win32::BOOL::FALSE) { clib::abort(); }\n    // Successful join"),"release requires a live resource, not a null or dangling address"),
+        "windows_handle_leak":(source.replace("if (win32::CloseHandle(thread) == win32::BOOL::FALSE) {\n        clib::abort();\n    }", ""),"owned resource unreleased"),
     }
     for name,(code,diagnostic) in cases.items():
         with tempfile.TemporaryDirectory(prefix="thread-proof-"+name+"-") as temp:
@@ -51,21 +56,18 @@ targets:
     type: executable
     entry: main.cb
 """
-source=r"""#[ "state.operation": "spawn" ]
-#[ "state.family": "pthread" ]
-#[ "state.handle": 0 ]
-#[ "state.entry": 2 ]
-#[ "state.context": 3 ]
-#[ "state.failure": "nonzero" ]
-#[ "state.argument.1": nullptr ]
+source=r"""#["state": {
+    "operation": "spawn", "family": "pthread", "handle": "handle",
+    "entry": "entry", "context": "context", "success": 0,
+    "arguments": {"attributes": nullptr}
+}]
 extern "C" fn pthread_create(mut usize* handle, void* attributes, (extern "C" fn(mut void*) -> mut void*)* entry, mut void* context) -> i32;
-#[ "state.operation": "join" ]
-#[ "state.family": "pthread" ]
-#[ "state.handle": 0 ]
-#[ "state.failure": "nonzero" ]
-#[ "state.argument.1": nullptr ]
+#["state": {
+    "operation": "join", "family": "pthread", "handle": "handle",
+    "success": 0, "arguments": {"result": nullptr}
+}]
 extern "C" fn pthread_join(usize handle, mut void** result) -> i32;
-#[ "state.operation": "terminate" ]
+#["state": {"operation": "terminate"}]
 extern "C" fn abort();
 extern "C" fn worker(mut void* context) -> mut void* {
     mut i32* pointer = (mut i32*)context;
@@ -75,15 +77,15 @@ extern "C" fn worker(mut void* context) -> mut void* {
 fn main(i32 argc, char** argv) -> i32 {
     mut i32 value = 2;
     usize thread;
-    if (pthread_create(&thread, nullptr, &worker, (mut void*)&value) != 0) { return 0; }
+    if (pthread_create(&thread, nullptr, &worker, &value) != 0) { return 0; }
     if (pthread_join(thread, nullptr) != 0) { abort(); }
     return value - 7;
 }
 """
-spawn="    if (pthread_create(&thread, nullptr, &worker, (mut void*)&value) != 0) { return 0; }"
+spawn="    if (pthread_create(&thread, nullptr, &worker, &value) != 0) { return 0; }"
 join="    if (pthread_join(thread, nullptr) != 0) { abort(); }"
 worker="    *pointer = 7;"
-read_only=source.replace(worker,"    if (*pointer != 2) { return (mut void*)context; }").replace("return value - 7;","return value - 2;")
+read_only=source.replace(worker,"    if (*pointer != 2) { return context; }").replace("return value - 7;","return value - 2;")
 cases={
     "joined_write":(source,None),
     "disjoint_parent_write":(source.replace(join,"    mut i32 other = 10; other = 11;\n"+join).replace("return value - 7;","return value + other - 18;"),None),
@@ -95,11 +97,14 @@ cases={
     "read_alias_during_write":(source.replace(spawn,"    i32& alias = value;\n"+spawn).replace(join,"    i32 before = alias;\n"+join),"access conflicts with an outstanding child thread"),
     "unchecked_join":(source.replace(join,"    discard pthread_join(thread, nullptr);"),"access conflicts with an outstanding child thread"),
     "scope_exit":(source.replace(join,"").replace("return value - 7;","return 0;"),"access conflicts with an outstanding child thread"),
-    "unjoined_null_context":(source.replace(worker,"    ").replace("(mut void*)&value)","nullptr)").replace(join,"").replace("return value - 7;","return 0;"),"normal program exit leaves an unjoined child thread"),
+    "unjoined_null_context":(source.replace(worker,"    ").replace("&value)","nullptr)").replace(join,"").replace("return value - 7;","return 0;"),"normal program exit leaves an unjoined child thread"),
     "double_join":(source.replace(join,join+"\n"+join),"join requires the outstanding thread's original handle identity"),
     "wrong_handle":(source.replace(join,join.replace("pthread_join(thread,","pthread_join(0,")),"join requires the outstanding thread's original handle identity"),
     "opaque_child_call":(source.replace(worker,"    abort();"),"foreign effects are outside the initial child thread proof slice"),
-    "opaque_parent_call":(source.replace(join,"    discard pthread_create(&thread, nullptr, &worker, (mut void*)&value);\n"+join),"foreign effects while a child thread is active"),
+    "opaque_parent_call":(source.replace(join,"    discard pthread_create(&thread, nullptr, &worker, &value);\n"+join),"foreign effects while a child thread is active"),
+    "unknown_argument_name":(source.replace('"attributes": nullptr','"wrong_name": nullptr'),"unknown foreign contract parameter: wrong_name"),
+    "wrong_argument_value":(source.replace('pthread_create(&thread, nullptr,','pthread_create(&thread, &value,'),"requires parameter 'attributes' to be nullptr"),
+    "string_status":(source.replace('"success": 0','"success": "0"'),"state result condition must be an actual integral or Boolean value"),
 }
 
 def build(p):
