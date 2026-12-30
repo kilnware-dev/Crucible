@@ -104,6 +104,29 @@ std::optional<bool> Engine::compare(const State& state, K op, const Value& a, co
         if (op == K::punc_lchevron || op == K::punc_lchevron_equal || op == K::punc_exclamationequal) return true;
         if (op == K::punc_rchevron || op == K::punc_rchevron_equal || op == K::punc_equalequal) return false;
     }
+    const auto ak=builtin(a.type),bk=builtin(b.type);
+    const auto pointer_size=program.target_layout.pointer_size;
+    if (ak==bk && wide_integer(ak,pointer_size)) {
+        const auto left=mathematical_range(state,a,ak,pointer_size),right=mathematical_range(state,b,bk,pointer_size);
+        switch (op) {
+        case K::punc_equalequal:case K::punc_exclamationequal:
+            if ((a.symbol && a.symbol==b.symbol) || (left.exact() && right.exact() && left.low==right.low))
+                return op==K::punc_equalequal;
+            if (left.high.slt(right.low) || right.high.slt(left.low)) return op==K::punc_exclamationequal;
+            break;
+        case K::punc_lchevron:
+            if (left.high.slt(right.low)) return true;
+            if (left.low.sge(right.high)) return false;
+            break;
+        case K::punc_lchevron_equal:
+            if (left.high.sle(right.low)) return true;
+            if (left.low.sgt(right.high)) return false;
+            break;
+        case K::punc_rchevron:case K::punc_rchevron_equal:return compare(state,reverse(op),b,a);
+        default:break;
+        }
+        return {};
+    }
     if (op == K::punc_equalequal || op == K::punc_exclamationequal) {
         std::optional<bool> eq;
         if (a.symbol && a.symbol == b.symbol) eq = true;
@@ -152,6 +175,36 @@ bool Engine::assume(State& state, const Value& condition, bool truth, SourceSpan
             if (op == K::punc_rchevron) state.strict_less.emplace(b.symbol,a.symbol);
             if (op == K::punc_lchevron_equal) state.less_equal.emplace(a.symbol,b.symbol);
             if (op == K::punc_rchevron_equal) state.less_equal.emplace(b.symbol,a.symbol);
+        }
+        const auto ak=builtin(a.type),bk=builtin(b.type);
+        const auto pointer_size=program.target_layout.pointer_size;
+        if (ak==bk && wide_integer(ak,pointer_size)) {
+            auto x=mathematical_range(state,a,ak,pointer_size),y=mathematical_range(state,b,bk,pointer_size);
+            if (!y.exact() && x.exact()) {std::swap(a,b);std::swap(x,y);op=reverse(op);}
+            if (a.symbol && y.exact()) {
+                const auto n=y.low,one=math_integer(1);
+                const auto upper=[&](const auto& v){x.high=math_min(x.high,v);};
+                const auto lower=[&](const auto& v){x.low=math_max(x.low,v);};
+                switch (op) {
+                case K::punc_equalequal:upper(n);lower(n);break;
+                case K::punc_exclamationequal:
+                    if (x.low==n) lower(n+one);
+                    if (x.high==n) upper(n-one);
+                    break;
+                case K::punc_lchevron:upper(n-one);break;
+                case K::punc_lchevron_equal:upper(n);break;
+                case K::punc_rchevron:lower(n+one);break;
+                case K::punc_rchevron_equal:lower(n);break;
+                default:break;
+                }
+                if (x.low.sgt(x.high)) return false;
+                set_math_range(state.symbols.at(a.symbol),x);
+                state.intervals[a.symbol]=project_math(x);
+                state.assumptions.push_back("wide integer #"+std::to_string(a.symbol)+" refined by comparison");
+                return true;
+            }
+            state.assumptions.push_back("wide comparison at byte "+std::to_string(span.offset)+(truth?" is true":" is false"));
+            return true;
         }
         auto x = state.interval(a), y = state.interval(b);
         if (!y.exact() && x.exact()) { std::swap(a,b); std::swap(x,y); op = reverse(op); }
@@ -332,6 +385,43 @@ Value Engine::binary(State& state, const I& ins, const Value& a, const Value& b)
         if (!state.infer_requirements) fail(ins.span,std::move(message));
         state.require(std::move(message) + " at byte " + std::to_string(ins.span.offset),ins.span);
     };
+    const auto pointer_size=program.target_layout.pointer_size;
+    if (ak==bk && wide_integer(ak,pointer_size) && builtin(ins.type)==ak) {
+        const auto width=integer_width(ak,pointer_size);
+        const auto domain=integer_domain(ak,width);
+        const auto x=mathematical_range(state,a,ak,pointer_size),y=mathematical_range(state,b,bk,pointer_size);
+        const auto zero=math_integer(0),one=math_integer(1),minus_one=math_integer(-1);
+        const auto includes=[](const MathRange& r,const llvm::APInt& n){return r.low.sle(n) && r.high.sge(n);};
+        const auto extrema=[](const auto& a,const auto& b,const auto& c,const auto& d)->MathRange {
+            return {math_min(math_min(a,b),math_min(c,d)),math_max(math_max(a,b),math_max(c,d))};
+        };
+        std::optional<MathRange> result;
+        switch (ins.operation) {
+        case K::punc_plus:result=MathRange{x.low+y.low,x.high+y.high};break;
+        case K::punc_minus:result=MathRange{x.low-y.high,x.high-y.low};break;
+        case K::punc_star:result=extrema(x.low*y.low,x.low*y.high,x.high*y.low,x.high*y.high);break;
+        case K::punc_slash:case K::punc_percent:
+            if (includes(y,zero)) obligation("division requires a proven nonzero divisor");
+            else if (signed_integer && includes(x,domain.low) && includes(y,minus_one))
+                obligation("signed division requires a representable quotient");
+            else if (ins.operation==K::punc_slash)
+                result=extrema(x.low.sdiv(y.low),x.low.sdiv(y.high),x.high.sdiv(y.low),x.high.sdiv(y.high));
+            else {
+                const auto magnitude=math_max(y.low.abs(),y.high.abs())-one;
+                result=MathRange{x.low.isNegative()?math_max(x.low,-magnitude):zero,
+                    x.high.isStrictlyPositive()?math_min(x.high,magnitude):zero};
+            }
+            break;
+        default:break;
+        }
+        if (result) {
+            if (within_math(*result,domain)) set_math_range(value,*result);
+            else if (signed_integer) obligation("signed arithmetic requires proof that its result is representable");
+            return state.remember(value);
+        }
+        if (ins.operation==K::punc_slash || ins.operation==K::punc_percent)
+            return state.remember(value); // failed obligation; never assume a quotient
+    }
     auto candidate = Interval{};
     if (ins.operation == K::punc_plus && x.bounded() && y.bounded()) {
         auto lo = add(x.low,y.low), hi = add(x.high,y.high);
@@ -425,6 +515,17 @@ Value Engine::convert(State& state, const I& ins, const Value& source) {
         // Integer casts can denote sentinels, but cannot create memory.
         if (range.exact() && range.low == 0) out.address.kind = AddressKind::Null;
         else if (range.exact() && range.low == -1) out.address.kind = AddressKind::Sentinel;
+    } else if (!source.type.pointer_depth && integer_width(source_kind,program.target_layout.pointer_size) &&
+        integer_width(target_kind,program.target_layout.pointer_size) &&
+        (wide_integer(source_kind,program.target_layout.pointer_size) || wide_integer(target_kind,program.target_layout.pointer_size))) {
+        const auto input=mathematical_range(state,source,source_kind,program.target_layout.pointer_size);
+        const auto domain=integer_domain(target_kind,integer_width(target_kind,program.target_layout.pointer_size));
+        if (target_kind==K::kw_bool) {
+            if (input.low.isStrictlyPositive() || input.high.isNegative()) out.range=Interval::constant(1);
+        } else if (within_math(input,domain)) {
+            if (wide_integer(target_kind,program.target_layout.pointer_size)) set_math_range(out,input);
+            else out.range=project_math(input);
+        }
     } else if (!source.type.pointer_depth && range.bounded() &&
         (!out.range.low_known || range.low >= out.range.low) &&
         (!out.range.high_known || range.high <= out.range.high)) out.range = range;

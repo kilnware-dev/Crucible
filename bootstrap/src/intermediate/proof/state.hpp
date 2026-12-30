@@ -17,8 +17,8 @@ using Term = Function::BasicBlock::Terminator;
 using Id = u64;
 
 // An interval is a conservative set of possible values. Unknown is never
-// treated as a witness. For this initial domain i128/u128 and large u64
-// values remain unknown rather than being narrowed unsoundly.
+// treated as a witness. Wide integer facts have a separate mathematical
+// interval; this projection is used for offsets and portable CBI contracts.
 struct Interval {
     i64 low = std::numeric_limits<i64>::min();
     i64 high = std::numeric_limits<i64>::max();
@@ -45,6 +45,8 @@ struct Value {
     Type type;
     Address address;
     Interval range;
+    struct WideBounds { std::array<u64,3> low{},high{}; };
+    std::shared_ptr<const WideBounds> wide_range; // signed 129-bit mathematical endpoints
     std::optional<std::array<u64,2>> integer_bits; // exact up-to-128-bit integer representation
     std::optional<u64> float_bits; // exact IEEE representation, otherwise unknown
     Id symbol{}; // preserves identity through loads/copies for branch refinement
