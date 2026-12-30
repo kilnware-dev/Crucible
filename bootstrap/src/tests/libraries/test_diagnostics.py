@@ -6,6 +6,10 @@ import subprocess
 import sys
 import tempfile
 
+if os.name != "nt":
+    import resource
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
 compiler = pathlib.Path(sys.argv[1]).resolve()
 repo = pathlib.Path(__file__).resolve().parents[4]
 with tempfile.TemporaryDirectory(prefix="crucible-test-diagnostic-") as temporary:
@@ -25,6 +29,9 @@ profiles:
   debug:
     optimization: O0
     tests: true
+  runtime:
+    optimization: O0
+    tests: false
   release:
     optimization: O2
     tests: false
@@ -83,7 +90,7 @@ class returned_failure {
 #["test"] fn propagated_setup::child(this) { puts("propagated setup child ran"); }
 '''
     (root / "checks.cb").write_text(source)
-    (root / "app.cb").write_text('include <test>; import <test>;\n'
+    (root / "app.cb").write_text('include <std>; import <std>; include <test>; import <test>;\n'
                                  'meta if (concept { typename std::build::Tests; }) { include "checks.cb"; }\n'
                                  'fn main(i32 argc, char** argv) -> i32 { return 7; }\n')
     build = subprocess.run([str(compiler), "--batch", "build", "cinnabar.yaml", "app"],
@@ -128,19 +135,53 @@ class returned_failure {
                          env={**os.environ, "CRUCIBLE_CHECK": "1"})
     assert run.returncode == 7 and "PASS" not in run.stdout and "FAIL" not in run.stdout, run
     print("PASS release excludes the test source and its private diagnostic runtime")
+    # In a non-test build assert is an ordinary void runtime function. It
+    # remains enabled in O2/release; the test diagnostic ABI is not invoked.
+    runtime_source = '''include <std>; import <std>; include <test>; import <test>;
+fn main(i32 argc, char** argv) -> i32 {
+    meta assert(true);
+    assert(argc == 1);
+    return 7;
+}
+'''
+    (root / "app.cb").write_text(runtime_source)
+    for profile in ("runtime", "release"):
+        (root / "cinnabar.yaml").write_text(manifest.replace("profile: debug", "profile: " + profile))
+        built = subprocess.run([str(compiler), "--batch", "build", "cinnabar.yaml", "app"],
+                               cwd=root, capture_output=True, text=True, timeout=90)
+        assert built.returncode == 0, (built.stdout, built.stderr)
+        binary = root / ".build" / profile / executable.name
+        passed = subprocess.run([str(binary)], cwd=root, capture_output=True, text=True, timeout=10)
+        assert passed.returncode == 7 and "assertion failed" not in passed.stdout, passed
+        failed = subprocess.run([str(binary), "fail"], cwd=root, capture_output=True, text=True, timeout=10)
+        assert failed.returncode not in (0, 7) and "app.cb:4:5: assertion failed (main)" in failed.stdout, failed
+        assert "Test diagnostic has no active runtime context" not in failed.stdout, failed
+        if os.name != "nt":
+            import signal
+            assert failed.returncode == -signal.SIGABRT, failed
+        print("PASS ordinary assertion stays enabled and aborts in " + profile)
+
+    disabled = manifest.replace("profile: debug", "profile: release")
+    disabled = disabled.replace("targets:\n", "platforms:\n  host:\n    triple: host\n    types:\n      - test::no_assert\ntargets:\n")
+    (root / "cinnabar.yaml").write_text(disabled)
     (root / "app.cb").write_text('include <test>; import <test>;\n'
-        'fn main(i32 argc, char** argv) -> i32 { assert(true); return 7; }\n')
-    unavailable = subprocess.run([str(compiler), "--batch", "build", "cinnabar.yaml", "app"],
-                                 cwd=root, capture_output=True, text=True, timeout=90)
-    assert unavailable.returncode != 0 and "concept constraints not satisfied" in (unavailable.stdout + unavailable.stderr), unavailable
-    print("PASS ordinary requires clause rejects an assertion in the release build")
+        'extern "C" fn puts(char* text) -> discard i32;\n'
+        'fn condition() -> bool { puts("argument evaluated"); return false; }\n'
+        'fn main(i32 argc, char** argv) -> i32 { exec assert(condition()); return 7; }\n')
+    disabled_build = subprocess.run([str(compiler), "--batch", "build", "cinnabar.yaml", "app"],
+                                    cwd=root, capture_output=True, text=True, timeout=90)
+    assert disabled_build.returncode == 0, (disabled_build.stdout, disabled_build.stderr)
+    disabled_run = subprocess.run([str(released)], cwd=root, capture_output=True, text=True, timeout=10)
+    assert disabled_run.returncode == 7 and "argument evaluated" in disabled_run.stdout and "assertion failed" not in disabled_run.stdout, disabled_run
+    print("PASS test::no_assert disables only the runtime check, not evaluation of ordinary call arguments")
+
+    # The disable marker governs runtime checks only. Meta assertion remains
+    # a compile-time invariant in both normal and test builds.
     (root / "app.cb").write_text('include <test>; import <test>;\n'
         'fn main(i32 argc, char** argv) -> i32 { meta assert(false); return 7; }\n')
-    unavailable_meta = subprocess.run([str(compiler), "--batch", "build", "cinnabar.yaml", "app"],
-                                      cwd=root, capture_output=True, text=True, timeout=90)
-    assert unavailable_meta.returncode != 0 and "concept constraints not satisfied" in (unavailable_meta.stdout + unavailable_meta.stderr), unavailable_meta
-    (root / "cinnabar.yaml").write_text(manifest)
-    failed_meta = subprocess.run([str(compiler), "--batch", "build", "cinnabar.yaml", "app"],
-                                 cwd=root, capture_output=True, text=True, timeout=90)
-    assert failed_meta.returncode != 0 and "assertion failed" in (failed_meta.stdout + failed_meta.stderr), failed_meta
-    print("PASS meta assertion also requires the test capability and reports a false compile-time invariant")
+    for selected_manifest in (manifest, manifest.replace("profile: debug", "profile: release"), disabled):
+        (root / "cinnabar.yaml").write_text(selected_manifest)
+        failed_meta = subprocess.run([str(compiler), "--batch", "build", "cinnabar.yaml", "app"],
+                                     cwd=root, capture_output=True, text=True, timeout=90)
+        assert failed_meta.returncode != 0 and "assertion failed" in (failed_meta.stdout + failed_meta.stderr), failed_meta
+    print("PASS false compile-time assertion diagnoses in test, release, and runtime-disabled builds")
