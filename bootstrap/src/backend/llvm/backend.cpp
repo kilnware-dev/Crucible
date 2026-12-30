@@ -9,6 +9,7 @@
 #include "backend/llvm/native_emit.hpp"
 #include "backend/llvm/integer_runtime.hpp"
 #include "frontend/library/interface.hpp"
+#include "intermediate/native_symbol.hpp"
 #include "core/native_target.hpp"
 
 #if defined(CRUCIBLE_HAS_COFF_LINKER)
@@ -574,7 +575,9 @@ static core::Result<void> compile_impl(const intermediate::Program& program, con
         argument_storage.push_back("/dll");
         argument_storage.push_back("/implib:"+frontend::library::link_path(output, artifact).string());
         for (const auto& function:program.functions)
-            if (!function.external && !function.inline_imported && !function.native_symbol.empty())argument_storage.push_back("/export:"+function.native_symbol);
+            if (!function.external && !function.inline_imported && !function.native_symbol.empty() &&
+                !intermediate::is_private_provider_abi_definition(program, identifiers, function))
+                argument_storage.push_back("/export:"+function.native_symbol);
         for (usize index = 0; index < program.named_storage.size(); ++index) {
             const auto& global = program.named_storage[index];
             if (!program.thread_local_accessors.contains(index) && global.import_library.empty() && !global.external)

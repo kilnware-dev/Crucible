@@ -82,7 +82,7 @@ namespace std::desktop {
         @state.key((i32)key, scancode, action, modifiers());
     }
 
-    export extern "system" fn desktop_window_proc(win32::HWND window, win32::WindowMessage raw_message,
+    extern "system" fn desktop_window_proc(win32::HWND window, win32::WindowMessage raw_message,
             win32::WPARAM w_param, win32::LPARAM l_param) -> win32::LRESULT {
         u32 message = (u32)raw_message;
         if (message == message_nc_create) {
@@ -169,5 +169,9 @@ namespace std::desktop {
                 return 0;
         }
         return win32::DefWindowProcW(window, raw_message, w_param, l_param);
+    }
+
+    export fn window_procedure() -> win32::WNDPROC {
+        return &desktop_window_proc;
     }
 }

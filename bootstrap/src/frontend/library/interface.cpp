@@ -63,6 +63,7 @@ std::string encode(const Interface& value) {
     for (const auto& name:value.dependencies)out<<std::quoted(name) << '\n';
     out<<value.functions.size() << '\n';
     for (const auto& fn:value.functions) {
+        require(!intermediate::reserved_private_provider_abi_symbol(fn.symbol), "private provider ABI symbol cannot be published");
         out<<std::quoted(fn.name) << ' '<<std::quoted(fn.symbol) << ' '; put_type(out, fn.result);
         out<<fn.parameters.size() << ' '; for (auto type:fn.parameters)put_type(out, type); out<<fn.discardable<<' '<<std::quoted(fn.function_abi); out<<'\n';
     }
@@ -76,7 +77,11 @@ std::string encode(const Interface& value) {
             for (const auto& edge:src.imports)out<<edge.file<<' '<<edge.offset<<' '<<edge.exported<<'\n';
             out<<src.module_imports.size() << '\n';
             for (const auto& edge:src.module_imports)out<<std::quoted(edge.name) << ' '<<edge.offset<<' '<<edge.exported<<'\n';
-            out<<src.symbols.size() << '\n'; for (const auto& [ordinal, symbol]:src.symbols)out<<ordinal<<' '<<std::quoted(symbol) << '\n';
+            out<<src.symbols.size() << '\n';
+            for (const auto& [ordinal, symbol]:src.symbols) {
+                require(!intermediate::reserved_private_provider_abi_symbol(symbol), "private provider ABI symbol cannot be published");
+                out<<ordinal<<' '<<std::quoted(symbol) << '\n';
+            }
         }
         out<<value.source_modules.size() << '\n';
         for (const auto& [name, ids]:value.source_modules) { out<<std::quoted(name) << ' '<<ids.size(); for (auto id:ids)out<<' '<<id; out<<'\n'; }

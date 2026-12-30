@@ -339,7 +339,8 @@ core::Result<void> llvm_lowerer::declare_functions() {
             continue;
         }
         auto linkage = function.inline_imported ? llvm::GlobalValue::AvailableExternallyLinkage :
-            (function.program_lifetime_helper || function.anonymous_lambda) ? llvm::GlobalValue::InternalLinkage : (!program.library_name.empty() && !function.external && function.native_symbol.empty() && function.function_abi.empty())
+            (function.program_lifetime_helper || function.anonymous_lambda ||
+                intermediate::is_private_provider_abi_definition(program, identifiers, function)) ? llvm::GlobalValue::InternalLinkage : (!program.library_name.empty() && !function.external && function.native_symbol.empty() && function.function_abi.empty())
             ? llvm::GlobalValue::InternalLinkage:llvm::GlobalValue::ExternalLinkage;
         const auto symbol = function_name(function);
         if (!function.external && !definitions.insert(symbol).second)
