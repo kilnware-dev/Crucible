@@ -408,6 +408,9 @@ if(BUILD_TESTING)
     add_test(NAME daemon_payload_relocation_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/payload_relocation_proofs.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_payload_relocation_proofs PROPERTIES LABELS integration TIMEOUT 120)
+    add_test(NAME daemon_tagged_union_state_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/tagged_union_state_proofs.py" $<TARGET_FILE:Crucible>)
+    set_tests_properties(daemon_tagged_union_state_proofs PROPERTIES LABELS integration TIMEOUT 120)
     add_test(NAME daemon_immutable_shared_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/immutable_shared_proofs.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_immutable_shared_proofs PROPERTIES LABELS integration TIMEOUT 120)
