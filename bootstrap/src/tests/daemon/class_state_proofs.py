@@ -205,3 +205,45 @@ verify("single_growth_failed_retry_may_dangle",retry_growth.replace("this.capaci
     "invalidated lifetime")
 verify("successful_growth_retry_invalidates_reference",retry_growth.replace("if (@bytes.push_back(1))", "if (!@bytes.push_back(1))"),
     "invalidated lifetime")
+
+# Explicit destructors terminate the complete local's lifetime just like discard.
+explicit_destructor=record[:record.index("fn main")]+"""fn main(i32 argc, char** argv) -> i32 {
+  box object;
+  @object.set((u08)7);
+  object.~box();
+  return 0;
+}
+"""
+# A destructor must actually exist for the explicit form.
+explicit_destructor=explicit_destructor.replace("fn box() {}", "fn box() {}\n    fn ~box() {}")
+verify("explicit_local_destructor",explicit_destructor)
+verify("explicit_destructor_invalidates_reference",explicit_destructor.replace("  object.~box();",
+    "  u08& reference = object.value;\n  object.~box();").replace("return 0;", "return (i32)reference - 7;"),
+    "invalidated lifetime")
+
+verify("conditional_explicit_destructor",explicit_destructor.replace("  object.~box();",
+    "  if (argc > 1) { object.~box(); return 0; }\n  u08& reference = object.value;\n  return (i32)reference - 7;"))
+
+# Structured array elements carry independent lifetimes, rather than one
+# opaque aggregate or fabricated ABI byte offsets.
+record_array=record[:record.index("fn main")]+"""fn main(i32 argc, char** argv) -> i32 {
+  box[2] objects;
+  @objects[0].set((u08)7);
+  @objects[1].set((u08)9);
+  u08& reference = objects[0].value;
+  return (i32)reference + (i32)objects[1].value - 16;
+}
+"""
+verify("structured_array_distinct_elements",record_array)
+verify("structured_array_out_of_bounds",record_array.replace("@objects[1].set", "usize index = 2;\n  @objects[index].set"),
+    "structured array access requires a proved element index")
+verify("structured_array_scope_invalidates_element",record[:record.index("fn main")]+"""fn main(i32 argc, char** argv) -> i32 {
+  u08* reference;
+  {
+    box[2] objects;
+    @objects[0].set((u08)7);
+    reference = &objects[0].value;
+  }
+  return (i32)*reference - 7;
+}
+""", "invalidated lifetime")

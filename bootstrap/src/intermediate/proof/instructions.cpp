@@ -59,7 +59,7 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
         auto width=size(ins.operand_type);
         const auto* cls=program.find(ins.operand_type.class_type);
         const bool sum=cls && !ins.operand_type.pointer_depth && cls->result_type;
-        if (!width && !sum && !record(ins.operand_type)) fail(ins.span,"storage allocation for this object type lacks a lifetime model");
+        if (!width && !sum && !record(ins.operand_type) && !structured_array(ins.operand_type)) fail(ins.span,"storage allocation for this object type lacks a lifetime model");
         const auto id=state.fresh();
         Region region;
         region.kind=RegionKind::Stack; region.alive=Liveness::Live;
@@ -225,7 +225,7 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
         }
         if (it==state.global_slots.end()) {
             const auto type=program.globals[slot];
-            if (!same_object_type(type,ins.operand_type) || (!scalar(type) && !record(type) && !size(type)))
+            if (!same_object_type(type,ins.operand_type) || (!scalar(type) && !record(type) && !size(type) && !structured_array(type)))
                 fail(ins.span,"program storage type lacks a supported lifetime model");
             const auto id=state.fresh();
             Region region;region.kind=RegionKind::Global;region.alive=Liveness::Live;

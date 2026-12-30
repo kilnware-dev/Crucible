@@ -48,10 +48,6 @@ void ast_lowerer::initialize_destruction_flag(FunctionBuild& build, LocalBinding
 
 core::Result<Value::ID> ast_lowerer::lower_explicit_destruction(FunctionBuild& build,
     const frontend::ast::expr::Call& call, SourceSpan span) {
-    if (program.state_proofs)
-        build.function.lifetime_ends.push_back({build.current_block,
-            build.function.blocks.at(build.current_block.index()).instructions.size(), {}, span,
-            Function::LifetimeEnd::Kind::Unsupported});
     if (!build.associated_scopes.empty())
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
             "explicit destruction in an associated block is not supported"});
@@ -91,8 +87,24 @@ core::Result<Value::ID> ast_lowerer::lower_explicit_destruction(FunctionBuild& b
     if (!dependent_match && spelling != name) {
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "destructor name does not match object type"});
     }
+    // An explicit destructor on a complete responsibility-bearing local
+    // is the same proof transition as explicit discard: verify the source,
+    // run the actual destructor body, then invalidate the object identity.
+    bool direct=false;
+    if (call.receiver.kind == context.expressions.kind<frontend::ast::expr::Reference>()) {
+        for (auto scope=build.scopes.rbegin(); scope!=build.scopes.rend(); ++scope)
+            for (const auto& binding:*scope)
+                if (binding.address==address && !binding.borrowed && !binding.temporary_union_owner)
+                    direct=true;
+    }
+    const auto mark=[&](Function::LifetimeEnd::Kind kind) {
+        if (program.state_proofs) build.function.lifetime_ends.push_back({build.current_block,
+            build.function.blocks.at(build.current_block.index()).instructions.size(),address,span,kind});
+    };
+    mark(direct?Function::LifetimeEnd::Kind::DirectRelinquish:Function::LifetimeEnd::Kind::Unsupported);
     auto destroyed = destroy_object(build, type, address, span);
     if (!destroyed) return std::unexpected(destroyed.error());
+    if (direct) mark(Function::LifetimeEnd::Kind::Discard);
     if (call.receiver.kind == context.expressions.kind<frontend::ast::expr::Reference>()) {
         for (auto scope = build.scopes.rbegin(); scope != build.scopes.rend(); ++scope) {
             for (auto& binding : *scope) {
@@ -1016,9 +1028,14 @@ core::Result<void> ast_lowerer::destroy_local_binding(FunctionBuild& build, cons
             if (debug.address == binding.address && !debug.end)
                 debug.end = build.function.blocks.front().instructions.size();
     const auto end_storage = [&] {
-        if (program.state_proofs)
-            build.function.lifetime_ends.push_back({build.current_block,
-                build.function.blocks.at(build.current_block.index()).instructions.size(), binding.address, span});
+        if (!program.state_proofs) return;
+        const auto position=build.function.blocks.at(build.current_block.index()).instructions.size();
+        build.function.lifetime_ends.push_back({build.current_block,position,binding.address,span});
+        // The compiler's hidden destruction flag has the same scope as its
+        // local. It must not be mistaken for an outstanding user object on
+        // the next iteration of a loop.
+        if (binding.destruction_flag)
+            build.function.lifetime_ends.push_back({build.current_block,position,binding.destruction_flag,span});
     };
     if (binding.relocated) {
         if (binding.owns_failure_storage) free_failure_storage(build, binding.address, span);

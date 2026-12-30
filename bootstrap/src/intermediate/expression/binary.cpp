@@ -83,6 +83,11 @@ core::Result<Value::ID> ast_lowerer::lower_binary_expression(FunctionBuild& buil
         load.arguments = {address};
         const auto result = load.result;
         append_instruction(build, std::move(load));
+        // The short-circuit merge slot is not a source-level object and its
+        // address cannot escape. Its lifetime ends after extracting the value.
+        if (program.state_proofs)
+            build.function.lifetime_ends.push_back({build.current_block,
+                build.function.blocks.at(build.current_block.index()).instructions.size(),address,expression.span});
         return result;
     }
     auto compound_operation = frontend::Token::Kind::none;
