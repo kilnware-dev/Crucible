@@ -81,6 +81,18 @@ std::string encode(const Interface& value) {
         for (const auto& [name, ids]:value.source_modules) { out<<std::quoted(name) << ' '<<ids.size(); for (auto id:ids)out<<' '<<id; out<<'\n'; }
     }
     out<<value.native_packages.size() << '\n'; for (const auto& package:value.native_packages)out<<std::quoted(package) << '\n';
+    if (!value.scalar_contracts.empty()) {
+        out<<"STATE-SCALAR-1 "<<value.scalar_contracts.size()<<'\n';
+        for (const auto& [symbol,contract]:value.scalar_contracts) {
+            out<<std::quoted(symbol)<<' '<<static_cast<unsigned>(contract.result)<<' '<<contract.parameters.size();
+            for (auto parameter:contract.parameters) out<<' '<<static_cast<unsigned>(parameter);
+            out<<' '<<contract.cases.size()<<'\n';
+            for (const auto& branch:contract.cases) {
+                for (const auto& arg:branch.arguments) out<<arg.low<<' '<<arg.high<<' ';
+                out<<branch.result.low<<' '<<branch.result.high<<' '<<(branch.result_argument?*branch.result_argument+1:0)<<'\n';
+            }
+        }
+    }
     auto bytes = out.str(); require(bytes.size() <= max_interface, "interface exceeds size limit"); return bytes;
 }
 Interface decode(std::string_view bytes) {
@@ -135,6 +147,50 @@ Interface decode(std::string_view bytes) {
     {
         std::set<std::string> seen;
         for (usize i = 0, n = count(); i<n; ++i) { std::string package; require(static_cast<bool>(in>>std::quoted(package)) && valid_native_package_name(package) && seen.insert(package).second, "invalid native package requirement"); value.native_packages.push_back(std::move(package)); }
+    }
+    in>>std::ws;
+    if (!in.eof()) {
+        using namespace intermediate::proof;
+        std::string extension;
+        require(static_cast<bool>(in>>extension) && extension=="STATE-SCALAR-1" && !value.foreign &&
+            !value.link_file.empty() && !value.link_fingerprint.empty() && value.runtime_file.empty(), "invalid scalar contract extension");
+        std::set<std::string> symbols;
+        for (const auto& fn:value.functions) symbols.insert(fn.symbol);
+        for (const auto& source:value.sources) for (const auto& [ord,symbol]:source.symbols) symbols.insert(symbol);
+        const auto kind=[&]() {
+            unsigned code{};require(static_cast<bool>(in>>code),"missing scalar contract type");
+            auto k=static_cast<Token::Kind>(code);require(scalar_contract_domain(k).has_value(),"unsupported scalar contract type");return k;
+        };
+        const auto range=[&](Token::Kind type) {
+            ScalarRange r;const auto domain=*scalar_contract_domain(type);
+            require(static_cast<bool>(in>>r.low>>r.high) && r.low<=r.high && r.low>=domain.low && r.high<=domain.high,"invalid scalar contract range");return r;
+        };
+        for (usize i=0,n=count();i<n;++i) {
+            std::string symbol;ScalarContract contract;
+            require(static_cast<bool>(in>>std::quoted(symbol)) && symbols.contains(symbol),"scalar contract lacks a native declaration");
+            contract.result=kind();const auto parameters=count();require(parameters<=16,"too many scalar contract parameters");
+            for (usize j=0;j<parameters;++j) contract.parameters.push_back(kind());
+            if (auto fn=std::find_if(value.functions.begin(),value.functions.end(),[&](const auto& f){return f.symbol==symbol;});fn!=value.functions.end()) {
+                require(fn->function_abi.empty() && fn->result.pointers==0 && fn->result.builtin==contract.result && fn->parameters.size()==parameters,
+                    "scalar contract signature does not match native declaration");
+                for (usize j=0;j<parameters;++j) require(fn->parameters[j].pointers==0 && fn->parameters[j].builtin==contract.parameters[j],
+                    "scalar contract parameter does not match native declaration");
+            }
+            const auto cases=count();require(cases>0 && cases<=128,"invalid scalar contract case count");
+            for (usize j=0;j<cases;++j) {
+                ScalarCase branch;
+                for (auto type:contract.parameters) branch.arguments.push_back(range(type));
+                branch.result=range(contract.result);usize argument{};
+                require(static_cast<bool>(in>>argument) && argument<=parameters,"invalid scalar return argument");
+                if (argument) {
+                    require(contract.parameters[argument-1]==contract.result,"scalar return argument type mismatch");
+                    branch.result_argument=argument-1;
+                }
+                contract.cases.push_back(std::move(branch));
+            }
+            require(scalar_contract_total(contract),"scalar contract does not cover the complete parameter domain");
+            require(value.scalar_contracts.emplace(symbol,std::move(contract)).second,"duplicate scalar contract");
+        }
     }
     in>>std::ws; require(in.eof(), "unexpected trailing interface data"); return value;
 }

@@ -89,6 +89,8 @@ private:
     void register_primitives();
     std::vector<Outcome> primitive_call(const Function&, State, const std::vector<Value>&, Id, SourceSpan);
 
+    std::optional<ScalarContract> infer_scalar_contract(const Function&, const std::vector<Value>&, const std::vector<Outcome>&) const;
+    std::vector<Outcome> imported_scalar_call(const Function&, const ScalarContract&, State, const std::vector<Value>&, SourceSpan);
     std::vector<Outcome> invoke(const Function&, State, const std::vector<Value>& args,
         Id caller_frame, SourceSpan call_span);
     std::vector<Outcome> run_program(const Function&, State, const std::vector<Value>& args);

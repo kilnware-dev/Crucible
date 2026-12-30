@@ -263,6 +263,9 @@ core::Result<void> load(const Search& search, const Read& read, SourceFileTable&
         };
         for (const auto& name:order) {
             const auto& dep = resolved.at(name);
+            if (program.state_proofs && !search.editor_only && !dep.link.empty() && !dep.value.foreign && dep.runtime.empty())
+                for (const auto& [symbol,contract]:dep.value.scalar_contracts)
+                    require(program.imported_scalar_contracts.emplace(symbol,contract).second,"duplicate imported scalar contract symbol");
             std::vector<SourceFile::ID> ids;
             if (!dep.value.sources.empty()) {
                 for (usize i = 0; i<dep.value.sources.size(); ++i) { auto path = dep.descriptor; path += ".source-"+std::to_string(i) + ".cb";

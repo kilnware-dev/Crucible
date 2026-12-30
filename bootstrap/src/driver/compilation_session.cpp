@@ -525,6 +525,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         if (!layouts) {diagnostics.errors.push_back(layouts.error());return finish(CompilationStatus::diagnostics_error);}
         auto proof = intermediate::proof::verify(*program, sources, interner, *layouts, request.cancellation);
         result.state_proofs = std::move(proof.report);
+        program->exported_scalar_contracts = std::move(proof.scalar_contracts);
         if (proof.cancelled) return finish(CompilationStatus::cancelled);
         if (!proof.diagnostics.empty()) {
             for (auto& error : proof.diagnostics) diagnostics.errors.push_back(std::move(error));

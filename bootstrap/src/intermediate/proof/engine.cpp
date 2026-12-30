@@ -186,10 +186,94 @@ void Engine::leave_frame(State& state, Id frame, Id caller, const Value& result,
         fail(span,"returned reference designates an ended lifetime");
 }
 
+std::optional<ScalarContract> Engine::infer_scalar_contract(const Function& fn,const std::vector<Value>& args,
+    const std::vector<Outcome>& outcomes) const {
+    // Leaf code with value-only scalar inputs cannot affect external memory.
+    // Explicitly exclude every IR operation that could convey a pointer,
+    // call an opaque body, access global state or change a foreign lifetime.
+    const auto value_type=[&](Type type) {return !type.pointer_depth && !type.reference_access && scalar_contract_domain(builtin(type)).has_value();};
+    if (!fn.exported || fn.external || fn.inline_imported || fn.meta_inline || fn.native_extern || fn.c_variadic || !fn.function_abi.empty() ||
+        !value_type(fn.return_type) || fn.parameters.size()>16 || outcomes.empty() || outcomes.size()>128 || !fn.lifetime_transitions.empty()) return {};
+    ScalarContract contract;contract.result=builtin(fn.return_type);
+    for (const auto& parameter:fn.parameters) {
+        if (!value_type(parameter.type)) return {};
+        contract.parameters.push_back(builtin(parameter.type));
+    }
+    for (const auto& event:fn.lifetime_ends) if (event.kind!=Function::LifetimeEnd::Kind::Scope) return {};
+    for (const auto& block:fn.blocks) for (const auto& ins:block.instructions) {
+        switch (ins.kind) {
+        case I::Kind::Integer:case I::Kind::Boolean:case I::Kind::Parameter:case I::Kind::ZeroInitialize:
+        case I::Kind::Load:case I::Kind::Store:
+            if (!value_type(ins.type)) return {};
+            break;
+        case I::Kind::Conversion:case I::Kind::Binary:
+            if (!value_type(ins.type) || !value_type(ins.operand_type)) return {};
+            break;
+        case I::Kind::Allocate:
+            if (ins.boolean || !value_type(ins.operand_type) || ins.type.pointer_depth!=1) return {};
+            break;
+        default:return {};
+        }
+    }
+    for (const auto& outcome:outcomes) {
+        if (outcome.terminated || !outcome.state.requirements.empty() || outcome.result.type!=fn.return_type) return {};
+        const auto range=outcome.state.interval(outcome.result);
+        if (!range.bounded()) return {};
+        ScalarCase branch;branch.result={range.low,range.high};
+        for (usize index=0;index<args.size();++index) {
+            const auto input=outcome.state.interval(args[index]);
+            if (!input.bounded()) return {};
+            branch.arguments.push_back({input.low,input.high});
+            if (args[index].symbol && args[index].symbol==outcome.result.symbol && contract.parameters[index]==contract.result)
+                branch.result_argument=index;
+        }
+        contract.cases.push_back(std::move(branch));
+    }
+    if (!scalar_contract_total(contract)) return {};
+    return contract;
+}
+
+std::vector<Outcome> Engine::imported_scalar_call(const Function& fn,const ScalarContract& contract,State state,
+    const std::vector<Value>& args,SourceSpan span) {
+    if (fn.function_abi.size() || fn.native_extern || fn.c_variadic || fn.return_type.pointer_depth || fn.return_type.reference_access ||
+        builtin(fn.return_type)!=contract.result || args.size()!=contract.parameters.size() || fn.parameters.size()!=args.size() ||
+        primitives.contains(fn.id.index())) fail(span,"inferred CBI scalar contract does not match the call signature");
+    for (usize index=0;index<args.size();++index) {
+        const auto type=fn.parameters[index].type;
+        if (type.pointer_depth || type.reference_access || builtin(type)!=contract.parameters[index])
+            fail(span,"inferred CBI scalar contract does not match the parameter type");
+    }
+    if (state.child_first_id || state.active_child) fail(span,"imported transitions during concurrent execution are not yet modeled");
+    std::vector<Outcome> outcomes;
+    for (const auto& branch:contract.cases) {
+        budget(span);
+        auto path=state;
+        bool possible=true;
+        for (usize index=0;index<args.size();++index) {
+            const auto known=path.interval(args[index]);
+            const auto constraint=branch.arguments[index];
+            Interval intersection{known.low_known?std::max(known.low,constraint.low):constraint.low,
+                known.high_known?std::min(known.high,constraint.high):constraint.high};
+            if (intersection.low>intersection.high) {possible=false;break;}
+            if (args[index].symbol) path.intervals.insert_or_assign(args[index].symbol,intersection);
+        }
+        if (!possible) continue;
+        Value result;
+        if (branch.result_argument) result=args[*branch.result_argument];
+        else {result.type=fn.return_type;result.range={branch.result.low,branch.result.high};result=path.remember(result);}
+        path.effects.push_back("apply inferred CBI value transition for "+std::string(identifiers.find(fn.name)));
+        outcomes.push_back({std::move(path),std::move(result)});
+    }
+    if (outcomes.empty()) fail(span,"no inferred CBI scalar transition covers the caller state");
+    return outcomes;
+}
+
 std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::vector<Value>& args,
     Id caller_frame, SourceSpan call_span) {
     budget(call_span);
     if (fn.external) {
+        if (auto contract=program.imported_scalar_contracts.find(fn.native_symbol);contract!=program.imported_scalar_contracts.end())
+            return imported_scalar_call(fn,contract->second,std::move(state),args,call_span);
         for (const auto& parameter:fn.parameters)
             if (parameter.type.reference_access==3) fail(call_span,"foreign consuming reference needs a verified lifetime transfer contract");
         return primitive_call(fn,std::move(state),args,caller_frame,call_span);
@@ -633,6 +717,7 @@ Verification Engine::run() {
             state.infer_requirements = !(fn.exported || fn.native_extern || identifiers.find(fn.name) == "main" || fn.program_lifetime_helper);
             auto results=executable && identifiers.find(fn.name)=="main"
                 ? run_program(fn,std::move(state),arguments) : invoke(fn,std::move(state),arguments,0,fn.span);
+            if (auto contract=infer_scalar_contract(fn,arguments,results)) output.scalar_contracts.emplace(fn.id.index(),std::move(*contract));
             entry["paths"]=Json::array();
             for (const auto& result : results) {
                 auto& origins=verified_requirements[fn.id.index()];
