@@ -187,7 +187,10 @@ namespace std {
         fn data(this) -> char_t* { return this.cstr(); }
 
         fn cstr(this) -> char_t* {
-            if (this.data == nullptr) { return &this.terminator; }
+            if (this.data == nullptr) {
+                shared const char_t terminator = char_t();
+                return &terminator;
+            }
             return this.data;
         }
 
@@ -245,7 +248,6 @@ namespace std {
         mut char_t* data;
         usize capacity;
         usize length;
-        char_t terminator;
     }
 
     export template<typename char_t>

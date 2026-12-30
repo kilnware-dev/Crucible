@@ -4,6 +4,9 @@ extern "C" fn puts(char* text) -> discard i32;
 
 fn exercise() -> void | std::allocation_failure | std::overflow {
     std::string text;
+    std::string empty;
+    if (#sizeof(std::string) != 3 * #sizeof(usize)) { return; }
+    if (text.cstr() != empty.cstr() || text.cstr()[0] != char()) { return; }
     puts(text.cstr());
     @text.append("abc", 3) ?? void;
     char* original = text.cstr();
