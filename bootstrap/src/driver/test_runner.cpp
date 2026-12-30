@@ -118,6 +118,8 @@ core::Result<std::vector<NativeTest>> discover_native_tests(const intermediate::
             if (!cls) return error(attribute.span, "invalid test receiver class");
             const std::string owner(identifiers.find(cls->name));
             if (!harnesses.contains(owner)) return error(attribute.span, "test method belongs to no attributed harness");
+            if (declaration.receiver_mutable || !instance->readonly_receiver)
+                return error(declaration.span, "test harness receiver must be const; declare this instead of mut this");
             for (const auto& [scope, harness] : harnesses)
                 if (scope == owner || owner.starts_with(scope + "::")) parents.push_back(harness);
             if (const auto separator = identity.rfind("::"); separator != std::string::npos)
@@ -235,8 +237,8 @@ core::Result<void> install_test_entry(intermediate::Program& program,
             if (index) {
                 const auto type=initialize->parameters[1].type;
                 if (type.class_type!=test.harnesses[index-1].type || type.pointer_depth!=1 ||
-                    (type.reference_access!=1 && type.reference_access!=2))
-                    return error(harness.span,"invalid enclosing harness reference adapter");
+                    type.reference_access!=1)
+                    return error(harness.span,"invalid const enclosing harness reference adapter");
             }
         }
         if (static_cast<bool>(test.status_function) != !test.raised_types.empty())

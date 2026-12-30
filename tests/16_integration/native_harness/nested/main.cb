@@ -3,17 +3,16 @@ extern "C" fn puts(char* text) -> discard i32;
 #["test": "graphics"]
 class graphics {
     i32 value;
-    fn graphics() : this.value = 0 { puts("outer setup"); }
+    fn graphics() : this.value = 10 { puts("outer setup"); }
     fn ~graphics() {
-        if (this.value == 42) { puts("outer teardown"); }
+        if (this.value == 10) { puts("outer teardown"); }
         else { puts("wrong outer state"); }
     }
 
     #["test": nullptr]
     class buffers {
         i32 value;
-        fn buffers(mut graphics& owner) : this.value = owner.value + 1 {
-            owner.value = 42;
+        fn buffers(graphics& owner) : this.value = owner.value + 1 {
             puts("inner setup");
         }
         fn ~buffers() { puts("inner teardown"); }
@@ -21,19 +20,18 @@ class graphics {
 }
 
 #["test": "prepare"]
-fn graphics::prepare(mut this) {
-    this.value = 10;
+fn graphics::prepare(this) ! bool {
+    if (this.value != 10) { raise true; }
 }
 
 #["test": "creation"]
-fn graphics::buffers::creation(mut this) ! bool {
+fn graphics::buffers::creation(this) ! bool {
     if (this.value != 11) { raise true; }
-    this.value = 12;
 }
 
 #["test": nullptr]
 fn graphics::buffers::cleanup(this) ! bool {
-    if (this.value != 12) { raise true; }
+    if (this.value != 11) { raise true; }
 }
 
 #["test": "standalone"]
