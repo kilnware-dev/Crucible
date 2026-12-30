@@ -1379,7 +1379,63 @@ std::vector<Outcome> Engine::run_program(const Function& entry,State state,const
     return completed;
 }
 
-Verification Engine::run() {
+// Directory-provider ordinary functions are source implementations, not
+// public native entries of this consuming artifact. Retain every other
+// function as an independent root (including all user functions), every
+// address-taken/virtual target, TLS accessor and actual startup/test root.
+// Follow every explicit function reference, even on an infeasible branch.
+// Only entirely disconnected provider bodies may be omitted; the driver
+// must not emit their native definitions after successful verification.
+std::set<usize> unreachable_provider_functions(const Program& program, const frontend::SourceFileTable& sources,
+    const IdentifierTable& identifiers, Function::ID test_entry) {
+    std::set<usize> disconnected_providers;
+    std::set<usize> address_taken;
+    for (const auto& fn : program.functions)
+        for (const auto& block : fn.blocks) for (const auto& ins : block.instructions)
+            if ((ins.kind==I::Kind::FunctionAddress || ins.kind==I::Kind::VirtualFunctionAddress) && ins.callee)
+                address_taken.insert(ins.callee.index());
+    const auto candidate = [&](const Function& fn) {
+        if (!fn.id || fn.blocks.empty() || fn.external || fn.exported || fn.native_extern ||
+            !fn.function_abi.empty() || !fn.native_symbol.empty() || fn.inline_imported ||
+            fn.program_lifetime_helper || fn.anonymous_lambda ||
+            identifiers.find(fn.name) == "main" || !sources.contains(fn.span.file))
+            return false;
+        const auto& file = sources.get(fn.span.file);
+        return !file.imported_library_source && sources.is_source_library(file.library_owner);
+    };
+    std::set<usize> retained;
+    std::vector<Function::ID> pending_roots;
+    for (const auto& fn : program.functions)
+        if (fn.id && (!candidate(fn) || address_taken.contains(fn.id.index())))
+            pending_roots.push_back(fn.id);
+    for (auto id : program.startup_functions) pending_roots.push_back(id);
+    for (const auto& [slot, id] : program.thread_local_accessors) pending_roots.push_back(id);
+    if (test_entry) pending_roots.push_back(test_entry);
+    while (!pending_roots.empty()) {
+        const auto id = pending_roots.back();
+        pending_roots.pop_back();
+        if (!id || !retained.insert(id.index()).second) continue;
+        const auto* fn = program.find(id);
+        if (!fn) continue; // the verifier diagnoses an actual unresolved call
+        for (const auto& block : fn->blocks) for (const auto& ins : block.instructions)
+            if (ins.callee) pending_roots.push_back(ins.callee);
+    }
+    for (const auto& fn : program.functions)
+        if (candidate(fn) && !retained.contains(fn.id.index()))
+            disconnected_providers.insert(fn.id.index());
+    return disconnected_providers;
+}
+
+Verification Engine::run(const std::set<usize>& disconnected_providers) {
+    // The omission list is evidence derived from the exact program, not a
+    // caller-supplied permission to skip an arbitrary source definition.
+    if (!disconnected_providers.empty() &&
+        disconnected_providers != unreachable_provider_functions(program, sources, identifiers, test_entry)) {
+        output.diagnostics.emplace_back(core::ErrorCode::StateProofFailed, SourceSpan{},
+            "disconnected source-provider set does not match the retained reference closure");
+        output.report = R"({"status":"rejected","reason":"invalid source-provider reachability evidence"})";
+        return std::move(output);
+    }
     try { register_primitives(); }
     catch (Failure& error) { output.diagnostics.push_back(std::move(error.error)); }
     if (!output.diagnostics.empty()) {
@@ -1398,7 +1454,8 @@ Verification Engine::run() {
     for (const auto& function:program.functions) {
         if (function.program_lifetime_helper) global_dependent.insert(function.id.index());
         for (const auto& block:function.blocks) for (const auto& ins:block.instructions) {
-            if (ins.kind==I::Kind::FunctionAddress && ins.callee) address_taken.insert(ins.callee.index());
+            if ((ins.kind==I::Kind::FunctionAddress || ins.kind==I::Kind::VirtualFunctionAddress) && ins.callee)
+                address_taken.insert(ins.callee.index());
             if (ins.kind==I::Kind::GlobalAddress || ins.kind==I::Kind::RegisterDestruction ||
                 (ins.kind==I::Kind::IndirectCall && !program.globals.empty())) global_dependent.insert(function.id.index());
         }
@@ -1540,6 +1597,12 @@ Verification Engine::run() {
             if (ins.callee) if (const auto* callee=program.find(ins.callee))
                 dependencies.insert(std::string(identifiers.find(callee->name)));
         entry["dependencies"]=dependencies;
+        if (disconnected_providers.contains(fn.id.index())) {
+            entry["status"]="deferred_unreachable_provider";
+            entry["reason"]="outside all retained native, address-taken, setup, and test reference closures; native body omitted";
+            summaries.push_back(std::move(entry));
+            continue;
+        }
         // A private class receiver has no arbitrary initialized layout to
         // assume. In an executable, instantiate its real transition graph
         // at every interpreted call instead. Exported/native/library entry
@@ -1701,6 +1764,15 @@ Verification Engine::run() {
             });
         })) output.diagnostics.push_back(std::move(diagnostic));
     }
+    // An actual interpreted path reaching a candidate contradicts the
+    // static closure. Do not silently omit a body or certify the artifact.
+    for (auto index : disconnected_providers) {
+        if (contextual_calls.contains(index)) {
+            const auto* fn = program.find(Function::ID{static_cast<u32>(index+1)});
+            output.diagnostics.emplace_back(core::ErrorCode::StateProofFailed, fn ? fn->span : SourceSpan{},
+                "source-provider reachability classification disagrees with a verified execution path");
+        }
+    }
     for (auto& entry:summaries) if (entry["status"]=="requires_execution_context") {
         const auto id=entry["id"].get<usize>()-1;
         entry["status"]=contextual_calls.contains(id) ? "checked_in_call_contexts" : "not_reached";
@@ -1725,7 +1797,8 @@ Verification Engine::run() {
             {"family",p.family},{"location",fn ? location(fn->span) : Json{}}});
     }
     Json root{{"version",1},{"trustedPrimitives",std::move(trusted)},{"status",output.cancelled?"cancelled":output.diagnostics.empty()?"proved":"unproved"},
-        {"scope","experimental scalar, pointer and ordinary scalar-field record state contracts; class calls checked in executable contexts; explicit placement is an accessible-storage UB boundary"},
+        {"scope","experimental scalar, pointer and ordinary scalar-field record state contracts for retained code; class calls checked in executable contexts; disconnected provider definitions are omitted, not proved; explicit placement is an accessible-storage UB boundary"},
+        {"deferredUnreachableProviderBodies",disconnected_providers.size()},
         {"functions",std::move(summaries)},{"points",std::move(points)}};
     if (!test_diagnostics.reporters.empty()) {
         auto reporters=Json::array();
@@ -1743,8 +1816,8 @@ Verification Engine::run() {
 
 Verification verify(const Program& program, const frontend::SourceFileTable& sources,
                     const IdentifierTable& identifiers, const ObjectLayouts& layouts, std::stop_token stop, bool static_contracts, Function::ID test_entry,
-                    const std::set<usize>& preserving_tests, const std::vector<HarnessBoundary>& boundaries, const TestDiagnosticProjection& diagnostics, bool executable_target) {
-    return Engine(program,sources,identifiers,layouts,stop,static_contracts,test_entry,preserving_tests,boundaries,diagnostics,executable_target).run();
+                    const std::set<usize>& preserving_tests, const std::vector<HarnessBoundary>& boundaries, const TestDiagnosticProjection& diagnostics, bool executable_target, const std::set<usize>& disconnected_providers) {
+    return Engine(program,sources,identifiers,layouts,stop,static_contracts,test_entry,preserving_tests,boundaries,diagnostics,executable_target).run(disconnected_providers);
 }
 
 } // namespace intermediate::proof

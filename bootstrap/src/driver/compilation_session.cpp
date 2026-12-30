@@ -582,6 +582,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             fn.exported = false;
     }
 
+    std::set<usize> omitted_private_functions;
     if (project->state_proofs) {
         intermediate::Function::ID test_entry;
         std::set<usize> preserving_tests;
@@ -614,7 +615,13 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         const auto& verification_program=declarations_only ? *declarations_only : *program;
         auto layouts=backend::describe_object_layouts(verification_program,interner);
         if (!layouts) {diagnostics.errors.push_back(layouts.error());return finish(CompilationStatus::diagnostics_error);}
-        auto proof = intermediate::proof::verify(verification_program, sources, interner, *layouts, request.cancellation, validation_target==backend::ArtifactKind::static_library,test_entry,preserving_tests,harness_boundaries,test_diagnostics,validation_target==backend::ArtifactKind::executable);
+        const bool native_provider_elision =
+            validation_target==backend::ArtifactKind::executable ||
+            validation_target==backend::ArtifactKind::static_library ||
+            validation_target==backend::ArtifactKind::shared_library;
+        if (native_provider_elision)
+            omitted_private_functions = intermediate::proof::unreachable_provider_functions(verification_program, sources, interner, test_entry);
+        auto proof = intermediate::proof::verify(verification_program, sources, interner, *layouts, request.cancellation, validation_target==backend::ArtifactKind::static_library,test_entry,preserving_tests,harness_boundaries,test_diagnostics,validation_target==backend::ArtifactKind::executable,omitted_private_functions);
         if (source_interface && !proof.cancelled && proof.diagnostics.empty())
             proof.report="{\"status\":\"deferred_source_interface\","
                 "\"reason\":\"source-only CBI carries no native bodies; executable transitions are verified in the consuming target\","
@@ -727,6 +734,48 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             return finish(CompilationStatus::diagnostics_error);
         }
     }
+    // The real native runner has now been generated. Its reference graph
+    // must not introduce any edge to a body omitted by the closed proof
+    // runner. Treat a disagreement as a verifier error, not a linker guess.
+    if (!omitted_private_functions.empty()) {
+        for (const auto& fn : program->functions) {
+            if (omitted_private_functions.contains(fn.id.index())) continue;
+            for (const auto& block : fn.blocks) for (const auto& ins : block.instructions)
+                if (ins.callee && omitted_private_functions.contains(ins.callee.index())) {
+                    diagnostics.errors.emplace_back(core::ErrorCode::StateProofFailed, ins.span,
+                        "native reference reaches a deferred source-provider body");
+                    return finish(CompilationStatus::diagnostics_error);
+                }
+        }
+        for (auto id : program->startup_functions) if (omitted_private_functions.contains(id.index())) {
+            diagnostics.errors.emplace_back(core::ErrorCode::StateProofFailed, SourceSpan{},
+                "native startup references a deferred source-provider body");
+            return finish(CompilationStatus::diagnostics_error);
+        }
+        for (const auto& [slot, id] : program->thread_local_accessors) if (omitted_private_functions.contains(id.index())) {
+            diagnostics.errors.emplace_back(core::ErrorCode::StateProofFailed, SourceSpan{},
+                "native TLS accessor references a deferred source-provider body");
+            return finish(CompilationStatus::diagnostics_error);
+        }
+    }
+
+    // Keep source/native declaration consistency checks above, including
+    // duplicate ordinary definitions. Then remove every deferred provider
+    // body before native emission. A bodyless ordinary declaration retains
+    // the original mangled identity only for type bookkeeping; it cannot
+    // supply callable native code or be exported by this target's CBI.
+    const intermediate::NativeMangler mangler(*program, interner);
+    for (auto index : omitted_private_functions) {
+        auto& fn = program->functions.at(index);
+        fn.native_symbol = mangler.function(fn) + "#" + std::to_string(fn.id.index());
+        fn.external = true;
+        fn.blocks = intermediate::Function::Blocks{};
+        fn.lifetime_ends.clear();
+        fn.lifetime_transitions.clear();
+        fn.debug_scopes.clear();
+        fn.debug_bindings.clear();
+    }
+
     if (pre_test_program && program->semantic_revision && program->semantic_revision->base) {
         // Regenerated harness code may embed shifted source line strings.
         // Include all its defined functions in the certified dirty set.
