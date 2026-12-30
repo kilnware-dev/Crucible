@@ -2,11 +2,23 @@
 
 #include <charconv>
 #include <limits>
+#include <llvm/ADT/APFloat.h>
+#include <llvm/ADT/APSInt.h>
 
 namespace intermediate::proof {
 namespace {
 constexpr auto minimum = std::numeric_limits<i64>::min();
 constexpr auto maximum = std::numeric_limits<i64>::max();
+bool floating(K kind) {return kind==K::kw_f32 || kind==K::kw_f64;}
+bool signed_integer_kind(K kind) {
+    return kind==K::kw_i08 || kind==K::kw_i16 || kind==K::kw_i32 || kind==K::kw_i64 || kind==K::kw_i128 || kind==K::kw_ptrdiff;
+}
+const llvm::fltSemantics& float_semantics(K kind) {
+    return kind==K::kw_f32?llvm::APFloat::IEEEsingle():llvm::APFloat::IEEEdouble();
+}
+llvm::APFloat exact_float(K kind,u64 bits) {
+    return llvm::APFloat(float_semantics(kind),llvm::APInt(kind==K::kw_f32?32:64,bits));
+}
 
 bool relation(K op) {
     return op == K::punc_equalequal || op == K::punc_exclamationequal ||
@@ -164,9 +176,45 @@ Value Engine::binary(State& state, const I& ins, const Value& a, const Value& b)
     Value value;
     value.type = ins.type;
     value.range = numeric_type_range(ins.type);
-    if (builtin(a.type)==K::kw_f32 || builtin(a.type)==K::kw_f64 ||
-        builtin(b.type)==K::kw_f32 || builtin(b.type)==K::kw_f64)
-        fail(ins.span,"floating-point proof domain is not implemented");
+    const auto ak=builtin(a.type),bk=builtin(b.type);
+    if (floating(ak) || floating(bk)) {
+        if (ak!=bk || !floating(ak)) fail(ins.span,"floating proof requires matching operand formats");
+        if (relation(ins.operation)) {
+            // Unknown floats cannot be compared by symbolic identity (NaN
+            // is not equal to itself). Do not apply integer refinements.
+            if (a.float_bits && b.float_bits) {
+                const auto cmp=exact_float(ak,*a.float_bits).compare(exact_float(bk,*b.float_bits));
+                const bool unordered=cmp==llvm::APFloat::cmpUnordered;
+                switch (ins.operation) {
+                case K::punc_equalequal: value.range=Interval::constant(cmp==llvm::APFloat::cmpEqual); break;
+                case K::punc_exclamationequal: value.range=Interval::constant(cmp!=llvm::APFloat::cmpEqual); break;
+                case K::punc_lchevron: value.range=Interval::constant(cmp==llvm::APFloat::cmpLessThan); break;
+                case K::punc_lchevron_equal: value.range=Interval::constant(!unordered && cmp!=llvm::APFloat::cmpGreaterThan); break;
+                case K::punc_rchevron: value.range=Interval::constant(cmp==llvm::APFloat::cmpGreaterThan); break;
+                case K::punc_rchevron_equal: value.range=Interval::constant(!unordered && cmp!=llvm::APFloat::cmpLessThan); break;
+                default:break;
+                }
+            }
+        } else {
+            if (ins.operation!=K::punc_plus && ins.operation!=K::punc_minus && ins.operation!=K::punc_star && ins.operation!=K::punc_slash)
+                fail(ins.span,"unsupported floating operation");
+            // IEEE arithmetic is defined for all operand bit patterns,
+            // including infinity, NaN and division by zero.
+            if (a.float_bits && b.float_bits) {
+                auto x=exact_float(ak,*a.float_bits);const auto y=exact_float(bk,*b.float_bits);
+                constexpr auto round=llvm::APFloat::rmNearestTiesToEven;
+                switch (ins.operation) {
+                case K::punc_plus:x.add(y,round);break;
+                case K::punc_minus:x.subtract(y,round);break;
+                case K::punc_star:x.multiply(y,round);break;
+                case K::punc_slash:x.divide(y,round);break;
+                default:break;
+                }
+                value.float_bits=x.bitcastToAPInt().getZExtValue();
+            }
+        }
+        return state.remember(value);
+    }
     if (relation(ins.operation)) {
         if (auto known = compare(state, ins.operation, a, b)) value.range = Interval::constant(*known);
         else if (a.symbol && b.symbol)
@@ -267,9 +315,40 @@ Value Engine::binary(State& state, const I& ins, const Value& a, const Value& b)
 }
 
 Value Engine::convert(State& state, const I& ins, const Value& source) {
-    if (builtin(ins.type)==K::kw_f32 || builtin(ins.type)==K::kw_f64 ||
-        builtin(source.type)==K::kw_f32 || builtin(source.type)==K::kw_f64)
-        fail(ins.span,"floating-point conversion is outside the proof domain");
+    const auto target_kind=builtin(ins.type),source_kind=builtin(source.type);
+    if (floating(target_kind) || floating(source_kind)) {
+        Value out;out.type=ins.type;out.range=numeric_type_range(ins.type);
+        if (floating(target_kind)) {
+            if (floating(source_kind) && source.float_bits) {
+                auto number=exact_float(source_kind,*source.float_bits);bool loses=false;
+                number.convert(float_semantics(target_kind),llvm::APFloat::rmNearestTiesToEven,&loses);
+                out.float_bits=number.bitcastToAPInt().getZExtValue();
+            } else if (!floating(source_kind) && !source.type.pointer_depth) {
+                const auto range=state.interval(source);
+                if (range.exact()) {
+                    llvm::APFloat number(float_semantics(target_kind));
+                    number.convertFromAPInt(llvm::APInt(64,static_cast<u64>(range.low)),signed_integer_kind(source_kind),llvm::APFloat::rmNearestTiesToEven);
+                    out.float_bits=number.bitcastToAPInt().getZExtValue();
+                }
+            } else if (source.type.pointer_depth) fail(ins.span,"pointer to floating conversion is not modeled");
+        } else {
+            if (ins.type.pointer_depth || !size(ins.type)) fail(ins.span,"floating conversion requires a scalar integer result");
+            if (!source.float_bits) {
+                if (!state.infer_requirements) fail(ins.span,"floating to integer conversion requires proof of a finite representable truncated value");
+                state.require("floating to integer conversion requires a finite representable truncated value",ins.span);
+            } else {
+                auto number=exact_float(source_kind,*source.float_bits);
+                const auto width=target_kind==K::kw_bool?1:static_cast<unsigned>(*size(ins.type)*8);
+                const auto signed_result=signed_integer_kind(target_kind);
+                llvm::APSInt converted(width,!signed_result);bool exact=false;
+                const auto status=number.convertToInteger(converted,llvm::APFloat::rmTowardZero,&exact);
+                if (status&llvm::APFloat::opInvalidOp) fail(ins.span,"floating to integer conversion is not finite and representable");
+                if (signed_result && converted.isSignedIntN(64)) out.range=Interval::constant(converted.getSExtValue());
+                else if (!signed_result && converted.getActiveBits()<64) out.range=Interval::constant(static_cast<i64>(converted.getZExtValue()));
+            }
+        }
+        return state.remember(out);
+    }
     if (ins.type.pointer_depth && source.type.pointer_depth) {
         auto out = source;
         out.type = ins.type;

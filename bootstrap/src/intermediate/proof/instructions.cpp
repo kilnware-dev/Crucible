@@ -2,6 +2,8 @@
 
 #include <charconv>
 #include <limits>
+#include <llvm/ADT/APFloat.h>
+#include <llvm/Support/Error.h>
 
 namespace intermediate::proof {
 namespace {
@@ -54,7 +56,8 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
                 }
             } else if (!scalar(ins.type) && (!cls || !cls->array_element.class_type || !scalar(cls->array_element)))
                 fail(ins.span,"zero initialization of this aggregate has no state model");
-            out.range=Interval::constant(0);
+            if (builtin(ins.type)==K::kw_f32 || builtin(ins.type)==K::kw_f64) out.float_bits=0;
+            else out.range=Interval::constant(0);
         }
         put(state.remember(out)); return;
     }
@@ -301,7 +304,16 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
     }
     case I::Kind::VirtualFunctionAddress:
         fail(ins.span,"virtual dispatch requires a checked set of possible state contracts");
-    case I::Kind::Floating: case I::Kind::AlignOf:
+    case I::Kind::Floating: {
+        const auto kind=builtin(ins.type);
+        if (kind!=K::kw_f32 && kind!=K::kw_f64) fail(ins.span,"floating literal needs an IEEE target type");
+        llvm::APFloat number(kind==K::kw_f32?llvm::APFloat::IEEEsingle():llvm::APFloat::IEEEdouble());
+        auto parsed=number.convertFromString(ins.integer,llvm::APFloat::rmNearestTiesToEven);
+        if (!parsed) {llvm::consumeError(parsed.takeError());fail(ins.span,"invalid floating literal representation");}
+        out.float_bits=number.bitcastToAPInt().getZExtValue();
+        put(state.remember(out));return;
+    }
+    case I::Kind::AlignOf:
         fail(ins.span,"operation is outside the initial proof domain");
     }
     fail(ins.span,"unknown state transition");
