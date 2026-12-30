@@ -155,3 +155,38 @@ vector_owner = owner.replace("include <clib>;", "include <std>;\ninclude <clib>;
   @values.push_back($old) ?? { case void: yield; default: return 1; };
   @values.reserve(16) ?? { case void: yield; default: return 2; };""")
 verify("actual_std_vector_consuming_owner_growth", vector_owner, True, std=True)
+
+
+# An owning allocation result retains its backing identity. A typed pointer
+# returned from a pre-existing owner's storage is an object designation.
+ownership_return = """include <clib>;
+import <clib>;
+fn allocate() -> mut i32* {
+    mut i32* storage = (mut i32*)clib::malloc(#sizeof(i32));
+    if (storage == nullptr) { return nullptr; }
+    new i32(7) @ (storage);
+    return storage;
+}
+fn borrow(mut i32* storage) -> mut i32* { return storage; }
+fn main(i32 argc, char** argv) -> i32 {
+    mut i32* storage = allocate();
+    if (storage == nullptr) { return 0; }
+    i32 before = storage[0];
+    discard $storage[0];
+    new i32(9) @ (storage);
+    i32 after = storage[0];
+    discard $storage[0];
+    clib::free((mut void*)storage);
+    return before + after - 16;
+}
+"""
+verify("owning_scalar_allocation_return", ownership_return, True)
+borrowed_copy = ownership_return.replace("i32 before = storage[0];",
+    "mut i32* borrowed = borrow(storage); mut i32* copied = borrowed; i32 before = storage[0];").replace(
+    "i32 after = storage[0];", "i32 after = copied[0];")
+verify("borrowed_scalar_pointer_copy_does_not_revive", borrowed_copy,
+    False, "invalidated lifetime of a scalar placement object")
+borrowed_cast = borrowed_copy.replace("mut i32* copied = borrowed;",
+    "mut void* erased = (mut void*)borrowed; mut i32* copied = (mut i32*)erased;")
+verify("borrowed_scalar_pointer_cast_does_not_revive", borrowed_cast,
+    False, "invalidated lifetime of a scalar placement object")

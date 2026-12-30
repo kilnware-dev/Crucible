@@ -569,6 +569,14 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
                 access(outcome.state,outcome.result,type,fn.return_type.reference_access == 2,fn.span);
                 outcome.result=bind_scalar_lifetime(outcome.state,std::move(outcome.result),type);
             }
+        } else if (!outcome.terminated && fn.return_type.pointer_depth &&
+            outcome.result.address.kind==AddressKind::Region &&
+            outcome.state.regions.at(outcome.result.address.region).owner_frame!=frame_id) {
+            // A typed pointer borrowed from pre-existing storage (for
+            // example a member accessor) designates the extant object, not
+            // an owning allocation result or a freshly obtained backing.
+            auto type=fn.return_type;type.remove_pointers();type.reference_access=0;
+            outcome.result=bind_scalar_lifetime(outcome.state,std::move(outcome.result),type);
         }
         leave_frame(outcome.state,frame_id,caller_frame,outcome.result,
             outcome.exit_span.file?outcome.exit_span:fn.span,outcome.terminated);
