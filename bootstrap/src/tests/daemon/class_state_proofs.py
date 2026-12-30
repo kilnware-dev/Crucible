@@ -247,3 +247,15 @@ verify("structured_array_scope_invalidates_element",record[:record.index("fn mai
   return (i32)*reference - 7;
 }
 """, "invalidated lifetime")
+
+# A closure capturing a raw pointer carries the exact provenance of its value.
+closure="""fn main(i32 argc, char** argv) -> i32 {
+  i32 value = 7;
+  i32* pointer = &value;
+  var callback = [pointer]() -> i32 { return *pointer; };
+  return callback() - 7;
+}
+"""
+verify("closure_preserves_capture_provenance",closure)
+verify("closure_capture_after_lifetime_end",closure.replace("  return callback() - 7;",
+    "  abandon $value;\n  return callback() - 7;"),"invalidated lifetime")

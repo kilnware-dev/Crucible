@@ -42,7 +42,17 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
         if (ins.type.pointer_depth) out.address.kind=AddressKind::Null;
         else {
             const auto* cls=program.find(ins.type.class_type);
-            if (!scalar(ins.type) && (!cls || !cls->array_element.class_type || !scalar(cls->array_element)))
+            if (cls && cls->lambda_closure && record(ins.type)) {
+                // Lowering initializes the closure shell, then writes each
+                // actual capture. No alias or ownership is created by zero.
+                out.record_elements=std::make_shared<std::map<usize,Value>>();
+                for (usize index=0;index<cls->fields.size();++index) {
+                    Value capture; capture.type=cls->fields[index].type;
+                    if (capture.type.pointer_depth) capture.address.kind=AddressKind::Null;
+                    else capture.range=Interval::constant(0);
+                    out.record_elements->emplace(index,state.remember(std::move(capture)));
+                }
+            } else if (!scalar(ins.type) && (!cls || !cls->array_element.class_type || !scalar(cls->array_element)))
                 fail(ins.span,"zero initialization of this aggregate has no state model");
             out.range=Interval::constant(0);
         }

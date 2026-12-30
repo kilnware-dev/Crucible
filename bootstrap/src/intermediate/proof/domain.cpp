@@ -51,10 +51,10 @@ bool Engine::record(Type type) const {
         }
         if (!cls || !cls->layout_complete || cls->incomplete || cls->untagged_union ||
             cls->result_type || cls->function_signature || cls->scoped_enum || cls->unscoped_enum ||
-            !cls->declaration.index || cls->array_element.class_type || cls->initializer_list_element.class_type ||
+            (!cls->declaration.index && !cls->lambda_closure) || cls->array_element.class_type || cls->initializer_list_element.class_type ||
             !cls->virtual_slots.empty() || cls->builtin_type!=K::none || !visiting.insert(t.class_type.index()).second) return false;
         const bool ok=std::all_of(cls->fields.begin(),cls->fields.end(),
-            [&](const auto& field){return !field.type.reference_access && self(self,field.type);});
+            [&](const auto& field){return !field.type.reference_access && (cls->lambda_closure ? scalar(field.type) : self(self,field.type));});
         visiting.erase(t.class_type.index());
         return ok;
     };
