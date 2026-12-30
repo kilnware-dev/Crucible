@@ -92,7 +92,7 @@ std::optional<SemanticGraph::ASTResult> SemanticGraph::replay_frontend(frontend:
             if(body.declaration>=functions.size()||stop.stop_requested())return reject("invalid retained declaration");
             auto& fn=functions.at(body.declaration);
             fn.body.span=body.body_span;
-            if(!eligible_body(result.context,sources,fn))return reject("edited body contains unsupported semantic constructs");
+            if(!eligible_body(result.context,sources,fn,check_receivers))return reject("edited body contains unsupported semantic constructs");
             const auto file=std::find_if(changed_files.begin(),changed_files.end(),[&](const auto& item){return item.id==body.body_span.file;});
             if(file==changed_files.end())return reject("missing edited source");
             const auto block=file->blocks.find(body.body_span.offset);

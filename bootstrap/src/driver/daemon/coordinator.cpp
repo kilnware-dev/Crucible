@@ -48,7 +48,7 @@ struct BuildCache {
 struct SourceCheckCache {
     frontend::SourceFileTable::LexicalCaches lexical;
     ParseCache syntax;
-    SemanticGraph semantic;
+    SemanticGraph semantic{true};
     u64 last_used{};
 };
 struct Project {
