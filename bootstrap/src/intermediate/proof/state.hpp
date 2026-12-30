@@ -191,11 +191,21 @@ struct State {
     }
 };
 
+// Proof-runner snapshots survive forks of the interpreter state. Store
+// immutable serialized value witnesses, not shared mutable Value payloads.
+struct PreservationSnapshot {
+    std::map<Id,std::optional<std::string>> witnesses;
+    std::map<usize,Id> global_slots;
+    std::vector<State::GlobalCleanup> global_cleanup;
+    std::map<Id,Id> pending_lifetimes;
+    Id excluded{};
+};
 struct Frame {
     Id id{};
     std::vector<Value> arguments;
     std::map<usize, Value> values;
     std::map<usize, usize> visits;
+    std::map<usize,std::shared_ptr<const PreservationSnapshot>> harness_snapshots;
 };
 
 // State's Value name deliberately differs from the semantic IR value ID.

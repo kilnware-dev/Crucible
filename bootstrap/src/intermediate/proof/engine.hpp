@@ -58,12 +58,17 @@ class Engine {
     usize steps{}, paths{};
     bool record_points{};
     bool static_contracts{};
+    Function::ID test_entry;
+    const std::set<usize>& preserving_tests;
+    const std::vector<HarnessBoundary>& harness_boundaries;
     std::map<usize, Primitive> primitives;
 
 public:
     Engine(const Program& p, const frontend::SourceFileTable& s,
-           const IdentifierTable& i, const ObjectLayouts& native_layouts, std::stop_token token, bool contracts)
-        : program(p), sources(s), identifiers(i), layouts(native_layouts), stop(token), static_contracts(contracts) {}
+           const IdentifierTable& i, const ObjectLayouts& native_layouts, std::stop_token token, bool contracts,
+           Function::ID proof_root, const std::set<usize>& preserved, const std::vector<HarnessBoundary>& boundaries)
+        : program(p), sources(s), identifiers(i), layouts(native_layouts), stop(token), static_contracts(contracts),
+          test_entry(proof_root), preserving_tests(preserved), harness_boundaries(boundaries) {}
     Verification run();
 
 private:
@@ -95,6 +100,10 @@ private:
     Value symbolic_input(State&,Type,usize index,std::string path,SourceSpan);
     Value symbolic_parameter(State&, const Function::Parameter&, usize index);
     void register_primitives();
+    std::optional<Json> preservation_value(const State&, const Value&) const;
+    std::optional<Json> preservation_region(const State&, const Region&) const;
+    PreservationSnapshot capture_preservation(const State&, Id excluded = 0) const;
+    void check_preservation(State&, const PreservationSnapshot&, SourceSpan);
     std::vector<Outcome> primitive_call(const Function&, State, const std::vector<Value>&, Id, SourceSpan);
     std::vector<Outcome> apply_primitive(const Function&, const Primitive&, State, const std::vector<Value>&, Id, SourceSpan);
     bool byte_wrapper(const Function&) const;

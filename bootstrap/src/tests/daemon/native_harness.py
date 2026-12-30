@@ -96,3 +96,79 @@ targets:
     proof = run([str(artifact)], cwd=proof_root, env=env)
     assert proof.returncode == 0 and 'PASS A::B::check' in proof.stdout, proof.stdout
     print('PASS native nested harness with state proofs enabled')
+
+    # The closed proof runner must execute the concrete private receiver paths;
+    # neither declaration-only checking nor independent symbolic parameters
+    # may hide an invalid operation in a registered test or teardown.
+    def prove_case(name, source, failure=None, native_status=0):
+        case = root / name
+        case.mkdir()
+        (case / 'main.cb').write_text(source)
+        (case / 'cinnabar.yaml').write_text((proof_root / 'cinnabar.yaml').read_text())
+        result = run([str(compiler), '--batch', 'build', str(case / 'cinnabar.yaml'), 'app'], cwd=case)
+        binary = case / '.build/checks' / ('app.exe' if sys.platform == 'win32' else 'app')
+        if failure is None:
+            assert result.returncode == 0 and 'Build succeeded' in result.stdout, (name,result.stdout)
+            native = run([str(binary)], cwd=case, env=env)
+            assert native.returncode == native_status, (name,native.stdout)
+        else:
+            assert 'CAT1010' in result.stdout and failure in result.stdout, (name,result.stdout)
+            assert not binary.exists(), name
+        print('PASS', name)
+
+    simple = """#["test": "A"]
+class A {
+    i32 value;
+    mut i32* pointer;
+    fn A() : this.value = 10, this.pointer = nullptr {}
+    fn ~A() {}
+    #["test"] fn check(mut this) {
+        this.value = 11;
+        this.value = 10;
+    }
+}
+fn main(i32 argc, char** argv) -> i32 { return 0; }
+"""
+    prove_case('restores_exact_value', simple)
+    prove_case('changes_shared_value',simple.replace('this.value = 10;','this.value = 12;'),
+               'restores its incoming observable state')
+    prove_case('invalid_private_test',simple.replace('this.value = 11;','*this.pointer = 11;'),
+               'null')
+    prove_case('invalid_private_teardown',simple.replace('fn ~A() {}','fn ~A() { *this.pointer = 11; }'),
+               'null')
+    failed_setup = simple.replace('fn A() : this.value = 10, this.pointer = nullptr {}',
+                                  'fn A() ! bool { raise true; }').replace('fn ~A() {}','fn ~A() { *this.pointer = 11; }')
+    failed_setup = failed_setup.replace('this.value = 11;', '*this.pointer = 11;')
+    prove_case('failed_setup_skips_body_and_teardown',failed_setup,native_status=1)
+    owned_resource = """#["state.operation": "acquire"]
+#["state.family": "heap"]
+#["state.extent": 0]
+#["state.failure": "null"]
+#["state.writable": true]
+extern "C" fn malloc(usize size) -> mut void*;
+#["state.operation": "release"]
+#["state.family": "heap"]
+#["state.address": 0]
+#["state.failure": "none"]
+extern "C" fn free(mut void* pointer);
+#["test": "A"]
+class A {
+    mut void* resource;
+    fn A() ! bool {
+        this.resource = malloc(4);
+        if (this.resource == nullptr) { raise true; }
+    }
+    fn ~A() { free(this.resource); }
+    #["test"] fn check(this) { free(this.resource); }
+}
+fn main(i32 argc, char** argv) -> i32 { return 0; }
+"""
+    prove_case('borrowed_resource_release',owned_resource,'ended a pre-existing object')
+
+    nesting = (proof_root / 'main.cb').read_text()
+    prove_case('nested_setup_changes_parent',nesting.replace('this.value = a.value {}',
+               'this.value = a.value { a.value = 12; }'),'restores its incoming observable state')
+    prove_case('failed_nested_setup_changes_parent',nesting.replace(
+               'fn B(mut A& a) : this.value = a.value {}',
+               'fn B(mut A& a) ! bool { a.value = 12; raise true; }'),
+               'restores its incoming observable state')
