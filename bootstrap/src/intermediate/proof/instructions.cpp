@@ -293,6 +293,8 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
                 fail(ins.span,"foreign or imported global needs a verified storage and interference contract");
         }
         auto it=state.global_slots.find(slot);
+        if (state.independent_library_globals && (ins.boolean || it==state.global_slots.end()))
+            fail(ins.span,"independent library entry requires a verified immutable global or a global-state transition contract");
         if (ins.boolean) {
             if (it!=state.global_slots.end())
                 fail(ins.span,"program storage initialized again without a new lifetime");
@@ -327,7 +329,7 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
         fail(ins.span,"call must be evaluated by the state-transition engine");
     case I::Kind::RegisterDestruction: {
         if (state.child_first_id || state.active_child) fail(ins.span,"concurrent cleanup registration is outside the thread proof slice");
-        if (!state.running_program || ins.boolean || !state.global_slots.contains(ins.field_index) || !ins.callee)
+        if (!state.running_program || state.independent_library_globals || ins.boolean || !state.global_slots.contains(ins.field_index) || !ins.callee)
             fail(ins.span,"program destruction needs its established object and supported process cleanup order");
         if (std::any_of(state.global_cleanup.begin(),state.global_cleanup.end(),
             [&](const auto& cleanup){return cleanup.slot==ins.field_index;}))

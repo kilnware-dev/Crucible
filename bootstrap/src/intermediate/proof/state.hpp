@@ -140,6 +140,9 @@ struct State {
     std::vector<GlobalCleanup> global_cleanup;
     bool running_program{};
     bool normal_termination{}; // non-returning normal exit requests program cleanup
+    // A library entry may run repeatedly after its checked initializer.
+    // Only certified immutable storage survives in this context.
+    bool independent_library_globals{};
     std::map<Id,Id> pending_relinquish; // complete local -> responsibility-bearing frame
     std::map<Id, Value> symbols;
     std::map<Id, Interval> intervals;
