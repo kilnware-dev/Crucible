@@ -1,23 +1,21 @@
 import <std::source_location>;
 
-namespace test {
-    export class assert_failure {}
+export class assert_failure {}
 
-    extern "C" fn __crucible_test_report_failure_v1(char* message, char* file,
-        usize line, usize column, char* function_name);
+extern "C" fn __crucible_test_report_failure_v1(char* message, char* file,
+    usize line, usize column, char* function_name);
 
-    export requires concept { typename std::build::Tests; }
-    meta fn assert(bool condition) {
-        if (!condition) { #error("assertion failed"); }
+export requires concept { typename std::build::Tests; }
+meta fn assert(bool condition) {
+    if (!condition) { #error("assertion failed"); }
+}
+
+export requires concept { typename std::build::Tests; }
+exec fn assert(bool condition, std::source_location location = std::source_location::current()) ! assert_failure {
+    if (!condition) {
+        __crucible_test_report_failure_v1("assertion failed", location.file_name(),
+            location.line(), location.column(), location.function_name());
+        raise assert_failure();
     }
-
-    export requires concept { typename std::build::Tests; }
-    exec fn assert(bool condition, std::source_location location = std::source_location::current()) ! assert_failure {
-        if (!condition) {
-            __crucible_test_report_failure_v1("assertion failed", location.file_name(),
-                location.line(), location.column(), location.function_name());
-            raise assert_failure();
-        }
-        return;
-    }
+    return;
 }
