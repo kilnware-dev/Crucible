@@ -2,6 +2,7 @@
 #include "driver/daemon/terminal/theme.hpp"
 #include "driver/daemon/terminal/frame.hpp"
 #include "driver/daemon/terminal/log.hpp"
+#include "driver/daemon/terminal/workspace.hpp"
 #include <catch2/catch_test_macros.hpp>
 
 TEST_CASE("Terminal panes share exact border cells at every supported size") {
@@ -167,4 +168,48 @@ TEST_CASE("Inset panes retain exact frame cells and bridge only structural diagn
         REQUIRE(connected.starts_with(bridge + rule));
         if (frame.split) REQUIRE(normal.find(" " + bar + " b") != std::string::npos);
     }
+}
+
+
+TEST_CASE("Workspace progress reserves three rows and diagnostics retain a fixed panel") {
+    using namespace driver::daemon;
+    using namespace std::chrono_literals;
+    for (std::size_t width = 15; width < 161; ++width) {
+        for (std::size_t height = 6; height < 61; ++height) {
+            for (std::size_t count : {0, 1, 100}) {
+                const TerminalWorkspaceLayout layout(width, height, count);
+                if (layout.frame.split) {
+                    REQUIRE(layout.detail_begin == layout.bar_row + 1);
+                    REQUIRE(layout.targets_heading == layout.detail_begin + 3);
+                    REQUIRE(layout.diagnostics_heading == layout.targets_begin + layout.target_rows);
+                    REQUIRE(layout.diagnostics_rows >= 1);
+                    REQUIRE(layout.diagnostics_begin + layout.diagnostics_rows == layout.body);
+                    const TerminalTheme mono{false};
+                    const auto row = mono.right_divider(layout.frame, std::string(layout.frame.left - 2, ' '), "Diagnostics");
+                    REQUIRE(characters(row) == width);
+                } else REQUIRE(layout.compact_status_rows < layout.body);
+            }
+        }
+    }
+    REQUIRE(terminal_duration(0ms) == "0ms");
+    REQUIRE(terminal_duration(123ms) == "123ms");
+    REQUIRE(terminal_duration(1234ms) == "1.23s");
+    REQUIRE(terminal_duration(62000ms) == "1m 2s");
+    REQUIRE(terminal_ellipsis("ABCDEF", 5) == "ABCD…");
+}
+
+TEST_CASE("Test tree branches retain severity and indentation across wrapped rows") {
+    using namespace driver::daemon;
+    const auto rows = wrap_terminal_log({"├── harness", "│   ├── FAIL very long test name", "│   └── PASS ok", "└── final"}, 16);
+    REQUIRE(rows.front().plain() == "├── harness");
+    REQUIRE(rows[1].gutter == "│   ├── ");
+    REQUIRE(rows[1].tone == TerminalTone::failure);
+    REQUIRE(rows[2].gutter == "│   │   ");
+    REQUIRE(rows[2].tone == TerminalTone::failure);
+    REQUIRE(std::any_of(rows.begin(), rows.end(), [](const auto& row) { return row.tone == TerminalTone::success; }));
+    for (const auto& row : rows) REQUIRE(characters(row.plain()) <= 16);
+    const auto deep = wrap_terminal_log({"│   │   │   └── FAIL long name"}, 12);
+    REQUIRE(deep.front().gutter == "…└── ");
+    REQUIRE(deep.back().tone == TerminalTone::failure);
+    for (const auto& row : deep) REQUIRE(characters(row.plain()) <= 12);
 }
