@@ -2,12 +2,7 @@ version: "2026.12"
 project:
   name: NativeHarnessProof
 defaults:
-  platform: host
   profile: checks
-platforms:
-  host:
-    triple: host
-    inherit-target-types: true
 profiles:
   checks:
     optimization: O0
