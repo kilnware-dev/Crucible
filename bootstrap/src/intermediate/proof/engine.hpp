@@ -30,6 +30,8 @@ struct Primitive {
     bool readable{true};
     bool nonnull{};
     bool null_allowed{};
+    std::optional<i64> alignment;
+    bool alignment_by_extent{};
     struct ArgumentCondition { usize index{}; bool null{}; i64 number{}; };
     std::vector<ArgumentCondition> conditions;
 };
@@ -63,6 +65,7 @@ private:
     std::optional<i64> size(Type type) const;
     std::optional<i64> native_size(Type type) const;
     std::optional<i64> native_alignment(Type type) const;
+    std::optional<i64> proved_alignment(const State&,const Region&) const;
     Interval numeric_type_range(Type type) const;
     bool scalar(Type type) const;
     bool record(Type type) const;

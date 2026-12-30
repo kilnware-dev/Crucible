@@ -135,6 +135,17 @@ void Engine::register_primitives() {
             p.writable=boolean("state.writable",true,false);
             p.readable=boolean("state.readable",false,true);
             p.nonnull=boolean("state.nonnull",false,p.failure==Primitive::FailureKind::Null);
+            p.alignment_by_extent=boolean("state.alignment_by_extent",false,false);
+            if (auto at=attrs.find("state.alignment");at!=attrs.end()) {
+                i64 alignment{};
+                if (!at->second || at->second->kind!=AttributeValue::Kind::Number) fail(fn.span,"state.alignment must be a positive power of two");
+                const auto& text=at->second->content;
+                const auto [end,error]=std::from_chars(text.data(),text.data()+text.size(),alignment);
+                if (error!=std::errc{} || end!=text.data()+text.size() || alignment<=0 || (alignment & (alignment-1)))
+                    fail(fn.span,"state.alignment must be a positive power of two");
+                p.alignment=alignment;attrs.erase(at);
+            }
+            if (p.alignment_by_extent && !p.alignment) fail(fn.span,"extent-dependent alignment needs a maximum alignment contract");
             if (auto at = attrs.find("state.zero_initialized"); at != attrs.end()) {
                 if (!at->second || at->second->kind != AttributeValue::Kind::Boolean)
                     fail(fn.span, "state.zero_initialized must be Boolean");
@@ -526,6 +537,7 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
         region.readable = p.readable;
         region.owner_frame = caller_frame; region.family = p.family;
         region.extent = extent; region.extent_symbol = length.symbol;
+        region.alignment=p.alignment;region.alignment_by_extent=p.alignment_by_extent;
         region.initialized_all = p.zero_initialized;
         state.regions.emplace(id, std::move(region));
         state.effects.push_back("acquire " + describe_region(state,id));

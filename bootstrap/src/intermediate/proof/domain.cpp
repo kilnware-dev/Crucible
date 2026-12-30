@@ -23,6 +23,18 @@ std::optional<i64> Engine::native_alignment(Type type) const {
     return alignment<=static_cast<u64>(std::numeric_limits<i64>::max())?std::optional<i64>(alignment):std::nullopt;
 }
 
+std::optional<i64> Engine::proved_alignment(const State& state,const Region& region) const {
+    if (!region.alignment) return {};
+    if (!region.alignment_by_extent) return region.alignment;
+    // Weak allocation alignment guarantees any fundamental object that
+    // fits in the requested extent, not the maximum for a tiny allocation.
+    const auto extent=state.extent(region);
+    if (!extent.low_known || extent.low<=0) return 1;
+    i64 alignment=1;
+    while (alignment<=*region.alignment/2 && alignment<=extent.low/2) alignment*=2;
+    return alignment;
+}
+
 std::optional<i64> Engine::size(Type type) const {
     if (type.pointer_depth) return static_cast<i64>(program.target_layout.pointer_size);
     const auto* cls = program.find(type.class_type);
@@ -95,6 +107,7 @@ Value Engine::array_element_address(State& state,const Value& pointer,Type array
         Region child; child.kind=parent.kind; child.alive=Liveness::Live; child.nullness=Nullness::NonNull;
         child.parent=pointer.address.region; child.owner_frame=parent.owner_frame;
         child.object_type=cls->array_element; child.extent=Interval::constant(size(child.object_type).value_or(0));
+        child.alignment=native_alignment(child.object_type);
         child.read_only=parent.read_only;
         state.regions.emplace(id,std::move(child));
         it=parent.fields.emplace(index,id).first;
@@ -132,6 +145,7 @@ Value Engine::field_address(State& state,const Value& designation,Type parent_ty
         field.nullness=Nullness::NonNull; field.parent=pointer.address.region;
         field.owner_frame=parent.owner_frame; field.object_type=type;
         field.extent=Interval::constant(size(type).value_or(0));
+        field.alignment=native_alignment(type);
         field.read_only=parent.read_only;
         state.regions.emplace(id,std::move(field));
         it=parent.fields.emplace(slot,id).first;

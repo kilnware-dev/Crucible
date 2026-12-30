@@ -137,6 +137,27 @@ explicitly. Release consumes a live matching allocation, and `state.failure:
 "nonzero"` models a conditional i32 result: the allocation stays live on any
 nonzero result. Partial unmapping has deliberately not been accepted.
 
+An acquisition may also specify a positive power-of-two `state.alignment`.
+`state.alignment_by_extent: true` means that this maximum is guaranteed only
+up to the largest power of two that fits the requested extent, rather than
+promising maximum alignment for a tiny allocation. This describes the
+supported x64 C library `malloc` contracts conservatively (see the [GNU C
+Library manual](https://sourceware.org/glibc/manual/latest/html_node/Aligned-Memory-Blocks.html)
+and [Microsoft CRT malloc documentation](https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/malloc)).
+The actual `clib::malloc` declaration supplies extent, failure, writable and
+alignment guarantees; `clib::free` accepts null as an infallible no-op through
+`state.null_allowed: true`. Unknown external allocation still carries only
+the language's trusted placement preconditions.
+
+Ordinary class placement can establish a separate generation over an existing
+byte range. The target backend supplies the exact ABI size and alignment,
+including padding. Overlapping live classes, incorrect backing bounds, writes
+through bytes overlapping a live class, and early backing release are rejected.
+A raw storage-based designation may bind to the current object, while an old
+object designation retains its invalidated identity. Complete-local and member
+reconstruction use the same lifetime distinction. Destruction follows native
+member order; a later destructor cannot read an already destroyed member.
+
 The same metadata can describe the restricted POSIX anonymous-mapping
 primitive. Its `state.argument.N` conditions constrain address=null,
 protection=read|write, anonymous/private flags (no MAP_FIXED), fd=-1 and offset=0

@@ -86,6 +86,8 @@ struct Region {
     std::map<usize,Id> fields;
     Interval extent{0, std::numeric_limits<i64>::max(), true, false};
     Id extent_symbol{};
+    std::optional<i64> alignment;
+    bool alignment_by_extent{};
     Type object_type;
     std::string family; // nonempty only for a trusted resource origin
     bool read_only{};

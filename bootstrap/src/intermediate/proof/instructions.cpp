@@ -100,6 +100,7 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
         // be offset or reinterpreted in this analysis.
         region.extent=Interval::constant(width.value_or(0));
         region.object_type=ins.operand_type;
+        region.alignment=native_alignment(ins.operand_type);
         state.regions.emplace(id,std::move(region));
         out.address={AddressKind::Region,id,{0,0}};
         put(state.remember(out)); return;
@@ -308,6 +309,7 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
             Region region;region.kind=RegionKind::Global;region.alive=Liveness::Live;
             region.nullness=Nullness::NonNull;region.object_type=type;
             region.extent=Interval::constant(size(type).value_or(0));
+            region.alignment=native_alignment(type);
             if (!ins.boolean) {
                 Value zero;zero.type=type;zero.range=Interval::constant(0);
                 region.cells.emplace(0,Cell{type,state.remember(zero)});
