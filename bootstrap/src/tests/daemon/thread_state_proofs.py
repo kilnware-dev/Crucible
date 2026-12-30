@@ -15,7 +15,7 @@ if sys.platform=="win32":
         "windows_joined_write":(source,None),
         "windows_read_race":(source.replace("// i32 before_join = alias;","i32 before_join = alias;"),"access conflicts with an outstanding child thread"),
         "windows_write_race":(source.replace("// alias = 9;","alias = 9;"),"access conflicts with an outstanding child thread"),
-        "windows_close_before_join":(source.replace("if (WaitForSingleObject(thread, (u32)0xffffffff) != 0) {\n        abort();\n    }", ""),"foreign effects while a child thread is active"),
+        "windows_close_before_join":(source.replace("if (WaitForSingleObject(thread, 0xffffffff) != 0) {\n        abort();\n    }", ""),"foreign effects while a child thread is active"),
         "windows_double_close":(source.replace("// Successful join", "if (CloseHandle(thread) == 0) { abort(); }\n    // Successful join"),"thread close requires a live native thread handle identity"),
         "windows_handle_leak":(source.replace("if (CloseHandle(thread) == 0) {\n        abort();\n    }", ""),"owned resource unreleased"),
     }
