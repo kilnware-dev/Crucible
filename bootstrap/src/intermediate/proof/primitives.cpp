@@ -8,6 +8,35 @@
 namespace intermediate::proof {
 
 void Engine::register_primitives() {
+    if (!test_diagnostics.reporters.empty()) {
+        // IDs and the private slot originate from the same generator that
+        // rewrites the native bindings. Check the projection's structure as
+        // a second boundary; never identify a reporter by its spelling.
+        if (!test_entry || !program.find(test_entry) || !test_diagnostics.slot ||
+            *test_diagnostics.slot>=program.globals.size() ||
+            !program.thread_local_slots.contains(*test_diagnostics.slot))
+            fail({}, "invalid compiler-owned test diagnostic projection");
+        const auto state_type=program.globals[*test_diagnostics.slot];
+        if (state_type.pointer_depth || state_type.reference_access || builtin(state_type)!=K::kw_u08)
+            fail({}, "invalid compiler-owned test diagnostic state");
+        for (auto index:test_diagnostics.reporters) {
+            if (index>=program.functions.size()) fail({},"invalid compiler-owned test reporter identity");
+            const auto& fn=program.functions[index];
+            if (!fn.external || fn.dynamic_import || fn.c_variadic || fn.function_abi!="\"C\"" ||
+                fn.return_type.pointer_depth || fn.return_type.reference_access || builtin(fn.return_type)!=K::kw_void ||
+                fn.parameters.size()!=5)
+                fail(fn.span,"invalid compiler-owned test reporter ABI");
+            for (usize i=0;i<5;++i) {
+                auto type=fn.parameters[i].type;
+                const bool text=i==0 || i==1 || i==4;
+                if (type.reference_access || (text ? (type.pointer_depth!=1 || type.mutable_pointee()) : type.pointer_depth!=0))
+                    fail(fn.span,"invalid compiler-owned test reporter parameter type");
+                if (text) type.remove_pointers();
+                if (builtin(type)!=(text?K::kw_char:K::kw_usize))
+                    fail(fn.span,"invalid compiler-owned test reporter parameter type");
+            }
+        }
+    } else if (test_diagnostics.slot) fail({}, "compiler-owned diagnostic state has no reporter");
     using Kind = frontend::ast::EntitySite::Kind;
     for (const auto& fn : program.functions) {
         if (!fn.id) continue;
@@ -49,6 +78,10 @@ void Engine::register_primitives() {
             }
         }
         if (structured && legacy) fail(fn.span,"cannot mix a state table with individual state attributes");
+        if (test_diagnostics.reporters.contains(fn.id.index())) {
+            if (!attrs.empty()) fail(fn.span,"the compiler-owned test diagnostic ABI cannot be redefined by user state attributes");
+            continue;
+        }
         if (attrs.empty()) continue;
         // A trusted state contract may describe an actual foreign primitive,
         // never override the compiler's analysis of a Cinnabar body.
@@ -434,6 +467,84 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
     return apply_primitive(fn,at->second,std::move(state),args,caller_frame,span);
 }
 
+Interval Engine::read_string(State& state, const Value& text, SourceSpan span) {
+    const auto& address=text.address;
+    if (address.kind!=AddressKind::Region || address.sum_member || address.offset_symbol || !address.offset.exact() || address.offset.low<0)
+        fail(span,"string read requires proved readable null-terminated character storage");
+    auto& region=state.regions.at(address.region);
+    if (region.kind==RegionKind::Parameter && region.parameter && state.infer_requirements &&
+        address.offset.low==0 && region.alive!=Liveness::Dead && region.nullness!=Nullness::Null && !region.discarded_range) {
+        for (auto killed:region.possible_releases) if (!state.disjoint.contains(pair(address.region,killed))) {
+            state.require("distinct allocation identities: "+describe_region(state,killed)+" and "+describe_region(state,address.region),span);
+            state.disjoint.insert(pair(address.region,killed));
+        }
+        state.require(describe_region(state,address.region)+" requires readable initialized null-terminated character storage",span);
+        region.alive=Liveness::Live;region.nullness=Nullness::NonNull;
+        return {};
+    }
+    const auto extent=state.extent(region);
+    if (region.alive!=Liveness::Live || region.nullness!=Nullness::NonNull || region.discarded_range || !region.readable ||
+        !extent.low_known || address.offset.low>=extent.low)
+        fail(span,"string read requires live readable storage containing a terminator");
+    Interval length;
+    if (region.kind==RegionKind::Literal && region.literal_first_nul) {
+        if (address.offset.low<=*region.literal_first_nul) length=Interval::constant(*region.literal_first_nul-address.offset.low);
+        else length={0,extent.low-1-address.offset.low};
+    } else {
+        auto byte=text.type;byte.remove_pointers();
+        auto object=region.object_type;const auto* cls=program.find(object.class_type);
+        if (!object.pointer_depth && cls && cls->array_element.class_type) object=cls->array_element;
+        if (builtin(object)==K::kw_u08 || region.declared_bytes)
+            for (const auto& candidate:program.classes) if (candidate.builtin_type==K::kw_u08) {byte.class_type=candidate.id;break;}
+        std::optional<i64> earliest;
+        const auto available=extent.low-address.offset.low;
+        for (i64 index=0;index<std::min<i64>(available,4096);++index) {
+            budget(span);
+            auto pointer=text;pointer.address.offset=Interval::constant(address.offset.low+index);
+            auto character=state.interval(load(state,pointer,byte,span));
+            if (!earliest && (!character.low_known || character.low<=0) && (!character.high_known || character.high>=0)) earliest=index;
+            if (character.exact() && character.low==0) {length={earliest.value_or(index),index};break;}
+        }
+        if (!length.bounded()) fail(span,"string read has no proved null terminator within the initialized region");
+    }
+    state.effects.push_back("read initialized null-terminated character representation");
+    return length;
+}
+
+
+// Only IDs assigned by the validated native test-runner generator reach
+// this projection. An ordinary foreign state annotation cannot mint one.
+// Runtime prints with %s for message/file/function; reuse precisely the
+// bounded initialized-character scan used by the foreign read-string
+// primitive before modeling its private diagnostic flag write.
+std::vector<Outcome> Engine::report_test_diagnostic(const Function& fn, State state, const std::vector<Value>& args, SourceSpan span) {
+    if (!test_entry || !test_diagnostics.slot ||
+        std::find(call_stack.begin(),call_stack.end(),test_entry)==call_stack.end() ||
+        state.child_first_id || state.active_child)
+        fail(span,"test diagnostic requires an active verified test execution context");
+    const auto slot=*test_diagnostics.slot;
+    const auto found=state.global_slots.find(slot);
+    if (slot>=program.globals.size() || found==state.global_slots.end() || args.size()!=5)
+        fail(span,"test diagnostic requires its compiler-owned runtime state");
+    const auto type=program.globals[slot];
+    Value pointer;pointer.type=type;++pointer.type.pointer_depth;
+    pointer.address={AddressKind::Region,found->second,{0,0}};
+    const auto status=state.interval(load(state,pointer,type,span));
+    if (!status.exact() || (status.low!=1 && status.low!=2))
+        fail(span,"test diagnostic called outside an active test or harness lifecycle step");
+    for (usize index : {0u,1u,4u}) {
+        const auto length=read_string(state,args.at(index),span);
+        if (!length.bounded())
+            fail(span,"test diagnostic cannot infer string storage requirements outside the closed execution context");
+    }
+    Value failed;failed.type=type;failed.range=Interval::constant(2);
+    failed=state.remember(std::move(failed));
+    store(state,pointer,failed,type,span);
+    state.effects.push_back("compiler-owned test diagnostic report (user storage unchanged)");
+    Value result;result.type=fn.return_type;
+    return {{std::move(state),std::move(result)}};
+}
+
 std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive& p,State state,const std::vector<Value>& args,
     Id caller_frame,SourceSpan span) {
     if (p.kind==Primitive::Kind::Terminate) {
@@ -668,51 +779,10 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
         state.inferred_byte_effects.push_back(std::move(effect));
     };
     if (p.kind==Primitive::Kind::ReadString) {
-        const auto text=args.at(p.address_parameter);
-        const auto& address=text.address;
-        if (address.kind!=AddressKind::Region || address.sum_member || address.offset_symbol || !address.offset.exact() || address.offset.low<0)
-            fail(span,"string read requires proved readable null-terminated character storage");
-        auto& region=state.regions.at(address.region);
+        const auto length=read_string(state,args.at(p.address_parameter),span);
         Value result;result.type=fn.return_type;result.range=numeric_type_range(result.type);
-        if (region.kind==RegionKind::Parameter && region.parameter && state.infer_requirements &&
-            address.offset.low==0 && region.alive!=Liveness::Dead && region.nullness!=Nullness::Null && !region.discarded_range) {
-            for (auto killed:region.possible_releases) if (!state.disjoint.contains(pair(address.region,killed))) {
-                state.require("distinct allocation identities: "+describe_region(state,killed)+" and "+describe_region(state,address.region),span);
-                state.disjoint.insert(pair(address.region,killed));
-            }
-            state.require(describe_region(state,address.region)+" requires readable initialized null-terminated character storage",span);
-            region.alive=Liveness::Live;region.nullness=Nullness::NonNull;
-            result=state.remember(result);
-            return {{std::move(state),std::move(result)}};
-        }
-        const auto extent=state.extent(region);
-        if (region.alive!=Liveness::Live || region.nullness!=Nullness::NonNull || region.discarded_range || !region.readable ||
-            !extent.low_known || address.offset.low>=extent.low)
-            fail(span,"string read requires live readable storage containing a terminator");
-        Interval length;
-        if (region.kind==RegionKind::Literal && region.literal_first_nul) {
-            if (address.offset.low<=*region.literal_first_nul) length=Interval::constant(*region.literal_first_nul-address.offset.low);
-            else length={0,extent.low-1-address.offset.low};
-        } else {
-            auto byte=text.type;byte.remove_pointers();
-            auto object=region.object_type;const auto* cls=program.find(object.class_type);
-            if (!object.pointer_depth && cls && cls->array_element.class_type) object=cls->array_element;
-            if (builtin(object)==K::kw_u08 || region.declared_bytes)
-                for (const auto& candidate:program.classes) if (candidate.builtin_type==K::kw_u08) {byte.class_type=candidate.id;break;}
-            std::optional<i64> earliest;
-            const auto available=extent.low-address.offset.low;
-            for (i64 index=0;index<std::min<i64>(available,4096);++index) {
-                budget(span);
-                auto pointer=text;pointer.address.offset=Interval::constant(address.offset.low+index);
-                auto character=state.interval(load(state,pointer,byte,span));
-                if (!earliest && (!character.low_known || character.low<=0) && (!character.high_known || character.high>=0)) earliest=index;
-                if (character.exact() && character.low==0) {length={earliest.value_or(index),index};break;}
-            }
-            if (!length.bounded()) fail(span,"string read has no proved null terminator within the initialized region");
-        }
-        if (p.length_result) result.range=length;
+        if (p.length_result && length.bounded()) result.range=length;
         result=state.remember(result);
-        state.effects.push_back("read initialized null-terminated character representation");
         return {{std::move(state),std::move(result)}};
     }
     if (p.kind==Primitive::Kind::Fill || p.kind==Primitive::Kind::CompareBytes || p.kind==Primitive::Kind::Copy) {

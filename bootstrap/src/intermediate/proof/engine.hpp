@@ -61,14 +61,15 @@ class Engine {
     Function::ID test_entry;
     const std::set<usize>& preserving_tests;
     const std::vector<HarnessBoundary>& harness_boundaries;
+    const TestDiagnosticProjection& test_diagnostics;
     std::map<usize, Primitive> primitives;
 
 public:
     Engine(const Program& p, const frontend::SourceFileTable& s,
            const IdentifierTable& i, const ObjectLayouts& native_layouts, std::stop_token token, bool contracts,
-           Function::ID proof_root, const std::set<usize>& preserved, const std::vector<HarnessBoundary>& boundaries)
+           Function::ID proof_root, const std::set<usize>& preserved, const std::vector<HarnessBoundary>& boundaries, const TestDiagnosticProjection& diagnostics)
         : program(p), sources(s), identifiers(i), layouts(native_layouts), stop(token), static_contracts(contracts),
-          test_entry(proof_root), preserving_tests(preserved), harness_boundaries(boundaries) {}
+          test_entry(proof_root), preserving_tests(preserved), harness_boundaries(boundaries), test_diagnostics(diagnostics) {}
     Verification run();
 
 private:
@@ -100,6 +101,8 @@ private:
     Value symbolic_input(State&,Type,usize index,std::string path,SourceSpan);
     Value symbolic_parameter(State&, const Function::Parameter&, usize index);
     void register_primitives();
+    Interval read_string(State&, const Value&, SourceSpan);
+    std::vector<Outcome> report_test_diagnostic(const Function&, State, const std::vector<Value>&, SourceSpan);
     std::optional<Json> preservation_value(const State&, const Value&) const;
     std::optional<Json> preservation_region(const State&, const Region&) const;
     PreservationSnapshot capture_preservation(const State&, Id excluded = 0) const;

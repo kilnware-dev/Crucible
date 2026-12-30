@@ -148,7 +148,7 @@ core::Result<std::vector<NativeTest>> discover_native_tests(const intermediate::
 
 core::Result<void> install_test_entry(intermediate::Program& program,
     intermediate::Function::ID application, const std::vector<NativeTest>& tests,
-    const frontend::SourceFileTable& sources, IdentifierTable& identifiers, bool library, std::string_view library_symbol, bool selective, bool proof_only, std::vector<intermediate::proof::HarnessBoundary>* proof_boundaries) {
+    const frontend::SourceFileTable& sources, IdentifierTable& identifiers, bool library, std::string_view library_symbol, bool selective, bool proof_only, std::vector<intermediate::proof::HarnessBoundary>* proof_boundaries, intermediate::proof::TestDiagnosticProjection* proof_diagnostics) {
     using namespace intermediate;
     using K = frontend::Token::Kind;
     using Instr = Function::Instruction;
@@ -177,7 +177,7 @@ core::Result<void> install_test_entry(intermediate::Program& program,
     const std::string report_implementation = "$crucible.test.report." +
         (library ? std::string(library_symbol) : "application");
     const std::vector<Type> report_parameters {string, string, size, size, string};
-    if (!proof_only) for (auto& function : program.functions) {
+    for (auto& function : program.functions) {
         const auto name = identifiers.find(function.name);
         const auto separator = name.rfind("::");
         const auto leaf = separator == std::string_view::npos ? name : name.substr(separator + 2);
@@ -189,7 +189,10 @@ core::Result<void> install_test_entry(intermediate::Program& program,
             !std::equal(report_parameters.begin(), report_parameters.end(), function.parameters.begin(),
                 [](Type type, const Function::Parameter& parameter) { return type == parameter.type; }))
             return error(function.span, "invalid or conflicting native test diagnostic ABI declaration");
-        function.native_symbol = report_implementation;
+        if (proof_only) {
+            if (!proof_diagnostics) return error(function.span,"test proof diagnostic projection is unavailable");
+            proof_diagnostics->reporters.insert(function.id.index());
+        } else function.native_symbol = report_implementation;
         diagnostics_requested = true;
     }
 
@@ -295,6 +298,9 @@ core::Result<void> install_test_entry(intermediate::Program& program,
         diagnostic_slot = program.globals.size();
         program.globals.push_back(diagnostic_state);
         program.thread_local_slots.insert(diagnostic_slot);
+        if (proof_only) proof_diagnostics->slot=diagnostic_slot;
+    }
+    if (diagnostics_requested && !proof_only) {
         const auto printer = external("printf", integer, {string});
         program.functions.at(printer.index()).c_variadic = true;
         const auto abort = external("abort", ordinary, {});
@@ -556,6 +562,15 @@ core::Result<void> install_test_entry(intermediate::Program& program,
     // opens its subtree, and teardown occurs exactly once on that path.
     const Type boolean_pointer{boolean.class_type, 1};
     const auto all_passed_storage = emit(Instr {.kind = Instr::Kind::Allocate, .type = boolean_pointer, .operand_type = boolean});
+    if (proof_only && diagnostics_requested) {
+        // Model the generated TLS's actual zero initialization before any
+        // lifecycle step. This private slot is removed after verification.
+        const auto address=emit(Instr{.kind=Instr::Kind::GlobalAddress,.type=diagnostic_pointer,
+            .boolean=true,.field_index=diagnostic_slot,.operand_type=diagnostic_state});
+        const auto zero=emit(Instr{.kind=Instr::Kind::Integer,.type=diagnostic_state,.integer="0"});
+        entry.blocks.at(current.index()).instructions.push_back(Instr{.kind=Instr::Kind::Store,
+            .type=diagnostic_state,.arguments={address,zero}});
+    }
     const auto set_success = [&](bool passed) {
         const auto value = emit(Instr {.kind = Instr::Kind::Boolean, .type = boolean, .boolean = passed});
         entry.blocks.at(current.index()).instructions.push_back(Instr {.kind = Instr::Kind::Store,

@@ -547,8 +547,9 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         intermediate::Function::ID test_entry;
         std::set<usize> preserving_tests;
         std::vector<intermediate::proof::HarnessBoundary> harness_boundaries;
+        intermediate::proof::TestDiagnosticProjection test_diagnostics;
         if (native_test_target && !native_tests.empty()) {
-            auto installed = install_test_entry(*program, {}, native_tests, sources, interner, false, library_test_entry, false, true, &harness_boundaries);
+            auto installed = install_test_entry(*program, {}, native_tests, sources, interner, false, library_test_entry, false, true, &harness_boundaries, &test_diagnostics);
             if (!installed) { diagnostics.errors.push_back(installed.error()); return finish(CompilationStatus::diagnostics_error); }
             test_entry = program->functions.back().id;
             for (const auto& test : native_tests) if (!test.harnesses.empty())
@@ -556,8 +557,12 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         }
         auto layouts=backend::describe_object_layouts(*program,interner);
         if (!layouts) {diagnostics.errors.push_back(layouts.error());return finish(CompilationStatus::diagnostics_error);}
-        auto proof = intermediate::proof::verify(*program, sources, interner, *layouts, request.cancellation, validation_target==backend::ArtifactKind::static_library,test_entry,preserving_tests,harness_boundaries);
+        auto proof = intermediate::proof::verify(*program, sources, interner, *layouts, request.cancellation, validation_target==backend::ArtifactKind::static_library,test_entry,preserving_tests,harness_boundaries,test_diagnostics);
         if (test_entry) program->functions.pop_back(); // proof-only root never enters the native image
+        if (test_diagnostics.slot) {
+            program->thread_local_slots.erase(*test_diagnostics.slot);
+            program->globals.pop_back(); // native generator owns the real TLS definition
+        }
         result.state_proofs = std::move(proof.report);
         program->exported_scalar_contracts = std::move(proof.scalar_contracts);
         program->exported_byte_contracts = std::move(proof.byte_contracts);
