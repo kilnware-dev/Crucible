@@ -1,10 +1,12 @@
 """Tagged unions retain their own active member lifetime in records and globals."""
+import json
 import pathlib
 import subprocess
 import sys
 import tempfile
 
 compiler = pathlib.Path(sys.argv[1]).resolve()
+providers = pathlib.Path(__file__).resolve().parents[4] / "libs"
 manifest = '''version: "2026.12"
 defaults:
   platform: host
@@ -29,7 +31,8 @@ targets:
   app:
     type: executable
     entry: main.cb
-'''
+    library-paths:
+      - ''' + json.dumps(providers.as_posix()) + '\n'
 
 optional = '''include <std>;
 import <std>;
