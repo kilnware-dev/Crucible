@@ -44,17 +44,17 @@ targets:
 extern "C" fn puts(char* text) -> discard i32;
 
 #["test"] fn first() {
-    meta test::assert(true);
-    test::assert(false) ?? { case test::assert_failure: yield; };
+    meta assert(true);
+    assert(false) ?? { case assert_failure: yield; };
     puts("continued");
-    exec test::assert(false) ?? { case test::assert_failure: yield; };
+    exec assert(false) ?? { case assert_failure: yield; };
 }
 #["test"] fn second() {
-    test::assert(true) ?? { case test::assert_failure: yield; };
+    assert(true) ?? { case assert_failure: yield; };
     puts("second reached");
 }
-#["test"] fn terminal() ! test::assert_failure {
-    test::assert(false);
+#["test"] fn terminal() ! assert_failure {
+    assert(false);
     puts("terminal should not continue");
     return;
 }
@@ -67,15 +67,15 @@ class returned_failure {
 }
 #["test"] class completed_setup {
     fn completed_setup() {
-        test::assert(false) ?? { case test::assert_failure: yield; };
+        assert(false) ?? { case assert_failure: yield; };
         puts("completed setup constructed");
     }
     fn ~completed_setup() { puts("completed setup destroyed"); }
 }
 #["test"] fn completed_setup::child(this) { puts("completed setup child ran"); }
 #["test"] class propagated_setup {
-    fn propagated_setup() ! test::assert_failure {
-        test::assert(false);
+    fn propagated_setup() ! assert_failure {
+        assert(false);
         puts("propagated setup should not continue");
     }
     fn ~propagated_setup() { puts("propagated setup should not destroy"); }
@@ -96,15 +96,15 @@ class returned_failure {
                             env={**os.environ, "CRUCIBLE_CHECK": "1"})
     assert result.returncode == 1, (result.returncode, result.stdout, result.stderr)
     for index, line in enumerate(source.splitlines(), 1):
-        if "test::assert(false)" not in line or index > source.splitlines().index('#["test"] fn second() {') + 1:
+        if "assert(false)" not in line or index > source.splitlines().index('#["test"] fn second() {') + 1:
             continue
-        column = line.index("exec test::assert" if "exec test::assert" in line else "test::assert") + 1
+        column = line.index("exec assert" if "exec assert" in line else "assert") + 1
         expected = f":{index}:{column}: assertion failed (first)"
         assert expected in result.stdout, (expected, result.stdout)
     assert "continued" in result.stdout and "second reached" in result.stdout, result.stdout
     assert "FAIL first: diagnostic failure" in result.stdout and "PASS second" in result.stdout, result.stdout
     assert "PASS first" not in result.stdout, result.stdout
-    assert "FAIL terminal: raised test::assert_failure" in result.stdout, result.stdout
+    assert "FAIL terminal: raised assert_failure" in result.stdout, result.stdout
     assert "terminal should not continue" not in result.stdout, result.stdout
     assert "FAIL returned: returned returned_failure" in result.stdout, result.stdout
     assert result.stdout.count("returned payload destroyed") == 1, result.stdout
@@ -129,13 +129,13 @@ class returned_failure {
     assert run.returncode == 7 and "PASS" not in run.stdout and "FAIL" not in run.stdout, run
     print("PASS release excludes the test source and its private diagnostic runtime")
     (root / "app.cb").write_text('include <test>; import <test>;\n'
-        'fn main(i32 argc, char** argv) -> i32 { test::assert(true); return 7; }\n')
+        'fn main(i32 argc, char** argv) -> i32 { assert(true); return 7; }\n')
     unavailable = subprocess.run([str(compiler), "--batch", "build", "cinnabar.yaml", "app"],
                                  cwd=root, capture_output=True, text=True, timeout=90)
     assert unavailable.returncode != 0 and "concept constraints not satisfied" in (unavailable.stdout + unavailable.stderr), unavailable
     print("PASS ordinary requires clause rejects an assertion in the release build")
     (root / "app.cb").write_text('include <test>; import <test>;\n'
-        'fn main(i32 argc, char** argv) -> i32 { meta test::assert(false); return 7; }\n')
+        'fn main(i32 argc, char** argv) -> i32 { meta assert(false); return 7; }\n')
     unavailable_meta = subprocess.run([str(compiler), "--batch", "build", "cinnabar.yaml", "app"],
                                       cwd=root, capture_output=True, text=True, timeout=90)
     assert unavailable_meta.returncode != 0 and "concept constraints not satisfied" in (unavailable_meta.stdout + unavailable_meta.stderr), unavailable_meta
