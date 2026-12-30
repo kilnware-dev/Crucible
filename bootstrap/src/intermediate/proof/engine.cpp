@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <charconv>
 #include <stdexcept>
+#include <variant>
 #include <magic_enum/magic_enum.hpp>
 
 namespace intermediate::proof {
@@ -1014,7 +1015,22 @@ void Engine::check_preservation(State& after, const PreservationSnapshot& before
 }
 
 std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame frame, Function::BasicBlock::ID block_id, usize begin) {
+    // Explore intra-function alternatives depth first on an explicit work
+    // list. Branches and multi-result calls are not C++ recursion: thousands
+    // of proof paths can otherwise exhaust the finite native thread stack
+    // before the verifier's own exploration budget is reached.
+    struct Resume {
+        State state;
+        Frame frame;
+        Function::BasicBlock::ID block;
+        usize begin;
+        const I* completed_call{};
+        Value call_result{};
+    };
+    std::vector<std::variant<Resume,Outcome>> pending;
+    std::vector<Outcome> completed;
     for (;;) {
+        { // End the current path scope before resuming another one.
         budget(fn.span);
         if (!block_id || block_id.index() >= fn.blocks.size()) fail(fn.span,"invalid state transition target");
         if (begin == 0 && ++frame.visits[block_id.index()] > 64) {
@@ -1393,24 +1409,20 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 if (!frame.harness_snapshots.empty())
                     for (const auto& outcome:outcomes) if (outcome.terminated)
                         fail(ins.span,"nested harness does not return control for teardown and state restoration");
-                if (outcomes.empty()) return {};
+                if (outcomes.empty()) goto next_path;
                 if (outcomes.size() == 1 && !outcomes.front().terminated) {
                     state = std::move(outcomes.front().state);
                     assign(frame,ins.result,std::move(outcomes.front().result));
                     point(fn,state,frame,ins,true);
                     continue;
                 }
-                std::vector<Outcome> all;
-                for (auto& outcome : outcomes) {
-                    if (outcome.terminated) { all.push_back(std::move(outcome)); continue; }
-                    ++paths;
-                    auto next_frame = frame;
-                    assign(next_frame,ins.result,std::move(outcome.result));
-                    point(fn,outcome.state,next_frame,ins,true);
-                    auto remaining = execute(fn,std::move(outcome.state),std::move(next_frame),block_id,index+1);
-                    all.insert(all.end(), std::make_move_iterator(remaining.begin()), std::make_move_iterator(remaining.end()));
+                // Push in reverse so the original outcome order, including
+                // terminated outcomes and proof-report points, is preserved.
+                for (auto at=outcomes.rbegin();at!=outcomes.rend();++at) {
+                    if (at->terminated) pending.emplace_back(std::move(*at));
+                    else pending.emplace_back(Resume{std::move(at->state),frame,block_id,index+1,&ins,std::move(at->result)});
                 }
-                return all;
+                goto next_path;
             }
             instruction(fn,ins,state,frame);
             point(fn,state,frame,ins,true);
@@ -1419,10 +1431,12 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
         switch (term.kind) {
         case Term::Kind::Return:
             if (!frame.harness_snapshots.empty()) fail(term.span,"nested harness has an outstanding restoration boundary");
-            return single_outcome({std::move(state),lookup(frame,term.value),false,term.span});
+            completed.push_back({std::move(state),lookup(frame,term.value),false,term.span});
+            goto next_path;
         case Term::Kind::Terminate:
             if (!frame.harness_snapshots.empty()) fail(term.span,"nested harness terminated before restoring the incoming state");
-            return single_outcome({std::move(state),{},true,term.span});
+            completed.push_back({std::move(state),{},true,term.span});
+            goto next_path;
         case Term::Kind::Unreachable:
             // Unreachable is a compiler assertion, not a way to make an
             // unknown path disappear from the proof.
@@ -1443,18 +1457,40 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
             const bool no = assume(state,condition,false,term.span);
             if (yes && no) {
                 ++paths;
-                auto lhs = execute(fn,std::move(left),frame,term.target,0);
-                auto rhs = execute(fn,std::move(state),std::move(frame),term.alternate_target,0);
-                lhs.insert(lhs.end(),std::make_move_iterator(rhs.begin()),std::make_move_iterator(rhs.end()));
-                return lhs;
+                pending.emplace_back(Resume{std::move(state),frame,term.alternate_target,0});
+                state=std::move(left);
+                block_id=term.target;
+                begin=0;
+                break;
             }
-            if (!yes && !no) return {};
+            if (!yes && !no) goto next_path;
             if (yes) { state=std::move(left); block_id=term.target; }
             else block_id=term.alternate_target;
             begin=0; break;
         }
         default: fail(term.span,"unterminated state graph");
         }
+        }
+        continue;
+
+    next_path:
+        // A terminated call outcome is an ordered leaf, not a resumption.
+        while (!pending.empty() && std::holds_alternative<Outcome>(pending.back())) {
+            completed.push_back(std::move(std::get<Outcome>(pending.back())));
+            pending.pop_back();
+        }
+        if (pending.empty()) return completed;
+        auto& next=std::get<Resume>(pending.back());
+        state=std::move(next.state);
+        frame=std::move(next.frame);
+        block_id=next.block;
+        begin=next.begin;
+        if (next.completed_call) {
+            ++paths;
+            assign(frame,next.completed_call->result,std::move(next.call_result));
+            point(fn,state,frame,*next.completed_call,true);
+        }
+        pending.pop_back();
     }
 }
 

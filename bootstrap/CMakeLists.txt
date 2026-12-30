@@ -357,6 +357,9 @@ if(BUILD_TESTING)
     add_test(NAME daemon_state_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/state_proofs.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_state_proofs PROPERTIES LABELS integration TIMEOUT 120)
+    add_test(NAME daemon_proof_stack COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/proof_stack.py" $<TARGET_FILE:Crucible>)
+    set_tests_properties(daemon_proof_stack PROPERTIES LABELS integration TIMEOUT 180)
     add_test(NAME daemon_heap_relocation_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/heap_relocation_proofs.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_heap_relocation_proofs PROPERTIES LABELS integration TIMEOUT 180)
