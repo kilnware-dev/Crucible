@@ -2,20 +2,38 @@ import <std::source_location>;
 
 export class assert_failure {}
 
+concept test_build { typename std::build::Tests; }
+concept assertions_disabled { typename test::no_assert; }
+
 extern "C" fn __crucible_test_report_failure_v1(char* message, char* file,
     usize line, usize column, char* function_name);
+extern "C" fn printf(char* format, ...) -> discard i32;
+extern "C" fn fflush(void* stream) -> discard i32;
+#["state": {"operation": "terminate"}]
+extern "C" fn abort();
 
-export requires concept { typename std::build::Tests; }
-meta fn assert(bool condition) {
+export meta fn assert(bool condition) {
     if (!condition) { #error("assertion failed"); }
 }
 
-export requires concept { typename std::build::Tests; }
+export requires test_build
 exec fn assert(bool condition, std::source_location location = std::source_location::current()) ! assert_failure {
     if (!condition) {
         __crucible_test_report_failure_v1("assertion failed", location.file_name(),
             location.line(), location.column(), location.function_name());
         raise assert_failure();
     }
-    return;
 }
+
+export requires !test_build && !assertions_disabled
+exec fn assert(bool condition, std::source_location location = std::source_location::current()) {
+    if (!condition) {
+        printf("%s:%zu:%zu: assertion failed (%s)\n", location.file_name(),
+            location.line(), location.column(), location.function_name());
+        fflush(nullptr);
+        abort();
+    }
+}
+
+export requires !test_build && assertions_disabled
+exec fn assert(bool condition, std::source_location location = std::source_location::current()) {}

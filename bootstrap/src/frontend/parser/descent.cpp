@@ -1340,7 +1340,12 @@ class descent {
                     // A bare entity predicate is a declaration-selection guard.
                     try { auto kw = take(K::kw_requires); (void)kw; auto guard = condition(false); (void)guard;
                         if (!is(peek(), {K::kw_fn, K::kw_extern, K::kw_meta, K::kw_exec})) fail({K::kw_fn});
+                        const bool phase_constraint = peek() == K::kw_exec || (peek() == K::kw_meta && ahead() == K::kw_fn);
                         restore(saved);
+                        // Ordinary phase-qualified overloads retain their named
+                        // requirements for semantic candidate selection instead
+                        // of using the legacy declaration-selection guard.
+                        if (phase_constraint) clause = requires_clause();
                     } catch (const parse_abort&) {
                         restore(saved);
                         try { clause = requires_clause(); } catch (const parse_abort&) { restore(saved); }
