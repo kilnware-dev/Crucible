@@ -157,7 +157,9 @@ core::Result<LValue> ast_lowerer::relocate_location(FunctionBuild& build, fronte
         }
         build.function.lifetime_ends.push_back({build.current_block,
             build.function.blocks.at(build.current_block.index()).instructions.size(),location->address,operand.span,
-            direct?Function::LifetimeEnd::Kind::DirectRelinquish:Function::LifetimeEnd::Kind::Unsupported});
+            direct?Function::LifetimeEnd::Kind::DirectRelinquish:
+                operand.kind==context.expressions.kind<frontend::ast::expr::MemberAccess>()?Function::LifetimeEnd::Kind::MemberRelinquish:
+                Function::LifetimeEnd::Kind::Unsupported});
     }
     if (operand.kind == context.expressions.kind<frontend::ast::expr::Reference>()) {
         auto name = context.expressions.get<frontend::ast::expr::Reference>(operand).name;
@@ -851,10 +853,14 @@ core::Result<Value::ID> ast_lowerer::finish_move(FunctionBuild& build, Type type
         // consuming constructor already ends it through its call boundary.
         auto selected=move_constructor(type,span);
         if (!selected) return std::unexpected(selected.error());
-        if (!*selected || function(*selected).defaulted)
+        if (!*selected || function(*selected).defaulted) {
+            const bool member=std::any_of(build.function.lifetime_ends.begin(),build.function.lifetime_ends.end(),[&](const auto& event) {
+                return event.address==source && event.kind==Function::LifetimeEnd::Kind::MemberRelinquish;
+            });
             build.function.lifetime_ends.push_back({build.current_block,
                 build.function.blocks.at(build.current_block.index()).instructions.size(),source,span,
-                Function::LifetimeEnd::Kind::Discard});
+                member?Function::LifetimeEnd::Kind::MemberEnd:Function::LifetimeEnd::Kind::Discard});
+        }
     }
     if (*outcome) {
         auto finished = finish_call(build, *outcome, build.value_types.at(*outcome), builtin_type(frontend::Token::Kind::kw_void),
