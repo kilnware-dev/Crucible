@@ -314,3 +314,24 @@ Failure retains the outstanding obligation; ordinary exit cannot leak either
 an active child or a native handle. The binary still uses native OS calls.
 The Windows example is `examples/thread-proof` (one scalar context; uncomment
 one of the pre-join alias accesses to see the verifier reject a race).
+
+
+## Inferred value transitions in CBI
+
+Proof-enabled static libraries may publish typed value-only leaf transitions
+in the artifact-paired CBI `STATE-SCALAR-1` extension. Only verified ordinary
+scalar functions without foreign calls, pointer values, global state, or
+unresolved requirements participate. Each transition contains a conservative
+box of possible input values and result range or preserved input identity.
+The producer and decoder check complete input-domain coverage, bound the
+representation, and validate actual signatures. Consumers intersect the
+cases with caller facts, preserve symbolic input identity where established,
+and keep the distinct possible result paths. The actual native archive is
+still the linked implementation; this is not textual proof-report parsing.
+CBI correctness, including pairing with the native artifact, is a trusted
+producer boundary, not a cryptographic proof against malicious libraries.
+Unsupported ordinary imports continue to fail closed. No checks are emitted.
+The independent producer/consumer regression checks real bounds and identity,
+rejects bad index, unverified archive, incomplete/mismatched contract and
+wrong native artifact, checks rich source-backed interfaces, and compares
+native output with verification disabled.

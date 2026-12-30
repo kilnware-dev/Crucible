@@ -10,6 +10,7 @@ namespace intermediate::proof {
 struct Verification {
     std::vector<core::Error> diagnostics;
     std::string report;
+    std::map<usize,ScalarContract> scalar_contracts;
     bool cancelled{};
 };
 

@@ -5,6 +5,8 @@
 #include "intermediate/attribute_value.hpp"
 #include "intermediate/class.hpp"
 #include "intermediate/function.hpp"
+#include "intermediate/proof/scalar_contract.hpp"
+#include <map>
 #include "intermediate/instantiation/instantiator.hpp"
 
 #include <deque>
@@ -95,6 +97,8 @@ struct Program {
     std::string optimization{"backend-default"};
     bool debug{};
     bool state_proofs{};
+    std::map<std::string,proof::ScalarContract> imported_scalar_contracts;
+    std::map<usize,proof::ScalarContract> exported_scalar_contracts;
     struct DebugSource {
         std::filesystem::path path;
         std::shared_ptr<const std::string> raw;

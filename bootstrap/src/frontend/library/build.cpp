@@ -25,6 +25,17 @@ core::Result<Interface> build(std::string name, backend::ArtifactKind kind, cons
                 accessor.native_symbol = name + "::tls::" + std::string(sources.identifier_table().find(program.named_storage.at(slot).name));
         }
     }
+    // Initially publish only compiler-verified value-only leaf transitions
+    // from ordinary static archives with no global initialization or external
+    // native inputs. This deliberately does not bless arbitrary foreign code.
+    const bool scalar_contracts=kind==backend::ArtifactKind::static_library && program.state_proofs &&
+        program.globals.empty() && program.startup_functions.empty() && value.dependencies.empty() && value.native_packages.empty() &&
+        program.native_objects.empty() && program.native_links.empty() && program.foreign_sources.empty();
+    const auto publish_scalar=[&](const intermediate::Function& fn,const std::string& symbol) {
+        if (!scalar_contracts) return;
+        if (auto at=program.exported_scalar_contracts.find(fn.id.index());at!=program.exported_scalar_contracts.end())
+            value.scalar_contracts.emplace(symbol,at->second);
+    };
     const auto& declarations = context.declarations.pool<ast::decl::Function>();
     // Rich interface: retain declaration/layout/template syntax and resolved
     // file import edges. Concrete non-template instances use native symbols;
@@ -138,6 +149,7 @@ core::Result<Interface> build(std::string name, backend::ArtifactKind kind, cons
                 symbol = separator == std::string::npos ? source_name : source_name.substr(separator + 2);
             }
             if (!value.sources[file].symbols.emplace(ordinal[idx], symbol).second)return fail("multiple concrete instances for one declaration", decl.span);
+            publish_scalar(fn,symbol);
             fn.native_symbol = std::move(symbol);
         }
         return value;
@@ -194,6 +206,7 @@ core::Result<Interface> build(std::string name, backend::ArtifactKind kind, cons
                 continue;
             }
             fn->native_symbol = record.symbol;
+            publish_scalar(*fn,record.symbol);
             auto index = value.functions.size(); function_records.emplace(i, index); ids.push_back(index); value.functions.push_back(std::move(record));
         }
     }
