@@ -222,8 +222,20 @@ core::Result<void> install_test_entry(intermediate::Program& program,
         instruction_budget += 64 + 8 * static_cast<u64>(test.raised_types.size()) + 80 * static_cast<u64>(test.harnesses.size());
         if (instruction_budget > std::numeric_limits<u32>::max())
             return error({}, "too many test runner functions or instructions");
-        for (const auto& harness : test.harnesses)
-            if (!harness.initialize || !harness.destroy) return error(harness.span, "invalid test harness lifecycle adapters");
+        for (usize index=0; index<test.harnesses.size(); ++index) {
+            const auto& harness=test.harnesses[index];
+            const auto* initialize=program.find(harness.initialize);
+            const auto* destroy=program.find(harness.destroy);
+            if (!initialize || !destroy || initialize->parameters.size()!=(index ? 2u : 1u) ||
+                destroy->parameters.size()!=1)
+                return error(harness.span, "invalid test harness lifecycle adapters");
+            if (index) {
+                const auto type=initialize->parameters[1].type;
+                if (type.class_type!=test.harnesses[index-1].type || type.pointer_depth!=1 ||
+                    (type.reference_access!=1 && type.reference_access!=2))
+                    return error(harness.span,"invalid enclosing harness reference adapter");
+            }
+        }
         if (static_cast<bool>(test.status_function) != !test.raised_types.empty())
             return error(test.span, "invalid native test outcome adapter");
     }
@@ -672,7 +684,7 @@ core::Result<void> install_test_entry(intermediate::Program& program,
             const auto storage = emit(Instr {.kind = Instr::Kind::Allocate, .type = pointer, .span = harness.span, .operand_type = object});
             std::vector<Value::ID> arguments{storage};
             if (enclosing) {
-                const Type reference{enclosing_type.class_type, 1, 2};
+                const auto reference=program.find(harness.initialize)->parameters.at(1).type;
                 const auto borrowed = emit(Instr {.kind = Instr::Kind::Conversion, .type = reference,
                     .arguments = {enclosing}, .conversion = Instr::ConversionKind::Identity, .operand_type = enclosing_type});
                 arguments.push_back(borrowed);

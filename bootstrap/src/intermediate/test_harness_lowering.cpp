@@ -14,7 +14,9 @@ core::Result<ast_lowerer::TestHarnessLifecycle> ast_lowerer::lower_native_test_h
     };
     const Type object{harness};
     const Type receiver{harness, 1};
-    const Type parent_reference{parent, 1, 2};
+    const Type readonly_parent{parent, 1, 1};
+    const Type mutable_parent{parent, 1, 2};
+    Type parent_reference{};
     const auto ordinary = builtin_type(K::kw_void);
     const auto integer = builtin_type(K::kw_i32);
     if (auto completed = complete_class(object, span); !completed) return std::unexpected(completed.error());
@@ -36,12 +38,13 @@ core::Result<ast_lowerer::TestHarnessLifecycle> ast_lowerer::lower_native_test_h
         if (parent) {
             auto parameter = resolve_parameter_at(parameters, 0, substitution, method.span);
             if (!parameter) return std::unexpected(parameter.error());
-            if (*parameter != parent_reference) continue;
+            if (*parameter != readonly_parent && *parameter != mutable_parent) continue;
+            parent_reference = *parameter;
         }
         if (constructor) return fail("test harness constructor is ambiguous");
         constructor = id;
     }
-    if (!constructor) return fail(parent ? "nested test harness requires an explicit constructor accepting mut enclosing&" :
+    if (!constructor) return fail(parent ? "nested test harness requires an explicit constructor accepting enclosing& or mut enclosing&" :
         "outer test harness requires an explicit zero-argument constructor");
     if (!destructor) return fail("test harness requires an explicit destructor");
     const auto& ctor = function(constructor);
