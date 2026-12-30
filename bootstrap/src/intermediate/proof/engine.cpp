@@ -471,6 +471,8 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
     Id caller_frame, SourceSpan call_span) {
     budget(call_span);
     if (fn.external) {
+        if (auto contract=program.imported_record_contracts.find(fn.native_symbol);contract!=program.imported_record_contracts.end())
+            return imported_record_call(fn,contract->second,std::move(state),args,caller_frame,call_span);
         if (auto contract=program.imported_byte_contracts.find(fn.native_symbol);contract!=program.imported_byte_contracts.end())
             return imported_byte_call(fn,contract->second,std::move(state),args,caller_frame,call_span);
         if (auto contract=program.imported_scalar_contracts.find(fn.native_symbol);contract!=program.imported_scalar_contracts.end())
@@ -1433,6 +1435,11 @@ Verification Engine::run() {
             }
             if (!independent_global)
                 if (auto contract=infer_scalar_contract(fn,arguments,results)) output.scalar_contracts.emplace(fn.id.index(),std::move(*contract));
+            if (static_contracts && !independent_global && !inferred_byte && !address_taken.contains(fn.id.index()))
+                if (auto contract=infer_record_contract(fn)) {
+                    output.record_contracts.emplace(fn.id.index(),std::move(*contract));
+                    entry["interfaceState"]="ordered record transition inferred; requires standalone static CBI";
+                }
             entry["paths"]=Json::array();
             for (const auto& result : results) {
                 auto& origins=verified_requirements[fn.id.index()];

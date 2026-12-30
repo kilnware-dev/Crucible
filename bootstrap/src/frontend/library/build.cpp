@@ -31,10 +31,13 @@ core::Result<Interface> build(std::string name, backend::ArtifactKind kind, cons
     const bool scalar_contracts=kind==backend::ArtifactKind::static_library && program.state_proofs &&
         program.globals.empty() && program.startup_functions.empty() && value.dependencies.empty() && value.native_packages.empty() &&
         program.native_objects.empty() && program.native_links.empty() && program.foreign_sources.empty();
-    const auto publish_contracts=[&](const intermediate::Function& fn,const std::string& symbol) {
+    const auto publish_contracts=[&](const intermediate::Function& fn,const std::string& symbol,bool ordinary_record=false) {
         if (scalar_contracts)
             if (auto at=program.exported_scalar_contracts.find(fn.id.index());at!=program.exported_scalar_contracts.end())
                 value.scalar_contracts.emplace(symbol,at->second);
+        if (scalar_contracts && ordinary_record)
+            if (auto at=program.exported_record_contracts.find(fn.id.index());at!=program.exported_record_contracts.end())
+                value.record_contracts.emplace(symbol,at->second);
         if (kind==backend::ArtifactKind::static_library && program.state_proofs)
             if (auto at=program.exported_byte_contracts.find(fn.id.index());at!=program.exported_byte_contracts.end())
                 value.byte_contracts.emplace(symbol,at->second);
@@ -155,7 +158,7 @@ core::Result<Interface> build(std::string name, backend::ArtifactKind kind, cons
                 symbol = separator == std::string::npos ? source_name : source_name.substr(separator + 2);
             }
             if (!value.sources[file].symbols.emplace(ordinal[idx], symbol).second)return fail("multiple concrete instances for one declaration", decl.span);
-            publish_contracts(fn,symbol);
+            publish_contracts(fn,symbol,decl.kind==ast::decl::Function::Kind::Ordinary);
             fn.native_symbol = std::move(symbol);
         }
         if (value.byte_contracts.size()!=program.exported_byte_contracts.size()) return fail("could not publish all inferred byte contracts");

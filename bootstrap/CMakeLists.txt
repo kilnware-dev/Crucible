@@ -116,6 +116,7 @@ set(CRUCIBLE_COMPILER_SOURCES
     src/intermediate/program.cpp
     src/intermediate/proof/domain.cpp
     src/intermediate/proof/engine.cpp
+    src/intermediate/proof/record_contract.cpp
     src/intermediate/proof/instructions.cpp
     src/intermediate/proof/primitives.cpp
     src/intermediate/proof/lifetimes.cpp
@@ -347,6 +348,9 @@ if(BUILD_TESTING)
     add_test(NAME daemon_cbi_state_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/cbi_state_proofs.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_cbi_state_proofs PROPERTIES LABELS integration TIMEOUT 120)
+    add_test(NAME daemon_cbi_record_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/cbi_record_proofs.py" $<TARGET_FILE:Crucible>)
+    set_tests_properties(daemon_cbi_record_proofs PROPERTIES LABELS integration TIMEOUT 120)
     add_test(NAME daemon_symbolic_range_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/symbolic_range_proofs.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_symbolic_range_proofs PROPERTIES LABELS integration TIMEOUT 120)
