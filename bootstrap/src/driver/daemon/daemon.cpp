@@ -4,6 +4,7 @@
 #include "driver/daemon/mcp/server.hpp"
 #include "driver/daemon/workspace_console.hpp"
 #include "driver/test_runner.hpp"
+#include "driver/test_progress_protocol.hpp"
 #include <cwchar>
 #include <array>
 #include <cstddef>
@@ -363,7 +364,7 @@ int execute(const std::filesystem::path& path
 }
 
 int execute_tests(const std::filesystem::path& path, const std::function<void()>& started, const ProcessOutput& output) {
-    return execute_with_mode(path, "1", started, {}, output
+    return execute_with_mode(path, output ? test_progress_mode : "1", started, {}, output
 #ifdef _WIN32
         , {}
 #endif

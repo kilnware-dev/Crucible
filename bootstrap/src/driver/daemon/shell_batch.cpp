@@ -3,6 +3,7 @@
 #include "driver/daemon/shell_batch.hpp"
 #include "driver/daemon/private_check_image.hpp"
 #include "driver/daemon/shell_progress.hpp"
+#include "driver/daemon/test_progress.hpp"
 #include "core/native_target.hpp"
 #include "driver/daemon/persistent_builds.hpp"
 
@@ -229,12 +230,11 @@ int run_shell_batch(const Manifest& manifest, const std::optional<std::string>& 
         if (still_current.fields[0] != "0" || still_current.fields[2] != "ready" ||
             still_current.fields[1] != prepared.revision || still_current.fields[5] != current.fields[5])
             throw std::runtime_error("target inputs changed before test execution");
-        const ProcessOutput output = [](std::string_view bytes) {
-            std::cout.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-            std::cout << std::flush;
-        };
+        TestProgress progress(std::cout,selected,false);
+        const ProcessOutput output = [&](std::string_view bytes) { progress.write(bytes); };
         const auto code = kind == backend::ArtifactKind::executable ? execute_tests(image.path, {}, output) :
             execute_library_tests(image.path, std::filesystem::absolute(manifest.file).parent_path(), {}, output);
+        progress.finish(code==0);
         std::cout << "[crucible] " << (code == 0 ? "Test passed" : "Test failed") << '\n';
         return code;
     }

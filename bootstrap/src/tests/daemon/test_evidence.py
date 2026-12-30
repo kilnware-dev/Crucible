@@ -68,11 +68,14 @@ fn main(i32 argc, char** argv) -> i32 { return 0; }
         completed=shell.command("test app")
         assert all(f"PASS {name}".encode() in completed for name in ("a","b","c")),completed
         assert b"[crucible] Test passed" in completed and b"REUSED " not in completed,completed
+        assert b"3 passed, 0 failed, 0 blocked, 0 reused, 0 remaining" in completed,completed
         report=evidence()
         assert report["runtimeVerdict"]=="passed" and report["executed"]==3 and report["reused"]==0,report
         repeated=shell.command("test app")
         assert all(f"REUSED {name}".encode() in repeated for name in ("a","b","c")),repeated
         assert b"PASS " not in repeated and b"Test passed" in repeated,repeated
+        assert b"0 passed, 0 failed, 0 blocked, 3 reused, 0 remaining" in repeated,repeated
+        assert b"reuse candidate)" not in repeated and b"crucible-test-v1" not in repeated,repeated
         # Run is an explicit application/test launch, not selective check.
         full=shell.command("run --tests app")
         assert all(f"PASS {name}".encode() in full for name in ("a","b","c")) and b"REUSED " not in full,full
@@ -90,6 +93,7 @@ fn main(i32 argc, char** argv) -> i32 { return 0; }
         selective=shell.command("test app")
         assert b"PASS a" in selective and b"PASS b" in selective and b"REUSED c" in selective,selective
         assert b"PASS c" not in selective and b"Test passed" in selective,selective
+        assert b"2 passed, 0 failed, 0 blocked, 1 reused, 0 remaining" in selective,selective
         report=evidence()
         assert report["runtimeVerdict"]=="passed" and report["executed"]==2 and report["reused"]==1,report
         print("PASS exact resident selection reruns only transitive users",flush=True)
