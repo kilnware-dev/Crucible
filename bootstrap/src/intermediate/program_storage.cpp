@@ -1034,6 +1034,40 @@ core::Result<void> ast_lowerer::lower_shared_variable(FunctionBuild& build,
             entry.readonly_receiver == build.function.readonly_receiver;
     });
     const bool reuse = prior != shared_storage.end();
+    // A default-initialized, explicitly immutable primitive has a constant
+    // all-zero representation. Its declaration performs no observable
+    // initialization, so give it one preinitialized static slot rather
+    // than a lazy guard/store on every first call. This is also safe for
+    // concurrent readers of that immutable object.
+    const auto* syntax=type_syntax(variable.type);
+    if (!variable.thread_local_storage && syntax && syntax->qualifier==frontend::Token::Kind::kw_const &&
+        !variable.initializer.kind && !variable.has_constructor_initializer && !variable.constructor_dispatch.kind) {
+        auto resolved=resolve_body_type(build,variable.type,span);
+        if (!resolved) return std::unexpected(resolved.error());
+        const auto type=*resolved;
+        const auto* cls=program.find(type.class_type);
+        const auto kind=builtin_kind(type);
+        if (!type.pointer_depth && !type.reference_access && cls && !cls->scoped_enum && !cls->unscoped_enum &&
+            kind!=frontend::Token::Kind::none && kind!=frontend::Token::Kind::kw_void) {
+            const auto slot=reuse?prior->value_slot:program.globals.size();
+            if (reuse && (prior->guard_slot!=slot || program.globals.at(slot)!=type))
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError,span,"shared initialization storage shape changed"});
+            if (!reuse) {
+                program.globals.push_back(type);
+                shared_storage.push_back({build.function.declaration,span,build.template_arguments,
+                    build.mutabilities,build.meta_expansion_path,build.function.readonly_receiver,slot,slot});
+            }
+            const auto address=global_address(build,slot,type,span);
+            // A non-initialization GlobalAddress with this marker designates
+            // the immutable, statically initialized primitive directly.
+            build.function.blocks.at(build.current_block.index()).instructions.back().operation=frontend::Token::Kind::kw_const;
+            build.scopes.back().push_back(LocalBinding{variable.name,{},address,type,false,true,true});
+            describe_local(build,build.scopes.back().back(),span,core::SemanticKind::variable);
+            return {};
+        }
+    }
+    if (reuse && prior->guard_slot==prior->value_slot)
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError,span,"shared initialization storage shape changed"});
     const usize guard_slot = reuse ? prior->guard_slot : program.globals.size();
     const usize prior_slot = reuse ? prior->value_slot : 0;
     if (!reuse) {

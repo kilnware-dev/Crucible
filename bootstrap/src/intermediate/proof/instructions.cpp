@@ -283,8 +283,35 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
         put(*result.payload); return;
     }
     case I::Kind::GlobalAddress: {
-        if (state.child_first_id) fail(ins.span,"child global and thread-local access is outside the initial thread proof slice");
         const auto slot=ins.field_index;
+        const bool immutable_zero=!ins.boolean && ins.operation==K::kw_const;
+        if (immutable_zero) {
+            if (slot>=program.globals.size() || slot<program.named_storage.size() || program.thread_local_slots.contains(slot) ||
+                !scalar(ins.operand_type) || ins.operand_type.pointer_depth || ins.operand_type.reference_access ||
+                !same_object_type(program.globals[slot],ins.operand_type))
+                fail(ins.span,"invalid immutable static zero storage designation");
+            auto it=state.global_slots.find(slot);
+            if (it==state.global_slots.end()) {
+                const auto type=ins.operand_type;const auto id=state.fresh();
+                Region region;region.kind=RegionKind::Literal;region.alive=Liveness::Live;
+                region.nullness=Nullness::NonNull;region.object_type=type;region.read_only=true;
+                region.initialized_all=true;region.extent=Interval::constant(size(type).value_or(0));
+                region.alignment=native_alignment(type);
+                Value zero;zero.type=type;zero.range=Interval::constant(0);
+                if (builtin(type)==K::kw_f32 || builtin(type)==K::kw_f64) zero.float_bits=0;
+                if (builtin(type)==K::kw_char) region.literal_first_nul=0;
+                region.cells.emplace(0,Cell{type,state.remember(zero)});
+                state.regions.emplace(id,std::move(region));
+                it=state.global_slots.emplace(slot,id).first;
+            } else {
+                const auto& region=state.regions.at(it->second);
+                if (region.kind!=RegionKind::Literal || !region.read_only || region.alive!=Liveness::Live)
+                    fail(ins.span,"immutable static storage identity was invalidated");
+            }
+            out.address={AddressKind::Region,it->second,{0,0}};
+            put(state.remember(std::move(out)));return;
+        }
+        if (state.child_first_id) fail(ins.span,"child global and thread-local access is outside the initial thread proof slice");
         if (!state.running_program || slot>=program.globals.size())
             fail(ins.span,"global access requires a checked program initialization context");
         if (slot<program.named_storage.size()) {
