@@ -1,4 +1,5 @@
 #include "driver/test_runner.hpp"
+#include "driver/test_progress_protocol.hpp"
 #include "core/native_entry.hpp"
 
 #include <algorithm>
@@ -6,6 +7,10 @@
 #include <string>
 #include <vector>
 #include <map>
+#ifndef _WIN32
+#include <ctime>
+#include <cstddef>
+#endif
 
 namespace driver {
 
@@ -215,16 +220,16 @@ core::Result<void> install_test_entry(intermediate::Program& program,
         std::string_view(source_entry->native_symbol).starts_with(core::archive_entry_prefix);
     if (!proof_only && !library && (!source_entry || (source_entry->external && !provider_entry)))
         return error({}, "test runner requires a defined Cinnabar application entry");
-    if (program.functions.size() > std::numeric_limits<u32>::max() - 10)
+    if (program.functions.size() > std::numeric_limits<u32>::max() - 24)
         return error({}, "too many test runner functions or instructions");
     // Reserve conservatively for the fixed launcher, per-test branches,
     // and the typed-status report chain.
     if (selective && (proof_only || library || tests.empty() || tests.size() > max_selective_tests ||
         std::any_of(tests.begin(), tests.end(), [](const auto& t) { return !t.independently_reusable || t.status_function || !t.harnesses.empty(); })))
         return error({}, "invalid selective test runner configuration");
-    u64 instruction_budget = 48 + (selective ? tests.size() * 20 : 0);
+    u64 instruction_budget = 128 + (selective ? tests.size() * 120 : 0);
     for (const auto& test : tests) {
-        instruction_budget += 64 + 8 * static_cast<u64>(test.raised_types.size()) + 80 * static_cast<u64>(test.harnesses.size());
+        instruction_budget += 160 + 48 * static_cast<u64>(test.raised_types.size()) + 160 * static_cast<u64>(test.harnesses.size());
         if (instruction_budget > std::numeric_limits<u32>::max())
             return error({}, "too many test runner functions or instructions");
         for (usize index=0; index<test.harnesses.size(); ++index) {
@@ -292,6 +297,43 @@ core::Result<void> install_test_entry(intermediate::Program& program,
     const auto fputs = selective ? external("fputs", integer, {string, void_pointer}) : Function::ID{};
     const auto fputc = selective ? external("fputc", integer, {integer, void_pointer}) : Function::ID{};
     const auto fclose = selective ? external("fclose", integer, {void_pointer}) : Function::ID{};
+    // Advisory progress events are produced by the actual generated lifecycle,
+    // never by proof execution. Their timestamps come from the target's
+    // monotonic clock, not the cadence of the parent's output pipe.
+    const Type clock_integer{program.find_builtin(K::kw_i64)->id};
+    const Type clock_pointer{clock_integer.class_type, 1};
+    Function::ID progress_printer{}, monotonic_clock{};
+    Type timestamp{};
+    if (!proof_only) {
+        progress_printer = external("printf", integer, {string});
+        program.functions.at(progress_printer.index()).c_variadic = true;
+#ifdef _WIN32
+        // The native x64/ARM64 Windows ABI uses one calling convention.
+        // On 32-bit Windows the WinAPI stdcall convention would need a
+        // different declaration; preserve execution and mark timing absent.
+        if constexpr (sizeof(void*) == 8) {
+            monotonic_clock = external("QueryPerformanceCounter", integer, {clock_pointer});
+            timestamp = clock_integer;
+        }
+#else
+        // This bootstrap emits native host targets only. Model the actual
+        // host POSIX timespec ABI, including scalar widths and padding.
+        if constexpr (sizeof(timespec::tv_sec) == 8 && sizeof(timespec::tv_nsec) == 8 &&
+            offsetof(timespec, tv_sec) == 0 && offsetof(timespec, tv_nsec) == 8 && sizeof(timespec) == 16) {
+            ClassDefinition record{};
+            record.id = Class::ID{static_cast<u32>(program.classes.size() + 1)};
+            record.name = identifiers.intern("$crucible.test.timestamp");
+            record.fields = {{{}, clock_integer, {}}, {{}, clock_integer, {}}};
+            record.layout_complete = true;
+            timestamp = Type{record.id};
+            program.classes.push_back(std::move(record));
+            monotonic_clock = external("clock_gettime", integer, {integer, Type{timestamp.class_type, 1}});
+        }
+#endif
+    }
+#ifdef _WIN32
+    const auto clock_frequency = !monotonic_clock ? Function::ID{} : external("QueryPerformanceFrequency", integer, {clock_pointer});
+#endif
     usize diagnostic_slot{};
     if (diagnostics_requested) {
         // The launcher executes steps serially. A diagnostic is associated
@@ -303,8 +345,7 @@ core::Result<void> install_test_entry(intermediate::Program& program,
         if (proof_only) proof_diagnostics->slot=diagnostic_slot;
     }
     if (diagnostics_requested && !proof_only) {
-        const auto printer = external("printf", integer, {string});
-        program.functions.at(printer.index()).c_variadic = true;
+        const auto printer = progress_printer;
         const auto abort = external("abort", ordinary, {});
         Function reporter{};
         reporter.id = Function::ID{static_cast<u32>(program.functions.size() + 1)};
@@ -419,6 +460,99 @@ core::Result<void> install_test_entry(intermediate::Program& program,
     const auto ret = [&](Value::ID value) {
         entry.blocks.at(current.index()).terminator = Term {.kind = Term::Kind::Return, .value = value};
     };
+    // Event records have a delimiter not used by normal line output. A
+    // sequence of these events is advisory only; the exit code and exact
+    // selective receipt remain the independent outcome protocol.
+    Value::ID progress_active;
+    const auto progress_begin = [&] {
+        Block::ID next;
+        if (progress_active) {
+            const auto reporting = block();
+            next = block();
+            condition(progress_active,reporting,next);
+            current=reporting;
+        }
+        return next;
+    };
+    const auto progress_end = [&](Block::ID next) {
+        if (next) { branch(next); current=next; }
+    };
+    const auto event = [&](std::string value) {
+        if (proof_only) return;
+        const auto next=progress_begin();
+        report(std::string(test_progress_prefix) + std::move(value));
+        progress_end(next);
+    };
+    const auto hex = [](std::string_view value) {
+        constexpr std::string_view digits = "0123456789abcdef";
+        std::string encoded;
+        for (const unsigned char c : value) {
+            encoded += digits[c >> 4];
+            encoded += digits[c & 15];
+        }
+        return encoded;
+    };
+    const auto metadata = [&] {
+        if (proof_only) return;
+        event("B " + std::to_string(tests.size()));
+        for (usize index = 0; index < tests.size(); ++index) {
+            const auto& test = tests[index];
+            std::string line = "R " + std::to_string(index) + " " + hex(test.name);
+            usize prefix_length = 0;
+            for (const auto& harness : test.harnesses) prefix_length += harness.name.size() + 2;
+            line += " " + hex(std::string_view(test.name).substr(prefix_length));
+            for (const auto& harness : test.harnesses)
+                line += " " + std::to_string(harness.type.index()) + ":" + hex(harness.name);
+            event(std::move(line));
+        }
+    };
+    const auto timed_event = [&](std::string value) {
+        if (proof_only) return;
+        if (!monotonic_clock) {
+            event(std::move(value) + " 0 0 0");
+            return;
+        }
+        const auto next=progress_begin();
+        const auto storage = emit(Instr{.kind=Instr::Kind::Allocate,.type=Type{timestamp.class_type,1},.operand_type=timestamp});
+        const auto zero = emit(Instr{.kind=Instr::Kind::Integer,.type=clock_integer,.integer="0"});
+#ifdef _WIN32
+        const auto frequency = emit(Instr{.kind=Instr::Kind::Allocate,.type=clock_pointer,.operand_type=clock_integer});
+        emit(Instr{.kind=Instr::Kind::Store,.type=clock_integer,.arguments={storage,zero}});
+        emit(Instr{.kind=Instr::Kind::Store,.type=clock_integer,.arguments={frequency,zero}});
+        const auto clock_status = call(monotonic_clock,integer,{storage});
+        const auto frequency_status = call(clock_frequency,integer,{frequency});
+        const auto tick = emit(Instr{.kind=Instr::Kind::Load,.type=clock_integer,.arguments={storage}});
+        const auto units = emit(Instr{.kind=Instr::Kind::Load,.type=clock_integer,.arguments={frequency}});
+        const auto status = emit(Instr{.kind=Instr::Kind::Binary,.type=integer,.arguments={clock_status,frequency_status},.operation=K::punc_ampersand,.operand_type=integer});
+#else
+        const auto address = [&](usize index) {
+            return emit(Instr{.kind=Instr::Kind::FieldAddress,.type=clock_pointer,.field_index=index,.arguments={storage},.operand_type=timestamp});
+        };
+        const auto seconds = address(0), nanoseconds = address(1);
+        emit(Instr{.kind=Instr::Kind::Store,.type=clock_integer,.arguments={seconds,zero}});
+        emit(Instr{.kind=Instr::Kind::Store,.type=clock_integer,.arguments={nanoseconds,zero}});
+        const auto clock_status = call(monotonic_clock,integer,{number(std::to_string(CLOCK_MONOTONIC)),storage});
+        const auto sec = emit(Instr{.kind=Instr::Kind::Load,.type=clock_integer,.arguments={seconds}});
+        const auto nsec = emit(Instr{.kind=Instr::Kind::Load,.type=clock_integer,.arguments={nanoseconds}});
+        const auto units = emit(Instr{.kind=Instr::Kind::Integer,.type=clock_integer,.integer="1000000000"});
+        const auto whole = emit(Instr{.kind=Instr::Kind::Binary,.type=clock_integer,.arguments={sec,units},.operation=K::punc_star,.operand_type=clock_integer});
+        const auto tick = emit(Instr{.kind=Instr::Kind::Binary,.type=clock_integer,.arguments={whole,nsec},.operation=K::punc_plus,.operand_type=clock_integer});
+        const auto status = emit(Instr{.kind=Instr::Kind::Binary,.type=integer,.arguments={number("1"),clock_status},.operation=K::punc_plus,.operand_type=integer});
+#endif
+        call(progress_printer,integer,{string_value(std::string(test_progress_prefix) + "%s %lld %lld %d\n"),
+            string_value(std::move(value)),tick,units,status});
+        const auto streams = emit(Instr{.kind=Instr::Kind::NullPointer,.type=void_pointer});
+        call(fflush,integer,{streams});
+        progress_end(next);
+    };
+    const auto result_event = [&](usize index, char outcome, const std::string& message) {
+        timed_event("E " + std::to_string(index) + " " + outcome + " " + hex(message));
+        report(message);
+    };
+    const auto harness_failure_event = [&](usize index, usize depth, std::string message) {
+        if (!proof_only) event("A " + std::to_string(index) + " " + std::to_string(depth) + " " + hex(message));
+        report(std::move(message));
+    };
     if (!library && !proof_only) {
         const auto argc = emit(Instr {.kind = Instr::Kind::Parameter, .type = integer, .parameter_index = 0});
         const auto argv = emit(Instr {.kind = Instr::Kind::Parameter, .type = argv_type, .parameter_index = 1});
@@ -432,8 +566,13 @@ core::Result<void> install_test_entry(intermediate::Program& program,
         condition(present, selecting, running);
         current = selecting;
         const auto comparison = call(strcmp, integer, {selector, string_value("1")});
-        const auto enabled = emit(Instr {.kind = Instr::Kind::Binary, .type = boolean,
+        const auto legacy_enabled = emit(Instr {.kind = Instr::Kind::Binary, .type = boolean,
             .arguments = {comparison, number("0")}, .operation = K::punc_equalequal, .operand_type = integer});
+        const auto progress_comparison = call(strcmp, integer, {selector, string_value(test_progress_mode)});
+        const auto progress_enabled = emit(Instr{.kind=Instr::Kind::Binary,.type=boolean,
+            .arguments={progress_comparison,number("0")},.operation=K::punc_equalequal,.operand_type=integer});
+        const auto enabled = emit(Instr{.kind=Instr::Kind::Binary,.type=boolean,
+            .arguments={legacy_enabled,progress_enabled},.operation=K::punc_pipe,.operand_type=boolean});
         if (selective) {
             const auto select_mode = block();
             condition(enabled, checking, select_mode);
@@ -511,16 +650,20 @@ core::Result<void> install_test_entry(intermediate::Program& program,
             condition(equals(integer, receipt_cleared, 0), recording, receipt_failure);
             current = recording;
             call(fputs, integer, {string_value(test_selection_receipt_header), receipt_file});
+            metadata();
+            timed_event("T");
             for (usize index = 0; index < tests.size(); ++index) {
                 const auto run = block(), skip = block(), next = block();
                 condition(selected[index], run, skip);
                 current = skip;
+                event("K " + std::to_string(index));
                 call(fputc, integer, {number("48"), receipt_file});
                 branch(next);
                 current = run;
+                timed_event("S " + std::to_string(index));
                 entry.blocks.at(current.index()).instructions.push_back(Instr {
                     .kind = Instr::Kind::Call, .type = ordinary, .callee = tests[index].function});
-                report("PASS " + tests[index].name);
+                result_event(index, 'P', "PASS " + tests[index].name);
                 // A selected bit is recorded only after its call returned.
                 call(fputc, integer, {number("49"), receipt_file});
                 branch(next);
@@ -529,6 +672,7 @@ core::Result<void> install_test_entry(intermediate::Program& program,
             // Only this compiler-generated completion path returns the
             // reserved status. In the proof-closed fragment, user code
             // cannot terminate the process or write a forged verdict.
+            timed_event("Z");
             call(fputs, integer, {string_value(test_selection_receipt_footer), receipt_file});
             const auto closed = call(fclose, integer, {receipt_file});
             const auto completed = block();
@@ -541,6 +685,7 @@ core::Result<void> install_test_entry(intermediate::Program& program,
         current = running;
         ret(call(application, integer, {argc, argv}));
         current = checking;
+        progress_active = progress_enabled;
         // The launcher key chooses this entry, not a persistent test-process
         // setting. Consume it before invoking user code so later child launches
         // do not accidentally choose their own test entry.
@@ -559,6 +704,9 @@ core::Result<void> install_test_entry(intermediate::Program& program,
         ret(number("2"));
         current = ready;
     }
+
+    metadata();
+    timed_event("T");
 
     // A harness has a conditional lifetime: only a successful constructor
     // opens its subtree, and teardown occurs exactly once on that path.
@@ -601,18 +749,19 @@ core::Result<void> install_test_entry(intermediate::Program& program,
         set_diagnostic_state("0");
         return passed;
     };
-    const auto diagnose_step = [&](std::string name) {
+    const auto diagnose_step = [&](usize index, usize depth, std::string name) {
         if (!diagnostics_requested) return;
         const auto passed = diagnostic_passed();
         const auto fail = block(), next = block();
         condition(passed, next, fail);
         current = fail;
         mark_failed();
-        report("FAIL " + name + ": diagnostic failure");
+        harness_failure_event(index,depth,"FAIL " + name + ": diagnostic failure");
         branch(next);
         current = next;
     };
-    const auto run_test = [&](const NativeTest& test, Value::ID receiver) {
+    const auto run_test = [&](usize test_index, const NativeTest& test, Value::ID receiver) {
+        timed_event("S " + std::to_string(test_index));
         std::vector<Value::ID> arguments;
         if (receiver) arguments.push_back(receiver);
         set_diagnostic_state("1");
@@ -625,14 +774,14 @@ core::Result<void> install_test_entry(intermediate::Program& program,
                 const auto pass = block(), fail = block(), next = block();
                 condition(passed, pass, fail);
                 current = pass;
-                report("PASS " + test.name);
+                result_event(test_index, 'P', "PASS " + test.name);
                 branch(next);
                 current = fail;
                 mark_failed();
-                report("FAIL " + test.name + ": diagnostic failure");
+                result_event(test_index, 'F', "FAIL " + test.name + ": diagnostic failure");
                 branch(next);
                 current = next;
-            } else report("PASS " + test.name);
+            } else result_event(test_index, 'P', "PASS " + test.name);
             return;
         }
         // The adapter converts an actual captured and destroyed returned
@@ -647,7 +796,7 @@ core::Result<void> install_test_entry(intermediate::Program& program,
         const auto pass = block(), fail = block(), next = block();
         condition(passed, pass, fail);
         current = pass;
-        report("PASS " + test.name);
+        result_event(test_index, 'P', "PASS " + test.name);
         branch(next);
         current = fail;
         mark_failed();
@@ -655,7 +804,7 @@ core::Result<void> install_test_entry(intermediate::Program& program,
             const auto failed_diagnostic = block(), raised = block();
             condition(ordinary_passed, failed_diagnostic, raised);
             current = failed_diagnostic;
-            report("FAIL " + test.name + ": diagnostic failure");
+            result_event(test_index, 'F', "FAIL " + test.name + ": diagnostic failure");
             branch(next);
             current = raised;
         }
@@ -669,11 +818,11 @@ core::Result<void> install_test_entry(intermediate::Program& program,
                 .operation = K::punc_equalequal, .operand_type = integer});
             condition(selected, matched, following);
             current = matched;
-            report("FAIL " + test.name + channel + test.raised_types[index] + " (declared at " + location + ")");
+            result_event(test_index, 'F', "FAIL " + test.name + channel + test.raised_types[index] + " (declared at " + location + ")");
             branch(next);
             current = following;
         }
-        report("FAIL " + test.name + ": invalid native test outcome");
+        result_event(test_index, 'F', "FAIL " + test.name + ": invalid native test outcome");
         branch(next);
         current = next;
     };
@@ -683,7 +832,7 @@ core::Result<void> install_test_entry(intermediate::Program& program,
         for (usize index = begin; index < end;) {
             const auto& test = tests[index];
             if (test.harnesses.size() == depth) {
-                run_test(test, enclosing);
+                run_test(index, test, enclosing);
                 ++index;
                 continue;
             }
@@ -707,6 +856,7 @@ core::Result<void> install_test_entry(intermediate::Program& program,
                 arguments.push_back(borrowed);
             }
             const std::string name = prefix + harness.name;
+            if (!proof_only) event("H " + std::to_string(index) + " " + std::to_string(depth));
             set_diagnostic_state("1");
             const auto status = call(harness.initialize, integer, std::move(arguments), harness.span);
             const auto setup_passed = diagnostic_passed();
@@ -723,26 +873,32 @@ core::Result<void> install_test_entry(intermediate::Program& program,
                 condition(setup_passed, usable, setup_failure);
                 current = setup_failure;
                 mark_failed();
-                report("FAIL " + name + ": harness setup diagnostic failure");
-                for (usize blocked = index; blocked < following; ++blocked)
+                harness_failure_event(index,depth,"FAIL " + name + ": harness setup diagnostic failure");
+                for (usize blocked = index; blocked < following; ++blocked) {
+                    event("X " + std::to_string(blocked));
                     report("BLOCKED " + tests[blocked].name);
+                }
                 branch(cleanup);
                 current = usable;
                 recurse(recurse, index, following, depth + 1, storage, pointer, name + "::");
                 branch(cleanup);
                 current = cleanup;
             } else recurse(recurse, index, following, depth + 1, storage, pointer, name + "::");
+            if (!proof_only) event("D " + std::to_string(index) + " " + std::to_string(depth));
             set_diagnostic_state("1");
             entry.blocks.at(current.index()).instructions.push_back(Instr {.kind = Instr::Kind::Call,
                 .type = ordinary, .span = harness.span, .callee = harness.destroy, .arguments = {storage}});
-            diagnose_step(name + " teardown");
+            diagnose_step(index,depth,name + " teardown");
             if (proof_only) entry.lifetime_ends.push_back({current, entry.blocks.at(current.index()).instructions.size(), storage, harness.span, Function::LifetimeEnd::Kind::Scope});
             branch(after);
             current = failed;
             if (proof_only) entry.lifetime_ends.push_back({current, 0, storage, harness.span, Function::LifetimeEnd::Kind::Scope});
             mark_failed();
-            report("FAIL " + name + ": harness construction raised a failure (declared at " + declaration_location(harness.span) + ")");
-            for (usize blocked = index; blocked < following; ++blocked) report("BLOCKED " + tests[blocked].name);
+            harness_failure_event(index,depth,"FAIL " + name + ": harness construction raised a failure (declared at " + declaration_location(harness.span) + ")");
+            for (usize blocked = index; blocked < following; ++blocked) {
+                event("X " + std::to_string(blocked));
+                report("BLOCKED " + tests[blocked].name);
+            }
             branch(after);
             current = after;
             if (proof_only && proof_boundaries && enclosing)
@@ -751,6 +907,7 @@ core::Result<void> install_test_entry(intermediate::Program& program,
         }
     };
     run_group(run_group, 0, tests.size(), 0, {}, {}, {});
+    timed_event("Z");
     const auto all_passed = emit(Instr {.kind = Instr::Kind::Load, .type = boolean, .arguments = {all_passed_storage}});
     const auto success = block(), failure = block();
     condition(all_passed, success, failure);

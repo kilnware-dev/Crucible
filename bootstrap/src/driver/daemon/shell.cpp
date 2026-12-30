@@ -6,6 +6,7 @@
 #include "driver/daemon/shell_graph.hpp"
 #include "driver/daemon/shell_help.hpp"
 #include "driver/daemon/shell_progress.hpp"
+#include "driver/daemon/test_progress.hpp"
 #include "driver/daemon/terminal/view.hpp"
 #include "driver/daemon/shell_publication.hpp"
 #include "driver/daemon/workspace_publication.hpp"
@@ -667,6 +668,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         std::filesystem::path check_compiler_artifact;
         std::string check_artifact_digest;
         std::vector<std::string> reused_names;
+        std::optional<std::vector<std::string>> test_progress_names;
         usize executed_tests{};
         // Hold the workspace revision/publication fence through successful
         // process creation, not while waiting for the test process.
@@ -924,10 +926,13 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                                     test.at("reusable").get<bool>()});
                                 selective &= evidence.back().reusable;
                             }
+                            test_progress_names.emplace();
+                            for (const auto& test : evidence) test_progress_names->push_back(test.name);
                         }
                     } catch (const std::exception&) {
                         selective = false;
                         evidence.clear();
+                        test_progress_names.reset();
                     }
                     if (!coordinator.explicit_build_current(target, check_revision)) {
                         test_verdict_caches.erase(target);
@@ -1050,9 +1055,14 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                 terminal.set_mode("log");
                 terminal.status("test", 0, 0, "Running tests", target);
             } else terminal.suspend();
-            const ProcessOutput output = explicit_test_run ? ProcessOutput([](std::string_view bytes) {
-                std::cout.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-                std::cout << std::flush;
+            std::optional<TestProgress> progress;
+            if (explicit_test_run) progress.emplace(std::cout,target,terminal.enabled(),
+                [&](const TestProgressSnapshot& state) {
+                    const auto stage=state.current + " | " + std::to_string(state.elapsed.count()) + " ms elapsed";
+                    terminal.status("test",state.completed,state.totals_known ? state.total : 0,stage,target);
+                },std::move(test_progress_names),selection_mask);
+            const ProcessOutput output = explicit_test_run ? ProcessOutput([&](std::string_view bytes) {
+                progress->write(bytes);
             }) : ProcessOutput{};
             std::cout << "\n--- " << (explicit_test_run ? "Testing " : "Running ") << target << " ---\n" << std::flush;
             std::function<void()> started;
@@ -1083,7 +1093,6 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                         *selection_plan, *launched, fingerprint, verdicts, completed);
                     if (recorded) {
                         sealed_completion = true;
-                        for (const auto& name : reused_names) std::cout << "REUSED " << name << '\n';
                         code = 0;
                     } else {
                         test_verdict_caches.erase(target);
@@ -1096,7 +1105,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                     check_revision, profile, platform, check_compiler_artifact, check_artifact_digest, code == 0,
                     sealed_completion ? std::optional<usize>(executed_tests) : std::nullopt, reused_names.size()});
                 if (!run_lease.empty()) publications.release(run_lease);
-                if (explicit_test_run) terminal.status("test", 1, 1, code == 0 ? "Tests passed" : "Tests failed", target);
+                if (explicit_test_run) progress->finish(code == 0,sealed_completion,reused_names);
                 else terminal.resume();
                 std::cout << "\n\n----------------------------------------\n[crucible] Process exited with code " << code << "\n";
                 if (explicit_test_run) std::cout << "[crucible] " << (code == 0 ? "Test passed" : "Test failed") << "\n";
@@ -1105,7 +1114,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                 finish();
                 if (explicit_test_run) { runtime_verdicts.erase(target); test_verdict_caches.erase(target); }
                 if (!run_lease.empty()) publications.release(run_lease);
-                if (explicit_test_run) terminal.status("test", 0, 1, "Tests failed", target);
+                if (explicit_test_run) progress->finish(false);
                 else terminal.resume();
                 std::cerr << "\n[crucible] " << e.what() << '\n';
             }
