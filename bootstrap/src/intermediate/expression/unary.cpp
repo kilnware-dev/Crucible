@@ -101,7 +101,7 @@ core::Result<Value::ID> ast_lowerer::lower_unary_expression(FunctionBuild& build
         return qualify_reference(build, location->address, pointer, expression.span);
     }
     if (unary.operation == frontend::Token::Kind::punc_dollar) {
-        auto source = relocate_location(build, unary.operand);
+        auto source = relocate_location(build, unary.operand, false, true);
         if (!source) return std::unexpected(source.error());
         if (source->type.pointer_depth || builtin_kind(source->type) != frontend::Token::Kind::none) {
             auto value = make_value(build, source->type, expression.span);
@@ -109,6 +109,10 @@ core::Result<Value::ID> ast_lowerer::lower_unary_expression(FunctionBuild& build
             load.kind = Function::Instruction::Kind::Load; load.result = value;
             load.type = source->type; load.span = expression.span; load.arguments = {source->address};
             append_instruction(build, std::move(load));
+            if (program.state_proofs)
+                build.function.lifetime_ends.push_back({build.current_block,
+                    build.function.blocks.at(build.current_block.index()).instructions.size(),source->address,
+                    expression.span,Function::LifetimeEnd::Kind::Discard});
             return value;
         }
         const auto destination = allocate_construction_storage(build, source->type, expression.span, true);

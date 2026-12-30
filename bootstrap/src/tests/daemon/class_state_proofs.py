@@ -277,3 +277,23 @@ verify("consuming_call_invalidates_alias",consume.replace("return (i32)result - 
 verify("consuming_call_distinct_objects",consume.replace("  u08& alias = object.value;",
     "  box another;\n  @another.set((u08)9);\n  u08& alias = another.value;").replace("return (i32)result - 7;",
     "return (i32)result + (i32)alias - 16;"))
+
+# Physical relocation copies the initialized state to a fresh object, then
+# ends the old identity rather than extending it through the destination.
+move_value=record[:record.index("fn main")]+"""fn main(i32 argc, char** argv) -> i32 {
+  box object;
+  @object.set((u08)7);
+  u08& alias = object.value;
+  box moved($object);
+  return (i32)moved.value - 7;
+}
+"""
+verify("generated_relocation_transfers_value",move_value)
+verify("generated_relocation_invalidates_alias",move_value.replace("(i32)moved.value", "(i32)alias"),"invalidated lifetime")
+verify("scalar_relocation_invalidates_alias", """fn main(i32 argc, char** argv) -> i32 {
+  i32 value = 7;
+  i32& alias = value;
+  i32 moved = $value;
+  return alias - moved;
+}
+""", "invalidated lifetime")
