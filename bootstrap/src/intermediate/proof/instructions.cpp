@@ -90,6 +90,7 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
         Region region;
         region.kind=RegionKind::Stack; region.alive=Liveness::Live;
         region.failure_storage=ins.boolean;
+        region.storage_frame=ins.boolean?0:frame.id;
         region.nullness=Nullness::NonNull; region.owner_frame=frame.id;
         // A sum occupies an opaque semantic slot. Its internal bytes cannot
         // be offset or reinterpreted in this analysis.

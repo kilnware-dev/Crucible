@@ -131,7 +131,9 @@ void Engine::leave_frame(State& state, Id frame, Id caller, const Value& result,
                 state.effects.push_back("transfer failure payload ownership");
                 continue;
             }
-            if (!terminated && (region.declared_bytes || !region.objects.empty())) undestroyed(span,state,id,"scope exit leaves a placement-constructed object alive");
+            if (!terminated && ((region.placement_object && region.alive==Liveness::Live) || region.declared_bytes || !region.objects.empty()))
+                undestroyed(span,state,id,"scope exit leaves a placement-constructed object alive");
+            if (region.storage_frame==frame) region.storage_ended=true;
             end_stack(state,id);
         } else if (region.kind == RegionKind::External && !terminated) {
             const auto denotes_base=[&](const Value& value) {
@@ -299,7 +301,10 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 if (event.kind==End::Scope) {
                     if (region.kind != RegionKind::Stack || region.owner_frame != frame.id)
                         fail(span,"scope cleanup is not a local storage endpoint");
-                    if (region.declared_bytes || !region.objects.empty()) undestroyed(span,state,id,"storage scope ends with a placement-constructed object still alive");
+                    if (region.declared_bytes || !region.objects.empty() || (region.placement_object && region.alive==Liveness::Live) ||
+                        (region.occupant && state.regions.at(region.occupant).alive==Liveness::Live))
+                        undestroyed(span,state,id,"storage scope ends with a placement-constructed object still alive");
+                    if (region.storage_frame==frame.id) region.storage_ended=true;
                     end_stack(state,id);
                 } else {
                     if (region.alive==Liveness::Dead || region.discarded_range)
@@ -307,6 +312,11 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     // Owning stack locals already have a destruction bearer.
                     // Ordinary pointers do not acquire that existing debt.
                     if (event.kind==End::IndirectRelinquish) {
+                        if (region.placement_object && region.owner_frame==frame.id && !region.parent) {
+                            if (!state.pending_relinquish.emplace(id,frame.id).second)
+                                fail(span,"object destruction responsibility has already been relinquished");
+                            continue;
+                        }
                         if (region.kind==RegionKind::Stack)
                             fail(span,"indirect relinquishment requires an object without a destruction responsibility bearer");
                         fail(span,"indirect lifetime end requires a supported independent object lifetime");

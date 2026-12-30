@@ -62,7 +62,9 @@ std::optional<bool> Engine::compare(const State& state, K op, const Value& a, co
         else if (x == AddressKind::Region && y == AddressKind::Region) {
             const auto& left = state.regions.at(a.address.region);
             const auto& right = state.regions.at(b.address.region);
-            if (a.address.region == b.address.region && !a.address.sum_member && !b.address.sum_member &&
+            const auto left_backing=left.backing?left.backing:a.address.region;
+            const auto right_backing=right.backing?right.backing:b.address.region;
+            if (left_backing == right_backing && !a.address.sum_member && !b.address.sum_member &&
                 !a.address.offset_symbol && !b.address.offset_symbol &&
                 a.address.offset.exact() && b.address.offset.exact())
                 equal = a.address.offset.low == b.address.offset.low;

@@ -10,7 +10,7 @@ bool Engine::covered(const State& state, const Region& region, const Address& ad
         state.extent(region).low_known && *end <= state.extent(region).low;
 }
 
-void Engine::lifetime_transition(State& state, const Frame& frame, const Function::LifetimeTransition& event) {
+void Engine::lifetime_transition(State& state, Frame& frame, const Function::LifetimeTransition& event) {
     auto pointer = lookup(frame,event.address);
     if (event.count && pointer.type.pointer_depth == 2) {
         auto stored_type=pointer.type; stored_type.remove_pointers(); stored_type.reference_access=0;
@@ -20,6 +20,28 @@ void Engine::lifetime_transition(State& state, const Frame& frame, const Functio
         fail(event.span,"placement lifetime needs a trackable address identity");
     const auto id = pointer.address.region;
     auto& region = state.regions.at(id);
+    if (event.begin && !event.count && record(event.type)) {
+        const auto backing=region.backing?region.backing:id;
+        auto& root=state.regions.at(backing);
+        // First support reconstruction of a destroyed complete stack object.
+        // It must use genuinely available backing of the same object layout;
+        // an ended object from released storage cannot create fresh evidence.
+        if (pointer.address.offset_symbol || !pointer.address.offset.exact() || pointer.address.offset.low!=0 ||
+            root.kind!=RegionKind::Stack || root.parent || root.failure_storage || root.storage_frame!=frame.id ||
+            root.storage_ended || root.alive!=Liveness::Dead || root.read_only ||
+            (root.occupant && state.regions.at(root.occupant).alive==Liveness::Live) || !same_object_type(root.object_type,event.type))
+            fail(event.span,"class placement requires proved vacant complete-object storage of the matching layout");
+        const auto fresh=state.fresh();
+        Region object;object.kind=RegionKind::Stack;object.alive=Liveness::Live;object.nullness=Nullness::NonNull;
+        object.owner_frame=frame.id;object.backing=backing;object.placement_object=true;object.object_type=event.type;
+        object.extent=Interval::constant(size(event.type).value_or(0));
+        state.regions.emplace(fresh,std::move(object));
+        root.occupant=fresh;
+        pointer.address={AddressKind::Region,fresh,{0,0}};
+        assign(frame,event.address,state.remember(std::move(pointer)));
+        state.effects.push_back("construct fresh object lifetime in existing storage");
+        return;
+    }
     const auto width = size(event.type);
     if (!width || !scalar(event.type)) fail(event.span,"placement lifetime needs a supported scalar type");
     const bool is_byte = builtin(event.type) == K::kw_u08 && !event.type.pointer_depth;
