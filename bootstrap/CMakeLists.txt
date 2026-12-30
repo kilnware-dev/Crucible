@@ -9,6 +9,7 @@ set(CRUCIBLE_RELEASE "2026.12B5")
 configure_file(src/core/version.hpp.in generated/core/version.hpp @ONLY)
 
 option(CRUCIBLE_ENABLE_ASAN "Build Crucible with AddressSanitizer" OFF)
+option(CRUCIBLE_BUILD_CONFORMANCE "Build the standalone compiler conformance runner without Catch2" OFF)
 
 find_package(CLI11 CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
@@ -273,8 +274,7 @@ install(
     RUNTIME DESTINATION bin
 )
 
-if(BUILD_TESTING)
-    find_package(Catch2 3 CONFIG REQUIRED)
+if(BUILD_TESTING OR CRUCIBLE_BUILD_CONFORMANCE)
     find_package(Python3 3.11 REQUIRED COMPONENTS Interpreter)
 
     # The test-only binary embeds the validated suite catalog and exact fixture
@@ -287,9 +287,28 @@ if(BUILD_TESTING)
             "${CRUCIBLE_CONFORMANCE_CATALOG}"
         BYPRODUCTS "${CRUCIBLE_CONFORMANCE_CATALOG}"
         VERBATIM)
+    add_library(CrucibleConformanceRunner OBJECT src/tests/conformance.cpp)
+    add_dependencies(CrucibleConformanceRunner CrucibleTestCatalog)
+    crucible_configure_compiler(CrucibleConformanceRunner)
+endif()
+
+# Cross-compiled development test distributions may not have a target-host
+# Catch2 package. They can ship the same independent conformance executable
+# without building the C++ unit-test suite or modifying the compiler binary.
+if(CRUCIBLE_BUILD_CONFORMANCE)
+    add_executable(CrucibleConformance
+        src/tests/conformance_main.cpp
+        $<TARGET_OBJECTS:CrucibleCompiler>
+        $<TARGET_OBJECTS:CrucibleConformanceRunner>)
+    set_target_properties(CrucibleConformance PROPERTIES OUTPUT_NAME crucible_conformance)
+    crucible_configure_compiler(CrucibleConformance)
+endif()
+
+if(BUILD_TESTING)
+    find_package(Catch2 3 CONFIG REQUIRED)
     add_executable(CrucibleTest
         src/tests/main.cpp
-        src/tests/conformance.cpp
+        $<TARGET_OBJECTS:CrucibleConformanceRunner>
         src/tests/backend/native_units.cpp
         src/tests/daemon/test_verdict_cache.cpp
         src/tests/cinnabar/ast.cpp
@@ -311,7 +330,6 @@ if(BUILD_TESTING)
         src/tests/semantic/navigation.cpp
         $<TARGET_OBJECTS:CrucibleCompiler>
     )
-    add_dependencies(CrucibleTest CrucibleTestCatalog)
     set_target_properties(CrucibleTest PROPERTIES OUTPUT_NAME crucible_test)
     crucible_configure_compiler(CrucibleTest)
     target_link_libraries(CrucibleTest PRIVATE Catch2::Catch2)

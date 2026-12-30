@@ -527,7 +527,7 @@ int run_conformance(int argc, char** argv) {
                     else timeout = static_cast<unsigned>(seconds);
                 }
             } else if (option == "--help") {
-                std::cout << "crucible_test --conformance [--test ID] [--suite PATH] [--list] [--check-only] [--reject-only] [--state-proofs] [--timeout SECONDS] [--jobs N]\n";
+                std::cout << "crucible_conformance (or crucible_test --conformance) [--test ID] [--suite PATH] [--list] [--check-only] [--reject-only] [--state-proofs] [--timeout SECONDS] [--jobs N]\n";
                 return 0;
             } else throw std::runtime_error("unknown conformance option: " + std::string(option));
         }
