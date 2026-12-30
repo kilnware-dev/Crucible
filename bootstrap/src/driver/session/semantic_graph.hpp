@@ -61,12 +61,28 @@ class SemanticGraph {
         return lhs.declaration == rhs.declaration && lhs.name == rhs.name &&
             lhs.declaration_span.file == rhs.declaration_span.file && lhs.body_span.file == rhs.body_span.file;
     }
-    static bool eligible_body(const Context& context, const frontend::SourceFileTable& sources, const Decl& fn) {
-        if (fn.kind != Decl::Kind::Ordinary || fn.owner_class || fn.has_receiver || fn.external ||
+    static bool eligible_body(const Context& context, const frontend::SourceFileTable& sources,
+        const Decl& fn, bool check_receivers) {
+        if (fn.kind != Decl::Kind::Ordinary || fn.external ||
             fn.deleted || fn.forward_declaration || fn.infer_results || fn.infer_failures ||
             fn.defaulted || fn.execution_phase == frontend::Token::Kind::kw_meta || !fn.specialization_arguments.empty() || !fn.requirements.empty() ||
             !fn.concept_references.empty() || !fn.body.kind ||
             !context.template_parameter_lists.at(fn.template_parameters.index()).parameters.empty()) return false;
+        if (fn.owner_class || fn.has_receiver) {
+            // Only the source-only lane currently uses this additional query
+            // shape. Require a concrete owner, a fixed const receiver, and
+            // no virtual/override or meta-inline specialization. The meta
+            // evaluator rejects member calls; receiver lowering re-observes
+            // the owner's class instance and exact dependencies on replay.
+            if (!check_receivers || !fn.owner_class || !fn.has_receiver || fn.receiver_mutable ||
+                fn.receiver_deduced || fn.virtual_member || fn.override_member || fn.meta_inline ||
+                fn.qualified_conversion || fn.implicit_constructor) return false;
+            const auto& owner = context.declarations.pool<frontend::ast::decl::Class>().at(fn.owner_class.index());
+            if (owner.incomplete || owner.specialization || !owner.specialization_arguments.empty() ||
+                !context.template_parameter_lists.at(owner.template_parameters.index()).parameters.empty() ||
+                owner.constraint.explicit_constraint || !owner.constraint.requirements.empty() ||
+                !owner.constraint.concept_references.empty()) return false;
+        }
         const auto& file = sources.get(fn.span.file);
         if (file.imported_library_source || file.interface_only || file.foreign_source || file.private_generated_source)
             return false;
@@ -98,10 +114,11 @@ class SemanticGraph {
         }
         return true;
     }
-    static std::vector<Body> bodies(const Context& context, const frontend::SourceFileTable& sources) {
+    static std::vector<Body> bodies(const Context& context, const frontend::SourceFileTable& sources,
+        bool check_receivers) {
         std::vector<Body> result;
         for (const auto& fn : context.declarations.pool<Decl>())
-            if (eligible_body(context, sources, fn)) result.push_back({fn.id.index(), fn.name, fn.span, fn.body.span});
+            if (eligible_body(context, sources, fn, check_receivers)) result.push_back({fn.id.index(), fn.name, fn.span, fn.body.span});
         return result;
     }
     static bool same_class(const Class& a, const Class& b,const Translation* translation) {
@@ -196,6 +213,20 @@ class SemanticGraph {
     inline static std::atomic<u64> generation_counter{};
     std::shared_ptr<const Snapshot> last;
     mutable std::string frontend_failure, semantic_failure;
+    bool check_receivers{};
+
+    // Match the source-location intrinsic's byte/UTF-8 column convention.
+    // The rebased source span must land on the same line and column, not
+    // merely have the same total byte length or an equal number of newlines.
+    static std::pair<usize, usize> source_coordinate(std::string_view text, usize offset) {
+        usize line=1,column=1;
+        for (usize index=0;index<std::min(offset,text.size());++index) {
+            const auto ch=static_cast<unsigned char>(text[index]);
+            if (ch=='\n') { ++line; column=1; }
+            else if ((ch&0xC0)!=0x80) ++column;
+        }
+        return {line,column};
+    }
 
     static bool unchanged(const DocumentSnapshot& a,const DocumentSnapshot& b) {
         return a.origin==b.origin && a.directory_extensions==b.directory_extensions &&
@@ -271,6 +302,8 @@ class SemanticGraph {
         return true;
     }
 public:
+    SemanticGraph() = default;
+    explicit SemanticGraph(bool source_check_receivers) : check_receivers(source_check_receivers) {}
     std::shared_ptr<IdentifierTable> identifiers() const { return last ? last->names : nullptr; }
     void clear() { last.reset(); }
     const std::string& frontend_rejection() const { return frontend_failure; }
@@ -314,7 +347,7 @@ public:
             return reject("logical native links changed");
         if (old.sources.size()!=sources.all().size()) return reject("source set changed");
         if (old.inputs.inputs.size()!=inputs.inputs.size()) return reject("captured input count changed: " + std::to_string(old.inputs.inputs.size()) + " -> " + std::to_string(inputs.inputs.size()));
-        auto current_bodies=bodies(context,sources);
+        auto current_bodies=bodies(context,sources,check_receivers);
         // Editable declaration identities may not change. Exact bytes outside
         // their body spans (compared between stable anchors)
         // certify all positive and negative overload/import/layout inputs.
@@ -365,8 +398,13 @@ public:
                 dirty.contains(fn.declaration.index.index())) continue;
             for (const auto& block:fn.blocks) for (const auto& op:block.instructions)
                 if ((op.kind==Function::Instruction::Kind::String || op.kind==Function::Instruction::Kind::Integer) &&
-                    op.boolean && translation.edits.contains(op.span.file))
-                    return reject("source-location constant requires fresh lowering after source edit");
+                    op.boolean && translation.edits.contains(op.span.file)) {
+                    auto rebased=op.span;
+                    if (!check_receivers || !translation.span(rebased) ||
+                        source_coordinate(old.sources.at(op.span.file.index()).contents,op.span.offset) !=
+                        source_coordinate(sources.get(op.span.file).contents,rebased.offset))
+                        return reject("source-location constant requires fresh lowering after source edit");
+                }
         }
         const bool shifted=std::any_of(translation.edits.begin(),translation.edits.end(),[](const auto& file) {
             return std::any_of(file.second.begin(),file.second.end(),[](const auto& edit) {
@@ -447,7 +485,7 @@ public:
         std::shared_ptr<const RetainedAST> ast = {}, Result* replay = nullptr, std::vector<NativeTest> tests = {},
         const core::ReclaimResident& reclaim = {}) {
         if (!state) return {};
-        auto editable=replay?std::move(replay->editable):bodies(context,sources);
+        auto editable=replay?std::move(replay->editable):bodies(context,sources,check_receivers);
         std::vector<Source> files;
         usize charge=0;
         for (const auto& file:sources.all()) {

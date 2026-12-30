@@ -845,3 +845,57 @@ TEST_CASE("A changed editor overlay invalidates a source receipt without a nativ
     REQUIRE(request(coordinator, {"source-check-result", "p"}).fields[0] == "3");
     REQUIRE(request(coordinator, {"source-check", "p"}).fields[0] == "0");
 }
+
+TEST_CASE("Source check can replay a concrete const nested harness body and guards source locations") {
+    Fixture fixture;
+    const auto text = [](std::string value) {
+        return std::string(R"(extern "intrinsic" fn source_location_line() -> usize;
+class assert_failure {}
+fn assert(bool condition, usize line = source_location_line()) ! assert_failure {
+    if (!condition) { raise assert_failure(); }
+}
+#["test"] class Outer {
+    i32 value;
+    fn Outer() : this.value = 40 {}
+    fn ~Outer() {}
+    #["test"] class Inner {
+        i32 value;
+        fn Inner(Outer& parent) : this.value = parent.value {}
+        fn ~Inner() {}
+        #["test"] fn amount(this) ! assert_failure { assert(this.value == )") + value + R"(); }
+        #["test"] fn sibling(this) ! assert_failure { assert(this.value > 0); }
+    }
+}
+fn main(i32 argc, char** argv) -> i32 { return 0; }
+)";
+    };
+    fixture.write("main.cb", text("40"));
+    Coordinator coordinator(nullptr, fixture.root);
+    request(coordinator, {"open-target", "p", "executable", fixture.path("main.cb"), "--tests", "true"});
+    const auto initial = request(coordinator, {"source-check", "p"});
+    INFO(initial.fields[3]); INFO(initial.fields[7]);
+    REQUIRE(initial.fields[0] == "0");
+    REQUIRE(initial.fields[7].find("semantic_cache_retained=yes") != std::string::npos);
+    // Unequal byte length in a concrete receiver body, but the other test's
+    // source_location call stays on exactly the same line and column.
+    fixture.write("main.cb", text("20 + 20"));
+    const auto edited = request(coordinator, {"source-check", "p"});
+    INFO(edited.fields[3]); INFO(edited.fields[7]);
+    REQUIRE(edited.fields[0] == "0");
+    REQUIRE(edited.fields[7].find("semantic_bodies_rebuilt=1 semantic_replay_fallbacks=0") != std::string::npos);
+    REQUIRE(edited.fields[7].find("intermediate passes: 0") != std::string::npos);
+    REQUIRE(edited.fields[7].find("backend passes: 0") != std::string::npos);
+    // A shifted sibling source location must force fresh lowering; do not
+    // use source-position values merely because declarations are unchanged.
+    fixture.write("main.cb", text("20 +\n 20"));
+    const auto shifted = request(coordinator, {"source-check", "p"});
+    INFO(shifted.fields[3]); INFO(shifted.fields[7]);
+    REQUIRE(shifted.fields[0] == "0");
+    REQUIRE(shifted.fields[7].find("intermediate passes: 1") != std::string::npos);
+    REQUIRE(shifted.fields[7].find("source-location constant requires fresh lowering after source edit") != std::string::npos);
+    fixture.write("main.cb", text("missing"));
+    const auto invalid = request(coordinator, {"source-check", "p"});
+    REQUIRE(invalid.fields[0] == "1");
+    REQUIRE(invalid.fields[3].find("missing") != std::string::npos);
+    REQUIRE(invalid.fields[5].empty());
+}
