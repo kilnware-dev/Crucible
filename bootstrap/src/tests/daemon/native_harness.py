@@ -44,7 +44,7 @@ with tempfile.TemporaryDirectory(prefix='native-harness-') as directory:
     assert 'FAIL shared::first fails:' in failed.stdout and 'PASS shared::still runs' in failed.stdout, failed.stdout
     assert failed.stdout.count('shared setup') == failed.stdout.count('shared teardown') == 1, failed.stdout
     for target, diagnostic in [('missing_destructor', 'requires an explicit destructor'),
-                               ('missing_parent_constructor', 'constructor accepting enclosing& or mut enclosing&'),
+                               ('missing_parent_constructor', 'constructor accepting a const enclosing reference'),
                                ('invalid_name', 'expects a nonempty name string or null')]:
         rejected = build(target)
         assert 'Build failed' in rejected.stdout and diagnostic in rejected.stdout, rejected.stdout
@@ -68,7 +68,7 @@ class A {
     #["test": "B"]
     class B {
         i32 value;
-        fn B(mut A& a) : this.value = a.value {}
+        fn B(A& a) : this.value = a.value {}
         fn ~B() {}
         #["test"] fn check(this) ! bool { if (this.value != 10) { raise true; } }
     }
@@ -116,29 +116,35 @@ targets:
             assert not binary.exists(), name
         print('PASS', name)
 
+    # Const harness access preserves ordinary local mutability. A mutable
+    # pointee reachable through a const reference still participates in the
+    # original state-restoration and lifetime proof obligations.
     simple = """#["test": "A"]
 class A {
     i32 value;
     mut i32* pointer;
-    fn A() : this.value = 10, this.pointer = nullptr {}
+    fn A() : this.value = 10, this.pointer = nullptr { this.pointer = &this.value; }
     fn ~A() {}
-    #["test"] fn check(mut this) {
-        this.value = 11;
-        this.value = 10;
+    #["test"] fn check(this) {
+        *this.pointer = 11;
+        *this.pointer = 10;
+        mut i32 local = this.value;
+        local = 12;
     }
 }
 fn main(i32 argc, char** argv) -> i32 { return 0; }
 """
-    prove_case('restores_exact_value', simple)
-    prove_case('changes_shared_value',simple.replace('this.value = 10;','this.value = 12;'),
+    prove_case('restores_exact_pointee_value', simple)
+    prove_case('changes_shared_pointee_value',simple.replace('*this.pointer = 10;', '*this.pointer = 12;'),
                'restores its incoming observable state')
-    prove_case('invalid_private_test',simple.replace('this.value = 11;','*this.pointer = 11;'),
+    null_pointer = simple.replace(' { this.pointer = &this.value; }',' {}')
+    prove_case('invalid_private_test',null_pointer,'null')
+    prove_case('invalid_private_teardown',null_pointer.replace(
+               '*this.pointer = 11;', 'mut i32 independent = 11;').replace(
+               '*this.pointer = 10;', '').replace('fn ~A() {}','fn ~A() { *this.pointer = 11; }'),
                'null')
-    prove_case('invalid_private_teardown',simple.replace('fn ~A() {}','fn ~A() { *this.pointer = 11; }'),
-               'null')
-    failed_setup = simple.replace('fn A() : this.value = 10, this.pointer = nullptr {}',
+    failed_setup = simple.replace('fn A() : this.value = 10, this.pointer = nullptr { this.pointer = &this.value; }',
                                   'fn A() ! bool { raise true; }').replace('fn ~A() {}','fn ~A() { *this.pointer = 11; }')
-    failed_setup = failed_setup.replace('this.value = 11;', '*this.pointer = 11;')
     prove_case('failed_setup_skips_body_and_teardown',failed_setup,native_status=1)
     owned_resource = """#["state.operation": "acquire"]
 #["state.family": "heap"]
@@ -166,28 +172,47 @@ fn main(i32 argc, char** argv) -> i32 { return 0; }
     prove_case('borrowed_resource_release',owned_resource,'ended a pre-existing object')
 
     nesting = (proof_root / 'main.cb').read_text()
-    prove_case('nested_setup_changes_parent',nesting.replace('this.value = a.value {}',
-               'this.value = a.value { a.value = 12; }'),'restores its incoming observable state')
-    prove_case('failed_nested_setup_changes_parent',nesting.replace(
-               'fn B(mut A& a) : this.value = a.value {}',
-               'fn B(mut A& a) ! bool { a.value = 12; raise true; }'),
+    nesting = nesting.replace('i32 value;\n    fn A() : this.value = 10 {}',
+                              'i32 value;\n    mut i32* pointer;\n    fn A() : this.value = 10, this.pointer = nullptr { this.pointer = &this.value; }')
+    prove_case('nested_setup_changes_parent_pointee',nesting.replace('this.value = a.value {}',
+               'this.value = a.value { *a.pointer = 12; }'),'restores its incoming observable state')
+    prove_case('failed_nested_setup_changes_parent_pointee',nesting.replace(
+               'fn B(A& a) : this.value = a.value {}',
+               'fn B(A& a) ! bool { *a.pointer = 12; raise true; }'),
                'restores its incoming observable state')
     restored_nesting = nesting.replace(
-        'fn B(mut A& a) : this.value = a.value {}\n        fn ~B() {}',
-        'mut A* owner;\n        fn B(mut A& a) : this.value = a.value, this.owner = &a { a.value = 12; }\n'
-        '        fn ~B() { this.owner->value = 10; }')
+        'fn B(A& a) : this.value = a.value {}\n        fn ~B() {}',
+        'mut i32* owner;\n        fn B(A& a) : this.value = a.value, this.owner = a.pointer { *a.pointer = 12; }\n'
+        '        fn ~B() { *this.owner = 10; }')
     prove_case('nested_setup_restores_parent_on_teardown',restored_nesting)
     prove_case('failed_nested_setup_preserves_parent',nesting.replace(
-               'fn B(mut A& a) : this.value = a.value {}', 'fn B(mut A& a) ! bool { raise true; }'),
+               'fn B(A& a) : this.value = a.value {}', 'fn B(A& a) ! bool { raise true; }'),
                native_status=1)
+    prove_case('readonly_nested_parent',nesting)
+    # The runner always supplies a const parent. An unrelated mutable
+    # overload remains an ordinary constructor but is never selected by it.
+    overloaded = nesting.replace('fn B(A& a) : this.value = a.value {}',
+                                  'fn B(A& a) : this.value = a.value {}\n        fn B(mut A& a) : this.value = 99 { a.value = 12; }')
+    prove_case('const_parent_overload_selected',overloaded)
 
-    prove_case('readonly_nested_parent',nesting.replace('fn B(mut A& a)','fn B(A& a)'))
-    ambiguous = nesting.replace('fn B(mut A& a) : this.value = a.value {}',
-                               'fn B(mut A& a) : this.value = a.value {}\n        fn B(A& a) : this.value = a.value {}')
-    case = root / 'ambiguous_parent_reference'
-    case.mkdir()
-    (case / 'main.cb').write_text(ambiguous)
-    (case / 'cinnabar.yaml').write_text((proof_root / 'cinnabar.yaml').read_text())
-    result=run([str(compiler),'--batch','build',str(case/'cinnabar.yaml'),'app'],cwd=case)
-    assert 'test harness constructor is ambiguous' in result.stdout, result.stdout
-    print('PASS ambiguous_parent_reference')
+    def reject_const_violation(name, source, diagnostic):
+        for proofs in ('true', 'false'):
+            case = root / (name + '-' + proofs)
+            case.mkdir()
+            (case / 'main.cb').write_text(source)
+            (case / 'cinnabar.yaml').write_text((proof_root / 'cinnabar.yaml').read_text().replace('proofs: true', 'proofs: ' + proofs))
+            binary = case / '.build/checks' / ('app.exe' if sys.platform == 'win32' else 'app')
+            for operation in ('check', 'build'):
+                result = run([str(compiler), '--batch', operation, str(case/'cinnabar.yaml'),'app'],cwd=case)
+                assert result.returncode != 0 and diagnostic in result.stdout, (name,proofs,operation,result.stdout)
+                assert not binary.exists(), name
+        print('PASS', name)
+
+    reject_const_violation('mutable_test_receiver', simple.replace('fn check(this)', 'fn check(mut this)'),
+                           'test harness receiver must be const')
+    reject_const_violation('mutable_enclosing_receiver',nesting.replace('fn B(A& a)', 'fn B(mut A& a)'),
+                           'constructor accepting a const enclosing reference')
+    reject_const_violation('direct_test_field_write',simple.replace('*this.pointer = 11;', 'this.value = 11;'),
+                           'immutable')
+    reject_const_violation('direct_enclosing_field_write',nesting.replace('this.value = a.value {}',
+                           'this.value = a.value { a.value = 12; }'), 'immutable')

@@ -67,10 +67,10 @@ with tempfile.TemporaryDirectory(prefix="crucible-test-diagnostic-proof-") as te
     #[ "test" ] fn success(this) ! assert_failure {
         assert(this.value == 10);
     }
-    #[ "test" ] fn handled(mut this) {
-        this.value = 11;
+    #[ "test" ] fn handled(this) {
+        mut i32 value = this.value + 1;
         assert(false) ?? { case assert_failure: yield; };
-        this.value = 10;
+        value = this.value;
     }
     #[ "test" ] fn propagated(this) ! assert_failure {
         assert(false);
