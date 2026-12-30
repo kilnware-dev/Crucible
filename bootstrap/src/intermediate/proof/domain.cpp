@@ -115,13 +115,13 @@ void Engine::access(State& state, const Value& pointer, Type type, bool write, S
         for (const auto killed : region.possible_releases) {
             if (state.disjoint.contains(pair(killed, pointer.address.region))) continue;
             state.require("distinct allocation identities: " + describe_region(state, killed) + " and " +
-                describe_region(state, pointer.address.region));
+                describe_region(state, pointer.address.region),span);
             state.disjoint.insert(pair(killed, pointer.address.region));
         }
         auto range_description=infer_symbolic ? " byte at symbolic offset #" + std::to_string(pointer.address.offset_symbol) :
             " bytes [" + std::to_string(offset.low) + ", " + std::to_string(*end) + ")";
         state.require(describe_region(state, pointer.address.region) +
-            " requires live " + (write ? "writable" : "readable and initialized") + range_description);
+            " requires live " + (write ? "writable" : "readable and initialized") + range_description,span);
         region.alive = Liveness::Live;
         region.nullness = Nullness::NonNull;
         return;

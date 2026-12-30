@@ -9,6 +9,8 @@ namespace intermediate::proof {
 class Failure : public std::exception {
 public:
     core::Error error;
+    struct CallOrigin { Function::ID callee; SourceSpan call; };
+    std::vector<CallOrigin> calls;
     explicit Failure(core::Error value) : error(std::move(value)) {}
 };
 
@@ -50,6 +52,7 @@ public:
 
 private:
     [[noreturn]] void fail(SourceSpan span, std::string message) const;
+    [[noreturn]] void undestroyed(SourceSpan exit, const State&, Id region, std::string message) const;
     void budget(SourceSpan span);
     K builtin(Type type) const;
     std::optional<i64> size(Type type) const;
@@ -81,7 +84,7 @@ private:
     std::optional<bool> compare(const State&, K, const Value&, const Value&) const;
     bool covered(const State&, const Region&, const Address&, i64 width) const;
     void lifetime_transition(State&, const Frame&, const Function::LifetimeTransition&);
-    std::vector<Outcome> opaque_call(const Function&, State, const std::vector<Value>&, SourceSpan);
+    std::vector<Outcome> opaque_call(const Function&, State, const std::vector<Value>&, Id caller_frame, SourceSpan);
     void invalidate(State&, Id, SourceSpan);
     void release(State&, const Primitive&, const std::vector<Value>&, SourceSpan);
 };

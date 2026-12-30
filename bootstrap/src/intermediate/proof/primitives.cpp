@@ -144,13 +144,13 @@ void Engine::release(State& state, const Primitive& primitive, const std::vector
         if (!region.family.empty() && region.family != primitive.family)
             fail(span, "incompatible resource release contract for parameter");
         region.family = primitive.family;
-        state.require(describe_region(state,pointer.address.region) + " requires ownership of live " + primitive.family);
+        state.require(describe_region(state,pointer.address.region) + " requires ownership of live " + primitive.family,span);
         if (primitive.extent_parameter) state.require(describe_region(state,pointer.address.region) +
-            " requires exact release extent supplied by argument " + std::to_string(*primitive.extent_parameter + 1));
+            " requires exact release extent supplied by argument " + std::to_string(*primitive.extent_parameter + 1),span);
         for (const auto id : region.possible_releases)
             if (!state.disjoint.contains(pair(id,pointer.address.region))) {
                 state.require("distinct allocation identities: " + describe_region(state,id) + " and " +
-                    describe_region(state,pointer.address.region));
+                    describe_region(state,pointer.address.region),span);
                 state.disjoint.insert(pair(id,pointer.address.region));
             }
     } else {
@@ -165,13 +165,15 @@ void Engine::release(State& state, const Primitive& primitive, const std::vector
                 fail(span, "release length does not prove the entire original mapped region");
         }
     }
+    if (region.declared_bytes || !region.objects.empty())
+        fail(span,"destroy all placement-constructed objects and discard byte lifetimes before releasing storage");
     invalidate(state,pointer.address.region,span);
 }
 
 std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, const std::vector<Value>& args,
     Id caller_frame, SourceSpan span) {
     const auto at = primitives.find(fn.id.index());
-    if (at == primitives.end()) return opaque_call(fn,std::move(state),args,span);
+    if (at == primitives.end()) return opaque_call(fn,std::move(state),args,caller_frame,span);
     const auto& p = at->second;
     if (p.kind==Primitive::Kind::Terminate) {
         state.effects.push_back("explicit process termination");
@@ -230,6 +232,7 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
     if (p.failure == Primitive::FailureKind::None) return {{std::move(released), {}}};
     // The failed path inherits preconditions, not destruction effects.
     state.requirements = released.requirements;
+    state.requirement_origins = released.requirement_origins;
     state.assumptions.push_back(p.family + " release failed");
     Value failed; failed.type = fn.return_type;
     // The trusted nonzero contract does not promise one specific error code.

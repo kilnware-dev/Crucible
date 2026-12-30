@@ -34,6 +34,20 @@ The count and pointer are captured from their existing symbolic values. A
 corresponding `discard $bytes[index]` counted loop ends the complete range.
 The example passes the count to its release wrapper explicitly.
 
+Constructed byte lifetimes carry destruction obligations. A return of the
+base storage can transfer that obligation to the caller; a normal scope exit
+that still owns a constructed lifetime is rejected. Ending a typed overlay
+is required before discarding its providing bytes, and those bytes must be
+discarded before a known release. Opaque native calls do not silently
+discharge the obligation. This is a check of constructed-object lifetimes,
+not proof that an opaque physical allocator actually released external
+storage. At normal program return no constructed lifetime may remain.
+
+Inferred proof requirements retain their operation source location. When a
+callee is independently verified under a requirement but a concrete caller
+fails it, the error is located at the call and the originating operation is
+a secondary label. Internal proof failures remain at their original site.
+
 The proof profile supports symbolic byte indexes whose condition proves
 `index < size`, inferred byte access requirements across local functions,
 initialization of the same symbolic byte, typed scalar placement on a

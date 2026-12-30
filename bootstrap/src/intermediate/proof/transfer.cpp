@@ -189,7 +189,7 @@ Value Engine::binary(State& state, const I& ins, const Value& a, const Value& b)
         kind==K::kw_i64 || kind==K::kw_i128 || kind==K::kw_ptrdiff;
     const auto obligation = [&](std::string message) {
         if (!state.infer_requirements) fail(ins.span,std::move(message));
-        state.require(std::move(message) + " at byte " + std::to_string(ins.span.offset));
+        state.require(std::move(message) + " at byte " + std::to_string(ins.span.offset),ins.span);
     };
     auto candidate = Interval{};
     if (ins.operation == K::punc_plus && x.bounded() && y.bounded()) {
@@ -266,7 +266,7 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
         pointer.address.offset.low == 0 && !pointer.address.offset_symbol && !pointer.address.sum_member) {
         const auto& region = state.regions.at(pointer.address.region);
         if (region.kind == RegionKind::Parameter && !region.declared_bytes && state.infer_requirements && region.parameter) {
-            state.require(describe_region(state,pointer.address.region) + " requires live storage at symbolic byte offset #" + std::to_string(index.symbol));
+            state.require(describe_region(state,pointer.address.region) + " requires live storage at symbolic byte offset #" + std::to_string(index.symbol),ins.span);
             auto value=pointer; value.type=ins.type; value.address.offset=range; value.address.offset_symbol=index.symbol;
             return state.remember(value);
         }
@@ -292,7 +292,7 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
     if (region.kind == RegionKind::Parameter) {
         if (!state.infer_requirements) fail(ins.span,"caller has not established pointer offset provenance");
         state.require(describe_region(state,pointer.address.region) +
-            " requires a live region extending through offset " + std::to_string(*high));
+            " requires a live region extending through offset " + std::to_string(*high),ins.span);
         region.alive=Liveness::Live;region.nullness=Nullness::NonNull;
     }
     auto value = pointer;
