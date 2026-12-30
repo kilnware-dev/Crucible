@@ -172,3 +172,11 @@ fn main(i32 argc, char** argv) -> i32 { return 0; }
                'fn B(mut A& a) : this.value = a.value {}',
                'fn B(mut A& a) ! bool { a.value = 12; raise true; }'),
                'restores its incoming observable state')
+    restored_nesting = nesting.replace(
+        'fn B(mut A& a) : this.value = a.value {}\n        fn ~B() {}',
+        'mut A* owner;\n        fn B(mut A& a) : this.value = a.value, this.owner = &a { a.value = 12; }\n'
+        '        fn ~B() { this.owner->value = 10; }')
+    prove_case('nested_setup_restores_parent_on_teardown',restored_nesting)
+    prove_case('failed_nested_setup_preserves_parent',nesting.replace(
+               'fn B(mut A& a) : this.value = a.value {}', 'fn B(mut A& a) ! bool { raise true; }'),
+               native_status=1)
