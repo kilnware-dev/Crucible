@@ -60,6 +60,12 @@ Engine::Json Engine::value_fact(const State& state, const Value& value) const {
         fact["ownerFrame"]=region.owner_frame;
         fact["nullness"]=region.nullness==Nullness::Null?"null":region.nullness==Nullness::NonNull?"non_null":"unproved";
         if (region.parameter) fact["parameter"]=*region.parameter+1;
+    } else if (value.record_elements) {
+        fact["kind"]="record";fact["fields"]=Json::array();
+        for (const auto& [index,member]:*value.record_elements) {
+            auto field=value_fact(state,member);field["index"]=index;
+            fact["fields"].push_back(std::move(field));
+        }
     } else if (value.function) { fact["kind"]="function";fact["target"]=value.function.index()+1; }
     else if (value.alternative) {
         fact["kind"]="result"; fact["alternative"]=*value.alternative;
@@ -119,7 +125,16 @@ void Engine::leave_frame(State& state, Id frame, Id caller, const Value& result,
             // A live pointer stored in an enclosing object's field transports
             // the destruction debt to its owner; merely storing into a local
             // about to die cannot discharge it.
-            bool transfer=denotes_base(*transferred);
+            const auto returned_region=[&](auto&& self,const Value& value)->bool {
+                if (denotes_base(value)) return true;
+                if (value.payload && self(self,*value.payload)) return true;
+                if (value.record_elements) for (const auto& [index,member]:*value.record_elements)
+                    if (self(self,member)) return true;
+                if (value.array_elements) for (const auto& [index,element]:*value.array_elements)
+                    if (self(self,element)) return true;
+                return false;
+            };
+            bool transfer=returned_region(returned_region,*transferred);
             if (!transfer && caller) for (const auto& [other_id,other]:state.regions) {
                 if (other.kind!=RegionKind::Stack || other.owner_frame==frame ||
                     other.alive!=Liveness::Live || !other.parent) continue;

@@ -59,6 +59,7 @@ private:
     Interval numeric_type_range(Type type) const;
     bool scalar(Type type) const;
     bool record(Type type) const;
+    Value field_address(State&, const Value&, Type, usize, SourceSpan);
     bool contextual(const Function&) const;
     void end_stack(State&,Id);
     std::set<usize> contextual_calls;

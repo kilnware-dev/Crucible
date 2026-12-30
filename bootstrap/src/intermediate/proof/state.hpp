@@ -49,6 +49,7 @@ struct Value {
     std::optional<usize> alternative;
     std::shared_ptr<Value> payload;
     std::shared_ptr<std::map<i64,Value>> array_elements;
+    std::shared_ptr<std::map<usize,Value>> record_elements;
     bool array_initialized{};
     // A comparison refers to symbolic values by ID. Its condition can
     // refine an originating parameter without inserting a runtime check.

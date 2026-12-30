@@ -219,3 +219,11 @@ through an ordinary reference/pointer cannot acquire responsibility for an
 already-owned local, as specified by direct-relocation-responsibility.
 Diagnostics for unsupported lifetime operations and explicit endpoints use
 the actual source operation span instead of the entire containing function.
+
+Ordinary record state now includes nested class fields and non-virtual
+base subobjects. A record value carries an initialized snapshot of its
+constituent values and provenance, and a store writes that snapshot into a
+distinct object. These semantic identities do not depend on ABI padding.
+The concrete executable call verifier also instantiates ordinary by-value
+record arguments. Class/array combinations, general moves, virtual dispatch,
+and exported aggregate contracts remain separate coverage work.

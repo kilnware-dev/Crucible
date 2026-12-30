@@ -147,3 +147,23 @@ verify("two_references_after_owner_destruction",source.replace("  u08& first = b
 verify("two_mutable_reference_aliases",source.replace("  u08& first = bytes[0];",
     "  mut u08& first = @bytes[0];\n  mut u08& second = @bytes[0];\n  second = (u08)11;")
     .replace("return (i32)first + (i32)bytes[1] - 16;","return (i32)first + (i32)second - 22;"))
+
+# The nested record graph is distinct for every object and copy.
+nested="""class inner {
+  i32 value;
+};
+class outer {
+  inner member;
+};
+fn main(i32 argc, char** argv) -> i32 {
+  outer first;
+  first.member.value = 7;
+  outer second(first);
+  i32& reference = first.member.value;
+  second.member.value = 9;
+  return reference + second.member.value - 16;
+}
+"""
+verify("nested_record_copy",nested)
+verify("nested_record_lifetime",nested.replace("return reference + second.member.value - 16;",
+    "discard $first;\n  return reference + second.member.value - 16;"),"invalidated lifetime")
