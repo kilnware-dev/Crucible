@@ -1659,7 +1659,15 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
         const bool test_contextual=test_entry && diagnostic_dependent.contains(fn.id.index()) &&
             !fn.native_extern && fn.function_abi.empty() && fn.native_symbol.empty() &&
             !fn.program_lifetime_helper && (executable || !fn.exported);
-        const bool local_contextual=executable && !fn.native_extern && fn.function_abi.empty() &&
+        // Directory-source provider methods are privatized by the consuming
+        // library: their real calls, not arbitrary receiver roots, establish
+        // context. Keep exports, native/address-taken entries and callback
+        // parameters subject to the independent entry rules.
+        const bool private_provider_method=library && !fn.exported && !fn.inline_imported &&
+            !fn.program_lifetime_helper && !fn.anonymous_lambda && contextual(fn) &&
+            sources.contains(fn.span.file) && !sources.get(fn.span.file).imported_library_source &&
+            sources.is_source_library(sources.get(fn.span.file).library_owner);
+        const bool local_contextual=(executable || private_provider_method) && !fn.native_extern && fn.function_abi.empty() &&
             fn.native_symbol.empty() && (contextual(fn) ||
                                          (!fn.exported && global_dependent.contains(fn.id.index())));
         return fn.id != test_entry && (test_contextual || local_contextual) &&

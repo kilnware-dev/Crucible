@@ -167,3 +167,59 @@ for name, source, failure in cases:
             assert result.returncode != 0 and "CAT1010" in output and failure in output, (name, output)
             assert not binary.exists(), name
         print(name, "PASS", flush=True)
+
+# Directory-provider implementations are private in a consuming static
+# artifact. Their actual callers establish receiver state, while a genuine
+# exported or address-taken boundary still needs independent verification.
+provider_manifest = manifest.replace("type: executable", "type: static").replace("targets:", "providers:\n  - type: directory\n    path: providers\ntargets:")
+provider = '''import <std::optional>;
+export fn read(std::optional<i32>& slot) -> bool { return slot.has_value(); }
+'''
+static_good = '''import <std::optional>;
+import <helper>;
+export fn answer() -> i32 {
+    std::optional<i32> slot;
+    @slot.set(7);
+    if (!read(slot)) { return 1; }
+    @slot.reset();
+    if (read(slot)) { return 2; }
+    return 0;
+}
+'''
+static_bad = static_good.replace("@slot.reset();", "i32 fallback = 0; i32& old = slot.value_or(fallback); @slot.reset();")\
+    .replace("return 0;", "return old - 7;")
+static_export = '''import <std::optional>;
+import <helper>;
+export fn inspect(std::optional<i32>& slot) -> bool { return read(slot); }
+'''
+static_address = '''import <std::optional>;
+import <helper>;
+using callback = (fn(std::optional<i32>&) -> bool)*;
+export fn answer() -> i32 { callback fnptr = &read; return 0; }
+'''
+for name, source, failure in (
+    ("private_provider_call_context", static_good, None),
+    ("private_provider_call_rejects_stale_payload", static_bad, "invalidated lifetime"),
+    ("exported_unknown_receiver", static_export, "live object"),
+    ("address_taken_provider_receiver", static_address, "live object"),
+):
+    with tempfile.TemporaryDirectory(prefix="static-tagged-union-state-" + name) as folder:
+        project = pathlib.Path(folder)
+        helper = project / "providers/helper"
+        helper.mkdir(parents=True)
+        (helper / "main.cb").write_text('include <std>; include "api.cb"; module helper { import "api.cb"; }')
+        (helper / "api.cb").write_text(provider)
+        (project / "main.cb").write_text('include <std>; include <helper>; include "api.cb"; module app { import "api.cb"; }')
+        (project / "api.cb").write_text(source)
+        config = project / "cinnabar.yaml"
+        config.write_text(provider_manifest)
+        result = subprocess.run([str(compiler), "--batch", "build", str(config), "app"],
+            capture_output=True, text=True, timeout=60)
+        interface = project / ".build/proof/app.cbi"
+        output = result.stdout + result.stderr
+        if failure is None:
+            assert result.returncode == 0 and interface.exists(), (name, output)
+        else:
+            assert result.returncode != 0 and "CAT1010" in output and failure in output, (name, output)
+            assert not interface.exists(), name
+        print(name, "PASS", flush=True)
