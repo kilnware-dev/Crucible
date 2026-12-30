@@ -611,6 +611,45 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     if (temporary.storage_ended) continue;
                 }
                 auto address = lookup(frame,event.address);
+                if (event.kind==End::SumPayloadRelinquish) {
+                    const auto& designation=address.address;
+                    if (designation.kind!=AddressKind::Region || !designation.sum_member || !*designation.sum_member ||
+                        designation.offset_symbol || !designation.offset.exact() || designation.offset.low!=0)
+                        fail(span,"relocation requires the active owned tagged-union payload");
+                    const auto owner=designation.region;
+                    thread_access(state,owner,true,span,true);
+                    auto& parent=state.regions.at(owner);
+                    const auto* sum_type=program.find(parent.object_type.class_type);
+                    if (parent.kind!=RegionKind::Stack || parent.parent || parent.owner_frame!=frame.id ||
+                        parent.alive!=Liveness::Live || parent.read_only || parent.sum_generation!=designation.sum_generation ||
+                        !parent.cells.contains(0) || !sum_type || !sum_type->result_type || sum_type->failure_transport)
+                        fail(span,"relocation requires the active payload of a live responsibility-bearing tagged union");
+                    const auto& sum=parent.cells.at(0).value;
+                    if (!sum.alternative || *sum.alternative+1!=*designation.sum_member || !sum.payload ||
+                        !address.type.pointer_depth || parent.fields.contains(*designation.sum_member))
+                        fail(span,"tagged-union payload is inactive or already relocated");
+                    auto type=address.type;type.remove_pointers();type.reference_access=0;
+                    const auto width=size(type);
+                    const auto* cls=program.find(type.class_type);
+                    const bool simple=scalar(type) || (record(type) && cls &&
+                        std::all_of(cls->fields.begin(),cls->fields.end(),[&](const auto& field){return scalar(field.type);}));
+                    if (!width || !simple || !same_object_type(sum.payload->type,type))
+                        fail(span,"tagged-union payload relocation needs a supported complete value");
+                    const auto id=state.fresh();
+                    Region payload;payload.kind=RegionKind::Stack;payload.alive=Liveness::Live;payload.nullness=Nullness::NonNull;
+                    payload.parent=owner;payload.owner_frame=frame.id;payload.object_type=type;
+                    payload.extent=Interval::constant(*width);payload.alignment=native_alignment(type);
+                    state.regions.emplace(id,std::move(payload));
+                    parent.fields.emplace(*designation.sum_member,id);
+                    address.address={AddressKind::Region,id,{0,0}};
+                    store(state,address,*sum.payload,type,span);
+                    if (!state.pending_relinquish.emplace(id,frame.id).second) fail(span,"payload relocation was already started");
+                    // Only the compiler's relocation operand gets this
+                    // field-wise identity. Older aliases retain their tagged
+                    // member generation and are invalidated at completion.
+                    assign(frame,event.address,state.remember(std::move(address)));
+                    continue;
+                }
                 if (address.type.pointer_depth) {auto type=address.type;type.remove_pointers();type.reference_access=0;
                     address=resolve_designation(state,address,type);}
                 if (address.address.kind != AddressKind::Region || address.address.offset_symbol ||
@@ -619,6 +658,22 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 auto& region = state.regions.at(address.address.region);
                 const auto id=address.address.region;
                 thread_access(state,id,true,span,true);
+                if (event.kind==End::SumPayloadEnd) {
+                    if (!region.parent || region.alive!=Liveness::Live || region.owner_frame!=frame.id ||
+                        region.declared_bytes || !region.objects.empty() || !state.pending_relinquish.contains(id) ||
+                        state.pending_relinquish.at(id)!=frame.id)
+                        fail(span,"tagged-union payload relocation has no matching live responsibility");
+                    auto& parent=state.regions.at(region.parent);
+                    const auto* sum_type=program.find(parent.object_type.class_type);
+                    if (parent.alive!=Liveness::Live || !parent.cells.contains(0) || !sum_type || !sum_type->result_type ||
+                        sum_type->failure_transport || std::none_of(parent.fields.begin(),parent.fields.end(),[&](const auto& slot){return slot.second==id;}))
+                        fail(span,"relocated payload no longer belongs to its active tagged union");
+                    state.pending_relinquish.erase(id);
+                    region.explicit_end_origin=span;end_stack(state,id,span);
+                    ++parent.sum_generation;parent.cells.clear();
+                    state.effects.push_back("relocate active tagged-union payload and end its old lifetime");
+                    continue;
+                }
                 if (event.kind==End::CheckDestroy) {
                     if (region.alive!=Liveness::Live || region.discarded_range)
                         fail(span,region.parent?"ordinary destruction would destroy an unoccupied member; reconstruct or abandon the enclosing object":"destruction requires a live occupied object");

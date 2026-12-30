@@ -109,11 +109,14 @@ core::Result<Value::ID> ast_lowerer::lower_unary_expression(FunctionBuild& build
             load.kind = Function::Instruction::Kind::Load; load.result = value;
             load.type = source->type; load.span = expression.span; load.arguments = {source->address};
             append_instruction(build, std::move(load));
-            if (program.state_proofs)
+            if (program.state_proofs) {
+                using End=Function::LifetimeEnd::Kind;
+                auto ending=unary.operand.kind==context.expressions.kind<frontend::ast::expr::MemberAccess>()?End::MemberEnd:End::Discard;
+                for (const auto& event:build.function.lifetime_ends)
+                    if (event.address==source->address && event.kind==End::SumPayloadRelinquish) ending=End::SumPayloadEnd;
                 build.function.lifetime_ends.push_back({build.current_block,
-                    build.function.blocks.at(build.current_block.index()).instructions.size(),source->address,
-                    expression.span,unary.operand.kind==context.expressions.kind<frontend::ast::expr::MemberAccess>()?
-                        Function::LifetimeEnd::Kind::MemberEnd:Function::LifetimeEnd::Kind::Discard});
+                    build.function.blocks.at(build.current_block.index()).instructions.size(),source->address,expression.span,ending});
+            }
             return value;
         }
         const auto destination = allocate_construction_storage(build, source->type, expression.span, true);

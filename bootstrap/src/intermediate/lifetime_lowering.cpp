@@ -149,17 +149,45 @@ core::Result<LValue> ast_lowerer::relocate_location(FunctionBuild& build, fronte
         return std::unexpected(core::Error {core::ErrorCode::SemanticError, operand.span, "cannot relocate an immutable subobject"});
     exclude_debug_binding(build, location->address);
     if (program.state_proofs && consuming_call) {
-        bool direct=false;
+        using End=Function::LifetimeEnd::Kind;
+        auto event=operand.kind==context.expressions.kind<frontend::ast::expr::MemberAccess>()?End::MemberRelinquish:End::Unsupported;
         if (operand.kind==context.expressions.kind<frontend::ast::expr::Reference>()) {
             const auto name=context.expressions.get<frontend::ast::expr::Reference>(operand).name;
-            if (const auto* local=lookup_local(build.scopes,build.lookup_scope_floor,name,LocalLookupMode::addressable))
-                direct=!local->borrowed && !local->temporary_union_owner;
+            if (const auto* local=lookup_local(build.scopes,build.lookup_scope_floor,name,LocalLookupMode::addressable)) {
+                if (!local->borrowed && !local->temporary_union_owner) event=End::DirectRelinquish;
+                // A dispatch binding can designate its branch's anonymous
+                // owner. Relocating it transfers that real responsibility,
+                // unlike an arbitrary borrowed reference.
+                if (local->temporary_union_owner) for (auto scope=build.scopes.rbegin();scope!=build.scopes.rend();++scope)
+                    for (const auto& owner:*scope) {
+                        if (owner.address!=local->temporary_union_owner || owner.borrowed || owner.relocated) continue;
+                        if (owner.address==location->address && owner.type==location->type) {
+                            event=End::DirectRelinquish;
+                            continue;
+                        }
+                        const auto* sum=program.find(owner.type.class_type);
+                        if (!sum || !sum->result_type || sum->failure_transport || owner.type.pointer_depth) continue;
+                        const auto trivial=[&](Type type) {
+                            const auto k=builtin_kind(type);
+                            return !type.reference_access && (type.pointer_depth || (k!=frontend::Token::Kind::none && k!=frontend::Token::Kind::kw_void));
+                        };
+                        const auto* cls=program.find(location->type.class_type);
+                        bool supported=trivial(location->type);
+                        if (!supported && cls && !cls->untagged_union && !cls->result_type && !cls->array_element.class_type && cls->virtual_slots.empty() &&
+                            std::all_of(cls->fields.begin(),cls->fields.end(),[&](const auto& field){return trivial(field.type);})) {
+                            auto selected=move_constructor(location->type,operand.span);
+                            if (!selected) return std::unexpected(selected.error());
+                            supported=!*selected || function(*selected).defaulted;
+                        }
+                        // Arbitrary user-defined moves or nested object
+                        // effects need a full active-payload proof, not a
+                        // fabricated independent storage identity.
+                        if (supported) event=End::SumPayloadRelinquish;
+                    }
+            }
         }
         build.function.lifetime_ends.push_back({build.current_block,
-            build.function.blocks.at(build.current_block.index()).instructions.size(),location->address,operand.span,
-            direct?Function::LifetimeEnd::Kind::DirectRelinquish:
-                operand.kind==context.expressions.kind<frontend::ast::expr::MemberAccess>()?Function::LifetimeEnd::Kind::MemberRelinquish:
-                Function::LifetimeEnd::Kind::Unsupported});
+            build.function.blocks.at(build.current_block.index()).instructions.size(),location->address,operand.span,event});
     }
     if (operand.kind == context.expressions.kind<frontend::ast::expr::Reference>()) {
         auto name = context.expressions.get<frontend::ast::expr::Reference>(operand).name;
@@ -854,12 +882,14 @@ core::Result<Value::ID> ast_lowerer::finish_move(FunctionBuild& build, Type type
         auto selected=move_constructor(type,span);
         if (!selected) return std::unexpected(selected.error());
         if (!*selected || function(*selected).defaulted) {
-            const bool member=std::any_of(build.function.lifetime_ends.begin(),build.function.lifetime_ends.end(),[&](const auto& event) {
-                return event.address==source && event.kind==Function::LifetimeEnd::Kind::MemberRelinquish;
-            });
+            using End=Function::LifetimeEnd::Kind;
+            auto ending=End::Discard;
+            for (const auto& event:build.function.lifetime_ends) if (event.address==source) {
+                if (event.kind==End::MemberRelinquish) ending=End::MemberEnd;
+                if (event.kind==End::SumPayloadRelinquish) ending=End::SumPayloadEnd;
+            }
             build.function.lifetime_ends.push_back({build.current_block,
-                build.function.blocks.at(build.current_block.index()).instructions.size(),source,span,
-                member?Function::LifetimeEnd::Kind::MemberEnd:Function::LifetimeEnd::Kind::Discard});
+                build.function.blocks.at(build.current_block.index()).instructions.size(),source,span,ending});
         }
     }
     if (*outcome) {
