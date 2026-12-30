@@ -117,7 +117,10 @@ verify("consume_abandon_orphan_resource", owner.replace("this.p = other.p", "thi
 verify("consume_abandon_stale_shell", owner.replace("Owner moved($old);", "Owner& stale = old; Owner moved($old); discard stale.p;"), False)
 verify("consume_abandon_duplicate_release", owner.replace("abandon $other;", "clib::free((mut void*)other.p); abandon $other;"), False)
 verify("retired_slot_does_not_revive_stale_scalar", scalar.replace("new i32($a[0]) @ (b);",
-    "i32* stale = &a[0]; new i32($a[0]) @ (b); new i32(11) @ (a); discard *stale;"), False)
+    "i32* stale = &a[0]; new i32($a[0]) @ (b); new i32(11) @ (a); discard *stale;"),
+    False, "invalidated lifetime of a scalar placement object")
+verify("retired_slot_constructs_fresh_scalar", scalar.replace("new i32($a[0]) @ (b);",
+    "new i32($a[0]) @ (b); new i32(11) @ (a); if (a[0] != 11) { return 7; } discard $a[0];"), True)
 
 heap_owner = owner.replace("  Owner old(p);\n  Owner moved($old);", """  mut Owner* first = (mut Owner*)clib::malloc(#sizeof(Owner));
   if (first == nullptr) { clib::free((mut void*)p); return 0; }

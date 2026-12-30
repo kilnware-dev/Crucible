@@ -89,6 +89,8 @@ private:
     bool structured_array(Type type) const;
     Value array_element_address(State&, const Value&, Type, usize, SourceSpan);
     Value field_address(State&, const Value&, Type, usize, SourceSpan);
+    void check_scalar_lifetime(const State& state,const Value& pointer,SourceSpan span) const;
+    Value bind_scalar_lifetime(const State& state,Value pointer,Type type) const;
     Value resolve_designation(const State&, const Value&, Type) const;
     bool contextual(const Function&) const;
     void end_stack(State&,Id,SourceSpan);
