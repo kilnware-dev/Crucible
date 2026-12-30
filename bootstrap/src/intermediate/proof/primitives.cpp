@@ -56,6 +56,22 @@ void Engine::register_primitives() {
             primitives.emplace(fn.id.index(),std::move(p));
             continue;
         }
+        if (operation=="read_string") {
+            p.kind=Primitive::Kind::ReadString;
+            p.address_parameter=*parameter("state.address");
+            const auto result=string("state.result");
+            if (result!="opaque" && result!="length") fail(fn.span,"string read result must be opaque or length");
+            p.length_result=result=="length";
+            auto type=fn.parameters[p.address_parameter].type;
+            if (fn.parameters.size()!=1 || type.pointer_depth!=1 || type.reference_access || type.mutable_pointee())
+                fail(fn.span,"string read requires one read-only char pointer");
+            type.remove_pointers();
+            if (builtin(type)!=K::kw_char || (!scalar(fn.return_type) && builtin(fn.return_type)!=K::kw_void) || fn.return_type.pointer_depth ||
+                (p.length_result && builtin(fn.return_type)!=K::kw_usize) || !attrs.empty())
+                fail(fn.span,"string read contract requires a char pointer and scalar or void result; length returns usize");
+            primitives.emplace(fn.id.index(),std::move(p));
+            continue;
+        }
         if (operation=="copy") {
             p.kind=Primitive::Kind::Copy;
             p.address_parameter=*parameter("state.destination");
@@ -215,6 +231,54 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
         // externally significant inputs have not been established.
         if (!proved) fail(span,"trusted "+p.family+" primitive requires argument "+
             std::to_string(condition.index+1)+" to be "+(condition.null?"null":std::to_string(condition.number)));
+    }
+    if (p.kind==Primitive::Kind::ReadString) {
+        const auto text=args.at(p.address_parameter);
+        const auto& address=text.address;
+        if (address.kind!=AddressKind::Region || address.sum_member || address.offset_symbol || !address.offset.exact() || address.offset.low<0)
+            fail(span,"string read requires proved readable null-terminated character storage");
+        auto& region=state.regions.at(address.region);
+        Value result;result.type=fn.return_type;result.range=numeric_type_range(result.type);
+        if (region.kind==RegionKind::Parameter && region.parameter && state.infer_requirements &&
+            address.offset.low==0 && region.alive!=Liveness::Dead && region.nullness!=Nullness::Null && !region.discarded_range) {
+            for (auto killed:region.possible_releases) if (!state.disjoint.contains(pair(address.region,killed))) {
+                state.require("distinct allocation identities: "+describe_region(state,killed)+" and "+describe_region(state,address.region),span);
+                state.disjoint.insert(pair(address.region,killed));
+            }
+            state.require(describe_region(state,address.region)+" requires readable initialized null-terminated character storage",span);
+            region.alive=Liveness::Live;region.nullness=Nullness::NonNull;
+            result=state.remember(result);
+            return {{std::move(state),std::move(result)}};
+        }
+        const auto extent=state.extent(region);
+        if (region.alive!=Liveness::Live || region.nullness!=Nullness::NonNull || region.discarded_range || !region.readable ||
+            !extent.low_known || address.offset.low>=extent.low)
+            fail(span,"string read requires live readable storage containing a terminator");
+        Interval length;
+        if (region.kind==RegionKind::Literal && region.literal_first_nul) {
+            if (address.offset.low<=*region.literal_first_nul) length=Interval::constant(*region.literal_first_nul-address.offset.low);
+            else length={0,extent.low-1-address.offset.low};
+        } else {
+            auto byte=text.type;byte.remove_pointers();
+            auto object=region.object_type;const auto* cls=program.find(object.class_type);
+            if (!object.pointer_depth && cls && cls->array_element.class_type) object=cls->array_element;
+            if (builtin(object)==K::kw_u08 || region.declared_bytes)
+                for (const auto& candidate:program.classes) if (candidate.builtin_type==K::kw_u08) {byte.class_type=candidate.id;break;}
+            std::optional<i64> earliest;
+            const auto available=extent.low-address.offset.low;
+            for (i64 index=0;index<std::min<i64>(available,4096);++index) {
+                budget(span);
+                auto pointer=text;pointer.address.offset=Interval::constant(address.offset.low+index);
+                auto character=state.interval(load(state,pointer,byte,span));
+                if (!earliest && (!character.low_known || character.low<=0) && (!character.high_known || character.high>=0)) earliest=index;
+                if (character.exact() && character.low==0) {length={earliest.value_or(index),index};break;}
+            }
+            if (!length.bounded()) fail(span,"string read has no proved null terminator within the initialized region");
+        }
+        if (p.length_result) result.range=length;
+        result=state.remember(result);
+        state.effects.push_back("read initialized null-terminated character representation");
+        return {{std::move(state),std::move(result)}};
     }
     if (p.kind==Primitive::Kind::Copy) {
         const auto destination=args.at(p.address_parameter), source=args.at(p.source_parameter);
