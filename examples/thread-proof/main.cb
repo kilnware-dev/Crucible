@@ -36,7 +36,7 @@ extern "system" fn worker(mut void* context) -> u32 {
 fn main(i32 argc, char** argv) -> i32 {
     mut i32 value = 2;
     mut i32& alias = value;
-    mut void* thread = CreateThread(nullptr, 0, &worker, (mut void*)&value, 0, nullptr);
+    mut void* thread = CreateThread(nullptr, 0, &worker, &value, 0, nullptr);
     if (thread == nullptr) {
         return 1;
     }
@@ -45,7 +45,7 @@ fn main(i32 argc, char** argv) -> i32 {
     // i32 before_join = alias;
     // alias = 9;
 
-    if (WaitForSingleObject(thread, (u32)0xffffffff) != 0) {
+    if (WaitForSingleObject(thread, 0xffffffff) != 0) {
         abort();
     }
     if (CloseHandle(thread) == 0) {
