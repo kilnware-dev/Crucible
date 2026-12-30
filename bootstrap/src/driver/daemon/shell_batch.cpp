@@ -3,6 +3,8 @@
 #include "driver/daemon/shell_batch.hpp"
 #include "driver/daemon/private_check_image.hpp"
 #include "driver/daemon/shell_progress.hpp"
+#include "core/native_target.hpp"
+#include "driver/daemon/persistent_builds.hpp"
 
 namespace driver::daemon {
 
@@ -127,7 +129,8 @@ ShellPreparedTarget prepare_shell_target(const Manifest& manifest, const std::op
 }
 
 int run_shell_batch(const Manifest& manifest, const std::optional<std::string>& manifest_snapshot,
-    const std::string& selected, std::string_view operation, ShellDependencyGraph& graph,
+    const std::string& selected, std::string_view operation, const std::string& profile,
+    const std::string& platform, ShellDependencyGraph& graph,
     const std::function<void()>& start_profile,
     const std::function<Message(std::vector<std::string>)>& request,
     const std::function<std::filesystem::path(const std::string&, const Message&)>& publish,
@@ -135,21 +138,61 @@ int run_shell_batch(const Manifest& manifest, const std::optional<std::string>& 
     if (!manifest_snapshot || capture_manifest(manifest) != manifest_snapshot)
         throw std::runtime_error("manifest changed during batch compilation");
     start_profile();
-    if (operation == "check" && graph.static_tests_enabled(selected)) {
+    if (operation == "test") {
+        const auto kind = manifest.targets.at(selected).kind;
+        if (!tests_enabled(manifest, profile, kind))
+            throw std::runtime_error("test execution requires an executable or library target and tests: true in the profile");
+        if (!core::native_target_matches(core::resolve_target_triple(manifest.platforms.at(platform).triple)))
+            throw std::runtime_error("cross-target execution is not supported");
         auto prepared = prepare_shell_target(manifest, manifest_snapshot, selected, "build", graph,
             request, publish, invalidate_foreign);
         if (prepared.status != 0) return prepared.status;
-        auto linked = request({"static-test-image", selected, prepared.revision});
-        if (linked.fields[0] != "0" || linked.fields[5].empty()) return print(linked);
+        auto current = request({"artifact",selected});
+        if (current.fields[0] != "0" || current.fields[2] != "ready" ||
+            current.fields[1] != prepared.revision || current.fields[5].empty() || prepared.artifact.empty())
+            throw std::runtime_error("target inputs changed during test preparation");
         PrivateCheckImage image;
-        image.path = from_utf8(linked.fields[5]);
-        image.directory = image.path.parent_path();
+        if (graph.static_tests_enabled(selected)) {
+            auto linked = request({"static-test-image", selected, prepared.revision});
+            if (linked.fields[0] != "0" || linked.fields[5].empty()) return print(linked);
+            image.path = from_utf8(linked.fields[5]);
+            image.directory = image.path.parent_path();
+        } else {
+            // An ordinary one-shot test invocation executes every case.
+            // Retain a private copy of the exact newly compiled generation in
+            // the publication directory so linked runtime libraries remain visible.
+            const auto source = from_utf8(current.fields[5]);
+            const auto digest = PersistentBuilds::product_fingerprint(source);
+            for (int attempt = 0; attempt < 20; ++attempt) {
+                auto candidate = prepared.artifact;
+                candidate += ".test-" + std::to_string(random_id());
+                candidate += prepared.artifact.extension();
+                std::error_code error;
+                if (std::filesystem::copy_file(source, candidate, error)) {
+                    image.path = std::move(candidate); break;
+                }
+                if (error != std::errc::file_exists)
+                    throw std::filesystem::filesystem_error("could not capture batch test image", source, candidate, error);
+            }
+            if (image.path.empty() || !digest || !PersistentBuilds::matches_product(image.path, *digest))
+                throw std::runtime_error("could not capture exact batch test image");
+        }
         if (!manifest_snapshot || capture_manifest(manifest) != manifest_snapshot)
-            throw std::runtime_error("manifest changed before static checks");
-        const auto code = execute_library_tests(image.path, std::filesystem::absolute(manifest.file).parent_path());
-        std::cout << "[crucible] " << (code == 0 ? "Check passed" : "Check failed") << '\n';
+            throw std::runtime_error("manifest changed before test execution");
+        const auto still_current = request({"artifact", selected});
+        if (still_current.fields[0] != "0" || still_current.fields[2] != "ready" ||
+            still_current.fields[1] != prepared.revision || still_current.fields[5] != current.fields[5])
+            throw std::runtime_error("target inputs changed before test execution");
+        const ProcessOutput output = [](std::string_view bytes) {
+            std::cout.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+            std::cout << std::flush;
+        };
+        const auto code = kind == backend::ArtifactKind::executable ? execute_tests(image.path, {}, output) :
+            execute_library_tests(image.path, std::filesystem::absolute(manifest.file).parent_path(), {}, output);
+        std::cout << "[crucible] " << (code == 0 ? "Test passed" : "Test failed") << '\n';
         return code;
     }
+
     return prepare_shell_target(manifest, manifest_snapshot, selected, operation, graph,
         request, publish, invalidate_foreign).status;
 }

@@ -162,17 +162,22 @@ fn main(i32 argc, char** argv) -> i32;
 fn main(i32 argc, char** argv) -> i32 { return helper::main(); }
 ''')
         with Shell([str(exe)], root, 30) as shell:
-            # check itself prepares the target, with no preceding build.
-            first = shell.command("check app")
+            # test itself prepares the target, with no preceding build.
+            first = shell.command("test app")
             assert b"PASS passes" in first and b"FAIL sample::fails: raised owned_failure" in first, first
             assert b"FAIL scalar_failure: raised i32" in first and b"FAIL inferred_failure: raised test_failure" in first, first
             assert b"FAIL distinct_one: raised distinct_failure<u08:0x01>" in first, first
             assert b"FAIL distinct_two: raised distinct_failure<u08:0x02>" in first, first
             assert first.count(b"declared at ") == 5, first
             assert b"PASS runs_after_failure" in first and b"Process exited with code 1" in first, first
-            assert b"[crucible] Check failed" in first, first
+            assert b"[crucible] Test failed" in first, first
             before = shell.command("stats app")
-            repeat = shell.command("check")  # selected target works without an argument
+            semantic = shell.command("check app")
+            assert b"Check succeeded" in semantic and b"PASS " not in semantic and b"Process exited with code" not in semantic, semantic
+            statically_checked = shell.command("stats app")
+            assert re.search(rb"artifact_requests=(\d+)", before).group(1) == re.search(
+                rb"artifact_requests=(\d+)", statically_checked).group(1), (before, statically_checked)
+            repeat = shell.command("test")  # selected target works without an argument
             assert b"PASS passes" in repeat and b"Process exited with code 1" in repeat, repeat
             ordinary = shell.command("run --inline app")
             assert b"Process exited with code 7" in ordinary and b"PASS passes" not in ordinary, ordinary
@@ -198,7 +203,7 @@ fn main(i32 argc, char** argv) -> i32 { return helper::main(); }
             entry = root / "main.cb"
             original = entry.read_text()
             entry.write_text(original + '\nfn incompatible( -> void {}\n')
-            invalid = shell.command("check app")
+            invalid = shell.command("test app")
             assert b"Build failed" in invalid and b"Tests not run" in invalid, invalid
             assert b"PASS passes" not in invalid and b"Process exited with code" not in invalid, invalid
             changed_source = original.replace(
@@ -206,26 +211,30 @@ fn main(i32 argc, char** argv) -> i32 { return helper::main(); }
                 "raise test_failure();")
             assert changed_source != original
             entry.write_text(changed_source)
-            changed = shell.command("check app")
+            changed = shell.command("test app")
             assert b"FAIL runs_after_failure" in changed and b"PASS runs_after_failure" not in changed, changed
             entry.write_text(original)
-            empty = shell.command("check empty")
+            empty = shell.command("test empty")
             assert b"No tests discovered" in empty and b"Process exited with code 0" in empty, empty
-            assert b"[crucible] Check passed" in empty and b"Process exited with code 91" not in empty, empty
+            assert b"[crucible] Test passed" in empty and b"Process exited with code 91" not in empty, empty
             shell.command("platform foreign")
             error_offset = len(shell.error())
-            foreign = shell.command("check app")
+            foreign = shell.command("test app")
             assert b"cross-target execution is not supported" in shell.error()[error_offset:], foreign
             assert b"Process exited with code" not in foreign, foreign
             shell.command("platform host")
             shell.command("profile release")
             semantic = shell.command("check app")
-            assert b"semantic check only" in semantic and b"Process exited with code" not in semantic, semantic
+            assert b"PASS " not in semantic and b"Process exited with code" not in semantic, semantic
+            error_offset = len(shell.error())
+            disabled_test = shell.command("test app")
+            assert b"test execution requires an executable or library target and tests: true" in shell.error()[error_offset:], disabled_test
+            assert b"Process exited with code" not in disabled_test
             success(shell, "build")
             error_offset = len(shell.error())
             disabled = shell.command("run --tests app")
             errors = shell.error()[error_offset:]
-            assert b"test execution requires an executable or library target and tests: true" in errors, (disabled, errors)
+            assert b"test execution requires tests: true" in errors, (disabled, errors)
             assert b"Process exited with code" not in disabled, disabled
             ordinary = shell.command("run --inline app")
             assert b"Process exited with code 7" in ordinary, ordinary
@@ -282,15 +291,15 @@ extern "C" fn fflush(void* file) -> i32;
         checks.write_text(good_checks)
         extension = ".dll" if os.name == "nt" else ".so"
         with Shell([str(exe)], root, 30) as shell:
-            first = shell.command("check lib")
+            first = shell.command("test lib")
             assert b"PASS passes" in first and b"FAIL fails" in first and b"PASS after_failure" in first, first
-            assert b"Process exited with code 1" in first and b"[crucible] Check failed" in first, first
+            assert b"Process exited with code 1" in first and b"[crucible] Test failed" in first, first
             before = shell.command("stats lib")
-            repeat = shell.command("check lib")
+            repeat = shell.command("test lib")
             assert b"PASS passes" in repeat and b"Process exited with code 1" in repeat, repeat
             binary = root / ".build" / "debug" / ("lib" + extension)
             digest = hashlib.sha256(binary.read_bytes()).digest()
-            checked = shell.command("run --tests lib")
+            checked = shell.command("test lib")
             assert b"PASS passes" in checked and b"FAIL fails" in checked and b"PASS after_failure" in checked, checked
             assert b"Process exited with code 1" in checked, checked
             assert hashlib.sha256(binary.read_bytes()).digest() == digest
@@ -303,12 +312,12 @@ extern "C" fn fflush(void* file) -> i32;
                      'assert not any(hasattr(lib, "$crucible.test.outcome."+str(i)) for i in range(1,257))')
             ordinary = subprocess.run([sys.executable, "-c", query, str(binary)], capture_output=True, timeout=30)
             assert ordinary.returncode == 0 and b"PASS passes" not in ordinary.stdout, ordinary
-            # check loads a private same-directory snapshot, not the public
+            # test loads a private same-directory snapshot, not the public
             # library. Hold the child to verify the exact snapshot and that
             # the loaded public image can be replaced without affecting it.
             (root / "hold_check").touch()
             start = len(shell.output())
-            shell.send("check lib")
+            shell.send("test lib")
             try:
                 shell.wait_for(lambda data: b"SNAPSHOT_READY" in data, start)
                 snapshots = list(binary.parent.glob(binary.name + ".check-*" + extension))
@@ -319,7 +328,7 @@ extern "C" fn fflush(void* file) -> i32;
                 os.replace(replacement, binary)
             finally:
                 (root / "release_check").touch()
-            held = shell.wait_for(lambda data: b"[crucible] Check failed" in data, start)
+            held = shell.wait_for(lambda data: b"[crucible] Test failed" in data, start)
             assert b"PASS captured_image" in held and b"Process exited with code 1" in held, held
             shell.command("stats lib")
             assert not list(binary.parent.glob(binary.name + ".check-*" + extension))
@@ -329,30 +338,30 @@ extern "C" fn fflush(void* file) -> i32;
             # remains usable and can build/run a repaired library afterwards.
             checks.write_text(good_checks + '\nextern "C" fn abort();\n#["test"] fn crashes() -> void { abort(); }\n')
             assert STATUS.findall(shell.complete("build", "lib"))[-1] == b"Build succeeded"
-            crashed = shell.command("run --tests lib")
+            crashed = shell.command("test lib")
             assert b"Process exited with code" in crashed and b"Process exited with code 0" not in crashed, crashed
             assert b"PASS crashes" not in crashed, crashed
             # Current diagnostics must not cause previously built tests to run.
             checks.write_text(good_checks + '\nfn incompatible( -> void {}\n')
             assert STATUS.findall(shell.complete("build", "lib"))[-1] == b"Build failed"
             error_offset = len(shell.error())
-            stale = shell.command("run --tests lib")
+            stale = shell.command("test lib")
             assert b"PASS passes" not in stale and b"Process exited with code" not in stale, stale
-            assert b"shared test artifact is not ready" in shell.error()[error_offset:]
-            stale_check = shell.command("check lib")
+            assert b"Tests not run" in stale or b"target preparation failed" in stale or b"shared test artifact is not ready" in shell.error()[error_offset:]
+            stale_check = shell.command("test lib")
             assert b"Build failed" in stale_check and b"Tests not run" in stale_check, stale_check
             assert b"PASS passes" not in stale_check and b"Process exited with code" not in stale_check, stale_check
             checks.write_text(good_checks)
             shell.command("profile optimized_checks")
             assert STATUS.findall(shell.complete("build", "lib"))[-1] == b"Build succeeded"
-            checked = shell.command("run --tests lib")
+            checked = shell.command("test lib")
             assert b"PASS passes" in checked and b"FAIL fails" in checked and b"Process exited with code 1" in checked, checked
             # Even a manually provided target marker cannot enable test sources
             # in a disabled profile; the missing module is never registered.
             checks.unlink()
             shell.command("profile release")
             assert STATUS.findall(shell.complete("build", "lib"))[-1] == b"Build succeeded"
-            disabled = shell.command("run --tests lib")
+            disabled = shell.command("test lib")
             assert b"Process exited with code" not in disabled, disabled
             release = root / ".build" / "release" / ("lib" + extension)
             # Inspect in a separate process so the test itself does not pin a
@@ -384,13 +393,13 @@ if native:
             'fn main(i32 argc, char** argv) -> i32 { return answer(); }\n'
         )
         with Shell([str(exe)], root, 30) as shell:
-            checked = shell.command("check app")
+            checked = shell.command("test app")
             assert b"PASS passes" in checked and b"Process exited with code 0" in checked, checked
-            assert b"[crucible] Check passed" in checked, checked
+            assert b"[crucible] Test passed" in checked, checked
             assert shell.finish().returncode == 0
 
 # An external CBI can require a local target that the interactive background
-# graph has not discovered yet. check must use the current local source,
+# graph has not discovered yet. test must use the current local source,
 # never a stale external artifact of the same library name.
 if native:
     import json
@@ -425,12 +434,12 @@ if native:
             json.dumps(external.as_posix()) + '\n  base:\n    type: static\n    entry: ' +
             json.dumps((producer / "base.cb").as_posix()) + '\n')
         with Shell([str(exe)], consumer, 30) as shell:
-            first = shell.command("check app")
+            first = shell.command("test app")
             assert b"PASS passes" in first and b"Process exited with code 0" in first, first
             assert (consumer / ".build" / "debug" / "base.cbi").is_file()
             base_api.write_text('export fn base_value() -> i32 { return true; }')
             error_offset = len(shell.error())
-            rejected = shell.command("check app")
+            rejected = shell.command("test app")
             assert b"dependency build failed: base" in shell.error()[error_offset:], rejected
             assert b"CAT1006" in rejected and b"Tests not run" in rejected, rejected
             assert b"PASS passes" not in rejected and b"Process exited with code" not in rejected, rejected

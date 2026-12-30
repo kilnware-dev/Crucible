@@ -88,8 +88,8 @@ with tempfile.TemporaryDirectory(prefix="crucible-generated-object-") as tempora
     command(root, "check", 0, "library")
     command(root, "build", 0, "library")
     with Shell([str(compiler), "--plain", "--no-lsp", str(manifest)], cwd=root, timeout=30) as shell:
-        checked = shell.command("check library")
-        assert b"PASS embedded" in checked and b"Check passed" in checked, checked
+        checked = shell.command("test library")
+        assert b"PASS embedded" in checked and b"Test passed" in checked, checked
         result = shell.finish()
         assert result.returncode == 0 and b"LSP endpoint:" not in result.stdout, result
     published = root / ".build/debug"

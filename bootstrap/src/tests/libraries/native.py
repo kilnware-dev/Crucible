@@ -298,7 +298,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-static-check-") as name:
         return run_process([str(exe), "--batch", operation, str(manifest), target],
                            cwd=root, capture_output=True, timeout=30)
 
-    checked = batch("check", "startup")
+    checked = batch("test", "startup")
     assert checked.returncode == 0 and b"PASS passes" in checked.stdout and b"PASS after_failure" in checked.stdout, checked
     assert b"dependency_failure" not in checked.stdout, checked
     output = root / ".build/debug"
@@ -311,9 +311,9 @@ with tempfile.TemporaryDirectory(prefix="crucible-static-check-") as name:
     # tiny transient linked image changes, with no second source build.
     import re
     with Shell([str(exe)], root, 30) as shell:
-        checked = shell.command("check startup")
+        checked = shell.command("test startup")
         before = shell.command("stats startup")
-        run = shell.command("run --tests startup")
+        run = shell.command("test startup")
         after = shell.command("stats startup")
         assert b"PASS passes" in checked and b"PASS passes" in run, (checked, run)
         assert re.search(rb"artifact_requests=(\d+)", before).group(1) == re.search(
@@ -334,12 +334,12 @@ with tempfile.TemporaryDirectory(prefix="crucible-static-check-") as name:
     # Tests continue after a typed failure; a failed check isn't a build failure.
     checks.write_text(good_checks.replace('#["test"] fn after_failure()',
         '#["test"] fn fails() -> void ! CheckFailure { raise CheckFailure(); }\n#["test"] fn after_failure()'))
-    failed = batch("check", "startup")
+    failed = batch("test", "startup")
     assert failed.returncode == 1 and b"PASS passes" in failed.stdout and b"FAIL fails" in failed.stdout and b"PASS after_failure" in failed.stdout, failed
     assert b"dependency_failure" not in failed.stdout, failed
 
     manifest.write_text(configuration.replace("profile: debug", "profile: optimized_checks"))
-    optimized = batch("check", "startup")
+    optimized = batch("test", "startup")
     assert optimized.returncode == 1 and b"FAIL fails" in optimized.stdout and b"PASS after_failure" in optimized.stdout, optimized
 
     # Release excludes the entire test module, including helpers and its

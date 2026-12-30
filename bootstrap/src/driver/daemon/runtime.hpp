@@ -11,14 +11,16 @@ int execute(const std::filesystem::path& path
     , std::wstring_view arguments = {}
 #endif
 );
-int execute_tests(const std::filesystem::path& path, const std::function<void()>& started = {});
+using ProcessOutput = std::function<void(std::string_view)>;
+int execute_tests(const std::filesystem::path& path, const std::function<void()>& started = {},
+    const ProcessOutput& output = {});
 // Only issued for a fully proof-closed test image. A reserved generated
 // completion status is accepted by the owning resident verdict cache.
 int execute_test_selection(const std::filesystem::path& path, std::string_view mask,
-    const std::filesystem::path& receipt, const std::function<void()>& started = {});
+    const std::filesystem::path& receipt, const std::function<void()>& started = {}, const ProcessOutput& output = {});
 std::optional<std::string> test_selection_context();
 int execute_library_tests(const std::filesystem::path& path, const std::filesystem::path& working_directory,
-    const std::function<void()>& started = {});
+    const std::function<void()>& started = {}, const ProcessOutput& output = {});
 #ifdef _WIN32
 void* launch_console(const std::filesystem::path& path);
 #endif

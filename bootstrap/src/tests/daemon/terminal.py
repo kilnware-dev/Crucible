@@ -321,3 +321,46 @@ with tempfile.TemporaryDirectory(prefix="crucible-terminal-") as directory:
     finally:
         terminal.close()
 print("PASS native full-screen terminal, view switching, contextual help, build progress and inline run")
+
+# Explicit test execution is a renderer operation, not a transient console
+# handoff. The static check does not prepare a native artifact, and both test
+# output and its final status stay available in the existing terminal log.
+with tempfile.TemporaryDirectory(prefix="crucible-terminal-test-log-") as directory:
+    root = pathlib.Path(directory)
+    (root / "cinnabar.yaml").write_text(
+        'version: "2026.12"\nprofiles:\n  debug:\n    optimization: O0\n    tests: true\n'
+        'targets:\n  app:\n    type: executable\n    entry: main.cb\n')
+    (root / "main.cb").write_text(
+        'extern "C" fn puts(char* text) -> discard i32;\n'
+        '#["test"] fn sample() { puts("captured sample output"); }\n'
+        'fn main(i32 argc, char** argv) -> i32 { return 7; }')
+    artifact = root / ".build/debug" / ("app.exe" if os.name == "nt" else "app")
+    terminal = TerminalSession([str(exe), "--editor", str(root / "cinnabar.yaml")], root)
+    try:
+        terminal.wait_text(b"Analysis succeeded (not built)")
+        assert not artifact.exists()
+        before_check = len(terminal.snapshot())
+        terminal.send("check app")
+        terminal.wait_text(b"Check succeeded", since=before_check)
+        assert not artifact.exists()
+        checked = terminal.snapshot()[before_check:]
+        assert b"PASS sample" not in checked and b"Process exited with code" not in checked
+        before_test = len(terminal.snapshot())
+        terminal.send("test app")
+        terminal.wait_text(b"captured sample output", since=before_test)
+        terminal.wait_text(b"PASS sample", since=before_test)
+        terminal.wait_text(b"Test passed", since=before_test)
+        assert artifact.is_file()
+        # The renderer must never leave the alternate screen during a test,
+        # even though its child wrote output through a separate native pipe.
+        tested = terminal.snapshot()[before_test:]
+        assert b"\x1b[?1049l" not in tested, tested[-6000:]
+        if os.name != "nt":
+            assert b"\x1b[?1049h" not in tested, tested[-6000:]
+        terminal.send("exit")
+        assert terminal.finish() == 0
+        if os.name != "nt":
+            terminal.wait_text(b"\x1b[?1049l", since=before_test)
+    finally:
+        terminal.close()
+print("PASS static check emits no artifact; native test output remains in the existing terminal")
