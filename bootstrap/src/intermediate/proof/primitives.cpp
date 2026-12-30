@@ -427,7 +427,8 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
             if (state.active_child) fail(span,"normal process exit leaves an unjoined child thread");
             if (!state.pending_relinquish.empty()) fail(span,"normal process exit leaves an incomplete lifetime transfer");
             for (const auto& [id,region]:state.regions) if (region.owner_frame && region.alive==Liveness::Live &&
-                ((region.kind==RegionKind::Stack && region.placement_object) ||
+                ((region.kind==RegionKind::Stack && (region.placement_object ||
+                    (!region.parent && (record(region.object_type) || structured_array(region.object_type))))) ||
                  (region.failure_storage && !region.failure_released)))
                 undestroyed(span,state,id,"normal process exit leaves an automatic construction obligation outstanding");
             state.normal_termination=true;

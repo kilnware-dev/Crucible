@@ -32,7 +32,10 @@ leak=source.replace('    clib::exit(0);','''    mut u08* bytes = (mut u08*)clib:
     new u08(void) @ bytes;
     clib::exit(0);''')
 released=leak.replace('    clib::exit(0);','    discard $*bytes;\n    clib::free(bytes);\n    clib::exit(0);')
-for name,code,failure in [('normal_exit',source,None),('normal_exit_with_storage',leak,'construction obligation'),('normal_exit_after_release',released,None)]:
+automatic=source.replace('fn main','class sample { public: fn sample() {} fn ~sample() {} };\nfn main').replace('    clib::exit(0);','    sample value;\n    clib::exit(0);')
+discarded=automatic.replace('    clib::exit(0);','    discard $value;\n    clib::exit(0);')
+for name,code,failure in [('normal_exit',source,None),('normal_exit_with_storage',leak,'construction obligation'),('normal_exit_after_release',released,None),
+                          ('normal_exit_with_automatic_object',automatic,'construction obligation'),('normal_exit_after_discard',discarded,None)]:
     with tempfile.TemporaryDirectory(prefix=name) as tmp:
         path=pathlib.Path(tmp)
         (path/'main.cb').write_text(code)
