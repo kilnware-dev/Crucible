@@ -343,8 +343,13 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
             !payload.address.offset.exact() || payload.address.offset.low!=0)
             fail(ins.span,"payload release requires its exact base storage");
         auto& region=state.regions.at(payload.address.region);
-        if (!region.failure_storage || region.owner_frame!=frame.id || region.alive!=Liveness::Live || region.parent)
-            fail(ins.span,"payload release requires live owned failure storage");
+        if (!region.failure_storage || region.owner_frame!=frame.id || region.failure_released ||
+            region.storage_ended || region.alive==Liveness::Unknown || region.parent ||
+            state.pending_relinquish.contains(payload.address.region))
+            fail(ins.span,"payload release requires owned, unreleased failure storage");
+        // A successful explicit relocation has already ended the source
+        // object's logical lifetime; its ABI backing is still owned until
+        // this compiler-emitted physical release. Never revive that object.
         if (region.declared_bytes || !region.objects.empty())
             undestroyed(ins.span,state,payload.address.region,"payload release leaves constructed lifetimes outstanding");
         region.failure_released=true;

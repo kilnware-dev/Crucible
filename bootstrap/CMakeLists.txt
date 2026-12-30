@@ -353,6 +353,9 @@ if(BUILD_TESTING)
     add_test(NAME daemon_process_exit_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/process_exit_proofs.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_process_exit_proofs PROPERTIES LABELS integration TIMEOUT 120)
+    add_test(NAME daemon_payload_relocation_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/payload_relocation_proofs.py" $<TARGET_FILE:Crucible>)
+    set_tests_properties(daemon_payload_relocation_proofs PROPERTIES LABELS integration TIMEOUT 120)
     add_test(NAME daemon_record_input_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/record_input_proofs.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_record_input_proofs PROPERTIES LABELS integration TIMEOUT 120)
