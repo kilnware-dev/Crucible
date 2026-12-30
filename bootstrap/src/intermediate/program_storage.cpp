@@ -1062,7 +1062,7 @@ core::Result<void> ast_lowerer::lower_shared_variable(FunctionBuild& build,
             // the immutable, statically initialized primitive directly.
             build.function.blocks.at(build.current_block.index()).instructions.back().operation=frontend::Token::Kind::kw_const;
             build.scopes.back().push_back(LocalBinding{variable.name,{},address,type,false,true,true});
-            describe_local(build,build.scopes.back().back(),span,core::SemanticKind::variable);
+            describe_local(build.scopes.back().back(),span,core::SemanticKind::variable);
             return {};
         }
     }
