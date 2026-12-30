@@ -126,6 +126,8 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
     // remains separately keyed by semantic dependency digests.
     struct RuntimeVerdict {
         std::string revision, profile, platform;
+        std::filesystem::path compiler_artifact;
+        std::string artifact_digest;
         bool passed{};
         std::optional<usize> executed;
         usize reused{};
@@ -661,6 +663,8 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
         bool static_test_run = false;
         std::optional<TestVerdictCache::Plan> selection_plan;
         std::string selection_mask, check_revision;
+        std::filesystem::path check_compiler_artifact;
+        std::string check_artifact_digest;
         std::vector<std::string> reused_names;
         usize executed_tests{};
         // Hold the workspace revision/publication fence through successful
@@ -750,7 +754,9 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                         auto evidence = nlohmann::json::parse(report.fields[4]);
                         const auto found = runtime_verdicts.find(target);
                         if (found != runtime_verdicts.end() && found->second.revision == state.fields[1] &&
-                            found->second.profile == profile && found->second.platform == platform) {
+                            found->second.profile == profile && found->second.platform == platform &&
+                            !state.fields[5].empty() && found->second.compiler_artifact == from_utf8(state.fields[5]) &&
+                            PersistentBuilds::matches_product(found->second.compiler_artifact, found->second.artifact_digest)) {
                             const auto& verdict = found->second;
                             evidence["runtimeVerdict"] = verdict.passed ? "passed" : "failed";
                             if (verdict.executed) evidence["executed"] = *verdict.executed;
@@ -884,6 +890,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                         throw std::runtime_error("manifest changed during check preparation");
                     active.at(target) = current.fields[1];
                     check_revision = current.fields[1];
+                    check_compiler_artifact = from_utf8(current.fields[5]);
                     // Obtain the ordered registrations from this exact
                     // compiled generation, never a previous proof report.
                     std::vector<TestEvidence> evidence;
@@ -911,21 +918,22 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                         test_verdict_caches.erase(target);
                         throw std::runtime_error("target inputs changed while capturing test evidence");
                     }
+                    check_artifact_digest = PersistentBuilds::product_fingerprint(check_compiler_artifact).value_or("");
                     executed_tests = evidence.size();
                     if (library_test_run) run_path = check_image.path;
                     else {
                         auto image = acquire_launch(target, current.fields[1], from_utf8(current.fields[5]));
                         if (image.executable.empty()) throw std::runtime_error("no exact test executable");
                         try {
+                            if (!check_artifact_digest.empty() && !PersistentBuilds::matches_product(image.executable, check_artifact_digest))
+                                throw std::runtime_error("test image differs from the exact compiled generation");
                             if (selective && !evidence.empty() && evidence.size() <= max_selective_tests) {
-                                const auto private_digest = PersistentBuilds::product_fingerprint(from_utf8(current.fields[5]));
-                                const auto launched_digest = PersistentBuilds::product_fingerprint(image.executable);
-                                if (!private_digest || !launched_digest || *private_digest != compiled_digest || *launched_digest != compiled_digest)
+                                if (check_artifact_digest.empty() || check_artifact_digest != compiled_digest)
                                     throw std::runtime_error("test image differs from the exact compiled generation");
                                 if (const auto context = test_selection_context()) {
                                     const auto execution_context = PersistentBuilds::configuration_key(
                                         "crucible-test-selection-v1", *manifest_snapshot, profile, platform, target, *context);
-                                    auto plan = test_verdict_caches[target].select(evidence, *private_digest, execution_context);
+                                    auto plan = test_verdict_caches[target].select(evidence, check_artifact_digest, execution_context);
                                     if (plan.valid) {
                                         // Launch a private copy owned by the shell, so
                                         // a concurrent public artifact replacement cannot
@@ -1049,8 +1057,8 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                         std::cerr << "[crucible] Selective test completion could not be established\n";
                     }
                 }
-                if (check_run) runtime_verdicts.insert_or_assign(target, RuntimeVerdict{
-                    check_revision, profile, platform, code == 0,
+                if (check_run && !check_artifact_digest.empty()) runtime_verdicts.insert_or_assign(target, RuntimeVerdict{
+                    check_revision, profile, platform, check_compiler_artifact, check_artifact_digest, code == 0,
                     sealed_completion ? std::optional<usize>(executed_tests) : std::nullopt, reused_names.size()});
                 if (!run_lease.empty()) publications.release(run_lease);
                 terminal.resume();
