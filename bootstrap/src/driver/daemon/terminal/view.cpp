@@ -224,9 +224,9 @@ struct TerminalView::Impl {
         tabs += mode == Mode::help ? " [HELP]" : " Help";
 
         // A background build cannot replace the progress of a running test
-        // process. After completion the log view retains its last test result;
-        // switching back to Workspace restores the ordinary build status.
-        const bool showing_tests = test_progress && (!test_progress->finished || mode == Mode::log);
+        // process or a completed test verdict. An explicit operation duration,
+        // new test run, or different selected target clears the old summary.
+        const bool showing_tests = test_progress.has_value();
         const auto current_complete = showing_tests ? test_progress->completed : complete;
         const auto current_total = showing_tests ? test_progress->total : total;
         const bool known = showing_tests ? test_progress->totals_known : current_total != 0;
@@ -249,8 +249,10 @@ struct TerminalView::Impl {
             if (known) counters += " Left " + std::to_string(tests.total - std::min(tests.completed, tests.total));
             const auto live_elapsed = tests.elapsed + (tests.finished ? std::chrono::milliseconds{} :
                 std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - test_updated_at));
-            elapsed = "Elapsed " + terminal_duration(live_elapsed) + " / Last " + terminal_duration(tests.last);
-            if (characters(elapsed) > right_width) elapsed = terminal_duration(live_elapsed) + " / last " + terminal_duration(tests.last);
+            const auto last = tests.last.count() == 0 ?
+                (tests.passed || tests.failed ? std::string("<1ms") : std::string("—")) : terminal_duration(tests.last);
+            elapsed = "Elapsed " + terminal_duration(live_elapsed) + " / Last " + last;
+            if (characters(elapsed) > right_width) elapsed = terminal_duration(live_elapsed) + " / last " + last;
             if (characters(counters) > right_width) {
                 counters = "P" + std::to_string(tests.passed) + " F" + std::to_string(tests.failed) + " R" + std::to_string(tests.reused);
                 if (tests.blocked) counters += " B" + std::to_string(tests.blocked);
@@ -510,6 +512,7 @@ void TerminalView::configure(std::string_view project, std::string_view selected
         impl->working_target.clear();
         impl->complete = impl->total = 0;
     }
+    if (impl->selected != selected && impl->test_progress && impl->test_progress->finished) impl->test_progress.reset();
     impl->project = project; impl->selected = selected; impl->profile = profile;
     impl->platform = platform; impl->automatic = automatic;
     impl->target_names = targets;
