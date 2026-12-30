@@ -172,6 +172,7 @@ namespace frontend {
             kw_lookup,
             kw_call,
             kw_error,
+            kw_exec,                     // "exec"
         };
 
         using Symbol = IdentifierTable::Symbol;

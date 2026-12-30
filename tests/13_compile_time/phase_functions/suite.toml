@@ -1,0 +1,34 @@
+[selection]
+basis = "implementation"
+source = "selection.cb"
+run = { exit = 0 }
+
+[failed_verification]
+basis = "implementation"
+source = "failed_verification.cb"
+reject = { code = "CAT1006", message = "meta verification failed" }
+
+[runtime_dependency]
+basis = "implementation"
+source = "runtime_dependency.cb"
+reject = { code = "CAT1006", message = "meta expression depends on a runtime local" }
+
+[wrong_runtime_phase]
+basis = "implementation"
+source = "wrong_runtime_phase.cb"
+reject = { code = "CAT1006", message = "no visible overload" }
+
+[wrong_meta_phase]
+basis = "implementation"
+source = "wrong_meta_phase.cb"
+reject = { code = "CAT1006", message = "no visible overload" }
+
+[exec_override_in_meta]
+basis = "implementation"
+source = "exec_override_in_meta.cb"
+reject = { code = "CAT1006", message = "exec call cannot establish a compile-time value" }
+
+[ambiguous_bare]
+basis = "implementation"
+source = "ambiguous_bare.cb"
+reject = { code = "CAT1008", message = "call is ambiguous between visible overloads" }

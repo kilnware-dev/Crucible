@@ -59,6 +59,7 @@ constexpr std::string_view token_name(Token::Kind kind) noexcept {
     case Token::Kind::kw_import: return "kw_import";
     case Token::Kind::kw_mut: return "kw_mut";
     case Token::Kind::kw_meta: return "kw_meta";
+    case Token::Kind::kw_exec: return "kw_exec";
     case Token::Kind::kw_module: return "kw_module";
     case Token::Kind::kw_namespace: return "kw_namespace";
     case Token::Kind::kw_new: return "kw_new";

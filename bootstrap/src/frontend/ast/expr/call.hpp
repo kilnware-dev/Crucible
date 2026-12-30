@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/identifier_table.hpp"
+#include "frontend/token.hpp"
 #include "frontend/ast/expr/expression.hpp"
 #include "frontend/ast/type/type.hpp"
 #include "frontend/ast/decl/function_instance.hpp"
@@ -28,6 +29,7 @@ struct Call {
     std::string lookup_scope;
     bool indirect_receiver{};
     SourceSpan lookup_span;
+    Token::Kind execution_phase{Token::Kind::none};
 
 };
 

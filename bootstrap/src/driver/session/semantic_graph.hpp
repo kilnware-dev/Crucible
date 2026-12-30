@@ -64,7 +64,7 @@ class SemanticGraph {
     static bool eligible_body(const Context& context, const frontend::SourceFileTable& sources, const Decl& fn) {
         if (fn.kind != Decl::Kind::Ordinary || fn.owner_class || fn.has_receiver || fn.external ||
             fn.deleted || fn.forward_declaration || fn.infer_results || fn.infer_failures ||
-            fn.defaulted || !fn.specialization_arguments.empty() || !fn.requirements.empty() ||
+            fn.defaulted || fn.execution_phase == frontend::Token::Kind::kw_meta || !fn.specialization_arguments.empty() || !fn.requirements.empty() ||
             !fn.concept_references.empty() || !fn.body.kind ||
             !context.template_parameter_lists.at(fn.template_parameters.index()).parameters.empty()) return false;
         const auto& file = sources.get(fn.span.file);

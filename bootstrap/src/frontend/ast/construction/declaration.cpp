@@ -423,7 +423,7 @@ for (;;) {
         function_rule = tree.get(function_node).kind;
     }
     const bool external = function_rule == syntax_kind::foreign_function;
-    if (function_rule != syntax_kind::meta_inline_function && function_rule != syntax_kind::function && function_rule != syntax_kind::fallible_function && function_rule != syntax_kind::operator_function &&
+    if (function_rule != syntax_kind::phase_function && function_rule != syntax_kind::meta_inline_function && function_rule != syntax_kind::function && function_rule != syntax_kind::fallible_function && function_rule != syntax_kind::operator_function &&
         function_rule != syntax_kind::deleted_function && !external) {
         continue;
     }
@@ -436,6 +436,8 @@ for (;;) {
             return unsupported(function_node, "implicit namespace-scope function requires a qualified conversion");
         function->implicit_constructor = true;
     }
+    if (function->execution_phase != Token::Kind::none && !abi.empty())
+        return unsupported(function_node, "phase-qualified functions are not foreign bindings");
     if (!external && !abi.empty()) {
         if ((abi != core::intrinsic_binding && !function->template_parameters.empty()) ||
             !function->failure_types.empty() || function->has_receiver || function->result_types.size() > 1)

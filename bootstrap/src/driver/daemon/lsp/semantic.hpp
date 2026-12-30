@@ -33,7 +33,7 @@ inline Json semantic_tokens(std::string_view text, std::span<const core::Semanti
     std::map<usize, core::SemanticHighlight> marks;
     for (const auto& token : tokens) {
         std::optional<S> kind;
-        if ((token.kind >= K::kw_alignas && token.kind <= K::kw_delete) || token.kind == K::kw_identifier || token.kind == K::kw_initializer_list) {
+        if ((token.kind >= K::kw_alignas && token.kind <= K::kw_delete) || token.kind == K::kw_identifier || token.kind == K::kw_initializer_list || token.kind == K::kw_exec) {
             switch (token.kind) {
             case K::kw_void: case K::kw_bool: case K::kw_char: case K::kw_wchar: case K::kw_dchar:
             case K::kw_i08: case K::kw_i16: case K::kw_i32: case K::kw_i64: case K::kw_i128:

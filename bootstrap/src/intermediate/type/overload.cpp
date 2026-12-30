@@ -100,7 +100,7 @@ bool ast_lowerer::same_function_signature(const CandidateMatch& lhs, const Candi
     const auto& b = function(rhs.declaration);
     const auto& ap = context.template_parameter_lists.at(a.template_parameters.index()).parameters;
     const auto& bp = context.template_parameter_lists.at(b.template_parameters.index()).parameters;
-    if (ap.size() != bp.size() || a.name != b.name || a.owner_class != b.owner_class ||
+    if (ap.size() != bp.size() || a.name != b.name || a.owner_class != b.owner_class || a.execution_phase != b.execution_phase ||
         a.function_abi != b.function_abi || a.native_extern != b.native_extern || a.c_variadic != b.c_variadic ||
         a.discardable != b.discardable ||
         (!a.native_symbol.empty() && !b.native_symbol.empty() && a.native_symbol != b.native_symbol)) return false;
@@ -356,6 +356,10 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
         }
 
         visible_symbol = true;
+        using K = frontend::Token::Kind;
+        const bool meta = call.execution_phase == K::kw_meta;
+        if ((candidate.execution_phase == K::kw_meta) != meta &&
+            candidate.execution_phase != K::none) continue;
         const auto& template_parameters = context.template_parameter_lists.at(candidate.template_parameters.index()).parameters;
         const auto& parameter_list = context.parameter_lists.at(candidate.parameters.index());
         if (candidate.c_variadic) {

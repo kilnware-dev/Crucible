@@ -93,6 +93,27 @@ core::Result<Value::ID> ast_lowerer::lower_call_expression(FunctionBuild& build,
     const auto reference_kind = context.expressions.kind<frontend::ast::expr::Reference>();
     const auto unary_kind = context.expressions.kind<frontend::ast::expr::Unary>();
     auto call = context.expressions.get<frontend::ast::expr::Call>(expression);
+    using K = frontend::Token::Kind;
+    if (call.execution_phase == K::kw_meta) {
+        const auto mutabilities = lexical_mutabilities(build);
+        auto evaluated = evaluate_constant_expression(expression, expected, build.function.name,
+            {build.template_arguments, build.template_parameters, build.owner_class, mutabilities}, expression.span,
+            {}, {}, nullptr, &build);
+        if (!evaluated) return std::unexpected(evaluated.error());
+        if (is_void_type(evaluated->type)) return Value::ID{};
+        Function::Instruction constant{};
+        constant.kind = evaluated->pointer ? (evaluated->pointer->null ? Function::Instruction::Kind::NullPointer : Function::Instruction::Kind::String)
+            : evaluated->type == builtin_type(K::kw_bool) ? Function::Instruction::Kind::Boolean : Function::Instruction::Kind::Integer;
+        constant.type = evaluated->type;
+        constant.span = expression.span;
+        constant.result = make_value(build, evaluated->type, expression.span);
+        constant.pointer_constant = evaluated->pointer;
+        constant.boolean = evaluated->integer != "0";
+        constant.integer = evaluated->integer;
+        const auto value = constant.result;
+        append_instruction(build, std::move(constant));
+        return value;
+    }
     auto expanded = expand_arguments(build, call.arguments);
     if (!expanded) return std::unexpected(expanded.error());
     call.arguments = std::move(*expanded);

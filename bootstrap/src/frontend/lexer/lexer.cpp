@@ -56,6 +56,7 @@ namespace frontend {
         {"import", Token::Kind::kw_import},
         {"mut", Token::Kind::kw_mut},
         {"meta", Token::Kind::kw_meta},
+        {"exec", Token::Kind::kw_exec},
         {"module", Token::Kind::kw_module},
         {"namespace", Token::Kind::kw_namespace},
         {"new", Token::Kind::kw_new},

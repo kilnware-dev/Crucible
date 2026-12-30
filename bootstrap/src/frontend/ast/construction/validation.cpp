@@ -104,7 +104,7 @@ core::Result<void> ast_builder::build_state::validate_expression(syntax_node::ID
         return validate_expression(match.at(1).id);
     if (expression_rule == syntax_kind::argument_pack_expansion) return validate_expression(match.at(0).id);
     if (expression_rule == syntax_kind::postfix_expression) return validate_expression(match.at(0).id);
-    if (expression_rule == syntax_kind::prefix_expression || expression_rule == syntax_kind::marked_argument) {
+    if (expression_rule == syntax_kind::prefix_expression || expression_rule == syntax_kind::marked_argument || expression_rule == syntax_kind::phase_call) {
         return validate_expression(match.at(1).id);
     }
     if (expression_rule == syntax_kind::result_dispatch) {

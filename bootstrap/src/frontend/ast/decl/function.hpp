@@ -121,6 +121,7 @@ struct Function {
     bool qualified_conversion{};
     bool virtual_member{};
     bool meta_inline{};
+    Token::Kind execution_phase{Token::Kind::none};
     bool inline_imported{};
     bool override_member{};
     bool defaulted{};

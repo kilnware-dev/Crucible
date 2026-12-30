@@ -2,6 +2,11 @@
 #include "intermediate/attribute_value.hpp"
 #include "frontend/ast/decl/variable.hpp"
 #include "frontend/ast/expr/binary.hpp"
+#include "frontend/ast/expr/call.hpp"
+#include "frontend/ast/expr/meta.hpp"
+#include "frontend/ast/stmt/conditional.hpp"
+#include "frontend/ast/stmt/expression.hpp"
+#include "intermediate/expression_lowering.hpp"
 #include "frontend/ast/expr/unary.hpp"
 #include "frontend/ast/expr/conversion.hpp"
 #include "frontend/ast/expr/reference.hpp"
@@ -336,7 +341,7 @@ core::Result<ast_lowerer::EvaluatedConstant> ast_lowerer::evaluate_constant_expr
     frontend::ast::Expression::ID expression, Type target, IdentifierTable::Symbol enclosing,
     TypeSubstitution substitution, SourceSpan span, SourceSpan dependent_lookup,
     std::span<const std::pair<IdentifierTable::Symbol, EvaluatedConstant>> locals,
-    const frontend::ast::AttributeOccurrence* attribute) {
+    const frontend::ast::AttributeOccurrence* attribute, const FunctionBuild* runtime_caller) {
     using K = frontend::Token::Kind;
     using frontend::ast::Expression;
     constexpr unsigned width = 258;
@@ -366,7 +371,7 @@ core::Result<ast_lowerer::EvaluatedConstant> ast_lowerer::evaluate_constant_expr
     const auto readonly_char_pointer = [&](Type type) {
         return type.pointer_depth == 1 && !type.reference_access && !type.mutable_pointee() && builtin_kind(type) == K::kw_char;
     };
-    if (target != Type{} && !bits(target) && !readonly_char_pointer(target))
+    if (target != Type{} && !bits(target) && !readonly_char_pointer(target) && !is_void_type(target))
         return error("qualified constant evaluator requires an integral, Boolean or readonly char pointer value");
     struct Number { llvm::APInt value; Type type; std::optional<PointerConstant> pointer; };
     const auto parse = [&](std::string digits) -> core::Result<llvm::APInt> {
@@ -396,6 +401,10 @@ core::Result<ast_lowerer::EvaluatedConstant> ast_lowerer::evaluate_constant_expr
         return Number{*number, constant.type};
     };
     const auto fit = [&](Number number, Type type, bool explicit_conversion) -> core::Result<Number> {
+        if (is_void_type(type) || is_void_type(number.type)) {
+            if (is_void_type(type) && type == number.type) return number;
+            return error("void meta result is not a value");
+        }
         if (number.pointer || readonly_char_pointer(type)) {
             if (!number.pointer || !readonly_char_pointer(type) ||
                 (number.type != type && !number.pointer->null))
@@ -428,6 +437,124 @@ core::Result<ast_lowerer::EvaluatedConstant> ast_lowerer::evaluate_constant_expr
     };
     std::function<core::Result<Number>(Expression::ID)> evaluate;
     evaluate = [&](Expression::ID id) -> core::Result<Number> {
+        using namespace frontend::ast;
+        if (cancellation.stop_requested()) return error("compilation cancelled");
+        if (constant_function_depth && ++constant_function_steps > 100000)
+            return error("meta function execution budget exceeded");
+        if (id.kind == context.expressions.kind<expr::MetaIntrinsic>()) {
+            const auto& intrinsic = context.expressions.get<expr::MetaIntrinsic>(id);
+            if (!constant_function_depth || intrinsic.operation != K::kw_error || intrinsic.arguments.size() != 1)
+                return error("meta intrinsic is outside supported function evaluation");
+            auto message = evaluate(intrinsic.arguments.front());
+            if (!message) return message;
+            if (!message->pointer || message->pointer->null)
+                return error("#error requires compile-time text");
+            core::Error diagnostic{core::ErrorCode::SemanticError, span, message->pointer->code_units};
+            diagnostic.add_label(id.span, "meta diagnostic");
+            return std::unexpected(std::move(diagnostic));
+        }
+        if (id.kind == context.expressions.kind<expr::Call>()) {
+            auto call = context.expressions.get<expr::Call>(id);
+            if (call.execution_phase == K::kw_exec)
+                return error("exec call cannot establish a compile-time value");
+            if (call.receiver.index || call.callee_expression.index || call.type_owner || call.explicit_template_list || call.mutable_receiver ||
+                !call.source_name)
+                return error("meta evaluation currently requires a direct ordinary non-template function call");
+            const auto name = call.unqualified_name ? call.unqualified_name : call.source_name;
+            if ((runtime_caller && lookup_local(runtime_caller->scopes, runtime_caller->lookup_scope_floor, name, LocalLookupMode::all)) ||
+                std::any_of(locals.begin(), locals.end(), [&](const auto& local) { return local.first == name; }))
+                return error("meta call cannot invoke a local runtime or indirect callee");
+            call.execution_phase = K::kw_meta;
+            std::vector<Number> values;
+            std::vector<Type> types;
+            std::vector<CallArgument> designations;
+            for (auto operand : call.arguments) {
+                auto value = evaluate(operand);
+                if (!value) return value;
+                if (is_void_type(value->type)) return error("void meta result cannot be a call argument");
+                types.push_back(value->type);
+                designations.push_back({.expression = operand});
+                values.push_back(std::move(*value));
+            }
+            auto selected = visible_candidates(id, call, types, designations);
+            if (!selected) return std::unexpected(selected.error());
+            const auto& match = selected->front();
+            const auto& declaration = function(match.declaration);
+            const auto& parameters = context.parameter_lists.at(declaration.parameters.index());
+            if (declaration.deleted || declaration.external || declaration.owner_class || declaration.c_variadic ||
+                declaration.execution_phase == K::kw_exec || declaration.infer_results || declaration.infer_failures ||
+                !declaration.failure_types.empty() || !declaration.function_abi.empty() || !match.arguments.empty() ||
+                !context.template_parameter_lists.at(declaration.template_parameters.index()).parameters.empty() ||
+                declaration.body.kind != context.statements.kind<stmt::Block>() ||
+                values.size() != parameters.types.size() || declaration.return_alternatives.size() > 1)
+                return error("selected function is not supported by compile-time evaluation");
+            if (constant_function_depth >= 128) return error("meta function recursion depth exceeded");
+            if (!constant_function_depth) constant_function_steps = 0;
+            ++constant_function_depth;
+            struct DepthGuard { usize& depth; ~DepthGuard() { --depth; } } guard{constant_function_depth};
+            std::vector<std::pair<IdentifierTable::Symbol, EvaluatedConstant>> arguments;
+            for (usize index = 0; index < values.size(); ++index) {
+                auto type = resolve_type(parameters.types[index], {}, declaration.span);
+                if (!type) return std::unexpected(type.error());
+                if (type->reference_access || (!bits(*type) && !readonly_char_pointer(*type)))
+                    return error("meta function currently accepts only integral, Boolean and readonly text values");
+                auto value = fit(values[index], *type, false);
+                if (!value) return value;
+                arguments.emplace_back(parameters.names[index], as_constant(*value));
+            }
+            auto returned = resolve_function_result(declaration, {}, declaration.span);
+            if (!returned) return std::unexpected(returned.error());
+            if (!bits(*returned) && !readonly_char_pointer(*returned) && !is_void_type(*returned))
+                return error("meta function result must be integral, Boolean, readonly text or void");
+            const auto evaluate_body = [&](Expression::ID expression, Type destination) {
+                return evaluate_constant_expression(expression, destination, declaration.name, {}, span,
+                    declaration.span, arguments);
+            };
+            std::function<core::Result<std::optional<EvaluatedConstant>>(Statement::ID)> execute;
+            execute = [&](Statement::ID statement) -> core::Result<std::optional<EvaluatedConstant>> {
+                if (cancellation.stop_requested() || ++constant_function_steps > 100000)
+                    return error("meta function execution budget exceeded or cancelled");
+                if (statement.kind == context.statements.kind<stmt::Block>()) {
+                    for (auto child : context.statements.get<stmt::Block>(statement).statements) {
+                        auto result = execute(child);
+                        if (!result || *result) return result;
+                    }
+                    return std::optional<EvaluatedConstant>{};
+                }
+                if (statement.kind == context.statements.kind<stmt::Conditional>()) {
+                    const auto& condition = context.statements.get<stmt::Conditional>(statement);
+                    auto value = evaluate_body(condition.condition, builtin_type(K::kw_bool));
+                    if (!value) return std::unexpected(value.error());
+                    const auto branch = value->integer == "0" ? condition.else_branch : condition.then_branch;
+                    return branch.kind ? execute(branch) : core::Result<std::optional<EvaluatedConstant>>(std::optional<EvaluatedConstant>{});
+                }
+                if (statement.kind == context.statements.kind<stmt::Return>()) {
+                    const auto& result = context.statements.get<stmt::Return>(statement);
+                    if (result.raised || result.yielded) return error("meta failure and yield are not supported");
+                    if (!result.expression.kind) {
+                        if (!is_void_type(*returned)) return error("non-void meta function requires a return value");
+                        return std::optional<EvaluatedConstant>{EvaluatedConstant{*returned, "0"}};
+                    }
+                    auto value = evaluate_body(result.expression, *returned);
+                    if (!value) return std::unexpected(value.error());
+                    return std::optional<EvaluatedConstant>{std::move(*value)};
+                }
+                if (statement.kind == context.statements.kind<stmt::Expression>()) {
+                    const auto& statement_expression = context.statements.get<stmt::Expression>(statement);
+                    auto value = evaluate_body(statement_expression.expression, builtin_type(K::kw_void));
+                    if (!value) return std::unexpected(value.error());
+                    return std::optional<EvaluatedConstant>{};
+                }
+                return error("statement is not supported in meta function evaluation");
+            };
+            sources.mark(id.span, declaration.name, core::SemanticKind::function, false,
+                sources.declaration_name(declaration.span, declaration.name, core::SemanticKind::function));
+            auto result = execute(declaration.body);
+            if (!result) return std::unexpected(result.error());
+            if (*result) return from_constant(**result);
+            if (!is_void_type(*returned)) return error("meta function did not return a value");
+            return Number{llvm::APInt(width, 0), *returned};
+        }
         if (id.kind == context.expressions.kind<frontend::ast::expr::CountOf>()) {
             auto count = pack_cardinality(context.expressions.get<frontend::ast::expr::CountOf>(id).pack,
                                           substitution, id.span);
@@ -452,6 +579,8 @@ core::Result<ast_lowerer::EvaluatedConstant> ast_lowerer::evaluate_constant_expr
             return Number {llvm::APInt(width, context.expressions.get<frontend::ast::expr::Boolean>(id).value), builtin_type(K::kw_bool)};
         if (id.kind == context.expressions.kind<frontend::ast::expr::Reference>()) {
             const auto name = context.expressions.get<frontend::ast::expr::Reference>(id).name;
+            if (runtime_caller && lookup_local(runtime_caller->scopes, runtime_caller->lookup_scope_floor, name, LocalLookupMode::all))
+                return error("meta expression depends on a runtime local");
             if (attribute) {
                 const auto spelling = sources.identifier_table().find(name);
                 const auto qualified = spelling.find("::");
@@ -526,6 +655,7 @@ core::Result<ast_lowerer::EvaluatedConstant> ast_lowerer::evaluate_constant_expr
             const auto& unary = context.expressions.get<frontend::ast::expr::Unary>(id);
             auto value = evaluate(unary.operand);
             if (!value) return value;
+            if (is_void_type(value->type)) return error("void meta result is not a value");
             if (value->pointer) return error("constant pointer arithmetic is unsupported");
             if (unary.operation == K::punc_exclamation && value->type == builtin_type(K::kw_bool))
                 return Number {llvm::APInt(width, value->value.isZero()), value->type};
@@ -564,6 +694,7 @@ core::Result<ast_lowerer::EvaluatedConstant> ast_lowerer::evaluate_constant_expr
             }
             auto right = evaluate(binary.right);
             if (!right) return right;
+            if (is_void_type(left->type) || is_void_type(right->type)) return error("void meta result is not a value");
             if (left->pointer || right->pointer) return error("constant pointer operations are unsupported");
             if (scoped_enum(left->type) || scoped_enum(right->type)) {
                 const bool comparison = binary.operation == K::punc_equalequal || binary.operation == K::punc_exclamationequal ||

@@ -185,6 +185,7 @@ for (const planned_function& function : functions) {
     payload.qualified_conversion = function.qualified_conversion;
     payload.virtual_member = function.virtual_member;
     payload.meta_inline = function.meta_inline;
+    payload.execution_phase = function.execution_phase;
     payload.override_member = function.override_member;
     payload.defaulted = function.defaulted;
     materialize_requirements(function.requirements, function.type_parameters, payload.requirements);
