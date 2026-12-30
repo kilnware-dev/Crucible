@@ -144,6 +144,7 @@ struct State {
     struct RequirementOrigin { SourceSpan span; std::string message; };
     std::vector<RequirementOrigin> requirement_origins;
     std::vector<std::string> effects;
+    std::vector<ByteEffect> inferred_byte_effects;
     std::set<std::pair<Id, Id>> disjoint;
     std::set<std::pair<Id, Id>> less_equal;
     std::map<Id,usize> parameter_symbols;

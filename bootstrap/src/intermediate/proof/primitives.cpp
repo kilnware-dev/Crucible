@@ -402,7 +402,11 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
         return {{std::move(state),{}}};
     }
     if (at == primitives.end()) return opaque_call(fn,std::move(state),args,caller_frame,span);
-    const auto& p = at->second;
+    return apply_primitive(fn,at->second,std::move(state),args,caller_frame,span);
+}
+
+std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive& p,State state,const std::vector<Value>& args,
+    Id caller_frame,SourceSpan span) {
     if (p.kind==Primitive::Kind::Terminate) {
         state.active_child.reset(); // the process, including its child, ceases execution
         state.effects.push_back("explicit process termination");
@@ -600,6 +604,24 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
         }
         return outcomes;
     }
+    const auto infer_byte_effect=[&](const Value& first,const Value& second,const Value& count) {
+        if (!p.conditions.empty() || !count.symbol || !state.parameter_symbols.contains(count.symbol)) return;
+        const auto f=state.regions.at(first.address.region).parameter;
+        if (!f) return;
+        ByteEffect effect;effect.first=*f;effect.count=state.parameter_symbols.at(count.symbol);
+        if (p.kind==Primitive::Kind::Fill) {
+            effect.kind=ByteEffect::Kind::Fill;
+            const auto v=state.interval(second);
+            if (v.exact()) effect.fill_literal=static_cast<u08>(v.low);
+        } else {
+            const auto other=state.regions.at(second.address.region).parameter;
+            if (!other) return;
+            effect.second=*other;
+            effect.kind=p.kind==Primitive::Kind::Copy?ByteEffect::Kind::Copy:ByteEffect::Kind::Compare;
+            effect.overlap=p.kind==Primitive::Kind::Copy && p.may_overlap;
+        }
+        state.inferred_byte_effects.push_back(std::move(effect));
+    };
     if (p.kind==Primitive::Kind::ReadString) {
         const auto text=args.at(p.address_parameter);
         const auto& address=text.address;
@@ -826,6 +848,7 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
                 (id==first.address.region || !state.disjoint.contains(pair(id,first.address.region)))) {
                 region.cells.clear();region.symbolic_cells.clear();
             }
+            infer_byte_effect(first,second,count_value);
             state.effects.push_back(fill?"fill representation":"compare initialized representations");
             return finish();
         }
@@ -914,6 +937,7 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
                 (id==d || !state.disjoint.contains(pair(id,d)))) {
                 region.cells.clear();region.symbolic_cells.clear();
             }
+            infer_byte_effect(destination,source,count_value);
             state.effects.push_back("copy representation into "+describe_region(state,d));
             Value result;
             if (fn.return_type.pointer_depth) {result=destination;result.type=fn.return_type;}
