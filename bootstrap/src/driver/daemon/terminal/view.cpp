@@ -238,7 +238,7 @@ struct TerminalView::Impl {
             const auto& tests = *test_progress;
             heading = "Tests " + tests.target;
             if (!tests.finished) tone = TerminalTone::working;
-            else if (tests.successful == false || tests.failed || tests.blocked || (known && tests.completed < tests.total) || stage_text.starts_with("Tests failed"))
+            else if (tests.successful == false || tests.failed || tests.blocked || (known && tests.completed < tests.total) || (!tests.successful && stage_text.starts_with("Tests failed")))
                 tone = TerminalTone::failure;
             else if (tests.successful == true || known || stage_text.starts_with("Tests passed")) tone = TerminalTone::success;
             else tone = TerminalTone::subdued;
@@ -553,6 +553,14 @@ void TerminalView::test_status(const TerminalTestProgress& progress) {
     impl->test_progress = progress;
     impl->test_updated_at = std::chrono::steady_clock::now();
     impl->animation_wake.notify_all();
+    impl->draw();
+}
+
+void TerminalView::clear_completed_test_status() {
+    if (!enabled()) return;
+    std::lock_guard lock(impl->mutex);
+    if (!impl->test_progress || !impl->test_progress->finished) return;
+    impl->test_progress.reset();
     impl->draw();
 }
 

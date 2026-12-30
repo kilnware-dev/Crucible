@@ -36,6 +36,7 @@ public:
         std::string_view stage, std::string_view target);
     void phase(std::string_view stage, std::string_view target);
     void test_status(const TerminalTestProgress& progress);
+    void clear_completed_test_status();
     void operation_duration(std::string_view operation, std::string_view target, std::chrono::milliseconds elapsed);
     void check_duration(std::string_view target, std::chrono::milliseconds elapsed);
     void diagnostics(std::string_view target, std::string_view text);
