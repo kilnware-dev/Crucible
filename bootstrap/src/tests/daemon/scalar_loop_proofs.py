@@ -98,8 +98,9 @@ cases={
         i32 counter = 0;
         while (counter < 1000) { counter = counter + 1; }
         return 0;
-    }""","owned resource unreleased"),
+    }""","constructed byte lifetimes undiscarded"),
 }
+cases["backing_debt_survives_summary"] = (cases["resource_debt_survives_summary"][0].replace("new u08(void) @ (storage);", ""), "owned resource unreleased")
 for name,(source,diagnostic) in cases.items():
     with tempfile.TemporaryDirectory(prefix="scalar-loop-"+name+"-") as tmp:
         path=pathlib.Path(tmp)
