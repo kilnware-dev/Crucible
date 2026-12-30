@@ -1,11 +1,22 @@
 #pragma once
 
+#include <chrono>
 #include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace driver::daemon {
+
+// A runtime event snapshot, not inferred from arbitrary output text. Counts
+// describe the actual run plan, including reused and blocked test verdicts.
+struct TerminalTestProgress {
+    std::string target, current;
+    std::size_t completed{}, total{}, passed{}, failed{}, reused{}, blocked{};
+    std::chrono::milliseconds elapsed{}, last{};
+    bool finished{};
+    bool totals_known{true};
+};
 
 // Interactive presentation only. Compilation, revision control, and artifact
 // publication continue to belong to the existing workspace coordinator.
@@ -22,6 +33,8 @@ public:
     void status(std::string_view operation, std::size_t complete, std::size_t total,
         std::string_view stage, std::string_view target);
     void phase(std::string_view stage, std::string_view target);
+    void test_status(const TerminalTestProgress& progress);
+    void check_duration(std::string_view target, std::chrono::milliseconds elapsed);
     void diagnostics(std::string_view target, std::string_view text);
     bool copy(std::string_view what);
     bool set_mode(std::string_view name);
