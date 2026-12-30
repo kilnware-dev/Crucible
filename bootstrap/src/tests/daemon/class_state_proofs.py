@@ -382,3 +382,15 @@ array_abandon=record_array.replace("  return (i32)reference + (i32)objects[1].va
     "  box* pointer = &objects[0];\n  abandon $objects;\n  box* copied = pointer;\n  if (copied != pointer) { return 1; }\n  return 0;")
 verify("whole_array_abandon_invalidates_element_lifetimes",array_abandon)
 verify("abandoned_array_element_access",array_abandon.replace("  return 0;", "  return (i32)copied->value - 7;"),"invalidated lifetime")
+
+# Class size and alignment come from the selected backend's actual ABI
+# layout, including tail padding, rather than a guessed field-size sum.
+abi_layout="""class padded { i32 number; u08 a; u08 b; u08 c; }
+fn main(i32 argc, char** argv) -> i32 {
+  if (#sizeof(padded) != 8 || #alignof(padded) != 4) { return 1; }
+  return 0;
+}
+"""
+verify("native_record_size_and_alignment",abi_layout)
+verify("native_record_layout_refines_path",abi_layout.replace("  return 0;",
+    "  u08[1] bytes; u08* pointer = &bytes[0]; return (i32)pointer[1];"),"bytes are proven available")

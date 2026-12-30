@@ -37,6 +37,7 @@ class Engine {
     const Program& program;
     const frontend::SourceFileTable& sources;
     const IdentifierTable& identifiers;
+    const ObjectLayouts& layouts;
     std::stop_token stop;
     Verification output;
     using Json = nlohmann::json;
@@ -49,8 +50,8 @@ class Engine {
 
 public:
     Engine(const Program& p, const frontend::SourceFileTable& s,
-           const IdentifierTable& i, std::stop_token token)
-        : program(p), sources(s), identifiers(i), stop(token) {}
+           const IdentifierTable& i, const ObjectLayouts& native_layouts, std::stop_token token)
+        : program(p), sources(s), identifiers(i), layouts(native_layouts), stop(token) {}
     Verification run();
 
 private:
@@ -59,6 +60,8 @@ private:
     void budget(SourceSpan span);
     K builtin(Type type) const;
     std::optional<i64> size(Type type) const;
+    std::optional<i64> native_size(Type type) const;
+    std::optional<i64> native_alignment(Type type) const;
     Interval numeric_type_range(Type type) const;
     bool scalar(Type type) const;
     bool record(Type type) const;

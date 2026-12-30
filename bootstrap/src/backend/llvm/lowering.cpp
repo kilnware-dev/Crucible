@@ -12,6 +12,7 @@
 #include <llvm/ADT/StringRef.h>
 #include <llvm/IR/BasicBlock.h>
 #include <llvm/IR/Constants.h>
+#include <llvm/IR/DataLayout.h>
 #include <llvm/IR/Function.h>
 #include <llvm/IR/Verifier.h>
 
@@ -103,6 +104,27 @@ bool llvm_lowerer::is_floating(frontend::Token::Kind type) const noexcept {
 
 std::string llvm_lowerer::decode_string_literal(std::string_view spelling) const {
     return frontend::decode_wide_string_bytes(spelling);
+}
+
+core::Result<intermediate::ObjectLayouts> llvm_lowerer::object_layouts() {
+    if (auto declared=declare_classes();!declared) return std::unexpected(declared.error());
+    if (auto lowered=lower_classes();!lowered) return std::unexpected(lowered.error());
+    intermediate::ObjectLayouts result(program.classes.size());
+    const auto& layout=module.getDataLayout();
+    for (const auto& definition:program.classes) {
+        auto* type=lower_type({definition.id,0});
+        if (!type || !type->isSized() || type->isVoidTy()) continue;
+        const auto size=layout.getTypeAllocSize(type);
+        if (size.isScalable()) continue;
+        intermediate::ObjectLayout object{size.getFixedValue(),layout.getABITypeAlign(type).value(),{}};
+        if (auto* record=llvm::dyn_cast<llvm::StructType>(type)) {
+            const auto* fields=layout.getStructLayout(record);
+            for (unsigned index=0;index<record->getNumElements();++index)
+                object.field_offsets.push_back(fields->getElementOffset(index));
+        }
+        result.at(definition.id.index())=std::move(object);
+    }
+    return result;
 }
 
 core::Result<void> llvm_lowerer::declare_classes() {

@@ -79,7 +79,7 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
         put(state.remember(out)); return;
     }
     case I::Kind::SizeOf:
-        if (auto width=size(ins.operand_type)) out.range=Interval::constant(*width);
+        if (auto width=native_size(ins.operand_type)) out.range=Interval::constant(*width);
         put(state.remember(out)); return;
     case I::Kind::Allocate: {
         if (auto old=frame.values.find(ins.result.index());old!=frame.values.end() &&
@@ -355,7 +355,9 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
         put(state.remember(out));return;
     }
     case I::Kind::AlignOf:
-        fail(ins.span,"operation is outside the initial proof domain");
+        if (auto alignment=native_alignment(ins.operand_type)) out.range=Interval::constant(*alignment);
+        else fail(ins.span,"alignment is unavailable in the checked native layout");
+        put(state.remember(out));return;
     }
     fail(ins.span,"unknown state transition");
 }

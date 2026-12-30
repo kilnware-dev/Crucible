@@ -521,7 +521,9 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     }
 
     if (project->state_proofs) {
-        auto proof = intermediate::proof::verify(*program, sources, interner, request.cancellation);
+        auto layouts=backend::describe_object_layouts(*program,interner);
+        if (!layouts) {diagnostics.errors.push_back(layouts.error());return finish(CompilationStatus::diagnostics_error);}
+        auto proof = intermediate::proof::verify(*program, sources, interner, *layouts, request.cancellation);
         result.state_proofs = std::move(proof.report);
         if (proof.cancelled) return finish(CompilationStatus::cancelled);
         if (!proof.diagnostics.empty()) {

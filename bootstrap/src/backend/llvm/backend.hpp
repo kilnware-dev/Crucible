@@ -2,6 +2,7 @@
 
 #include "core/diagnostic.hpp"
 #include "intermediate/program.hpp"
+#include "intermediate/object_layout.hpp"
 
 #include <chrono>
 #include <filesystem>
@@ -35,6 +36,7 @@ struct CompilationTimings {
 };
 
 core::Result<intermediate::TargetLayout> describe_target_layout(std::string_view spelling);
+core::Result<intermediate::ObjectLayouts> describe_object_layouts(const intermediate::Program&,const IdentifierTable&);
 // First path is the explicit host linker, followed by ordered target CRT,
 // libc inputs and loader. Resolution never searches host library paths.
 core::Result<std::vector<std::filesystem::path>> linux_link_inputs(const intermediate::LinuxLinkSettings& settings);

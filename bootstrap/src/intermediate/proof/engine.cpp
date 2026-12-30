@@ -703,8 +703,8 @@ Verification Engine::run() {
 }
 
 Verification verify(const Program& program, const frontend::SourceFileTable& sources,
-                    const IdentifierTable& identifiers, std::stop_token stop) {
-    return Engine(program,sources,identifiers,stop).run();
+                    const IdentifierTable& identifiers, const ObjectLayouts& layouts, std::stop_token stop) {
+    return Engine(program,sources,identifiers,layouts,stop).run();
 }
 
 } // namespace intermediate::proof
