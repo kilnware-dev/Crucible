@@ -258,7 +258,29 @@ cases.update({
     "string_null": (string_contract+"""fn main(i32 argc, char** argv) -> i32 { return (i32)strlen(nullptr); }""",False),
 })
 
+fill_contract='''#[ "state.operation": "fill" ]
+#[ "state.destination": 0 ]
+#[ "state.value": 1 ]
+#[ "state.extent": 2 ]
+extern "C" fn memset(mut void* destination, i32 value, usize size) -> discard mut void*;
+'''
+compare_contract='''#[ "state.operation": "compare_bytes" ]
+#[ "state.left": 0 ]
+#[ "state.right": 1 ]
+#[ "state.extent": 2 ]
+extern "C" fn memcmp(void* left, void* right, usize size) -> i32;
+'''
+cases.update({
+    "fill_initialized_bytes": (fill_contract+"""fn main(i32 argc, char** argv) -> i32 { u08[3] bytes; memset((mut void*)&bytes[0], 263, 3); return (i32)bytes[2] - 7; }""",True),
+    "fill_oob": (fill_contract+"""fn main(i32 argc, char** argv) -> i32 { u08[2] bytes; memset((mut void*)&bytes[0], 7, 3); return 0; }""",False),
+    "compare_equal_filled_ranges": (fill_contract+compare_contract+"""fn main(i32 argc, char** argv) -> i32 { u08[2] first; u08[2] second; memset((mut void*)&first[0], 7, 2); memset((mut void*)&second[0], 7, 2); return memcmp((void*)&first[0], (void*)&second[0], 2); }""",True),
+    "compare_known_order": (compare_contract+"""fn main(i32 argc, char** argv) -> i32 { u08[1] first; u08[1] second; first[0] = 7; second[0] = 8; if (memcmp((void*)&first[0], (void*)&second[0], 1) < 0) { return 0; } return 1; }""",True),
+    "compare_uninitialized_source": (malloc+compare_contract+"""fn main(i32 argc, char** argv) -> i32 { mut void* storage = malloc(1); if (storage == nullptr) { return 0; } u08[1] bytes; discard memcmp((void*)storage, (void*)&bytes[0], 1); free(storage); return 0; }""",False),
+})
+
 expected={
+    "fill_oob":"byte range operation is not proved in live accessible storage",
+    "compare_uninitialized_source":"initialized",
     "string_missing_terminator":"no proved null terminator",
     "string_null":"proved readable null-terminated",
     "inferred_copy_wrapper_oob":"copy range is not proven live",

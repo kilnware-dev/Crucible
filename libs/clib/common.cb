@@ -13,7 +13,15 @@ export extern "C" namespace clib {
     #[ "state.extent": 2 ]
     #[ "state.overlap": "allow" ]
     fn memmove(mut void* destination, void* source, usize size) -> discard mut void*;
+    #[ "state.operation": "fill" ]
+    #[ "state.destination": 0 ]
+    #[ "state.value": 1 ]
+    #[ "state.extent": 2 ]
     fn memset(mut void* destination, i32 value, usize size) -> discard mut void*;
+    #[ "state.operation": "compare_bytes" ]
+    #[ "state.left": 0 ]
+    #[ "state.right": 1 ]
+    #[ "state.extent": 2 ]
     fn memcmp(void* lhs, void* rhs, usize size) -> i32;
     #[ "state.operation": "read_string" ]
     #[ "state.address": 0 ]
