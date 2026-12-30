@@ -137,6 +137,10 @@ bool Engine::assume(State& state, const Value& condition, bool truth, SourceSpan
             auto lower = [&](i64 v) { x.low = x.low_known ? std::max(x.low,v) : v; x.low_known = true; };
             switch (op) {
             case K::punc_equalequal: upper(value); lower(value); break;
+            case K::punc_exclamationequal:
+                if (x.low_known && value==x.low && value!=maximum) lower(value+1);
+                if (x.high_known && value==x.high && value!=minimum) upper(value-1);
+                break;
             case K::punc_lchevron: if (value == minimum) return false; upper(value-1); break;
             case K::punc_lchevron_equal: upper(value); break;
             case K::punc_rchevron: if (value == maximum) break; lower(value+1); break;

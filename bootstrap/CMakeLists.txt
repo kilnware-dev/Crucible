@@ -326,6 +326,9 @@ if(BUILD_TESTING)
     add_test(NAME daemon_construction_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/construction_proofs.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_construction_proofs PROPERTIES LABELS integration TIMEOUT 120)
+    add_test(NAME daemon_class_state_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/class_state_proofs.py" $<TARGET_FILE:Crucible>)
+    set_tests_properties(daemon_class_state_proofs PROPERTIES LABELS integration TIMEOUT 120)
     add_test(NAME daemon_terminal COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/terminal.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_terminal PROPERTIES LABELS integration TIMEOUT 150)

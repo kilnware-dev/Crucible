@@ -220,6 +220,15 @@ core::Result<Value::ID> ast_lowerer::lower_call_expression(FunctionBuild& build,
                 return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "member call requires an object receiver"});
             }
         }
+        if (!resolved_receiver && call.receiver.kind==context.expressions.kind<frontend::ast::expr::Reference>()) {
+            const auto name=context.expressions.get<frontend::ast::expr::Reference>(call.receiver).name;
+            if (const auto* local=lookup_local(build.scopes,build.lookup_scope_floor,name,LocalLookupMode::addressable);
+                local && local->address && !local->type.pointer_depth) {
+                auto receiver=lower_lvalue(build,call.receiver);
+                if (!receiver) return std::unexpected(receiver.error());
+                resolved_receiver=*receiver;
+            }
+        }
         if (!resolved_receiver) {
             auto value = lower_expression(build, call.receiver);
             if (!value) return value;

@@ -58,6 +58,10 @@ private:
     std::optional<i64> size(Type type) const;
     Interval numeric_type_range(Type type) const;
     bool scalar(Type type) const;
+    bool record(Type type) const;
+    bool contextual(const Function&) const;
+    void end_stack(State&,Id);
+    std::set<usize> contextual_calls;
     bool byte_type(Type type) const;
     std::string describe(const State&, const Value&) const;
     std::string describe_region(const State&, Id) const;

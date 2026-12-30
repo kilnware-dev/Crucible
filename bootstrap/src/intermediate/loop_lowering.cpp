@@ -13,6 +13,7 @@
 #include "frontend/ast/expr/new.hpp"
 
 #include <utility>
+#include <algorithm>
 
 namespace intermediate {
 
@@ -38,7 +39,20 @@ core::Result<bool> ast_lowerer::lower_trivial_lifetime_range(FunctionBuild& buil
     if (condition.operation != K::punc_lchevron || reference(condition.left) != loop.variable_name ||
         increment.operation != K::punc_plusplus || reference(increment.operand) != loop.variable_name) return false;
     const auto count_name = reference(condition.right);
-    if (count_name == loop.variable_name || (!count_name && condition.right.kind != expressions.kind<expr::Integer>())) return false;
+    const auto direct_member = [&](Expression::ID value) -> bool {
+        if (value.kind != expressions.kind<expr::MemberAccess>()) return false;
+        const auto& member=expressions.get<expr::MemberAccess>(value);
+        const auto root=reference(member.object);
+        if (!root || sources.identifier_table().find(root)!="this" ||
+            root==loop.variable_name || member.indirect || member.name_expression.kind) return false;
+        const auto* local=lookup_local(build.scopes,build.lookup_scope_floor,root,LocalLookupMode::addressable);
+        if (!local || !local->address || local->relocated || local->type.pointer_depth) return false;
+        const auto* definition=program.find(local->type.class_type);
+        return definition && std::any_of(definition->fields.begin(),definition->fields.end(),
+            [&](const auto& field){return field.name==member.member && !field.base;});
+    };
+    if (count_name == loop.variable_name || (!count_name && condition.right.kind != expressions.kind<expr::Integer>() &&
+        !direct_member(condition.right))) return false;
     const auto count_type = builtin_type(K::kw_usize);
     if (count_name) {
         const auto* local = lookup_local(build.scopes, build.lookup_scope_floor, count_name, LocalLookupMode::read);
@@ -81,10 +95,20 @@ core::Result<bool> ast_lowerer::lower_trivial_lifetime_range(FunctionBuild& buil
         base = subscript.object; index = subscript.index;
     } else return false;
     const auto base_name = reference(base);
-    if (!base_name || base_name == loop.variable_name || reference(index) != loop.variable_name) return false;
-    const auto* local = lookup_local(build.scopes, build.lookup_scope_floor, base_name, LocalLookupMode::read);
+    if ((!base_name && !direct_member(base)) || base_name == loop.variable_name || reference(index) != loop.variable_name) return false;
+    const auto* local = base_name ? lookup_local(build.scopes, build.lookup_scope_floor, base_name, LocalLookupMode::read) : nullptr;
     auto byte_pointer = object_type; ++byte_pointer.pointer_depth; byte_pointer.set_mutable_pointee(true);
-    if (!local || local->relocated || local->type != byte_pointer) return false;
+    if (base_name && (!local || local->relocated || local->type != byte_pointer)) return false;
+    // Inspect field types without lowering arbitrary user expressions.
+    const auto member_type=[&](Expression::ID value) -> Type {
+        const auto& member=expressions.get<expr::MemberAccess>(value);
+        const auto* root=lookup_local(build.scopes,build.lookup_scope_floor,reference(member.object),LocalLookupMode::addressable);
+        const auto* definition=program.find(root->type.class_type);
+        for (const auto& field:definition->fields) if (field.name==member.member) return field.type;
+        return {};
+    };
+    if (!base_name && member_type(base)!=byte_pointer) return false;
+    if (direct_member(condition.right) && member_type(condition.right)!=count_type) return false;
     auto index_type = resolve_body_type(build, loop.variable_type, statement_id.span);
     if (!index_type) return std::unexpected(index_type.error());
     if (*index_type != count_type) return false;
@@ -93,13 +117,23 @@ core::Result<bool> ast_lowerer::lower_trivial_lifetime_range(FunctionBuild& buil
     if (program.state_proofs) {
         // Observe the existing local slots directly in the proof engine.
         // Emitting otherwise-unused native loads here would be overhead at O0.
-        auto address = local->address ? local->address : local->value;
+        Value::ID address;
+        if (local) address=local->address ? local->address : local->value;
+        else {
+            auto field=lower_lvalue(build,base);
+            if (!field) return std::unexpected(field.error());
+            address=field->address;
+        }
         if (!address) return false;
         Value::ID count;
         if (count_name) {
             const auto* binding=lookup_local(build.scopes,build.lookup_scope_floor,count_name,LocalLookupMode::read);
             count=binding->address ? binding->address : binding->value;
             if (!count) return false;
+        } else if (direct_member(condition.right)) {
+            auto field=lower_lvalue(build,condition.right);
+            if (!field) return std::unexpected(field.error());
+            count=field->address;
         } else {
             auto literal=lower_expression(build,condition.right,count_type);
             if (!literal) return std::unexpected(literal.error());

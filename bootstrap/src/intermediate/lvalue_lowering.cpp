@@ -246,6 +246,17 @@ core::Result<LValue> ast_lowerer::lower_lvalue(FunctionBuild& build,
         Value::ID object_address{};
         Type object_type{};
         bool readonly = false;
+        // A named local class already designates its storage. Do not load a
+        // whole aggregate just to select a field (including during its ctor).
+        if (!resolved_member && !member.indirect && member.object.kind==reference_kind) {
+            const auto name=context.expressions.get<frontend::ast::expr::Reference>(member.object).name;
+            if (const auto* local=lookup_local(build.scopes,build.lookup_scope_floor,name,LocalLookupMode::addressable);
+                local && local->address && !local->type.pointer_depth) {
+                auto location=lower_lvalue(build,member.object);
+                if (!location) return std::unexpected(location.error());
+                resolved_member=*location;
+            }
+        }
         if (resolved_member || member.indirect) {
             auto location = resolved_member ? core::Result<LValue>{*resolved_member} : lower_arrow_receiver(build, member.object, expression.span);
             if (!location) return std::unexpected(location.error());
