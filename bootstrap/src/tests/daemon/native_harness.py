@@ -44,7 +44,7 @@ with tempfile.TemporaryDirectory(prefix='native-harness-') as directory:
     assert 'FAIL shared::first fails:' in failed.stdout and 'PASS shared::still runs' in failed.stdout, failed.stdout
     assert failed.stdout.count('shared setup') == failed.stdout.count('shared teardown') == 1, failed.stdout
     for target, diagnostic in [('missing_destructor', 'requires an explicit destructor'),
-                               ('missing_parent_constructor', 'constructor accepting mut enclosing&'),
+                               ('missing_parent_constructor', 'constructor accepting enclosing& or mut enclosing&'),
                                ('invalid_name', 'expects a nonempty name string or null')]:
         rejected = build(target)
         assert 'Build failed' in rejected.stdout and diagnostic in rejected.stdout, rejected.stdout
@@ -180,3 +180,14 @@ fn main(i32 argc, char** argv) -> i32 { return 0; }
     prove_case('failed_nested_setup_preserves_parent',nesting.replace(
                'fn B(mut A& a) : this.value = a.value {}', 'fn B(mut A& a) ! bool { raise true; }'),
                native_status=1)
+
+    prove_case('readonly_nested_parent',nesting.replace('fn B(mut A& a)','fn B(A& a)'))
+    ambiguous = nesting.replace('fn B(mut A& a) : this.value = a.value {}',
+                               'fn B(mut A& a) : this.value = a.value {}\n        fn B(A& a) : this.value = a.value {}')
+    case = root / 'ambiguous_parent_reference'
+    case.mkdir()
+    (case / 'main.cb').write_text(ambiguous)
+    (case / 'cinnabar.yaml').write_text((proof_root / 'cinnabar.yaml').read_text())
+    result=run([str(compiler),'--batch','build',str(case/'cinnabar.yaml'),'app'],cwd=case)
+    assert 'test harness constructor is ambiguous' in result.stdout, result.stdout
+    print('PASS ambiguous_parent_reference')
