@@ -91,7 +91,7 @@ core::Result<std::vector<NativeTest>> discover_native_tests(const intermediate::
             !declaration.body.kind || declaration.infer_results ||
             !declaration.specialization_arguments.empty() ||
             !context.template_parameter_lists.at(declaration.template_parameters.index()).parameters.empty())
-            return error(attribute.span, "test runner requires a directly defined non-template function with an explicit ordinary void result");
+            return error(attribute.span, "test runner requires a directly defined non-template function with an explicit void success result");
         const Function* instance = nullptr;
         for (const auto& function : program.functions) {
             if (function.declaration.kind != function_kind || function.declaration.index != attribute.entity.declaration.index ||
@@ -100,14 +100,14 @@ core::Result<std::vector<NativeTest>> discover_native_tests(const intermediate::
             instance = &function;
         }
         if (!instance || instance->parameters.size() != (declaration.has_receiver ? 1u : 0u) || instance->blocks.empty())
-            return error(attribute.span, "test runner requires a defined fn() -> void with optional typed raised failures");
+            return error(attribute.span, "test runner requires a defined fn() -> void with optional typed returned or raised failures");
         const auto result = instance->return_type;
         const auto* transport = program.find(result.class_type);
         if (result != ordinary &&
-            (result.pointer_depth || result.reference_access || !transport || !transport->failure_transport ||
+            (result.pointer_depth || result.reference_access || !transport ||
                 !transport->result_type || transport->result_alternatives.size() < 2 ||
                 transport->result_alternatives.front() != ordinary))
-            return error(attribute.span, "test runner requires a defined fn() -> void with optional typed raised failures");
+            return error(attribute.span, "test runner requires a defined fn() -> void with optional typed returned or raised failures");
         if (identifiers.find(instance->name) == "main")
             return error(attribute.span, "the application entry cannot be a registered test");
         std::string identity(identifiers.find(instance->name));
@@ -604,8 +604,8 @@ core::Result<void> install_test_entry(intermediate::Program& program,
             } else report("PASS " + test.name);
             return;
         }
-        // The adapter converts an actual captured and destroyed raised
-        // alternative into its index. No user-level boolean convention.
+        // The adapter converts an actual captured and destroyed returned
+        // or raised alternative into its index. No user-level boolean convention.
         const auto status = call(test.status_function, integer, arguments);
         const auto ordinary_passed = emit(Instr {.kind = Instr::Kind::Binary, .type = boolean,
             .arguments = {status, number("0")}, .operation = K::punc_equalequal, .operand_type = integer});
@@ -629,6 +629,8 @@ core::Result<void> install_test_entry(intermediate::Program& program,
             current = raised;
         }
         const auto location = declaration_location(test.span);
+        const auto* transport = program.find(program.find(test.function)->return_type.class_type);
+        const std::string channel = transport->failure_transport ? ": raised " : ": returned ";
         for (usize index = 0; index < test.raised_types.size(); ++index) {
             const auto matched = block(), following = block();
             const auto selected = emit(Instr {.kind = Instr::Kind::Binary, .type = boolean,
@@ -636,7 +638,7 @@ core::Result<void> install_test_entry(intermediate::Program& program,
                 .operation = K::punc_equalequal, .operand_type = integer});
             condition(selected, matched, following);
             current = matched;
-            report("FAIL " + test.name + ": raised " + test.raised_types[index] + " (declared at " + location + ")");
+            report("FAIL " + test.name + channel + test.raised_types[index] + " (declared at " + location + ")");
             branch(next);
             current = following;
         }
@@ -670,13 +672,29 @@ core::Result<void> install_test_entry(intermediate::Program& program,
             const std::string name = prefix + harness.name;
             set_diagnostic_state("1");
             const auto status = call(harness.initialize, integer, std::move(arguments));
-            diagnose_step(name + " setup");
+            const auto setup_passed = diagnostic_passed();
             const auto initialized = emit(Instr {.kind = Instr::Kind::Binary, .type = boolean,
                 .arguments = {status, number("0")}, .operation = K::punc_equalequal, .operand_type = integer});
             const auto ready = block(), failed = block(), after = block();
             condition(initialized, ready, failed);
             current = ready;
-            recurse(recurse, index, following, depth + 1, storage, pointer, name + "::");
+            if (diagnostics_requested) {
+                // The constructor completed and thereby opened a lifetime, but
+                // a failed setup invariant does not permit tests to use it.
+                // Close that completed lifetime on both paths, exactly once.
+                const auto usable = block(), setup_failure = block(), cleanup = block();
+                condition(setup_passed, usable, setup_failure);
+                current = setup_failure;
+                mark_failed();
+                report("FAIL " + name + ": harness setup diagnostic failure");
+                for (usize blocked = index; blocked < following; ++blocked)
+                    report("BLOCKED " + tests[blocked].name);
+                branch(cleanup);
+                current = usable;
+                recurse(recurse, index, following, depth + 1, storage, pointer, name + "::");
+                branch(cleanup);
+                current = cleanup;
+            } else recurse(recurse, index, following, depth + 1, storage, pointer, name + "::");
             set_diagnostic_state("1");
             entry.blocks.at(current.index()).instructions.push_back(Instr {.kind = Instr::Kind::Call,
                 .type = ordinary, .callee = harness.destroy, .arguments = {storage}});
