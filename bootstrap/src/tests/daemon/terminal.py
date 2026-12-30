@@ -270,61 +270,63 @@ if "--probe" in sys.argv:
     sys.exit(0)
 
 
-with tempfile.TemporaryDirectory(prefix="crucible-terminal-") as directory:
-    root = pathlib.Path(directory)
-    (root / "cinnabar.yaml").write_text(
-        'version: "2026.12"\nproject:\n  name: TerminalTest\ntargets:\n  app:\n    type: executable\n    entry: main.cb\n')
-    (root / "main.cb").write_text('fn main(i32 argc, char** argv) -> i32 { return 7; }')
-    terminal = TerminalSession([str(exe), "--editor", str(root / "cinnabar.yaml")], root)
-    try:
-        terminal.wait_text(b"WORKSPACE")
-        terminal.wait_text(b"TerminalTest")
-        terminal.wait_text(b"TARGETS")
-        for glyph in ("\u256d", "\u252c", "\u2534", "\u256f"):
-            terminal.wait_text(glyph.encode("utf-8"))
-        # Resize with no command input: the terminal must repaint itself.
-        before_resize = len(terminal.snapshot())
-        terminal.resize(76, 24)
-        terminal.wait_text("\u252c".encode("utf-8"), since=before_resize)
-        terminal.resize(110, 32)
-        terminal.send("view help")
-        terminal.wait_text(b"Workspace commands")
-        terminal.send("view log")
-        terminal.send_raw(b"help wrong\x17run\r")
-        terminal.wait_text(b"Launch an existing artifact")
-        terminal.send("view workspace")
-        artifact = root / ".build" / "debug" / ("app.exe" if os.name == "nt" else "app")
-        before_completion = len(terminal.snapshot())
-        terminal.send_raw(b"bui")
-        terminal.wait_text(b"ld ", since=before_completion)
-        before_accept = len(terminal.snapshot())
-        terminal.send_raw(b"\t")
-        terminal.wait_text(b"build ", since=before_accept)
-        before_target = len(terminal.snapshot())
-        terminal.send_raw(b"\t")
-        terminal.wait_text(b"build app", since=before_target)
-        assert not artifact.exists(), "completion must never execute commands"
-        terminal.send_raw(b"\r")
-        terminal.wait_text(b"Ready app")
-        assert artifact.is_file()
-        terminal.send("run --inline app")
-        terminal.wait_text(b"Process exited with code 7")
-        (root / "main.cb").write_text(
-            "fn main(i32 argc, char** argv) -> i32 { " + " " * 85 + "return +; }")
-        before_error = len(terminal.snapshot())
-        terminal.send("build app")
-        terminal.wait_text(b"error CAT", since=before_error)
-        terminal.wait_text("\u203e".encode("utf-8"), since=before_error)
-        terminal.send("exit")
-        assert terminal.finish() == 0
-        assert b"crucible> " not in terminal.snapshot(), "line-mode prompt leaked into interactive terminal"
-    finally:
-        terminal.close()
-print("PASS native full-screen terminal, view switching, contextual help, build progress and inline run")
+if "--test-log" not in sys.argv:
+    with tempfile.TemporaryDirectory(prefix="crucible-terminal-") as directory:
+        root = pathlib.Path(directory)
+        (root / "cinnabar.yaml").write_text(
+            'version: "2026.12"\nproject:\n  name: TerminalTest\ntargets:\n  app:\n    type: executable\n    entry: main.cb\n')
+        (root / "main.cb").write_text('fn main(i32 argc, char** argv) -> i32 { return 7; }')
+        terminal = TerminalSession([str(exe), "--editor", str(root / "cinnabar.yaml")], root)
+        try:
+            terminal.wait_text(b"WORKSPACE")
+            terminal.wait_text(b"TerminalTest")
+            terminal.wait_text(b"TARGETS")
+            for glyph in ("\u256d", "\u252c", "\u2534", "\u256f"):
+                terminal.wait_text(glyph.encode("utf-8"))
+            # Resize with no command input: the terminal must repaint itself.
+            before_resize = len(terminal.snapshot())
+            terminal.resize(76, 24)
+            terminal.wait_text("\u252c".encode("utf-8"), since=before_resize)
+            terminal.resize(110, 32)
+            terminal.send("view help")
+            terminal.wait_text(b"Workspace commands")
+            terminal.send("view log")
+            terminal.send_raw(b"help wrong\x17run\r")
+            terminal.wait_text(b"Launch an existing artifact")
+            terminal.send("view workspace")
+            artifact = root / ".build" / "debug" / ("app.exe" if os.name == "nt" else "app")
+            before_completion = len(terminal.snapshot())
+            terminal.send_raw(b"bui")
+            terminal.wait_text(b"ld ", since=before_completion)
+            before_accept = len(terminal.snapshot())
+            terminal.send_raw(b"\t")
+            terminal.wait_text(b"build ", since=before_accept)
+            before_target = len(terminal.snapshot())
+            terminal.send_raw(b"\t")
+            terminal.wait_text(b"build app", since=before_target)
+            assert not artifact.exists(), "completion must never execute commands"
+            terminal.send_raw(b"\r")
+            terminal.wait_text(b"Ready app")
+            assert artifact.is_file()
+            terminal.send("run --inline app")
+            terminal.wait_text(b"Process exited with code 7")
+            (root / "main.cb").write_text(
+                "fn main(i32 argc, char** argv) -> i32 { " + " " * 85 + "return +; }")
+            before_error = len(terminal.snapshot())
+            terminal.send("build app")
+            terminal.wait_text(b"error CAT", since=before_error)
+            terminal.wait_text("\u203e".encode("utf-8"), since=before_error)
+            terminal.send("exit")
+            assert terminal.finish() == 0
+            assert b"crucible> " not in terminal.snapshot(), "line-mode prompt leaked into interactive terminal"
+        finally:
+            terminal.close()
+    print("PASS native full-screen terminal, view switching, contextual help, build progress and inline run")
 
 # Explicit test execution is a renderer operation, not a transient console
-# handoff. The static check does not prepare a native artifact, and both test
-# output and its final status stay available in the existing terminal log.
+# handoff. A warm static check does not alter the published artifact, and
+# test output and its final status stay in the existing terminal log. This
+# focused fixture needs no LSP socket (use --test-log in restricted CI).
 with tempfile.TemporaryDirectory(prefix="crucible-terminal-test-log-") as directory:
     root = pathlib.Path(directory)
     (root / "cinnabar.yaml").write_text(
@@ -335,14 +337,15 @@ with tempfile.TemporaryDirectory(prefix="crucible-terminal-test-log-") as direct
         '#["test"] fn sample() { puts("captured sample output"); }\n'
         'fn main(i32 argc, char** argv) -> i32 { return 7; }')
     artifact = root / ".build/debug" / ("app.exe" if os.name == "nt" else "app")
-    terminal = TerminalSession([str(exe), "--editor", str(root / "cinnabar.yaml")], root)
+    terminal = TerminalSession([str(exe), "--no-lsp", str(root / "cinnabar.yaml")], root)
     try:
-        terminal.wait_text(b"Analysis succeeded (not built)")
-        assert not artifact.exists()
+        terminal.wait_text(b"Build succeeded")
+        assert artifact.is_file()
+        baseline = artifact.read_bytes()
         before_check = len(terminal.snapshot())
         terminal.send("check app")
         terminal.wait_text(b"Check succeeded", since=before_check)
-        assert not artifact.exists()
+        assert artifact.read_bytes() == baseline
         checked = terminal.snapshot()[before_check:]
         assert b"PASS sample" not in checked and b"Process exited with code" not in checked
         before_test = len(terminal.snapshot())
@@ -363,4 +366,4 @@ with tempfile.TemporaryDirectory(prefix="crucible-terminal-test-log-") as direct
             terminal.wait_text(b"\x1b[?1049l", since=before_test)
     finally:
         terminal.close()
-print("PASS static check emits no artifact; native test output remains in the existing terminal")
+print("PASS static check preserves artifact; native test output remains in the existing terminal")
