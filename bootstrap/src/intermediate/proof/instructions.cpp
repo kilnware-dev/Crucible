@@ -1,6 +1,7 @@
 #include "intermediate/proof/engine.hpp"
 #include "intermediate/proof/numeric.hpp"
 #include "core/integer_literal.hpp"
+#include "frontend/narrow_string.hpp"
 
 #include <charconv>
 #include <limits>
@@ -198,12 +199,18 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
         const auto id=state.fresh();
         Region region;
         region.kind=RegionKind::Literal; region.alive=Liveness::Live; region.nullness=Nullness::NonNull;
-        region.extent=Interval::constant(static_cast<i64>(ins.string_literal.size()+1));
+        // The native backend lays out decoded code units, not the spelling
+        // (quotes, escape sequences and raw-string delimiters are not bytes).
+        std::optional<std::string> bytes;
+        if (ins.pointer_constant) bytes=ins.pointer_constant->code_units;
+        else bytes=frontend::decode_narrow_string(ins.string_literal);
+        if (!bytes) fail(ins.span,"string literal encoding lacks a checked native representation");
+        region.extent=Interval::constant(static_cast<i64>(bytes->size()+1));
         if (ins.type.pointer_depth==1) {
             auto element=ins.type;element.remove_pointers();
             if (builtin(element)==K::kw_char) {
-                const auto nul=ins.string_literal.find('\0');
-                region.literal_first_nul=static_cast<i64>(nul==std::string::npos?ins.string_literal.size():nul);
+                const auto nul=bytes->find('\0');
+                region.literal_first_nul=static_cast<i64>(nul==std::string::npos?bytes->size():nul);
             }
         }
         region.read_only=true; region.initialized_all=true;
