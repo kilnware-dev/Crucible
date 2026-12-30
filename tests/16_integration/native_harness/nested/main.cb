@@ -1,0 +1,45 @@
+extern "C" fn puts(char* text) -> discard i32;
+
+#["test": "graphics"]
+class graphics {
+    i32 value;
+    fn graphics() : this.value = 0 { puts("outer setup"); }
+    fn ~graphics() {
+        if (this.value == 42) { puts("outer teardown"); }
+        else { puts("wrong outer state"); }
+    }
+
+    #["test": nullptr]
+    class buffers {
+        i32 value;
+        fn buffers(mut graphics& owner) : this.value = owner.value + 1 {
+            owner.value = 42;
+            puts("inner setup");
+        }
+        fn ~buffers() { puts("inner teardown"); }
+    }
+}
+
+#["test": "prepare"]
+fn graphics::prepare(mut this) {
+    this.value = 10;
+}
+
+#["test": "creation"]
+fn graphics::buffers::creation(mut this) ! bool {
+    if (this.value != 11) { raise true; }
+    this.value = 12;
+}
+
+#["test": nullptr]
+fn graphics::buffers::cleanup(this) ! bool {
+    if (this.value != 12) { raise true; }
+}
+
+#["test": "standalone"]
+fn standalone() { puts("standalone"); }
+
+fn main(i32 argc, char** argv) -> i32 {
+    puts("ordinary entry");
+    return 0;
+}

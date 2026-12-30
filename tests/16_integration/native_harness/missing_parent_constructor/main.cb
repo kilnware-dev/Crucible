@@ -1,0 +1,13 @@
+#["test": nullptr]
+class parent {
+    fn parent() {}
+    fn ~parent() {}
+    #["test": nullptr]
+    class child {
+        fn child() {}
+        fn ~child() {}
+        #["test": nullptr]
+        fn check(this) {}
+    }
+}
+fn main(i32 argc, char** argv) -> i32 { return 0; }

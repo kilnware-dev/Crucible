@@ -137,6 +137,7 @@ struct planned_function {
     bool external{};
     bool implicit_constructor{};
     bool qualified_conversion{};
+    bool qualified_member{};
     bool virtual_member{};
     bool meta_inline{};
     bool override_member{};

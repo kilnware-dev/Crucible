@@ -65,6 +65,8 @@ public:
         std::vector<std::string> raised_types;
     };
     core::Result<TestOutcomeAdapter> lower_native_test_status(Function::ID test, SourceSpan span);
+    struct TestHarnessLifecycle { Function::ID initialize, destroy; };
+    core::Result<TestHarnessLifecycle> lower_native_test_harness(Class::ID type, Class::ID parent, SourceSpan span);
 
 private:
     friend struct ClassInstance;

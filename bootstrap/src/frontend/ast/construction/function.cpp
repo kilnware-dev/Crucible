@@ -239,6 +239,40 @@ core::Result<planned_function> ast_builder::build_state::parse_function(syntax_n
         }
     }
 
+    // Explicit object parameters on out-of-line ordinary functions use the
+    // established class declaration, not a namespace inferred from spelling.
+    if (!owner_class && !operation && !external && !destructor) {
+        const auto qualified = sources.identifier_table().find(plan.name);
+        const auto separator = qualified.rfind("::");
+        const auto listed = tree.children(parameters_node);
+        if (separator != std::string_view::npos && !listed.empty()) {
+            const auto first = tree.children(listed.front().id);
+            if (!first.empty() && first.front().is_token()) {
+                const auto kind = tokens[tree.position(first.front().begin()).token_index].kind;
+                const bool receiver = kind == Token::Kind::kw_this ||
+                    ((kind == Token::Kind::kw_mut || kind == Token::Kind::kw_auto) && first.size() > 1 &&
+                        tokens[tree.position(first.at(1).begin()).token_index].kind == Token::Kind::kw_this);
+                if (receiver) {
+                    const std::string owner(qualified.substr(0, separator));
+                    const auto symbol = sources.identifier_table().intern(owner);
+                    for (usize i = 0; i < classes.size(); ++i)
+                        if (classes[i].name == symbol && !classes[i].incomplete && !classes[i].specialization)
+                            owner_class = decl::Class::ID{static_cast<u32>(context.declarations.pool<decl::Class>().size() + i + 1)};
+                    if (!owner_class)
+                        for (const auto& cls : context.declarations.pool<decl::Class>())
+                            if (cls.name == symbol && !cls.incomplete && !cls.specialization &&
+                                frontend::declaration_visible_at(sources, cls.span, cls.exported, plan.span, true)) owner_class = cls.id;
+                    if (owner_class) {
+                        plan.owner_class = owner_class;
+                        plan.qualified_member = true;
+                        namespace_prefix = owner + "::";
+                        plan.namespace_prefix = namespace_prefix;
+                    }
+                }
+            }
+        }
+    }
+
     if (templated) {
         auto template_parameters = parse_template_parameters(function.at(0).id, namespace_prefix);
         if (!template_parameters) {

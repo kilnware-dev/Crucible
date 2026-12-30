@@ -1,0 +1,21 @@
+extern "C" fn puts(char* text) -> discard i32;
+
+#["test": "blocked"]
+class blocked {
+    fn blocked() ! bool { raise true; }
+    fn ~blocked() { puts("invalid teardown"); }
+    #["test": "must not run"]
+    fn child(this) { puts("invalid child"); }
+}
+
+#["test": "shared"]
+class shared {
+    fn shared() { puts("shared setup"); }
+    fn ~shared() { puts("shared teardown"); }
+    #["test": "first fails"]
+    fn first(this) ! bool { raise true; }
+    #["test": "still runs"]
+    fn second(this) { puts("still ran"); }
+}
+
+fn main(i32 argc, char** argv) -> i32 { return 0; }
