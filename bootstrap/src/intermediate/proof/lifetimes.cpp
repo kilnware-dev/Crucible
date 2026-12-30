@@ -3,11 +3,29 @@
 namespace intermediate::proof {
 
 bool Engine::covered(const State& state, const Region& region, const Address& address, i64 width) const {
-    if (address.offset_symbol && width == 1 && region.extent_symbol &&
-        state.strict_less.contains({address.offset_symbol, region.extent_symbol})) return true;
+    if (address.offset_symbol && width == 1 && region.extent_symbol && address.offset.low_known && address.offset.low>=0) {
+        if (state.strict_less.contains({address.offset_symbol,region.extent_symbol})) return true;
+        for (const auto& [index,bound]:state.strict_less) if (index==address.offset_symbol &&
+            (state.less_equal.contains({bound,region.extent_symbol}) || state.strict_less.contains({bound,region.extent_symbol}))) return true;
+    }
     const auto end = add(address.offset.high,width);
     return address.offset.bounded() && address.offset.low >= 0 && end &&
         state.extent(region).low_known && *end <= state.extent(region).low;
+}
+
+bool Engine::initialized_range(const State& state,const Region& region,const Address& address,i64 width) const {
+    if (region.initialized_all) return true;
+    for (const auto& range:region.initialized_ranges) {
+        auto count=range.count;
+        if (range.count_symbol) if (auto at=state.intervals.find(range.count_symbol);at!=state.intervals.end()) count=at->second;
+        if (!address.offset.low_known || address.offset.low<range.offset) continue;
+        if (range.offset==0 && width==1 && address.offset_symbol && range.count_symbol &&
+            state.strict_less.contains({address.offset_symbol,range.count_symbol})) return true;
+        const auto end=count.low_known?add(range.offset,count.low):std::optional<i64>{};
+        const auto accessed=address.offset.high_known?add(address.offset.high,width):std::optional<i64>{};
+        if (end && accessed && *accessed<=*end) return true;
+    }
+    return false;
 }
 
 void Engine::lifetime_transition(State& state, Frame& frame, const Function::LifetimeTransition& event) {
@@ -49,7 +67,7 @@ void Engine::lifetime_transition(State& state, Frame& frame, const Function::Lif
                 const auto end=add(it->first,size(it->second.type).value_or(0));
                 if (!end || (it->first<*last && *end>*offset)) it=root.cells.erase(it);else ++it;
             }
-            root.initialized_all=false;root.symbolic_cells.clear();
+            root.initialized_all=false;root.initialized_ranges.clear();root.symbolic_cells.clear();
             const auto fresh=state.fresh();
             Region object;object.kind=RegionKind::Stack;object.alive=Liveness::Live;object.nullness=Nullness::NonNull;
             // The obligation belongs to the owner of the surviving backing.
@@ -101,7 +119,7 @@ void Engine::lifetime_transition(State& state, Frame& frame, const Function::Lif
     const auto end_range = [&] {
         region.declared_bytes = false;
         region.discarded_range = true;
-        region.initialized_all = false;
+        region.initialized_all = false; region.initialized_ranges.clear();
         region.cells.clear(); region.symbolic_cells.clear();
         if (region.kind != RegionKind::Resource) region.alive = Liveness::Dead;
         state.effects.push_back("end byte lifetimes of " + describe_region(state,id));
@@ -143,7 +161,7 @@ void Engine::lifetime_transition(State& state, Frame& frame, const Function::Lif
             region.declared_bytes = true; region.discarded_range = false;
             region.construction_origin=event.span;
             if (region.kind==RegionKind::External && !region.owner_frame) region.owner_frame=frame.id;
-            region.initialized_all = false; region.cells.clear(); region.symbolic_cells.clear();
+            region.initialized_all = false; region.initialized_ranges.clear(); region.cells.clear(); region.symbolic_cells.clear();
             state.effects.push_back("construct uninitialized u08 range of " + describe_region(state,id) +
                 " with symbolic extent #" + std::to_string(count.symbol));
         } else {
@@ -195,7 +213,7 @@ void Engine::lifetime_transition(State& state, Frame& frame, const Function::Lif
                 fail(event.span,"reconstruction requires per-object lifetime generations to exclude stale aliases");
         }
         if (!is_byte) region.objects.emplace(offset,event.type);
-        region.initialized_all = false;
+        region.initialized_all = false; region.initialized_ranges.clear();
         for (auto at=region.cells.begin();at!=region.cells.end();) {
             auto end=add(at->first,size(at->second.type).value_or(0));
             if (!end || (at->first < *last && *end > offset)) at=region.cells.erase(at); else ++at;
@@ -211,7 +229,7 @@ void Engine::lifetime_transition(State& state, Frame& frame, const Function::Lif
         if (at==region.objects.end() || !same_object_type(at->second,event.type))
             fail(event.span,"discard requires the matching live typed object");
         region.ended_objects.emplace(offset,at->second);
-        region.objects.erase(at); region.cells.erase(offset); region.symbolic_cells.clear();
+        region.objects.erase(at); region.cells.erase(offset); region.symbolic_cells.clear(); region.initialized_ranges.clear();
         state.effects.push_back("end typed object lifetime of " + describe_region(state,id));
     }
 }

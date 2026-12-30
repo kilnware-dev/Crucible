@@ -93,6 +93,8 @@ struct Region {
     bool read_only{};
     bool readable{true};
     bool initialized_all{};
+    struct InitializedRange { i64 offset{}; Interval count; Id count_symbol{}; };
+    std::vector<InitializedRange> initialized_ranges;
     std::optional<i64> literal_first_nul;
     bool failure_storage{}; // compiler-owned heap storage for a raised payload
     bool failure_released{}; // backing release is separate from logical lifetime end
@@ -143,6 +145,8 @@ struct State {
     std::vector<RequirementOrigin> requirement_origins;
     std::vector<std::string> effects;
     std::set<std::pair<Id, Id>> disjoint;
+    std::set<std::pair<Id, Id>> less_equal;
+    std::map<Id,usize> parameter_symbols;
     std::set<std::pair<Id, Id>> strict_less; // directed symbolic comparisons
     Id next_id{1};
     // Function parameters owned by the top-level symbolic invocation. Its

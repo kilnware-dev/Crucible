@@ -549,6 +549,149 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
         state.effects.push_back("read initialized null-terminated character representation");
         return {{std::move(state),std::move(result)}};
     }
+    if (p.kind==Primitive::Kind::Fill || p.kind==Primitive::Kind::CompareBytes || p.kind==Primitive::Kind::Copy) {
+        const bool fill=p.kind==Primitive::Kind::Fill, copy=p.kind==Primitive::Kind::Copy;
+        const auto first=args.at(p.address_parameter), second=args.at(p.source_parameter);
+        const auto count_value=args.at(*p.extent_parameter);
+        const auto abstract=[&](const Value& pointer) {
+            return state.infer_requirements && pointer.address.kind==AddressKind::Region &&
+                state.regions.at(pointer.address.region).kind==RegionKind::Parameter && state.regions.at(pointer.address.region).parameter.has_value();
+        };
+        const auto base=[&](const Value& pointer) {return abstract(pointer) && pointer.address.offset.exact() &&
+            !pointer.address.offset_symbol && !pointer.address.sum_member && pointer.address.offset.low==0;};
+        const auto length=state.interval(count_value);
+        // Keep the exact typed-copy path (including pointer provenance) and
+        // existing independent abstract-parameter inference. Use symbolic
+        // range effects for nonconstant or large counts and mixed regions.
+        const bool symbolic=(!length.exact() || length.low>4096 || abstract(first) || (!fill && abstract(second))) &&
+            !(base(first) && (fill || base(second)));
+        if (symbolic) {
+            if (!length.low_known || length.low<0) fail(span,"byte count may be negative or unproved");
+            const auto checked=[&](const Value& pointer,bool write) {
+                const auto& address=pointer.address;
+                if (address.kind!=AddressKind::Region || address.sum_member || address.offset_symbol || !address.offset.exact() || address.offset.low<0)
+                    fail(span,"cannot prove the start of the byte range");
+                auto& region=state.regions.at(address.region);
+                const auto count=state.interval(count_value);
+                if (abstract(pointer)) {
+                    if (region.alive==Liveness::Dead || region.nullness==Nullness::Null || region.discarded_range)
+                        fail(span,"byte range designates ended or null storage");
+                    for (auto killed:region.possible_releases) if (!state.disjoint.contains(pair(address.region,killed))) {
+                        state.require("distinct allocation identities: "+describe_region(state,killed)+" and "+describe_region(state,address.region),span);
+                        state.disjoint.insert(pair(address.region,killed));
+                    }
+                    const auto amount=count.exact()?std::to_string(count.low):"symbol #"+std::to_string(count_value.symbol);
+                    state.require(describe_region(state,address.region)+" requires live "+(write?"writable":"readable initialized")+
+                        " byte representation from offset "+std::to_string(address.offset.low)+" for "+amount+" bytes",span);
+                    region.alive=Liveness::Live;region.nullness=Nullness::NonNull;
+                    return;
+                }
+                const auto extent=state.extent(region);
+                if (region.alive!=Liveness::Live || region.nullness!=Nullness::NonNull || region.discarded_range ||
+                    (write?region.read_only:!region.readable)) fail(span,"byte range is not live and accessible on this path");
+                auto type=region.object_type;const auto* cls=program.find(type.class_type);
+                if (!type.pointer_depth && cls && cls->array_element.class_type) type=cls->array_element;
+                if (!region.objects.empty() || !region.object_regions.empty() || !region.fields.empty() ||
+                    !(region.declared_bytes || region.kind==RegionKind::Resource || byte_type(type)))
+                    fail(span,"symbolic byte-range operation requires byte storage without overlapping typed objects");
+                const bool relational=address.offset.low==0 && count_value.symbol && region.extent_symbol &&
+                    (count_value.symbol==region.extent_symbol || state.strict_less.contains({count_value.symbol,region.extent_symbol}) ||
+                     state.less_equal.contains({count_value.symbol,region.extent_symbol}));
+                const auto end=count.high_known?add(address.offset.low,count.high):std::optional<i64>{};
+                if (relational || (end && extent.low_known && *end<=extent.low)) return;
+                // Derive an actual caller precondition when a symbolic root
+                // parameter size controls access to a known concrete buffer.
+                if (state.infer_requirements && count_value.symbol && state.parameter_symbols.contains(count_value.symbol) &&
+                    extent.low_known && extent.low>=address.offset.low) {
+                    const auto limit=extent.low-address.offset.low;
+                    if (!count.low_known || count.low>limit) fail(span,"byte count exceeds the accessible storage range");
+                    state.require("argument "+std::to_string(state.parameter_symbols.at(count_value.symbol)+1)+" must not exceed "+
+                        std::to_string(limit)+" bytes for this buffer",span);
+                    auto refined=count;refined.high=limit;refined.high_known=true;
+                    if (count.high_known) refined.high=std::min(refined.high,count.high);
+                    state.intervals.insert_or_assign(count_value.symbol,refined);
+                    return;
+                }
+                fail(span,"cannot prove the byte count fits within this storage range");
+            };
+            checked(first,fill||copy);if (!fill) checked(second,false);
+            const auto count=state.interval(count_value);
+            const auto root=[&](Id id) {
+                while (state.regions.at(id).backing || state.regions.at(id).parent) {
+                    const auto& item=state.regions.at(id);id=item.backing?item.backing:item.parent;
+                }
+                return id;
+            };
+            if (copy && !(count.exact() && count.low==0)) {
+                const auto d=first.address.region,s=second.address.region;
+                const auto dr=root(d),sr=root(s);
+                if (d==s) {
+                    const auto a=first.address.offset.low,b=second.address.offset.low;
+                    if (!p.may_overlap && (!count.high_known || count.high>std::max(a,b)-std::min(a,b)))
+                        fail(span,"copy ranges may overlap for the runtime byte count; use a non-overlapping range or memmove");
+                } else {
+                    const auto independent=[&](Id id) {
+                        const auto& r=state.regions.at(id);
+                        return r.kind!=RegionKind::Parameter && r.kind!=RegionKind::External && r.alive==Liveness::Live;
+                    };
+                    if (!(dr!=sr && independent(dr) && independent(sr)) && !state.disjoint.contains(pair(d,s))) {
+                        const auto safe_symbolic_root=[&](Id id) {
+                            const auto& r=state.regions.at(id);
+                            return r.kind==RegionKind::Parameter || r.kind==RegionKind::Stack || r.kind==RegionKind::Resource || r.kind==RegionKind::Literal;
+                        };
+                        if (!(abstract(first)||abstract(second)) || !safe_symbolic_root(dr) || !safe_symbolic_root(sr))
+                            fail(span,"cannot prove provenance of distinct byte ranges");
+                        if (!p.may_overlap) state.require("copy arguments require disjoint byte ranges for the runtime byte count",span);
+                        // Unknown abstract aliases may share contents; the
+                        // write transition forgets all potentially affected facts.
+                    }
+                }
+            }
+            const auto require_initialized=[&](const Value& pointer) {
+                const auto& region=state.regions.at(pointer.address.region);
+                if (abstract(pointer) || region.initialized_all || (count.exact() && count.low==0)) return;
+                for (const auto& range:region.initialized_ranges)
+                    if (range.offset==pointer.address.offset.low && count_value.symbol && range.count_symbol==count_value.symbol) return;
+                if (count.high_known && initialized_range(state,region,pointer.address,count.high)) return;
+                // A bounded possible range can be checked against individual
+                // initialized cells without guessing the actual runtime count.
+                if (!count.high_known || count.high>4096)
+                    fail(span,"cannot prove all bytes in the runtime source range are initialized");
+                Type byte=region.object_type;
+                if (const auto* cls=program.find(byte.class_type);cls && cls->array_element.class_type) byte=cls->array_element;
+                if (!byte_type(byte)) for (const auto& cls:program.classes) if (cls.builtin_type==K::kw_u08) {byte={cls.id};break;}
+                for (i64 i=0;i<count.high;++i) {
+                    budget(span);auto address=pointer;address.address.offset=Interval::constant(pointer.address.offset.low+i);
+                    (void)load(state,address,byte,span);
+                }
+            };
+            if (!fill) require_initialized(second);
+            if (!fill && !copy) require_initialized(first);
+            if (fill || copy) {
+                auto& region=state.regions.at(first.address.region);
+                // Only byte storage reaches this path, so every write leaves
+                // the affected bytes initialized. Forget possibly changed
+                // values instead of conjuring a typed pointer representation.
+                if (!(count.exact() && count.low==0)) {
+                    region.cells.clear();region.symbolic_cells.clear();
+                    if (region.initialized_ranges.size()>=256) region.initialized_ranges.erase(region.initialized_ranges.begin());
+                    region.initialized_ranges.push_back({first.address.offset.low,count,count_value.symbol});
+                    const auto extent=state.extent(region);
+                    if (first.address.offset.low==0 && ((count_value.symbol && count_value.symbol==region.extent_symbol) ||
+                        (count.low_known && extent.high_known && count.low>=extent.high))) region.initialized_all=true;
+                    if (abstract(first)) for (auto& [id,other]:state.regions)
+                        if (id!=first.address.region && other.kind==RegionKind::Parameter && !state.disjoint.contains(pair(id,first.address.region))) {
+                            other.cells.clear();other.symbolic_cells.clear();
+                        }
+                }
+            }
+            Value result;
+            if (fn.return_type.pointer_depth) {result=first;result.type=fn.return_type;}
+            else {result.type=fn.return_type;result.range=numeric_type_range(result.type);result=state.remember(result);}
+            state.effects.push_back(fill?"initialize symbolic byte range":copy?"copy initialized symbolic byte range":"compare initialized symbolic byte ranges");
+            return {{std::move(state),std::move(result)}};
+        }
+    }
     if (p.kind==Primitive::Kind::Fill || p.kind==Primitive::Kind::CompareBytes) {
         const bool fill=p.kind==Primitive::Kind::Fill;
         const auto first=args.at(p.address_parameter), second=args.at(p.source_parameter);

@@ -105,7 +105,9 @@ Value Engine::symbolic_parameter(State& state, const Function::Parameter& parame
         if (!scalar(parameter.type))
             fail(parameter.span,"aggregate or tagged-union parameter needs a refined input model");
     }
-    return state.remember(value);
+    value=state.remember(value);
+    if (!parameter.type.pointer_depth) state.parameter_symbols.emplace(value.symbol,index);
+    return value;
 }
 
 void Engine::leave_frame(State& state, Id frame, Id caller, const Value& result, SourceSpan span, bool terminated) {
