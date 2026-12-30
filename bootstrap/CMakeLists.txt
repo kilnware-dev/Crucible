@@ -53,6 +53,7 @@ set(CRUCIBLE_COMPILER_SOURCES
     src/driver/generated_interface.cpp
     src/driver/generated_materialization.cpp
     src/driver/test_runner.cpp
+    src/driver/test_evidence.cpp
     src/driver/daemon/daemon.cpp
     src/driver/daemon/coordinator.cpp
     src/driver/daemon/file_notifications.cpp
@@ -279,6 +280,7 @@ if(BUILD_TESTING)
     add_executable(CrucibleTest
         src/tests/main.cpp
         src/tests/backend/native_units.cpp
+        src/tests/daemon/test_verdict_cache.cpp
         src/tests/cinnabar/ast.cpp
         src/tests/cinnabar/descent.cpp
         src/tests/cinnabar/diagnostics.cpp
@@ -421,6 +423,12 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/registration_replay.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_registration_replay PROPERTIES LABELS integration TIMEOUT 90)
 
+    add_test(NAME daemon_test_evidence COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/test_evidence.py" $<TARGET_FILE:Crucible>)
+    set_tests_properties(daemon_test_evidence PROPERTIES LABELS integration TIMEOUT 120)
+    add_test(NAME daemon_native_function_granularity COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/native_function_granularity.py" $<TARGET_FILE:Crucible>)
+    set_tests_properties(daemon_native_function_granularity PROPERTIES LABELS integration TIMEOUT 180)
     add_test(NAME daemon_native_retained COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/native_retained.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_native_retained PROPERTIES LABELS integration TIMEOUT 120)

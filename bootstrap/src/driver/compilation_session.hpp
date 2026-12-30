@@ -7,6 +7,7 @@
 #include "frontend/completion.hpp"
 #include "frontend/parser/parser.hpp"
 #include "driver/document_store.hpp"
+#include "driver/test_evidence.hpp"
 
 #include <chrono>
 #include <functional>
@@ -204,6 +205,7 @@ struct CompilationResult {
     std::optional<std::filesystem::path> artifact;
     std::vector<std::filesystem::path> companions;
     std::optional<StaticTestPlan> static_test_plan;
+    std::vector<TestEvidence> test_evidence;
     CompilationPhaseTimings timings;
     int exit_code() const noexcept {
         switch (status) {

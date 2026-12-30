@@ -609,6 +609,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         }
         application_entry = *entry;
     }
+    if (native_test_target) result.test_evidence = build_test_evidence(*program, native_tests, sources, interner);
     // The test runner rewrites application entry symbols and appends its
     // own functions. Keep the semantic snapshot before that rewrite, sharing
     // immutable function blocks while the disposable emission copy changes.

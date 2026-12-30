@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <array>
 #include <memory>
+#include <map>
 #include <optional>
 #include <stop_token>
 #include <string>
@@ -26,8 +27,9 @@
 
 namespace backend {
 
-// Fixed physical buckets avoid invalidating every unit on insertion or removal.
-// Sparse buckets are omitted; their identifiers nevertheless remain stable.
+// Fixed physical data buckets avoid invalidating every unit on insertion or removal.
+// Ordinary non-debug function definitions use their own stable identities;
+// global storage and explicit constructor lists retain their grouping rules.
 inline constexpr unsigned native_unit_bucket_count = 128;
 
 inline unsigned native_unit_bucket(llvm::StringRef name) {
@@ -337,10 +339,11 @@ inline std::optional<NativeUnitPlan> plan_native_units(
     NativeUnitPlan plan(module);
     auto* canonical = plan.canonical;
     using Global = const llvm::GlobalValue*;
-    std::unordered_map<Global, unsigned> owners;
+    using UnitKey=std::string;
+    std::unordered_map<Global, UnitKey> owners;
     std::unordered_map<Global, size_t> canonical_order;
     std::unordered_set<Global> leaves;
-    std::array<std::unordered_set<Global>, native_unit_bucket_count> imports;
+    std::map<UnitKey,std::unordered_set<Global>> imports;
 
     for (auto& global : canonical->global_values()) {
         if (stop.stop_requested()) return std::nullopt;
@@ -380,14 +383,20 @@ inline std::optional<NativeUnitPlan> plan_native_units(
             plan.record(global);
             global.setDSOLocal(true);
         }
-        auto bucket = global.hasAppendingLinkage() ? 0u : native_unit_bucket(global.getName());
+        // The native definition is its own cache boundary, not a bucket
+        // shared with unrelated source functions. LLVM symbol identity is
+        // stable across insertion/removal; the complete name (not a truncated
+        // hash) distinguishes overloaded/template instances.
+        auto bucket = global.hasAppendingLinkage() ? std::string("startup") :
+            llvm::isa<llvm::Function>(global) ? "function:" + global.getName().str() :
+            "data:" + std::to_string(native_unit_bucket(global.getName()));
         // Debug function groups are file-local: a source checksum/line edit
         // should not scatter every function from that file over all shards.
         if (debug_module)
             if (const auto* function = llvm::dyn_cast<llvm::Function>(&global))
                 if (const auto* subprogram = function->getSubprogram())
                     if (const auto* file = subprogram->getFile())
-                        bucket = native_unit_bucket("debug-file:" + file->getDirectory().str() + "/" + file->getFilename().str());
+                        bucket = "debug-file:" + file->getDirectory().str() + "/" + file->getFilename().str();
         owners.emplace(&global, bucket);
         std::shared_ptr<const NativeDefinitionDependencies> dependencies;
         if (previous && !dirty.contains(&global)) {
@@ -418,7 +427,7 @@ inline std::optional<NativeUnitPlan> plan_native_units(
     for (const auto& [global, record] : plan.dependencies)
         if (global->hasAppendingLinkage())
             for (const auto* ref : record->references)
-                if (auto owner = owners.find(ref); owner != owners.end()) owner->second = 0;
+                if (auto owner = owners.find(ref); owner != owners.end()) owner->second = "startup";
 
     // Cross-unit local references require a single real, named definition.
     std::unordered_set<Global> promote;
@@ -444,11 +453,11 @@ inline std::optional<NativeUnitPlan> plan_native_units(
     // meta-inline bodies transitively wherever they are directly called;
     // ordinary calls still use their stable native symbol. Optional small
     // leaves remain independent O2 imports, not a language requirement.
-    std::array<std::unordered_set<Global>, native_unit_bucket_count> owned;
+    std::map<UnitKey,std::unordered_set<Global>> owned;
     for (const auto& [global, bucket] : owners) owned[bucket].insert(global);
-    for (unsigned bucket = 0; bucket < native_unit_bucket_count; ++bucket) {
+    for (const auto& [bucket, definitions] : owned) {
         if (stop.stop_requested()) return std::nullopt;
-        std::vector<Global> pending(owned[bucket].begin(), owned[bucket].end());
+        std::vector<Global> pending(definitions.begin(), definitions.end());
         std::unordered_set<Global> visited;
         while (!pending.empty()) {
             const auto* definition = pending.back(); pending.pop_back();
@@ -492,10 +501,9 @@ inline std::optional<NativeUnitPlan> plan_native_units(
         }
 
     std::vector<NativeUnitDescription> parts;
-    for (unsigned bucket = 0; bucket < native_unit_bucket_count; ++bucket) {
+    for (auto& [bucket, owned_definitions] : owned) {
         if (stop.stop_requested()) return std::nullopt;
-        if (owned[bucket].empty()) continue;
-        auto definitions = std::move(owned[bucket]);
+        auto definitions = std::move(owned_definitions);
         definitions.insert(imports[bucket].begin(), imports[bucket].end());
         auto required = definitions;
         for (const auto* definition : definitions) {
@@ -517,7 +525,7 @@ inline std::optional<NativeUnitPlan> plan_native_units(
             std::sort(required_inline.begin(), required_inline.end());
             required_inline.erase(std::unique(required_inline.begin(), required_inline.end()), required_inline.end());
         }
-        parts.push_back({module.getModuleIdentifier() + ".unit." + std::to_string(bucket),
+        parts.push_back({module.getModuleIdentifier() + ".unit." + bucket,
             std::move(ordered), std::move(definitions), std::move(imports[bucket]), std::move(required_inline)});
     }
     if (parts.empty()) return unsupported("no native definitions");

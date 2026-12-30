@@ -8,6 +8,7 @@
 #include "driver/daemon/persistent_builds.hpp"
 #include "core/native_target.hpp"
 #include <atomic>
+#include <nlohmann/json.hpp>
 
 namespace driver::daemon {
 namespace {
@@ -942,6 +943,19 @@ public:
         if (!editor) poll(p, !workspace_builds && (command == "status" || command == "stats"));
         if (command == "status" || command == "stats") { size_is(m, 2); return describe(m.id, p, p.last_build.has_value()); }
         if (command == "artifact") { size_is(m, 2); poll(p, true); return describe(m.id, p, true); }
+        if (command == "test-evidence") {
+            size_is(m,3);poll(p,true);expect_revision(p,f[2]);
+            using Json=nlohmann::json;
+            Json entries=Json::array();
+            const auto* result = p.last_build && p.last_good_revision==p.revision ? &*p.last_build : nullptr;
+            if (p.pending || p.cancelled || !result || result->status!=CompilationStatus::success)
+                return {m.id,{"1",std::to_string(p.revision),"unavailable","no current compiled test evidence","","","0",""}};
+            for (const auto& test:result->test_evidence) entries.push_back(Json{{"identity",test.identity},{"name",test.name},
+                {"dependencyDigest",test.dependency_digest},{"dependencies",test.dependencies},
+                {"reusable",test.reusable},{"unavailableReason",test.unavailable_reason}});
+            return {m.id,{"0",std::to_string(p.revision),"ready","",Json{{"revision",p.revision},
+                {"evidenceAvailable",!entries.empty()},{"tests",std::move(entries)}}.dump(),"","0",""}};
+        }
         if (command == "static-test-image" && !editor) {
             size_is(m, 3);
             if (job && job->target != id) job->worker.request_stop();

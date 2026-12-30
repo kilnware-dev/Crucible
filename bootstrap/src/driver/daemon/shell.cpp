@@ -721,8 +721,16 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                     explicit_waits.erase(target);
                     continue;
                 }
-                if (command != "proofs"&&command != "status"&&command != "stats"&&command != "check"&&command != "build"&&command != "run"&&command != "await-build"&&command != "await-check")
+                if (command != "test-evidence"&&command != "proofs"&&command != "status"&&command != "stats"&&command != "check"&&command != "build"&&command != "run"&&command != "await-build"&&command != "await-check")
                     throw std::runtime_error("unknown command; type help");
+                if (command == "test-evidence") {
+                    if (!active.contains(target)) { std::cout << "No test evidence for " << target << '\n'; continue; }
+                    const auto state=request({"status",target});
+                    auto report=request({"test-evidence",target,state.fields[1]});
+                    if (report.fields[0]!="0") std::cout << "No current compiled test evidence. Build the target first.\n";
+                    else std::cout << report.fields[4] << '\n';
+                    continue;
+                }
                 if (command == "proofs") {
                     if (!active.contains(target)) { std::cout << "No proof analysis for " << target << '\n'; continue; }
                     const auto state = request({"status",target});
