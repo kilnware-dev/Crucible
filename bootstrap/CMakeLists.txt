@@ -457,6 +457,12 @@ if(BUILD_TESTING)
     add_test(NAME source_location COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/libraries/source_location.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(source_location PROPERTIES LABELS integration TIMEOUT 150)
+    add_test(NAME phase_functions COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/libraries/phase_functions.py" $<TARGET_FILE:Crucible>)
+    set_tests_properties(phase_functions PROPERTIES LABELS integration TIMEOUT 180)
+    add_test(NAME test_diagnostics COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/libraries/test_diagnostics.py" $<TARGET_FILE:Crucible>)
+    set_tests_properties(test_diagnostics PROPERTIES LABELS integration TIMEOUT 180)
     add_test(NAME library_global_state COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/libraries/global_state.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(library_global_state PROPERTIES LABELS integration TIMEOUT 300)
