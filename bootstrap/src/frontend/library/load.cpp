@@ -264,10 +264,12 @@ core::Result<void> load(const Search& search, const Read& read, SourceFileTable&
         for (const auto& name:order) {
             const auto& dep = resolved.at(name);
             if (program.state_proofs && !search.editor_only && !dep.link.empty() && !dep.value.foreign && dep.runtime.empty()) {
+                for (const auto& [symbol,contract]:dep.value.record_contracts)
+                    require(!program.imported_scalar_contracts.contains(symbol) && !program.imported_byte_contracts.contains(symbol) && program.imported_record_contracts.emplace(symbol,contract).second,"duplicate imported state contract symbol");
                 for (const auto& [symbol,contract]:dep.value.scalar_contracts)
-                    require(!program.imported_byte_contracts.contains(symbol) && program.imported_scalar_contracts.emplace(symbol,contract).second,"duplicate imported state contract symbol");
+                    require(!program.imported_record_contracts.contains(symbol) && !program.imported_byte_contracts.contains(symbol) && program.imported_scalar_contracts.emplace(symbol,contract).second,"duplicate imported state contract symbol");
                 for (const auto& [symbol,contract]:dep.value.byte_contracts)
-                    require(!program.imported_scalar_contracts.contains(symbol) && program.imported_byte_contracts.emplace(symbol,contract).second,"duplicate imported state contract symbol");
+                    require(!program.imported_record_contracts.contains(symbol) && !program.imported_scalar_contracts.contains(symbol) && program.imported_byte_contracts.emplace(symbol,contract).second,"duplicate imported state contract symbol");
             }
             std::vector<SourceFile::ID> ids;
             if (!dep.value.sources.empty()) {

@@ -98,6 +98,10 @@ private:
     std::optional<ByteContract> infer_byte_contract(const Function&,const std::vector<Value>&,const std::vector<Outcome>&) const;
     std::vector<Outcome> imported_byte_call(const Function&,const ByteContract&,State,const std::vector<Value>&,Id,SourceSpan);
 
+    std::optional<Json> record_type_witness(Type) const;
+    std::optional<std::string> infer_record_contract(const Function&) const;
+    Function checked_record_program(const Function&,const std::string&,SourceSpan) const;
+    std::vector<Outcome> imported_record_call(const Function&,const std::string&,State,const std::vector<Value>&,Id,SourceSpan);
     std::optional<ScalarContract> infer_scalar_contract(const Function&, const std::vector<Value>&, const std::vector<Outcome>&) const;
     std::vector<Outcome> imported_scalar_call(const Function&, const ScalarContract&, State, const std::vector<Value>&, SourceSpan);
     std::vector<Outcome> invoke(const Function&, State, const std::vector<Value>& args,

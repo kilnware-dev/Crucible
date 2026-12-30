@@ -12,6 +12,7 @@ struct Verification {
     std::string report;
     std::map<usize,ScalarContract> scalar_contracts;
     std::map<usize,ByteContract> byte_contracts;
+    std::map<usize,std::string> record_contracts;
     bool cancelled{};
 };
 

@@ -1,5 +1,6 @@
 #include "frontend/library/detail.hpp"
 #include "frontend/library/format.hpp"
+#include "intermediate/proof/record_contract.hpp"
 
 namespace frontend::library {
 
@@ -105,6 +106,13 @@ std::string encode(const Interface& value) {
                 <<' '<<c.skip_zero<<' '<<c.zero_result.has_value()<<' '<<c.zero_result.value_or(0)<<'\n';
         }
     }
+    if (!value.record_contracts.empty()) {
+        out<<"STATE-RECORD-1 "<<value.record_contracts.size()<<'\n';
+        for (const auto& [symbol,c]:value.record_contracts) {
+            require(intermediate::proof::decode_record_contract(c).has_value(),"invalid inferred record contract");
+            out<<std::quoted(symbol)<<' '<<std::quoted(c)<<'\n';
+        }
+    }
     auto bytes = out.str(); require(bytes.size() <= max_interface, "interface exceeds size limit"); return bytes;
 }
 Interface decode(std::string_view bytes) {
@@ -170,11 +178,28 @@ Interface decode(std::string_view bytes) {
         std::set<std::string> symbols;
         for (const auto& fn:value.functions) symbols.insert(fn.symbol);
         for (const auto& source:value.sources) for (const auto& [ord,symbol]:source.symbols) symbols.insert(symbol);
+        if (extension=="STATE-RECORD-1") {
+            require(!value.sources.empty() && value.dependencies.empty() && value.native_packages.empty(),
+                "record contract requires a standalone source-backed static archive");
+            for (usize i=0,n=count();i<n;++i) {
+                std::string symbol,contract;
+                usize declarations=0;
+                require(static_cast<bool>(in>>std::quoted(symbol)>>std::quoted(contract)) &&
+                    !value.scalar_contracts.contains(symbol) && !value.byte_contracts.contains(symbol),
+                    "record contract lacks a unique native declaration");
+                for (const auto& src:value.sources) for (const auto& [ordinal,entry]:src.symbols)
+                    if (entry==symbol) ++declarations;
+                require(declarations==1 && symbol.starts_with(value.name+"::") &&
+                    decode_record_contract(contract).has_value(),"invalid inferred record contract");
+                require(value.record_contracts.emplace(symbol,std::move(contract)).second,"duplicate record contract");
+            }
+            in>>std::ws;continue;
+        }
         if (extension=="STATE-BYTE-1") {
             for (usize i=0,n=count();i<n;++i) {
                 std::string symbol;ByteContract c;unsigned result{};
                 require(static_cast<bool>(in>>std::quoted(symbol)>>result) && symbols.contains(symbol) &&
-                    !value.scalar_contracts.contains(symbol),"byte contract lacks a unique native declaration");
+                    !value.scalar_contracts.contains(symbol) && !value.record_contracts.contains(symbol),"byte contract lacks a unique native declaration");
                 c.result=static_cast<Token::Kind>(result);
                 const auto parameters=count();require(parameters<=16,"too many byte contract parameters");
                 for (usize j=0;j<parameters;++j) {
@@ -212,7 +237,7 @@ Interface decode(std::string_view bytes) {
         };
         for (usize i=0,n=count();i<n;++i) {
             std::string symbol;ScalarContract contract;
-            require(static_cast<bool>(in>>std::quoted(symbol)) && symbols.contains(symbol) && !value.byte_contracts.contains(symbol),"scalar contract lacks a unique native declaration");
+            require(static_cast<bool>(in>>std::quoted(symbol)) && symbols.contains(symbol) && !value.byte_contracts.contains(symbol) && !value.record_contracts.contains(symbol),"scalar contract lacks a unique native declaration");
             contract.result=kind();const auto parameters=count();require(parameters<=16,"too many scalar contract parameters");
             for (usize j=0;j<parameters;++j) contract.parameters.push_back(kind());
             if (auto fn=std::find_if(value.functions.begin(),value.functions.end(),[&](const auto& f){return f.symbol==symbol;});fn!=value.functions.end()) {

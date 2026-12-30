@@ -102,6 +102,8 @@ struct Program {
     std::map<usize,proof::ScalarContract> exported_scalar_contracts;
     std::map<std::string,proof::ByteContract> imported_byte_contracts;
     std::map<usize,proof::ByteContract> exported_byte_contracts;
+    std::map<std::string,std::string> imported_record_contracts;
+    std::map<usize,std::string> exported_record_contracts;
     struct DebugSource {
         std::filesystem::path path;
         std::shared_ptr<const std::string> raw;

@@ -527,6 +527,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         result.state_proofs = std::move(proof.report);
         program->exported_scalar_contracts = std::move(proof.scalar_contracts);
         program->exported_byte_contracts = std::move(proof.byte_contracts);
+        program->exported_record_contracts = std::move(proof.record_contracts);
         if (proof.cancelled) return finish(CompilationStatus::cancelled);
         if (!proof.diagnostics.empty()) {
             for (auto& error : proof.diagnostics) diagnostics.errors.push_back(std::move(error));
