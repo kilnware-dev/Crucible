@@ -181,6 +181,8 @@ void Engine::thread_access(State& state,Id id,bool write,SourceSpan span,bool li
         root=region.backing?region.backing:region.parent;
     }
     if (state.child_first_id) {
+        const auto& shared=state.regions.at(root);
+        if (shared.kind==RegionKind::Literal && shared.read_only && !write && !lifetime) return;
         if (root>=state.child_first_id) return;
         if (root!=state.child_context || id!=root || lifetime)
             fail(span,"child accessed storage outside its supported scalar context");

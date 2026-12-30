@@ -188,7 +188,7 @@ namespace std {
 
         fn cstr(this) -> char_t* {
             if (this.data == nullptr) {
-                shared const char_t terminator = char_t();
+                shared const char_t terminator;
                 return &terminator;
             }
             return this.data;
