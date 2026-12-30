@@ -37,6 +37,8 @@ export extern "C" namespace clib {
     #[ "state.extent": 0 ]
     #[ "state.failure": "null" ]
     #[ "state.writable": true ]
+    #[ "state.alignment": 16 ]
+    #[ "state.alignment_by_extent": true ]
     fn malloc(usize size) -> mut void*;
     #[ "state.operation": "release" ]
     #[ "state.family": "heap" ]

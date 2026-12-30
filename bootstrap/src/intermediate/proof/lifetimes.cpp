@@ -36,8 +36,8 @@ void Engine::lifetime_transition(State& state, Frame& frame, const Function::Lif
             const auto extent=state.extent(root);
             if (!last || !extent.low_known || *last>extent.low)
                 fail(event.span,"class placement exceeds its proved backing byte range");
-            if (stack_bytes && (native_alignment(root.object_type).value_or(0)<*alignment || *offset%*alignment!=0))
-                fail(event.span,"class placement lacks proved stack backing alignment");
+            if (const auto known=proved_alignment(state,root);known && (*known<*alignment || *offset%*alignment!=0))
+                fail(event.span,"class placement lacks proved backing alignment");
             // External physical backing alignment remains the language's
             // explicit placement precondition, not an invented guarantee.
             for (const auto& [start,type]:root.objects) {
@@ -55,7 +55,7 @@ void Engine::lifetime_transition(State& state, Frame& frame, const Function::Lif
             // Constructing through a caller's storage is a real outward state
             // transition, not an allocation local to the helper's call frame.
             object.owner_frame=root.owner_frame;object.backing=backing;object.backing_offset=*offset;object.placement_object=true;
-            object.object_type=event.type;object.extent=Interval::constant(*width);
+            object.object_type=event.type;object.extent=Interval::constant(*width);object.alignment=alignment;
             state.regions.emplace(fresh,std::move(object));
             root.objects.emplace(*offset,event.type);root.object_regions.emplace(*offset,fresh);
             pointer.address={AddressKind::Region,fresh,{0,0}};
@@ -84,7 +84,7 @@ void Engine::lifetime_transition(State& state, Frame& frame, const Function::Lif
         Region object;object.kind=root.kind;object.alive=Liveness::Live;object.nullness=Nullness::NonNull;
         object.owner_frame=parent?state.regions.at(parent).owner_frame:frame.id;object.backing=backing;object.parent=parent;
         object.placement_object=!parent;object.object_type=event.type;
-        object.extent=Interval::constant(size(event.type).value_or(0));
+        object.extent=Interval::constant(size(event.type).value_or(0));object.alignment=native_alignment(event.type);
         state.regions.emplace(fresh,std::move(object));
         root.occupant=fresh;
         if (parent) state.regions.at(parent).fields.insert_or_assign(*slot,fresh);
@@ -176,6 +176,9 @@ void Engine::lifetime_transition(State& state, Frame& frame, const Function::Lif
             if (!region.owner_frame) region.owner_frame=frame.id;
         } else if (region.alive != Liveness::Live || region.read_only || !covered(state,region,pointer.address,*width))
             fail(event.span,"placement lacks the required typed backing range");
+        if (const auto backing=proved_alignment(state,region),required=native_alignment(event.type);
+            backing && required && (*backing<*required || offset%*required!=0))
+            fail(event.span,"scalar placement lacks proved backing alignment");
         // Byte storage can carry an overlapping typed object. Two live
         // incompatible typed objects cannot occupy the same interval.
         const auto last = add(offset,*width);

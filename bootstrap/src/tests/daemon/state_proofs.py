@@ -415,9 +415,12 @@ fn main(i32 argc, char** argv) -> i32 {
 """
 provider=pathlib.Path(__file__).resolve().parents[4]/"libs/clib/main.cb"
 provider_manifest=manifest+"  clib:\n    type: interface\n    entry: "+json.dumps(provider.as_posix())+"\n"
-for name,source,valid in (
-    ("actual_clib_checked_backing",provider_source,True),
-    ("actual_clib_placement_exceeds_backing",provider_source.replace("index < 2; ++index) { new", "index < 3; ++index) { new"),False),
+alignment_source=provider_source.replace("malloc(2)","malloc(8)").replace("index < 2","index < 8").replace("    storage[1] = 7;\n    u08 value = storage[1];", "    mut i32* word = (mut i32*)(storage + 4);\n    new i32(void) @ (word);\n    *word = 7;\n    i32 value = *word;\n    discard $*word;")
+for name,source,valid,diagnostic in (
+    ("actual_clib_checked_backing",provider_source,True,None),
+    ("actual_clib_placement_exceeds_backing",provider_source.replace("index < 2; ++index) { new", "index < 3; ++index) { new"),False,"exceeds the existing backing region"),
+    ("actual_clib_aligned_placement",alignment_source,True,None),
+    ("actual_clib_misaligned_placement",alignment_source.replace("storage + 4","storage + 1"),False,"placement lacks proved backing alignment"),
 ):
     with tempfile.TemporaryDirectory(prefix="state-provider-"+name) as tmp:
         p=pathlib.Path(tmp)
@@ -428,6 +431,6 @@ for name,source,valid in (
             assert result.returncode==0,(name,result.stdout)
             assert subprocess.run([str(binary(p))],timeout=10).returncode==0,name
         else:
-            assert result.returncode!=0 and "CAT1010" in result.stdout and "exceeds the existing backing region" in result.stdout,(name,result.stdout)
+            assert result.returncode!=0 and "CAT1010" in result.stdout and diagnostic in result.stdout,(name,result.stdout)
             assert not binary(p).exists(),name
         print(name,"PASS",flush=True)
