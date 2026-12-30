@@ -63,6 +63,8 @@ struct Project {
     std::optional<CompilationPhaseTimings> last_timings;
     std::uint64_t timings_revision{};
     std::optional<CompilationResult> checked;
+    std::optional<CompilationResult> source_check;
+    std::uint64_t source_check_revision{}, source_check_workspace_revision{};
     std::optional<CompilationResult> last_build;
     std::vector<DocumentSnapshot> watched;
     std::map<std::filesystem::path, FileStamp> disk_stamps;
@@ -994,6 +996,55 @@ public:
             response.fields[5] = path_text(image);
             cleanup.path.clear();
             return response;
+        }
+        // A static CLI check is independent of native artifact publication.
+        // Never substitute its result for a native build receipt.
+        if (command == "source-check" || command == "source-check-result") {
+            size_is(m, 2);
+            poll(p, true);
+            const auto valid = [&] {
+                return p.source_check && p.source_check_revision == p.revision && p.source_check_workspace_revision == sequence &&
+                    current_inputs(p.source_check->inputs);
+            };
+            if (command == "source-check" && !valid()) {
+                if (job) { job->worker.request_stop(); settle_job(); }
+                auto settings = p.settings;
+                for (const auto& [name, dependency] : projects) {
+                    const auto& input = dependency->settings;
+                    if (dependency.get() == &p || input.library_name.empty() ||
+                        !settings.project_libraries.contains(input.library_name) ||
+                        !input.foreign_link.empty() || !input.foreign_runtime.empty() ||
+                        dependency->kind == backend::ArtifactKind::library_interface) continue;
+                    settings.editor_projects.emplace(input.library_name, frontend::library::ProjectSource{
+                        input.entry, input.source_paths, input.sources, input.library_paths, input.provider_paths,
+                        input.providers, input.frontends, input.defines, input.interface_generators});
+                }
+                CompilationSession session(emitter);
+                session.open_project(std::move(settings));
+                // The explicit workspace operation owns the coordinator lock.
+                // All source overlays are copied before compilation.
+                for (const auto& [name, dependency] : projects) {
+                    if (workspace_builds && !wants_editing_snapshot(*dependency)) continue;
+                    for (const auto& [path, overlay] : dependency->overlays) {
+                        if (overlay.kind == Overlay::Kind::editor) session.update_document(path, overlay.contents);
+                        if (overlay.kind == Overlay::Kind::deleted) session.remove_document(path);
+                    }
+                }
+                const auto progress = [&](CompilationStage stage) {
+                    if (foreground_progress) foreground_progress(id, stage);
+                };
+                p.source_check = session.compile(CompileRequest{
+                    .diagnostics = diagnostic_options, .validate_intermediate = true,
+                    .lexical_caches = &p.cache->lexical, .parse_cache = &p.cache->syntax,
+                    .validation_target = p.kind, .progress = progress, .run_external_tools = true});
+                p.source_check_revision = p.revision;
+                p.source_check_workspace_revision = sequence;
+            }
+            if (!valid()) return {m.id, {"3", std::to_string(p.revision), "pending", "",
+                "source inputs changed during static validation", "", "0", ""}};
+            const auto& result = *p.source_check;
+            return {m.id, {std::to_string(result.exit_code()), std::to_string(p.revision), "ready",
+                result.diagnostics, result.message, "", "0", ""}};
         }
         if (command == "check-result") { size_is(m, 2); poll(p, true); return describe(m.id, p); }
         if (command == "queue-build" || command == "queue-check") {
