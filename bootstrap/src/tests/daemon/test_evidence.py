@@ -131,3 +131,42 @@ fn main(i32 argc, char** argv) -> i32 { return 0; }
         assert b"Check passed" in recovered and b"REUSED " not in recovered,recovered
         assert evidence()["runtimeVerdict"]=="passed"
         print("PASS malformed selection, build failure, runtime failure, and recovery cannot forge or reuse a stale verdict",flush=True)
+
+
+# An unsupported compatibility or loader configuration must fall back to
+# ordinary checks, never report unknown test-by-test counts or cached passes.
+# The harmless test environment override is private to this process tree.
+with tempfile.TemporaryDirectory(prefix="test-evidence-context-") as directory:
+    root=pathlib.Path(directory)
+    source=root/"main.cb"
+    manifest=root/"cinnabar.yaml"
+    manifest.write_text("""version: "2026.12"
+defaults:
+  profile: checks
+profiles:
+  checks:
+    optimization: O0
+    proofs: true
+    tests: true
+targets:
+  app:
+    type: executable
+    entry: main.cb
+""")
+    source.write_text(text)
+    environment={**os.environ}
+    if sys.platform=="win32":
+        environment["__COMPAT_LAYER"]="CrucibleUnsupportedTestLayer"
+    else:
+        environment["LD_LIBRARY_PATH"]=""
+    with Shell([str(compiler),"--plain","--no-lsp","--incremental-native",str(manifest)],root,timeout=60,env=environment) as shell:
+        shell.wait_for(lambda data:b"[app] Build succeeded" in data)
+        for _ in range(2):
+            checked=shell.command("check app")
+            assert b"running all tests without verdict reuse" in checked,checked
+            assert b"Check passed" in checked and b"REUSED " not in checked,checked
+            assert all(f"PASS {name}".encode() in checked for name in ("a","b","c")),checked
+        report=shell.command("test-evidence app").decode(errors="replace")
+        result=next(json.loads(line) for line in report.splitlines() if line.startswith("{") and '"tests"' in line)
+        assert result["runtimeVerdict"]=="passed" and result["reused"]==0 and "executed" not in result,result
+    print("PASS unsupported runtime environment safely runs all tests with an explanatory diagnostic",flush=True)

@@ -965,7 +965,13 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter, const std:
                                         }
                                         executed_tests = plan.run.size();
                                         selection_plan.emplace(std::move(plan));
-                                    }
+                                    } else std::cout << "[crucible] Selective evidence identity unavailable; running all tests\n";
+                                } else {
+#ifdef _WIN32
+                                    std::cout << "[crucible] Unreadable environment or unsupported Windows compatibility layer; running all tests without verdict reuse\n";
+#else
+                                    std::cout << "[crucible] Native loader interposition environment is unsupported; running all tests without verdict reuse\n";
+#endif
                                 }
                             }
                             run_path = selection_plan ? check_image.path : image.executable;

@@ -200,7 +200,18 @@ std::optional<std::string> test_selection_context() {
     for (const wchar_t* item = environment; *item; item += std::wcslen(item) + 1) {
         if (_wcsnicmp(item, assignment.c_str(), assignment.size()) == 0 ||
             _wcsnicmp(item, receipt_assignment.c_str(), receipt_assignment.size()) == 0) continue;
-        if (_wcsnicmp(item, L"__COMPAT_LAYER=", 15) == 0) return {};
+        if (_wcsnicmp(item, L"__COMPAT_LAYER=", 15) == 0) {
+            // Windows can propagate its app-health detector to ordinary
+            // child processes. This is diagnostic instrumentation, not an
+            // independently callable effect in the scalar proof fragment.
+            // Keep the entire inherited value in the context fingerprint;
+            // do not strip the layer from the user's child environment.
+            // Unrecognized/mixed layers may supply compatibility shims that
+            // transform APIs, so they still disable selective reuse.
+            const wchar_t* layer = item + 15;
+            if (*layer && _wcsicmp(layer, L"DetectorsAppHealth") != 0 &&
+                _wcsicmp(layer, L"RunAsInvoker") != 0) return {};
+        }
         entries.emplace_back(item);
     }
     std::sort(entries.begin(), entries.end());
