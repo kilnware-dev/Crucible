@@ -259,3 +259,21 @@ closure="""fn main(i32 argc, char** argv) -> i32 {
 verify("closure_preserves_capture_provenance",closure)
 verify("closure_capture_after_lifetime_end",closure.replace("  return callback() - 7;",
     "  abandon $value;\n  return callback() - 7;"),"invalidated lifetime")
+
+# Consuming a complete owning local transfers the actual lifetime to the
+# callee, so aliases observe its end when the consuming call finishes.
+consume=record[:record.index("fn main")]+"""fn take(box$ source) -> u08 { return source.value; }
+fn main(i32 argc, char** argv) -> i32 {
+  box object;
+  @object.set((u08)7);
+  u08& alias = object.value;
+  u08 result = take($object);
+  return (i32)result - 7;
+}
+"""
+verify("consuming_call_transfers_complete_local",consume)
+verify("consuming_call_invalidates_alias",consume.replace("return (i32)result - 7;",
+    "return (i32)alias - 7;"),"invalidated lifetime",("lifetime invalidated by this call",))
+verify("consuming_call_distinct_objects",consume.replace("  u08& alias = object.value;",
+    "  box another;\n  @another.set((u08)9);\n  u08& alias = another.value;").replace("return (i32)result - 7;",
+    "return (i32)result + (i32)alias - 16;"))

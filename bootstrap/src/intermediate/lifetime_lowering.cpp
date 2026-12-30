@@ -119,8 +119,8 @@ core::Result<Value::ID> ast_lowerer::lower_explicit_destruction(FunctionBuild& b
     return Value::ID{};
 }
 
-core::Result<LValue> ast_lowerer::relocate_location(FunctionBuild& build, frontend::ast::Expression::ID operand, bool explicit_lifetime_end) {
-    if (program.state_proofs && !explicit_lifetime_end)
+core::Result<LValue> ast_lowerer::relocate_location(FunctionBuild& build, frontend::ast::Expression::ID operand, bool explicit_lifetime_end, bool consuming_call) {
+    if (program.state_proofs && !explicit_lifetime_end && !consuming_call)
         build.function.lifetime_ends.push_back({build.current_block,
             build.function.blocks.at(build.current_block.index()).instructions.size(), {}, operand.span,
             Function::LifetimeEnd::Kind::Unsupported});
@@ -148,6 +148,17 @@ core::Result<LValue> ast_lowerer::relocate_location(FunctionBuild& build, fronte
         operand.kind == context.expressions.kind<frontend::ast::expr::Subscript>()))
         return std::unexpected(core::Error {core::ErrorCode::SemanticError, operand.span, "cannot relocate an immutable subobject"});
     exclude_debug_binding(build, location->address);
+    if (program.state_proofs && consuming_call) {
+        bool direct=false;
+        if (operand.kind==context.expressions.kind<frontend::ast::expr::Reference>()) {
+            const auto name=context.expressions.get<frontend::ast::expr::Reference>(operand).name;
+            if (const auto* local=lookup_local(build.scopes,build.lookup_scope_floor,name,LocalLookupMode::addressable))
+                direct=!local->borrowed && !local->temporary_union_owner;
+        }
+        build.function.lifetime_ends.push_back({build.current_block,
+            build.function.blocks.at(build.current_block.index()).instructions.size(),location->address,operand.span,
+            direct?Function::LifetimeEnd::Kind::DirectRelinquish:Function::LifetimeEnd::Kind::Unsupported});
+    }
     if (operand.kind == context.expressions.kind<frontend::ast::expr::Reference>()) {
         auto name = context.expressions.get<frontend::ast::expr::Reference>(operand).name;
         for (auto scope = build.scopes.rbegin(); scope != build.scopes.rend(); ++scope) {

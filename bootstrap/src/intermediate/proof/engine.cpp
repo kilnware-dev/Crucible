@@ -110,6 +110,8 @@ Value Engine::symbolic_parameter(State& state, const Function::Parameter& parame
 }
 
 void Engine::leave_frame(State& state, Id frame, Id caller, const Value& result, SourceSpan span, bool terminated) {
+    if (!terminated) for (const auto& [id,owner]:state.pending_relinquish)
+        if (owner==frame) fail(span,"relinquished object has no completed lifetime transition");
     const Value* transferred = &result;
     while (transferred->payload) transferred = transferred->payload.get();
     for (auto& [id, region] : state.regions) {
@@ -170,7 +172,11 @@ void Engine::leave_frame(State& state, Id frame, Id caller, const Value& result,
 std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::vector<Value>& args,
     Id caller_frame, SourceSpan call_span) {
     budget(call_span);
-    if (fn.external) return primitive_call(fn,std::move(state),args,caller_frame,call_span);
+    if (fn.external) {
+        for (const auto& parameter:fn.parameters)
+            if (parameter.type.reference_access==3) fail(call_span,"foreign consuming reference needs a verified lifetime transfer contract");
+        return primitive_call(fn,std::move(state),args,caller_frame,call_span);
+    }
     if (fn.inline_imported) fail(call_span,"imported function needs a verified state contract in its CBI");
     if (std::find(call_stack.begin(),call_stack.end(),fn.id) != call_stack.end())
         fail(call_span,"recursive function requires a converged recursive state summary");
@@ -181,6 +187,28 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
     Frame frame;
     frame.id = state.fresh();
     frame.arguments = args;
+    std::vector<std::pair<Id,Id>> consumed;
+    // A consuming reference takes destruction responsibility for a complete
+    // object in its caller's storage, not a second copy of the object.
+    const auto reown=[](auto&& self,State& path,Id id,Id owner)->void {
+        auto& region=path.regions.at(id);region.owner_frame=owner;
+        for (const auto& [slot,child]:region.fields) self(self,path,child,owner);
+    };
+    for (usize index=0;index<args.size();++index) {
+        if (fn.parameters[index].type.reference_access!=3) continue;
+        const auto& address=args[index].address;
+        if (address.kind!=AddressKind::Region || address.sum_member || address.offset_symbol ||
+            !address.offset.exact() || address.offset.low!=0)
+            fail(call_span,"consuming reference requires a complete object with transferred responsibility");
+        auto& region=state.regions.at(address.region);
+        auto pending=state.pending_relinquish.find(address.region);
+        if (!caller_frame || pending==state.pending_relinquish.end() || pending->second!=caller_frame ||
+            region.owner_frame!=caller_frame || region.kind!=RegionKind::Stack || region.parent || region.alive!=Liveness::Live)
+            fail(call_span,"consuming reference requires an explicit transfer from its current responsibility bearer");
+        state.pending_relinquish.erase(pending);
+        consumed.emplace_back(address.region,caller_frame);
+        reown(reown,state,address.region,frame.id);
+    }
     // References require live storage even before their first use.
     for (usize index = 0; index < args.size(); ++index) {
         if (!fn.parameters[index].type.reference_access) continue;
@@ -198,6 +226,13 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
         }
         leave_frame(outcome.state,frame_id,caller_frame,outcome.result,
             outcome.exit_span.file?outcome.exit_span:fn.span,outcome.terminated);
+        // The lifetime has ended, but the physical stack storage will still
+        // leave its original caller's scope. Keep its dead provenance there.
+        for (const auto& [id,owner]:consumed) {
+            if (!outcome.terminated && outcome.state.regions.at(id).alive!=Liveness::Dead)
+                fail(call_span,"consuming call did not end its transferred object lifetime");
+            reown(reown,outcome.state,id,owner);
+        }
     }
     return outcomes;
 }
@@ -265,7 +300,12 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     if (region.kind!=RegionKind::Stack || region.owner_frame!=frame.id || region.parent ||
                         (!scalar(region.object_type) && !record(region.object_type)))
                         fail(span,"explicit lifetime end requires a supported complete local object");
-                    if (event.kind==End::DirectRelinquish) continue;
+                    if (event.kind==End::DirectRelinquish) {
+                        if (!state.pending_relinquish.emplace(id,frame.id).second)
+                            fail(span,"object destruction responsibility has already been relinquished");
+                        continue;
+                    }
+                    state.pending_relinquish.erase(id);
                     if (region.declared_bytes || !region.objects.empty())
                         undestroyed(span,state,id,"explicit lifetime end does not destroy independently constructed objects");
                     if (event.kind==End::Abandon) {

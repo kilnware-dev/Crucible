@@ -585,7 +585,7 @@ core::Result<Value::ID> ast_lowerer::lower_call_expression(FunctionBuild& build,
         }
         if (parameter_type->reference_access) {
             if (parameter_type->reference_access == 3) {
-                auto source = relocate_location(build, designations[index].expression);
+                auto source = relocate_location(build, designations[index].expression, false, true);
                 if (!source) return std::unexpected(source.error());
                 designations[index].location = *source;
             }
