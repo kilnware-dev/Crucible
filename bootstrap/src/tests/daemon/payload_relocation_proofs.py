@@ -57,7 +57,45 @@ fn main(i32 argc, char** argv) -> i32 {
 }
 '''
 stale=scalar.replace('i32 moved = $value;', 'i32* alias = &value; i32 moved = $value;').replace('return moved - 7;', 'return *alias - moved;')
-cases=[('ordinary_record_payload',ordinary,None),('raised_owned_payload',raised,None),
+destroyed='''class failure {
+    i32 code;
+    mut i32* marker;
+    fn failure(i32 value, mut i32* destination) { this.code = value; this.marker = destination; }
+    fn ~failure() { *this.marker = this.code; }
+}
+
+fn choose(mut i32* marker) -> void | failure { return failure(7, marker); }
+
+fn main(i32 argc, char** argv) -> i32 {
+    i32 marker = 0;
+    i32 code = choose(&marker) ?? {
+        case void: yield 99;
+        case failure value: yield value.code;
+    };
+    if (code != 7) { return 1; }
+    return marker - 7;
+}
+'''
+default_destroyed=destroyed.replace('case failure value: yield value.code;', 'default: yield 7;')
+expired_field='''class failure {
+    i32 code;
+    fn failure(i32 value) { this.code = value; }
+}
+fn choose() -> void | failure { return failure(7); }
+fn main(i32 argc, char** argv) -> i32 {
+    i32* saved = nullptr;
+    {
+        var choice = choose();
+        choice ?? {
+            case void: yield;
+            case failure value: saved = &value.code; yield;
+        };
+    }
+    return *saved;
+}
+'''
+cases=[('active_class_payload_cleanup',destroyed,None),('default_active_class_payload_cleanup',default_destroyed,None),
+       ('expired_class_payload_field',expired_field,'invalidated lifetime'),('ordinary_record_payload',ordinary,None),('raised_owned_payload',raised,None),
        ('ordinary_scalar_payload',scalar,None),('stale_payload_alias',stale,'invalidated lifetime')]
 for name,source,diagnostic in cases:
     with tempfile.TemporaryDirectory(prefix='payload-relocation-'+name) as tmp:
