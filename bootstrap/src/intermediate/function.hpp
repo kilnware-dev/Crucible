@@ -127,8 +127,9 @@ struct Function {
         usize before_instruction{};
         Value::ID address;
         SourceSpan span{};
-        enum class Kind : u08 { Scope, Unsupported, DirectRelinquish, IndirectRelinquish, Discard, Abandon };
+        enum class Kind : u08 { Scope, Unsupported, DirectRelinquish, IndirectRelinquish, Discard, Abandon, MemberRelinquish, MemberEnd, CheckDestroy, DestroyMember };
         Kind kind{Kind::Scope};
+        usize member_index{}; // semantic field/element slot for ordinary destruction
     };
     std::vector<LifetimeEnd> lifetime_ends;
 

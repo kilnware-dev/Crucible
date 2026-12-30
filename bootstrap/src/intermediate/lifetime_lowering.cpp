@@ -431,6 +431,11 @@ core::Result<void> ast_lowerer::result_lifetime(FunctionBuild& build, Type type,
 core::Result<void> ast_lowerer::destroy_object(FunctionBuild& build, Type type, Value::ID address, SourceSpan span) {
     const auto* definition = program.find(type.class_type);
     if (type.pointer_depth || !definition || definition->builtin_type != frontend::Token::Kind::none || definition->untagged_union) return {};
+    const auto proof_check=[&](Function::LifetimeEnd::Kind kind,usize index=0) {
+        if (program.state_proofs) build.function.lifetime_ends.push_back({build.current_block,
+            build.function.blocks.at(build.current_block.index()).instructions.size(),address,span,kind,index});
+    };
+    proof_check(Function::LifetimeEnd::Kind::CheckDestroy);
     if (definition->result_type) {
         if (definition->failure_transport) return {};
         return result_lifetime(build, type, {}, address, span, ResultLifetimeOperation::Destroy);
@@ -453,6 +458,7 @@ core::Result<void> ast_lowerer::destroy_object(FunctionBuild& build, Type type, 
             append_instruction(build, std::move(field));
             auto destroyed = destroy_object(build, element, slot, span);
             if (!destroyed) return destroyed;
+            proof_check(Function::LifetimeEnd::Kind::DestroyMember,index-1);
         }
         return {};
     }
@@ -483,11 +489,16 @@ core::Result<void> ast_lowerer::destroy_object(FunctionBuild& build, Type type, 
         break;
     }
     // A destructor body does not replace destruction of its live members.
+    // End each member at its actual destruction point, including trivial
+    // members whose endpoint emits no native instruction.
     const auto fields = definition->fields;
     for (usize index = fields.size(); index > 0; --index) {
         const auto& field = fields[index - 1];
         const auto* member = program.find(field.type.class_type);
-        if (field.type.pointer_depth || !member || member->builtin_type != frontend::Token::Kind::none) continue;
+        if (field.type.pointer_depth || !member || member->builtin_type != frontend::Token::Kind::none) {
+            proof_check(Function::LifetimeEnd::Kind::DestroyMember,index-1);
+            continue;
+        }
         Type pointer = field.type;
         ++pointer.pointer_depth;
         auto field_address = make_value(build, pointer, span);
@@ -502,6 +513,7 @@ core::Result<void> ast_lowerer::destroy_object(FunctionBuild& build, Type type, 
         append_instruction(build, std::move(access));
         auto destroyed = destroy_object(build, field.type, field_address, field.span);
         if (!destroyed) return destroyed;
+        proof_check(Function::LifetimeEnd::Kind::DestroyMember,index-1);
     }
     return {};
 }

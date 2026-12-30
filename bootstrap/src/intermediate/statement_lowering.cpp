@@ -600,10 +600,15 @@ core::Result<void> ast_lowerer::lower_statement(FunctionBuild& build, frontend::
                         return std::unexpected(info.error());
                     }
                     if (info->location.address && !info->location.type.pointer_depth) {
-                        auto source = relocate_location(build, unary.operand);
+                        auto source = relocate_location(build, unary.operand, program.state_proofs);
                         if (!source) {
                             return std::unexpected(source.error());
                         }
+                        const auto mark_member=[&](Value::ID address,Function::LifetimeEnd::Kind kind) {
+                            if (program.state_proofs) build.function.lifetime_ends.push_back({build.current_block,
+                                build.function.blocks.at(build.current_block.index()).instructions.size(),address,statement_id.span,kind});
+                        };
+                        mark_member(source->address,Function::LifetimeEnd::Kind::MemberRelinquish);
                         Type pointer = source->type;
                         ++pointer.pointer_depth;
                         const auto address = make_value(build, pointer, statement.expression.span);
@@ -615,10 +620,16 @@ core::Result<void> ast_lowerer::lower_statement(FunctionBuild& build, frontend::
                         allocation.span = statement.expression.span;
                         append_instruction(build, std::move(allocation));
                         auto moved = move_object(build, source->type, address, source->address, statement.expression.span);
-                        if (!moved || statement.abandon) {
+                        if (!moved) return moved;
+                        mark_member(source->address,Function::LifetimeEnd::Kind::MemberEnd);
+                        mark_member(address,Function::LifetimeEnd::Kind::DirectRelinquish);
+                        if (statement.abandon) {
+                            mark_member(address,Function::LifetimeEnd::Kind::Abandon);
                             return moved;
                         }
-                        return destroy_object(build, source->type, address, statement.expression.span);
+                        auto destroyed=destroy_object(build,source->type,address,statement.expression.span);
+                        if (destroyed) mark_member(address,Function::LifetimeEnd::Kind::Discard);
+                        return destroyed;
                     }
                 }
                 // An explicit complete-object lifetime end is not a physical
