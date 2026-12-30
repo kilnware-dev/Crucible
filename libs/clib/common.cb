@@ -32,7 +32,17 @@ export extern "C" namespace clib {
     fn fread(mut void* buffer, usize size, usize count, mut void* stream) -> usize;
     fn ferror(mut void* stream) -> i32;
     fn feof(mut void* stream) -> i32;
+    #[ "state.operation": "acquire" ]
+    #[ "state.family": "heap" ]
+    #[ "state.extent": 0 ]
+    #[ "state.failure": "null" ]
+    #[ "state.writable": true ]
     fn malloc(usize size) -> mut void*;
+    #[ "state.operation": "release" ]
+    #[ "state.family": "heap" ]
+    #[ "state.address": 0 ]
+    #[ "state.failure": "none" ]
+    #[ "state.null_allowed": true ]
     fn free(mut void* ptr);
     fn getchar() -> i32;
     fn putchar(i32 character) -> discard i32;

@@ -29,6 +29,7 @@ struct Primitive {
     bool writable{};
     bool readable{true};
     bool nonnull{};
+    bool null_allowed{};
     struct ArgumentCondition { usize index{}; bool null{}; i64 number{}; };
     std::vector<ArgumentCondition> conditions;
 };

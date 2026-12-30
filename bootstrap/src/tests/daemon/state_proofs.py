@@ -298,7 +298,22 @@ cases.update({
     "wide_to_float_rounding": ("""fn main(i32 argc, char** argv) -> i32 { u128 large = (u128)1 << (u128)100; u128 half = (u128)1 << (u128)76; f32 next = 1267650751343956853325350043648; if ((f32)(large + half + (u128)1) != next) { return 1; } return 0; }""",True),
 })
 
+nullable_malloc=malloc.replace('extern "C" fn free(mut void* pointer);', '#[ "state.null_allowed": true ]\nextern "C" fn free(mut void* pointer);')
+resource_field=nullable_malloc+"""class owner {
+    mut void* storage;
+    fn owner() { this.storage = malloc(8); }
+    fn ~owner() { free(this.storage); }
+}
+fn main(i32 argc, char** argv) -> i32 { owner value; return 0; }
+"""
+cases.update({
+    "trusted_release_null_noop":(nullable_malloc+"fn main(i32 argc, char** argv) -> i32 { free(nullptr); return 0; }",True),
+    "trusted_resource_field_transfer":(resource_field,True),
+    "trusted_resource_field_leak":(resource_field.replace("free(this.storage);", ""),False),
+})
+
 expected={
+    "trusted_resource_field_leak":"owned resource unreleased",
     "wide_signed_overflow":"signed arithmetic requires proof",
     "wide_shift_overflow":"shift count is not proved",
     "float_to_integer_nan":"floating to integer conversion is not finite and representable",
@@ -381,3 +396,38 @@ with tempfile.TemporaryDirectory(prefix="state-report-") as tmp:
     after=hashlib.sha256(binary(p).read_bytes()).digest()
     assert before==after,"proof profile must not change native code for an unchanged program"
 print("PASS revision-owned inferred contracts and byte-identical native code")
+
+# Exercise the actual exported clib declarations, not just stand-alone
+# foreign test signatures. The allocator extent is now a checked contract.
+provider_source="""include <clib>;
+import <clib>;
+fn main(i32 argc, char** argv) -> i32 {
+    mut u08* storage = (mut u08*)clib::malloc(2);
+    if (storage == nullptr) { return 0; }
+    for (usize index = 0; index < 2; ++index) { new u08(void) @ (storage + index); }
+    storage[1] = 7;
+    u08 value = storage[1];
+    for (usize index = 0; index < 2; ++index) { discard $storage[index]; }
+    clib::free((mut void*)storage);
+    clib::free(nullptr);
+    return (i32)value - 7;
+}
+"""
+provider=pathlib.Path(__file__).resolve().parents[4]/"libs/clib/main.cb"
+provider_manifest=manifest+"  clib:\n    type: interface\n    entry: "+json.dumps(provider.as_posix())+"\n"
+for name,source,valid in (
+    ("actual_clib_checked_backing",provider_source,True),
+    ("actual_clib_placement_exceeds_backing",provider_source.replace("index < 2; ++index) { new", "index < 3; ++index) { new"),False),
+):
+    with tempfile.TemporaryDirectory(prefix="state-provider-"+name) as tmp:
+        p=pathlib.Path(tmp)
+        (p/"cinnabar.yaml").write_text(provider_manifest)
+        (p/"main.cb").write_text(source)
+        result=build(p)
+        if valid:
+            assert result.returncode==0,(name,result.stdout)
+            assert subprocess.run([str(binary(p))],timeout=10).returncode==0,name
+        else:
+            assert result.returncode!=0 and "CAT1010" in result.stdout and "exceeds the existing backing region" in result.stdout,(name,result.stdout)
+            assert not binary(p).exists(),name
+        print(name,"PASS",flush=True)
