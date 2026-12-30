@@ -9,9 +9,9 @@ class blocked {
 }
 
 #["test": "shared"]
-class shared {
-    fn shared() { puts("shared setup"); }
-    fn ~shared() { puts("shared teardown"); }
+class shared_harness {
+    fn shared_harness() { puts("shared setup"); }
+    fn ~shared_harness() { puts("shared teardown"); }
     #["test": "first fails"]
     fn first(this) ! bool { raise true; }
     #["test": "still runs"]
