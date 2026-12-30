@@ -130,3 +130,101 @@ export fn public_boundary() -> i32 { return dangerous(); }
     #[ "test" ] fn runtime_case(this) {}
 }
 ''')
+
+    # A provider-private native ABI callback is different from a public
+    # native binding. Taking its address in an entirely disconnected source
+    # provider implementation does not publish an executable callback.
+    callback_provider = '''include "api.cb";
+module provider { import "api.cb"; }
+'''
+    callback_api = '''using Callback = (extern "system" fn() -> i32)*;
+extern "system" fn detached_callback() -> i32 {
+    i32* pointer = nullptr;
+    return *pointer;
+}
+export fn safe() -> i32 { return 7; }
+export fn make_callback() -> Callback { return &detached_callback; }
+'''
+    case = root / "detached-private-abi"
+    create(case, header + main, callback_provider)
+    (case / "providers/provider/api.cb").write_text(callback_api)
+    result = run(case, "--batch", "build", "cinnabar.yaml", "app")
+    assert result.returncode == 0, result.stdout + result.stderr
+    executable = case / ".build/debug" / ("app.exe" if sys.platform=="win32" else "app")
+    assert b"detached_callback" not in executable.read_bytes()
+    print("PASS private ABI callback only addressed inside omitted provider body has no native definition", flush=True)
+
+    (case / "main.cb").write_text(header + main.replace("return safe() - 7;",
+        "discard make_callback(); return safe() - 7;"))
+    result = run(case, "--batch", "build", "cinnabar.yaml", "app")
+    assert result.returncode != 0 and "CAT1010" in result.stdout + result.stderr and "null" in result.stdout + result.stderr, result.stdout + result.stderr
+    print("PASS retaining address creation retains independent private ABI callback proof", flush=True)
+
+    # Direct module membership is public source visibility even without an
+    # explicit export attribute, and must not silently privatize a native ABI.
+    rejected("public_module_abi", header + main, '''module provider {
+    fn safe() -> i32 { return 7; }
+    extern "system" fn published_callback() -> i32 { i32* p = nullptr; return *p; }
+}
+''')
+    rejected("nonprovider_abi", header + main + '''
+extern "system" fn own_callback() -> i32 { i32* p = nullptr; return *p; }
+''')
+
+    # A real retained private ABI definition must use INTERNAL native
+    # linkage, not an external symbol hidden only by a language import rule.
+    case = root / "private-abi-linkage"
+    create(case, header + "fn main(i32 argc, char** argv) -> i32 { return call_private() - 7; }",
+           callback_provider, kind="llvm-ir")
+    (case / "providers/provider/api.cb").write_text('''extern "system" fn retained_callback() -> i32 { return 7; }
+export fn call_private() -> i32 { return retained_callback(); }
+''')
+    (case / "cinnabar.yaml").write_text((case / "cinnabar.yaml").read_text().replace("tests: true", "tests: false"))
+    result = run(case, "--batch", "build", "cinnabar.yaml", "app")
+    assert result.returncode == 0, result.stdout + result.stderr
+    ir = (case / ".build/debug/app.ll").read_text()
+    assert any(line.startswith("define internal ") and "$crucible.provider.abi." in line and "retained_callback" in line
+               for line in ir.splitlines()), ir
+    print("PASS retained private ABI implementation has actual LLVM internal linkage", flush=True)
+
+    # The same retained definition must not leak into a native shared
+    # library's explicit export list or Cinnabar interface.
+    (case / "main.cb").write_text(header + 'export extern "C" fn public_bridge() -> i32 { return call_private(); }')
+    (case / "cinnabar.yaml").write_text((case / "cinnabar.yaml").read_text().replace("type: llvm-ir", "type: shared"))
+    result = run(case, "--batch", "build", "cinnabar.yaml", "app")
+    assert result.returncode == 0, result.stdout + result.stderr
+    descriptor = (case / ".build/debug/app.cbi").read_bytes()
+    assert b"$crucible.provider.abi." not in descriptor and b"retained_callback" not in descriptor, descriptor
+    import ctypes
+    extension = ".dll" if sys.platform=="win32" else ".dylib" if sys.platform=="darwin" else ".so"
+    library = ctypes.CDLL(str(case / ".build/debug" / ("app" + extension)))
+    assert library.public_bridge() == 7
+    try:
+        getattr(library, "retained_callback")
+    except AttributeError:
+        pass
+    else:
+        raise AssertionError("private ABI callback leaked into shared native exports")
+    print("PASS public shared ABI still callable and private callback not published", flush=True)
+
+    # A CBI cannot forge the reserved compiler-owned private ABI identity.
+    producer = root / "forged-cbi-producer"
+    producer.mkdir()
+    (producer / "api.cb").write_text("export class Marker {} export fn answer() -> i32 { return 7; }")
+    (producer / "main.cb").write_text('module fixture { include "api.cb"; import "api.cb"; }')
+    (producer / "cinnabar.yaml").write_text('version: "2026.12"\ntargets:\n  fixture:\n    type: static\n    entry: main.cb\n')
+    result = run(producer, "--batch", "build", "cinnabar.yaml", "fixture")
+    assert result.returncode == 0, result.stdout + result.stderr
+    products = producer / ".build/debug"
+    descriptor_path = products / "fixture.cbi"
+    data = descriptor_path.read_bytes()
+    symbol = b'"fixture::answer()->i32"'
+    assert symbol in data, data
+    descriptor_path.write_bytes(data.replace(symbol, b'"$crucible.provider.abi.answer()->i32#0"'))
+    consumer = root / "forged-cbi-consumer"
+    consumer.mkdir()
+    (consumer / "main.cb").write_text('include <fixture>; import <fixture>; fn main(i32 argc, char** argv) -> i32 { return answer() - 7; }')
+    (consumer / "cinnabar.yaml").write_text('version: "2026.12"\ntargets:\n  app:\n    entry: main.cb\n    library-paths:\n      - ' + json.dumps(products.as_posix()) + '\n')
+    result = run(consumer, "--batch", "check", "cinnabar.yaml", "app")
+    assert result.returncode != 0 and "invalid source symbol" in result.stdout + result.stderr, result.stdout + result.stderr
+    print("PASS imported CBI cannot designate compiler-private ABI symbol namespace", flush=True)

@@ -576,10 +576,33 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     // in the consuming artifact, not entries exported by this target's CBI.
     // Keep independently callable foreign/native entry points unchanged.
     for (auto& fn : program->functions) if (sources.contains(fn.span.file) &&
-        !fn.external && !fn.native_extern && fn.function_abi.empty() && fn.native_symbol.empty()) {
+        !fn.external && !fn.native_extern && fn.native_symbol.empty()) {
         const auto& file = sources.get(fn.span.file);
-        if (!file.imported_library_source && sources.is_source_library(file.library_owner))
-            fn.exported = false;
+        if (file.imported_library_source || !sources.is_source_library(file.library_owner)) continue;
+        if (fn.function_abi.empty()) fn.exported = false;
+        // A non-exported ABI definition in a directory provider is a private
+        // implementation callback, not a native symbol published by its
+        // consumer. Retain the ABI, give it an unforgeable compiler-reserved
+        // native identity and internal linkage. Never privatize an explicit
+        // source-exported ABI definition or a foreign/native declaration.
+        else if (!fn.exported && !fn.inline_imported && !fn.blocks.empty() &&
+            !frontend::symbol_context(file, fn.span.offset))
+            fn.native_symbol = intermediate::private_provider_abi_symbol(*program, interner, fn);
+    }
+
+    // A reserved ABI identity is never an ordinary source/CBI symbol. Check
+    // producer provenance on every such definition before any verifier or
+    // backend can use its private-linkage classification.
+    for (const auto& fn : program->functions) if (intermediate::reserved_private_provider_abi_symbol(fn.native_symbol)) {
+        const auto valid = intermediate::is_private_provider_abi_definition(*program, interner, fn) &&
+            sources.contains(fn.span.file) && !sources.get(fn.span.file).imported_library_source &&
+            sources.is_source_library(sources.get(fn.span.file).library_owner) &&
+            !frontend::symbol_context(sources.get(fn.span.file), fn.span.offset);
+        if (!valid) {
+            diagnostics.errors.emplace_back(core::ErrorCode::SemanticError, fn.span,
+                "reserved private provider ABI symbol lacks compiler-owned source provenance");
+            return finish(CompilationStatus::diagnostics_error);
+        }
     }
 
     std::set<usize> omitted_private_functions;

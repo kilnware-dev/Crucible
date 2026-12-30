@@ -1,4 +1,5 @@
 #include "intermediate/proof/engine.hpp"
+#include "intermediate/native_symbol.hpp"
 #include "intermediate/proof/numeric.hpp"
 
 #include <algorithm>
@@ -1392,7 +1393,9 @@ std::vector<Outcome> Engine::run_program(const Function& entry,State state,const
 // Directory-provider ordinary functions are source implementations, not
 // public native entries of this consuming artifact. Retain every other
 // function as an independent root (including all user functions), every
-// address-taken/virtual target, TLS accessor and actual startup/test root.
+// ordinary address-taken/virtual target, TLS accessor and actual startup/test root.
+// A compiler-private ABI callback whose only address sites are themselves
+// disconnected never escapes to a foreign caller, so is not a root by itself.
 // Follow every explicit function reference, even on an infeasible branch.
 // Only entirely disconnected provider bodies may be omitted; the driver
 // must not emit their native definitions after successful verification.
@@ -1406,9 +1409,11 @@ std::set<usize> unreachable_provider_functions(const Program& program, const fro
                 address_taken.insert(ins.callee.index());
     const auto candidate = [&](const Function& fn) {
         if (!fn.id || fn.blocks.empty() || fn.external || fn.exported || fn.native_extern ||
-            !fn.function_abi.empty() || !fn.native_symbol.empty() || fn.inline_imported ||
-            fn.program_lifetime_helper || fn.anonymous_lambda ||
+            fn.inline_imported || fn.program_lifetime_helper || fn.anonymous_lambda ||
             identifiers.find(fn.name) == "main" || !sources.contains(fn.span.file))
+            return false;
+        if ((!fn.function_abi.empty() || !fn.native_symbol.empty()) &&
+            !is_private_provider_abi_definition(program, identifiers, fn))
             return false;
         const auto& file = sources.get(fn.span.file);
         return !file.imported_library_source && sources.is_source_library(file.library_owner);
@@ -1416,7 +1421,8 @@ std::set<usize> unreachable_provider_functions(const Program& program, const fro
     std::set<usize> retained;
     std::vector<Function::ID> pending_roots;
     for (const auto& fn : program.functions)
-        if (fn.id && (!candidate(fn) || address_taken.contains(fn.id.index())))
+        if (fn.id && (!candidate(fn) || (address_taken.contains(fn.id.index()) &&
+            !is_private_provider_abi_definition(program, identifiers, fn))))
             pending_roots.push_back(fn.id);
     for (auto id : program.startup_functions) pending_roots.push_back(id);
     for (const auto& [slot, id] : program.thread_local_accessors) pending_roots.push_back(id);
@@ -1668,7 +1674,8 @@ Verification Engine::run(const std::set<usize>& disconnected_providers) {
             const bool inferred_record=static_contracts && contextual(fn) && fn.exported && !fn.native_extern &&
                 fn.function_abi.empty() && !address_taken.contains(fn.id.index()) && !fn.program_lifetime_helper;
             state.infer_requirements = fn.id != test_entry && (inferred_byte || inferred_record ||
-                !(fn.exported || fn.native_extern || identifiers.find(fn.name) == "main" || fn.program_lifetime_helper));
+                !(fn.exported || fn.native_extern || identifiers.find(fn.name) == "main" ||
+                    fn.program_lifetime_helper || is_private_provider_abi_definition(program, identifiers, fn)));
             if (inferred_record) entry["interfaceState"]="requires verified caller state; no record summary published";
             auto results=fn.id == test_entry || (executable && identifiers.find(fn.name)=="main")
                 ? run_program(fn,std::move(state),arguments) : invoke(fn,std::move(state),arguments,0,fn.span);

@@ -76,7 +76,7 @@ namespace std::desktop {
         for (usize index = 0; index < 15; ++index) { name[index] = (wchar)(u08)ascii_name[index]; }
         win32::WNDCLASSW description;
         description.style = win32::ClassStyle::NONE;
-        description.lpfnWndProc = &desktop_window_proc;
+        description.lpfnWndProc = window_procedure();
         description.hInstance = handle;
         description.hCursor = win32::LoadCursorW(nullptr, (wchar*)(usize)32512);
         description.lpszClassName = &name[0];

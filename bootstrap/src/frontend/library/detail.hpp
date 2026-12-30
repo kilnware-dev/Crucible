@@ -52,7 +52,8 @@ std::string mangle(std::string_view library, const Function& function) {
     return result + ")->"+type_key(function.result);
 }
 bool valid_native_symbol(std::string_view symbol) {
-    return !symbol.empty() && symbol.size() <= 16384 && std::all_of(symbol.begin(), symbol.end(),
+    return !symbol.empty() && symbol.size() <= 16384 &&
+        !intermediate::reserved_private_provider_abi_symbol(symbol) && std::all_of(symbol.begin(), symbol.end(),
         [](unsigned char c) { return c >= 32 && c != 127; });
 }
 std::optional<Type> native_type(const intermediate::Program& program, intermediate::Type type) {

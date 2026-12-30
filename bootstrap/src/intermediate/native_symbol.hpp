@@ -79,4 +79,25 @@ public:
         return out + "->" + type(fn.return_type);
     }
 };
+
+// Compiler-owned native identity for a private ABI callback compiled into
+// a directory-provider consumer. No source identifier or CBI may designate
+// this reserved symbol namespace. The exact identity also binds the function
+// signature and instance, not just a matching prefix.
+inline constexpr std::string_view private_provider_abi_prefix = "$crucible.provider.abi.";
+inline bool reserved_private_provider_abi_symbol(std::string_view symbol) {
+    return symbol.starts_with(private_provider_abi_prefix);
+}
+inline std::string private_provider_abi_symbol(const Program& program, const IdentifierTable& identifiers,
+    const Function& fn) {
+    return std::string(private_provider_abi_prefix) + NativeMangler(program, identifiers).function(fn) +
+        "#" + std::to_string(fn.id.index());
+}
+inline bool is_private_provider_abi_definition(const Program& program, const IdentifierTable& identifiers,
+    const Function& fn) {
+    return fn.id && fn.span.file && !fn.external && !fn.exported && !fn.native_extern &&
+        !fn.function_abi.empty() && !fn.inline_imported && !fn.blocks.empty() &&
+        reserved_private_provider_abi_symbol(fn.native_symbol) &&
+        fn.native_symbol == private_provider_abi_symbol(program, identifiers, fn);
+}
 } // namespace intermediate
