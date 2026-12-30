@@ -1339,17 +1339,22 @@ class descent {
                     ID clause;
                     // A bare entity predicate is a declaration-selection guard.
                     try { auto kw = take(K::kw_requires); (void)kw; auto guard = condition(false); (void)guard;
-                        if (peek() != K::kw_fn && peek() != K::kw_extern && peek() != K::kw_meta) fail({K::kw_fn});
+                        if (!is(peek(), {K::kw_fn, K::kw_extern, K::kw_meta, K::kw_exec})) fail({K::kw_fn});
                         restore(saved);
                     } catch (const parse_abort&) {
                         restore(saved);
                         try { clause = requires_clause(); } catch (const parse_abort&) { restore(saved); }
                     }
-                    if (clause && peek() != K::kw_fn && peek() != K::kw_meta) { clause = {}; restore(saved); }
-                    if (clause) item.push_back(peek() == K::kw_meta ? meta_inline_function(clause) : function(clause));
+                    if (clause && !is(peek(), {K::kw_fn, K::kw_meta, K::kw_exec})) { clause = {}; restore(saved); }
+                    const auto qualified_function = [&](ID head = {}) {
+                        if (peek() == K::kw_exec || (peek() == K::kw_meta && ahead() == K::kw_fn)) return phase_function(head);
+                        if (peek() == K::kw_meta) return meta_inline_function(head);
+                        return function(head);
+                    };
+                    if (clause) item.push_back(qualified_function(clause));
                     else {
                         auto kw = take(K::kw_requires), guard = condition(false);
-                        item.push_back(make(L::guarded_function, {kw, guard, peek() == K::kw_extern ? foreign_function() : peek() == K::kw_meta ? meta_inline_function() : function()}));
+                        item.push_back(make(L::guarded_function, {kw, guard, peek() == K::kw_extern ? foreign_function() : qualified_function()}));
                     }
                     break;
                 }

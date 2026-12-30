@@ -116,6 +116,10 @@ namespace frontend {
                                  std::map<std::string, std::string> interface_generators = {})
             : interner(interner), reader(std::move(reader)), defines(std::move(defines)), frontends(std::move(frontends)),
               interface_generators(std::move(interface_generators)) {}
+        // Type-only target requirements may query the same environment used
+        // to select source dependencies. These names do not introduce runtime
+        // class layouts or storage.
+        bool has_target_type(std::string_view name) const { return defines.contains(std::string(name)); }
         bool has_interface_generator(const std::filesystem::path& path) const {
             return interface_generators.contains(path.extension().string());
         }
