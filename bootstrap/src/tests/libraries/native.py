@@ -11,13 +11,25 @@ from process_runner import run_process
 exe = pathlib.Path(sys.argv[1]).resolve()
 c_frontend = "cl" if os.name == "nt" else "cc"
 cpp_frontend = "cl" if os.name == "nt" else "c++"
+
+def write_legacy_manifest(path, contents):
+    # This suite establishes native/link ABI behavior, including unmodeled
+    # foreign functions. Dedicated CBI-state suites verify proof behavior.
+    if "\nprofiles:\n" not in contents:
+        profiles = ("\nprofiles:\n  debug:\n    optimization: O0\n    proofs: false"
+                    "\n  release:\n    optimization: O2\n    proofs: false\n")
+        contents = contents.replace("\ntargets:\n", profiles + "targets:\n", 1)
+    else:
+        assert "proofs: false" in contents
+    path.write_text(contents)
+
 with tempfile.TemporaryDirectory(prefix="crucible-native-lib-") as name:
     root = pathlib.Path(name)
     (root / "math.cb").write_text('module math { include "arithmetic.cb"; import "arithmetic.cb"; }')
     (root / "arithmetic.cb").write_text('export fn add(i32 a, i32 b) -> i32 { return a + b; }')
     (root / "app.cb").write_text('include <math>; import <math>; fn main(i32 argc, char** argv) -> i32 { return add(2, 3); }')
     for kind in ("static", "shared"):
-        (root / "cinnabar.yaml").write_text(f'version: "12-2026"\ndefault_target: math\ntargets:\n  math:\n    type: {kind}\n    entry: math.cb\n  app:\n    entry: app.cb\n')
+        write_legacy_manifest(root / "cinnabar.yaml", f'version: "12-2026"\ndefault_target: math\ntargets:\n  math:\n    type: {kind}\n    entry: math.cb\n  app:\n    entry: app.cb\n')
         result = run_shell([str(exe)], cwd=root, input="build math\nbuild app\nrun --inline app\nexit\n", capture_output=True, text=True, timeout=30)
         assert result.returncode == 0 and "Process exited with code 5\n" in result.stdout, (result.stdout,result.stderr)
         assert b"math::add(i32;i32)->i32" in (root / ".build/debug/math.cbi").read_bytes()
@@ -28,7 +40,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-native-rich-") as name:
     (root / "library.cb").write_text('module data { include "api.cb"; import "api.cb"; }')
     (root / "api.cb").write_text('export class Marker {} export template<typename T> fn identity(T x) -> T { return x; } export fn answer() -> i32 { return 7; }')
     (root / "app.cb").write_text('include <data>; import <data>; fn main(i32 argc, char** argv) -> i32 { i32 x = answer(); return identity(x); }')
-    (root / "cinnabar.yaml").write_text('version: "2026.12"\ndefault_target: app\ntargets:\n  data:\n    type: static\n    entry: library.cb\n  app:\n    entry: app.cb\n')
+    write_legacy_manifest(root / "cinnabar.yaml", 'version: "2026.12"\ndefault_target: app\ntargets:\n  data:\n    type: static\n    entry: library.cb\n  app:\n    entry: app.cb\n')
     commands = "build app\nrun --inline app\nprofile release\nbuild app\nrun --inline app\nexit\n"
     result = run_shell([str(exe)],cwd=root,input=commands,capture_output=True,text=True,timeout=30)
     assert result.returncode == 0 and result.stdout.count("Process exited with code 7\n") == 2, (result.stdout,result.stderr)
@@ -48,7 +60,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-pointer-interface-") as name:
         'fn main(i32 argc, char** argv) -> i32 { mut i32 value = 5; '
         'mut i32* pointer = forward(&value); *pointer = 7; return *readonly(pointer); }')
     manifest = root / "cinnabar.yaml"
-    manifest.write_text('version: "2026.12"\ndefault_target: app\ntargets:\n  pointers:\n    type: static\n    entry: library.cb\n  app:\n    entry: app.cb\n')
+    write_legacy_manifest(manifest, 'version: "2026.12"\ndefault_target: app\ntargets:\n  pointers:\n    type: static\n    entry: library.cb\n  app:\n    entry: app.cb\n')
     result = run_shell([str(exe)], cwd=root, input="build app\nrun --inline app\nexit\n",
                        capture_output=True, text=True, timeout=30)
     assert result.returncode == 0 and "Process exited with code 7\n" in result.stdout, result
@@ -65,7 +77,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-native-c-") as name:
     root=pathlib.Path(name)
     (root/"main.cb").write_text('include "native.c"; extern "C" fn answer() -> i32; fn main(i32 argc, char** argv) -> i32 { return answer(); }')
     (root/"native.c").write_text('int answer(void) { return 7; }')
-    (root/"cinnabar.yaml").write_text(f'version: "2026.12"\nfrontends:\n  .c: {c_frontend}\ntargets:\n  app:\n    entry: main.cb\n')
+    write_legacy_manifest(root / "cinnabar.yaml", f'version: "2026.12"\nfrontends:\n  .c: {c_frontend}\ntargets:\n  app:\n    entry: main.cb\n')
     result=run_shell([str(exe)],cwd=root,input="build app\nrun --inline app\nexit\n",capture_output=True,text=True,timeout=30)
     assert result.returncode==0 and "Process exited with code 7\n" in result.stdout,(result.stdout,result.stderr)
     print(f"PASS native registered C source compiled by {c_frontend}")
@@ -80,7 +92,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-native-mixed-") as name:
     (root/"library.cb").write_text('module mixed { include "api.cb"; import "api.cb"; }')
     (root/"api.cb").write_text('extern "C" fn c_value() -> i32; extern "C" fn cpp_value() -> i32; export fn value() -> i32 { return c_value() + cpp_value(); }')
     (root/"app.cb").write_text('include <mixed>; import <mixed>; fn main(i32 argc, char** argv) -> i32 { return value(); }')
-    (root/"cinnabar.yaml").write_text(f'version: "2026.12"\nfrontends:\n  .c: {c_frontend}\n  .cpp: {cpp_frontend}\ndefault_target: app\ntargets:\n  mixed:\n    type: static\n    entry: library.cb\n    sources:\n      - native\n    include-paths:\n      - native\n  app:\n    entry: app.cb\n')
+    write_legacy_manifest(root / "cinnabar.yaml", f'version: "2026.12"\nfrontends:\n  .c: {c_frontend}\n  .cpp: {cpp_frontend}\ndefault_target: app\ntargets:\n  mixed:\n    type: static\n    entry: library.cb\n    sources:\n      - native\n    include-paths:\n      - native\n  app:\n    entry: app.cb\n')
     result=run_shell([str(exe)],cwd=root,input="build mixed\nbuild app\nrun --inline app\nexit\n",capture_output=True,text=True,timeout=30)
     assert result.returncode==0 and "Process exited with code 8\n" in result.stdout,(result.stdout,result.stderr)
     print("PASS native C/C++ sources in static Cinnabar library, consumed by CBI")
@@ -97,7 +109,7 @@ if sys.platform.startswith("linux") or os.name == "nt":
             shutil.copytree(repo / "libs/windows", root / "windows")
         source = (repo / "tests/15_library/containers/bytes.cb").read_text()
         (root / "app.cb").write_text(source)
-        (root / "cinnabar.yaml").write_text('version: "2026.12"\ndefault_target: app\nplatforms:\n  host:\n    triple: host\n    inherit-target-types: true\n  windows:\n    triple: x86_64-pc-windows-msvc\n    types:\n      - std::platform::Windows\n  linux:\n    triple: x86_64-unknown-linux-gnu\n    types:\n      - std::platform::Linux\ntargets:\n  clib:\n    type: interface\n    entry: clib/main.cb\n  std:\n    type: static\n    entry: std/main.cb\n  app:\n    entry: app.cb\n')
+        write_legacy_manifest(root / "cinnabar.yaml", 'version: "2026.12"\ndefault_target: app\nplatforms:\n  host:\n    triple: host\n    inherit-target-types: true\n  windows:\n    triple: x86_64-pc-windows-msvc\n    types:\n      - std::platform::Windows\n  linux:\n    triple: x86_64-unknown-linux-gnu\n    types:\n      - std::platform::Linux\ntargets:\n  clib:\n    type: interface\n    entry: clib/main.cb\n  std:\n    type: static\n    entry: std/main.cb\n  app:\n    entry: app.cb\n')
         if os.name == "nt":
             with (root / "cinnabar.yaml").open("a") as manifest:
                 manifest.write("  windows:\n    type: static\n    entry: windows/main.cb\n")
@@ -118,7 +130,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-type-completion-") as name:
     (root / "runtime.cb").write_text('include <api>; module runtime { include "impl.cb"; import "impl.cb"; }')
     (root / "impl.cb").write_text('import <api>; export class Handle { i32 value; }')
     (root / "app.cb").write_text('include <api>; import <api>; fn main(i32 argc, char** argv) -> i32 { return (i32)#sizeof(Handle); }')
-    (root / "cinnabar.yaml").write_text('version: "2026.12"\ndefault_target: app\ntargets:\n  api:\n    type: library-interface\n    entry: api.cb\n  runtime:\n    type: static\n    entry: runtime.cb\n  app:\n    entry: app.cb\n    link-targets:\n      - runtime\n')
+    write_legacy_manifest(root / "cinnabar.yaml", 'version: "2026.12"\ndefault_target: app\ntargets:\n  api:\n    type: library-interface\n    entry: api.cb\n  runtime:\n    type: static\n    entry: runtime.cb\n  app:\n    entry: app.cb\n    link-targets:\n      - runtime\n')
     rejected = run_process([str(exe), "--batch", "check", str(root / "cinnabar.yaml"), "app"],
                            cwd=root, capture_output=True, timeout=30)
     assert rejected.returncode == 1 and b"error CAT1006: class definition is not visible" in rejected.stdout, rejected
@@ -136,7 +148,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-named-concept-") as name:
     (root / "library.cb").write_text('module constraints { include "api.cb"; import "api.cb"; }')
     (root / "api.cb").write_text('export template<typename T> concept readable { fn T::read(this) -> i32; }')
     (root / "app.cb").write_text('include <constraints>; import <constraints>; class Value { fn read(this) -> i32 { return 7; } } template<typename T> requires readable<T> fn apply(T& value) -> i32 { return value.read(); } fn main(i32 argc, char** argv) -> i32 { Value value; return apply(value); }')
-    (root / "cinnabar.yaml").write_text('version: "2026.12"\ndefault_target: app\ntargets:\n  constraints:\n    type: library-interface\n    entry: library.cb\n  app:\n    entry: app.cb\n')
+    write_legacy_manifest(root / "cinnabar.yaml", 'version: "2026.12"\ndefault_target: app\ntargets:\n  constraints:\n    type: library-interface\n    entry: library.cb\n  app:\n    entry: app.cb\n')
     result = run_shell([str(exe)], cwd=root, input="build constraints\nbuild app\nrun --inline app\nexit\n", capture_output=True, text=True, timeout=30)
     assert result.returncode == 0 and "Process exited with code 7\n" in result.stdout, (result.stdout, result.stderr)
     assert (root / ".build/debug/constraints.cbi").read_bytes().startswith(b"CINNABAR-CBI-7\n")
@@ -152,7 +164,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-module-context-") as name:
         'namespace amalgam { export using number = i32; fn hidden() -> i32 { return 42; } export fn answer() -> number { return hidden(); } }')
     (root / "app.cb").write_text(
         'include <data>; import <amalgam>; fn main(i32 argc, char** argv) -> i32 { return amalgam::answer(); }')
-    (root / "cinnabar.yaml").write_text(
+    write_legacy_manifest(root / "cinnabar.yaml",
         'version: "2026.12"\ndefault_target: app\ntargets:\n  data:\n    type: static\n'
         '    entry: library.cb\n  app:\n    entry: app.cb\n')
     result = run_shell([str(exe)], cwd=root, input="build app\nrun --inline app\nexit\n",
@@ -190,7 +202,7 @@ if os.name == "nt":
             manifest += f"  {target}:\n    type: {kind}\n    entry: {json.dumps((repo / 'libs' / target / 'main.cb').as_posix())}\n"
         for target, kind in (("plugin", "shared"), ("implicit", "executable"), ("explicit", "executable")):
             manifest += f"  {target}:\n    type: {kind}\n    entry: {target}.cb\n"
-        (root / "cinnabar.yaml").write_text(manifest)
+        write_legacy_manifest(root / "cinnabar.yaml", manifest)
         result = run_shell([str(exe)], cwd=root, input="build implicit\nbuild explicit\nexit\n",
                                 capture_output=True, text=True, timeout=30)
         assert result.returncode == 0 and "Build failed" not in result.stdout, (result.stdout, result.stderr)
@@ -217,7 +229,7 @@ for rich in (False, True):
         if rich:
             app = 'include <startup>; import <startup>; ' + app
         (root / "app.cb").write_text(app)
-        (root / "cinnabar.yaml").write_text(
+        write_legacy_manifest(root / "cinnabar.yaml",
             'version: "2026.12"\ndefault_target: app\ntargets:\n  startup:\n    type: static\n    entry: startup.cb\n'
             '  app:\n    entry: app.cb\n    link-targets:\n      - startup\n')
         result = run_process([str(exe), "--batch", "build", str(root / "cinnabar.yaml"), "app"],
@@ -264,13 +276,13 @@ with tempfile.TemporaryDirectory(prefix="crucible-static-check-") as name:
     manifest = root / "cinnabar.yaml"
     configuration = (
         'version: "2026.12"\ndefault_target: startup\ndefaults:\n  profile: debug\n'
-        'profiles:\n  debug:\n    optimization: O0\n    tests: true\n'
-        '  release:\n    optimization: O2\n    tests: false\n'
-        '  optimized_checks:\n    optimization: O2\n    tests: true\n'
+        'profiles:\n  debug:\n    optimization: O0\n    proofs: false\n    tests: true\n'
+        '  release:\n    optimization: O2\n    proofs: false\n    tests: false\n'
+        '  optimized_checks:\n    optimization: O2\n    proofs: false\n    tests: true\n'
         'targets:\n  dependency:\n    type: static\n    entry: dependency.cb\n'
         '  startup:\n    type: static\n    entry: startup.cb\n'
         '  app:\n    entry: app.cb\n    link-targets:\n      - startup\n')
-    manifest.write_text(configuration)
+    write_legacy_manifest(manifest, configuration)
     (root / "dependency.cb").write_text(
         'module dependency { export fn answer() -> i32 { return 7; } }\n'
         'class DependencyFailure {}\n'
@@ -338,14 +350,14 @@ with tempfile.TemporaryDirectory(prefix="crucible-static-check-") as name:
     assert failed.returncode == 1 and b"PASS passes" in failed.stdout and b"FAIL fails" in failed.stdout and b"PASS after_failure" in failed.stdout, failed
     assert b"dependency_failure" not in failed.stdout, failed
 
-    manifest.write_text(configuration.replace("profile: debug", "profile: optimized_checks"))
+    write_legacy_manifest(manifest, configuration.replace("profile: debug", "profile: optimized_checks"))
     optimized = batch("test", "startup")
     assert optimized.returncode == 1 and b"FAIL fails" in optimized.stdout and b"PASS after_failure" in optimized.stdout, optimized
 
     # Release excludes the entire test module, including helpers and its
     # native dispatcher, even when the file is absent.
     checks.unlink()
-    manifest.write_text(configuration.replace("profile: debug", "profile: release"))
+    write_legacy_manifest(manifest, configuration.replace("profile: debug", "profile: release"))
     built = batch("build", "startup")
     assert built.returncode == 0, built
     release = root / ".build/release" / archive.name
@@ -370,7 +382,7 @@ for mode in ("success", "constructor", "rethrow"):
             'if (fail) { raise Failure(); } } } '
             'fn answer() -> i32 ! Failure { raise Failure(); } '
             + declaration + ' fn main(i32 argc, char** argv) -> i32 { puts("main entered"); fflush(nullptr); return 0; }')
-        (root / "cinnabar.yaml").write_text('version: "2026.12"\ndefault_target: app\ntargets:\n  app:\n    entry: app.cb\n')
+        write_legacy_manifest(root / "cinnabar.yaml", 'version: "2026.12"\ndefault_target: app\ntargets:\n  app:\n    entry: app.cb\n')
         result = run_shell([str(exe)], cwd=root, input="build app\nexit\n", capture_output=True, text=True, timeout=30)
         assert result.returncode == 0 and "Build failed" not in result.stdout, (result.stdout, result.stderr)
         artifact = root / ".build/debug" / ("app.exe" if os.name == "nt" else "app")
@@ -390,7 +402,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-attributed-cbi-") as name:
     (root / "library.cb").write_text('module metadata { include "api.cb"; import "api.cb"; }')
     (root / "api.cb").write_text('#["producer-key"] export fn answer() -> i32 { return 7; }')
     (root / "app.cb").write_text('include <metadata>; import <metadata>; fn main(i32 argc, char** argv) -> i32 { return answer(); }')
-    (root / "cinnabar.yaml").write_text('version: "2026.12"\ndefault_target: app\ntargets:\n  metadata:\n    type: static\n    entry: library.cb\n  app:\n    entry: app.cb\n')
+    write_legacy_manifest(root / "cinnabar.yaml", 'version: "2026.12"\ndefault_target: app\ntargets:\n  metadata:\n    type: static\n    entry: library.cb\n  app:\n    entry: app.cb\n')
     result = run_shell([str(exe)], cwd=root, input="build app\nrun --inline app\nexit\n", capture_output=True, text=True, timeout=30)
     assert result.returncode == 0 and "Process exited with code 7\n" in result.stdout, (result.stdout, result.stderr)
     assert b'producer-key' in (root / ".build/debug/metadata.cbi").read_bytes()

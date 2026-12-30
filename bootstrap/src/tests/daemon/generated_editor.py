@@ -39,6 +39,7 @@ with tempfile.TemporaryDirectory(prefix='generated-editor-') as directory:
     main.write_text(main_text)
     manifest = root / 'cinnabar.yaml'
     manifest.write_text('version: "2026.12"\ndefault_target: triangle\n'
+                        'profiles:\n  debug:\n    optimization: O0\n    proofs: false\n'
                         'interface-generators:\n  .rtsl: ' + json.dumps(tool.as_posix()) + '\n'
                         'targets:\n  triangle:\n    type: executable\n    entry: main.cb\n')
     cache = root / '.build' / '.crucible-generated'

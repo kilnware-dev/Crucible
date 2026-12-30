@@ -45,6 +45,7 @@ profiles:
   checks:
     optimization: O0
     tests: true
+    proofs: false
   proofs:
     optimization: O0
     tests: true
@@ -52,6 +53,7 @@ profiles:
   release:
     optimization: O2
     tests: false
+    proofs: false
 providers:
   - type: directory
     path: providers

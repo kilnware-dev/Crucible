@@ -12,7 +12,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-native-incremental-") as tempo
     root = pathlib.Path(temporary)
     manifest = root / "cinnabar.yaml"
     manifest.write_text('version: "2026.12"\nprofiles:\n  debug:\n    optimization: O2\n'
-                        '    debug: false\ntargets:\n  app:\n    entry: main.cb\n')
+                        '    proofs: false\n    debug: false\ntargets:\n  app:\n    entry: main.cb\n')
     source = root / "main.cb"
     # C ABI symbol names are stable and each hashes to a distinct shard.
     source.write_text('extern "C" fn leaf() -> i32 { return 7; }\n'

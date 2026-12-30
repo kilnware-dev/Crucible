@@ -10,7 +10,7 @@ for optimization in ('O0','O2'):
         reference=pathlib.Path(where)/'reference'; reference.mkdir()
         manifest=(
             'version: "2026.12"\ndefault_target: app\nprofiles:\n  debug:\n'
-            f'    optimization: {optimization}\n    debug: false\n    tests: false\n'
+            f'    optimization: {optimization}\n    proofs: false\n    debug: false\n    tests: false\n'
             'targets:\n  app:\n    type: executable\n    entry: main.cb\n'
         )
         for p in (project,reference): (p/'cinnabar.yaml').write_text(manifest)

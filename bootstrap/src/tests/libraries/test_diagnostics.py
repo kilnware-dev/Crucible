@@ -28,12 +28,15 @@ defaults:
 profiles:
   debug:
     optimization: O0
+    proofs: false
     tests: true
   runtime:
     optimization: O0
+    proofs: false
     tests: false
   release:
     optimization: O2
+    proofs: false
     tests: false
 targets:
   std:

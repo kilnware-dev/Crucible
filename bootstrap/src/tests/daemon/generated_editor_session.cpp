@@ -21,7 +21,7 @@ int main(int argc, char** argv) {
         if (!input) throw std::runtime_error("missing proof input: " + path.string());
         return std::string(std::istreambuf_iterator<char>(input), {});
     };
-    ProjectSettings settings{.entry = main};
+    ProjectSettings settings{.entry = main, .state_proofs = false};
     settings.interface_generators[".rtsl"] = fs::canonical(argv[2]).string();
     settings.generated_interface_cache = root / ".build" / ".crucible-generated";
     settings.target.optimization = "O0";
