@@ -124,7 +124,11 @@ struct TestChildOutput {
         startup.StartupInfo.cb = sizeof(STARTUPINFOW);
         if (!output) return;
         SECURITY_ATTRIBUTES inheritable{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
-        if (!CreatePipe(&reader, &writer, &inheritable, 0) ||
+        // Request a bounded buffer large enough for a typical suite's
+        // batched registrations/results. The OS may choose a different
+        // capacity; this is not a dependency of the verdict protocol.
+        constexpr DWORD test_output_buffer = 64 * 1024;
+        if (!CreatePipe(&reader, &writer, &inheritable, test_output_buffer) ||
             !SetHandleInformation(reader, HANDLE_FLAG_INHERIT, 0))
             throw std::runtime_error("could not capture test process output");
         input = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,

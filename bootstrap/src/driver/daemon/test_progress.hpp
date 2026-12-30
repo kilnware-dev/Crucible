@@ -50,7 +50,7 @@ class TestProgress {
     std::string pending, suppress;
     std::size_t index{}, planned_reuse{};
     std::optional<Stamp> started, suite_started, suite_finished;
-    bool began{}, running{}, suite_open{}, suite_closed{}, invalid{};
+    bool began{}, running{}, suite_open{}, suite_closed{}, invalid{}, snapshot_dirty{};
 
     static std::optional<std::string> unhex(std::string_view input) {
         if (input.empty() || (input.size() & 1)) return {};
@@ -89,12 +89,26 @@ class TestProgress {
         else result << std::fixed << std::setprecision(2) << duration->count()/1000000000.0 << " s";
         return result.str();
     }
-    static std::optional<Stamp> stamp(std::istringstream& record, bool& ok) {
+    static std::optional<Stamp> stamp(std::istringstream& record, bool& ok,
+            std::optional<Stamp>* body_start = nullptr) {
         std::string first, second, third, extra;
         Stamp time; int status{};
-        ok=static_cast<bool>(record>>first>>second>>third) && !(record>>extra) &&
+        ok=static_cast<bool>(record>>first>>second>>third) &&
             integer(first,time.tick) && integer(second,time.frequency) && integer(third,status);
-        if (!ok || status!=1 || time.frequency<=0 || time.tick<0) return {};
+        if (!ok) return {};
+        if (record>>extra) {
+            // Compact progress records carry the body-start stamp on E.
+            // Its frequency is the same native suite clock. Legacy records
+            // may still supply a start stamp separately in S.
+            Stamp start{0,time.frequency};
+            std::string start_status;
+            int valid{};
+            ok=body_start && static_cast<bool>(record>>start_status) &&
+                integer(extra,start.tick) && integer(start_status,valid) && !(record>>extra);
+            if (!ok) return {};
+            *body_start = valid==1 && start.frequency>0 && start.tick>=0 ? std::optional<Stamp>(start) : std::nullopt;
+        }
+        if (status!=1 || time.frequency<=0 || time.tick<0) return {};
         return time;
     }
     std::string indent() const {
@@ -142,9 +156,12 @@ class TestProgress {
         const bool more=shares(i,i+1,test.parents.size()) || mask.find('0')!=std::string::npos;
         out << indent() << (more ? "├── " : "└── ") << display;
         if (timed) out << " (" << time_text(elapsed) << ')';
-        out << '\n' << std::flush;
+        out << '\n';
     }
-    void publish() {
+    void publish() { snapshot_dirty=true; }
+    void deliver() {
+        if (!snapshot_dirty) return;
+        snapshot_dirty=false;
         state.elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-launched);
         if (changed) changed(state);
     }
@@ -173,16 +190,17 @@ class TestProgress {
             out << "[test] " << total << " registered tests";
             if (!mask.empty()) out << " (" << std::count(mask.begin(),mask.end(),'1') << " selected, "
                 << std::count(mask.begin(),mask.end(),'0') << " reuse candidates)";
-            out << '\n' << std::flush; publish();
+            out << '\n'; publish();
             return true;
         }
         if (!began) return false;
         if (type=='R') {
             std::size_t i{}; std::string full, leaf;
             if (!(line>>arg>>full>>leaf) || !integer(arg,i) || i!=registrations.size() || i>=state.total || suite_open) return false;
-            auto name=unhex(full), short_name=unhex(leaf);
-            if (!name || !short_name || (expected && (*expected)[i]!=*name)) return false;
-            Registration test{std::move(*name),std::move(*short_name),{}};
+            auto name=full=="-" ? std::optional<std::string>{} : unhex(full);
+            auto short_name=unhex(leaf);
+            if ((full!="-" && !name) || !short_name) return false;
+            Registration test{{},std::move(*short_name),{}};
             while (line>>arg) {
                 const auto colon=arg.find(':'); std::size_t id{};
                 if (colon==std::string::npos || !integer(std::string_view(arg).substr(0,colon),id)) return false;
@@ -190,6 +208,11 @@ class TestProgress {
                 if (!label || test.parents.size()>256) return false;
                 test.parents.push_back({id,std::move(*label)});
             }
+            std::string qualified;
+            for (const auto& parent : test.parents) qualified+=parent.name+"::";
+            qualified+=test.leaf;
+            if ((name && *name!=qualified) || (expected && (*expected)[i]!=qualified)) return false;
+            test.name=std::move(qualified);
             registrations.push_back(std::move(test));
             return true;
         }
@@ -220,7 +243,7 @@ class TestProgress {
                 auto message=unhex(encoded);
                 if (!message || !message->starts_with("FAIL ")) return false;
                 open_parents(i,depth+1);
-                out << indent() << *message << '\n' << std::flush;
+                out << indent() << *message << '\n';
                 suppress=std::move(*message);
                 publish(); return true;
             }
@@ -236,22 +259,28 @@ class TestProgress {
         auto& test=registrations[i];
         if (type=='S') {
             if (running || (!mask.empty() && mask[i]!='1')) return false;
-            bool ok{}; started=stamp(line,ok);
-            if (!ok) return false;
+            // Start notification can be untimed: the native runner takes
+            // the actual start after flushing it, then sends it on E.
+            line>>std::ws;
+            started.reset();
+            if (!line.eof()) {
+                bool ok{}; started=stamp(line,ok);
+                if (!ok) return false;
+            }
             open_parents(i,test.parents.size());
             running=true;
             state.current=test.name;
             if (!interactive) out << "[test] " << i+1 << '/' << state.total << " RUN " << test.name
-                << " (" << state.total-i-1 << " remaining after this test)\n" << std::flush;
+                << " (" << state.total-i-1 << " remaining after this test)\n";
             publish(); return true;
         }
         if (type=='E') {
             std::string status, encoded;
             if (!running || !(line>>status>>encoded) || (status!="P" && status!="F")) return false;
-            auto result=unhex(encoded);
             const auto prefix=(status=="P" ? "PASS " : "FAIL ")+test.name;
+            auto result=encoded=="-" && status=="P" ? std::optional<std::string>(prefix) : unhex(encoded);
             if (!result || !result->starts_with(prefix)) return false;
-            bool ok{}; const auto ended=stamp(line,ok);
+            bool ok{}; const auto ended=stamp(line,ok,&started);
             if (!ok) return false;
             const auto elapsed=between(started,ended);
             if (elapsed) state.last=std::chrono::duration_cast<std::chrono::milliseconds>(*elapsed);
@@ -284,6 +313,7 @@ public:
         state.target=std::move(target); state.current="Starting test process";
         if (expected) { state.total=expected->size(); state.totals_known=true; }
         publish();
+        deliver();
     }
     // Collect only framed records and their exact generated legacy result
     // line, preserving every other output byte including partial lines.
@@ -321,6 +351,7 @@ public:
             pending.erase(0,newline+1);
         }
         out << std::flush;
+        deliver();
     }
     void finish(bool passed,bool sealed=false,const std::vector<std::string>& verified_reuse={}) {
         forward(pending); pending.clear(); suppress.clear();
@@ -349,6 +380,7 @@ public:
         if (native_duration) out << " | suite " << time_text(native_duration);
         out << " | total " << time_text(std::chrono::duration_cast<Duration>(Clock::now()-launched)) << '\n' << std::flush;
         publish();
+        deliver();
     }
 };
 

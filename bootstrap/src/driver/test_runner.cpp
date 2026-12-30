@@ -227,9 +227,9 @@ core::Result<void> install_test_entry(intermediate::Program& program,
     if (selective && (proof_only || library || tests.empty() || tests.size() > max_selective_tests ||
         std::any_of(tests.begin(), tests.end(), [](const auto& t) { return !t.independently_reusable || t.status_function || !t.harnesses.empty(); })))
         return error({}, "invalid selective test runner configuration");
-    u64 instruction_budget = 128 + (selective ? tests.size() * 120 : 0);
+    u64 instruction_budget = 128 + (selective ? tests.size() * 160 : 0);
     for (const auto& test : tests) {
-        instruction_budget += 160 + 48 * static_cast<u64>(test.raised_types.size()) + 160 * static_cast<u64>(test.harnesses.size());
+        instruction_budget += 220 + 64 * static_cast<u64>(test.raised_types.size()) + 160 * static_cast<u64>(test.harnesses.size());
         if (instruction_budget > std::numeric_limits<u32>::max())
             return error({}, "too many test runner functions or instructions");
         for (usize index=0; index<test.harnesses.size(); ++index) {
@@ -443,13 +443,17 @@ core::Result<void> install_test_entry(intermediate::Program& program,
     const auto call = [&](Function::ID function, Type result, std::vector<Value::ID> args = {}, SourceSpan span = {}) {
         return emit(Instr {.kind = Instr::Kind::Call, .type = result, .span = span, .callee = function, .arguments = std::move(args)});
     };
-    const auto report = [&](std::string value) {
+    const auto flush_output = [&] {
         if (proof_only) return;
-        call(puts, integer, {string_value(std::move(value))});
-        // fflush(NULL) flushes C output streams without relying on a
-        // platform-specific representation or symbol for stdout's FILE*.
+        // Flush C output streams without depending on the target CRT's
+        // representation or symbol for stdout's FILE*.
         const auto all_streams = emit(Instr {.kind = Instr::Kind::NullPointer, .type = void_pointer});
         call(fflush, integer, {all_streams});
+    };
+    const auto report = [&](std::string value, bool flush = true) {
+        if (proof_only) return;
+        call(puts, integer, {string_value(std::move(value))});
+        if (flush) flush_output();
     };
     const auto number = [&](std::string value) {
         return emit(Instr {.kind = Instr::Kind::Integer, .type = integer, .integer = std::move(value)});
@@ -481,10 +485,10 @@ core::Result<void> install_test_entry(intermediate::Program& program,
     const auto progress_end = [&](Block::ID next) {
         if (next) { branch(next); current=next; }
     };
-    const auto event = [&](std::string value) {
+    const auto event = [&](std::string value, bool flush = true) {
         if (proof_only) return;
         const auto next=progress_begin();
-        report(std::string(test_progress_prefix) + std::move(value));
+        report(std::string(test_progress_prefix) + std::move(value),flush);
         progress_end(next);
     };
     const auto hex = [](std::string_view value) {
@@ -498,35 +502,53 @@ core::Result<void> install_test_entry(intermediate::Program& program,
     };
     const auto metadata = [&] {
         if (proof_only) return;
-        event("B " + std::to_string(tests.size()));
+        // Registration is static metadata. Send it as one batch before
+        // sampling suite start, not one flush for every test.
+        std::string records = "B " + std::to_string(tests.size());
         for (usize index = 0; index < tests.size(); ++index) {
             const auto& test = tests[index];
-            std::string line = "R " + std::to_string(index) + " " + hex(test.name);
+            std::string line = "R " + std::to_string(index) + " -";
             usize prefix_length = 0;
             for (const auto& harness : test.harnesses) prefix_length += harness.name.size() + 2;
             line += " " + hex(std::string_view(test.name).substr(prefix_length));
             for (const auto& harness : test.harnesses)
                 line += " " + std::to_string(harness.type.index()) + ":" + hex(harness.name);
-            event(std::move(line));
+            // The complete label is losslessly reconstructed from the
+            // actual parent labels and leaf, avoiding a second hex copy.
+            records += "\n" + std::string(test_progress_prefix) + line;
         }
+        event(std::move(records));
     };
-    const auto timed_event = [&](std::string value) {
-        if (proof_only) return;
-        if (!monotonic_clock) {
-            event(std::move(value) + " 0 0 0");
-            return;
-        }
+    struct ClockReading { Value::ID tick, units, status; };
+    struct TestStart { Value::ID tick, status; };
+    const Type integer_pointer{integer.class_type,1};
+#ifdef _WIN32
+    Value::ID frequency_storage, frequency_status_storage;
+    const auto prepare_clock = [&] {
+        if (proof_only || !monotonic_clock) return;
+        frequency_storage=emit(Instr{.kind=Instr::Kind::Allocate,.type=clock_pointer,.operand_type=clock_integer});
+        frequency_status_storage=emit(Instr{.kind=Instr::Kind::Allocate,.type=integer_pointer,.operand_type=integer});
         const auto next=progress_begin();
+        const auto zero=emit(Instr{.kind=Instr::Kind::Integer,.type=clock_integer,.integer="0"});
+        emit(Instr{.kind=Instr::Kind::Store,.type=clock_integer,.arguments={frequency_storage,zero}});
+        // QPC frequency is fixed for the system boot; sample it once for
+        // this generated suite, not once for every start and end.
+        const auto status=call(clock_frequency,integer,{frequency_storage});
+        emit(Instr{.kind=Instr::Kind::Store,.type=integer,.arguments={frequency_status_storage,status}});
+        progress_end(next);
+    };
+#else
+    const auto prepare_clock = [] {};
+#endif
+    const auto read_clock = [&] {
         const auto storage = emit(Instr{.kind=Instr::Kind::Allocate,.type=Type{timestamp.class_type,1},.operand_type=timestamp});
         const auto zero = emit(Instr{.kind=Instr::Kind::Integer,.type=clock_integer,.integer="0"});
 #ifdef _WIN32
-        const auto frequency = emit(Instr{.kind=Instr::Kind::Allocate,.type=clock_pointer,.operand_type=clock_integer});
         emit(Instr{.kind=Instr::Kind::Store,.type=clock_integer,.arguments={storage,zero}});
-        emit(Instr{.kind=Instr::Kind::Store,.type=clock_integer,.arguments={frequency,zero}});
         const auto clock_status = call(monotonic_clock,integer,{storage});
-        const auto frequency_status = call(clock_frequency,integer,{frequency});
+        const auto frequency_status = emit(Instr{.kind=Instr::Kind::Load,.type=integer,.arguments={frequency_status_storage}});
         const auto tick = emit(Instr{.kind=Instr::Kind::Load,.type=clock_integer,.arguments={storage}});
-        const auto units = emit(Instr{.kind=Instr::Kind::Load,.type=clock_integer,.arguments={frequency}});
+        const auto units = emit(Instr{.kind=Instr::Kind::Load,.type=clock_integer,.arguments={frequency_storage}});
         const auto status = emit(Instr{.kind=Instr::Kind::Binary,.type=integer,.arguments={clock_status,frequency_status},.operation=K::punc_ampersand,.operand_type=integer});
 #else
         const auto address = [&](usize index) {
@@ -543,18 +565,69 @@ core::Result<void> install_test_entry(intermediate::Program& program,
         const auto tick = emit(Instr{.kind=Instr::Kind::Binary,.type=clock_integer,.arguments={whole,nsec},.operation=K::punc_plus,.operand_type=clock_integer});
         const auto status = emit(Instr{.kind=Instr::Kind::Binary,.type=integer,.arguments={number("1"),clock_status},.operation=K::punc_plus,.operand_type=integer});
 #endif
-        call(progress_printer,integer,{string_value(std::string(test_progress_prefix) + "%s %lld %lld %d\n"),
-            string_value(std::move(value)),tick,units,status});
-        const auto streams = emit(Instr{.kind=Instr::Kind::NullPointer,.type=void_pointer});
-        call(fflush,integer,{streams});
+        return ClockReading{tick,units,status};
+    };
+    const auto timed_event = [&](std::string value, bool flush = true, TestStart start = {}) {
+        if (proof_only) return;
+        if (!monotonic_clock) {
+            event(std::move(value) + " 0 0 0",flush);
+            return;
+        }
+        const auto next=progress_begin();
+        const auto reading=read_clock();
+        auto format=std::string(test_progress_prefix) + "%s %lld %lld %d";
+        if (start.tick) format += " %lld %d";
+        format += "\n";
+        std::vector<Value::ID> args{string_value(std::move(format)),string_value(std::move(value)),
+            reading.tick,reading.units,reading.status};
+        if (start.tick) {
+            args.push_back(emit(Instr{.kind=Instr::Kind::Load,.type=clock_integer,.arguments={start.tick}}));
+            args.push_back(emit(Instr{.kind=Instr::Kind::Load,.type=integer,.arguments={start.status}}));
+        }
+        call(progress_printer,integer,std::move(args));
+        if (flush) flush_output();
         progress_end(next);
     };
-    const auto result_event = [&](usize index, char outcome, const std::string& message) {
-        timed_event("E " + std::to_string(index) + " " + outcome + " " + hex(message));
-        report(message);
+    const auto start_test = [&](usize index) {
+        TestStart start;
+        if (proof_only) return start;
+        // Always announce the next test before entering user code. Any
+        // buffered result of the preceding test is drained by this flush.
+        event("S " + std::to_string(index));
+        if (!monotonic_clock) return start;
+        start.tick=emit(Instr{.kind=Instr::Kind::Allocate,.type=clock_pointer,.operand_type=clock_integer});
+        start.status=emit(Instr{.kind=Instr::Kind::Allocate,.type=integer_pointer,.operand_type=integer});
+        const auto next=progress_begin();
+        // Take the body start only AFTER the live start event was flushed.
+        // A slow consumer/pipe cannot inflate this test's measured duration.
+        const auto reading=read_clock();
+        emit(Instr{.kind=Instr::Kind::Store,.type=clock_integer,.arguments={start.tick,reading.tick}});
+        emit(Instr{.kind=Instr::Kind::Store,.type=integer,.arguments={start.status,reading.status}});
+        progress_end(next);
+        return start;
+    };
+    const auto legacy_result = [&](std::string message) {
+        if (proof_only) return;
+        report(std::move(message),false);
+        if (progress_active) {
+            // Direct legacy launches still flush each result immediately;
+            // captured progress launches batch it with the next live start
+            // (or a harness boundary / suite completion).
+            const auto next=block(), flushing=block();
+            condition(progress_active,next,flushing);
+            current=flushing;
+            flush_output();
+            branch(next);
+            current=next;
+        }
+    };
+    const auto result_event = [&](usize index, char outcome, const std::string& message, TestStart start) {
+        timed_event("E " + std::to_string(index) + " " + outcome + " " +
+            (outcome=='P' ? "-" : hex(message)),false,start);
+        legacy_result(message);
     };
     const auto harness_failure_event = [&](usize index, usize depth, std::string message) {
-        if (!proof_only) event("A " + std::to_string(index) + " " + std::to_string(depth) + " " + hex(message));
+        if (!proof_only) event("A " + std::to_string(index) + " " + std::to_string(depth) + " " + hex(message),false);
         report(std::move(message));
     };
     if (!library && !proof_only) {
@@ -655,19 +728,20 @@ core::Result<void> install_test_entry(intermediate::Program& program,
             current = recording;
             call(fputs, integer, {string_value(test_selection_receipt_header), receipt_file});
             metadata();
+            prepare_clock();
             timed_event("T");
             for (usize index = 0; index < tests.size(); ++index) {
                 const auto run = block(), skip = block(), next = block();
                 condition(selected[index], run, skip);
                 current = skip;
-                event("K " + std::to_string(index));
+                event("K " + std::to_string(index),false);
                 call(fputc, integer, {number("48"), receipt_file});
                 branch(next);
                 current = run;
-                timed_event("S " + std::to_string(index));
+                const auto started = start_test(index);
                 entry.blocks.at(current.index()).instructions.push_back(Instr {
                     .kind = Instr::Kind::Call, .type = ordinary, .callee = tests[index].function});
-                result_event(index, 'P', "PASS " + tests[index].name);
+                result_event(index, 'P', "PASS " + tests[index].name,started);
                 // A selected bit is recorded only after its call returned.
                 call(fputc, integer, {number("49"), receipt_file});
                 branch(next);
@@ -710,6 +784,7 @@ core::Result<void> install_test_entry(intermediate::Program& program,
     }
 
     metadata();
+    prepare_clock();
     timed_event("T");
 
     // A harness has a conditional lifetime: only a successful constructor
@@ -765,7 +840,7 @@ core::Result<void> install_test_entry(intermediate::Program& program,
         current = next;
     };
     const auto run_test = [&](usize test_index, const NativeTest& test, Value::ID receiver) {
-        timed_event("S " + std::to_string(test_index));
+        const auto started=start_test(test_index);
         std::vector<Value::ID> arguments;
         if (receiver) arguments.push_back(receiver);
         set_diagnostic_state("1");
@@ -778,14 +853,14 @@ core::Result<void> install_test_entry(intermediate::Program& program,
                 const auto pass = block(), fail = block(), next = block();
                 condition(passed, pass, fail);
                 current = pass;
-                result_event(test_index, 'P', "PASS " + test.name);
+                result_event(test_index, 'P', "PASS " + test.name,started);
                 branch(next);
                 current = fail;
                 mark_failed();
-                result_event(test_index, 'F', "FAIL " + test.name + ": diagnostic failure");
+                result_event(test_index, 'F', "FAIL " + test.name + ": diagnostic failure",started);
                 branch(next);
                 current = next;
-            } else result_event(test_index, 'P', "PASS " + test.name);
+            } else result_event(test_index, 'P', "PASS " + test.name,started);
             return;
         }
         // The adapter converts an actual captured and destroyed returned
@@ -800,7 +875,7 @@ core::Result<void> install_test_entry(intermediate::Program& program,
         const auto pass = block(), fail = block(), next = block();
         condition(passed, pass, fail);
         current = pass;
-        result_event(test_index, 'P', "PASS " + test.name);
+        result_event(test_index, 'P', "PASS " + test.name,started);
         branch(next);
         current = fail;
         mark_failed();
@@ -808,7 +883,7 @@ core::Result<void> install_test_entry(intermediate::Program& program,
             const auto failed_diagnostic = block(), raised = block();
             condition(ordinary_passed, failed_diagnostic, raised);
             current = failed_diagnostic;
-            result_event(test_index, 'F', "FAIL " + test.name + ": diagnostic failure");
+            result_event(test_index, 'F', "FAIL " + test.name + ": diagnostic failure",started);
             branch(next);
             current = raised;
         }
@@ -822,11 +897,11 @@ core::Result<void> install_test_entry(intermediate::Program& program,
                 .operation = K::punc_equalequal, .operand_type = integer});
             condition(selected, matched, following);
             current = matched;
-            result_event(test_index, 'F', "FAIL " + test.name + channel + test.raised_types[index] + " (declared at " + location + ")");
+            result_event(test_index, 'F', "FAIL " + test.name + channel + test.raised_types[index] + " (declared at " + location + ")",started);
             branch(next);
             current = following;
         }
-        result_event(test_index, 'F', "FAIL " + test.name + ": invalid native test outcome");
+        result_event(test_index, 'F', "FAIL " + test.name + ": invalid native test outcome",started);
         branch(next);
         current = next;
     };
@@ -879,8 +954,8 @@ core::Result<void> install_test_entry(intermediate::Program& program,
                 mark_failed();
                 harness_failure_event(index,depth,"FAIL " + name + ": harness setup diagnostic failure");
                 for (usize blocked = index; blocked < following; ++blocked) {
-                    event("X " + std::to_string(blocked));
-                    report("BLOCKED " + tests[blocked].name);
+                    event("X " + std::to_string(blocked),false);
+                    legacy_result("BLOCKED " + tests[blocked].name);
                 }
                 branch(cleanup);
                 current = usable;
@@ -900,8 +975,8 @@ core::Result<void> install_test_entry(intermediate::Program& program,
             mark_failed();
             harness_failure_event(index,depth,"FAIL " + name + ": harness construction raised a failure (declared at " + declaration_location(harness.span) + ")");
             for (usize blocked = index; blocked < following; ++blocked) {
-                event("X " + std::to_string(blocked));
-                report("BLOCKED " + tests[blocked].name);
+                event("X " + std::to_string(blocked),false);
+                legacy_result("BLOCKED " + tests[blocked].name);
             }
             branch(after);
             current = after;
