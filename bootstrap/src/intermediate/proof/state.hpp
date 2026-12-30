@@ -82,6 +82,8 @@ struct Region {
     bool read_only{};
     bool readable{true};
     bool initialized_all{};
+    bool failure_storage{}; // compiler-owned heap storage for a raised payload
+    bool failure_released{}; // backing release is separate from logical lifetime end
     u64 sum_generation{};
     std::map<i64, Cell> cells;
     std::map<Id, Cell> symbolic_cells;

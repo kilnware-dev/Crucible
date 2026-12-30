@@ -117,6 +117,20 @@ void Engine::leave_frame(State& state, Id frame, Id caller, const Value& result,
     for (auto& [id, region] : state.regions) {
         if (region.owner_frame != frame) continue;
         if (region.kind == RegionKind::Stack) {
+            if (!terminated && region.failure_storage && !region.failure_released) {
+                const auto* cls=program.find(result.type.class_type);
+                const bool transport=region.alive==Liveness::Live && cls && cls->failure_transport && result.alternative && *result.alternative!=0 &&
+                    result.payload && result.payload->address.kind==AddressKind::Region && result.payload->address.region==id &&
+                    result.payload->address.offset.exact() && result.payload->address.offset.low==0 && !result.payload->address.offset_symbol;
+                if (!transport) fail(span,"scope exit leaves owned failure payload unreleased");
+                const auto reown=[&](auto&& self,Id moved)->void {
+                    auto& item=state.regions.at(moved);item.owner_frame=caller;
+                    for (const auto& [slot,child]:item.fields) self(self,child);
+                };
+                reown(reown,id);
+                state.effects.push_back("transfer failure payload ownership");
+                continue;
+            }
             if (!terminated && (region.declared_bytes || !region.objects.empty())) undestroyed(span,state,id,"scope exit leaves a placement-constructed object alive");
             end_stack(state,id);
         } else if (region.kind == RegionKind::External && !terminated) {
