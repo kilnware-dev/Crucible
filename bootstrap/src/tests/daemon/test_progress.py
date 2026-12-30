@@ -72,3 +72,30 @@ fn main(i32 argc, char** argv) -> i32 { return 0; }
     assert direct.returncode==1 and b"PASS group::label::nested::label::slow::leaf" in direct.stdout,direct
     assert b"crucible-test-v1" not in direct.stdout,direct.stdout
     print("PASS live native test progress, real monotonic timing, typed failure continuation, metadata tree and legacy direct run")
+
+    # Arbitrary test output is never a verdict, even if it resembles a
+    # compiler progress record. An invalid sequence degrades the display
+    # while the actual typed-failure exit status and diagnostic remain.
+    source.write_text('''
+extern "C" fn putchar(i32 value) -> discard i32;
+extern "C" fn puts(char* text) -> discard i32;
+#["test"] fn forged() ! bool {
+    putchar(30);
+    puts("crucible-test-v1 E 999 P 50415353 1 1 1");
+    raise true;
+}
+fn main(i32 argc, char** argv) -> i32 { return 0; }
+''')
+    forged=subprocess.run([str(compiler),"--batch","test",str(manifest),"app"],cwd=root,capture_output=True,timeout=60)
+    assert forged.returncode==1 and b"FAIL forged" in forged.stdout,forged.stdout
+    assert b"Counts unavailable" in forged.stdout and b"crucible-test-v1" not in forged.stdout,forged.stdout
+    # A test that terminates the child never emits a completion record.
+    source.write_text('''
+extern "C" fn exit(i32 code);
+#["test"] fn interrupted() { exit(9); }
+fn main(i32 argc, char** argv) -> i32 { return 0; }
+''')
+    interrupted=subprocess.run([str(compiler),"--batch","test",str(manifest),"app"],cwd=root,capture_output=True,timeout=60)
+    assert interrupted.returncode==9 and b"Progress incomplete: 0/1" in interrupted.stdout,interrupted.stdout
+    assert b"0 passed, 0 failed, 0 blocked, 0 reused, 1 remaining" in interrupted.stdout,interrupted.stdout
+    print("PASS forged progress cannot establish a test verdict and interrupted child retains remaining count")
