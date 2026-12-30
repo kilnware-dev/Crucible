@@ -74,6 +74,8 @@ std::optional<bool> Engine::compare(const State& state, K op, const Value& a, co
                 left.alive == Liveness::Live && right.alive == Liveness::Live &&
                 left.kind != RegionKind::Parameter && right.kind != RegionKind::Parameter &&
                 left.kind != RegionKind::External && right.kind != RegionKind::External &&
+                // The backend may coalesce string literals by address.
+                left.kind != RegionKind::Literal && right.kind != RegionKind::Literal &&
                 a.address.offset.bounded() && b.address.offset.bounded() &&
                 a.address.offset.low >= 0 && b.address.offset.low >= 0 &&
                 a.address.offset.high < state.extent(left).low && b.address.offset.high < state.extent(right).low)
