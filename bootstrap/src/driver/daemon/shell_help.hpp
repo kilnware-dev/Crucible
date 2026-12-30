@@ -14,7 +14,7 @@ inline void print_usage(std::ostream& out) {
         "  crucible --incremental-native [manifest] Select resident incremental native emission for the workspace.\n"
         "  crucible --editor <manifest>             Open an editor session; automatically build on open and save.\n"
         "  crucible --batch build <manifest> <target>  Build a target and its prerequisites, then exit.\n"
-        "  crucible --batch check <manifest> <target>  Validate source and enabled static proofs without running tests.\n"
+        "  crucible --batch check <manifest> <target>  Validate source and static proofs without running tests.\n"
         "  crucible --batch test <manifest> <target>   Build if needed and run native tests.\n"
         "  crucible --enable-mcp <manifest>         Expose an MCP workspace endpoint.\n"
         "  crucible --mcp --workspace <identity>    Connect to an existing MCP workspace.\n"
@@ -24,6 +24,7 @@ inline void print_usage(std::ostream& out) {
         "  crucible\n"
         "  crucible ../Rutile/cinnabar.yaml\n"
         "  crucible --batch build cinnabar.yaml 01_triangle\n\n"
+        "State proofs are enabled by default; only an explicit profile proofs: false disables them.\n"
         "At the crucible> prompt, enter help for commands or help <command> for details.\n";
 }
 
@@ -38,8 +39,8 @@ inline constexpr ShellCommandHelp shell_help[] = {
     {"build", "build [target]", "Build a native artifact and its dependencies.",
         "With no target, builds the selected target. The workspace also builds saved targets automatically on open and save.\n"
         "Use 'build list' to list available targets. Reuses valid artifacts. Example: build 01_triangle", ShellCompletionKind::target_list},
-    {"check", "check [target]", "Validate source and enabled static proofs.",
-        "Checks semantics without building, linking or executing the selected target. Use test for runtime tests.\n"
+    {"check", "check [target]", "Validate source and static proofs.",
+        "Checks semantics and state proofs without building, linking or executing the selected target. State proofs are on unless explicitly disabled in the active profile. Use test for runtime tests.\n"
         "Examples: check rt_vulkan; check list", ShellCompletionKind::target_list},
     {"test", "test [target]", "Run same-target runtime tests.",
         "Requires a native executable or library and tests: true in the active profile. Prepares the current generation, runs invalidated tests where independently certified, and keeps results in the terminal log. Otherwise runs all tests.\n"
@@ -53,7 +54,7 @@ inline constexpr ShellCommandHelp shell_help[] = {
     {"target", "target [name | list]", "Select a default target, or list targets.",
         "Selecting also opens the target for background work. Example: target 08_voxel_renderer", ShellCompletionKind::target_list},
     {"profile", "profile [name | list]", "Select a build profile, or list profiles.",
-        "Profiles control optimization, debug information and test inclusion. Changing profile reopens targets. Example: profile release", ShellCompletionKind::profile},
+        "Profiles control optimization, debug information, test inclusion and state proofs (default on). Changing profile reopens targets. Example: profile release", ShellCompletionKind::profile},
     {"platform", "platform [name | list]", "Select a target platform, or list platforms.",
         "Lists the configured target triples. Changing platform reopens targets. Example: platform host", ShellCompletionKind::platform},
     {"status", "status [target]", "Show the current revision's readiness or diagnostics.",
@@ -61,7 +62,7 @@ inline constexpr ShellCommandHelp shell_help[] = {
     {"test-evidence", "test-evidence [target]", "Inspect current test dependencies and runtime verdict.",
         "Shows resolved function dependencies, evidence digests, and independent verdict eligibility. Does not execute or skip tests.", ShellCompletionKind::target},
     {"proofs", "proofs [target]", "Read the current state-proof report.",
-        "Available for targets in a profile with proofs: true; never runs new code.", ShellCompletionKind::target},
+        "Available for targets with state proofs enabled (the default); never runs new code.", ShellCompletionKind::target},
     {"stats", "stats [target]", "Show phase timings and incremental-work counters.",
         "Includes validation passes, artifact requests, cache hits, lexing, parsing, lowering, optimization, code generation and linking.\n"
         "Example: stats rt_vulkan", ShellCompletionKind::target},

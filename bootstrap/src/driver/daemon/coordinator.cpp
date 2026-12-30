@@ -865,7 +865,7 @@ public:
             const auto kind = command == "open-target" ? parse_artifact_kind(f[2]):backend::ArtifactKind::executable;
             ProjectSettings settings{.entry = path_field(f[entry_index])};
             settings.generated_interface_cache = root / ".crucible-generated";
-            bool library_paths = false, providers = false, debug_setting = false;
+            bool library_paths = false, providers = false, debug_setting = false, proof_setting = false;
             for (std::size_t i = entry_index + 1; i<f.size(); ++i) {
                 if (f[i] == "--source" || f[i] == "--include-path") {
                     const bool source = f[i] == "--source";
@@ -917,7 +917,12 @@ public:
                     debug_setting = true;
                     settings.target.debug = f[i] == "true"; continue;
                 }
-                if (f[i] == "--state-proofs") { settings.state_proofs = true; continue; }
+                if (f[i] == "--state-proofs" || f[i] == "--no-state-proofs") {
+                    if (proof_setting) throw std::runtime_error("expected one state proofs setting");
+                    proof_setting = true;
+                    settings.state_proofs = f[i] == "--state-proofs";
+                    continue;
+                }
                 if (f[i] == "--tests") {
                     if (++i >= f.size() || (f[i] != "true" && f[i] != "false") || settings.tests.has_value())
                         throw std::runtime_error("expected one Boolean tests setting");

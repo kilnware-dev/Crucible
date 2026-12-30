@@ -114,7 +114,9 @@ struct ProjectSettings {
     std::optional<backend::ArtifactKind> editor_target;
     // Unspecified preserves ordinary compilation; profiles can explicitly include/exclude test roots.
     std::optional<bool> tests;
-    bool state_proofs{};
+    // Every ordinary build and source check verifies state unless a caller
+    // explicitly requests the legacy, non-verifying mode.
+    bool state_proofs{true};
 };
 
 enum class CompilationStatus { success, diagnostics_error, input_error, cancelled };
@@ -234,7 +236,8 @@ public:
     RevisionID revision() const;
     CompilationResult compile(CompileRequest request = {});
     CompilationResult check(core::DiagnosticOptions diagnostics = {}, std::stop_token cancellation = {});
-    // Unlike the legacy CLI --check, validate also runs semantic/IR lowering.
+    // With state proofs enabled (default), check and validate both run
+    // semantic/IR lowering. validate also runs it in explicit legacy mode.
     CompilationResult validate(core::DiagnosticOptions diagnostics = {}, std::stop_token cancellation = {});
     CompilationResult request_artifact(backend::ArtifactKind artifact, std::filesystem::path output = {},
                                        core::DiagnosticOptions diagnostics = {}, std::stop_token cancellation = {});

@@ -34,6 +34,31 @@ TEST_CASE("Intermediate function body revisions share until mutation") {
     REQUIRE(original.blocks.size()==2);
 }
 
+TEST_CASE("Ordinary direct compilation sessions verify state by default") {
+    using namespace driver;
+    TempProject fixture;
+    const auto entry = fixture.dir / "main.cb";
+    const std::string invalid =
+        "fn main(i32 argc, char** argv) -> i32 { i32* p = nullptr; return *p; }";
+    fixture.write("main.cb", invalid);
+    CompilationSession session;
+    session.open_project(ProjectSettings{.entry = entry});
+    const auto checked = session.check();
+    REQUIRE(checked.settings->state_proofs);
+    REQUIRE(checked.status == CompilationStatus::diagnostics_error);
+    REQUIRE(checked.diagnostics.find("CAT1010") != std::string::npos);
+    REQUIRE_FALSE(checked.artifact);
+    const auto direct = session.compile();
+    REQUIRE(direct.status == CompilationStatus::diagnostics_error);
+    REQUIRE(direct.diagnostics.find("CAT1010") != std::string::npos);
+
+    session.open_project(ProjectSettings{.entry = entry, .state_proofs = false});
+    const auto legacy = session.validate();
+    REQUIRE_FALSE(legacy.settings->state_proofs);
+    REQUIRE(legacy.status == CompilationStatus::success);
+    REQUIRE(legacy.state_proofs.empty());
+}
+
 TEST_CASE("Compilation session revisions and clean diagnostic equivalence") {
     using namespace driver;
     TempProject fixture;
