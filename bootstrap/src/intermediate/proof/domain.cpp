@@ -103,7 +103,23 @@ Value Engine::array_element_address(State& state,const Value& pointer,Type array
     result.address={AddressKind::Region,it->second,{0,0}};
     return state.remember(std::move(result));
 }
-Value Engine::field_address(State& state,const Value& pointer,Type parent_type,usize slot,SourceSpan span) {
+Value Engine::resolve_designation(const State& state,const Value& pointer,Type type) const {
+    if (!record(type) || pointer.address.kind!=AddressKind::Region || pointer.address.sum_member ||
+        pointer.address.offset_symbol || !pointer.address.offset.exact()) return pointer;
+    const auto& region=state.regions.at(pointer.address.region);
+    // Only storage-based designations may bind to the current overlay. An
+    // old object identity, even after a cast, never acquires new provenance.
+    if (region.backing || region.alive!=Liveness::Live) return pointer;
+    auto found=region.object_regions.find(pointer.address.offset.low);
+    if (found==region.object_regions.end()) return pointer;
+    const auto& object=state.regions.at(found->second);
+    if (object.alive!=Liveness::Live || !same_object_type(object.object_type,type)) return pointer;
+    auto result=pointer;result.address={AddressKind::Region,found->second,{0,0}};
+    return result;
+}
+
+Value Engine::field_address(State& state,const Value& designation,Type parent_type,usize slot,SourceSpan span) {
+    const auto pointer=resolve_designation(state,designation,parent_type);
     access(state,pointer,parent_type,false,span);
     const auto* cls=program.find(parent_type.class_type);
     if (!record(parent_type) || !cls || slot>=cls->fields.size()) fail(span,"field index is not part of this class");
@@ -198,7 +214,8 @@ std::string Engine::describe(const State& state, const Value& value) const {
         (interval.high_known ? std::to_string(interval.high) : std::string("?")) + "]";
 }
 
-void Engine::access(State& state, const Value& pointer, Type type, bool write, SourceSpan span) {
+void Engine::access(State& state, const Value& designation, Type type, bool write, SourceSpan span) {
+    const auto pointer=resolve_designation(state,designation,type);
     if (record(type)) {
         if (pointer.address.kind!=AddressKind::Region || pointer.address.offset_symbol ||
             !pointer.address.offset.exact() || pointer.address.offset.low!=0)
@@ -260,6 +277,11 @@ void Engine::access(State& state, const Value& pointer, Type type, bool write, S
         " but only " + std::to_string(state.extent(region).low) + " bytes are proven available" :
         "symbolic access is not proven within the declared lifetime range");
     if (write && region.read_only) fail(span, "write requires writable storage");
+    if (write && !region.object_regions.empty()) for (const auto& [start,object]:region.object_regions) {
+        const auto finish=add(start,size(state.regions.at(object).object_type).value_or(0));
+        if (!offset.bounded() || !end || !finish || (offset.low<*finish && start<*end))
+            fail(span,"write through byte backing overlaps a live class representation");
+    }
     if (!write && !region.readable) fail(span, "read requires readable storage");
     const auto placed = offset.exact() && !pointer.address.offset_symbol && region.objects.contains(offset.low) &&
         same_object_type(region.objects.at(offset.low), type);

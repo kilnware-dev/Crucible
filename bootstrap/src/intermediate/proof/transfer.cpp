@@ -66,11 +66,13 @@ std::optional<bool> Engine::compare(const State& state, K op, const Value& a, co
             const auto right_backing=right.backing?right.backing:b.address.region;
             if (left_backing == right_backing && !a.address.sum_member && !b.address.sum_member &&
                 !a.address.offset_symbol && !b.address.offset_symbol &&
-                a.address.offset.exact() && b.address.offset.exact())
-                equal = a.address.offset.low == b.address.offset.low;
+                a.address.offset.exact() && b.address.offset.exact()) {
+                const auto x=add(left.backing_offset,a.address.offset.low),y=add(right.backing_offset,b.address.offset.low);
+                if (x && y) equal=*x==*y;
+            }
             // Distinct live allocations have disjoint storage; do not make
             // this claim for one-past addresses or recycled/dead regions.
-            else if (a.address.region != b.address.region && !left.parent && !right.parent &&
+            else if (left_backing != right_backing && !left.parent && !right.parent && !left.backing && !right.backing &&
                 left.alive == Liveness::Live && right.alive == Liveness::Live &&
                 left.kind != RegionKind::Parameter && right.kind != RegionKind::Parameter &&
                 left.kind != RegionKind::External && right.kind != RegionKind::External &&
@@ -406,7 +408,8 @@ Value Engine::convert(State& state, const I& ins, const Value& source) {
     if (ins.type.pointer_depth && source.type.pointer_depth) {
         auto out = source;
         out.type = ins.type;
-        return out; // provenance is independent of pointer type
+        auto designated=ins.type;designated.remove_pointers();designated.reference_access=0;
+        return resolve_designation(state,out,designated); // casts never revive old object provenance
     }
     Value out;
     out.type = ins.type;

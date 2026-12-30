@@ -68,6 +68,7 @@ private:
     bool structured_array(Type type) const;
     Value array_element_address(State&, const Value&, Type, usize, SourceSpan);
     Value field_address(State&, const Value&, Type, usize, SourceSpan);
+    Value resolve_designation(const State&, const Value&, Type) const;
     bool contextual(const Function&) const;
     void end_stack(State&,Id);
     std::set<usize> contextual_calls;

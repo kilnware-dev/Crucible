@@ -23,6 +23,46 @@ void Engine::lifetime_transition(State& state, Frame& frame, const Function::Lif
     if (event.begin && !event.count && record(event.type)) {
         const auto backing=region.backing?region.backing:id;
         auto& root=state.regions.at(backing);
+        const auto* backing_class=program.find(root.object_type.class_type);
+        const bool stack_bytes=root.kind==RegionKind::Stack && backing_class && backing_class->array_element.class_type &&
+            builtin(backing_class->array_element)==K::kw_u08;
+        if (root.declared_bytes || root.kind==RegionKind::Resource || stack_bytes) {
+            const auto width=size(event.type),alignment=native_alignment(event.type);
+            auto offset=add(region.backing_offset,pointer.address.offset.low);
+            if (!width || !alignment || !offset || *offset<0 || !pointer.address.offset.exact() || pointer.address.offset_symbol ||
+                root.alive!=Liveness::Live || root.nullness!=Nullness::NonNull || root.discarded_range || root.foreign_consumed || root.read_only)
+                fail(event.span,"class placement requires live writable backing of its native layout");
+            auto last=add(*offset,*width);
+            const auto extent=state.extent(root);
+            if (!last || !extent.low_known || *last>extent.low)
+                fail(event.span,"class placement exceeds its proved backing byte range");
+            if (stack_bytes && (native_alignment(root.object_type).value_or(0)<*alignment || *offset%*alignment!=0))
+                fail(event.span,"class placement lacks proved stack backing alignment");
+            // External physical backing alignment remains the language's
+            // explicit placement precondition, not an invented guarantee.
+            for (const auto& [start,type]:root.objects) {
+                auto end=add(start,size(type).value_or(0));
+                if (!end || (start<*last && *end>*offset)) fail(event.span,"class placement overlaps a live typed object");
+            }
+            for (auto it=root.cells.begin();it!=root.cells.end();) {
+                const auto end=add(it->first,size(it->second.type).value_or(0));
+                if (!end || (it->first<*last && *end>*offset)) it=root.cells.erase(it);else ++it;
+            }
+            root.initialized_all=false;root.symbolic_cells.clear();
+            const auto fresh=state.fresh();
+            Region object;object.kind=RegionKind::Stack;object.alive=Liveness::Live;object.nullness=Nullness::NonNull;
+            // The obligation belongs to the owner of the surviving backing.
+            // Constructing through a caller's storage is a real outward state
+            // transition, not an allocation local to the helper's call frame.
+            object.owner_frame=root.owner_frame;object.backing=backing;object.backing_offset=*offset;object.placement_object=true;
+            object.object_type=event.type;object.extent=Interval::constant(*width);
+            state.regions.emplace(fresh,std::move(object));
+            root.objects.emplace(*offset,event.type);root.object_regions.emplace(*offset,fresh);
+            pointer.address={AddressKind::Region,fresh,{0,0}};
+            assign(frame,event.address,state.remember(std::move(pointer)));
+            state.effects.push_back("construct class lifetime over proved byte range");
+            return;
+        }
         // A replacement may occupy either a complete local's backing or the
         // vacant member slot of a still-live enclosing object. Member
         // reconstruction restores its enclosing destruction responsibility.
@@ -187,7 +227,13 @@ std::vector<Outcome> Engine::opaque_call(const Function& fn, State state, const 
     // It may change bytes. Preserve initialization only for byte objects
     // (every bit pattern represents a byte), not values or typed provenance.
     const auto forget_external_values=[&] {
-        for (auto& [id,region]:state.regions) if (region.kind==RegionKind::External && region.alive==Liveness::Live) {
+        const auto physical=[&](Id id) {
+            while (state.regions.at(id).backing || state.regions.at(id).parent) {
+                const auto& item=state.regions.at(id);id=item.backing?item.backing:item.parent;
+            }
+            return id;
+        };
+        for (auto& [id,region]:state.regions) if (state.regions.at(physical(id)).kind==RegionKind::External && region.alive==Liveness::Live) {
             for (auto it=region.cells.begin();it!=region.cells.end();) {
                 if (!byte_type(it->second.type)) { it=region.cells.erase(it); continue; }
                 Value value; value.type=it->second.type; value.range=numeric_type_range(value.type);

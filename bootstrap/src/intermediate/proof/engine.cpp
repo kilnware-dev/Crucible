@@ -299,6 +299,8 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 if (!event.address || event.kind==End::Unsupported) fail(span,
                     "physical relocation, explicit destruction or placement construction needs an object-lifetime transition proof");
                 auto address = lookup(frame,event.address);
+                if (address.type.pointer_depth) {auto type=address.type;type.remove_pointers();type.reference_access=0;
+                    address=resolve_designation(state,address,type);}
                 if (address.address.kind != AddressKind::Region || address.address.offset_symbol ||
                     !address.address.offset.exact() || address.address.offset.low!=0)
                     fail(span,"lifetime endpoint lacks complete-object storage provenance");
@@ -381,7 +383,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     // Owning stack locals already have a destruction bearer.
                     // Ordinary pointers do not acquire that existing debt.
                     if (event.kind==End::IndirectRelinquish) {
-                        if (region.placement_object && region.owner_frame==frame.id && !region.parent) {
+                        if (region.placement_object && !region.parent) {
                             if (!state.pending_relinquish.emplace(id,frame.id).second)
                                 fail(span,"object destruction responsibility has already been relinquished");
                             continue;
@@ -393,7 +395,10 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     const auto* complete=program.find(region.object_type.class_type);
                     const bool array=complete && complete->array_element.class_type &&
                         (structured_array(region.object_type) || size(region.object_type).has_value());
-                    if (region.kind!=RegionKind::Stack || region.owner_frame!=frame.id || region.parent ||
+                    const auto transfer=state.pending_relinquish.find(id);
+                    const bool independent_end=region.placement_object && transfer!=state.pending_relinquish.end() && transfer->second==frame.id &&
+                        (event.kind==End::Discard || event.kind==End::Abandon);
+                    if (region.kind!=RegionKind::Stack || (region.owner_frame!=frame.id && !independent_end) || region.parent ||
                         (!scalar(region.object_type) && !record(region.object_type) && !array))
                         fail(span,"explicit lifetime end requires a supported complete local object");
                     if (event.kind==End::DirectRelinquish) {
@@ -422,6 +427,13 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                         for (const auto& [field,child]:target.fields) self(self,child);
                     };
                     remember_end(remember_end,id);
+                    if (region.placement_object && region.backing) {
+                        auto& backing=state.regions.at(region.backing);
+                        auto overlay=backing.object_regions.find(region.backing_offset);
+                        if (overlay!=backing.object_regions.end() && overlay->second==id) {
+                            backing.object_regions.erase(overlay);backing.objects.erase(region.backing_offset);
+                        }
+                    }
                     end_stack(state,id);
                 }
             }
