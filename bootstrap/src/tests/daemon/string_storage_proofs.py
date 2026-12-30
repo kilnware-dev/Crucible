@@ -50,6 +50,10 @@ invalid_write = literal.replace('import <std::string>;', 'import <std::string>;\
     @text.clear();
     output = 'x';
     return 0;''')
+borrowed = literal.replace('    return 0;', '''    char* previous = text.data();
+    @text.clear();
+    return (i32)previous[0];
+    ''')
 ended_read = literal.replace('    return 0;', '''    @text.clear();
     return (i32)text.data()[1];''')
 aliased_terminator = (repository / 'tests/15_library/containers/string_append_alias_terminator.cb').read_text()
@@ -59,6 +63,7 @@ cases = [
     ('literal_source_out_of_bounds', overread, ('bounds', 'initialized')),
     ('stale_alias_after_growth', stale, ('invalidated lifetime', 'object lifetime has ended')),
     ('write_through_ended_code_unit_alias', invalid_write, ('lifetime',)),
+    ('borrowed_pointer_after_same_address_reconstruction', borrowed, ('invalidated lifetime of a scalar placement object',)),
     ('read_ended_code_unit', ended_read, ('lifetime', 'initialized')),
 ]
 for name, code, diagnostics in cases:
