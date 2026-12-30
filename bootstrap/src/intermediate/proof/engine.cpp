@@ -1044,15 +1044,16 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                         !parent.cells.contains(0) || !sum_type || !sum_type->result_type || sum_type->failure_transport)
                         fail(span,"lifetime transition requires the active payload of a live responsibility-bearing tagged union");
                     const auto& sum=parent.cells.at(0).value;
-                    if (!sum.alternative || *sum.alternative+1!=*designation.sum_member || !sum.payload ||
-                        !address.type.pointer_depth)
+                    if (!sum.alternative || *sum.alternative+1!=*designation.sum_member ||
+                        *sum.alternative>=sum_type->result_alternatives.size() || !address.type.pointer_depth)
                         fail(span,"tagged-union payload is inactive");
                     auto type=address.type;type.remove_pointers();type.reference_access=0;
                     const auto width=size(type);
                     const auto* cls=program.find(type.class_type);
                     const bool simple=scalar(type) || (record(type) && cls &&
                         std::all_of(cls->fields.begin(),cls->fields.end(),[&](const auto& field){return scalar(field.type);}));
-                    if (!width || (!simple && !(destroying_payload && record(type))) || !same_object_type(sum.payload->type,type))
+                    if (!width || (!simple && !(destroying_payload && record(type))) ||
+                        !same_object_type(sum_type->result_alternatives[*sum.alternative],type))
                         fail(span,"tagged-union payload lifetime transition needs a supported complete value");
                     Id id{};
                     if (const auto at=parent.fields.find(*designation.sum_member);at!=parent.fields.end()) {
@@ -1063,8 +1064,10 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                             fail(span,"tagged-union payload already ended or transferred");
                         address.address={AddressKind::Region,id,{0,0}};
                     } else {
+                        if (!sum.payload || !same_object_type(sum.payload->type,type))
+                            fail(span,"tagged-union payload has no initialized value or live subobject");
                         id=state.fresh();
-                        Region payload;payload.kind=RegionKind::Stack;payload.alive=Liveness::Live;payload.nullness=Nullness::NonNull;
+                        Region payload;payload.kind=parent.kind;payload.alive=Liveness::Live;payload.nullness=Nullness::NonNull;
                         payload.parent=owner;payload.owner_frame=parent.owner_frame;payload.object_type=type;
                         payload.extent=Interval::constant(*width);payload.alignment=native_alignment(type);
                         state.regions.emplace(id,std::move(payload));
@@ -1154,7 +1157,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                         if (cls->failure_transport || address.address.sum_member || !region.cells.contains(0))
                             fail(span,"tagged-union payload destruction requires an initialized ordinary sum");
                         const auto& sum=region.cells.at(0).value;
-                        if (!sum.alternative || !sum.payload || *sum.alternative+1!=event.member_index ||
+                        if (!sum.alternative || *sum.alternative+1!=event.member_index ||
                             *sum.alternative>=cls->result_alternatives.size())
                             fail(span,"destruction requires the active tagged-union alternative");
                         const auto payload_type=cls->result_alternatives[*sum.alternative];
@@ -1164,7 +1167,8 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                                 child.declared_bytes || !child.objects.empty() || state.pending_relinquish.contains(at->second))
                                 fail(span,"active tagged-union payload destruction has no matching live responsibility");
                             child.explicit_end_origin=span;end_stack(state,at->second,span);
-                        } else if (!scalar(payload_type)) fail(span,"class payload destruction requires its materialized subobject");
+                        } else if (!scalar(payload_type) || !sum.payload || !same_object_type(sum.payload->type,payload_type))
+                            fail(span,"active payload destruction requires its initialized value or materialized subobject");
                         ++region.sum_generation;
                         region.cells.clear();
                         // Old aliases retain their generation or ended
