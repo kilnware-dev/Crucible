@@ -112,7 +112,8 @@ core::Result<Value::ID> ast_lowerer::lower_unary_expression(FunctionBuild& build
             if (program.state_proofs)
                 build.function.lifetime_ends.push_back({build.current_block,
                     build.function.blocks.at(build.current_block.index()).instructions.size(),source->address,
-                    expression.span,Function::LifetimeEnd::Kind::Discard});
+                    expression.span,unary.operand.kind==context.expressions.kind<frontend::ast::expr::MemberAccess>()?
+                        Function::LifetimeEnd::Kind::MemberEnd:Function::LifetimeEnd::Kind::Discard});
             return value;
         }
         const auto destination = allocate_construction_storage(build, source->type, expression.span, true);

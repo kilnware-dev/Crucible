@@ -218,11 +218,17 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
             fail(call_span,"consuming reference requires a complete object with transferred responsibility");
         auto& region=state.regions.at(address.region);
         auto pending=state.pending_relinquish.find(address.region);
+        bool bearer=region.owner_frame==caller_frame;
+        if (region.parent) {
+            const auto& parent=state.regions.at(region.parent);
+            bearer=parent.alive==Liveness::Live && parent.owner_frame==region.owner_frame && !region.read_only &&
+                std::any_of(parent.fields.begin(),parent.fields.end(),[&](const auto& slot){return slot.second==address.region;});
+        }
         if (!caller_frame || pending==state.pending_relinquish.end() || pending->second!=caller_frame ||
-            region.owner_frame!=caller_frame || region.kind!=RegionKind::Stack || region.parent || region.alive!=Liveness::Live)
+            !bearer || region.kind!=RegionKind::Stack || region.alive!=Liveness::Live)
             fail(call_span,"consuming reference requires an explicit transfer from its current responsibility bearer");
         state.pending_relinquish.erase(pending);
-        consumed.emplace_back(address.region,caller_frame);
+        consumed.emplace_back(address.region,region.owner_frame);
         reown(reown,state,address.region,frame.id);
     }
     // References require live storage even before their first use.
@@ -329,6 +335,13 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     continue;
                 }
                 if (event.kind==End::MemberRelinquish || event.kind==End::MemberEnd) {
+                    if (event.kind==End::MemberEnd && region.parent && region.alive==Liveness::Dead && region.invalidating_call.file &&
+                        !state.pending_relinquish.contains(id)) {
+                        // A custom consuming move constructor completed the
+                        // extraction at its call boundary; do not end it twice.
+                        const auto& enclosing=state.regions.at(region.parent);
+                        if (enclosing.alive==Liveness::Live && std::any_of(enclosing.fields.begin(),enclosing.fields.end(),[&](const auto& slot){return slot.second==id;})) continue;
+                    }
                     if (!region.parent || region.alive!=Liveness::Live || region.read_only || region.discarded_range ||
                         (region.kind!=RegionKind::Stack && region.kind!=RegionKind::Global))
                         fail(span,"member extraction requires a live writable subobject");
@@ -377,8 +390,11 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                             fail(span,"indirect relinquishment requires an object without a destruction responsibility bearer");
                         fail(span,"indirect lifetime end requires a supported independent object lifetime");
                     }
+                    const auto* complete=program.find(region.object_type.class_type);
+                    const bool array=complete && complete->array_element.class_type &&
+                        (structured_array(region.object_type) || size(region.object_type).has_value());
                     if (region.kind!=RegionKind::Stack || region.owner_frame!=frame.id || region.parent ||
-                        (!scalar(region.object_type) && !record(region.object_type)))
+                        (!scalar(region.object_type) && !record(region.object_type) && !array))
                         fail(span,"explicit lifetime end requires a supported complete local object");
                     if (event.kind==End::DirectRelinquish) {
                         if (!state.pending_relinquish.emplace(id,frame.id).second)
@@ -389,16 +405,16 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     if (region.declared_bytes || !region.objects.empty())
                         undestroyed(span,state,id,"explicit lifetime end does not destroy independently constructed objects");
                     if (event.kind==End::Abandon) {
-                        const auto note=[&](const Region& owner) {
+                        const auto note=[&](auto&& self,const Region& owner)->void {
                             for (const auto& [offset,cell]:owner.cells) {
                                 const auto& value=cell.value;
                                 if (value.address.kind!=AddressKind::Region) continue;
                                 auto& target=state.regions.at(value.address.region);
                                 if (target.declared_bytes || !target.objects.empty()) target.abandonment_origin=span;
                             }
+                            for (const auto& [field,child]:owner.fields) self(self,state.regions.at(child));
                         };
-                        note(region);
-                        for (const auto& [field,child]:region.fields) note(state.regions.at(child));
+                        note(note,region);
                     }
                     const auto remember_end=[&](auto&& self,Id ended)->void {
                         auto& target=state.regions.at(ended);

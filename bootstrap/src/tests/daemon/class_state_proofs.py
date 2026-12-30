@@ -365,3 +365,20 @@ fn main(i32 argc, char** argv) -> i32 {
 """
 verify("destructor_cannot_read_already_destroyed_sibling",sibling,"invalidated lifetime")
 verify("destructor_may_read_not_yet_destroyed_sibling",sibling.replace("this.value == 1", "this.value == 2").replace("saved = &value.second.value", "saved = &value.first.value"))
+
+# A consuming call can also extract a member; its destructor responsibility
+# belongs to the callee until it ends, while the enclosing object stays live.
+member_consume=member_reuse
+member_consume=member_consume.replace("fn main(i32 argc, char** argv) -> i32 {", "fn consume(Part$ part) {}\nfn main(i32 argc, char** argv) -> i32 {")
+member_consume=member_consume.replace("discard $owner.first;", "consume($owner.first);")
+verify("consuming_member_call_allows_reconstruction",member_consume)
+verify("consuming_member_call_invalidates_alias",member_consume.replace("        trace = 0;", "        if (storage->identifier != 1) { return 7; }\n        trace = 0;"),"invalidated lifetime")
+custom_member=member_reuse.replace("    fn ~Part()", "    fn Part(Part$ source) { this.identifier = source.identifier; }\n    fn ~Part()")
+verify("custom_consuming_move_of_member",custom_member)
+
+# Abandoning a whole structured array ends all element lifetimes, without
+# making the numerical address values illegal to copy or compare.
+array_abandon=record_array.replace("  return (i32)reference + (i32)objects[1].value - 16;",
+    "  box* pointer = &objects[0];\n  abandon $objects;\n  box* copied = pointer;\n  if (copied != pointer) { return 1; }\n  return 0;")
+verify("whole_array_abandon_invalidates_element_lifetimes",array_abandon)
+verify("abandoned_array_element_access",array_abandon.replace("  return 0;", "  return (i32)copied->value - 7;"),"invalidated lifetime")
