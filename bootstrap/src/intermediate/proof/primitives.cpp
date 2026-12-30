@@ -443,7 +443,12 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
         const auto& dst=checked(destination,true);
         const auto& src=checked(source,false);
         const auto d=destination.address.region,s=source.address.region;
-        const auto root=[&](Id id) { while (state.regions.at(id).parent) id=state.regions.at(id).parent; return id; };
+        const auto root=[&](Id id) {
+            while (state.regions.at(id).backing || state.regions.at(id).parent) {
+                const auto& item=state.regions.at(id);id=item.backing?item.backing:item.parent;
+            }
+            return id;
+        };
         if (d==s) {
             const auto a=destination.address.offset.low,b=source.address.offset.low;
             if (!p.may_overlap && count && a<b+count && b<a+count)

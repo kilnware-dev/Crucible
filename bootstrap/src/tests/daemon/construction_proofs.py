@@ -91,3 +91,48 @@ verify('overlay_not_discarded', replace(overlay, '  discard $*word;\n', ''), 'de
 verify('overlapping_typed_objects', replace(overlay, '  *word = 42;', '  new i32(void) @ (word);\n  *word = 42;'), 'overlaps an existing live typed object')
 verify('undestroyed_overlay', replace(overlay, '  discard $*word;\n  free_bytes(bytes, 8);\n', ''), 'scope exit leaves constructed byte lifetimes undiscarded')
 print('PASS construction and discard state transitions', flush=True)
+
+# A class occupies its complete target ABI representation, including padding,
+# over the existing byte lifetimes; replacement creates a new designation.
+class_overlay=wrappers+'''class padded {
+  i32 number;
+  u08 tag;
+  fn padded(i32 value) { this.number = value; this.tag = 1; }
+}
+fn main(i32 argc, char** argv) -> i32 {
+  mut u08* bytes = malloc_bytes(16);
+  if (bytes == nullptr) { return 0; }
+  mut padded* address = (mut padded*)(bytes + 4);
+  padded& value = new padded(7) @ (address);
+  padded* old = &value;
+  i32 number = address->number;
+  discard $value;
+  padded& fresh = new padded(9) @ (address);
+  if (old != &fresh || fresh.number != 9) { return 1; }
+  discard $fresh;
+  free_bytes(bytes, 16);
+  return number - 7;
+}
+'''
+verify('class_over_byte_range_and_reconstruction',class_overlay)
+verify('class_backing_size_checks_padding',class_overlay.replace('malloc_bytes(16)','malloc_bytes(8)'),
+    'class placement exceeds its proved backing byte range')
+verify('overlapping_live_class_overlays',class_overlay.replace('  discard $value;', ''),
+    'class placement overlaps a live typed object')
+verify('stale_class_overlay_alias',class_overlay.replace('fresh.number != 9','old->number != 9'),
+    'invalidated lifetime')
+verify('class_overlay_prevents_backing_discard',class_overlay.replace('  discard $fresh;', ''),
+    'destroy typed objects before discarding their byte storage')
+verify('byte_write_into_live_class_representation',class_overlay.replace('  i32 number = address->number;',
+    '  bytes[4] = 3;\n  i32 number = address->number;'), 'overlaps a live class representation')
+
+# Construction/death through helpers change the caller's backing state.
+helper_overlay=class_overlay.replace("fn main(i32 argc, char** argv) -> i32 {",
+    "fn construct(mut padded* address) -> padded& { return new padded(7) @ (address); }\n"
+    "fn dispose(mut padded* address) { discard $*address; }\n"
+    "fn main(i32 argc, char** argv) -> i32 {")
+helper_overlay=helper_overlay.replace("padded& value = new padded(7) @ (address);", "padded& value = construct(address);")
+helper_overlay=helper_overlay.replace("  discard $value;", "  dispose(address);")
+verify('class_overlay_helper_transitions',helper_overlay)
+verify('helper_disposal_invalidates_caller_alias',helper_overlay.replace("  dispose(address);",
+    "  dispose(address);\n  number = value.number;"), 'invalidated lifetime')

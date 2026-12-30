@@ -78,6 +78,7 @@ struct Region {
     Id owner_frame{};
     Id storage_frame{}; // physical lifetime of an original stack allocation
     Id backing{}; // original storage identity after reconstruction
+    i64 backing_offset{}; // byte offset in the original backing
     Id occupant{}; // latest replacement lifetime in this original storage
     bool storage_ended{};
     bool placement_object{};
@@ -106,6 +107,7 @@ struct Region {
     SourceSpan construction_origin{}; // first explicit byte-lifetime obligation
     bool foreign_consumed{};
     std::map<i64, Type> objects;
+    std::map<i64,Id> object_regions; // live independent class overlays
     std::map<i64, Type> ended_objects; // forbid revival until per-object generations are modeled
     // A release of another unclassified parameter may also have invalidated
     // this parameter. A subsequent access requires distinct provenance.
