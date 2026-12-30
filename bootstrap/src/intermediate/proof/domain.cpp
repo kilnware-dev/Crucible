@@ -182,7 +182,8 @@ void Engine::thread_access(State& state,Id id,bool write,SourceSpan span,bool li
     if (kind==RegionKind::External || kind==RegionKind::Parameter)
         fail(span,"access with unresolved provenance while a child thread is active");
     if (root==child.context && (child.reads || child.writes) && (write || lifetime || child.writes)) {
-        try {fail(span,"access conflicts with an outstanding child thread; prove successful join first");}
+        const std::string action=lifetime?"lifetime-ending":write?"write":"read";
+        try {fail(span,action+" access conflicts with an outstanding child thread that "+(child.writes?"writes":"reads")+" the same object; wait for successful join before this operation");}
         catch (Failure& failure) {failure.error.add_label(child.spawn_span,"child started here");throw;}
     }
 }
@@ -256,9 +257,13 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
     const auto pointer=resolve_designation(state,designation,type);
     if (pointer.address.kind==AddressKind::Region) thread_access(state,pointer.address.region,write,span);
     if (record(type)) {
-        if (pointer.address.kind!=AddressKind::Region || pointer.address.offset_symbol ||
-            !pointer.address.offset.exact() || pointer.address.offset.low!=0)
-            fail(span,"class access requires its designated live object");
+        const auto* cls=program.find(type.class_type);
+        const auto name=cls?std::string(identifiers.find(cls->name)):std::string("class");
+        if (pointer.address.kind==AddressKind::Null) fail(span,"cannot access '"+name+"' through a null pointer");
+        if (pointer.address.kind==AddressKind::Sentinel) fail(span,"cannot access '"+name+"' through a failure result");
+        if (pointer.address.kind!=AddressKind::Region) fail(span,"cannot prove that this pointer refers to a constructed '"+name+"' object");
+        if (pointer.address.offset_symbol || !pointer.address.offset.exact() || pointer.address.offset.low!=0)
+            fail(span,"pointer does not provably address the start of a '"+name+"' object");
         const auto& region=state.regions.at(pointer.address.region);
         if (region.alive==Liveness::Dead) {
             try {fail(span,"class access uses an invalidated lifetime: "+describe_region(state,pointer.address.region));}
@@ -268,9 +273,15 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
                 throw;
             }
         }
-        if ((region.kind!=RegionKind::Stack && region.kind!=RegionKind::Global) || region.alive!=Liveness::Live ||
-            !same_object_type(region.object_type,type))
-            fail(span,"class access requires its designated live object");
+        if (region.nullness==Nullness::Null) fail(span,"cannot access '"+name+"' through a null pointer on this path");
+        if (region.kind==RegionKind::Parameter && region.alive!=Liveness::Live)
+            fail(span,"cannot prove that the argument refers to a live '"+name+"' object");
+        if ((region.kind!=RegionKind::Stack && region.kind!=RegionKind::Global) || region.alive!=Liveness::Live)
+            fail(span,"no live constructed '"+name+"' object is known at this address");
+        if (!same_object_type(region.object_type,type)) {
+            const auto* actual=program.find(region.object_type.class_type);
+            fail(span,"cannot access storage as '"+name+"'; it contains '"+(actual?std::string(identifiers.find(actual->name)):std::string("another type"))+"'");
+        }
         if (write && region.read_only) fail(span,"write requires writable storage");
         return;
     }

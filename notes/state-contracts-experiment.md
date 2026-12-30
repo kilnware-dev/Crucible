@@ -335,3 +335,36 @@ The independent producer/consumer regression checks real bounds and identity,
 rejects bad index, unverified archive, incomplete/mismatched contract and
 wrong native artifact, checks rich source-backed interfaces, and compares
 native output with verification disabled.
+
+## Structured foreign state contracts
+
+An attribute can now hold a recursively structured compile-time table. The
+foreign boundary uses one `state` table, with named parameter roles, a nested
+`arguments` table and actual literal success/failure values. For example,
+`"failure": nullptr` is a null pointer result, not a string naming a mode;
+`"success": 0` is an exact status value and its complement represents failure.
+Role and argument names resolve against the declaration, not its parameter
+order. The older flat fixture form is still understood during migration, but
+library declarations use the structured form.
+
+The spawn/join implementation infers handle representation from the declared
+result or output role, validates a callback against its actual declared
+function signature, and accepts independently named fixed arguments. No
+Windows-specific operation or API signature is selected in the compiler.
+A joined pointer-handle is closed through the ordinary resource-release
+transition. Generic abstract events (acquire, release, spawn, join, memory
+copy, etc.) remain explicit trusted foreign state vocabulary, not arbitrary
+external machine code proven from its signature.
+
+The actual `clib` and `windows` source providers carry the contracts. The
+ThreadProof example imports those providers and contains no proof attributes.
+The current native-thread model covers the scalar-context subset only: the
+higher-level standard thread implementation (heap packets, captured graphs,
+thread-ID output, synchronization, detach and atomics) still requires more
+verification work. Normal builds retain the OS API behavior.
+
+Proof errors no longer append a generic runtime-check disclaimer. Null,
+unknown, wrongly typed and ended class-object accesses now have distinct
+messages with actual type names; thread conflicts distinguish reads, writes
+and lifetime ends and label the spawn site. Fixed argument diagnostics name
+the called function and its actual parameter.

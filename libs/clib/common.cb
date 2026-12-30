@@ -1,55 +1,71 @@
 export extern "C" namespace clib {
+    #["state": {"operation": "terminate"}]
     fn abort();
     fn exit(i32 status);
-    #[ "state.operation": "copy" ]
-    #[ "state.destination": 0 ]
-    #[ "state.source": 1 ]
-    #[ "state.extent": 2 ]
-    #[ "state.overlap": "forbid" ]
+    #["state": {
+        "operation": "copy",
+        "destination": "destination",
+        "source": "source",
+        "extent": "size",
+        "overlap": false
+    }]
     fn memcpy(mut void* destination, void* source, usize size) -> discard mut void*;
-    #[ "state.operation": "copy" ]
-    #[ "state.destination": 0 ]
-    #[ "state.source": 1 ]
-    #[ "state.extent": 2 ]
-    #[ "state.overlap": "allow" ]
+    #["state": {
+        "operation": "copy",
+        "destination": "destination",
+        "source": "source",
+        "extent": "size",
+        "overlap": true
+    }]
     fn memmove(mut void* destination, void* source, usize size) -> discard mut void*;
-    #[ "state.operation": "fill" ]
-    #[ "state.destination": 0 ]
-    #[ "state.value": 1 ]
-    #[ "state.extent": 2 ]
+    #["state": {
+        "operation": "fill",
+        "destination": "destination",
+        "value": "value",
+        "extent": "size"
+    }]
     fn memset(mut void* destination, i32 value, usize size) -> discard mut void*;
-    #[ "state.operation": "compare_bytes" ]
-    #[ "state.left": 0 ]
-    #[ "state.right": 1 ]
-    #[ "state.extent": 2 ]
+    #["state": {
+        "operation": "compare_bytes",
+        "left": "lhs",
+        "right": "rhs",
+        "extent": "size"
+    }]
     fn memcmp(void* lhs, void* rhs, usize size) -> i32;
-    #[ "state.operation": "read_string" ]
-    #[ "state.address": 0 ]
-    #[ "state.result": "opaque" ]
+    #["state": {
+        "operation": "read_string",
+        "address": "text",
+        "result": "opaque"
+    }]
     fn puts(char* text) -> discard i32;
     fn fopen(char* path, char* mode) -> mut void*;
     fn fclose(mut void* stream) -> discard i32;
     fn fread(mut void* buffer, usize size, usize count, mut void* stream) -> usize;
     fn ferror(mut void* stream) -> i32;
     fn feof(mut void* stream) -> i32;
-    #[ "state.operation": "acquire" ]
-    #[ "state.family": "heap" ]
-    #[ "state.extent": 0 ]
-    #[ "state.failure": "null" ]
-    #[ "state.writable": true ]
-    #[ "state.alignment": 16 ]
-    #[ "state.alignment_by_extent": true ]
+    #["state": {
+        "operation": "acquire",
+        "family": "heap",
+        "extent": "size",
+        "failure": nullptr,
+        "writable": true,
+        "alignment": 16,
+        "alignment_by_extent": true
+    }]
     fn malloc(usize size) -> mut void*;
-    #[ "state.operation": "release" ]
-    #[ "state.family": "heap" ]
-    #[ "state.address": 0 ]
-    #[ "state.failure": "none" ]
-    #[ "state.null_allowed": true ]
+    #["state": {
+        "operation": "release",
+        "family": "heap",
+        "address": "ptr",
+        "null_allowed": true
+    }]
     fn free(mut void* ptr);
     fn getchar() -> i32;
     fn putchar(i32 character) -> discard i32;
-    #[ "state.operation": "read_string" ]
-    #[ "state.address": 0 ]
-    #[ "state.result": "length" ]
+    #["state": {
+        "operation": "read_string",
+        "address": "str",
+        "result": "length"
+    }]
     fn strlen(char* str) -> usize;
 }

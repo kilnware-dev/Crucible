@@ -406,7 +406,7 @@ public:
         }
         for (usize i=0;i<candidate.attribute_values.size();++i) {
             const auto& a=candidate.attribute_values[i]; const auto& b=baseline.attribute_values[i];
-            if (a.kind!=b.kind || a.type!=b.type || a.content!=b.content) return reject("attribute value changed");
+            if (a.kind!=b.kind || a.type!=b.type || a.content!=b.content || a.entries!=b.entries) return reject("attribute value changed");
         }
         for (usize i=0;i<candidate.entity_attributes.size();++i) {
             const auto& a=candidate.entity_attributes[i]; const auto& b=baseline.entity_attributes[i];

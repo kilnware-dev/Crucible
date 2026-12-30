@@ -207,7 +207,13 @@ public:
             // semantic replay certificate; reject rather than remap them.
             if(value.target.expression.kind||value.target.statement.kind)return false;
             if(!span(value.span)||!span(value.target.span)||!declaration(value.target.declaration)||
-                !expression(value.key)||!expression(value.value)||!template_list(value.parameters))return false;}
+                !expression(value.key)||!expression(value.value)||!template_list(value.parameters))return false;
+            const auto rebase_table=[&](auto&& self,auto& entries)->bool {
+                for (auto& entry:entries) if (!expression(entry.key)||!expression(entry.value)||(entry.table&&!self(self,*entry.table))) return false;
+                return true;
+            };
+            if (value.table && !rebase_table(rebase_table,*value.table)) return false;
+        }
         return true;
     }
 };

@@ -9,14 +9,43 @@ void Engine::register_primitives() {
     for (const auto& fn : program.functions) {
         if (!fn.id) continue;
         std::map<std::string, const AttributeValue*> attrs;
+        bool structured=false,legacy=false;
+        const auto named_parameter=[&](std::string_view name)->usize {
+            for (usize index=0;index<fn.parameters.size();++index)
+                if (identifiers.find(fn.parameters[index].name)==name) return index;
+            fail(fn.span,"unknown foreign contract parameter: "+std::string(name));
+        };
+        const auto add_attribute=[&](std::string key,const AttributeValue* value,SourceSpan span) {
+            if (!attrs.emplace(std::move(key),value).second) fail(span,"duplicate foreign state contract field");
+        };
         for (const auto& a : program.entity_attributes) {
             if (a.entity.kind != Kind::Function || a.entity.declaration.kind != fn.declaration.kind ||
                 a.entity.declaration.index != fn.declaration.index) continue;
             const auto& key = program.attribute_values.at(a.key.index());
-            if (key.kind != AttributeValue::Kind::String || !key.content.starts_with("state.")) continue;
-            if (!attrs.emplace(key.content, a.value ? &program.attribute_values.at(a.value.index()) : nullptr).second)
-                fail(a.span, "duplicate primitive contract attribute " + key.content);
+            if (key.kind != AttributeValue::Kind::String) continue;
+            if (key.content=="state") {
+                structured=true;
+                if (!a.value || program.attribute_values.at(a.value.index()).kind!=AttributeValue::Kind::Table)
+                    fail(a.span,"state attribute must be a table");
+                const auto& table=program.attribute_values.at(a.value.index());
+                for (const auto& [key_id,value_id]:table.entries) {
+                    const auto& field=program.attribute_values.at(key_id.index());
+                    const auto& value=program.attribute_values.at(value_id.index());
+                    if (field.kind!=AttributeValue::Kind::String) fail(a.span,"foreign state contract field names must be strings");
+                    if (field.content=="arguments") {
+                        if (value.kind!=AttributeValue::Kind::Table) fail(a.span,"foreign state arguments must be a table");
+                        for (const auto& [name_id,arg_id]:value.entries) {
+                            const auto& name=program.attribute_values.at(name_id.index());
+                            if (name.kind!=AttributeValue::Kind::String) fail(a.span,"foreign argument name must be a string");
+                            add_attribute("state.argument."+std::to_string(named_parameter(name.content)),&program.attribute_values.at(arg_id.index()),a.span);
+                        }
+                    } else add_attribute("state."+field.content,&value,a.span);
+                }
+            } else if (key.content.starts_with("state.")) {
+                legacy=true;add_attribute(key.content,a.value?&program.attribute_values.at(a.value.index()):nullptr,a.span);
+            }
         }
+        if (structured && legacy) fail(fn.span,"cannot mix a state table with individual state attributes");
         if (attrs.empty()) continue;
         // A trusted state contract may describe an actual foreign primitive,
         // never override the compiler's analysis of a Cinnabar body.
@@ -40,6 +69,10 @@ void Engine::register_primitives() {
             }
             usize index{};
             const auto* value = at->second;
+            if (structured) {
+                if (!value || value->kind!=AttributeValue::Kind::String) fail(fn.span,std::string("state role must name a declared parameter: ")+name);
+                index=named_parameter(value->content);attrs.erase(at);return index;
+            }
             if (!value || value->kind != AttributeValue::Kind::Number)
                 fail(fn.span, std::string("primitive parameter index must be a number: ") + name);
             auto [end,error] = std::from_chars(value->content.data(), value->content.data()+value->content.size(), index);
@@ -95,9 +128,16 @@ void Engine::register_primitives() {
             p.address_parameter=*parameter("state.destination");
             p.source_parameter=*parameter("state.source");
             p.extent_parameter=parameter("state.extent");
-            const auto overlap=string("state.overlap");
-            if (overlap!="allow" && overlap!="forbid") fail(fn.span,"copy overlap must be allow or forbid");
-            p.may_overlap=overlap=="allow";
+            if (structured) {
+                auto at=attrs.find("state.overlap");
+                if (at==attrs.end() || !at->second || at->second->kind!=AttributeValue::Kind::Boolean)
+                    fail(fn.span,"copy overlap permission must be Boolean");
+                p.may_overlap=at->second->content=="1" || at->second->content=="true";attrs.erase(at);
+            } else {
+                const auto overlap=string("state.overlap");
+                if (overlap!="allow" && overlap!="forbid") fail(fn.span,"copy overlap must be allow or forbid");
+                p.may_overlap=overlap=="allow";
+            }
             const auto dst=fn.parameters[p.address_parameter].type;
             const auto src=fn.parameters[p.source_parameter].type;
             const auto count=fn.parameters[*p.extent_parameter].type;
@@ -112,7 +152,34 @@ void Engine::register_primitives() {
         }
         p.family = string("state.family");
         if (p.family.empty()) fail(fn.span, "resource family must not be empty");
-        const auto failure = string("state.failure");
+        std::string failure="none";
+        const auto status_value=[&](const AttributeValue* value)->i64 {
+            if (!value || (value->kind!=AttributeValue::Kind::Number && value->kind!=AttributeValue::Kind::Enumeration && value->kind!=AttributeValue::Kind::Boolean))
+                fail(fn.span,"state result condition must be an actual integral or Boolean value");
+            i64 number{};const auto& content=value->content;
+            const auto [end,error]=std::from_chars(content.data(),content.data()+content.size(),number);
+            if (error!=std::errc{} || end!=content.data()+content.size()) fail(fn.span,"state result condition is not a representable integer");
+            return number;
+        };
+        if (structured) {
+            if (auto at=attrs.find("state.success");at!=attrs.end()) {
+                if (attrs.contains("state.failure")) fail(fn.span,"state contract cannot specify both success and failure values");
+                p.status_literal=status_value(at->second);p.status_exact_success=true;failure="status";attrs.erase(at);
+            } else if (auto at=attrs.find("state.failure");at!=attrs.end()) {
+                if (at->second && at->second->kind==AttributeValue::Kind::Null) failure="null";
+                else if (operation=="acquire" && status_value(at->second)==-1) failure="minus_one";
+                else {p.status_literal=status_value(at->second);p.status_exact_success=false;failure="status";}
+                attrs.erase(at);
+            }
+        } else {
+            failure=string("state.failure");
+            if (failure=="nonzero" || failure=="zero") {p.status_literal=0;p.status_exact_success=failure=="nonzero";failure="status";}
+        }
+        const auto checked_status=[&]() {
+            const auto range=numeric_type_range(fn.return_type);
+            if (fn.return_type.pointer_depth || !range.bounded() || p.status_literal<range.low || p.status_literal>range.high)
+                fail(fn.span,"foreign status contract requires a bounded integral result and representable condition");
+        };
         if (operation == "acquire") {
             p.kind = Primitive::Kind::Acquire;
             p.extent_parameter = parameter("state.extent");
@@ -167,55 +234,46 @@ void Engine::register_primitives() {
             if (failure == "none") {
                 if (builtin(fn.return_type) != K::kw_void) fail(fn.span, "infallible release must return void");
                 p.failure = Primitive::FailureKind::None;
-            } else if (failure == "nonzero") {
-                if (builtin(fn.return_type) != K::kw_i32)
-                    fail(fn.span, "conditional release requires an i32 success/error status");
-                p.failure = Primitive::FailureKind::NonZero;
-            } else fail(fn.span, "release failure must be none or nonzero");
+            } else if (failure == "status") {
+                checked_status();p.failure = Primitive::FailureKind::NonZero;
+            } else fail(fn.span, "release needs void or a declared numeric status condition");
             if (p.null_allowed && (p.failure!=Primitive::FailureKind::None || p.extent_parameter))
                 fail(fn.span,"null no-op release requires an infallible base-address release");
-        } else if (operation=="spawn" || operation=="join" || operation=="spawn_handle" || operation=="join_handle" || operation=="close_thread_handle") {
-            p.kind=(operation=="spawn" || operation=="spawn_handle")?Primitive::Kind::Spawn:
-                (operation=="join" || operation=="join_handle")?Primitive::Kind::Join:Primitive::Kind::ThreadClose;
-            const bool spawn=p.kind==Primitive::Kind::Spawn, close=p.kind==Primitive::Kind::ThreadClose;
-            p.thread_pointer_handle=operation=="spawn_handle" || operation=="join_handle" || close;
-            if (!(spawn && p.thread_pointer_handle)) p.address_parameter=*parameter("state.handle");
+        } else if (operation=="spawn" || operation=="join") {
+            p.kind=operation=="spawn"?Primitive::Kind::Spawn:Primitive::Kind::Join;
+            const bool spawn=p.kind==Primitive::Kind::Spawn;
+            const auto handle=parameter("state.handle",!spawn);
+            if (handle) p.address_parameter=*handle;
             if (spawn) {
                 p.source_parameter=*parameter("state.entry");
                 p.context_parameter=*parameter("state.context");
                 const auto entry=fn.parameters[p.source_parameter].type;
                 const auto context=fn.parameters[p.context_parameter].type;
-                auto context_value=context;context_value.remove_pointers();
                 const auto* signature=program.find(entry.class_type);
                 if (entry.pointer_depth!=1 || !signature || !signature->function_signature ||
                     signature->signature_types.size()!=2 || signature->signature_types[1]!=context ||
-                    p.source_parameter==p.context_parameter || context.pointer_depth!=1 || !context.mutable_pointee() || builtin(context_value)!=K::kw_void)
-                    fail(fn.span,"thread spawn requires a known native callback and mutable void context");
+                    p.source_parameter==p.context_parameter || !context.pointer_depth)
+                    fail(fn.span,"thread spawn requires a callback with a matching context parameter");
+                p.thread_pointer_handle=!handle;
                 if (p.thread_pointer_handle) {
-                    auto result=fn.return_type;result.remove_pointers();
-                    if (failure!="null" || fn.parameters.size()!=6 || fn.return_type.pointer_depth!=1 || builtin(result)!=K::kw_void ||
-                        signature->function_abi!="\"system\"" || builtin(signature->signature_types[0])!=K::kw_u32)
-                        fail(fn.span,"pointer-handle thread spawn requires nullable native handle and system u32 callback");
+                    if (failure!="null" || !fn.return_type.pointer_depth)
+                        fail(fn.span,"returned thread handle requires a pointer result with null failure");
                 } else {
-                    const auto handle=fn.parameters[p.address_parameter].type;auto handle_value=handle;handle_value.remove_pointers();
-                    if (failure!="nonzero" || fn.parameters.size()!=4 || builtin(fn.return_type)!=K::kw_i32 ||
-                        handle.pointer_depth!=1 || !handle.mutable_pointee() || builtin(handle_value)!=K::kw_usize ||
-                        p.address_parameter==p.source_parameter || p.address_parameter==p.context_parameter ||
-                        signature->function_abi!="\"C\"" || signature->signature_types[0]!=context)
-                        fail(fn.span,"integer-handle thread spawn requires writable usize output and C callback");
+                    const auto output=fn.parameters[*handle].type;
+                    auto value=output;if (value.pointer_depth) value.remove_pointers();
+                    if (failure!="status" || output.pointer_depth!=1 || !output.mutable_pointee() ||
+                        !scalar(value) || !numeric_type_range(value).low_known || *handle==p.source_parameter || *handle==p.context_parameter)
+                        fail(fn.span,"output thread handle requires writable integral output and status condition");
+                    checked_status();
                 }
             } else {
-                auto handle=fn.parameters[p.address_parameter].type;
-                if (p.thread_pointer_handle) {
-                    auto value=handle;value.remove_pointers();
-                    if (handle.pointer_depth!=1 || builtin(value)!=K::kw_void ||
-                        (close?(failure!="zero" || builtin(fn.return_type)!=K::kw_i32 || fn.parameters.size()!=1):
-                            (failure!="nonzero" || builtin(fn.return_type)!=K::kw_u32 || fn.parameters.size()!=2)))
-                        fail(fn.span,"pointer-handle join/close signature does not match the thread contract");
-                } else if (failure!="nonzero" || builtin(fn.return_type)!=K::kw_i32 || fn.parameters.size()!=2 || handle.pointer_depth || builtin(handle)!=K::kw_usize)
-                    fail(fn.span,"thread join requires a usize handle and nonzero error status");
+                const auto type=fn.parameters[*handle].type;
+                p.thread_pointer_handle=type.pointer_depth!=0;
+                if (failure!="status" || (!p.thread_pointer_handle && (!scalar(type) || !numeric_type_range(type).low_known)))
+                    fail(fn.span,"thread join requires a handle and status condition");
+                checked_status();
             }
-            p.failure=Primitive::FailureKind::NonZero;
+            p.failure=p.thread_pointer_handle && spawn?Primitive::FailureKind::Null:Primitive::FailureKind::NonZero;
         } else fail(fn.span, "unknown state primitive operation");
         if (p.extent_parameter) {
             auto type = fn.parameters[*p.extent_parameter].type;
@@ -235,7 +293,8 @@ void Engine::register_primitives() {
             Primitive::ArgumentCondition condition{.index=index};
             if (at->second->kind==AttributeValue::Kind::Null && fn.parameters[index].type.pointer_depth)
                 condition.null=true;
-            else if (at->second->kind==AttributeValue::Kind::Number && !fn.parameters[index].type.pointer_depth) {
+            else if ((at->second->kind==AttributeValue::Kind::Number || at->second->kind==AttributeValue::Kind::Enumeration ||
+                      at->second->kind==AttributeValue::Kind::Boolean) && !fn.parameters[index].type.pointer_depth) {
                 const auto& value=at->second->content;
                 const auto [last,ec]=std::from_chars(value.data(),value.data()+value.size(),condition.number);
                 if (ec!=std::errc{} || last!=value.data()+value.size()) fail(fn.span,"fixed primitive argument must be a representable integer");
@@ -243,11 +302,11 @@ void Engine::register_primitives() {
             p.conditions.push_back(condition);
             at=attrs.erase(at);
         }
-        if (p.kind==Primitive::Kind::Spawn || p.kind==Primitive::Kind::Join || p.kind==Primitive::Kind::ThreadClose) {
+        if (p.kind==Primitive::Kind::Spawn || p.kind==Primitive::Kind::Join) {
             const bool spawn=p.kind==Primitive::Kind::Spawn;
             for (usize index=0;index<fn.parameters.size();++index) {
                 if ((!(spawn && p.thread_pointer_handle) && index==p.address_parameter) || (spawn && (index==p.source_parameter || index==p.context_parameter))) continue;
-                if (std::none_of(p.conditions.begin(),p.conditions.end(),[&](const auto& c){return c.index==index && (p.thread_pointer_handle || c.null);}))
+                if (std::none_of(p.conditions.begin(),p.conditions.end(),[&](const auto& c){return c.index==index;}))
                     fail(fn.span,"unmodeled native thread arguments must be fixed by contract");
             }
         }
@@ -323,29 +382,23 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
         }
         // Do not silently specialize a foreign call whose flags or other
         // externally significant inputs have not been established.
-        if (!proved) fail(span,"trusted "+p.family+" primitive requires argument "+
-            std::to_string(condition.index+1)+" to be "+(condition.null?"null":std::to_string(condition.number)));
+        if (!proved) fail(span,"call to '"+std::string(identifiers.find(fn.name))+"' requires parameter '"+
+            std::string(identifiers.find(fn.parameters[condition.index].name))+"' to be "+(condition.null?"nullptr":std::to_string(condition.number)));
     }
-    if (p.kind==Primitive::Kind::Spawn || p.kind==Primitive::Kind::Join || p.kind==Primitive::Kind::ThreadClose) {
-        std::vector<Outcome> outcomes;
-        const auto status=[&](State path,i64 low,i64 high) {
-            Value result;result.type=fn.return_type;result.range={low,high};
-            result=path.remember(std::move(result));
-            outcomes.push_back({std::move(path),std::move(result)});
+    const auto statuses=[&](std::vector<Outcome>& outcomes,State path,bool success) {
+        const auto domain=numeric_type_range(fn.return_type);
+        const auto append=[&](State next,Interval range) {
+            Value result;result.type=fn.return_type;result.range=range;result=next.remember(std::move(result));
+            outcomes.push_back({std::move(next),std::move(result)});
         };
-        if (p.kind==Primitive::Kind::ThreadClose) {
-            const auto& handle=args.at(p.address_parameter);
-            if (handle.address.kind!=AddressKind::Region || !handle.address.offset.exact() || handle.address.offset.low!=0 || handle.address.offset_symbol)
-                fail(span,"thread close requires a live native thread handle identity");
-            const auto& region=state.regions.at(handle.address.region);
-            if (region.kind!=RegionKind::Resource || region.family!=p.family || region.alive!=Liveness::Live)
-                fail(span,"thread close requires a live native thread handle identity");
-            status(state,0,0);
-            invalidate(state,handle.address.region,span);
-            status(state,1,std::numeric_limits<i32>::max());
-            status(std::move(state),std::numeric_limits<i32>::min(),-1);
-            return outcomes;
+        if (success==p.status_exact_success) append(std::move(path),Interval::constant(p.status_literal));
+        else {
+            if (domain.low<p.status_literal) append(path,{domain.low,p.status_literal-1});
+            if (p.status_literal<domain.high) append(std::move(path),{p.status_literal+1,domain.high});
         }
+    };
+    if (p.kind==Primitive::Kind::Spawn || p.kind==Primitive::Kind::Join) {
+        std::vector<Outcome> outcomes;
         if (p.kind==Primitive::Kind::Join) {
             const auto child=state.active_child;
             if (!child || p.family!=child->family || args.at(p.address_parameter).symbol!=child->handle_symbol)
@@ -355,11 +408,10 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
                 if (!child->handle_region || handle.address.kind!=AddressKind::Region || handle.address.region!=child->handle_region ||
                     state.regions.at(child->handle_region).alive!=Liveness::Live)
                     fail(span,"join requires a live native thread handle");
-                status(state,1,std::numeric_limits<u32>::max());
+                statuses(outcomes,state,false);
             } else {
                 if (child->handle_region) fail(span,"thread handle ABI does not match the join contract");
-                status(state,1,std::numeric_limits<i32>::max());
-                status(state,std::numeric_limits<i32>::min(),-1);
+                statuses(outcomes,state,false);
             }
             state.active_child.reset();
             if (child->writes) {
@@ -368,7 +420,7 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
                 state.regions.at(child->context)=std::move(after);
             }
             state.effects.push_back("successful join publishes the child's checked state");
-            status(std::move(state),0,0);
+            statuses(outcomes,std::move(state),true);
             return outcomes;
         }
         if (state.active_child) fail(span,"only one active child is supported by this thread proof slice");
@@ -392,8 +444,9 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
         if (handle_id && context_id==handle_id) fail(span,"thread handle storage must be distinct from child context");
         if (handle_id) access(state,handle_address,handle_type,true,span);
         const auto* entry=program.find(args.at(p.source_parameter).function);
-        if (!entry || entry->external || entry->inline_imported || entry->function_abi!=(p.thread_pointer_handle?"\"system\"":"\"C\"") || entry->parameters.size()!=1 ||
-            entry->parameters[0].type!=context.type || (p.thread_pointer_handle?builtin(entry->return_type)!=K::kw_u32:entry->return_type!=context.type))
+        const auto* signature=program.find(fn.parameters[p.source_parameter].type.class_type);
+        if (!entry || entry->external || entry->inline_imported || !signature || entry->function_abi!=signature->function_abi || entry->parameters.size()!=1 ||
+            entry->parameters[0].type!=context.type || entry->return_type!=signature->signature_types[0])
             fail(span,"thread spawn requires a known native callback with available matching body");
         // Failed creation provides no usable handle. Model its output as
         // uninitialized instead of assuming preservation of the old value.
@@ -411,8 +464,7 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
         } else {
             failed.regions.at(handle_id).cells.clear();failed.regions.at(handle_id).symbolic_cells.clear();
             failed.regions.at(handle_id).initialized_all=false;
-            status(failed,1,std::numeric_limits<i32>::max());
-            status(std::move(failed),std::numeric_limits<i32>::min(),-1);
+            statuses(outcomes,std::move(failed),false);
             handle=state.remember(handle);store(state,handle_address,handle,handle_type,span);
         }
         auto child_state=state;
@@ -422,7 +474,8 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
         auto children=call(*entry,std::move(child_state),{context},caller_frame,span);
         if (children.empty()) fail(span,"child has no established returning path");
         for (auto& child:children) {
-            if (child.terminated || (!p.thread_pointer_handle && child.result.address.kind!=AddressKind::Null))
+            if (child.terminated || (entry->return_type.pointer_depth && child.result.address.kind!=AddressKind::Null) ||
+                (!entry->return_type.pointer_depth && !scalar(entry->return_type) && builtin(entry->return_type)!=K::kw_void))
                 fail(span,"initial thread proof requires a normally returning callback with supported result");
             auto parent=state;
             parent.next_id=child.state.next_id;
@@ -444,7 +497,7 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
             parent.active_child=std::move(effect);
             parent.effects.push_back("start checked child; overlapping conflicting accesses require join");
             if (p.thread_pointer_handle) outcomes.push_back({std::move(parent),handle});
-            else status(std::move(parent),0,0);
+            else statuses(outcomes,std::move(parent),true);
         }
         return outcomes;
     }
@@ -731,20 +784,9 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
     state.requirements = released.requirements;
     state.requirement_origins = released.requirement_origins;
     state.assumptions.push_back(p.family + " release failed");
-    Value failed; failed.type = fn.return_type;
-    // The trusted nonzero contract does not promise one specific error code.
-    // Two disjoint intervals encode negative and positive nonzero outcomes.
     std::vector<Outcome> outcomes;
-    auto positive = state;
-    failed.range = {1,std::numeric_limits<i32>::max()};
-    auto good = positive.remember(failed);
-    outcomes.push_back({std::move(positive),good});
-    failed.range = {std::numeric_limits<i32>::min(),-1};
-    auto bad = state.remember(failed);
-    outcomes.push_back({std::move(state),bad});
-    Value success; success.type = fn.return_type; success.range = Interval::constant(0);
-    success = released.remember(success);
-    outcomes.push_back({std::move(released),success});
+    statuses(outcomes,std::move(state),false);
+    statuses(outcomes,std::move(released),true);
     return outcomes;
 }
 

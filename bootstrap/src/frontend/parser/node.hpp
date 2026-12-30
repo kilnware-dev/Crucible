@@ -135,6 +135,8 @@ enum class syntax_kind : u08 {
     qualified_conversion_operator,
     implicit_function,
     meta_inline_function,
+    attribute_table,
+    attribute_table_entry,
 };
 
 struct syntax_node {

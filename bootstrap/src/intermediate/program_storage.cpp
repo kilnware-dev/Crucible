@@ -175,12 +175,28 @@ core::Result<void> ast_lowerer::validate_attributes() {
         if (referenced) constant_references[*referenced] = reference;
         return reference;
     };
+    const auto evaluate_table=[&](auto&& self,const std::vector<frontend::ast::AttributeOccurrence::TableEntry>& entries,
+        const frontend::ast::AttributeOccurrence& occurrence)->core::Result<AttributeValue::ID> {
+        AttributeValue table;table.kind=Kind::Table;
+        for (const auto& entry:entries) {
+            auto key=evaluate(entry.key,occurrence,true);if (!key) return std::unexpected(key.error());
+            for (const auto& [prior,_]:table.entries) if (attribute_keys_equal(program.attribute_values.at(prior.index()),program.attribute_values.at(key->index())))
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError,entry.key.span,"duplicate attribute table key"});
+            auto value=entry.table?self(self,*entry.table,occurrence):evaluate(entry.value,occurrence,false);
+            if (!value) return std::unexpected(value.error());
+            table.entries.emplace_back(*key,*value);
+        }
+        if (program.attribute_values.size()>=std::numeric_limits<u32>::max())
+            return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature,occurrence.span,"attribute value capacity exceeded"});
+        program.attribute_values.push_back(std::move(table));
+        return AttributeValue::ID{static_cast<u32>(program.attribute_values.size())};
+    };
     for (const auto& occurrence : context.attributes) {
         auto key = evaluate(occurrence.key, occurrence, true);
         if (!key) return std::unexpected(key.error());
         AttributeValue::ID value;
-        if (occurrence.value.kind) {
-            auto evaluated = evaluate(occurrence.value, occurrence, false);
+        if (occurrence.table || occurrence.value.kind) {
+            auto evaluated = occurrence.table?evaluate_table(evaluate_table,*occurrence.table,occurrence):evaluate(occurrence.value, occurrence, false);
             if (!evaluated) return std::unexpected(evaluated.error());
             value = *evaluated;
         }

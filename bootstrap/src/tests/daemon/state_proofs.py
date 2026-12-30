@@ -341,7 +341,7 @@ expected={
     "heap_double_free":"live resource",
     "mmap_dangling":"invalid region",
     "mmap_wrong_length":"entire original mapped region",
-    "mmap_wrong_flags":"primitive requires argument 4",
+    "mmap_wrong_flags":"requires parameter 'flags' to be 34",
     "mmap_wrong_family":"release requires heap provenance",
     "mmap_unhandled_release":"owned resource unreleased",
     "alias_same":"invalidated lifetime",

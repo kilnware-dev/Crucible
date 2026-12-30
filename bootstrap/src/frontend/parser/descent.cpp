@@ -117,6 +117,19 @@ class descent {
     }
     ID make(Rule rule, std::initializer_list<ID> children) { return make(rule, std::span<const ID>(children.begin(), children.size())); }
 
+    ID attribute_table() {
+        nesting limit(*this);
+        std::vector<ID> entries{take(K::punc_lbrace)};
+        while (peek()!=K::punc_rbrace) {
+            auto key=expression();auto colon=take(K::punc_colon);
+            auto value=peek()==K::punc_lbrace?attribute_table():expression();
+            entries.push_back(make(L::attribute_table_entry,{key,colon,value}));
+            if (peek()!=K::punc_comma) break;
+            skip_comma();
+        }
+        entries.push_back(take(K::punc_rbrace));
+        return make(L::attribute_table,entries);
+    }
     std::vector<ID> attribute_prefix() {
         std::vector<ID> attributes;
         while (peek() == K::punc_hash) {
@@ -126,7 +139,7 @@ class descent {
             auto key = expression();
             if (peek() == K::punc_colon) {
                 auto separator = take(K::punc_colon);
-                auto value = expression();
+                auto value = peek()==K::punc_lbrace?attribute_table():expression();
                 auto close = take(K::punc_rbracket);
                 attributes.push_back(make(L::attribute, {hash, open, key, separator, value, close}));
             } else {
