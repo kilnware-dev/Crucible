@@ -120,6 +120,7 @@ namespace frontend {
         // to select source dependencies. These names do not introduce runtime
         // class layouts or storage.
         bool has_target_type(std::string_view name) const { return defines.contains(std::string(name)); }
+        const GlobalDefines& target_defines() const { return defines; }
         bool has_interface_generator(const std::filesystem::path& path) const {
             return interface_generators.contains(path.extension().string());
         }
