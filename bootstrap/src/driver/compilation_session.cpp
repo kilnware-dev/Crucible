@@ -548,7 +548,10 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         std::set<usize> preserving_tests;
         std::vector<intermediate::proof::HarnessBoundary> harness_boundaries;
         intermediate::proof::TestDiagnosticProjection test_diagnostics;
-        if (native_test_target && !native_tests.empty()) {
+        // Even an empty test registry can have a declaration of the
+        // private reporter. Native generation still binds it, so verify
+        // the same binding and reject calls outside actual lifecycle steps.
+        if (native_test_target) {
             auto installed = install_test_entry(*program, {}, native_tests, sources, interner, false, library_test_entry, false, true, &harness_boundaries, &test_diagnostics);
             if (!installed) { diagnostics.errors.push_back(installed.error()); return finish(CompilationStatus::diagnostics_error); }
             test_entry = program->functions.back().id;
