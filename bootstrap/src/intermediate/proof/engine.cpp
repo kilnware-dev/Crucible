@@ -90,23 +90,56 @@ void Engine::point(const Function& fn, const State& state, const Frame& frame, c
         {"assumptions",state.assumptions},{"requirements",state.requirements}});
 }
 
-Value Engine::symbolic_parameter(State& state, const Function::Parameter& parameter, usize index) {
-    Value value;
-    value.type = parameter.type;
-    if (parameter.type.pointer_depth) {
-        const auto id = state.fresh();
-        Region region;
-        region.kind = RegionKind::Parameter;
-        region.parameter = index;
+Value Engine::symbolic_input(State& state,Type type,usize index,std::string path,SourceSpan span) {
+    budget(span);
+    Value value;value.type=type;
+    if (type.pointer_depth) {
+        const auto id=state.fresh();
+        Region region;region.kind=RegionKind::Parameter;region.parameter=index;region.parameter_path=std::move(path);
+        // A declared pointer type describes the required object, not proof
+        // that any live storage or initialized member actually exists.
+        if (type.pointer_depth==1) {
+            auto designated=type;designated.remove_pointers();designated.reference_access=0;
+            if (record(designated)) region.object_type=designated;
+        }
+        region.read_only=type.reference_access==1;
         state.regions.emplace(id,std::move(region));
-        value.address = {AddressKind::Region,id,{0,0}};
+        value.address={AddressKind::Region,id,{0,0}};
+    } else if (record(type)) {
+        const auto* cls=program.find(type.class_type);
+        value.record_elements=std::make_shared<std::map<usize,Value>>();
+        for (usize slot=0;slot<cls->fields.size();++slot) {
+            const auto& field=cls->fields[slot];
+            value.record_elements->emplace(slot,symbolic_input(state,field.type,index,
+                path+"."+std::string(identifiers.find(field.name)),span));
+        }
+    } else if (const auto* cls=program.find(type.class_type);cls && cls->array_element.class_type && cls->array_count<=4096) {
+        // A value argument has already read its elements. This does not
+        // establish any lifetime for pointers contained in those elements.
+        if (scalar(cls->array_element)) {
+            const auto width=size(cls->array_element);
+            if (!width) fail(span,"array parameter has no proved element representation");
+            value.array_initialized=true;
+            value.array_elements=std::make_shared<std::map<i64,Value>>();
+            for (usize element=0;element<cls->array_count;++element)
+                value.array_elements->emplace(static_cast<i64>(element)* *width,
+                    symbolic_input(state,cls->array_element,index,path+"["+std::to_string(element)+"]",span));
+        } else if (structured_array(type)) {
+            value.record_elements=std::make_shared<std::map<usize,Value>>();
+            for (usize element=0;element<cls->array_count;++element)
+                value.record_elements->emplace(element,symbolic_input(state,cls->array_element,index,
+                    path+"["+std::to_string(element)+"]",span));
+        } else fail(span,"array parameter requires a supported element state");
     } else {
-        value.range = numeric_type_range(parameter.type);
-        if (!scalar(parameter.type))
-            fail(parameter.span,"aggregate or tagged-union parameter needs a refined input model");
+        value.range=numeric_type_range(type);
+        if (!scalar(type)) fail(span,"aggregate or tagged-union parameter needs a refined input model");
     }
-    value=state.remember(value);
-    if (!parameter.type.pointer_depth) state.parameter_symbols.emplace(value.symbol,index);
+    return state.remember(std::move(value));
+}
+
+Value Engine::symbolic_parameter(State& state,const Function::Parameter& parameter,usize index) {
+    auto value=symbolic_input(state,parameter.type,index,"",parameter.span);
+    if (!parameter.type.pointer_depth && scalar(parameter.type)) state.parameter_symbols.emplace(value.symbol,index);
     return value;
 }
 
@@ -483,6 +516,16 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
         consumed.emplace_back(address.region,region.owner_frame);
         reown(reown,state,address.region,frame.id);
     }
+    // The implicit class receiver is an address in the ABI, but a
+    // designated object in the source language. Even an empty method needs
+    // that lifetime; its body need not happen to access a member.
+    if (!args.empty() && identifiers.find(fn.parameters.front().name)=="this") {
+        auto type=fn.parameters.front().type;
+        if (type.pointer_depth==1) {
+            type.remove_pointers();type.reference_access=0;
+            if (record(type)) access(state,args.front(),type,!fn.readonly_receiver,call_span);
+        }
+    }
     // References require live storage even before their first use.
     for (usize index = 0; index < args.size(); ++index) {
         if (!fn.parameters[index].type.reference_access) continue;
@@ -797,7 +840,11 @@ std::vector<Outcome> Engine::run_program(const Function& entry,State state,const
         auto result=std::move(pending.back());pending.pop_back();
         const auto exit=result.exit_span.file?result.exit_span:entry.span;
         budget(exit);
-        if (result.terminated) {completed.push_back(std::move(result));continue;}
+        if (result.terminated && !result.state.normal_termination) {completed.push_back(std::move(result));continue;}
+        // The native exit operation does not return to its caller, but it
+        // does run the existing program cleanup sequence. Do not forgive
+        // leaked backing storage just because the call was non-returning.
+        result.terminated=false;
         if (result.state.active_child) fail(exit,"normal program exit leaves an unjoined child thread");
         if (!result.state.global_cleanup.empty()) {
             const auto cleanup=result.state.global_cleanup.back();
@@ -813,7 +860,7 @@ std::vector<Outcome> Engine::run_program(const Function& entry,State state,const
             continue;
         }
         for (const auto& [id,region]:result.state.regions) {
-            if (region.declared_bytes || !region.objects.empty())
+            if (region.declared_bytes || !region.objects.empty() || (region.placement_object && region.alive==Liveness::Live))
                 undestroyed(exit,result.state,id,"normal program boundary leaves a construction obligation outstanding");
             if (region.kind==RegionKind::Resource && region.alive==Liveness::Live)
                 fail(exit,"normal program boundary leaves an owned resource unreleased");
@@ -878,7 +925,12 @@ Verification Engine::run() {
         try {
             State state;
             std::vector<Value> arguments;
-            for (usize i=0;i<fn.parameters.size();++i) arguments.push_back(symbolic_parameter(state,fn.parameters[i],i));
+            for (usize i=0;i<fn.parameters.size();++i) {
+                arguments.push_back(symbolic_parameter(state,fn.parameters[i],i));
+                if (i==0 && fn.readonly_receiver && identifiers.find(fn.parameters[i].name)=="this" &&
+                    arguments.back().address.kind==AddressKind::Region)
+                    state.regions.at(arguments.back().address.region).read_only=true;
+            }
             // An unannotated externally callable root cannot silently acquire
             // a new precondition. Native consumers cannot be checked here.
             const bool inferred_byte=byte_wrapper(fn);

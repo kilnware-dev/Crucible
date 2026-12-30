@@ -1,4 +1,5 @@
 #include "intermediate/proof/engine.hpp"
+#include "intermediate/proof/numeric.hpp"
 
 #include <charconv>
 #include "core/intrinsic.hpp"
@@ -84,8 +85,19 @@ void Engine::register_primitives() {
         Primitive p;
         const auto operation = string("state.operation");
         if (operation=="terminate") {
-            if (builtin(fn.return_type)!=K::kw_void || !fn.parameters.empty() || !attrs.empty())
-                fail(fn.span,"termination contract requires an external fn() with void result and no other attributes");
+            const auto cleanup=string("state.cleanup",false);
+            if (!cleanup.empty() && cleanup!="program")
+                fail(fn.span,"termination cleanup must be program");
+            p.program_cleanup=cleanup=="program";
+            const auto status=parameter("state.status",false);
+            if (status) {
+                const auto type=fn.parameters[*status].type;
+                if (type.pointer_depth || type.reference_access || !integer_width(builtin(type),program.target_layout.pointer_size))
+                    fail(fn.span,"termination status must be an integral value");
+            }
+            if (builtin(fn.return_type)!=K::kw_void || fn.return_type.pointer_depth ||
+                fn.parameters.size()!=(status?1:0) || !attrs.empty())
+                fail(fn.span,"termination contract requires a void result and at most one integral status parameter");
             p.kind=Primitive::Kind::Terminate;
             primitives.emplace(fn.id.index(),std::move(p));
             continue;
@@ -408,8 +420,23 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
 std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive& p,State state,const std::vector<Value>& args,
     Id caller_frame,SourceSpan span) {
     if (p.kind==Primitive::Kind::Terminate) {
-        state.active_child.reset(); // the process, including its child, ceases execution
-        state.effects.push_back("explicit process termination");
+        if (p.program_cleanup) {
+            // A normal process exit runs registered program cleanup, but
+            // does not unwind automatic objects in the active call stack.
+            if (state.normal_termination) fail(span,"program cleanup cannot recursively request normal termination");
+            if (state.active_child) fail(span,"normal process exit leaves an unjoined child thread");
+            if (!state.pending_relinquish.empty()) fail(span,"normal process exit leaves an incomplete lifetime transfer");
+            for (const auto& [id,region]:state.regions) if (region.owner_frame && region.alive==Liveness::Live &&
+                ((region.kind==RegionKind::Stack && region.placement_object) ||
+                 (region.failure_storage && !region.failure_released)))
+                undestroyed(span,state,id,"normal process exit leaves an automatic construction obligation outstanding");
+            state.normal_termination=true;
+            state.effects.push_back("normal process termination with program cleanup, without local unwinding");
+        } else {
+            state.normal_termination=false;
+            state.active_child.reset(); // abnormal termination ends the entire process
+            state.effects.push_back("explicit process termination");
+        }
         return {{std::move(state),{},true}};
     }
     for (const auto& condition:p.conditions) {

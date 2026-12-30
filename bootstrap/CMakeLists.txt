@@ -347,6 +347,12 @@ if(BUILD_TESTING)
     add_test(NAME daemon_cbi_byte_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/cbi_byte_proofs.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_cbi_byte_proofs PROPERTIES LABELS integration TIMEOUT 120)
+    add_test(NAME daemon_process_exit_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/process_exit_proofs.py" $<TARGET_FILE:Crucible>)
+    set_tests_properties(daemon_process_exit_proofs PROPERTIES LABELS integration TIMEOUT 120)
+    add_test(NAME daemon_record_input_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/record_input_proofs.py" $<TARGET_FILE:Crucible>)
+    set_tests_properties(daemon_record_input_proofs PROPERTIES LABELS integration TIMEOUT 120)
     add_test(NAME daemon_terminal COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/terminal.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_terminal PROPERTIES LABELS integration TIMEOUT 150)
