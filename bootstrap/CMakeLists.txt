@@ -466,6 +466,9 @@ if(BUILD_TESTING)
     add_test(NAME test_diagnostic_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/libraries/test_diagnostic_proofs.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(test_diagnostic_proofs PROPERTIES LABELS integration TIMEOUT 180)
+    add_test(NAME source_provider_cbi COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/libraries/source_provider_cbi.py" $<TARGET_FILE:Crucible>)
+    set_tests_properties(source_provider_cbi PROPERTIES LABELS integration TIMEOUT 180)
     add_test(NAME library_global_state COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/libraries/global_state.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(library_global_state PROPERTIES LABELS integration TIMEOUT 300)
