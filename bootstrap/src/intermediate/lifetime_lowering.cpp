@@ -453,6 +453,12 @@ core::Result<void> ast_lowerer::result_lifetime(FunctionBuild& build, Type type,
             if (operation == ResultLifetimeOperation::Destroy) {
                 auto destroyed = destroy_object(build, payload, payload_source, span);
                 if (!destroyed) return destroyed;
+                // The active alternative is a subobject of the sum, not an
+                // ordinary field of its opaque representation. End that
+                // payload after its destructor and constituent cleanup.
+                if (program.state_proofs) build.function.lifetime_ends.push_back({
+                    build.current_block, build.function.blocks.at(build.current_block.index()).instructions.size(),
+                    source, span, Function::LifetimeEnd::Kind::DestroyMember, index + 1});
             } else {
                 const auto payload_destination = field_address(destination, payload, index + 1);
                 if (operation == ResultLifetimeOperation::Move) {

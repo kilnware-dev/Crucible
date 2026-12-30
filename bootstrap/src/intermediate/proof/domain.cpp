@@ -134,9 +134,24 @@ Value Engine::array_element_address(State& state,const Value& pointer,Type array
     return state.remember(std::move(result));
 }
 Value Engine::resolve_designation(const State& state,const Value& pointer,Type type) const {
-    if (!record(type) || pointer.address.kind!=AddressKind::Region || pointer.address.sum_member ||
-        pointer.address.offset_symbol || !pointer.address.offset.exact()) return pointer;
+    if (pointer.address.kind!=AddressKind::Region || pointer.address.offset_symbol ||
+        !pointer.address.offset.exact()) return pointer;
     const auto& region=state.regions.at(pointer.address.region);
+    if (pointer.address.sum_member) {
+        const auto slot=*pointer.address.sum_member;
+        if (!slot || pointer.address.offset.low!=0 || region.alive!=Liveness::Live ||
+            region.sum_generation!=pointer.address.sum_generation || !region.cells.contains(0)) return pointer;
+        const auto& sum=region.cells.at(0).value;
+        const auto found=region.fields.find(slot);
+        if (!sum.alternative || *sum.alternative+1!=slot || !sum.payload ||
+            !same_object_type(sum.payload->type,type) || found==region.fields.end()) return pointer;
+        const auto& object=state.regions.at(found->second);
+        if (object.parent!=pointer.address.region || !same_object_type(object.object_type,type)) return pointer;
+        // A materialized payload has one physical identity. A dead child
+        // stays dead; access must never fall back to the old value snapshot.
+        auto resolved=pointer;resolved.address={AddressKind::Region,found->second,{0,0}};return resolved;
+    }
+    if (!record(type)) return pointer;
     // Only storage-based designations may bind to the current overlay. An
     // old object identity, even after a cast, never acquires new provenance.
     if (region.backing || region.alive!=Liveness::Live) return pointer;
@@ -149,10 +164,34 @@ Value Engine::resolve_designation(const State& state,const Value& pointer,Type t
 }
 
 Value Engine::field_address(State& state,const Value& designation,Type parent_type,usize slot,SourceSpan span) {
-    const auto pointer=resolve_designation(state,designation,parent_type);
-    if (pointer.address.sum_member)
-        fail(span,"nested payload fields require their own checked object identity");
+    auto pointer=resolve_designation(state,designation,parent_type);
     access(state,pointer,parent_type,false,span);
+    if (pointer.address.sum_member) {
+        // Field-wise observation of a class alternative establishes its
+        // concrete subobject identity once, shared by every member alias.
+        auto& parent=state.regions.at(pointer.address.region);
+        const auto alternative=*pointer.address.sum_member;
+        const auto width=size(parent_type);
+        if (!alternative || !record(parent_type) || !width || parent.fields.contains(alternative) ||
+            !parent.cells.at(0).value.payload)
+            fail(span,"nested payload fields require their own checked object identity");
+        const auto value=*parent.cells.at(0).value.payload;
+        const auto id=state.fresh();
+        Region object;object.kind=RegionKind::Stack;object.alive=Liveness::Live;object.nullness=Nullness::NonNull;
+        object.parent=pointer.address.region;object.owner_frame=parent.owner_frame;object.object_type=parent_type;
+        object.extent=Interval::constant(*width);object.alignment=native_alignment(parent_type);
+        state.regions.emplace(id,std::move(object));
+        parent.fields.emplace(alternative,id);
+        pointer.address={AddressKind::Region,id,{0,0}};
+        store(state,pointer,value,parent_type,span);
+        state.regions.at(id).read_only=parent.read_only;
+        // Newly established semantic field regions inherit read-only status.
+        const auto inherit=[&](auto&& self,Id child)->void {
+            auto& field=state.regions.at(child);field.read_only=parent.read_only;
+            for (const auto& [slot,nested]:field.fields) self(self,nested);
+        };
+        inherit(inherit,id);
+    }
     const auto* cls=program.find(parent_type.class_type);
     if (!record(parent_type) || !cls || slot>=cls->fields.size()) fail(span,"field index is not part of this class");
     auto& parent=state.regions.at(pointer.address.region);
@@ -474,6 +513,8 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
             Value tag;tag.type=type;tag.range=Interval::constant(static_cast<i64>(*sum.alternative));
             return state.remember(std::move(tag));
         }
+        auto child=resolve_designation(state,pointer,type);
+        if (!child.address.sum_member) return load(state,child,type,span);
         return *sum.payload;
     }
     const auto* cls=program.find(type.class_type);
@@ -482,7 +523,16 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
         const auto& region=state.regions.at(pointer.address.region);
         if (!region.cells.contains(0) || !region.cells.at(0).value.alternative)
             fail(span,"tagged result has no live initialized alternative");
-        return region.cells.at(0).value;
+        auto sum=region.cells.at(0).value;
+        if (auto at=region.fields.find(*sum.alternative+1);at!=region.fields.end()) {
+            if (!sum.payload) fail(span,"materialized alternative has no payload value");
+            Value child;child.type=sum.payload->type;++child.type.pointer_depth;
+            child.address={AddressKind::Region,at->second,{0,0}};
+            auto payload=load(state,child,sum.payload->type,span);
+            sum.payload=std::make_shared<Value>(std::move(payload));
+            return state.remember(std::move(sum));
+        }
+        return sum;
     }
     if (structured_array(type)) {
         if (pointer.address.kind!=AddressKind::Region || pointer.address.offset_symbol || pointer.address.sum_member ||
@@ -613,6 +663,8 @@ void Engine::store(State& state, const Value& pointer, const Value& value, Type 
     if (pointer.address.sum_member) {
         access(state,pointer,type,true,span);
         if (!same_object_type(value.type,type)) fail(span,"store requires the active tagged-union payload type");
+        auto child=resolve_designation(state,pointer,type);
+        if (!child.address.sum_member) { store(state,child,value,type,span);return; }
         auto& sum=state.regions.at(pointer.address.region).cells.at(0).value;
         sum.payload=std::make_shared<Value>(value);
         return;
