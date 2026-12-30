@@ -103,6 +103,10 @@ struct Region {
 
 struct State {
     std::map<Id, Region> regions;
+    std::map<usize,Id> global_slots;
+    struct GlobalCleanup { Function::ID function; usize slot{}; SourceSpan span; };
+    std::vector<GlobalCleanup> global_cleanup;
+    bool running_program{};
     std::map<Id, Value> symbols;
     std::map<Id, Interval> intervals;
     std::vector<std::string> assumptions;

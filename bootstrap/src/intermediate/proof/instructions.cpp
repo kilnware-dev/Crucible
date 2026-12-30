@@ -202,11 +202,57 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
             fail(ins.span,"result payload access requires the matching live alternative");
         put(*result.payload); return;
     }
-    case I::Kind::GlobalAddress:
-        fail(ins.span,"global access requires explicit initialization and interference guarantees; not modeled in this slice");
+    case I::Kind::GlobalAddress: {
+        const auto slot=ins.field_index;
+        if (!state.running_program || slot>=program.globals.size())
+            fail(ins.span,"global access requires a checked program initialization context");
+        if (slot<program.named_storage.size()) {
+            const auto& named=program.named_storage[slot];
+            if (named.external || !named.import_library.empty() || !named.native_symbol.empty())
+                fail(ins.span,"foreign or imported global needs a verified storage and interference contract");
+        }
+        auto it=state.global_slots.find(slot);
+        if (ins.boolean) {
+            if (it!=state.global_slots.end())
+                fail(ins.span,"program storage initialized again without a new lifetime");
+        } else if (it==state.global_slots.end()) {
+            // Generated single-thread TLS initialization guards are native
+            // zero-initialized booleans. User objects still require their
+            // actual initialization transition before any value access.
+            if (!(slot>=program.named_storage.size() && program.thread_local_slots.contains(slot) &&
+                builtin(ins.operand_type)==K::kw_bool))
+                fail(ins.span,"program object is not yet initialized");
+        }
+        if (it==state.global_slots.end()) {
+            const auto type=program.globals[slot];
+            if (!same_object_type(type,ins.operand_type) || (!scalar(type) && !record(type) && !size(type)))
+                fail(ins.span,"program storage type lacks a supported lifetime model");
+            const auto id=state.fresh();
+            Region region;region.kind=RegionKind::Global;region.alive=Liveness::Live;
+            region.nullness=Nullness::NonNull;region.object_type=type;
+            region.extent=Interval::constant(size(type).value_or(0));
+            if (!ins.boolean) {
+                Value zero;zero.type=type;zero.range=Interval::constant(0);
+                region.cells.emplace(0,Cell{type,state.remember(zero)});
+            }
+            state.regions.emplace(id,std::move(region));
+            it=state.global_slots.emplace(slot,id).first;
+        }
+        out.address={AddressKind::Region,it->second,{0,0}};
+        put(state.remember(std::move(out)));return;
+    }
     case I::Kind::IndirectCall: case I::Kind::Call:
         fail(ins.span,"call must be evaluated by the state-transition engine");
-    case I::Kind::RegisterDestruction: case I::Kind::FreePayload:
+    case I::Kind::RegisterDestruction: {
+        if (!state.running_program || ins.boolean || !state.global_slots.contains(ins.field_index) || !ins.callee)
+            fail(ins.span,"program destruction needs its established object and supported process cleanup order");
+        if (std::any_of(state.global_cleanup.begin(),state.global_cleanup.end(),
+            [&](const auto& cleanup){return cleanup.slot==ins.field_index;}))
+            fail(ins.span,"program object already registered for destruction");
+        state.global_cleanup.push_back({ins.callee,ins.field_index,ins.span});
+        return;
+    }
+    case I::Kind::FreePayload:
         fail(ins.span,"owning aggregate lifetime transport is not yet modeled");
     case I::Kind::VirtualFunctionAddress:
         fail(ins.span,"virtual dispatch requires a checked set of possible state contracts");

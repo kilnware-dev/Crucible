@@ -167,3 +167,41 @@ fn main(i32 argc, char** argv) -> i32 {
 verify("nested_record_copy",nested)
 verify("nested_record_lifetime",nested.replace("return reference + second.member.value - 16;",
     "discard $first;\n  return reference + second.member.value - 16;"),"invalidated lifetime")
+
+# Globals are established in the actual executable initialization context,
+# not reset to a fictional default value on each call.
+global_scalar="""mut i32 counter = 6;
+fn increment() { counter = counter + 1; }
+fn main(i32 argc, char** argv) -> i32 {
+  increment();
+  increment();
+  return counter - 8;
+}
+"""
+verify("global_state_across_calls",global_scalar)
+global_vector=source.replace("fn main(i32 argc, char** argv) -> i32 {\n  byte_vector bytes;",
+    "mut byte_vector bytes;\n\nfn main(i32 argc, char** argv) -> i32 {")
+verify("global_vector_process_cleanup",global_vector)
+verify("global_vector_cleanup_leak",global_vector.replace("@this.release();",""),
+    "construction obligation outstanding")
+
+# Failure conditions must preserve the allocation identity across retries.
+retry_growth=root+"""fn main(i32 argc, char** argv) -> i32 {
+  byte_vector bytes;
+  discard @bytes.reserve(3);
+  if (bytes.capacity() < 2) { return 0; }
+  discard @bytes.push_back(1);
+  mut u08& first = bytes[0];
+  discard @bytes.push_back(1);
+  discard @bytes.push_back(1);
+  discard @bytes.push_back(1);
+  if (@bytes.push_back(1)) { return 0; }
+  first = 1;
+  return 0;
+}
+"""
+verify("doubling_failed_retry_preserves_reference",retry_growth)
+verify("single_growth_failed_retry_may_dangle",retry_growth.replace("this.capacity * 2","this.capacity + 1"),
+    "invalidated lifetime")
+verify("successful_growth_retry_invalidates_reference",retry_growth.replace("if (@bytes.push_back(1))", "if (!@bytes.push_back(1))"),
+    "invalidated lifetime")

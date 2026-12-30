@@ -75,6 +75,7 @@ private:
 
     std::vector<Outcome> invoke(const Function&, State, const std::vector<Value>& args,
         Id caller_frame, SourceSpan call_span);
+    std::vector<Outcome> run_program(const Function&, State, const std::vector<Value>& args);
     std::vector<Outcome> execute(const Function&, State, Frame, Function::BasicBlock::ID, usize);
     void instruction(const Function&, const I&, State&, Frame&);
     std::vector<Outcome> call(const Function&, State, const std::vector<Value>&, Id, SourceSpan);

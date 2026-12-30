@@ -135,14 +135,18 @@ void Engine::leave_frame(State& state, Id frame, Id caller, const Value& result,
                 return false;
             };
             bool transfer=returned_region(returned_region,*transferred);
-            if (!transfer && caller) for (const auto& [other_id,other]:state.regions) {
-                if (other.kind!=RegionKind::Stack || other.owner_frame==frame ||
-                    other.alive!=Liveness::Live || !other.parent) continue;
-                for (const auto& [offset,cell]:other.cells)
-                    if (denotes_base(cell.value)) transfer=true;
+            bool global_transfer=false;
+            for (const auto& [other_id,other]:state.regions) {
+                if (other.alive!=Liveness::Live) continue;
+                const bool global=other.kind==RegionKind::Global;
+                if (!global && (!caller || other.kind!=RegionKind::Stack || other.owner_frame==frame || !other.parent)) continue;
+                for (const auto& [offset,cell]:other.cells) if (denotes_base(cell.value)) {
+                    transfer=true;
+                    global_transfer|=global;
+                }
             }
             if (transfer) {
-                region.owner_frame=caller;
+                region.owner_frame=global_transfer?0:caller;
                 if (region.declared_bytes) state.effects.push_back("transfer constructed byte lifetime obligation of " + describe_region(state,id));
             } else if (region.declared_bytes || !region.objects.empty())
                 undestroyed(span,state,id,"scope exit leaves constructed byte lifetimes undiscarded");
@@ -155,7 +159,7 @@ void Engine::leave_frame(State& state, Id frame, Id caller, const Value& result,
         }
     }
     const auto* exiting=call_stack.empty()?nullptr:program.find(call_stack.back());
-    if (!terminated && caller==0 && exiting && identifiers.find(exiting->name)=="main")
+    if (!state.running_program && !terminated && caller==0 && exiting && identifiers.find(exiting->name)=="main")
         for (const auto& [id,region]:state.regions) if (region.declared_bytes || !region.objects.empty())
             undestroyed(span,state,id,"normal program boundary leaves a construction obligation outstanding");
     if (transferred->type.reference_access && transferred->address.kind == AddressKind::Region &&
@@ -171,7 +175,7 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
     if (std::find(call_stack.begin(),call_stack.end(),fn.id) != call_stack.end())
         fail(call_span,"recursive function requires a converged recursive state summary");
     if (fn.blocks.empty() || args.size() != fn.parameters.size()) fail(call_span,"function body or parameter contract is incomplete");
-    if (contextual(fn)) contextual_calls.insert(fn.id.index());
+    contextual_calls.insert(fn.id.index());
     call_stack.push_back(fn.id);
     struct Pop { std::vector<Function::ID>& stack; ~Pop(){stack.pop_back();} } pop{call_stack};
     Frame frame;
@@ -367,6 +371,56 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
     }
 }
 
+std::vector<Outcome> Engine::run_program(const Function& entry,State state,const std::vector<Value>& args) {
+    state.running_program=true;
+    std::vector<Outcome> starts{{std::move(state),{}}};
+    for (auto id:program.startup_functions) {
+        const auto* startup=program.find(id);
+        if (!startup) fail(entry.span,"program initializer is unavailable");
+        std::vector<Outcome> next;
+        for (auto& start:starts) {
+            if (start.terminated) {next.push_back(std::move(start));continue;}
+            auto outcomes=invoke(*startup,std::move(start.state),{},0,startup->span);
+            next.insert(next.end(),std::make_move_iterator(outcomes.begin()),std::make_move_iterator(outcomes.end()));
+        }
+        starts=std::move(next);
+    }
+    std::vector<Outcome> pending;
+    for (auto& start:starts) {
+        if (start.terminated) {pending.push_back(std::move(start));continue;}
+        auto outcomes=invoke(entry,std::move(start.state),args,0,entry.span);
+        pending.insert(pending.end(),std::make_move_iterator(outcomes.begin()),std::make_move_iterator(outcomes.end()));
+    }
+    std::vector<Outcome> completed;
+    while (!pending.empty()) {
+        auto result=std::move(pending.back());pending.pop_back();
+        const auto exit=result.exit_span.file?result.exit_span:entry.span;
+        budget(exit);
+        if (result.terminated) {completed.push_back(std::move(result));continue;}
+        if (!result.state.global_cleanup.empty()) {
+            const auto cleanup=result.state.global_cleanup.back();
+            result.state.global_cleanup.pop_back();
+            const auto* fn=program.find(cleanup.function);
+            if (!fn) fail(cleanup.span,"program cleanup function is unavailable");
+            auto outcomes=call(*fn,std::move(result.state),{},0,cleanup.span);
+            for (auto& outcome:outcomes) {
+                if (!outcome.terminated) end_stack(outcome.state,outcome.state.global_slots.at(cleanup.slot));
+                outcome.result=result.result;outcome.exit_span=exit;
+                pending.push_back(std::move(outcome));
+            }
+            continue;
+        }
+        for (const auto& [id,region]:result.state.regions) {
+            if (region.declared_bytes || !region.objects.empty())
+                undestroyed(exit,result.state,id,"normal program boundary leaves a construction obligation outstanding");
+            if (region.kind==RegionKind::Resource && region.alive==Liveness::Live)
+                fail(exit,"normal program boundary leaves an owned resource unreleased");
+        }
+        completed.push_back(std::move(result));
+    }
+    return completed;
+}
+
 Verification Engine::run() {
     try { register_primitives(); }
     catch (Failure& error) { output.diagnostics.push_back(std::move(error.error)); }
@@ -376,10 +430,29 @@ Verification Engine::run() {
     }
     std::vector<Failure> pending;
     std::map<usize,std::vector<State::RequirementOrigin>> verified_requirements;
-    std::set<usize> address_taken;
-    for (const auto& function:program.functions)
-        for (const auto& block:function.blocks) for (const auto& ins:block.instructions)
+    std::set<usize> address_taken, global_dependent;
+    const bool executable=program.library_name.empty() && std::any_of(program.functions.begin(),program.functions.end(),
+        [&](const auto& fn){return !fn.external && !fn.blocks.empty() && identifiers.find(fn.name)=="main";});
+    for (const auto& function:program.functions) {
+        if (function.program_lifetime_helper) global_dependent.insert(function.id.index());
+        for (const auto& block:function.blocks) for (const auto& ins:block.instructions) {
             if (ins.kind==I::Kind::FunctionAddress && ins.callee) address_taken.insert(ins.callee.index());
+            if (ins.kind==I::Kind::GlobalAddress || ins.kind==I::Kind::RegisterDestruction ||
+                (ins.kind==I::Kind::IndirectCall && !program.globals.empty())) global_dependent.insert(function.id.index());
+        }
+    }
+    // Callers of a global-dependent function also require the program's
+    // actual initialization/mutation context, not a fictional initial value.
+    bool changed=true;
+    while (changed) {
+        changed=false;
+        for (const auto& function:program.functions) {
+            if (global_dependent.contains(function.id.index())) continue;
+            for (const auto& block:function.blocks) for (const auto& ins:block.instructions)
+                if (ins.callee && global_dependent.contains(ins.callee.index()))
+                    changed|=global_dependent.insert(function.id.index()).second;
+        }
+    }
     for (const auto& fn : program.functions) {
         if (!fn.id || fn.external || fn.blocks.empty()) continue;
         if (stop.stop_requested()) { output.cancelled=true; break; }
@@ -394,10 +467,9 @@ Verification Engine::run() {
         // assume. In an executable, instantiate its real transition graph
         // at every interpreted call instead. Exported/native/library entry
         // points still need an independent proof and cannot use this rule.
-        if (contextual(fn) && !fn.exported && !fn.native_extern &&
-            !fn.program_lifetime_helper && !address_taken.contains(fn.id.index()) &&
-            program.library_name.empty() && identifiers.find(fn.name)!="main") {
-            entry["status"]="requires_concrete_receiver";
+        if ((contextual(fn) || global_dependent.contains(fn.id.index())) && !fn.exported && !fn.native_extern &&
+            !address_taken.contains(fn.id.index()) && executable && identifiers.find(fn.name)!="main") {
+            entry["status"]="requires_execution_context";
             summaries.push_back(std::move(entry));
             continue;
         }
@@ -408,7 +480,8 @@ Verification Engine::run() {
             // An unannotated externally callable root cannot silently acquire
             // a new precondition. Native consumers cannot be checked here.
             state.infer_requirements = !(fn.exported || fn.native_extern || identifiers.find(fn.name) == "main" || fn.program_lifetime_helper);
-            auto results=invoke(fn,std::move(state),arguments,0,fn.span);
+            auto results=executable && identifiers.find(fn.name)=="main"
+                ? run_program(fn,std::move(state),arguments) : invoke(fn,std::move(state),arguments,0,fn.span);
             entry["paths"]=Json::array();
             for (const auto& result : results) {
                 auto& origins=verified_requirements[fn.id.index()];
@@ -472,7 +545,7 @@ Verification Engine::run() {
             });
         })) output.diagnostics.push_back(std::move(diagnostic));
     }
-    for (auto& entry:summaries) if (entry["status"]=="requires_concrete_receiver") {
+    for (auto& entry:summaries) if (entry["status"]=="requires_execution_context") {
         const auto id=entry["id"].get<usize>()-1;
         entry["status"]=contextual_calls.contains(id) ? "checked_in_call_contexts" : "not_reached";
     }

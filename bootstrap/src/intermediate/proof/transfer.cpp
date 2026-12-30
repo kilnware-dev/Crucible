@@ -53,11 +53,13 @@ std::optional<bool> Engine::compare(const State& state, K op, const Value& a, co
             const auto& left = state.regions.at(a.address.region);
             const auto& right = state.regions.at(b.address.region);
             if (a.address.region == b.address.region && !a.address.sum_member && !b.address.sum_member &&
+                !a.address.offset_symbol && !b.address.offset_symbol &&
                 a.address.offset.exact() && b.address.offset.exact())
                 equal = a.address.offset.low == b.address.offset.low;
             // Distinct live allocations have disjoint storage; do not make
             // this claim for one-past addresses or recycled/dead regions.
-            else if (left.alive == Liveness::Live && right.alive == Liveness::Live &&
+            else if (a.address.region != b.address.region && !left.parent && !right.parent &&
+                left.alive == Liveness::Live && right.alive == Liveness::Live &&
                 left.kind != RegionKind::Parameter && right.kind != RegionKind::Parameter &&
                 left.kind != RegionKind::External && right.kind != RegionKind::External &&
                 a.address.offset.bounded() && b.address.offset.bounded() &&
