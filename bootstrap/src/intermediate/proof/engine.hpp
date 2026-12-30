@@ -59,6 +59,8 @@ private:
     Interval numeric_type_range(Type type) const;
     bool scalar(Type type) const;
     bool record(Type type) const;
+    bool structured_array(Type type) const;
+    Value array_element_address(State&, const Value&, Type, usize, SourceSpan);
     Value field_address(State&, const Value&, Type, usize, SourceSpan);
     bool contextual(const Function&) const;
     void end_stack(State&,Id);

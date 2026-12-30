@@ -187,8 +187,41 @@ Value Engine::binary(State& state, const I& ins, const Value& a, const Value& b)
     }
     // A numeric result is refined only when representable in the declared
     // type. Division/shift have additional undefined-behavior obligations.
-    if (a.type.pointer_depth || b.type.pointer_depth)
-        fail(ins.span, "pointer arithmetic other than a modeled offset is not proved");
+    if (a.type.pointer_depth || b.type.pointer_depth) {
+        if (ins.operation != K::punc_minus || !a.type.pointer_depth || !b.type.pointer_depth ||
+            !same_object_type(a.type,b.type) || builtin(ins.type)!=K::kw_ptrdiff)
+            fail(ins.span,"pointer arithmetic other than a modeled offset is not proved");
+        if (a.address.kind==AddressKind::Null && b.address.kind==AddressKind::Null) {
+            value.range=Interval::constant(0);
+            return state.remember(value);
+        }
+        if (a.address.kind!=AddressKind::Region || b.address.kind!=AddressKind::Region ||
+            a.address.region!=b.address.region || a.address.sum_member || b.address.sum_member ||
+            a.address.offset_symbol || b.address.offset_symbol ||
+            !a.address.offset.exact() || !b.address.offset.exact())
+            fail(ins.span,"pointer difference requires proved common object provenance and element offsets");
+        const auto& region=state.regions.at(a.address.region);
+        auto element=ins.operand_type; element.remove_pointers(); element.reference_access=0;
+        auto width=size(element);
+        auto object=region.object_type;
+        const auto* cls=program.find(object.class_type);
+        if (!object.pointer_depth && cls && cls->array_element.class_type) object=cls->array_element;
+        const bool typed=(region.kind==RegionKind::Stack || region.kind==RegionKind::Global) && same_object_type(object,element);
+        const bool bytes=region.declared_bytes && builtin(element)==K::kw_u08;
+        const auto extent=state.extent(region);
+        const auto x=a.address.offset.low, y=b.address.offset.low;
+        if (region.alive!=Liveness::Live || region.discarded_range || region.nullness!=Nullness::NonNull ||
+            (!typed && !bytes) || !width || *width<=0 || !extent.low_known ||
+            x<0 || y<0 || x>extent.low || y>extent.low || x%*width || y%*width)
+            fail(ins.span,"pointer difference requires live elements of the same array or object");
+        // Both nonnegative byte offsets fit i64, so subtraction can be
+        // represented before scaling by the actual element width.
+        const auto difference=(x-y) / *width;
+        if (!value.range.bounded() || difference<value.range.low || difference>value.range.high)
+            fail(ins.span,"pointer difference is not representable in ptrdiff");
+        value.range=Interval::constant(difference);
+        return state.remember(value);
+    }
     const auto x = state.interval(a), y = state.interval(b);
     const auto kind = builtin(ins.operand_type);
     const bool signed_integer = kind==K::kw_i08 || kind==K::kw_i16 || kind==K::kw_i32 ||
@@ -263,8 +296,19 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
     if (pointer.address.kind == AddressKind::Region && (state.regions.at(pointer.address.region).alive == Liveness::Dead ||
         state.regions.at(pointer.address.region).discarded_range))
         fail(ins.span,"pointer offset derives from an invalid region: its object lifetime has ended");
-    auto width = size(ins.operand_type);
     const auto range = state.interval(index);
+    if (pointer.address.kind==AddressKind::Region) {
+        const auto array=state.regions.at(pointer.address.region).object_type;
+        if (structured_array(array)) {
+            const auto* cls=program.find(array.class_type);
+            if (!same_object_type(cls->array_element,ins.operand_type) || !range.exact() || range.low<0)
+                fail(ins.span,"structured array index is not proved to designate a single correctly typed element");
+            auto value=array_element_address(state,pointer,array,static_cast<usize>(range.low),ins.span);
+            value.type=ins.type;
+            return value;
+        }
+    }
+    auto width = size(ins.operand_type);
     // Preserve a symbolic byte index rather than requiring enumeration of
     // runtime values. The recorded strict comparison proves its bound.
     if (width && *width == 1 && index.symbol && !range.exact() && range.low_known && range.low >= 0 &&

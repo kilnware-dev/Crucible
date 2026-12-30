@@ -195,7 +195,15 @@ cases["unknown_function_pointer"]=("""using callback = (fn(i32*) -> i32)*;
 fn dynamic_call(callback f, i32* p) -> i32 { return f(p); }
 fn main(i32 argc, char** argv) -> i32 { return 0; }""",False)
 
+cases.update({
+    "pointer_difference_same_array": ("fn main(i32 argc, char** argv) -> i32 { i32[3] values; i32* first = &values[0]; i32* end = first + 3; return (i32)(end - first) - 3; }", True),
+    "pointer_difference_distinct_arrays": ("fn main(i32 argc, char** argv) -> i32 { i32[2] first; i32[2] second; return (i32)(&first[0] - &second[0]); }", False),
+    "pointer_difference_dead_array": ("fn main(i32 argc, char** argv) -> i32 { i32* first; { i32[2] values; first = &values[0]; } return (i32)(first - first); }", False),
+})
+
 expected={
+    "pointer_difference_distinct_arrays":"common object provenance",
+    "pointer_difference_dead_array":"live elements of the same array or object",
     "null_call":"no such proof",
     "dead_scope":"invalidated lifetime",
     "dead_return":"invalidated lifetime",

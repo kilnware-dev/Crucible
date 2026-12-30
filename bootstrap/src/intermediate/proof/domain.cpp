@@ -43,6 +43,12 @@ bool Engine::record(Type type) const {
         if (scalar(t)) return true;
         if (t.pointer_depth || t.reference_access) return false;
         const auto* cls=program.find(t.class_type);
+        if (cls && cls->array_element.class_type) {
+            if (!visiting.insert(t.class_type.index()).second) return false;
+            const bool ok=cls->array_count==0 || self(self,cls->array_element);
+            visiting.erase(t.class_type.index());
+            return ok;
+        }
         if (!cls || !cls->layout_complete || cls->incomplete || cls->untagged_union ||
             cls->result_type || cls->function_signature || cls->scoped_enum || cls->unscoped_enum ||
             !cls->declaration.index || cls->array_element.class_type || cls->initializer_list_element.class_type ||
@@ -52,7 +58,36 @@ bool Engine::record(Type type) const {
         visiting.erase(t.class_type.index());
         return ok;
     };
-    return !scalar(type) && supported(supported,type);
+    const auto* cls=program.find(type.class_type);
+    return cls && !cls->array_element.class_type && !scalar(type) && supported(supported,type);
+}
+bool Engine::structured_array(Type type) const {
+    if (type.pointer_depth || type.reference_access) return false;
+    const auto* cls=program.find(type.class_type);
+    if (!cls || !cls->array_element.class_type || scalar(cls->array_element)) return false;
+    return cls->array_count==0 || record(cls->array_element) || structured_array(cls->array_element) || size(cls->array_element).has_value();
+}
+Value Engine::array_element_address(State& state,const Value& pointer,Type array,usize index,SourceSpan span) {
+    const auto* cls=program.find(array.class_type);
+    if (!structured_array(array) || !cls || index>=cls->array_count || pointer.address.kind!=AddressKind::Region ||
+        pointer.address.sum_member || pointer.address.offset_symbol || !pointer.address.offset.exact() || pointer.address.offset.low!=0)
+        fail(span,"structured array access requires a proved element index and array provenance");
+    auto& parent=state.regions.at(pointer.address.region);
+    if ((parent.kind!=RegionKind::Stack && parent.kind!=RegionKind::Global) || parent.alive!=Liveness::Live ||
+        !same_object_type(parent.object_type,array)) fail(span,"structured array access requires its live array lifetime");
+    auto it=parent.fields.find(index);
+    if (it==parent.fields.end()) {
+        const auto id=state.fresh();
+        Region child; child.kind=parent.kind; child.alive=Liveness::Live; child.nullness=Nullness::NonNull;
+        child.parent=pointer.address.region; child.owner_frame=parent.owner_frame;
+        child.object_type=cls->array_element; child.extent=Interval::constant(size(child.object_type).value_or(0));
+        child.read_only=parent.read_only;
+        state.regions.emplace(id,std::move(child));
+        it=parent.fields.emplace(index,id).first;
+    }
+    Value result; result.type=cls->array_element; ++result.type.pointer_depth;
+    result.address={AddressKind::Region,it->second,{0,0}};
+    return state.remember(std::move(result));
 }
 Value Engine::field_address(State& state,const Value& pointer,Type parent_type,usize slot,SourceSpan span) {
     access(state,pointer,parent_type,false,span);
@@ -222,6 +257,22 @@ void Engine::access(State& state, const Value& pointer, Type type, bool write, S
 
 Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan span) {
     const auto* cls=program.find(type.class_type);
+    if (structured_array(type)) {
+        if (pointer.address.kind!=AddressKind::Region || pointer.address.offset_symbol || pointer.address.sum_member ||
+            !pointer.address.offset.exact() || pointer.address.offset.low!=0)
+            fail(span,"structured array value requires its designated storage");
+        const auto& region=state.regions.at(pointer.address.region);
+        if ((region.kind!=RegionKind::Stack && region.kind!=RegionKind::Global) || region.alive!=Liveness::Live ||
+            !same_object_type(region.object_type,type) || cls->array_count>4096)
+            fail(span,"structured array value requires a live array with bounded proof size");
+        Value value;value.type=type;value.record_elements=std::make_shared<std::map<usize,Value>>();
+        for (usize index=0;index<cls->array_count;++index) {
+            budget(span);
+            auto address=array_element_address(state,pointer,type,index,span);
+            value.record_elements->emplace(index,load(state,address,cls->array_element,span));
+        }
+        return state.remember(std::move(value));
+    }
     if (record(type)) {
         access(state,pointer,type,false,span);
         Value value;value.type=type;
@@ -314,6 +365,23 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
 }
 
 void Engine::store(State& state, const Value& pointer, const Value& value, Type type, SourceSpan span) {
+    if (structured_array(type)) {
+        const auto* cls=program.find(type.class_type);
+        if (pointer.address.kind!=AddressKind::Region || pointer.address.offset_symbol || pointer.address.sum_member ||
+            !pointer.address.offset.exact() || pointer.address.offset.low!=0 || !same_object_type(value.type,type) ||
+            !value.record_elements || value.record_elements->size()!=cls->array_count || cls->array_count>4096)
+            fail(span,"structured array store requires an initialized value and designated storage");
+        const auto& region=state.regions.at(pointer.address.region);
+        if ((region.kind!=RegionKind::Stack && region.kind!=RegionKind::Global) || region.alive!=Liveness::Live ||
+            region.read_only || !same_object_type(region.object_type,type))
+            fail(span,"structured array store requires a live writable array");
+        for (usize index=0;index<cls->array_count;++index) {
+            budget(span);
+            auto address=array_element_address(state,pointer,type,index,span);
+            store(state,address,value.record_elements->at(index),cls->array_element,span);
+        }
+        return;
+    }
     if (record(type)) {
         access(state,pointer,type,true,span);
         const auto* cls=program.find(type.class_type);
