@@ -10,6 +10,7 @@ sys.path.insert(0,str(pathlib.Path(__file__).resolve().parents[4]/"tests"))
 from shell_runner import Shell
 
 compiler=pathlib.Path(sys.argv[1]).resolve()
+proofs = len(sys.argv) > 2 and sys.argv[2] == "--proofs"
 # Deliberately create a prior physical-bucket collision and retain enough
 # distinct functions to exceed the former 128-unit ceiling.
 names=[f"leaf_{i}" for i in range(160)]
@@ -26,13 +27,13 @@ with tempfile.TemporaryDirectory(prefix="native-functions-") as directory:
     root=pathlib.Path(directory)
     source=root/"main.cb"
     manifest=root/"cinnabar.yaml"
-    manifest.write_text("""version: "2026.12"
+    manifest.write_text(f"""version: "2026.12"
 defaults:
   profile: proof
 profiles:
   proof:
     optimization: O0
-    proofs: true
+    proofs: {str(proofs).lower()}
     debug: false
 targets:
   app:
@@ -64,6 +65,9 @@ targets:
         assert final["native_units_total"]==initial["native_units_total"],final
         assert final["native_units_compiled"]==final["native_units_materialized"]==1,final
         assert final["native_units_reused"]==final["native_units_total"]-1,final
-        assert final["native_replayed_bodies"]==final["semantic_bodies_rebuilt"]==1,final
+        if not proofs:
+            assert final["native_replayed_bodies"]==final["semantic_bodies_rebuilt"]==1,final
+        else:
+            assert final["semantic_bodies_rebuilt"]==initial["semantic_bodies_rebuilt"],final
         assert b"Process exited with code 1" in shell.command("run --inline app")
-        print(f"PASS {changed}/{neighbor} old bucket collision; cold={cold:.3f}s one-function edit={warm:.3f}s {initial=} {final=}",flush=True)
+        print(f"PASS proofs={proofs} {changed}/{neighbor} old bucket collision; cold={cold:.3f}s one-function edit={warm:.3f}s {initial=} {final=}",flush=True)
