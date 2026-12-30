@@ -1,6 +1,7 @@
 #include "intermediate/proof/engine.hpp"
 
 #include <charconv>
+#include "core/intrinsic.hpp"
 
 namespace intermediate::proof {
 
@@ -150,8 +151,12 @@ void Engine::register_primitives() {
             primitives.emplace(fn.id.index(),std::move(p));
             continue;
         }
-        p.family = string("state.family");
-        if (p.family.empty()) fail(fn.span, "resource family must not be empty");
+        const bool output=operation=="output";
+        const bool scalar_only=operation=="scalar";
+        if (!output && !scalar_only) {
+            p.family = string("state.family");
+            if (p.family.empty()) fail(fn.span, "resource family must not be empty");
+        }
         std::string failure="none";
         const auto status_value=[&](const AttributeValue* value)->i64 {
             if (!value || (value->kind!=AttributeValue::Kind::Number && value->kind!=AttributeValue::Kind::Enumeration && value->kind!=AttributeValue::Kind::Boolean))
@@ -171,7 +176,7 @@ void Engine::register_primitives() {
                 else {p.status_literal=status_value(at->second);p.status_exact_success=false;failure="status";}
                 attrs.erase(at);
             }
-        } else {
+        } else if (!output && !scalar_only) {
             failure=string("state.failure");
             if (failure=="nonzero" || failure=="zero") {p.status_literal=0;p.status_exact_success=failure=="nonzero";failure="status";}
         }
@@ -180,7 +185,35 @@ void Engine::register_primitives() {
             if (fn.return_type.pointer_depth || !range.bounded() || p.status_literal<range.low || p.status_literal>range.high)
                 fail(fn.span,"foreign status contract requires a bounded integral result and representable condition");
         };
-        if (operation == "acquire") {
+        if (output || scalar_only) {
+            p.kind=output?Primitive::Kind::Output:Primitive::Kind::Scalar;
+            if (fn.return_type.pointer_depth || fn.return_type.reference_access ||
+                (!scalar(fn.return_type) && builtin(fn.return_type)!=K::kw_void))
+                fail(fn.span,"synchronous scalar call requires scalar or void result");
+            if (output) {
+                p.address_parameter=*parameter("state.destination");
+                auto type=fn.parameters[p.address_parameter].type;
+                if (type.pointer_depth!=1 || type.reference_access || !type.mutable_pointee())
+                    fail(fn.span,"output contract requires a writable typed pointer");
+                type.remove_pointers();
+                const auto supported=[&](auto&& self,Type t)->bool {
+                    if (t.pointer_depth || t.reference_access) return false;
+                    if (scalar(t)) return size(t).has_value();
+                    if (!record(t)) return false;
+                    const auto* cls=program.find(t.class_type);
+                    return std::all_of(cls->fields.begin(),cls->fields.end(),[&](const auto& field){return self(self,field.type);});
+                };
+                if (!supported(supported,type)) fail(fn.span,"output contract requires a complete scalar or record without embedded pointer lifetimes");
+                if (failure=="status") { checked_status(); p.failure=Primitive::FailureKind::NonZero; }
+                else if (failure!="none") fail(fn.span,"output contract requires an optional integral success or failure condition");
+            } else if (failure!="none") fail(fn.span,"scalar contract does not describe status-dependent state");
+            for (usize index=0;index<fn.parameters.size();++index) {
+                const auto t=fn.parameters[index].type;
+                if (output && index==p.address_parameter) continue;
+                if (t.pointer_depth || t.reference_access || !scalar(t))
+                    fail(fn.span,"synchronous scalar and output calls permit only scalar input values");
+            }
+        } else if (operation == "acquire") {
             p.kind = Primitive::Kind::Acquire;
             p.extent_parameter = parameter("state.extent");
             if (!fn.return_type.pointer_depth) fail(fn.span, "acquire primitive must return a pointer");
@@ -361,6 +394,13 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
     if (state.child_first_id) fail(span,"foreign effects are outside the initial child thread proof slice");
     if (state.active_child && (at==primitives.end() || (at->second.kind!=Primitive::Kind::Join && at->second.kind!=Primitive::Kind::Terminate)))
         fail(span,"foreign effects while a child thread is active need an interference contract");
+    if (fn.function_abi==core::intrinsic_binding &&
+        core::find_intrinsic(identifiers.find(fn.name))==core::Intrinsic::AtomicFence) {
+        // The native intrinsic itself traps for unsupported orderings. No
+        // memory state or cross-thread permission is published by a fence.
+        state.effects.push_back("atomic fence without inter-thread proof");
+        return {{std::move(state),{}}};
+    }
     if (at == primitives.end()) return opaque_call(fn,std::move(state),args,caller_frame,span);
     const auto& p = at->second;
     if (p.kind==Primitive::Kind::Terminate) {
@@ -397,6 +437,65 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
             if (p.status_literal<domain.high) append(std::move(path),{p.status_literal+1,domain.high});
         }
     };
+    if (p.kind==Primitive::Kind::Output || p.kind==Primitive::Kind::Scalar) {
+        const auto unknown=[&](auto&& self,State& path,Type type)->Value {
+            Value value;value.type=type;
+            if (record(type)) {
+                value.record_elements=std::make_shared<std::map<usize,Value>>();
+                const auto* cls=program.find(type.class_type);
+                for (usize index=0;index<cls->fields.size();++index) {
+                    budget(span);
+                    value.record_elements->emplace(index,self(self,path,cls->fields[index].type));
+                }
+            } else {
+                value.range=numeric_type_range(type);
+                value=path.remember(std::move(value));
+            }
+            return value;
+        };
+        if (p.kind==Primitive::Kind::Output) {
+            auto type=fn.parameters[p.address_parameter].type;type.remove_pointers();
+            const auto& address=args.at(p.address_parameter);
+            // The destination is required on every outcome. The foreign
+            // operation never begins a lifetime or grants ownership.
+            access(state,address,type,true,span);
+            if (p.failure==Primitive::FailureKind::NonZero) {
+                std::vector<Outcome> outcomes;
+                // Failure may still modify the destination: conservatively
+                // drop its known values without promising initialization.
+                // The contract only guarantees a complete write on success.
+                auto failed=state;
+                // Use the ordinary write transfer to invalidate possibly
+                // aliasing parameter value facts before forgetting output.
+                auto unspecified=unknown(unknown,failed,type);
+                store(failed,address,unspecified,type,span);
+                const auto forget=[&](auto&& self,const Value& target,Type t)->void {
+                    if (record(t)) {
+                        const auto* cls=program.find(t.class_type);
+                        for (usize index=0;index<cls->fields.size();++index)
+                            self(self,field_address(failed,target,t,index,span),cls->fields[index].type);
+                    } else {
+                        const auto resolved=resolve_designation(failed,target,t);
+                        auto& region=failed.regions.at(resolved.address.region);
+                        region.cells.clear();region.symbolic_cells.clear();region.initialized_all=false;
+                    }
+                };
+                forget(forget,address,type);
+                statuses(outcomes,std::move(failed),false);
+                auto value=unknown(unknown,state,type);
+                store(state,address,value,type,span);
+                state.effects.push_back("synchronous foreign output initializes its designated value");
+                statuses(outcomes,std::move(state),true);
+                return outcomes;
+            }
+            auto value=unknown(unknown,state,type);
+            store(state,address,value,type,span);
+            state.effects.push_back("synchronous foreign output initializes its designated value");
+        }
+        Value result;
+        if (builtin(fn.return_type)!=K::kw_void) result=unknown(unknown,state,fn.return_type);
+        return {{std::move(state),std::move(result)}};
+    }
     if (p.kind==Primitive::Kind::Spawn || p.kind==Primitive::Kind::Join) {
         std::vector<Outcome> outcomes;
         if (p.kind==Primitive::Kind::Join) {
