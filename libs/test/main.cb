@@ -1,8 +1,6 @@
 include <std>;
 include "assert.cb";
 
-module std {
-    module test {
-        import "assert.cb";
-    }
+module test {
+    import "assert.cb";
 }

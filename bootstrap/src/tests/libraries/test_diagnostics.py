@@ -40,21 +40,21 @@ targets:
     entry: app.cb
 '''
     (root / "cinnabar.yaml").write_text(manifest)
-    source = '''import <std::test>;
+    source = '''import <test>;
 extern "C" fn puts(char* text) -> discard i32;
 
 #["test"] fn first() {
-    meta std::test::assert(true);
-    std::test::assert(false) ?? { case std::test::assert_failure: yield; };
+    meta test::assert(true);
+    test::assert(false) ?? { case test::assert_failure: yield; };
     puts("continued");
-    exec std::test::assert(false) ?? { case std::test::assert_failure: yield; };
+    exec test::assert(false) ?? { case test::assert_failure: yield; };
 }
 #["test"] fn second() {
-    std::test::assert(true) ?? { case std::test::assert_failure: yield; };
+    test::assert(true) ?? { case test::assert_failure: yield; };
     puts("second reached");
 }
-#["test"] fn terminal() ! std::test::assert_failure {
-    std::test::assert(false);
+#["test"] fn terminal() ! test::assert_failure {
+    test::assert(false);
     puts("terminal should not continue");
     return;
 }
@@ -67,15 +67,15 @@ class returned_failure {
 }
 #["test"] class completed_setup {
     fn completed_setup() {
-        std::test::assert(false) ?? { case std::test::assert_failure: yield; };
+        test::assert(false) ?? { case test::assert_failure: yield; };
         puts("completed setup constructed");
     }
     fn ~completed_setup() { puts("completed setup destroyed"); }
 }
 #["test"] fn completed_setup::child(this) { puts("completed setup child ran"); }
 #["test"] class propagated_setup {
-    fn propagated_setup() ! std::test::assert_failure {
-        std::test::assert(false);
+    fn propagated_setup() ! test::assert_failure {
+        test::assert(false);
         puts("propagated setup should not continue");
     }
     fn ~propagated_setup() { puts("propagated setup should not destroy"); }
@@ -83,7 +83,7 @@ class returned_failure {
 #["test"] fn propagated_setup::child(this) { puts("propagated setup child ran"); }
 '''
     (root / "checks.cb").write_text(source)
-    (root / "app.cb").write_text('include <test>; import <std::test>;\n'
+    (root / "app.cb").write_text('include <test>; import <test>;\n'
                                  'meta if (concept { typename std::build::Tests; }) { include "checks.cb"; }\n'
                                  'fn main(i32 argc, char** argv) -> i32 { return 7; }\n')
     build = subprocess.run([str(compiler), "--batch", "build", "cinnabar.yaml", "app"],
@@ -96,15 +96,15 @@ class returned_failure {
                             env={**os.environ, "CRUCIBLE_CHECK": "1"})
     assert result.returncode == 1, (result.returncode, result.stdout, result.stderr)
     for index, line in enumerate(source.splitlines(), 1):
-        if "std::test::assert(false)" not in line or index > source.splitlines().index('#["test"] fn second() {') + 1:
+        if "test::assert(false)" not in line or index > source.splitlines().index('#["test"] fn second() {') + 1:
             continue
-        column = line.index("exec std::test::assert" if "exec std::test::assert" in line else "std::test::assert") + 1
+        column = line.index("exec test::assert" if "exec test::assert" in line else "test::assert") + 1
         expected = f":{index}:{column}: assertion failed (first)"
         assert expected in result.stdout, (expected, result.stdout)
     assert "continued" in result.stdout and "second reached" in result.stdout, result.stdout
     assert "FAIL first: diagnostic failure" in result.stdout and "PASS second" in result.stdout, result.stdout
     assert "PASS first" not in result.stdout, result.stdout
-    assert "FAIL terminal: raised std::test::assert_failure" in result.stdout, result.stdout
+    assert "FAIL terminal: raised test::assert_failure" in result.stdout, result.stdout
     assert "terminal should not continue" not in result.stdout, result.stdout
     assert "FAIL returned: returned returned_failure" in result.stdout, result.stdout
     assert result.stdout.count("returned payload destroyed") == 1, result.stdout
@@ -128,14 +128,14 @@ class returned_failure {
                          env={**os.environ, "CRUCIBLE_CHECK": "1"})
     assert run.returncode == 7 and "PASS" not in run.stdout and "FAIL" not in run.stdout, run
     print("PASS release excludes the test source and its private diagnostic runtime")
-    (root / "app.cb").write_text('include <test>; import <std::test>;\n'
-        'fn main(i32 argc, char** argv) -> i32 { std::test::assert(true); return 7; }\n')
+    (root / "app.cb").write_text('include <test>; import <test>;\n'
+        'fn main(i32 argc, char** argv) -> i32 { test::assert(true); return 7; }\n')
     unavailable = subprocess.run([str(compiler), "--batch", "build", "cinnabar.yaml", "app"],
                                  cwd=root, capture_output=True, text=True, timeout=90)
     assert unavailable.returncode != 0 and "concept constraints not satisfied" in (unavailable.stdout + unavailable.stderr), unavailable
     print("PASS ordinary requires clause rejects an assertion in the release build")
-    (root / "app.cb").write_text('include <test>; import <std::test>;\n'
-        'fn main(i32 argc, char** argv) -> i32 { meta std::test::assert(false); return 7; }\n')
+    (root / "app.cb").write_text('include <test>; import <test>;\n'
+        'fn main(i32 argc, char** argv) -> i32 { meta test::assert(false); return 7; }\n')
     unavailable_meta = subprocess.run([str(compiler), "--batch", "build", "cinnabar.yaml", "app"],
                                       cwd=root, capture_output=True, text=True, timeout=90)
     assert unavailable_meta.returncode != 0 and "concept constraints not satisfied" in (unavailable_meta.stdout + unavailable_meta.stderr), unavailable_meta

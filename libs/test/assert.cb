@@ -1,6 +1,6 @@
 import <std::source_location>;
 
-namespace std::test {
+namespace test {
     export class assert_failure {}
 
     extern "C" fn __crucible_test_report_failure_v1(char* message, char* file,
