@@ -663,7 +663,12 @@ core::Result<Value::ID> ast_lowerer::lower_function_address(FunctionBuild& build
     auto match = select_function_address(name, expected, span);
     if (!match) return std::unexpected(match.error());
     const auto [selected, selected_type] = *match;
-    sources.mark(span, name, core::SemanticKind::function, false, sources.declaration_name(context.declarations.get<frontend::ast::decl::Function>(selected).span, name, core::SemanticKind::function));
+    const auto& declaration=context.declarations.get<frontend::ast::decl::Function>(selected);
+    if (declaration.function_abi == core::intrinsic_binding &&
+        core::source_location_intrinsic(core::find_intrinsic(sources.identifier_table().find(declaration.name))))
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError,span,
+            "a source-location intrinsic has no callable address"});
+    sources.mark(span, name, core::SemanticKind::function, false, sources.declaration_name(declaration.span, name, core::SemanticKind::function));
     InstanceKey key{};
     key.declaration = {selected.kind, selected.index};
     key.definition_lookup = {selected.span.file, selected.span.offset};

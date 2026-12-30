@@ -16,7 +16,11 @@ enum class Intrinsic {
     AtomicFetchAnd,
     AtomicFetchOr,
     AtomicFetchXor,
-    AtomicFence
+    AtomicFence,
+    SourceLocationFile,
+    SourceLocationLine,
+    SourceLocationColumn,
+    SourceLocationFunction
 };
 
 inline constexpr std::string_view intrinsic_binding = "\"intrinsic\"";
@@ -35,7 +39,20 @@ inline constexpr Intrinsic find_intrinsic(std::string_view name) {
     if (name == "atomic_fetch_or") return Intrinsic::AtomicFetchOr;
     if (name == "atomic_fetch_xor") return Intrinsic::AtomicFetchXor;
     if (name == "atomic_fence") return Intrinsic::AtomicFence;
+    if (name == "source_location_file") return Intrinsic::SourceLocationFile;
+    if (name == "source_location_line") return Intrinsic::SourceLocationLine;
+    if (name == "source_location_column") return Intrinsic::SourceLocationColumn;
+    if (name == "source_location_function") return Intrinsic::SourceLocationFunction;
     return Intrinsic::None;
+}
+
+inline constexpr bool source_location_intrinsic(Intrinsic operation) {
+    return operation == Intrinsic::SourceLocationFile || operation == Intrinsic::SourceLocationLine ||
+        operation == Intrinsic::SourceLocationColumn || operation == Intrinsic::SourceLocationFunction;
+}
+
+inline constexpr bool source_location_text(Intrinsic operation) {
+    return operation == Intrinsic::SourceLocationFile || operation == Intrinsic::SourceLocationFunction;
 }
 
 } // namespace core

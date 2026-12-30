@@ -357,6 +357,17 @@ public:
                 !span_equal(declaration,current_bodies[i].declaration_span) ||
                 !span_equal(body,current_bodies[i].body_span)) return reject("declaration anchors changed");
         }
+        // A location constant is a value derived from its source coordinate,
+        // not just a diagnostic span. Rebased but otherwise retained bodies
+        // cannot keep old line/column values after edits in the same file.
+        for (const auto& fn:old.program.functions) {
+            if (fn.declaration.kind==context.declarations.kind<Decl>() && fn.declaration.index &&
+                dirty.contains(fn.declaration.index.index())) continue;
+            for (const auto& block:fn.blocks) for (const auto& op:block.instructions)
+                if ((op.kind==Function::Instruction::Kind::String || op.kind==Function::Instruction::Kind::Integer) &&
+                    op.boolean && translation.edits.contains(op.span.file))
+                    return reject("source-location constant requires fresh lowering after source edit");
+        }
         const bool shifted=std::any_of(translation.edits.begin(),translation.edits.end(),[](const auto& file) {
             return std::any_of(file.second.begin(),file.second.end(),[](const auto& edit) {
                 return edit.old_begin!=edit.new_begin || edit.old_end!=edit.new_end;

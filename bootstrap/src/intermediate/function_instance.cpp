@@ -256,7 +256,10 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
             using I = core::Intrinsic;
             const auto& parameters = build.function.parameters;
             bool valid = false;
-            if (operation == I::PopulationCount) {
+            if (core::source_location_intrinsic(operation)) {
+                valid = parameters.empty() && !declaration.c_variadic &&
+                    result == (core::source_location_text(operation) ? builtin_type(K::kw_char,1) : builtin_type(K::kw_usize));
+            } else if (operation == I::PopulationCount) {
                 valid = parameters.size() == 1 && !result.pointer_depth && !result.reference_access &&
                     unsigned_integer && result == builtin_type(kind) && parameters.front().type == result;
             } else if (operation == I::AtomicFence) {

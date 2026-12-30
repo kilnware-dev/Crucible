@@ -474,7 +474,7 @@ core::Result<Value::ID> ast_lowerer::lower_value_initialization(FunctionBuild& b
     const auto& parameters = context.parameter_lists.at(constructor.parameters.index());
     for (usize index = 0; index < parameters.types.size(); ++index) {
         const auto argument = parameters.defaults[index];
-        DefaultArgumentScope default_scope(build);
+        DefaultArgumentScope default_scope(build, span);
         auto parameter_type = resolve_parameter_at(parameters, index, substitution, constructor.span);
         if (!parameter_type) return std::unexpected(parameter_type.error());
         auto info = inspect_argument(build, argument);

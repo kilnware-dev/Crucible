@@ -1,0 +1,32 @@
+namespace std {
+    extern "intrinsic" {
+        fn source_location_file() -> char*;
+        fn source_location_line() -> usize;
+        fn source_location_column() -> usize;
+        fn source_location_function() -> char*;
+    }
+
+    export class source_location {
+      public:
+        fn source_location(char* file, usize line, usize column, char* function_name)
+            : this.file = file, this.line_number = line, this.column_number = column, this.function_text = function_name {}
+
+        fn current(char* file = std::source_location_file(),
+            usize line = std::source_location_line(),
+            usize column = std::source_location_column(),
+            char* function_name = std::source_location_function()) -> source_location {
+            return source_location(file, line, column, function_name);
+        }
+
+        fn file_name(this) -> char* { return this.file; }
+        fn line(this) -> usize { return this.line_number; }
+        fn column(this) -> usize { return this.column_number; }
+        fn function_name(this) -> char* { return this.function_text; }
+
+      private:
+        char* file;
+        usize line_number;
+        usize column_number;
+        char* function_text;
+    }
+}

@@ -1,4 +1,5 @@
 #include "frontend/ast/expr/numeric.hpp"
+#include "core/intrinsic.hpp"
 #include "intermediate/expression_lowering.hpp"
 #include "intermediate/ast_lowerer.hpp"
 #include "frontend/ast/expr/initializer_list.hpp"
@@ -626,7 +627,7 @@ core::Result<Value::ID> ast_lowerer::lower_call_expression(FunctionBuild& build,
     for (usize index = call.arguments.size(); index < selected_parameters.types.size(); ++index) {
         if (index >= default_parameters.defaults.size() || !default_parameters.defaults[index].kind) break;
         const auto argument = default_parameters.defaults[index];
-        DefaultArgumentScope default_scope(build);
+        DefaultArgumentScope default_scope(build, expression.span);
         auto parameter_type = resolve_parameter_at(selected_parameters, index, substitution, selected_function.span);
         if (!parameter_type) return std::unexpected(parameter_type.error());
         auto info = inspect_argument(build, argument);
@@ -644,6 +645,56 @@ core::Result<Value::ID> ast_lowerer::lower_call_expression(FunctionBuild& build,
             if (!copied) return std::unexpected(copied.error());
             arguments.push_back(*copied);
         }
+    }
+
+    // Source-location intrinsics have no run-time callable body. Emit
+    // constants in the actual caller, including the outer call site when
+    // this expression is evaluated as a default argument.
+    const auto intrinsic = selected_function.function_abi == core::intrinsic_binding
+        ? core::find_intrinsic(sources.identifier_table().find(selected_function.name))
+        : core::Intrinsic::None;
+    if (core::source_location_intrinsic(intrinsic)) {
+        auto returned = resolve_function_result(selected_function, substitution, selected_function.span);
+        if (!returned) return std::unexpected(returned.error());
+        using K = frontend::Token::Kind;
+        const auto type = core::source_location_text(intrinsic)
+            ? builtin_type(K::kw_char, 1) : builtin_type(K::kw_usize);
+        if (!arguments.empty() || !selected_parameters.types.empty() || selected_function.c_variadic ||
+            *returned != type || !selected_function.failure_types.empty())
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
+                "invalid source-location intrinsic signature"});
+        const auto site = DefaultArgumentScope::caller(build, expression.span);
+        if (!site.file)
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
+                "source-location intrinsic requires a concrete source call site"});
+        const auto& file = sources.get(site.file);
+        Function::Instruction constant{};
+        constant.type = type;
+        constant.span = site;
+        constant.result = make_value(build,type,site);
+        constant.boolean = true; // source-coordinate-sensitive literal
+        if (core::source_location_text(intrinsic)) {
+            constant.kind = Function::Instruction::Kind::String;
+            const auto text = intrinsic == core::Intrinsic::SourceLocationFile
+                ? frontend::source_path_to_utf8(file.diagnostic_path())
+                : build.function.program_lifetime_helper ? std::string{} :
+                    std::string(sources.identifier_table().find(build.function.name));
+            constant.pointer_constant = PointerConstant{.code_units=text,
+                .source_file=site.file,.source_offset=site.offset};
+        } else {
+            constant.kind = Function::Instruction::Kind::Integer;
+            usize line=1,column=1;
+            const auto end=std::min(site.offset,file.contents.size());
+            for (usize index=0;index<end;++index) {
+                const auto ch=static_cast<unsigned char>(file.contents[index]);
+                if (ch=='\n') { ++line; column=1; }
+                else if ((ch&0xC0)!=0x80) ++column;
+            }
+            constant.integer=std::to_string(intrinsic==core::Intrinsic::SourceLocationLine?line:column);
+        }
+        const auto value=constant.result;
+        append_instruction(build,std::move(constant));
+        return value;
     }
 
     InstanceKey key{};
