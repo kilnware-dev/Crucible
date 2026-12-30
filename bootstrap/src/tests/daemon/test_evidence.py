@@ -1,5 +1,7 @@
 """Exact resident test closure evidence changes only for transitive users."""
 import json
+import os
+import subprocess
 import pathlib
 import sys
 import tempfile
@@ -40,17 +42,92 @@ fn main(i32 argc, char** argv) -> i32 { return 0; }
             report=shell.command("test-evidence app").decode(errors="replace")
             data=next(json.loads(line) for line in report.splitlines() if line.startswith("{") and '"tests"' in line)
             assert data["evidenceAvailable"],data
-            return {test["name"]:test for test in data["tests"]}
-        first=evidence()
+            return data
+        original=evidence()
+        assert original["selectiveRunner"] and original["runtimeVerdict"]=="not-run",original
+        first={test["name"]:test for test in original["tests"]}
         assert set(first)=={"a","b","c"},first
         assert all(test["reusable"] for test in first.values()),first
         assert any("shared_value(" in name for name in first["a"]["dependencies"]),first
         assert any("transitive(" in name for name in first["a"]["dependencies"]),first
+        completed=shell.command("check app")
+        assert all(f"PASS {name}".encode() in completed for name in ("a","b","c")),completed
+        assert b"[crucible] Check passed" in completed and b"REUSED " not in completed,completed
+        report=evidence()
+        assert report["runtimeVerdict"]=="passed" and report["executed"]==3 and report["reused"]==0,report
+        repeated=shell.command("check app")
+        assert all(f"REUSED {name}".encode() in repeated for name in ("a","b","c")),repeated
+        assert b"PASS " not in repeated and b"Check passed" in repeated,repeated
+        # Run is an explicit application/test launch, not selective check.
+        full=shell.command("run --tests app")
+        assert all(f"PASS {name}".encode() in full for name in ("a","b","c")) and b"REUSED " not in full,full
         start=len(shell.output())
         source.write_text(text.replace("return 7;","return 8;"))
         shell.wait_for(lambda data:b"[app] Build succeeded" in data,start=start)
-        second=evidence()
+        changed=evidence()
+        assert changed["runtimeVerdict"]=="not-run",changed
+        second={test["name"]:test for test in changed["tests"]}
         for test in first:
             assert first[test]["identity"]==second[test]["identity"],(first,second)
             assert (first[test]["dependencyDigest"]!=second[test]["dependencyDigest"])==(test in {"a","b"}),(first,second)
         print("PASS transitive test dependency digests change only for users; unrelated c retains identity and evidence",flush=True)
+
+        selective=shell.command("check app")
+        assert b"PASS a" in selective and b"PASS b" in selective and b"REUSED c" in selective,selective
+        assert b"PASS c" not in selective and b"Check passed" in selective,selective
+        report=evidence()
+        assert report["runtimeVerdict"]=="passed" and report["executed"]==2 and report["reused"]==1,report
+        print("PASS exact resident selection reruns only transitive users",flush=True)
+
+        # The private generated runner accepts only exact selection bits,
+        # not arbitrary output from user functions.
+        artifact=root/".build/checks"/("app.exe" if sys.platform=="win32" else "app")
+        for selector, code in (("S000",73),("S101",73),("S00",2),("S0000",2),("S0x0",2),("1",0)):
+            receipt=root/("receipt-"+selector)
+            outcome=subprocess.run([str(artifact)],env={**os.environ,"CRUCIBLE_CHECK":selector,
+                "CRUCIBLE_CHECK_RECEIPT":str(receipt)},capture_output=True,text=True,timeout=10)
+            assert outcome.returncode==code,(selector,outcome.returncode,outcome.stdout,outcome.stderr)
+            if code==73:
+                assert receipt.read_bytes()==b"cinnabar-selective-v1\n"+selector[1:].encode()+b"\ncomplete\n",selector
+            else:
+                assert not receipt.exists(),selector
+            if selector=="S101":
+                assert "PASS a" in outcome.stdout and "PASS c" in outcome.stdout and "PASS b" not in outcome.stdout,outcome.stdout
+            if code==2: assert "PASS " not in outcome.stdout,outcome.stdout
+        no_receipt=subprocess.run([str(artifact)],env={**os.environ,"CRUCIBLE_CHECK":"S000"},capture_output=True,timeout=10)
+        assert no_receipt.returncode==2,no_receipt
+        existing=root/"existing-receipt"
+        existing.write_bytes(b"untouched")
+        rejected=subprocess.run([str(artifact)],env={**os.environ,"CRUCIBLE_CHECK":"S000",
+            "CRUCIBLE_CHECK_RECEIPT":str(existing)},capture_output=True,timeout=10)
+        assert rejected.returncode==2 and existing.read_bytes()==b"untouched",rejected
+
+        # No verdict survives a failed compile as the current runtime result.
+        start=len(shell.output())
+        source.write_text(text+"\nfn broken(")
+        shell.wait_for(lambda data:b"[app] Build failed" in data,start=start)
+        unavailable=shell.command("test-evidence app")
+        assert b"No current compiled test evidence" in unavailable,unavailable
+        # A typed runtime failure is valid code; the entire mixed test target
+        # must execute and its result is red, not the cached earlier pass.
+        failing=text+'\n#["test"] fn error_case() ! bool { raise true; }\n'
+        start=len(shell.output())
+        source.write_text(failing)
+        shell.wait_for(lambda data:b"[app] Build succeeded" in data,start=start)
+        mixed=evidence()
+        assert not mixed["selectiveRunner"] and mixed["runtimeVerdict"]=="not-run",mixed
+        failed=shell.command("check app")
+        assert b"FAIL error_case" in failed and b"Check failed" in failed and b"REUSED " not in failed,failed
+        assert all(f"PASS {name}".encode() in failed for name in ("a","b","c")),failed
+        report=evidence()
+        assert report["runtimeVerdict"]=="failed" and report["reused"]==0,report
+        # Reverting publishes another generation. It has no current runtime
+        # verdict until checked, and no reuse across the mixed opaque run.
+        start=len(shell.output())
+        source.write_text(text)
+        shell.wait_for(lambda data:b"[app] Build succeeded" in data,start=start)
+        assert evidence()["runtimeVerdict"]=="not-run"
+        recovered=shell.command("check app")
+        assert b"Check passed" in recovered and b"REUSED " not in recovered,recovered
+        assert evidence()["runtimeVerdict"]=="passed"
+        print("PASS malformed selection, build failure, runtime failure, and recovery cannot forge or reuse a stale verdict",flush=True)

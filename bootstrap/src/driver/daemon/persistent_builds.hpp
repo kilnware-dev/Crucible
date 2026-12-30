@@ -34,6 +34,7 @@ public:
         const std::vector<std::filesystem::path>& source_products = {}) noexcept;
 
     // Verify a private restore copy before adopting it into the coordinator.
+    static std::optional<std::string> product_fingerprint(const std::filesystem::path& path) noexcept;
     static bool matches_product(const std::filesystem::path& path, std::string_view hash) noexcept;
 
     static std::optional<RestoredBuild> load(const std::filesystem::path& receipt_path,

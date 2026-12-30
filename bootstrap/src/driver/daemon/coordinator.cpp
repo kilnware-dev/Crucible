@@ -70,6 +70,7 @@ struct Project {
     std::shared_ptr<FileNotifications::Subscription> disk_watch;
     std::uint64_t watch_notifications{}, watch_reconciliations{}, watch_recovery_scans{};
     std::filesystem::path last_good;
+    std::optional<std::string> test_artifact_digest;
     std::uint64_t last_good_revision{};
     std::uint64_t validation_count{};
     std::uint64_t artifact_requests{};
@@ -321,8 +322,13 @@ class Coordinator::Impl {
         p.pending = false; p.saved_request = false;
         p.last_timings = result.timings; p.timings_revision = p.revision;
         p.last_build = std::move(result);
+        p.test_artifact_digest.reset();
         if (p.last_build->status == CompilationStatus::success && p.last_build->artifact &&
            std::filesystem::is_regular_file(candidate)) {
+            // Seal the exact private emitter output before publication. A
+            // later equal pair of modified files cannot supply this digest.
+            if (p.last_build->test_selective_runner)
+                p.test_artifact_digest = PersistentBuilds::product_fingerprint(candidate);
             if (!p.last_good.empty()) { std::error_code ec; std::filesystem::remove_all(p.last_good.parent_path(), ec); }
             p.last_good = candidate; p.last_good_revision = p.revision; cleanup.path.clear();
         }
@@ -443,6 +449,7 @@ class Coordinator::Impl {
         p.disk_stamps.clear();
         p.checked = std::move(snapshot.checked);
         p.last_build = std::move(snapshot.last_build);
+        p.test_artifact_digest = std::move(snapshot.test_artifact_digest);
         p.last_timings = std::move(snapshot.last_timings);
         p.timings_revision = snapshot.timings_revision;
         p.pending = false; p.saved_request = false;
@@ -707,6 +714,7 @@ public:
             p.checked->diagnostics = result.validation_diagnostics;
             p.checked->structured_diagnostics = result.validation_structured_diagnostics;
             p.last_build = std::move(result);
+            p.test_artifact_digest.reset();
             p.last_good = candidate; p.last_good_revision = p.revision;
             p.pending = false; p.cancelled = false; p.check_only = false; p.editing_snapshot = false; p.saved_request = false;
             p.disk_stamps.clear(); p.last_full_poll = {}; p.disk_watch.reset();
@@ -954,7 +962,8 @@ public:
                 {"dependencyDigest",test.dependency_digest},{"dependencies",test.dependencies},
                 {"reusable",test.reusable},{"unavailableReason",test.unavailable_reason}});
             return {m.id,{"0",std::to_string(p.revision),"ready","",Json{{"revision",p.revision},
-                {"evidenceAvailable",!entries.empty()},{"tests",std::move(entries)}}.dump(),"","0",""}};
+                {"evidenceAvailable",!entries.empty()},{"selectiveRunner",result->test_selective_runner && p.test_artifact_digest.has_value()},
+                {"artifactDigest",p.test_artifact_digest.value_or("")},{"tests",std::move(entries)}}.dump(),"","0",""}};
         }
         if (command == "static-test-image" && !editor) {
             size_is(m, 3);

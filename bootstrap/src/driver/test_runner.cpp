@@ -148,7 +148,7 @@ core::Result<std::vector<NativeTest>> discover_native_tests(const intermediate::
 
 core::Result<void> install_test_entry(intermediate::Program& program,
     intermediate::Function::ID application, const std::vector<NativeTest>& tests,
-    const frontend::SourceFileTable& sources, IdentifierTable& identifiers, bool library, std::string_view library_symbol) {
+    const frontend::SourceFileTable& sources, IdentifierTable& identifiers, bool library, std::string_view library_symbol, bool selective) {
     using namespace intermediate;
     using K = frontend::Token::Kind;
     using Instr = Function::Instruction;
@@ -160,7 +160,9 @@ core::Result<void> install_test_entry(intermediate::Program& program,
     };
     const Type boolean {program.find_builtin(K::kw_bool)->id};
     const Type integer {program.find_builtin(K::kw_i32)->id};
-    const Type string {program.find_builtin(K::kw_char)->id, 1};
+    const Type character {program.find_builtin(K::kw_char)->id};
+    const Type string {character.class_type, 1};
+    const Type size_type {program.find_builtin(K::kw_usize)->id};
     const Type argv_type {string.class_type, 2};
     const Type ordinary {program.find_builtin(K::kw_void)->id};
     const Type void_pointer {ordinary.class_type, 1};
@@ -186,7 +188,10 @@ core::Result<void> install_test_entry(intermediate::Program& program,
         return error({}, "too many test runner functions or instructions");
     // Reserve conservatively for the fixed launcher, per-test branches,
     // and the typed-status report chain.
-    u64 instruction_budget = 48;
+    if (selective && (library || tests.empty() || tests.size() > max_selective_tests ||
+        std::any_of(tests.begin(), tests.end(), [](const auto& t) { return !t.independently_reusable || t.status_function || !t.harnesses.empty(); })))
+        return error({}, "invalid selective test runner configuration");
+    u64 instruction_budget = 48 + (selective ? tests.size() * 20 : 0);
     for (const auto& test : tests) {
         instruction_budget += 24 + 8 * static_cast<u64>(test.raised_types.size()) + 32 * static_cast<u64>(test.harnesses.size());
         if (instruction_budget > std::numeric_limits<u32>::max())
@@ -239,6 +244,11 @@ core::Result<void> install_test_entry(intermediate::Program& program,
     const auto getenv = library ? Function::ID{} : external("getenv", string, {string});
     const auto strcmp = library ? Function::ID{} : external("strcmp", integer, {string, string});
     const auto fflush = external("fflush", integer, {void_pointer});
+    const auto strlen = selective ? external("strlen", size_type, {string}) : Function::ID{};
+    const auto fopen = selective ? external("fopen", void_pointer, {string, string}) : Function::ID{};
+    const auto fputs = selective ? external("fputs", integer, {string, void_pointer}) : Function::ID{};
+    const auto fputc = selective ? external("fputc", integer, {integer, void_pointer}) : Function::ID{};
+    const auto fclose = selective ? external("fclose", integer, {void_pointer}) : Function::ID{};
     // The bootstrap supports native targets only: platform selection and
     // CompilationSession reject non-host target settings, and the backend uses
     // the LLVM default host triple. This is the target CRT as well as our CRT.
@@ -311,7 +321,110 @@ core::Result<void> install_test_entry(intermediate::Program& program,
         const auto comparison = call(strcmp, integer, {selector, string_value("1")});
         const auto enabled = emit(Instr {.kind = Instr::Kind::Binary, .type = boolean,
             .arguments = {comparison, number("0")}, .operation = K::punc_equalequal, .operand_type = integer});
-        condition(enabled, checking, running);
+        if (selective) {
+            const auto select_mode = block();
+            condition(enabled, checking, select_mode);
+            current = select_mode;
+            const auto typed_number = [&](Type type, usize value) {
+                return emit(Instr {.kind = Instr::Kind::Integer, .type = type, .integer = std::to_string(value)});
+            };
+            const auto load_character = [&](usize index) {
+                const auto location = emit(Instr {.kind = Instr::Kind::PointerOffset, .type = string,
+                    .arguments = {selector, typed_number(size_type, index)}, .operand_type = character});
+                return emit(Instr {.kind = Instr::Kind::Load, .type = character, .arguments = {location}});
+            };
+            const auto equals = [&](Type type, Value::ID value, usize expected) {
+                return emit(Instr {.kind = Instr::Kind::Binary, .type = boolean,
+                    .arguments = {value, typed_number(type, expected)}, .operation = K::punc_equalequal, .operand_type = type});
+            };
+            const auto recognized = equals(character, load_character(0), test_selection_prefix);
+            const auto validating = block(), invalid = block();
+            condition(recognized, validating, running);
+            current = validating;
+            const auto length = call(strlen, size_type, {selector});
+            const auto sized = equals(size_type, length, tests.size() + 1);
+            const auto bits = block();
+            condition(sized, bits, invalid);
+            current = bits;
+            // Decode all bits before clearing the selector, whose storage
+            // could be invalidated by that operation. No test runs until the
+            // entire selection is validated.
+            std::vector<Value::ID> selected;
+            selected.reserve(tests.size());
+            for (usize index = 0; index < tests.size(); ++index) {
+                const auto value = load_character(index + 1);
+                const auto on = equals(character, value, '1');
+                const auto off = equals(character, value, '0');
+                selected.push_back(on);
+                const auto valid = emit(Instr {.kind = Instr::Kind::Binary, .type = boolean,
+                    .arguments = {on, off}, .operation = K::punc_pipe, .operand_type = boolean});
+                const auto next = block();
+                condition(valid, next, invalid);
+                current = next;
+            }
+#ifdef _WIN32
+            const auto cleared = call(clear_environment, integer, {string_value(test_launch_environment), string_value("")});
+#else
+            const auto cleared = call(clear_environment, integer, {string_value(test_launch_environment)});
+#endif
+            const auto ready = block();
+            condition(equals(integer, cleared, 0), ready, invalid);
+            current = invalid;
+            report("Invalid selective test invocation");
+            ret(number("2"));
+            current = ready;
+            const auto receipt_path = call(getenv, string, {string_value(test_selection_receipt_environment)});
+            const auto receipt_present = emit(Instr {.kind = Instr::Kind::Binary, .type = boolean,
+                .arguments = {receipt_path, null}, .operation = K::punc_exclamationequal, .operand_type = string});
+            const auto opening_receipt = block();
+            condition(receipt_present, opening_receipt, invalid);
+            current = opening_receipt;
+            const auto receipt_file = call(fopen, void_pointer, {receipt_path, string_value("wbx")});
+            const auto no_file = emit(Instr {.kind = Instr::Kind::NullPointer, .type = void_pointer});
+            const auto receipt_open = emit(Instr {.kind = Instr::Kind::Binary, .type = boolean,
+                .arguments = {receipt_file, no_file}, .operation = K::punc_exclamationequal, .operand_type = void_pointer});
+            const auto opened_receipt = block(), receipt_failure = block(), close_failure = block();
+            condition(receipt_open, opened_receipt, invalid);
+            current = receipt_failure;
+            call(fclose, integer, {receipt_file});
+            branch(invalid);
+            current = opened_receipt;
+#ifdef _WIN32
+            const auto receipt_cleared = call(clear_environment, integer, {string_value(test_selection_receipt_environment), string_value("")});
+#else
+            const auto receipt_cleared = call(clear_environment, integer, {string_value(test_selection_receipt_environment)});
+#endif
+            const auto recording = block();
+            condition(equals(integer, receipt_cleared, 0), recording, receipt_failure);
+            current = recording;
+            call(fputs, integer, {string_value(test_selection_receipt_header), receipt_file});
+            for (usize index = 0; index < tests.size(); ++index) {
+                const auto run = block(), skip = block(), next = block();
+                condition(selected[index], run, skip);
+                current = skip;
+                call(fputc, integer, {number("48"), receipt_file});
+                branch(next);
+                current = run;
+                entry.blocks.at(current.index()).instructions.push_back(Instr {
+                    .kind = Instr::Kind::Call, .type = ordinary, .callee = tests[index].function});
+                report("PASS " + tests[index].name);
+                // A selected bit is recorded only after its call returned.
+                call(fputc, integer, {number("49"), receipt_file});
+                branch(next);
+                current = next;
+            }
+            // Only this compiler-generated completion path returns the
+            // reserved status. In the proof-closed fragment, user code
+            // cannot terminate the process or write a forged verdict.
+            call(fputs, integer, {string_value(test_selection_receipt_footer), receipt_file});
+            const auto closed = call(fclose, integer, {receipt_file});
+            const auto completed = block();
+            condition(equals(integer, closed, 0), completed, close_failure);
+            current = close_failure;
+            ret(number("2"));
+            current = completed;
+            ret(number(std::to_string(test_selection_completed)));
+        } else condition(enabled, checking, running);
         current = running;
         ret(call(application, integer, {argc, argv}));
         current = checking;

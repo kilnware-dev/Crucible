@@ -12,6 +12,11 @@ int execute(const std::filesystem::path& path
 #endif
 );
 int execute_tests(const std::filesystem::path& path, const std::function<void()>& started = {});
+// Only issued for a fully proof-closed test image. A reserved generated
+// completion status is accepted by the owning resident verdict cache.
+int execute_test_selection(const std::filesystem::path& path, std::string_view mask,
+    const std::filesystem::path& receipt, const std::function<void()>& started = {});
+std::optional<std::string> test_selection_context();
 int execute_library_tests(const std::filesystem::path& path, const std::filesystem::path& working_directory,
     const std::function<void()>& started = {});
 #ifdef _WIN32

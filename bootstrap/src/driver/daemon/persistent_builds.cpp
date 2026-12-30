@@ -401,6 +401,10 @@ bool PersistentBuilds::store(const fs::path& receipt_path, std::string_view key,
     } catch (...) { return false; }
 }
 
+std::optional<std::string> PersistentBuilds::product_fingerprint(const std::filesystem::path& path) noexcept {
+    try { return digest_file(path); } catch (...) { return {}; }
+}
+
 bool PersistentBuilds::matches_product(const fs::path& path, std::string_view hash) noexcept {
     try { return valid_digest(hash) && digest_file(path) == hash; }
     catch (...) { return false; }
