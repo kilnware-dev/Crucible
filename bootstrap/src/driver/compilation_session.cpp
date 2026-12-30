@@ -288,7 +288,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     frontend::library::Search search{project->library_paths, project->provider_paths, project->providers, project->project_libraries, project->project_contracts, project->library_name, project->defines};
     // Never use source-only interfaces to produce a native artifact.
     search.editor_only = project->editor_only && request.semantic_highlighting && !request.artifact;
-    if (search.editor_only) {
+    if (!request.artifact && (search.editor_only || request.validate_intermediate) && !project->editor_projects.empty()) {
         search.editor_projects = project->editor_projects;
         search.read_directory = [&](const std::filesystem::path& path) {
             if (request.cancellation.stop_requested()) throw std::runtime_error("compilation cancelled");
@@ -309,6 +309,13 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     if (request.cancellation.stop_requested()) return finish(CompilationStatus::cancelled);
     if (diagnostics.has_errors() && !request.semantic_highlighting) return finish(CompilationStatus::diagnostics_error);
 
+    const auto source_project_link = [&](const std::filesystem::path& link) {
+        for (const auto& [name, directory] : project->project_libraries)
+            if (search.editor_projects.contains(name) && link.stem() == name &&
+                frontend::SourceFileTable::canonicalize(link.parent_path()) == frontend::SourceFileTable::canonicalize(directory))
+                return true;
+        return false;
+    };
     for (const auto& link : project->native_links) {
         for (const auto& [name, directory] : project->project_libraries) {
             if (link.stem() != name ||
@@ -631,6 +638,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         program->foreign_sources.push_back({file->canonical_path, file->contents, project->frontends.at(file->canonical_path.extension().string())});
     }
     if (!search.editor_only) for (const auto& link:project->native_links) {
+        if (source_project_link(link)) continue;
         if (!reader(link)) { diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature, SourceSpan{}, "explicit native link file not found: "+link.string()); return finish(CompilationStatus::diagnostics_error); }
         if (std::find(program->native_links.begin(), program->native_links.end(), link) == program->native_links.end())
             program->native_links.push_back(link);

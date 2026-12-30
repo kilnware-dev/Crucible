@@ -25,6 +25,30 @@ ShellPreparedTarget prepare_shell_target(const Manifest& manifest, const std::op
             throw std::runtime_error("manifest changed during batch compilation");
     };
     ensure_manifest();
+    if (operation == "check") {
+        graph.refresh(selected, true);
+        const auto closure = graph.dependency_order(selected);
+        std::map<std::string, std::string> checked;
+        Message result{};
+        for (const auto& name : closure) {
+            progress(operation, checked.size(), closure.size(), "Checking target", name);
+            result = request({"source-check", name});
+            if (result.fields[2] != "ready" || result.fields[0] != "0") {
+                if (name != selected) std::cerr << "dependency check failed: " << name << '\n';
+                return {print(result)};
+            }
+            checked.emplace(name, result.fields[1]);
+        }
+        ensure_manifest();
+        for (const auto& [name, revision] : checked) {
+            const auto state = request({"source-check-result", name});
+            if (state.fields[2] != "ready" || state.fields[0] != "0" || state.fields[1] != revision)
+                throw std::runtime_error("dependency inputs changed during static check: " + name);
+            if (name == selected) result = state;
+        }
+        progress(operation, closure.size(), closure.size(), "Ready", selected);
+        return {print(result), {}, result.fields[1]};
+    }
     std::map<std::string, std::string> built;
     std::size_t total{};
     progress(operation, 0, 0, "Resolving dependencies for", selected);
