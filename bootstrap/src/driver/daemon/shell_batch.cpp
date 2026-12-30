@@ -15,6 +15,17 @@ ShellPreparedTarget prepare_shell_target(const Manifest& manifest, const std::op
     const std::function<void(const std::string&)>& invalidate_foreign,
     const std::function<bool(const std::string&, const Message&)>& publication_current,
     const ProgressReporter& report_progress) {
+    const auto started = Clock::now();
+    const auto finish = [&](ShellPreparedTarget result) {
+        result.elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started);
+        // Includes graph discovery, validating/building dependencies, the target
+        // itself, and the final freshness fence. Cached runs are measured too.
+        std::cout << '[' << operation << "] " << selected << " took ";
+        if (result.elapsed.count() == 0) std::cout << "<1 ms";
+        else std::cout << result.elapsed.count() << " ms";
+        std::cout << '\n' << std::flush;
+        return result;
+    };
     const auto progress = [&](std::string_view op, std::size_t complete, std::size_t total,
         std::string_view stage, std::string_view target) {
         if (report_progress) report_progress(op, complete, total, stage, target);
@@ -43,7 +54,7 @@ ShellPreparedTarget prepare_shell_target(const Manifest& manifest, const std::op
             result = request({"source-check", name});
             if (result.fields[2] != "ready" || result.fields[0] != "0") {
                 if (name != selected) std::cerr << "dependency check failed: " << name << '\n';
-                return {print_check(result)};
+                return finish({print_check(result)});
             }
             checked.emplace(name, result.fields[1]);
         }
@@ -55,7 +66,7 @@ ShellPreparedTarget prepare_shell_target(const Manifest& manifest, const std::op
             if (name == selected) result = state;
         }
         progress(operation, closure.size(), closure.size(), "Ready", selected);
-        return {print_check(result), {}, result.fields[1]};
+        return finish({print_check(result), {}, result.fields[1]});
     }
     std::map<std::string, std::string> built;
     std::size_t total{};
@@ -90,7 +101,7 @@ ShellPreparedTarget prepare_shell_target(const Manifest& manifest, const std::op
                 invalidate_foreign(name);
                 std::cerr << "dependency build failed: " << name << '\n';
                 print(result);
-                return {2};
+                return finish({2});
             }
             ensure_manifest();
             progress(operation, built.size(), total, "Publishing", name);
@@ -122,7 +133,7 @@ ShellPreparedTarget prepare_shell_target(const Manifest& manifest, const std::op
         if (result.fields[2] != "ready" || result.fields[0] != "0") {
             std::cerr << "dependency check failed: " << name << '\n';
             print(result);
-            return {2};
+            return finish({2});
         }
         checked_contracts.emplace(name, result.fields[1]);
     }
@@ -148,7 +159,7 @@ ShellPreparedTarget prepare_shell_target(const Manifest& manifest, const std::op
         if (state.fields[2] != "ready" || state.fields[0] != "0" || state.fields[1] != revision)
             throw std::runtime_error("dependency inputs changed during batch compilation: " + name);
     }
-    if (result.fields[2] != "ready") { print(result); return {3}; }
+    if (result.fields[2] != "ready") { print(result); return finish({3}); }
     if (building && result.fields[0] != "0") invalidate_foreign(selected);
     std::filesystem::path artifact;
     if (building && result.fields[0] == "0") {
@@ -157,7 +168,7 @@ ShellPreparedTarget prepare_shell_target(const Manifest& manifest, const std::op
     }
     progress(operation, result.fields[0] == "0" ? total : complete, total,
         result.fields[0] == "0" ? "Ready" : "Failed", selected);
-    return {print(result), std::move(artifact), result.fields[1]};
+    return finish({print(result), std::move(artifact), result.fields[1]});
 }
 
 int run_shell_batch(const Manifest& manifest, const std::optional<std::string>& manifest_snapshot,

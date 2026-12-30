@@ -2,6 +2,7 @@
 
 #include "driver/daemon/shell_graph.hpp"
 #include "driver/daemon/shell_progress.hpp"
+#include <chrono>
 #include <functional>
 
 namespace driver::daemon {
@@ -10,6 +11,7 @@ struct ShellPreparedTarget {
     int status{};
     std::filesystem::path artifact;
     std::string revision;
+    std::chrono::milliseconds elapsed{};
 };
 
 ShellPreparedTarget prepare_shell_target(const Manifest& manifest,
