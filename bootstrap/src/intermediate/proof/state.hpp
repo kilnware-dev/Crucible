@@ -120,7 +120,7 @@ struct State {
     // Initial concurrency slice: exactly one known child, one scalar stack
     // context, and no opaque child effects. Snapshot is published only on join.
     struct ChildEffect {
-        Id handle_symbol{}, context{};
+        Id handle_symbol{}, handle_region{}, context{};
         std::string family;
         bool reads{}, writes{};
         SourceSpan spawn_span{};

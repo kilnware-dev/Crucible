@@ -303,3 +303,14 @@ and parent foreign calls during execution are rejected rather than being
 assumed safe. No native synchronization or checks are inserted. The focused
 Linux tests execute real pthread calls, reject races and unchecked joins,
 and compare proof-enabled and ordinary native artifacts byte for byte.
+
+
+The pointer-handle variant supports the Windows system ABI thread callback
+and the CreateThread / WaitForSingleObject / CloseHandle shapes with fixed
+arguments. Successful creation produces an opaque native handle identity,
+not dereferenceable storage. Successful wait publishes the checked child
+state, and successful close ends the separate handle resource lifetime.
+Failure retains the outstanding obligation; ordinary exit cannot leak either
+an active child or a native handle. The binary still uses native OS calls.
+The Windows example is `examples/thread-proof` (one scalar context; uncomment
+one of the pre-join alias accesses to see the verifier reject a race).

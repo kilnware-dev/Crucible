@@ -1,0 +1,56 @@
+#["state.operation": "spawn_handle"]
+#["state.family": "windows_thread"]
+#["state.entry": 2]
+#["state.context": 3]
+#["state.failure": "null"]
+#["state.argument.0": nullptr]
+#["state.argument.1": 0]
+#["state.argument.4": 0]
+#["state.argument.5": nullptr]
+extern "system" fn CreateThread(mut void* attributes, usize stack_size,
+    (extern "system" fn(mut void*) -> u32)* entry, mut void* context,
+    u32 flags, mut u32* thread_id) -> mut void*;
+
+#["state.operation": "join_handle"]
+#["state.family": "windows_thread"]
+#["state.handle": 0]
+#["state.failure": "nonzero"]
+#["state.argument.1": 4294967295]
+extern "system" fn WaitForSingleObject(mut void* handle, u32 milliseconds) -> u32;
+
+#["state.operation": "close_thread_handle"]
+#["state.family": "windows_thread"]
+#["state.handle": 0]
+#["state.failure": "zero"]
+extern "system" fn CloseHandle(mut void* handle) -> i32;
+
+#["state.operation": "terminate"]
+extern "C" fn abort();
+
+extern "system" fn worker(mut void* context) -> u32 {
+    mut i32* value = (mut i32*)context;
+    *value = 7;
+    return 0;
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    mut i32 value = 2;
+    mut i32& alias = value;
+    mut void* thread = CreateThread(nullptr, 0, &worker, (mut void*)&value, 0, nullptr);
+    if (thread == nullptr) {
+        return 1;
+    }
+
+    // Uncomment either line to test compile-time race detection:
+    // i32 before_join = alias;
+    // alias = 9;
+
+    if (WaitForSingleObject(thread, (u32)0xffffffff) != 0) {
+        abort();
+    }
+    if (CloseHandle(thread) == 0) {
+        abort();
+    }
+    // Successful join publishes the worker's write through the same provenance.
+    return alias - 7;
+}
