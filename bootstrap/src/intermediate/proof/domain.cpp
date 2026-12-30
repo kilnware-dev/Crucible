@@ -252,7 +252,10 @@ void Engine::access(State& state, const Value& pointer, Type type, bool write, S
     if (region.kind == RegionKind::External || region.declared_bytes) {
         if (!placed && !(region.declared_bytes && builtin(type) == K::kw_u08 && !type.pointer_depth))
             fail(span,"access has no live placement-constructed object of the requested type");
-    } else if ((region.kind == RegionKind::Resource || region.kind == RegionKind::Literal) && !byte_type(type) && !placed)
+    } else if (region.kind==RegionKind::Literal && !byte_type(type) && !placed) {
+        if (!same_object_type(region.object_type,type) || !offset.exact() || offset.low%*width!=0)
+            fail(span,"literal access requires its actual code-unit type and alignment");
+    } else if (region.kind == RegionKind::Resource && !byte_type(type) && !placed)
         fail(span, "allocated bytes do not establish a typed object lifetime; only byte access is supported in this proof slice");
     if ((region.kind == RegionKind::Stack || region.kind == RegionKind::Global) && !placed && !region.declared_bytes) {
         auto object = region.object_type;
@@ -337,7 +340,12 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
         const auto at=pointer.address.offset.low;
         for (const auto& [start,cell]:region.cells) if (auto last=add(start,size(cell.type).value_or(0));
             last && start<=at && at<*last) {
-            Value value; value.type=type; value.range=numeric_type_range(type); return state.remember(value);
+            Value value; value.type=type; value.range=numeric_type_range(type);
+            if (size(cell.type)==1 && byte_type(cell.type)) {
+                const auto bits=state.interval(cell.value);
+                if (bits.exact()) value.range=Interval::constant(static_cast<u08>(bits.low));
+            }
+            return state.remember(value);
         }
     }
     if (!region.initialized_all && (region.kind != RegionKind::Parameter || region.declared_bytes)) {
