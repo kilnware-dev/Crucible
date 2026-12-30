@@ -4,6 +4,7 @@
 #include "intermediate/object_layout.hpp"
 #include "frontend/source.hpp"
 #include <stop_token>
+#include <set>
 
 namespace intermediate::proof {
 
@@ -16,9 +17,23 @@ struct Verification {
     bool cancelled{};
 };
 
+// Generated proof-only test runner boundaries. These describe no runtime
+// operation; the verifier observes the same constructor/test/teardown paths.
+// The only excluded identity is the runner's private result accumulator.
+struct HarnessBoundary {
+    Function::BasicBlock::ID block;
+    usize before_instruction{};
+    usize group{};
+    bool begin{};
+    intermediate::Value::ID bookkeeping;
+    SourceSpan span;
+};
+
 // Experimental, fail-closed proof profile. No codegen instructions or
 // runtime checks are added. Unsupported operations are diagnosed.
 Verification verify(const Program& program, const frontend::SourceFileTable& sources,
-                    const IdentifierTable& identifiers, const ObjectLayouts& layouts, std::stop_token stop = {}, bool static_contracts = false);
+                    const IdentifierTable& identifiers, const ObjectLayouts& layouts, std::stop_token stop = {}, bool static_contracts = false, Function::ID test_entry = {},
+                    const std::set<usize>& preserving_tests = {},
+                    const std::vector<HarnessBoundary>& harness_boundaries = {});
 
 } // namespace intermediate::proof

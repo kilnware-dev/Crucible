@@ -3,6 +3,7 @@
 #include "frontend/ast/context.hpp"
 #include "frontend/source.hpp"
 #include "intermediate/program.hpp"
+#include "intermediate/proof/state_proof.hpp"
 #include <string>
 #include <vector>
 
@@ -50,6 +51,7 @@ core::Result<std::vector<NativeTest>> discover_native_tests(const intermediate::
 core::Result<void> install_test_entry(intermediate::Program& program,
     intermediate::Function::ID application, const std::vector<NativeTest>& tests,
     const frontend::SourceFileTable& sources, IdentifierTable& identifiers, bool library = false,
-    std::string_view library_symbol = library_test_entry, bool selective = false);
+    std::string_view library_symbol = library_test_entry, bool selective = false, bool proof_only = false,
+    std::vector<intermediate::proof::HarnessBoundary>* proof_boundaries = nullptr);
 
 } // namespace driver

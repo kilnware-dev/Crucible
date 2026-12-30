@@ -148,7 +148,7 @@ core::Result<std::vector<NativeTest>> discover_native_tests(const intermediate::
 
 core::Result<void> install_test_entry(intermediate::Program& program,
     intermediate::Function::ID application, const std::vector<NativeTest>& tests,
-    const frontend::SourceFileTable& sources, IdentifierTable& identifiers, bool library, std::string_view library_symbol, bool selective) {
+    const frontend::SourceFileTable& sources, IdentifierTable& identifiers, bool library, std::string_view library_symbol, bool selective, bool proof_only, std::vector<intermediate::proof::HarnessBoundary>* proof_boundaries) {
     using namespace intermediate;
     using K = frontend::Token::Kind;
     using Instr = Function::Instruction;
@@ -177,7 +177,7 @@ core::Result<void> install_test_entry(intermediate::Program& program,
     const std::string report_implementation = "$crucible.test.report." +
         (library ? std::string(library_symbol) : "application");
     const std::vector<Type> report_parameters {string, string, size, size, string};
-    for (auto& function : program.functions) {
+    if (!proof_only) for (auto& function : program.functions) {
         const auto name = identifiers.find(function.name);
         const auto separator = name.rfind("::");
         const auto leaf = separator == std::string_view::npos ? name : name.substr(separator + 2);
@@ -205,16 +205,16 @@ core::Result<void> install_test_entry(intermediate::Program& program,
         return frontend::source_path_to_utf8(file.diagnostic_path()) + ":" +
             std::to_string(line) + ":" + std::to_string(column);
     };
-    const auto* source_entry = library ? nullptr : program.find(application);
+    const auto* source_entry = library || proof_only ? nullptr : program.find(application);
     const bool provider_entry = source_entry && source_entry->external &&
         std::string_view(source_entry->native_symbol).starts_with(core::archive_entry_prefix);
-    if (!library && (!source_entry || (source_entry->external && !provider_entry)))
+    if (!proof_only && !library && (!source_entry || (source_entry->external && !provider_entry)))
         return error({}, "test runner requires a defined Cinnabar application entry");
     if (program.functions.size() > std::numeric_limits<u32>::max() - 10)
         return error({}, "too many test runner functions or instructions");
     // Reserve conservatively for the fixed launcher, per-test branches,
     // and the typed-status report chain.
-    if (selective && (library || tests.empty() || tests.size() > max_selective_tests ||
+    if (selective && (proof_only || library || tests.empty() || tests.size() > max_selective_tests ||
         std::any_of(tests.begin(), tests.end(), [](const auto& t) { return !t.independently_reusable || t.status_function || !t.harnesses.empty(); })))
         return error({}, "invalid selective test runner configuration");
     u64 instruction_budget = 48 + (selective ? tests.size() * 20 : 0);
@@ -233,7 +233,7 @@ core::Result<void> install_test_entry(intermediate::Program& program,
     // symbol (such as a preceding forward declaration). Qualified helpers,
     // foreign functions with different signatures and other symbols are not
     // part of that identity.
-    if (!library && !provider_entry) {
+    if (!proof_only && !library && !provider_entry) {
         const auto same_entry_declaration = [&](const Function& candidate) {
             if (!candidate.external || candidate.name != source_entry->name ||
                 candidate.function_abi != source_entry->function_abi ||
@@ -247,7 +247,7 @@ core::Result<void> install_test_entry(intermediate::Program& program,
         for (auto& function : program.functions)
             if (function.id == application || same_entry_declaration(function))
                 function.native_symbol = "$crucible.application.entry";
-    } else if (library) {
+    } else if (!proof_only && library) {
         for (const auto& function : program.functions)
             if (function.native_symbol == library_symbol || identifiers.find(function.name) == library_symbol)
                 return error(function.span, "reserved library test entry symbol is already defined");
@@ -266,10 +266,10 @@ core::Result<void> install_test_entry(intermediate::Program& program,
         program.functions.push_back(std::move(function));
         return id;
     };
-    const auto puts = external("puts", integer, {string});
-    const auto getenv = library ? Function::ID{} : external("getenv", string, {string});
-    const auto strcmp = library ? Function::ID{} : external("strcmp", integer, {string, string});
-    const auto fflush = external("fflush", integer, {void_pointer});
+    const auto puts = proof_only ? Function::ID{} : external("puts", integer, {string});
+    const auto getenv = library || proof_only ? Function::ID{} : external("getenv", string, {string});
+    const auto strcmp = library || proof_only ? Function::ID{} : external("strcmp", integer, {string, string});
+    const auto fflush = proof_only ? Function::ID{} : external("fflush", integer, {void_pointer});
     const auto strlen = selective ? external("strlen", size_type, {string}) : Function::ID{};
     const auto fopen = selective ? external("fopen", void_pointer, {string, string}) : Function::ID{};
     const auto fputs = selective ? external("fputs", integer, {string, void_pointer}) : Function::ID{};
@@ -344,18 +344,19 @@ core::Result<void> install_test_entry(intermediate::Program& program,
     // CompilationSession reject non-host target settings, and the backend uses
     // the LLVM default host triple. This is the target CRT as well as our CRT.
 #ifdef _WIN32
-    const auto clear_environment = library ? Function::ID{} : external("_putenv_s", integer, {string, string});
+    const auto clear_environment = library || proof_only ? Function::ID{} : external("_putenv_s", integer, {string, string});
 #else
-    const auto clear_environment = library ? Function::ID{} : external("unsetenv", integer, {string});
+    const auto clear_environment = library || proof_only ? Function::ID{} : external("unsetenv", integer, {string});
 #endif
 
     Function entry {};
     entry.id = Function::ID {static_cast<u32>(program.functions.size() + 1)};
-    entry.name = identifiers.intern(library ? library_symbol : "main");
-    if (library) entry.native_symbol = library_symbol;
-    entry.function_abi = "\"C\"";
+    entry.name = identifiers.intern(proof_only ? "$crucible.proof.tests" : library ? library_symbol : "main");
+    if (!proof_only && library) entry.native_symbol = library_symbol;
+    if (!proof_only) entry.function_abi = "\"C\"";
+    if (!tests.empty()) entry.span = tests.front().span;
     entry.return_type = integer;
-    if (!library) entry.parameters = {{.type = integer}, {.type = argv_type}};
+    if (!library && !proof_only) entry.parameters = {{.type = integer}, {.type = argv_type}};
     entry.has_return = true;
     const auto block = [&] {
         const Block::ID id {static_cast<u32>(entry.blocks.size() + 1)};
@@ -374,10 +375,11 @@ core::Result<void> install_test_entry(intermediate::Program& program,
         return emit(Instr {.kind = Instr::Kind::String, .type = string,
             .pointer_constant = PointerConstant {.code_units = std::move(value)}});
     };
-    const auto call = [&](Function::ID function, Type result, std::vector<Value::ID> args = {}) {
-        return emit(Instr {.kind = Instr::Kind::Call, .type = result, .callee = function, .arguments = std::move(args)});
+    const auto call = [&](Function::ID function, Type result, std::vector<Value::ID> args = {}, SourceSpan span = {}) {
+        return emit(Instr {.kind = Instr::Kind::Call, .type = result, .span = span, .callee = function, .arguments = std::move(args)});
     };
     const auto report = [&](std::string value) {
+        if (proof_only) return;
         call(puts, integer, {string_value(std::move(value))});
         // fflush(NULL) flushes C output streams without relying on a
         // platform-specific representation or symbol for stdout's FILE*.
@@ -397,7 +399,7 @@ core::Result<void> install_test_entry(intermediate::Program& program,
     const auto ret = [&](Value::ID value) {
         entry.blocks.at(current.index()).terminator = Term {.kind = Term::Kind::Return, .value = value};
     };
-    if (!library) {
+    if (!library && !proof_only) {
         const auto argc = emit(Instr {.kind = Instr::Kind::Parameter, .type = integer, .parameter_index = 0});
         const auto argv = emit(Instr {.kind = Instr::Kind::Parameter, .type = argv_type, .parameter_index = 1});
         const auto selector = call(getenv, string, {string_value(test_launch_environment)});
@@ -588,7 +590,7 @@ core::Result<void> install_test_entry(intermediate::Program& program,
         if (!test.status_function) {
             // Infallible void completion is success; no result value exists.
             entry.blocks.at(current.index()).instructions.push_back(Instr {
-                .kind = Instr::Kind::Call, .type = ordinary, .callee = test.function, .arguments = arguments});
+                .kind = Instr::Kind::Call, .type = ordinary, .span = test.span, .callee = test.function, .arguments = arguments});
             if (diagnostics_requested) {
                 const auto passed = diagnostic_passed();
                 const auto pass = block(), fail = block(), next = block();
@@ -606,7 +608,7 @@ core::Result<void> install_test_entry(intermediate::Program& program,
         }
         // The adapter converts an actual captured and destroyed returned
         // or raised alternative into its index. No user-level boolean convention.
-        const auto status = call(test.status_function, integer, arguments);
+        const auto status = call(test.status_function, integer, arguments, test.span);
         const auto ordinary_passed = emit(Instr {.kind = Instr::Kind::Binary, .type = boolean,
             .arguments = {status, number("0")}, .operation = K::punc_equalequal, .operand_type = integer});
         auto passed = ordinary_passed;
@@ -646,6 +648,7 @@ core::Result<void> install_test_entry(intermediate::Program& program,
         branch(next);
         current = next;
     };
+    usize next_proof_group = 0;
     const auto run_group = [&](auto&& recurse, usize begin, usize end, usize depth, Value::ID enclosing,
                                Type enclosing_type, std::string prefix) -> void {
         for (usize index = begin; index < end;) {
@@ -659,9 +662,14 @@ core::Result<void> install_test_entry(intermediate::Program& program,
             usize following = index + 1;
             while (following < end && tests[following].harnesses.size() > depth &&
                    tests[following].harnesses[depth].type == harness.type) ++following;
+            // The complete nested setup/subtree/cleanup is one use of its
+            // enclosing harness. Record both endpoints, including failure.
+            const auto group = next_proof_group++;
+            if (proof_only && proof_boundaries && enclosing)
+                proof_boundaries->push_back({current,entry.blocks.at(current.index()).instructions.size(),group,true,all_passed_storage,harness.span});
             const Type object{harness.type};
             const Type pointer{harness.type, 1};
-            const auto storage = emit(Instr {.kind = Instr::Kind::Allocate, .type = pointer, .operand_type = object});
+            const auto storage = emit(Instr {.kind = Instr::Kind::Allocate, .type = pointer, .span = harness.span, .operand_type = object});
             std::vector<Value::ID> arguments{storage};
             if (enclosing) {
                 const Type reference{enclosing_type.class_type, 1, 2};
@@ -671,7 +679,7 @@ core::Result<void> install_test_entry(intermediate::Program& program,
             }
             const std::string name = prefix + harness.name;
             set_diagnostic_state("1");
-            const auto status = call(harness.initialize, integer, std::move(arguments));
+            const auto status = call(harness.initialize, integer, std::move(arguments), harness.span);
             const auto setup_passed = diagnostic_passed();
             const auto initialized = emit(Instr {.kind = Instr::Kind::Binary, .type = boolean,
                 .arguments = {status, number("0")}, .operation = K::punc_equalequal, .operand_type = integer});
@@ -697,15 +705,19 @@ core::Result<void> install_test_entry(intermediate::Program& program,
             } else recurse(recurse, index, following, depth + 1, storage, pointer, name + "::");
             set_diagnostic_state("1");
             entry.blocks.at(current.index()).instructions.push_back(Instr {.kind = Instr::Kind::Call,
-                .type = ordinary, .callee = harness.destroy, .arguments = {storage}});
+                .type = ordinary, .span = harness.span, .callee = harness.destroy, .arguments = {storage}});
             diagnose_step(name + " teardown");
+            if (proof_only) entry.lifetime_ends.push_back({current, entry.blocks.at(current.index()).instructions.size(), storage, harness.span, Function::LifetimeEnd::Kind::Scope});
             branch(after);
             current = failed;
+            if (proof_only) entry.lifetime_ends.push_back({current, 0, storage, harness.span, Function::LifetimeEnd::Kind::Scope});
             mark_failed();
             report("FAIL " + name + ": harness construction raised a failure (declared at " + declaration_location(harness.span) + ")");
             for (usize blocked = index; blocked < following; ++blocked) report("BLOCKED " + tests[blocked].name);
             branch(after);
             current = after;
+            if (proof_only && proof_boundaries && enclosing)
+                proof_boundaries->push_back({current,0,group,false,all_passed_storage,harness.span});
             index = following;
         }
     };

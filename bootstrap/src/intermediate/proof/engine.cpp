@@ -842,6 +842,137 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
     return false;
 }
 
+
+// Witness only precise values, never equate two independent unknowns merely
+// because their abstract ranges match. An unchanged symbol retains its value
+// identity; exact constants may also be reconstructed by a test.
+std::optional<Engine::Json> Engine::preservation_value(const State& state, const Value& value) const {
+    Json result = Json::array({value.type.class_type ? value.type.class_type.index()+1 : 0,
+        value.type.pointer_depth, value.type.reference_access, value.type.mutable_pointers});
+    if (value.record_elements || value.array_elements || value.alternative) {
+        if (value.record_elements) for (const auto& [slot, member] : *value.record_elements) {
+            auto witness = preservation_value(state, member);
+            if (!witness) return {};
+            result.push_back(Json::array({"field", slot, *witness}));
+        }
+        if (value.array_elements) for (const auto& [slot, member] : *value.array_elements) {
+            auto witness = preservation_value(state, member);
+            if (!witness) return {};
+            result.push_back(Json::array({"element", slot, *witness}));
+        }
+        if (value.alternative) {
+            result.push_back(Json::array({"alternative", *value.alternative}));
+            if (value.payload) {
+                auto witness = preservation_value(state, *value.payload);
+                if (!witness) return {};
+                result.push_back(*witness);
+            }
+        }
+        return result;
+    }
+    if (value.function) { result.push_back(Json::array({"function",value.function.index()+1})); return result; }
+    if (value.type.pointer_depth) {
+        const auto& address=value.address;
+        if (address.kind==AddressKind::Null) result.push_back("null");
+        else if (address.kind==AddressKind::Sentinel && value.symbol) result.push_back(Json::array({"sentinel",value.symbol}));
+        else if (address.kind==AddressKind::Region &&
+                 (address.offset.exact() || address.offset_symbol)) {
+            // Region identity is a lifetime generation, not a byte address.
+            result.push_back(Json::array({"region",address.region,address.offset_symbol,
+                address.offset_symbol ? 0 : address.offset.low,
+                address.sum_member ? Json(*address.sum_member) : Json(nullptr),address.sum_generation}));
+        } else if (value.symbol) result.push_back(Json::array({"opaque_pointer_identity",value.symbol}));
+        else return {};
+        return result;
+    }
+    if (value.integer_bits) result.push_back(Json::array({"integer", *value.integer_bits}));
+    else if (value.float_bits) result.push_back(Json::array({"floating", *value.float_bits}));
+    else if (builtin(value.type)!=K::kw_f32 && builtin(value.type)!=K::kw_f64 && state.interval(value).exact())
+        result.push_back(Json::array({"exact",state.interval(value).low}));
+    else if (value.symbol) result.push_back(Json::array({"identity",value.symbol}));
+    else return {};
+    return result;
+}
+std::optional<Engine::Json> Engine::preservation_region(const State& state, const Region& region) const {
+    if (region.alive!=Liveness::Live || region.kind==RegionKind::Parameter || region.kind==RegionKind::External ||
+        region.discarded_range || region.declared_bytes || !region.objects.empty() ||
+        !region.symbolic_cells.empty() || !region.initialized_ranges.empty()) return {};
+    Json result = Json::array({static_cast<int>(region.kind),static_cast<int>(region.nullness),
+        region.owner_frame,region.storage_frame,region.backing,region.backing_offset,region.occupant,
+        region.storage_ended,region.placement_object,region.parent,region.sum_generation,
+        region.object_type.class_type ? region.object_type.class_type.index()+1 : 0,
+        region.object_type.pointer_depth,region.object_type.reference_access,region.object_type.mutable_pointers,
+        region.family,region.read_only,region.readable});
+    if (region.kind==RegionKind::Literal && region.read_only) return result;
+    const auto* cls=program.find(region.object_type.class_type);
+    if (record(region.object_type) || structured_array(region.object_type)) {
+        if (!cls) return {};
+        const auto count=structured_array(region.object_type) ? cls->array_count : cls->fields.size();
+        if (region.fields.size()!=count || !region.cells.empty()) return {};
+        for (usize index=0;index<count;++index) {
+            const auto field=region.fields.find(index);
+            if (field==region.fields.end()) return {};
+            result.push_back(Json::array({"field",index,field->second}));
+        }
+    } else {
+        // Only fully represented scalar/array memory has a value witness.
+        // An opaque resource, initialized-byte flag, or symbolic write is
+        // not a certificate of unchanged contents.
+        if (region.kind==RegionKind::Resource || !cls) return {};
+        auto element=region.object_type;
+        usize count=1;
+        if (!element.pointer_depth && cls->array_element.class_type) {
+            element=cls->array_element; count=cls->array_count;
+        }
+        const auto width=size(element);
+        if (!scalar(element) || !width || count>4096 || region.cells.size()!=count) return {};
+        for (usize index=0;index<count;++index) {
+            const auto cell=region.cells.find(static_cast<i64>(index)* *width);
+            if (cell==region.cells.end() || !same_object_type(cell->second.type,element)) return {};
+            auto witness=preservation_value(state,cell->second.value);
+            if (!witness) return {};
+            result.push_back(Json::array({"cell",index,*witness}));
+        }
+    }
+    return result;
+}
+
+PreservationSnapshot Engine::capture_preservation(const State& state, Id excluded) const {
+    PreservationSnapshot snapshot;
+    snapshot.excluded=excluded;
+    snapshot.global_slots=state.global_slots;
+    snapshot.global_cleanup=state.global_cleanup;
+    snapshot.pending_lifetimes=state.pending_relinquish;
+    for (const auto& [id,region]:state.regions) if (region.alive==Liveness::Live && id!=excluded) {
+        auto precise=preservation_region(state,region);
+        snapshot.witnesses.emplace(id,precise ? std::optional<std::string>(precise->dump()) : std::nullopt);
+    }
+    return snapshot;
+}
+void Engine::check_preservation(State& after, const PreservationSnapshot& before, SourceSpan span) {
+    for (const auto& [id,witness]:before.witnesses) {
+        auto found=after.regions.find(id);
+        if (found==after.regions.end() || found->second.alive!=Liveness::Live || found->second.discarded_range)
+            fail(span,"shared harness test ended a pre-existing object's lifetime; a borrowed reference grants no lifetime authority");
+    }
+    for (const auto& [id,witness]:before.witnesses) {
+        const auto ending=preservation_region(after,after.regions.at(id));
+        if (!witness || !ending || ending->dump()!=*witness)
+            fail(span,"cannot prove the shared harness test restores its incoming observable state");
+    }
+    if (after.global_slots!=before.global_slots || after.global_cleanup.size()!=before.global_cleanup.size() ||
+        after.pending_relinquish!=before.pending_lifetimes || after.active_child)
+        fail(span,"shared harness test changes the incoming global or lifetime obligations");
+    for (usize i=0;i<before.global_cleanup.size();++i)
+        if (before.global_cleanup[i].slot!=after.global_cleanup[i].slot ||
+            before.global_cleanup[i].function!=after.global_cleanup[i].function)
+            fail(span,"shared harness test changes the incoming cleanup obligations");
+    for (const auto& [id,region]:after.regions)
+        if (region.alive==Liveness::Live && id!=before.excluded && !before.witnesses.contains(id) && region.kind!=RegionKind::Literal)
+            fail(span,"shared harness test leaves a new externally live object or resource");
+    after.effects.push_back("shared harness test restores precise incoming values and lifetime identities");
+}
+
 std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame frame, Function::BasicBlock::ID block_id, usize begin) {
     for (;;) {
         budget(fn.span);
@@ -1075,6 +1206,21 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
             for (const auto& event : fn.lifetime_transitions)
                 if (event.block == block_id && event.before_instruction == index)
                     lifetime_transition(state,frame,event);
+            if (fn.id==test_entry) for (const auto& event:harness_boundaries)
+                if (event.block==block_id && event.before_instruction==index) {
+                    if (event.begin) {
+                        auto bookkeeping=lookup(frame,event.bookkeeping);
+                        if (bookkeeping.address.kind!=AddressKind::Region || frame.harness_snapshots.contains(event.group))
+                            fail(event.span,"invalid proof-only nested harness boundary");
+                        frame.harness_snapshots.emplace(event.group,
+                            std::make_shared<const PreservationSnapshot>(capture_preservation(state,bookkeeping.address.region)));
+                    } else {
+                        const auto found=frame.harness_snapshots.find(event.group);
+                        if (found==frame.harness_snapshots.end()) fail(event.span,"nested harness proof boundary has no incoming state");
+                        check_preservation(state,*found->second,event.span);
+                        frame.harness_snapshots.erase(found);
+                    }
+                }
             if (index == block.instructions.size()) break;
             const auto& ins = block.instructions[index];
             point(fn,state,frame,ins);
@@ -1100,7 +1246,20 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 if (!callee) fail(ins.span,"call has no state transition graph");
                 std::vector<Value> args;
                 for (usize i=first;i<ins.arguments.size();++i) args.push_back(lookup(frame,ins.arguments[i]));
+                // Only the synthetic closed runner marks these call boundaries.
+                // All pre-existing live identities (ancestors, their resources,
+                // and global state) belong to the incoming test environment.
+                const bool preserve = fn.id==test_entry && preserving_tests.contains(target.index());
+                std::optional<PreservationSnapshot> before;
+                if (preserve) before=capture_preservation(state);
                 auto outcomes = call(*callee,std::move(state),args,frame.id,ins.span);
+                if (before) for (auto& outcome:outcomes) {
+                    if (outcome.terminated) fail(ins.span,"shared harness test does not return control to restore its incoming state");
+                    check_preservation(outcome.state,*before,ins.span);
+                }
+                if (!frame.harness_snapshots.empty())
+                    for (const auto& outcome:outcomes) if (outcome.terminated)
+                        fail(ins.span,"nested harness does not return control for teardown and state restoration");
                 if (outcomes.empty()) return {};
                 if (outcomes.size() == 1 && !outcomes.front().terminated) {
                     state = std::move(outcomes.front().state);
@@ -1125,8 +1284,12 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
         }
         const auto& term = block.terminator;
         switch (term.kind) {
-        case Term::Kind::Return: return {{std::move(state),lookup(frame,term.value),false,term.span}};
-        case Term::Kind::Terminate: return {{std::move(state),{},true,term.span}};
+        case Term::Kind::Return:
+            if (!frame.harness_snapshots.empty()) fail(term.span,"nested harness has an outstanding restoration boundary");
+            return {{std::move(state),lookup(frame,term.value),false,term.span}};
+        case Term::Kind::Terminate:
+            if (!frame.harness_snapshots.empty()) fail(term.span,"nested harness terminated before restoring the incoming state");
+            return {{std::move(state),{},true,term.span}};
         case Term::Kind::Unreachable:
             // Unreachable is a compiler assertion, not a way to make an
             // unknown path disappear from the proof.
@@ -1363,7 +1526,7 @@ Verification Engine::run() {
         // assume. In an executable, instantiate its real transition graph
         // at every interpreted call instead. Exported/native/library entry
         // points still need an independent proof and cannot use this rule.
-        if ((contextual(fn) || global_dependent.contains(fn.id.index())) && !fn.exported && !fn.native_extern &&
+        if (fn.id != test_entry && (contextual(fn) || global_dependent.contains(fn.id.index())) && !fn.exported && !fn.native_extern &&
             !address_taken.contains(fn.id.index()) && executable && identifiers.find(fn.name)!="main") {
             entry["status"]="requires_execution_context";
             summaries.push_back(std::move(entry));
@@ -1371,7 +1534,7 @@ Verification Engine::run() {
         }
         try {
             State state;
-            if (library && global_dependent.contains(fn.id.index())) {
+            if (fn.id != test_entry && library && global_dependent.contains(fn.id.index())) {
                 if (library_globals) state=*library_globals;
                 state.running_program=true;
                 state.independent_library_globals=true;
@@ -1387,7 +1550,7 @@ Verification Engine::run() {
             // a new precondition. Native consumers cannot be checked here.
             // The initializer proof is local to this library. Imported
             // CBI operations must not silently acquire a global dependency.
-            const bool independent_global=library && global_dependent.contains(fn.id.index());
+            const bool independent_global=fn.id != test_entry && library && global_dependent.contains(fn.id.index());
             const bool inferred_byte=!independent_global && byte_wrapper(fn);
             // Ordinary Cinnabar static-library record entry points may infer
             // requirements from their bodies just like source-local functions.
@@ -1396,10 +1559,10 @@ Verification Engine::run() {
             // Native ABI and address-taken boundaries remain closed roots.
             const bool inferred_record=static_contracts && contextual(fn) && fn.exported && !fn.native_extern &&
                 fn.function_abi.empty() && !address_taken.contains(fn.id.index()) && !fn.program_lifetime_helper;
-            state.infer_requirements = inferred_byte || inferred_record ||
-                !(fn.exported || fn.native_extern || identifiers.find(fn.name) == "main" || fn.program_lifetime_helper);
+            state.infer_requirements = fn.id != test_entry && (inferred_byte || inferred_record ||
+                !(fn.exported || fn.native_extern || identifiers.find(fn.name) == "main" || fn.program_lifetime_helper));
             if (inferred_record) entry["interfaceState"]="requires verified caller state; no record summary published";
-            auto results=executable && identifiers.find(fn.name)=="main"
+            auto results=fn.id == test_entry || (executable && identifiers.find(fn.name)=="main")
                 ? run_program(fn,std::move(state),arguments) : invoke(fn,std::move(state),arguments,0,fn.span);
             if (independent_global) for (const auto& result:results) {
                 if (result.terminated) continue;
@@ -1537,8 +1700,9 @@ Verification Engine::run() {
 }
 
 Verification verify(const Program& program, const frontend::SourceFileTable& sources,
-                    const IdentifierTable& identifiers, const ObjectLayouts& layouts, std::stop_token stop, bool static_contracts) {
-    return Engine(program,sources,identifiers,layouts,stop,static_contracts).run();
+                    const IdentifierTable& identifiers, const ObjectLayouts& layouts, std::stop_token stop, bool static_contracts, Function::ID test_entry,
+                    const std::set<usize>& preserving_tests, const std::vector<HarnessBoundary>& boundaries) {
+    return Engine(program,sources,identifiers,layouts,stop,static_contracts,test_entry,preserving_tests,boundaries).run();
 }
 
 } // namespace intermediate::proof

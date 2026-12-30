@@ -544,9 +544,20 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     }
 
     if (project->state_proofs) {
+        intermediate::Function::ID test_entry;
+        std::set<usize> preserving_tests;
+        std::vector<intermediate::proof::HarnessBoundary> harness_boundaries;
+        if (native_test_target && !native_tests.empty()) {
+            auto installed = install_test_entry(*program, {}, native_tests, sources, interner, false, library_test_entry, false, true, &harness_boundaries);
+            if (!installed) { diagnostics.errors.push_back(installed.error()); return finish(CompilationStatus::diagnostics_error); }
+            test_entry = program->functions.back().id;
+            for (const auto& test : native_tests) if (!test.harnesses.empty())
+                preserving_tests.insert((test.status_function ? test.status_function : test.function).index());
+        }
         auto layouts=backend::describe_object_layouts(*program,interner);
         if (!layouts) {diagnostics.errors.push_back(layouts.error());return finish(CompilationStatus::diagnostics_error);}
-        auto proof = intermediate::proof::verify(*program, sources, interner, *layouts, request.cancellation, validation_target==backend::ArtifactKind::static_library);
+        auto proof = intermediate::proof::verify(*program, sources, interner, *layouts, request.cancellation, validation_target==backend::ArtifactKind::static_library,test_entry,preserving_tests,harness_boundaries);
+        if (test_entry) program->functions.pop_back(); // proof-only root never enters the native image
         result.state_proofs = std::move(proof.report);
         program->exported_scalar_contracts = std::move(proof.scalar_contracts);
         program->exported_byte_contracts = std::move(proof.byte_contracts);
