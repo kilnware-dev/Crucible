@@ -55,6 +55,13 @@ std::optional<bool> Engine::compare(const State& state, K op, const Value& a, co
         if (op != K::punc_equalequal && op != K::punc_exclamationequal) return {};
         const auto x = kind(state,a.address), y = kind(state,b.address);
         std::optional<bool> equal;
+        // A retained concrete code address cannot be null. Distinct function
+        // identities need not have distinct physical addresses (native/linker
+        // aliases), so only equality of the same identity is exact.
+        if ((a.function && y==AddressKind::Null) || (b.function && x==AddressKind::Null))
+            return op==K::punc_exclamationequal;
+        if (a.function && b.function && a.function==b.function)
+            return op==K::punc_equalequal;
         if ((x == AddressKind::Null && y == AddressKind::Null) ||
             (x == AddressKind::Sentinel && y == AddressKind::Sentinel)) equal = true;
         else if ((x == AddressKind::Null && y == AddressKind::Sentinel) ||

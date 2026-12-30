@@ -195,6 +195,67 @@ cases["unknown_function_pointer"]=("""using callback = (fn(i32*) -> i32)*;
 fn dynamic_call(callback f, i32* p) -> i32 { return f(p); }
 fn main(i32 argc, char** argv) -> i32 { return 0; }""",False)
 
+# Function pointer type is only an ABI, not a proof of the target or its
+# effects. Each concrete runtime branch retains its exact code identity.
+callback_prefix="""using callback = (fn(i32*) -> i32)*;
+fn read(i32* p) -> i32 { return *p; }
+fn read_again(i32* p) -> i32 { return *p + 0; }
+fn invoke(callback f, i32* p) -> i32 { return f(p); }
+"""
+cases["callback_concrete_caller"]=(callback_prefix+"""fn main(i32 argc, char** argv) -> i32 {
+    i32 value = 7;
+    return invoke(&read, &value) - 7;
+}""",True)
+cases["callback_finite_targets"]=(callback_prefix+"""fn choose(bool second) -> callback {
+    if (second) { return &read_again; }
+    return &read;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    i32 value = 7;
+    return invoke(choose(argc > 1), &value) - 7;
+}""",True)
+cases["callback_known_nonnull"]=(callback_prefix+"""fn main(i32 argc, char** argv) -> i32 {
+    callback f = &read;
+    if (f == nullptr) { return read(nullptr); }
+    if (f != &read) { return read(nullptr); }
+    i32 value = 7;
+    return invoke(f, &value) - 7;
+}""",True)
+cases["callback_null_alternative"]=(callback_prefix+"""fn choose(bool second) -> callback {
+    if (second) { return nullptr; }
+    return &read;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    i32 value = 7;
+    return invoke(choose(argc > 1), &value) - 7;
+}""",False)
+cases["callback_exported_parameter"]=(callback_prefix.replace("fn invoke(","export fn invoke(")+"""fn main(i32 argc, char** argv) -> i32 {
+    i32 value = 7;
+    return invoke(&read, &value) - 7;
+}""",False)
+cases["callback_address_taken_parameter"]=(callback_prefix+"""using invoker = (fn(callback, i32*) -> i32)*;
+fn main(i32 argc, char** argv) -> i32 {
+    invoker selected = &invoke;
+    i32 value = 7;
+    return selected(&read, &value) - 7;
+}""",False)
+cases["callback_invalidating_alternative"]=(malloc+"""using callback = (fn(mut void*) -> void)*;
+fn release(mut void* p) { free(p); }
+fn keep(mut void* p) {}
+fn invoke(callback f, mut void* p) { f(p); }
+fn main(i32 argc, char** argv) -> i32 {
+    mut void* storage = malloc(4);
+    if (storage == nullptr) { return 0; }
+    mut u08* first = (mut u08*)storage;
+    *first = 7;
+    callback f = &keep;
+    if (argc > 1) { f = &release; }
+    invoke(f, storage);
+    u08 observed = *first;
+    free(storage);
+    return (i32)observed - 7;
+}""",False)
+
 cases.update({
     "pointer_difference_same_array": ("fn main(i32 argc, char** argv) -> i32 { i32[3] values; i32* first = &values[0]; i32* end = first + 3; return (i32)(end - first) - 3; }", True),
     "pointer_difference_distinct_arrays": ("fn main(i32 argc, char** argv) -> i32 { i32[2] first; i32[2] second; return (i32)(&first[0] - &second[0]); }", False),
@@ -347,6 +408,10 @@ expected={
     "alias_same":"invalidated lifetime",
     "foreign_unknown":"no trusted state-transition contract",
     "unknown_function_pointer":"indirect call has no proven state-transition contract",
+    "callback_null_alternative":"indirect call has no proven state-transition contract",
+    "callback_exported_parameter":"indirect call has no proven state-transition contract",
+    "callback_address_taken_parameter":"indirect call has no proven state-transition contract",
+    "callback_invalidating_alternative":"invalidated lifetime",
 }
 
 def build(project):
