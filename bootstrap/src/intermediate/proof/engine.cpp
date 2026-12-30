@@ -1221,11 +1221,13 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     const auto* complete=program.find(region.object_type.class_type);
                     const bool array=complete && complete->array_element.class_type &&
                         (structured_array(region.object_type) || size(region.object_type).has_value());
+                    const bool tagged_sum=complete && complete->result_type && !complete->failure_transport &&
+                        !region.object_type.pointer_depth;
                     const auto transfer=state.pending_relinquish.find(id);
                     const bool independent_end=region.placement_object && transfer!=state.pending_relinquish.end() && transfer->second==frame.id &&
                         (event.kind==End::Discard || event.kind==End::Abandon);
                     if (region.kind!=RegionKind::Stack || (region.owner_frame!=frame.id && !independent_end) || region.parent ||
-                        (!scalar(region.object_type) && !record(region.object_type) && !array))
+                        (!scalar(region.object_type) && !record(region.object_type) && !array && !tagged_sum))
                         fail(span,"explicit lifetime end requires a supported complete local object");
                     if (event.kind==End::DirectRelinquish) {
                         if (!state.pending_relinquish.emplace(id,frame.id).second)

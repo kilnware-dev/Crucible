@@ -39,13 +39,19 @@ void Engine::lifetime_transition(State& state, Frame& frame, const Function::Lif
     const auto id = pointer.address.region;
     thread_access(state,id,true,event.span,true);
     auto& region = state.regions.at(id);
-    if (event.begin && !event.count && record(event.type)) {
+    const auto* event_class=program.find(event.type.class_type);
+    const bool tagged_sum=event_class && !event.type.pointer_depth && !event.type.reference_access &&
+        event_class->result_type && !event_class->failure_transport;
+    if (event.begin && !event.count && (record(event.type) || tagged_sum)) {
         const auto backing=region.backing?region.backing:id;
         auto& root=state.regions.at(backing);
         const auto* backing_class=program.find(root.object_type.class_type);
         const bool stack_bytes=root.kind==RegionKind::Stack && backing_class && backing_class->array_element.class_type &&
             builtin(backing_class->array_element)==K::kw_u08;
         if (root.declared_bytes || root.kind==RegionKind::Resource || stack_bytes) {
+            // Semantic sum storage has no byte-overlay proof yet. It can
+            // nevertheless reconstruct its exact vacated typed member slot.
+            if (tagged_sum) fail(event.span,"tagged-union placement needs its own vacated typed storage");
             const auto width=size(event.type),alignment=native_alignment(event.type);
             auto offset=add(region.backing_offset,pointer.address.offset.low);
             if (!width || !alignment || !offset || *offset<0 || !pointer.address.offset.exact() || pointer.address.offset_symbol ||
