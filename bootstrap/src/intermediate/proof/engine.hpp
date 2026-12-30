@@ -15,7 +15,7 @@ public:
 };
 
 struct Primitive {
-    enum class Kind { Acquire, Release, Terminate, Copy, ReadString, Fill, CompareBytes, Spawn, Join };
+    enum class Kind { Acquire, Release, Terminate, Copy, ReadString, Fill, CompareBytes, Spawn, Join, Output, Scalar };
     Kind kind{};
     std::string family;
     usize address_parameter{};
