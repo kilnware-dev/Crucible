@@ -784,6 +784,12 @@ core::Result<void> ast_lowerer::promote_program_storage(FunctionBuild& build, Lo
             instruction.kind = Function::Instruction::Kind::GlobalAddress;
             instruction.field_index = slot;
             instruction.boolean = true; // declaration initialization, not an ordinary use
+            // Preserve declaration immutability in the initialization IR.
+            // Independent library roots may retain a value only if its
+            // declaration promises immutable storage after construction.
+            if (!thread_local_storage && slot < program.named_storage.size() && binding.readonly &&
+                !binding.type.pointer_depth && !binding.type.reference_access)
+                instruction.operation = frontend::Token::Kind::kw_const;
             found = true;
         }
     }

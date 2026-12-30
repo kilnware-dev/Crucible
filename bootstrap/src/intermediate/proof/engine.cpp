@@ -880,7 +880,10 @@ Verification Engine::run() {
     std::vector<Failure> pending;
     std::map<usize,std::vector<State::RequirementOrigin>> verified_requirements;
     std::set<usize> address_taken, global_dependent;
-    const bool executable=program.library_name.empty() && std::any_of(program.functions.begin(),program.functions.end(),
+    // The static-library proof flag is available before the producer's
+    // library identity is published to the native/CBI lowering.
+    const bool library=static_contracts || !program.library_name.empty();
+    const bool executable=!library && std::any_of(program.functions.begin(),program.functions.end(),
         [&](const auto& fn){return !fn.external && !fn.blocks.empty() && identifiers.find(fn.name)=="main";});
     for (const auto& function:program.functions) {
         if (function.program_lifetime_helper) global_dependent.insert(function.id.index());
@@ -902,8 +905,113 @@ Verification Engine::run() {
                     changed|=global_dependent.insert(function.id.index()).second;
         }
     }
+    // A library's startup is an actual once-only transition, not an
+    // independently callable function with unknown initial storage. Prove it
+    // in native initialization order, then retain only immutable, pointer-free
+    // initialized values for arbitrary later entry points. Mutable storage
+    // needs a separate inter-call state contract; replaying startup before
+    // each call would silently erase previous mutations.
+    std::optional<State> library_globals;
+    if (library && !program.startup_functions.empty()) {
+        steps=0; paths=0; record_points=true;
+        State initial; initial.running_program=true; initial.infer_requirements=false;
+        std::vector<Outcome> starts{{std::move(initial),{}}};
+        std::set<usize> immutable;
+        SourceSpan startup_span{};
+        try {
+            for (auto id:program.startup_functions) {
+                const auto* startup=program.find(id);
+                if (!startup) fail(startup_span,"library initializer is unavailable");
+                startup_span=startup->span;
+                for (const auto& block:startup->blocks) for (const auto& ins:block.instructions) {
+                    if (!startup_span.file && ins.span.file) startup_span=ins.span;
+                    if (ins.kind==I::Kind::GlobalAddress && ins.boolean && ins.operation==K::kw_const)
+                        immutable.insert(ins.field_index);
+                }
+                std::vector<Outcome> next;
+                for (auto& start:starts) {
+                    if (start.terminated) { next.push_back(std::move(start)); continue; }
+                    auto outcomes=invoke(*startup,std::move(start.state),{},0,startup->span);
+                    next.insert(next.end(),std::make_move_iterator(outcomes.begin()),std::make_move_iterator(outcomes.end()));
+                }
+                starts=std::move(next);
+            }
+            usize live_paths=0;
+            for (const auto& start:starts) {
+                if (start.terminated) continue;
+                ++live_paths;
+                if (start.state.active_child) fail(startup_span,"library initialization leaves an unjoined child thread");
+                // Cleanup of mutable globals after arbitrary independent
+                // calls is not justified by the initializer snapshot.
+                if (!start.state.global_cleanup.empty())
+                    fail(start.state.global_cleanup.back().span,
+                        "library global destruction requires a verified inter-call lifetime contract");
+                for (const auto& [id,region]:start.state.regions) {
+                    if (region.declared_bytes || !region.objects.empty())
+                        undestroyed(startup_span,start.state,id,"library initialization leaves an unsupported constructed storage obligation");
+                    if (region.kind==RegionKind::Resource && region.alive==Liveness::Live)
+                        fail(startup_span,"library initialization leaves an unsupported owned global resource");
+                }
+            }
+            // Keep a single deterministic startup snapshot for now. Multiple
+            // successful initialization paths are checked above, but need a
+            // correlated alternative contract before their values can be
+            // made available across independent calls.
+            if (live_paths==1) {
+                auto source=std::find_if(starts.begin(),starts.end(),[](const auto& item){return !item.terminated;});
+                State snapshot=std::move(source->state);
+                std::set<Id> retained;
+                const auto freeze=[&](auto&& self,Id id,std::set<Id>& graph)->bool {
+                    const auto& region=snapshot.regions.at(id);
+                    if (region.kind!=RegionKind::Global || region.alive!=Liveness::Live ||
+                        region.object_type.pointer_depth || region.object_type.reference_access || !graph.insert(id).second)
+                        return false;
+                    if (scalar(region.object_type)) {
+                        const auto cell=region.cells.find(0);
+                        return cell!=region.cells.end() && same_object_type(cell->second.type,region.object_type) &&
+                            !cell->second.value.type.pointer_depth && !cell->second.value.type.reference_access &&
+                            cell->second.value.address.kind==AddressKind::Unknown;
+                    }
+                    if (!record(region.object_type)) return false;
+                    const auto* cls=program.find(region.object_type.class_type);
+                    if (!cls || region.fields.size()!=cls->fields.size()) return false;
+                    for (usize index=0;index<cls->fields.size();++index) {
+                        auto field=region.fields.find(index);
+                        if (field==region.fields.end() || !self(self,field->second,graph)) return false;
+                    }
+                    return true;
+                };
+                for (auto at=snapshot.global_slots.begin();at!=snapshot.global_slots.end();) {
+                    std::set<Id> graph;
+                    if (immutable.contains(at->first) && freeze(freeze,at->second,graph)) {
+                        retained.insert(graph.begin(),graph.end()); ++at;
+                    } else at=snapshot.global_slots.erase(at);
+                }
+                for (auto at=snapshot.regions.begin();at!=snapshot.regions.end();) {
+                    if (retained.contains(at->first)) { at->second.read_only=true; ++at; }
+                    else at=snapshot.regions.erase(at);
+                }
+                snapshot.assumptions.clear(); snapshot.requirements.clear();
+                snapshot.requirement_origins.clear(); snapshot.effects.clear();
+                snapshot.inferred_byte_effects.clear(); snapshot.parameter_symbols.clear();
+                snapshot.pending_relinquish.clear();
+                snapshot.independent_library_globals=true;
+                library_globals=std::move(snapshot);
+            }
+            for (auto id:program.startup_functions) if (const auto* startup=program.find(id))
+                summaries.push_back({{"function",identifiers.find(startup->name)},{"id",id.index()+1},
+                    {"location",location(startup->span)},{"status","checked_library_initialization"},
+                    {"normalPaths",live_paths}});
+        } catch (Failure& error) {
+            pending.push_back(std::move(error));
+        }
+    }
     for (const auto& fn : program.functions) {
         if (!fn.id || fn.external || fn.blocks.empty()) continue;
+        // The helper's transition was checked in its actual startup context.
+        // Registered cleanup is rejected until independent mutation and
+        // destruction contracts can compose across a library boundary.
+        if (library && fn.program_lifetime_helper) continue;
         if (stop.stop_requested()) { output.cancelled=true; break; }
         steps=0; paths=0; record_points=true;
         Json entry{{"function",identifiers.find(fn.name)},{"id",fn.id.index()+1},{"location",location(fn.span)}};
@@ -924,6 +1032,11 @@ Verification Engine::run() {
         }
         try {
             State state;
+            if (library && global_dependent.contains(fn.id.index())) {
+                if (library_globals) state=*library_globals;
+                state.running_program=true;
+                state.independent_library_globals=true;
+            }
             std::vector<Value> arguments;
             for (usize i=0;i<fn.parameters.size();++i) {
                 arguments.push_back(symbolic_parameter(state,fn.parameters[i],i));
@@ -933,16 +1046,47 @@ Verification Engine::run() {
             }
             // An unannotated externally callable root cannot silently acquire
             // a new precondition. Native consumers cannot be checked here.
-            const bool inferred_byte=byte_wrapper(fn);
+            // The initializer proof is local to this library. Imported
+            // CBI operations must not silently acquire a global dependency.
+            const bool independent_global=library && global_dependent.contains(fn.id.index());
+            const bool inferred_byte=!independent_global && byte_wrapper(fn);
             state.infer_requirements = inferred_byte || !(fn.exported || fn.native_extern || identifiers.find(fn.name) == "main" || fn.program_lifetime_helper);
             auto results=executable && identifiers.find(fn.name)=="main"
                 ? run_program(fn,std::move(state),arguments) : invoke(fn,std::move(state),arguments,0,fn.span);
+            if (independent_global) for (const auto& result:results) {
+                if (result.terminated) continue;
+                const auto escapes_global=[&](auto&& self,const Value& value)->bool {
+                    if (value.address.kind==AddressKind::Region) {
+                        auto at=result.state.regions.find(value.address.region);
+                        if (at!=result.state.regions.end() && at->second.kind==RegionKind::Global) return true;
+                    }
+                    if (value.payload && self(self,*value.payload)) return true;
+                    if (value.record_elements) for (const auto& [index,member]:*value.record_elements)
+                        if (self(self,member)) return true;
+                    if (value.array_elements) for (const auto& [offset,element]:*value.array_elements)
+                        if (self(self,element)) return true;
+                    return false;
+                };
+                if (escapes_global(escapes_global,result.result))
+                    fail(result.exit_span.file?result.exit_span:fn.span,
+                        "independent library entry cannot export a global address without a global-state contract");
+                for (const auto& [id,region]:result.state.regions) {
+                    if (region.alive!=Liveness::Live || region.kind==RegionKind::Global) continue;
+                    const auto check=[&](const auto& cells) {
+                        for (const auto& [offset,cell]:cells) if (escapes_global(escapes_global,cell.value))
+                            fail(result.exit_span.file?result.exit_span:fn.span,
+                                "independent library entry cannot let global storage escape without a global-state contract");
+                    };
+                    check(region.cells); check(region.symbolic_cells);
+                }
+            }
             if (inferred_byte) {
                 auto contract=infer_byte_contract(fn,arguments,results);
                 if (!contract) fail(fn.span,"cannot export a complete inferred byte-operation contract for this function");
                 output.byte_contracts.emplace(fn.id.index(),std::move(*contract));
             }
-            if (auto contract=infer_scalar_contract(fn,arguments,results)) output.scalar_contracts.emplace(fn.id.index(),std::move(*contract));
+            if (!independent_global)
+                if (auto contract=infer_scalar_contract(fn,arguments,results)) output.scalar_contracts.emplace(fn.id.index(),std::move(*contract));
             entry["paths"]=Json::array();
             for (const auto& result : results) {
                 auto& origins=verified_requirements[fn.id.index()];
