@@ -1,18 +1,18 @@
 include <std>;
+include <test>;
 import <std>;
-
-class process_test_failure {}
+import <test>;
 
 #[ "test" ]
-fn invalid_argument() -> void ! process_test_failure {
+fn invalid_argument() -> void ! assert_failure {
     std::vector<std::string_view> values;
-    @values.push_back(std::string_view("a\0b", 3)) ?? { case void: yield; default: raise process_test_failure(); };
+    @values.push_back(std::string_view("a\0b", 3)) ?? { case void: yield; default: raise assert_failure(); };
     std::span<std::string_view> arguments(@values);
     std::execute("/not/launched", $arguments) ?? {
         case std::process_failure failure:
-            if (failure.kind != std::process_failure_kind::invalid_argument) { raise process_test_failure(); }
+            exec assert(failure.kind == std::process_failure_kind::invalid_argument);
             yield;
-        default: raise process_test_failure();
+        default: raise assert_failure();
     };
 }
 

@@ -33,8 +33,8 @@ with tempfile.TemporaryDirectory(prefix="crucible-shell-test-") as directory:
         listed = shell.command("list")
         assert b"app-ir  llvm-ir" in listed, listed
         assert b"app  executable" in shell.command("run list")
-        assert STATUS.findall(shell.complete("check", "app"))[-1] == b"Build succeeded"
-        assert STATUS.findall(shell.complete("check", "app-ir"))[-1] == b"Build succeeded"
+        assert STATUS.findall(shell.complete("check", "app"))[-1] == b"Check succeeded"
+        assert STATUS.findall(shell.complete("check", "app-ir"))[-1] == b"Check succeeded"
         stats = shell.command("stats app")
         assert b"validation_count=1" in stats, stats
         if native:
@@ -133,7 +133,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-profiles-") as directory:
     if "--native" in sys.argv[2:]:
         commands += "build app\nprofile debug\nbuild app\n"
     result = run_shell([str(exe)],cwd=root,input=commands+"exit\n",capture_output=True,text=True,timeout=30)
-    assert result.returncode == 0 and result.stdout.count("Build succeeded") >= 2, result
+    assert result.returncode == 0 and result.stdout.count("Check succeeded") >= 2, result
     assert "release O2 [active]" in result.stdout, result
     if "--native" in sys.argv[2:]:
         for profile in ("debug","release"):
@@ -150,7 +150,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-provider-platform-") as direct
     commands="check app\nplatform incompatible\nplatform alternate\ncheck app\nplatform list\n"
     if "--native" in sys.argv[2:]: commands+="build app\n"
     result=run_shell([str(exe)],cwd=root,input=commands+"exit\n",capture_output=True,text=True,timeout=30)
-    assert result.returncode==0 and result.stdout.count("Build succeeded")>=2,result
+    assert result.returncode==0 and result.stdout.count("Check succeeded")>=2,result
     assert "unsupported platform triple" in result.stderr and "alternate host [active]" in result.stdout,result
     if "--native" in sys.argv[2:]:
         assert (root/"output"/"debug"/"alternate"/("app.exe" if os.name=="nt" else "app")).is_file(), result
@@ -162,7 +162,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-extension-dispatch-") as direc
     (root / "helper.cc").write_text('extern "C" int answer() { return 7; }')
     (root / "cinnabar.yaml").write_text(f'version: "2026.12"\nfrontends:\n  .cc: {cpp_frontend}\ntargets:\n  app:\n    entry: main.cb\n')
     result = run_shell([str(exe)],cwd=root,input="check app\nexit\n",capture_output=True,text=True,timeout=30)
-    assert result.returncode==0 and "Build succeeded" in result.stdout, result
+    assert result.returncode==0 and "Check succeeded" in result.stdout, result
     print("PASS extension mapping for a non-C foreign translation unit")
 
 with tempfile.TemporaryDirectory(prefix="crucible-native-sources-") as directory:
@@ -174,7 +174,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-native-sources-") as directory
     (root / "native/config.h").write_text('#define ANSWER 7')
     (root / "cinnabar.yaml").write_text(f'version: "2026.12"\nfrontends:\n  .c: {c_frontend}\n  .cpp: {cpp_frontend}\ntargets:\n  app:\n    entry: main.cb\n    sources:\n      - native\n    include-paths:\n      - native\n')
     result = run_shell([str(exe)],cwd=root,input="check app\nexit\n",capture_output=True,text=True,timeout=30)
-    assert result.returncode==0 and "Build succeeded" in result.stdout, result
+    assert result.returncode==0 and "Check succeeded" in result.stdout, result
     print("PASS mixed C/C++ target sources without Cinnabar source inclusion")
 
 # Marker emitter or native backend required for actual library publication.
@@ -189,11 +189,15 @@ if "--native" in sys.argv[2:] or "--marker" in sys.argv[2:]:
             "main.cb": 'include <aaa>; import <aaa>; fn main(i32 argc, char** argv) -> i32 { return value(); }',
             "cinnabar.yaml": 'version: "2026.12"\ndefault_target: app\ntargets:\n  aaa:\n    type: static\n    entry: aaa.cb\n  zzz:\n    type: static\n    entry: zzz.cb\n  app:\n    entry: main.cb\n',
         }.items():(root/name).write_text(contents)
-        result=run_shell([str(exe)],cwd=root,input="check app\nexit\n",capture_output=True,text=True,timeout=30)
-        assert result.returncode==0 and "Build succeeded" in result.stdout,result
-        for library in ("aaa","zzz"):assert (root/".build"/"debug"/(library+".cbi")).is_file(),result
-        assert "[zzz] Build succeeded" in result.stdout and "[aaa] Build succeeded" in result.stdout, result
-        assert result.stdout.index("[zzz] Build succeeded") < result.stdout.index("[aaa] Build succeeded"), result
+        with Shell([str(exe)], cwd=root, timeout=30) as shell:
+            # Native publication here is the background build graph's job;
+            # the explicit source check itself must not publish the libraries.
+            report = shell.wait_for(lambda data: b"[zzz] Build succeeded" in data and b"[aaa] Build succeeded" in data)
+            assert report.index(b"[zzz] Build succeeded") < report.index(b"[aaa] Build succeeded"), report
+            for library in ("aaa", "zzz"):
+                assert (root / ".build/debug" / (library + ".cbi")).is_file(), report
+            assert STATUS.findall(shell.complete("check", "app"))[-1] == b"Check succeeded"
+            assert shell.finish().returncode == 0
         print("PASS library graph schedules dependencies before consumers, independent of target name")
 
 # Generated interfaces can describe linked typed global storage, not merely
@@ -258,7 +262,7 @@ if "--native" in sys.argv[2:]:
             assert executable.is_file()
             original = executable.read_bytes(), executable.stat().st_mtime_ns
             checked = shell.complete("check", "app")
-            assert STATUS.findall(checked)[-1] == b"Build succeeded", checked
+            assert STATUS.findall(checked)[-1] == b"Check succeeded", checked
             # Check does not replace the automatically published executable.
             assert (executable.read_bytes(), executable.stat().st_mtime_ns) == original
             # Copy only the native executable: no .blob, .cbi or native object.
@@ -285,10 +289,10 @@ if "--native" in sys.argv[2:]:
 
             main.write_text('include "payload.blob"; ' + body)
             hidden = shell.complete("check", "app")
-            assert STATUS.findall(hidden)[-1] == b"Build failed", hidden
+            assert STATUS.findall(hidden)[-1] == b"Check failed", hidden
             main.write_text('import "payload.blob"; ' + body)
             unlinked = shell.complete("check", "app")
-            assert STATUS.findall(unlinked)[-1] == b"Build failed", unlinked
+            assert STATUS.findall(unlinked)[-1] == b"Check failed", unlinked
             assert b"corresponding include" in unlinked, unlinked
             # Each generated interface owns distinct native data despite
             # publishing the same friendly name. Read through independent
@@ -305,9 +309,9 @@ if "--native" in sys.argv[2:]:
                 'include "second.cb"; import "second.cb"; '
                 'include "third.cb"; import "third.cb"; '
                 'fn main(i32 argc, char** argv) -> i32 { '
-                'if (first() == second() || first() == third() || second() == third()) return 91; '
-                'if (first() != first() || second() != second() || third() != third()) return 92; '
-                'if (first()[0] != 8 || second()[0] != 12 || third()[0] != 20) return 93; '
+                'if (first() == second() || first() == third() || second() == third()) { return 91; } '
+                'if (first() != first() || second() != second() || third() != third()) { return 92; } '
+                'if (first()[0] != 8 || second()[0] != 12 || third()[0] != 20) { return 93; } '
                 'return 0; }')
             separate = shell.complete("build", "app")
             assert STATUS.findall(separate)[-1] == b"Build succeeded", separate
@@ -317,13 +321,13 @@ if "--native" in sys.argv[2:]:
                 'include "payload.blob"; import "payload.blob"; '
                 'include "second.blob"; import "second.blob"; ' + body)
             ambiguous = shell.complete("check", "app")
-            assert STATUS.findall(ambiguous)[-1] == b"Build failed", ambiguous
+            assert STATUS.findall(ambiguous)[-1] == b"Check failed", ambiguous
             assert b"ambiguous global variable" in ambiguous, ambiguous
 
             main.write_text(valid)
             source.write_text("invalid")
             rejected = shell.complete("check", "app")
-            assert STATUS.findall(rejected)[-1] == b"Build failed", rejected
+            assert STATUS.findall(rejected)[-1] == b"Check failed", rejected
         # Combine the generated archive with a genuine framework-owned CRT
         # entry. The entry scan must use the generated snapshot, not register
         # its temporary archive as a persistent file input (which is removed
@@ -389,7 +393,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-nested-manifest-") as director
     assert "examples::triangle  executable" in result.stdout and "[default]" in result.stdout, result
     assert "examples::deeper::triangle  executable" in result.stdout, result
     assert "tests::triangle" not in result.stdout, result
-    assert "Build succeeded" in result.stdout, result
+    assert "Check succeeded" in result.stdout, result
     result = open_manifest(root / "examples/deeper/cinnabar.yaml")
     assert result.returncode == 0 and "examples::deeper::triangle  executable" in result.stdout, result
     assert "support  static" in result.stdout and "tests::triangle" not in result.stdout, result

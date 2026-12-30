@@ -104,10 +104,10 @@ class RunnerTests(unittest.TestCase):
 
     def test_rejection_requires_expected_diagnostic(self):
         case = ("test", self.source, "reject", "CAT1006")
-        good = subprocess.CompletedProcess([], 0, b"Build failed\nmain.cb(1,1): error CAT1006: concept constraints not satisfied", b"")
+        good = subprocess.CompletedProcess([], 0, b"Check failed\nmain.cb(1,1): error CAT1006: concept constraints not satisfied", b"")
         for item in (subprocess.CompletedProcess([], 2, good.stdout, b""),
-                     subprocess.CompletedProcess([], 0, b"Build failed\nerror CAT1001: syntax", b""),
-                     subprocess.CompletedProcess([], 0, b"Build failed", b"")):
+                     subprocess.CompletedProcess([], 0, b"Check failed\nerror CAT1001: syntax", b""),
+                     subprocess.CompletedProcess([], 0, b"Check failed", b"")):
             with self.subTest(item=item), patch.object(run, "execute", return_value=item), self.assertRaises(run.TestError):
                 run.run_case(Path("compiler"), case, self.root, 1)
         with patch.object(run, "execute", return_value=good):
@@ -120,7 +120,7 @@ class RunnerTests(unittest.TestCase):
 
     def test_rejection_message_must_match_the_expected_code(self):
         result = subprocess.CompletedProcess([], 0,
-            b"Build failed\nerror CAT1006: unrelated\nerror CAT1001: expected text", b"")
+            b"Check failed\nerror CAT1006: unrelated\nerror CAT1001: expected text", b"")
         with patch.object(run, "execute", return_value=result), self.assertRaises(run.TestError):
             run.run_case(Path("compiler"), ("test", self.source, "reject",
                 {"code": "CAT1006", "message": "expected text"}), self.root, 1)
@@ -128,7 +128,7 @@ class RunnerTests(unittest.TestCase):
     def test_stdlib_rejection_preserves_test_kind(self):
         self.source.write_text('include <std>;\n', encoding='utf-8')
         case = ("test", self.source, "reject", "CAT1009")
-        result = subprocess.CompletedProcess([], 0, b"Build failed\nerror CAT1009: constraints", b"")
+        result = subprocess.CompletedProcess([], 0, b"Check failed\nerror CAT1009: constraints", b"")
         with patch.object(run, "execute", return_value=result) as execute:
             run.run_case(Path("compiler"), case, self.root, 1)
             self.assertEqual(execute.call_args.args[3], b"check program\nexit\n")
@@ -140,7 +140,7 @@ class RunnerTests(unittest.TestCase):
                                  ("include <amalgam>;", {"amalgam", "std", "clib"} | ({"windows"} if run.os.name == "nt" else set()))):
             with self.subTest(source=source):
                 self.source.write_text(source, encoding="utf-8")
-                result = subprocess.CompletedProcess([], 0, b"Build failed\nerror CAT1009: constraints", b"")
+                result = subprocess.CompletedProcess([], 0, b"Check failed\nerror CAT1009: constraints", b"")
                 with patch.object(run, "execute", return_value=result):
                     run.run_case(Path("compiler"), ("test", self.source, "reject", "CAT1009"), self.root, 1)
                 manifest = (self.root / "cinnabar.yaml").read_text(encoding="utf-8")
@@ -312,7 +312,7 @@ class RunnerTests(unittest.TestCase):
         compiler = self.root / "compiler"
         self.source.write_text("include <std>;", encoding="utf-8")
         case = ("test", self.source, "reject", "CAT1009")
-        result = subprocess.CompletedProcess([], 0, b"Build failed\nerror CAT1009: constraints", b"")
+        result = subprocess.CompletedProcess([], 0, b"Check failed\nerror CAT1009: constraints", b"")
         cache = Mock()
         private = self.root / ".test-libraries"
         cache.materialize.return_value = private
@@ -354,7 +354,7 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("profiles:\n  debug:\n    optimization: O0\n    proofs: true", run.manifest_header(compiler, "program", True))
 
     def test_manifest_semantic_platform_types(self):
-        result = subprocess.CompletedProcess([], 0, b"Build failed\nerror CAT1009: constraints", b"")
+        result = subprocess.CompletedProcess([], 0, b"Check failed\nerror CAT1009: constraints", b"")
         with patch.object(run, "execute", return_value=result):
             run.run_case(Path("compiler"), ("test", self.source, "reject", "CAT1009"), self.root, 1)
         manifest = (self.root / "cinnabar.yaml").read_text(encoding="utf-8")
@@ -379,16 +379,21 @@ class RunnerTests(unittest.TestCase):
     def test_batch_negative_uses_selected_status_and_no_artifact(self):
         compiler = Path("compiler")
         case = ("test", self.source, "reject", {"code": "CAT1006", "message": "expected text"})
-        diagnostic = b"Build failed\nerror CAT1006: expected text\n"
+        diagnostic = b"Check failed\nerror CAT1006: expected text\n"
         for code in (0, 2, 3, -11):
             with self.subTest(code=code), patch.object(run, "execute",
                     return_value=subprocess.CompletedProcess([], code, diagnostic, b"")) as execute:
                 with self.assertRaisesRegex(run.TestError, "unexpected batch compilation result"):
                     run.run_case(compiler, case, self.root, 1, batch=True)
                 self.assertEqual(execute.call_count, 1)  # No retry via shell.
+        dependency = subprocess.CompletedProcess([], 1, diagnostic, b"dependency check failed: dependency\n")
+        with patch.object(run, "execute", return_value=dependency), self.assertRaisesRegex(run.TestError, "unexpected batch compilation result"):
+            run.run_case(compiler, case, self.root, 1, batch=True)
+        with patch.object(run, "execute", return_value=subprocess.CompletedProcess([], 0, diagnostic, dependency.stderr)), self.assertRaisesRegex(run.TestError, "library startup failed"):
+            run.run_case(compiler, case, self.root, 1)
         for stdout in (b"error CAT1006: expected text\n",
-                       b"Build failed\nerror CAT1001: expected text\n",
-                       b"Build failed\nerror CAT1006: unrelated\n"):
+                       b"Check failed\nerror CAT1001: expected text\n",
+                       b"Check failed\nerror CAT1006: unrelated\n"):
             with self.subTest(stdout=stdout), patch.object(run, "execute",
                     return_value=subprocess.CompletedProcess([], 1, stdout, b"")):
                 with self.assertRaises(run.TestError):
@@ -435,7 +440,7 @@ class RunnerTests(unittest.TestCase):
         cache = Mock()
         self.source.write_text("include <std>;", encoding="utf-8")
         (self.root / "libraries.json").write_text('{"custom":{"entry":"main.cb","type":"static"}}', encoding="utf-8")
-        result = subprocess.CompletedProcess([], 0, b"Build failed\nerror CAT1006: expected\n", b"")
+        result = subprocess.CompletedProcess([], 0, b"Check failed\nerror CAT1006: expected\n", b"")
         with patch.object(run, "execute", return_value=result) as execute:
             run.run_case(compiler, ("test", self.source, "reject", "CAT1006"), self.root, 1, cache, batch=True)
             self.assertEqual(execute.call_args.args[3], b"check program\nexit\n")
@@ -560,8 +565,8 @@ for line in sys.stdin:
     command = line.strip()
     if command == "exit":
         break
-    if command.startswith(("await-check", "status")):
-        print("pending" if sys.argv[1] == "timeout" else "Build failed")
+    if command.startswith("check"):
+        print("pending" if sys.argv[1] == "timeout" else "Check failed")
         if sys.argv[1] != "timeout":
             print("error CAT1006: invalid member")
     elif command == "sync":

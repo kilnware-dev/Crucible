@@ -1,31 +1,31 @@
 include <std>;
+include <test>;
 include <llvm>;
 include "../../../src/backend/object.cb";
 import <std>;
+import <test>;
 import "backend/object.cb";
 
-class object_test_failure {}
-
 #[ "test" ]
-fn parse_verify_and_cleanup() -> void ! object_test_failure {
+fn parse_verify_and_cleanup() -> void ! assert_failure {
     compile_llvm_object("not LLVM IR") ?? {
         case llvm_object_failure failure:
-            if (failure.stage != llvm_object_stage::parse || failure.message.empty()) { raise object_test_failure(); }
+            exec assert(failure.stage == llvm_object_stage::parse && !(failure.message.empty()));
             yield;
-        default: raise object_test_failure();
+        default: raise assert_failure();
     };
     compile_llvm_object("define i32 @invalid(i1 %flag) { entry: br i1 %flag, label %left, label %right\nleft: %x = add i32 1, 2\n br label %right\nright: ret i32 %x\n}") ?? {
         case llvm_object_failure failure:
-            if (failure.stage != llvm_object_stage::verify || failure.message.empty()) { raise object_test_failure(); }
+            exec assert(failure.stage == llvm_object_stage::verify && !(failure.message.empty()));
             yield;
-        default: raise object_test_failure();
+        default: raise assert_failure();
     };
     for (usize i = 0; i < 4; ++i) {
         compile_llvm_object("define i32 @main(i32 %argc, ptr %argv) { ret i32 42 }") ?? {
             case llvm_object result:
-                if (result.size() == 0) { raise object_test_failure(); }
+                exec assert(result.size() != 0);
                 yield;
-            default: raise object_test_failure();
+            default: raise assert_failure();
         };
     }
 }

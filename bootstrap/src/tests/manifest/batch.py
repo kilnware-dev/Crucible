@@ -32,7 +32,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-batch-") as directory:
     manifest(root, '  app:\n    type: executable\n    entry: main.cb\n')
     entry = root / "main.cb"
     entry.write_text("fn main(i32 argc, char** argv) -> i32 { return 7; }", encoding="utf-8")
-    assert b"Build succeeded" in batch(root, "check", "app", 0).stdout
+    assert b"Check succeeded" in batch(root, "check", "app", 0).stdout
     assert not output(root, "app").exists(), "batch check must not emit the selected executable"
     assert b"Build succeeded" in batch(root, "build", "app", 0).stdout
     assert run_process([str(output(root, "app"))], cwd=root, timeout=30).returncode == 7
@@ -58,8 +58,8 @@ with tempfile.TemporaryDirectory(prefix="crucible-batch-deps-") as directory:
                    '  base:\n    type: static\n    entry: base.cb\n')
     batch(root, "check", "app", 0)
     assert not output(root, "app").exists()
-    assert (root / ".build/debug/base.cbi").is_file()
-    assert (root / ".build/debug/wrapper.cbi").is_file()
+    assert not (root / ".build/debug/base.cbi").exists()
+    assert not (root / ".build/debug/wrapper.cbi").exists()
     batch(root, "build", "app", 0)
     assert run_process([str(output(root, "app"))], cwd=root, timeout=30).returncode == 7
 
@@ -77,14 +77,20 @@ with tempfile.TemporaryDirectory(prefix="crucible-batch-deps-") as directory:
 
     # Change an actual prerequisite into a semantic failure. Even if its code
     # and message match the expected rejection, the selected check returns 2.
+    previous = {path: (path.read_bytes(), path.stat().st_mtime_ns)
+                for path in (root / ".build/debug/base.cbi", root / ".build/debug/wrapper.cbi",
+                             output(root, "app"), consumer / ".build/debug/base.cbi", output(consumer, "app"))}
     (root / "base_api.cb").write_text("export fn base_value() -> i32 { return true; }", encoding="utf-8")
     result = batch(root, "check", "app", 2)
-    assert b"dependency build failed: base" in result.stderr
+    assert b"dependency check failed: base" in result.stderr
     assert b"error CAT1006:" in result.stdout
-    assert not (root / ".build/debug/base.cbi").exists()
     result = batch(consumer, "check", "app", 2)
-    assert b"dependency build failed: base" in result.stderr
+    assert b"dependency check failed: base" in result.stderr
     assert b"error CAT1006:" in result.stdout
+    # Static checking rejects the current source, not a stale interface, and
+    # leaves the earlier native generation's published products untouched.
+    assert all((path.read_bytes(), path.stat().st_mtime_ns) == identity
+               for path, identity in previous.items())
     print("PASS local native prerequisites, external CBI dependency, dependency failure isolation")
 
 with tempfile.TemporaryDirectory(prefix="crucible-batch-contract-") as directory:
@@ -120,7 +126,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-batch-frontend-") as directory
     (root / "main.cb").write_text('include "foreign.c"; extern "C" fn answer() -> i32; fn main(i32 argc, char** argv) -> i32 { return answer(); }', encoding="utf-8")
     (root / "cinnabar.yaml").write_text('version: "2026.12"\nfrontends:\n  .c: ' +
         ('cl' if os.name == "nt" else 'cc') + '\ntargets:\n  app:\n    type: executable\n    entry: main.cb\n', encoding="utf-8")
-    assert b"Build succeeded" in batch(root, "check", "app", 0).stdout
+    assert b"Check succeeded" in batch(root, "check", "app", 0).stdout
     assert not output(root, "app").exists()
     assert b"Build succeeded" in batch(root, "build", "app", 0).stdout
     assert run_process([str(output(root, "app"))], cwd=root, timeout=30).returncode == 7

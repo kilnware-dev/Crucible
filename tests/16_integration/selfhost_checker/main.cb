@@ -1,4 +1,5 @@
 include <std>;
+include <test>;
 include "../../../src/frontend/shared/identifier.cb";
 include "../../../src/frontend/shared/token.cb";
 include "../../../src/frontend/lexer/operator_trie.cb";
@@ -21,6 +22,7 @@ include "../../../src/frontend/semantic/main.cb";
 include "../../../src/driver/source.cb";
 
 import <std>;
+import <test>;
 import "frontend/shared/identifier.cb";
 import "frontend/shared/token.cb";
 import "frontend/parser/syntax.cb";
@@ -60,34 +62,28 @@ fn omitted(std::string_view source, omitted_kind reason) -> bool {
     };
 }
 
-class checker_test_failure {}
-
 #[ "test" ]
-fn reusable_typed_owner() -> void ! checker_test_failure {
+fn reusable_typed_owner() -> void ! assert_failure {
     std::string source = read_source("fixtures/ordinary.cb") ?? {
         case std::string value: yield $value;
-        default: raise checker_test_failure();
+        default: raise assert_failure();
     };
     frontend::checked_program temporary = frontend::check_executable(source) ?? {
         case frontend::checked_program result: yield $result;
-        default: raise checker_test_failure();
+        default: raise assert_failure();
     };
     discard $source;
     frontend::checked_program program = $temporary;
-    if (program.entry().value() != 1 || program.function_count() != 2
-        || program.parameter_count() != 3 || program.binding_count() != 7) {
-        raise checker_test_failure();
-    }
+    exec assert(program.entry().value() == 1 && program.function_count() == 2
+        && program.parameter_count() == 3 && program.binding_count() == 7);
     frontend::binding_semantics* bindings = program.binding_data();
-    if (bindings[1].type != frontend::semantic_type::argument_vector
-        || !bindings[2].default_initialization
-        || bindings[2].type != frontend::semantic_type::signed_32
-        || bindings[3].type != frontend::semantic_type::signed_32
-        || bindings[4].scope.value() == bindings[3].scope.value()
-        || bindings[5].type != frontend::semantic_type::unsigned_8
-        || bindings[6].parameter != 1) {
-        raise checker_test_failure();
-    }
+    exec assert(bindings[1].type == frontend::semantic_type::argument_vector
+        && bindings[2].default_initialization
+        && bindings[2].type == frontend::semantic_type::signed_32
+        && bindings[3].type == frontend::semantic_type::signed_32
+        && bindings[4].scope.value() != bindings[3].scope.value()
+        && bindings[5].type == frontend::semantic_type::unsigned_8
+        && bindings[6].parameter == 1);
     usize forward_calls = 0;
     usize recursive_calls = 0;
     usize shadow_reads = 0;
@@ -96,9 +92,7 @@ fn reusable_typed_owner() -> void ! checker_test_failure {
         frontend::syntax_node& node = program.syntax().data()[index];
         frontend::node_semantics& info = program.annotation_data()[index];
         if (node.kind == frontend::syntax_kind::call) {
-            if (info.callee.value() != 2 || info.type != frontend::semantic_type::signed_32) {
-                raise checker_test_failure();
-            }
+            exec assert(info.callee.value() == 2 && info.type == frontend::semantic_type::signed_32);
             if (node.begin < program.syntax().data()[program.function_data()[1].declaration.value() - 1].begin) {
                 ++forward_calls;
             } else {
@@ -114,15 +108,13 @@ fn reusable_typed_owner() -> void ! checker_test_failure {
             folded = true;
         }
     }
-    if (!(forward_calls == 2 && recursive_calls == 1 && shadow_reads != 0 && folded)) {
-        raise checker_test_failure();
-    }
+    exec assert(forward_calls == 2 && recursive_calls == 1 && shadow_reads != 0 && folded);
     return;
 }
 
 #[ "test" ]
-fn exact_integer_context() -> void ! checker_test_failure {
-    if (!(accepted("fn main(i32 argc, char** argv) -> i32 { u08 value = 200 + 100 - 100; u64 maximum = 18446744073709551615; i64 minimum = -9223372036854775808; i32 n = (0x10 + 0b10 + 0o7 + 1'000) / 5; return argc; }")
+fn exact_integer_context() -> void ! assert_failure {
+    exec assert(accepted("fn main(i32 argc, char** argv) -> i32 { u08 value = 200 + 100 - 100; u64 maximum = 18446744073709551615; i64 minimum = -9223372036854775808; i32 n = (0x10 + 0b10 + 0o7 + 1'000) / 5; return argc; }")
         && accepted("fn main(i32 argc, char** argv) -> i32 { i32 n = -21 / 7; i32 m = 21 % 4; bool valid = 2 < 3; return argc + 1; }")
         && rejected("fn main(i32 argc, char** argv) -> i32 { u08 x = 256; return 0; }", frontend::semantic_error_kind::literal_out_of_range, 48, 3)
         && rejected("fn main(i32 argc, char** argv) -> i32 { u64 x = -1; return 0; }", frontend::semantic_error_kind::literal_out_of_range)
@@ -132,9 +124,7 @@ fn exact_integer_context() -> void ! checker_test_failure {
         && accepted("fn main(i32 argc, char** argv) -> i32 { i32 x = -18446744073709551615 + 18446744073709551615; return x; }")
         && omitted("fn main(i32 argc, char** argv) -> i32 { u64 x = 18446744073709551615 + 1; return 0; }", frontend::unsupported_semantics_kind::meta_range)
         && omitted("fn main(i32 argc, char** argv) -> i32 { i64 x = -18446744073709551615 - 1; return 0; }", frontend::unsupported_semantics_kind::meta_range)
-        && omitted("fn main(i32 argc, char** argv) -> i32 { i32 x = 3 / 2; return 0; }", frontend::unsupported_semantics_kind::meta_fractional))) {
-        raise checker_test_failure();
-    }
+        && omitted("fn main(i32 argc, char** argv) -> i32 { i32 x = 3 / 2; return 0; }", frontend::unsupported_semantics_kind::meta_fractional));
     return;
 }
 
@@ -157,65 +147,57 @@ fn fixture_type_mismatch() -> bool {
 }
 
 #[ "test" ]
-fn identities_and_mutation() -> void ! checker_test_failure {
-    if (!(fixture_type_mismatch() && accepted("fn main(i32 argc, char** argv) -> i32 { i32 x; x = argc; ++x; { i32 x = x + 1; discard x; } x += 2; return x; }")
+fn identities_and_mutation() -> void ! assert_failure {
+    exec assert(fixture_type_mismatch() && accepted("fn main(i32 argc, char** argv) -> i32 { i32 x; x = argc; ++x; { i32 x = x + 1; discard x; } x += 2; return x; }")
         && rejected("fn main(i32 argc, char** argv) -> i32 { const i32 x = 1; x = 2; return 0; }", frontend::semantic_error_kind::immutable_assignment)
         && rejected("fn main(i32 argc, char** argv) -> i32 { i32 x = absent; return x; }", frontend::semantic_error_kind::unknown_name)
         && rejected("fn main(i32 argc, char** argv) -> i32 { i16 x = 1; return x; }", frontend::semantic_error_kind::type_mismatch)
         && rejected("fn main(i32 argc, char** argv) -> i32 { i32 x = argc; x; return x; }", frontend::semantic_error_kind::unused_value)
         && rejected("fn main(i32 argc, char** argv) -> i32 { argc(); return 0; }", frontend::semantic_error_kind::not_callable)
         && rejected("fn main(i32 argc, char** argv) -> i32 { return f(); } fn f(i32 x) -> i32 { return x; }", frontend::semantic_error_kind::wrong_argument_count)
-        && omitted("fn main(i32 argc, char** argv) -> i32 { discard argv; return 0; }", frontend::unsupported_semantics_kind::pointer_use))) {
-        raise checker_test_failure();
-    }
+        && omitted("fn main(i32 argc, char** argv) -> i32 { discard argv; return 0; }", frontend::unsupported_semantics_kind::pointer_use));
     return;
 }
 
 #[ "test" ]
-fn completion() -> void ! checker_test_failure {
-    if (!(accepted("fn main(i32 argc, char** argv) -> i32 { if ((true)) { return 1; } }")
+fn completion() -> void ! assert_failure {
+    exec assert(accepted("fn main(i32 argc, char** argv) -> i32 { if ((true)) { return 1; } }")
         && accepted("fn main(i32 argc, char** argv) -> i32 { while (true) {} }")
         && accepted("fn main(i32 argc, char** argv) -> i32 { if (argc == 0) { return 0; } else { return 1; } }")
         && rejected("fn main(i32 argc, char** argv) -> i32 { if (1 == 1) { return 0; } }", frontend::semantic_error_kind::reachable_end)
         && rejected("fn main(i32 argc, char** argv) -> i32 { if (false) { return missing; } return 0; }", frontend::semantic_error_kind::unknown_name)
         && rejected("fn main(i32 argc, char** argv) -> i32 { return 0; discard missing; }", frontend::semantic_error_kind::unknown_name)
         && rejected("fn main(i32 argc, char** argv) -> i32 { if (argc) {} return 0; }", frontend::semantic_error_kind::invalid_condition)
-        && rejected("fn main(i32 argc, char** argv) -> i32 { return; }", frontend::semantic_error_kind::missing_return_operand))) {
-        raise checker_test_failure();
-    }
+        && rejected("fn main(i32 argc, char** argv) -> i32 { return; }", frontend::semantic_error_kind::missing_return_operand));
     return;
 }
 
 #[ "test" ]
-fn omitted_and_invalid() -> void ! checker_test_failure {
-    if (!omitted("fn main(i32 argc, char** argv) -> i32 { f32 x; return 0; }", frontend::unsupported_semantics_kind::type_shape)
-        || !omitted("fn main(i32 argc, char** argv) -> i32 { i32 x; return x = 1; }", frontend::unsupported_semantics_kind::assignment_value)
-        || !omitted("fn main(i32 argc, char** argv) -> i32 { return 0; } fn f(i32 x) {} fn f(i16 x) {}", frontend::unsupported_semantics_kind::overload_set)
-        || !rejected("fn main(i32 argc, char** argv) -> i32 { return 0; } fn f(i32 x) {} fn f(i32 x) {}", frontend::semantic_error_kind::duplicate_definition)
-        || !rejected("fn main(i32 argc, char** argv) { return; }", frontend::semantic_error_kind::invalid_entry)
-        || !omitted("fn main(i32 argc, char** argv) -> i32 { discard this; return 0; }", frontend::unsupported_semantics_kind::expression_form)
-        || !omitted("fn main(i32 argc, char** argv) -> i32 { discard argc.field; return 0; }", frontend::unsupported_semantics_kind::expression_form)
-        || !omitted("fn main(i32 argc, char** argv) -> i32 { discard argc[0]; return 0; }", frontend::unsupported_semantics_kind::expression_form)
-        || !omitted("fn main(i32 argc, char** argv) -> i32 { discard @foo(); return 0; }", frontend::unsupported_semantics_kind::expression_form)) {
-        raise checker_test_failure();
-    }
+fn omitted_and_invalid() -> void ! assert_failure {
+    exec assert(omitted("fn main(i32 argc, char** argv) -> i32 { f32 x; return 0; }", frontend::unsupported_semantics_kind::type_shape)
+        && omitted("fn main(i32 argc, char** argv) -> i32 { i32 x; return x = 1; }", frontend::unsupported_semantics_kind::assignment_value)
+        && omitted("fn main(i32 argc, char** argv) -> i32 { return 0; } fn f(i32 x) {} fn f(i16 x) {}", frontend::unsupported_semantics_kind::overload_set)
+        && rejected("fn main(i32 argc, char** argv) -> i32 { return 0; } fn f(i32 x) {} fn f(i32 x) {}", frontend::semantic_error_kind::duplicate_definition)
+        && rejected("fn main(i32 argc, char** argv) { return; }", frontend::semantic_error_kind::invalid_entry)
+        && omitted("fn main(i32 argc, char** argv) -> i32 { discard this; return 0; }", frontend::unsupported_semantics_kind::expression_form)
+        && omitted("fn main(i32 argc, char** argv) -> i32 { discard argc.field; return 0; }", frontend::unsupported_semantics_kind::expression_form)
+        && omitted("fn main(i32 argc, char** argv) -> i32 { discard argc[0]; return 0; }", frontend::unsupported_semantics_kind::expression_form)
+        && omitted("fn main(i32 argc, char** argv) -> i32 { discard @foo(); return 0; }", frontend::unsupported_semantics_kind::expression_form));
     frontend::check_executable("fn main(i32 argc, char** argv) -> i32 { return 0 }") ?? {
         case frontend::parse_error: return;
-        default: raise checker_test_failure();
+        default: raise assert_failure();
     };
 }
 
 #[ "test" ]
-fn bounded_left_deep_expression() -> void ! checker_test_failure {
+fn bounded_left_deep_expression() -> void ! assert_failure {
     std::string source;
-    @source.append("fn main(i32 argc, char** argv) -> i32 { return argc") ?? { case void: yield; default: raise checker_test_failure(); };
+    @source.append("fn main(i32 argc, char** argv) -> i32 { return argc") ?? { case void: yield; default: raise assert_failure(); };
     for (usize index = 0; index != 200; ++index) {
-        @source.append(" + 1") ?? { case void: yield; default: raise checker_test_failure(); };
+        @source.append(" + 1") ?? { case void: yield; default: raise assert_failure(); };
     }
-    @source.append("; }") ?? { case void: yield; default: raise checker_test_failure(); };
-    if (!(omitted(source, frontend::unsupported_semantics_kind::nesting_limit))) {
-        raise checker_test_failure();
-    }
+    @source.append("; }") ?? { case void: yield; default: raise assert_failure(); };
+    exec assert(omitted(source, frontend::unsupported_semantics_kind::nesting_limit));
     return;
 }
 

@@ -13,7 +13,7 @@ from process_runner import Process, exit_description
 # An explicit acknowledgement fence cannot be confused with a background prompt.
 FENCE = b"[crucible] synchronized"
 FENCED_PROMPT = re.compile(re.escape(FENCE) + rb"\r?\n.*?crucible> ", re.S)
-STATUS = re.compile(rb"(?:^|crucible> )(pending|Build succeeded|Build failed|cancelled)\r?\n", re.M)
+STATUS = re.compile(rb"(?:^|crucible> )(pending|Build succeeded|Build failed|Check succeeded|Check failed|cancelled)\r?\n", re.M)
 
 
 class Shell:
@@ -102,6 +102,15 @@ class Shell:
 
     def complete(self, command, target):
         deadline = time.monotonic() + self.timeout
+        if command == "check":
+            # A source check is synchronous and owns its selected-target result.
+            # Polling the native artifact status would mistake background builds
+            # for the check that was requested.
+            data = self.command(f"check {target}", deadline)
+            matches = STATUS.findall(data)
+            if not matches or matches[-1] not in (b"Check succeeded", b"Check failed"):
+                raise self.failure(f"check {target} did not complete")
+            return data
         data = self.command(f"await-{command} {target}", deadline)
         while True:
             matches = STATUS.findall(data)
@@ -142,7 +151,8 @@ def run_shell(command, *, cwd=None, input, capture_output=True, text=False, time
                 if len(words) == 2 and words[0] in ("build", "check") and words[1] != "list":
                     completed = shell.complete(*words)
                     results.append(completed)
-                    if not allow_failure and STATUS.findall(completed)[-1] != b"Build succeeded":
+                    expected = b"Check succeeded" if words[0] == "check" else b"Build succeeded"
+                    if not allow_failure and STATUS.findall(completed)[-1] != expected:
                         raise shell.failure(f"{line} failed")
                 else:
                     shell.command(line)

@@ -30,6 +30,9 @@ targets:
   std:
     type: static
     entry: ../../../libs/std/main.cb
+  test:
+    type: interface
+    entry: ../../../libs/test/main.cb
   process_proof:
     type: executable
     entry: main.cb
