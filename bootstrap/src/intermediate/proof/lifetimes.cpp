@@ -23,20 +23,31 @@ void Engine::lifetime_transition(State& state, Frame& frame, const Function::Lif
     if (event.begin && !event.count && record(event.type)) {
         const auto backing=region.backing?region.backing:id;
         auto& root=state.regions.at(backing);
-        // First support reconstruction of a destroyed complete stack object.
-        // It must use genuinely available backing of the same object layout;
-        // an ended object from released storage cannot create fresh evidence.
+        // A replacement may occupy either a complete local's backing or the
+        // vacant member slot of a still-live enclosing object. Member
+        // reconstruction restores its enclosing destruction responsibility.
+        const auto parent=root.parent;
+        std::optional<usize> slot;
+        if (parent) {
+            const auto& enclosing=state.regions.at(parent);
+            if (enclosing.alive==Liveness::Live && !enclosing.read_only) {
+                const auto occupant=root.occupant?root.occupant:backing;
+                for (const auto& [index,member]:enclosing.fields) if (member==occupant) {slot=index;break;}
+            }
+        }
+        const bool available=parent?slot.has_value():(root.kind==RegionKind::Stack && root.storage_frame==frame.id);
         if (pointer.address.offset_symbol || !pointer.address.offset.exact() || pointer.address.offset.low!=0 ||
-            root.kind!=RegionKind::Stack || root.parent || root.failure_storage || root.storage_frame!=frame.id ||
-            root.storage_ended || root.alive!=Liveness::Dead || root.read_only ||
+            !available || root.failure_storage || root.storage_ended || root.alive!=Liveness::Dead || root.read_only ||
             (root.occupant && state.regions.at(root.occupant).alive==Liveness::Live) || !same_object_type(root.object_type,event.type))
-            fail(event.span,"class placement requires proved vacant complete-object storage of the matching layout");
+            fail(event.span,"class placement requires proved vacant complete-object storage or member slot of the matching layout");
         const auto fresh=state.fresh();
-        Region object;object.kind=RegionKind::Stack;object.alive=Liveness::Live;object.nullness=Nullness::NonNull;
-        object.owner_frame=frame.id;object.backing=backing;object.placement_object=true;object.object_type=event.type;
+        Region object;object.kind=root.kind;object.alive=Liveness::Live;object.nullness=Nullness::NonNull;
+        object.owner_frame=parent?state.regions.at(parent).owner_frame:frame.id;object.backing=backing;object.parent=parent;
+        object.placement_object=!parent;object.object_type=event.type;
         object.extent=Interval::constant(size(event.type).value_or(0));
         state.regions.emplace(fresh,std::move(object));
         root.occupant=fresh;
+        if (parent) state.regions.at(parent).fields.insert_or_assign(*slot,fresh);
         pointer.address={AddressKind::Region,fresh,{0,0}};
         assign(frame,event.address,state.remember(std::move(pointer)));
         state.effects.push_back("construct fresh object lifetime in existing storage");

@@ -336,3 +336,32 @@ verify("old_alias_after_class_reconstruction",reuse.replace("    discard $fresh;
 verify("replacement_lifetime_requires_destroy",reuse.replace("    discard $fresh;", "    return 0;"),"placement-constructed object still alive")
 verify("class_placement_over_live_object",reuse.replace("    item.~Item();", "    // leave the original object alive").replace("if (destroyed != 7)", "if (destroyed != 0)"),
     "vacant complete-object storage")
+
+# Extraction vacates a member slot, not the entire enclosing object. A
+# replacement resumes the original slot's destruction order with fresh provenance.
+member_reuse=(Path(__file__).resolve().parents[4] / "tests/08_lifetime/objects/reconstructed_member_order.cb").read_text()
+verify("reconstructed_member_retains_destruction_order",member_reuse)
+verify("old_member_alias_after_reconstruction",member_reuse.replace("        trace = 0;",
+    "        if (storage->identifier != 1) { return 7; }\n        trace = 0;"),"invalidated lifetime")
+verify("missing_member_at_enclosing_destruction",member_reuse.replace("        new Part(1) @ (storage);", ""),
+    "unoccupied member")
+verify("abandon_enclosing_object_with_extracted_member",member_reuse.replace("        new Part(1) @ (storage);", "        abandon $owner;").replace("    if (trace != 21) { return 1; }", "    if (trace != 0) { return 1; }"))
+
+# Destruction ends each member as its own destructor returns, not all at
+# the end of the enclosing object. Later sibling destructors may not use it.
+sibling="""i32* saved;
+class part {
+  i32 value;
+  fn ~part() { if (this.value == 1) { discard *saved; } }
+}
+class owner { part first; part second; }
+fn main(i32 argc, char** argv) -> i32 {
+  owner value;
+  value.first.value = 1;
+  value.second.value = 2;
+  saved = &value.second.value;
+  return 0;
+}
+"""
+verify("destructor_cannot_read_already_destroyed_sibling",sibling,"invalidated lifetime")
+verify("destructor_may_read_not_yet_destroyed_sibling",sibling.replace("this.value == 1", "this.value == 2").replace("saved = &value.second.value", "saved = &value.first.value"))

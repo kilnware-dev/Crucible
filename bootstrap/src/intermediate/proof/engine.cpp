@@ -298,6 +298,62 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     fail(span,"lifetime endpoint lacks complete-object storage provenance");
                 auto& region = state.regions.at(address.address.region);
                 const auto id=address.address.region;
+                if (event.kind==End::CheckDestroy) {
+                    if (region.alive!=Liveness::Live || region.discarded_range)
+                        fail(span,region.parent?"ordinary destruction would destroy an unoccupied member; reconstruct or abandon the enclosing object":"destruction requires a live occupied object");
+                    continue;
+                }
+                if (event.kind==End::DestroyMember) {
+                    if (region.alive!=Liveness::Live || region.discarded_range) fail(span,"member destruction requires a live enclosing object");
+                    const auto type=region.object_type;
+                    const auto* cls=program.find(type.class_type);
+                    if (!cls) fail(span,"member destruction has no checked layout");
+                    Value member;
+                    if (cls->array_element.class_type) {
+                        // Trivial scalar arrays have no individually materialized
+                        // element identities or observable element destructors.
+                        if (scalar(cls->array_element)) continue;
+                        member=array_element_address(state,address,type,event.member_index,span);
+                    } else member=field_address(state,address,type,event.member_index,span);
+                    auto& child=state.regions.at(member.address.region);
+                    if (child.alive!=Liveness::Live || child.discarded_range)
+                        fail(span,"ordinary destruction would destroy an unoccupied member; reconstruct or abandon the enclosing object");
+                    if (child.declared_bytes || !child.objects.empty())
+                        undestroyed(span,state,member.address.region,"member destruction leaves independently constructed objects alive");
+                    const auto remember_end=[&](auto&& self,Id ended)->void {
+                        auto& target=state.regions.at(ended);target.explicit_end_origin=span;
+                        for (const auto& [slot,nested]:target.fields) self(self,nested);
+                    };
+                    remember_end(remember_end,member.address.region);
+                    end_stack(state,member.address.region);
+                    continue;
+                }
+                if (event.kind==End::MemberRelinquish || event.kind==End::MemberEnd) {
+                    if (!region.parent || region.alive!=Liveness::Live || region.read_only || region.discarded_range ||
+                        (region.kind!=RegionKind::Stack && region.kind!=RegionKind::Global))
+                        fail(span,"member extraction requires a live writable subobject");
+                    const auto& parent=state.regions.at(region.parent);
+                    if (parent.alive!=Liveness::Live || std::none_of(parent.fields.begin(),parent.fields.end(),[&](const auto& slot){return slot.second==id;}))
+                        fail(span,"member extraction requires its live enclosing object and current member identity");
+                    if (event.kind==End::MemberRelinquish) {
+                        if (!state.pending_relinquish.emplace(id,frame.id).second)
+                            fail(span,"member responsibility has already been relinquished");
+                    } else {
+                        auto pending=state.pending_relinquish.find(id);
+                        if (pending==state.pending_relinquish.end() || pending->second!=frame.id)
+                            fail(span,"member lifetime end has no matching extraction");
+                        if (region.declared_bytes || !region.objects.empty())
+                            undestroyed(span,state,id,"member extraction leaves independently constructed objects alive");
+                        state.pending_relinquish.erase(pending);
+                        const auto remember_end=[&](auto&& self,Id ended)->void {
+                            auto& target=state.regions.at(ended);target.explicit_end_origin=span;
+                            for (const auto& [slot,child]:target.fields) self(self,child);
+                        };
+                        remember_end(remember_end,id);
+                        end_stack(state,id);
+                    }
+                    continue;
+                }
                 if (event.kind==End::Scope) {
                     if (region.kind != RegionKind::Stack || region.owner_frame != frame.id)
                         fail(span,"scope cleanup is not a local storage endpoint");
