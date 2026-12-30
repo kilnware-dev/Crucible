@@ -728,7 +728,7 @@ core::Result<Value::ID> ast_lowerer::lower_lambda_call(FunctionBuild& build, Val
         if (target.reference_access) {
             if ((target.reference_access == 2) != info.marked || (target.reference_access == 3) != info.consuming)
                 return error(arguments[i].span, "lambda reference argument has the wrong access marker");
-            auto location = target.reference_access == 3 ? relocate_location(build, info.expression) :
+            auto location = target.reference_access == 3 ? relocate_location(build, info.expression, false, true) :
                 info.marked ? core::Result<LValue>{info.location} : lower_lvalue(build, info.expression);
             if (!location) return std::unexpected(location.error());
             Type wanted = target; wanted.remove_pointers(); wanted.reference_access = 0;

@@ -113,6 +113,7 @@ Value Engine::field_address(State& state,const Value& pointer,Type parent_type,u
 bool Engine::contextual(const Function& fn) const {
     return std::any_of(fn.parameters.begin(),fn.parameters.end(),[&](const auto& parameter){
         auto type=parameter.type;
+        if (type.reference_access==3) return true;
         if (type.pointer_depth) type.remove_pointers();
         type.reference_access=0;
         return record(type);

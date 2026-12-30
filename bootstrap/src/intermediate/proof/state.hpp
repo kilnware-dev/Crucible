@@ -107,6 +107,7 @@ struct State {
     struct GlobalCleanup { Function::ID function; usize slot{}; SourceSpan span; };
     std::vector<GlobalCleanup> global_cleanup;
     bool running_program{};
+    std::map<Id,Id> pending_relinquish; // complete local -> responsibility-bearing frame
     std::map<Id, Value> symbols;
     std::map<Id, Interval> intervals;
     std::vector<std::string> assumptions;

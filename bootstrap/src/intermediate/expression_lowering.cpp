@@ -131,7 +131,7 @@ core::Result<Value::ID> ast_lowerer::bind_call_reference(FunctionBuild& build, c
     if ((target.reference_access == 2) != argument.marked || (target.reference_access == 3) != argument.consuming)
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "reference argument has the wrong access marker"});
     if (argument.consuming) {
-        auto source = relocate_location(build, argument.expression);
+        auto source = relocate_location(build, argument.expression, false, true);
         if (!source) return std::unexpected(source.error());
         return bind_reference_location(build, *source, target, span);
     }

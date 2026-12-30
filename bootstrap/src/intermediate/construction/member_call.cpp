@@ -518,7 +518,7 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
         if (designations[index].consuming) {
             const auto parameter = selected.parameter_types[index];
             if (parameter.reference_access == 3) {
-                auto source = relocate_location(build, designations[index].expression);
+                auto source = relocate_location(build, designations[index].expression, false, true);
                 if (!source) {
                     return std::unexpected(source.error());
                 }
