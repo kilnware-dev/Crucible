@@ -399,13 +399,17 @@ core::Result<void> ast_lowerer::result_lifetime(FunctionBuild& build, Type type,
     if (!definition || !definition->result_type || definition->failure_transport)
         return std::unexpected(core::Error {core::ErrorCode::UnsupportedFeature, span, "invalid tagged-union lifetime operation"});
     const auto alternatives = definition->result_alternatives;
-    auto field_address = [&](Value::ID object, Type field_type, usize index) {
+    auto field_address = [&](Value::ID object, Type field_type, usize index, bool construction = false) {
         ++field_type.pointer_depth;
         const auto address = make_value(build, field_type, span);
         I field {};
         field.kind = I::Kind::FieldAddress;
         field.result = address; field.type = field_type; field.operand_type = type;
         field.field_index = index; field.arguments = {object}; field.span = span;
+        // Destination addresses participate in the actual field-wise copy
+        // or move. The native GEP is unchanged; proof transfer distinguishes
+        // fresh tag/payload construction from observing an initialized sum.
+        field.boolean = construction;
         append_instruction(build, std::move(field));
         return address;
     };
@@ -417,7 +421,7 @@ core::Result<void> ast_lowerer::result_lifetime(FunctionBuild& build, Type type,
     load.arguments = {tag_address}; load.span = span;
     append_instruction(build, std::move(load));
     if (operation != ResultLifetimeOperation::Destroy) {
-        const auto address = field_address(destination, tag_type, 0);
+        const auto address = field_address(destination, tag_type, 0, true);
         I store {};
         store.kind = I::Kind::Store; store.type = tag_type;
         store.arguments = {address, tag}; store.span = span;
@@ -460,7 +464,7 @@ core::Result<void> ast_lowerer::result_lifetime(FunctionBuild& build, Type type,
                     build.current_block, build.function.blocks.at(build.current_block.index()).instructions.size(),
                     source, span, Function::LifetimeEnd::Kind::DestroyMember, index + 1});
             } else {
-                const auto payload_destination = field_address(destination, payload, index + 1);
+                const auto payload_destination = field_address(destination, payload, index + 1, true);
                 if (operation == ResultLifetimeOperation::Move) {
                     auto moved = move_object(build, payload, payload_destination, payload_source, span);
                     if (!moved) return moved;

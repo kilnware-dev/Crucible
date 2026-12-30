@@ -115,14 +115,40 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
     case I::Kind::FieldAddress: {
         const auto* cls=program.find(ins.operand_type.class_type);
         if (cls && cls->result_type) {
-            auto pointer=arg(0);
-            access(state,pointer,ins.operand_type,false,ins.span);
-            const auto& storage=state.regions.at(pointer.address.region);
-            if (!storage.cells.contains(0))
-                fail(ins.span,"tagged-union field requires initialized parent storage");
-            const auto& sum=storage.cells.at(0).value;
-            if (!sum.alternative || (ins.field_index && ins.field_index!=*sum.alternative+1))
-                fail(ins.span,"tagged-union field is not its active alternative");
+            auto pointer=resolve_designation(state,arg(0),ins.operand_type);
+            access(state,pointer,ins.operand_type,ins.boolean,ins.span);
+            if (pointer.address.sum_member)
+                fail(ins.span,"nested tagged-union address requires its actual subobject identity");
+            auto& storage=state.regions.at(pointer.address.region);
+            if (!ins.field_index && ins.boolean) {
+                // Only generated copy/move construction may form the tag
+                // designation before initialization. Reading it still fails.
+                if (cls->failure_transport || !storage.cells.empty() || !storage.fields.empty())
+                    fail(ins.span,"tagged-union construction needs vacant destination storage");
+            } else {
+                if (!storage.cells.contains(0)) fail(ins.span,"tagged-union field requires initialized parent storage");
+                const auto& sum=storage.cells.at(0).value;
+                if (!sum.alternative || (ins.field_index && ins.field_index!=*sum.alternative+1))
+                    fail(ins.span,"tagged-union field is not its active alternative");
+                if (ins.boolean) {
+                    const auto type=program.result_storage_type(ins.operand_type,*sum.alternative);
+                    if (!ins.field_index || cls->failure_transport || sum.payload || storage.fields.contains(ins.field_index) ||
+                        builtin(type)==K::kw_void || (!scalar(type) && !record(type) && !structured_array(type)))
+                        fail(ins.span,"active payload construction requires its vacant typed slot");
+                    const auto width=size(type);
+                    if (!width && !structured_array(type)) fail(ins.span,"active payload construction requires a checked layout");
+                    auto expected=type;++expected.pointer_depth;
+                    if (!same_object_type(ins.type,expected)) fail(ins.span,"active payload construction has the wrong type");
+                    const auto id=state.fresh();
+                    Region child;child.kind=storage.kind;child.alive=Liveness::Live;child.nullness=Nullness::NonNull;
+                    child.parent=pointer.address.region;child.owner_frame=storage.owner_frame;child.object_type=type;
+                    child.extent=Interval::constant(width.value_or(0));child.alignment=native_alignment(type);
+                    state.regions.emplace(id,std::move(child));
+                    storage.fields.emplace(ins.field_index,id);
+                    pointer.type=ins.type;pointer.address={AddressKind::Region,id,{0,0}};
+                    put(state.remember(pointer));return;
+                }
+            }
             pointer.type=ins.type;
             pointer.address.sum_member=ins.field_index;
             pointer.address.sum_generation=storage.sum_generation;

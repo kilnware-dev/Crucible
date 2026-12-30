@@ -143,8 +143,10 @@ Value Engine::resolve_designation(const State& state,const Value& pointer,Type t
             region.sum_generation!=pointer.address.sum_generation || !region.cells.contains(0)) return pointer;
         const auto& sum=region.cells.at(0).value;
         const auto found=region.fields.find(slot);
-        if (!sum.alternative || *sum.alternative+1!=slot || !sum.payload ||
-            !same_object_type(sum.payload->type,type) || found==region.fields.end()) return pointer;
+        const auto* cls=program.find(region.object_type.class_type);
+        if (!sum.alternative || *sum.alternative+1!=slot || !cls || !cls->result_type ||
+            *sum.alternative>=cls->result_alternatives.size() ||
+            !same_object_type(program.result_storage_type(region.object_type,*sum.alternative),type) || found==region.fields.end()) return pointer;
         const auto& object=state.regions.at(found->second);
         if (object.parent!=pointer.address.region || !same_object_type(object.object_type,type)) return pointer;
         // A materialized payload has one physical identity. A dead child
@@ -177,7 +179,7 @@ Value Engine::field_address(State& state,const Value& designation,Type parent_ty
             fail(span,"nested payload fields require their own checked object identity");
         const auto value=*parent.cells.at(0).value.payload;
         const auto id=state.fresh();
-        Region object;object.kind=RegionKind::Stack;object.alive=Liveness::Live;object.nullness=Nullness::NonNull;
+        Region object;object.kind=parent.kind;object.alive=Liveness::Live;object.nullness=Nullness::NonNull;
         object.parent=pointer.address.region;object.owner_frame=parent.owner_frame;object.object_type=parent_type;
         object.extent=Interval::constant(*width);object.alignment=native_alignment(parent_type);
         state.regions.emplace(id,std::move(object));
@@ -524,14 +526,17 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
         if (!region.cells.contains(0) || !region.cells.at(0).value.alternative)
             fail(span,"tagged result has no live initialized alternative");
         auto sum=region.cells.at(0).value;
+        if (*sum.alternative>=cls->result_alternatives.size()) fail(span,"tagged result has an invalid alternative");
+        const auto payload_type=program.result_storage_type(type,*sum.alternative);
         if (auto at=region.fields.find(*sum.alternative+1);at!=region.fields.end()) {
-            if (!sum.payload) fail(span,"materialized alternative has no payload value");
-            Value child;child.type=sum.payload->type;++child.type.pointer_depth;
+            Value child;child.type=payload_type;++child.type.pointer_depth;
             child.address={AddressKind::Region,at->second,{0,0}};
-            auto payload=load(state,child,sum.payload->type,span);
+            auto payload=load(state,child,payload_type,span);
             sum.payload=std::make_shared<Value>(std::move(payload));
             return state.remember(std::move(sum));
         }
+        if (builtin(payload_type)!=K::kw_void && (!sum.payload || !same_object_type(sum.payload->type,payload_type)))
+            fail(span,"tagged result has an uninitialized active payload");
         return sum;
     }
     if (structured_array(type)) {
@@ -661,6 +666,23 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
 void Engine::store(State& state, const Value& pointer, const Value& value, Type type, SourceSpan span) {
     if (pointer.address.kind==AddressKind::Region) thread_access(state,pointer.address.region,true,span);
     if (pointer.address.sum_member) {
+        if (*pointer.address.sum_member==0) {
+            if (pointer.address.kind!=AddressKind::Region) fail(span,"tag construction requires its exact union storage");
+            auto& region=state.regions.at(pointer.address.region);
+            auto parent=pointer;parent.address.sum_member.reset();
+            access(state,parent,region.object_type,true,span);
+            const auto* cls=program.find(region.object_type.class_type);
+            const auto tag=state.interval(value);
+            if (!cls || !cls->result_type || cls->failure_transport ||
+                (builtin(type)!=K::kw_u32 && builtin(type)!=K::kw_i32) || !same_object_type(value.type,type) ||
+                pointer.address.sum_generation!=region.sum_generation || !region.cells.empty() || !region.fields.empty() ||
+                !tag.exact() || tag.low<0 || static_cast<u64>(tag.low)>=cls->result_alternatives.size())
+                fail(span,"tag construction requires a vacant union and an exact valid alternative");
+            Value sum;sum.type=region.object_type;sum.alternative=static_cast<usize>(tag.low);
+            ++region.sum_generation;
+            region.cells.emplace(0,Cell{sum.type,state.remember(std::move(sum))});
+            return;
+        }
         access(state,pointer,type,true,span);
         if (!same_object_type(value.type,type)) fail(span,"store requires the active tagged-union payload type");
         auto child=resolve_designation(state,pointer,type);
@@ -675,6 +697,9 @@ void Engine::store(State& state, const Value& pointer, const Value& value, Type 
         if (!same_object_type(value.type,type) || !value.alternative ||
             *value.alternative>=sum_class->result_alternatives.size())
             fail(span,"tagged result store requires an established alternative of its exact type");
+        const auto payload_type=program.result_storage_type(type,*value.alternative);
+        if (builtin(payload_type)!=K::kw_void && (!value.payload || !same_object_type(value.payload->type,payload_type)))
+            fail(span,"tagged result store requires an initialized active payload");
         auto& region=state.regions.at(pointer.address.region);
         // A compiler materialized relocation payload may not silently be
         // replaced while its responsibility is still outstanding.
