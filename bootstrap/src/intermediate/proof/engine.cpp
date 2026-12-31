@@ -1027,6 +1027,54 @@ std::optional<std::vector<Outcome>> Engine::reuse_scalar_summary(const Function&
             outcomes.push_back({std::move(path),std::move(result),false,span});
         }
         if (!outcomes.empty()) {
+            // A closed scalar classifier can map several disjoint input
+            // boxes to the same exact enum alternative. Join those paths at
+            // the call boundary instead of re-running the caller's effects
+            // once for every spelling of a categorical outcome. Keep the
+            // exact partition cached; only this invocation's input facts
+            // are conservatively widened, never a caller memory region.
+            const auto* result_class=program.find(fn.return_type.class_type);
+            if (result_class && (result_class->scoped_enum || result_class->unscoped_enum) && outcomes.size()>1) {
+                std::map<i64,std::vector<usize>> groups;
+                for (usize index=0;index<outcomes.size();++index) {
+                    const auto& outcome=outcomes[index];
+                    const auto result=outcome.state.interval(outcome.result);
+                    if (!result.exact() || std::any_of(args.begin(),args.end(),[&](const Value& value){return value.symbol && value.symbol==outcome.result.symbol;})) continue;
+                    groups[result.low].push_back(index);
+                }
+                std::map<usize,std::vector<usize>> joined_at;
+                std::set<usize> merged;
+                for (const auto& [category,members]:groups) if (members.size()>1) {
+                    joined_at.emplace(members.front(),members);
+                    merged.insert(members.begin()+1,members.end());
+                }
+                if (!joined_at.empty()) {
+                    std::vector<Outcome> compact;
+                    for (usize index=0;index<outcomes.size();++index) {
+                        if (merged.contains(index)) continue;
+                        const auto found=joined_at.find(index);
+                        if (found==joined_at.end()) {compact.push_back(std::move(outcomes[index]));continue;}
+                        auto path=state; // retains every incoming relation and lifetime
+                        for (const auto& argument:args) if (argument.symbol) {
+                            Interval hull=outcomes[index].state.interval(argument);
+                            for (auto member:found->second) {
+                                const auto part=outcomes[member].state.interval(argument);
+                                hull.low_known &= part.low_known; hull.high_known &= part.high_known;
+                                if (hull.low_known) hull.low=std::min(hull.low,part.low);
+                                if (hull.high_known) hull.high=std::max(hull.high,part.high);
+                            }
+                            // Repeated argument identities remain consistent.
+                            const auto incoming=path.interval(argument);
+                            if (incoming.low_known && (!hull.low_known || incoming.low>hull.low)) {hull.low=incoming.low;hull.low_known=true;}
+                            if (incoming.high_known && (!hull.high_known || incoming.high<hull.high)) {hull.high=incoming.high;hull.high_known=true;}
+                            path.intervals.insert_or_assign(argument.symbol,hull);
+                        }
+                        auto category=path.remember(outcomes[index].result);
+                        compact.push_back({std::move(path),std::move(category),false,span});
+                    }
+                    outcomes=std::move(compact);
+                }
+            }
             budget(span);++scalar_summary_partition_hits;contextual_calls.insert(fn.id.index());
             return outcomes;
         }
@@ -3055,9 +3103,10 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 // A native conditional guarantee must carry the actual
                 // status correlation back to its caller. An interior
                 // disequality is not representable by one interval; split
-                // only this bounded acyclic abstract-contract branch into
-                // the two disjoint mathematical ranges instead of losing it.
-                if (fn.abstract_contract && condition.condition) {
+                // only a bounded abstract contract or speculative closed
+                // scalar partition into the two disjoint ranges. Ordinary
+                // caller exploration need not split this way.
+                if ((fn.abstract_contract || scalar_partition_probe_depth) && condition.condition) {
                     const auto relation=*condition.condition;
                     if (relation.operation==K::punc_equalequal || relation.operation==K::punc_exclamationequal) {
                         auto& excluded=relation.operation==K::punc_equalequal ? state : left;
