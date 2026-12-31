@@ -25,9 +25,10 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
 
     const frontend::ast::decl::Function::ID declaration_id{static_cast<u32>(queued.key.declaration.index.index() + 1)};
     const frontend::ast::decl::Function& declaration = function(declaration_id);
-    const bool analyze_contract = declaration.abstract_contract && program.state_proofs;
+    const bool proof_helper=declaration.abstract_contract && !declaration.external;
+    const bool analyze_contract = declaration.abstract_contract && (program.state_proofs || proof_helper);
     const bool analysis_body = !declaration.external || analyze_contract;
-    if (declaration.abstract_contract && (!declaration.external || declaration.c_variadic ||
+    if (declaration.abstract_contract && !proof_helper && (!declaration.external ||
         declaration.has_receiver || declaration.infer_results || declaration.infer_failures || !declaration.failure_types.empty()))
         return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, declaration.span,
             "abstract foreign contract requires a fixed native signature"});
@@ -133,6 +134,8 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
         return !type.reference_access && (type.pointer_depth == 1 ||
             (!type.pointer_depth && (is_integer_type(type) || scalar_enum || builtin_kind(type) == frontend::Token::Kind::kw_bool)));
     };
+    if (proof_helper && !is_void_type(*transport))
+        return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, declaration.span,"abstract proof helper must return void"});
     if (declaration.abstract_contract && !is_void_type(*transport) && !abstract_value(*transport))
         return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, declaration.span,
             "abstract foreign contract currently supports scalar values and single pointers only"});
@@ -284,7 +287,24 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
                     result == (core::source_location_text(operation) ? builtin_type(K::kw_char,1) : builtin_type(K::kw_usize));
             } else if (core::abstract_proof_intrinsic(operation)) {
                 valid = result == builtin_type(K::kw_void) && !declaration.c_variadic && declaration.failure_types.empty();
-                if (operation==I::AbstractObserveBorrowedValue) {
+                if (operation==I::AbstractObserveScalarRange) {
+                    valid &= parameters.size()==3 && !parameters[0].type.pointer_depth && !parameters[0].type.reference_access &&
+                        is_integer_type(parameters[0].type) && parameters[1].type==parameters[0].type && parameters[2].type==parameters[0].type;
+                } else if (operation==I::AbstractRequireWritableBytes || operation==I::AbstractObserveByteOutput) {
+                    const bool output=operation==I::AbstractObserveByteOutput;
+                    valid &= parameters.size()==(output?3:2) && parameters[0].type.pointer_depth==1 &&
+                        !parameters[0].type.reference_access && parameters[0].type.mutable_pointee() &&
+                        builtin_kind(parameters[0].type)==K::kw_void && parameters[1].type==builtin_type(K::kw_usize);
+                    if (valid && output) valid=parameters[2].type==builtin_type(K::kw_i64);
+                } else if (operation==I::AbstractAcquireScalarResource || operation==I::AbstractAccessScalarResource ||
+                    operation==I::AbstractRequireScalarResource || operation==I::AbstractReleaseScalarResource) {
+                    const bool rights=operation==I::AbstractAcquireScalarResource || operation==I::AbstractAccessScalarResource;
+                    valid &= parameters.size()==(rights?3:1) && parameters[0].type==builtin_type(K::kw_i32) &&
+                        build.function.template_arguments.size()==1 && build.function.template_arguments[0].kind==instantiation::TemplateArgument::Kind::Type &&
+                        build.function.template_arguments[0].type.class_type && !build.function.template_arguments[0].type.pointer_depth &&
+                        !build.function.template_arguments[0].type.reference_access;
+                    if (valid && rights) valid = parameters[1].type==builtin_type(K::kw_bool) && parameters[2].type==builtin_type(K::kw_bool);
+                } else if (operation==I::AbstractObserveBorrowedValue) {
                     valid &= parameters.size()==1 && parameters[0].type.pointer_depth==1 && !parameters[0].type.reference_access && is_integer_type(Type{parameters[0].type.class_type});
                 } else if (operation==I::AbstractObserveCStringLength) {
                     valid &= parameters.size()==2 && parameters[0].type==builtin_type(K::kw_char,1) && parameters[1].type==builtin_type(K::kw_usize);
@@ -522,7 +542,7 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
                 // The observation is special; other calls may only compute
                 // scalar facts. Their closed call graph is verified after
                 // all requested instances have been lowered.
-                if (ins.callee != function_id && !(ins.boolean && !ins.arguments.empty() && ins.arguments.size()<=3 && is_void_type(ins.type)) &&
+                if (ins.callee != function_id && !(ins.boolean && is_void_type(ins.type)) &&
                     (!abstract_value(ins.type) || ins.type.pointer_depth))
                     return unsupported_model(ins.span);
                 break;

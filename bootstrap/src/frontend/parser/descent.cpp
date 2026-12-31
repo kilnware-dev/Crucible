@@ -1405,10 +1405,14 @@ class descent {
                     auto qualifier = take(K::kw_abstract);
                     if (peek() == K::kw_class) {
                         item.push_back(make(L::abstract_class, {qualifier, class_declaration(templ)}));
+                    } else if (peek() == K::kw_fn) {
+                        struct Restore { bool& flag; bool prior; ~Restore() { flag=prior; } } restore{in_abstract_contract,in_abstract_contract};
+                        in_abstract_contract=true;
+                        item.push_back(make(L::abstract_helper,{qualifier,function(templ)}));
                     } else if (peek() == K::kw_memory) {
                         item.push_back(make(L::abstract_global, {qualifier, take(K::kw_memory),
                             take(K::identifier), take(K::punc_semicolon)}));
-                    } else fail({K::kw_class, K::kw_memory}, "expected abstract class or memory space");
+                    } else fail({K::kw_class, K::kw_memory, K::kw_fn}, "expected abstract class, proof helper or memory space");
                     break;
                 }
                 case K::kw_union: case K::kw_class: item.push_back(class_declaration(templ)); break;

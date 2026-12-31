@@ -233,6 +233,26 @@ void Engine::leave_frame(State& state, Id frame, Id caller, const Value& result,
             else if (region.kind==RegionKind::Resource) fail(span,"scope exit leaves an owned resource unreleased: " + describe_region(state,id));
         }
     }
+    if (!terminated) for (auto& [symbol,resource]:state.native_scalar_resources) {
+        if (!resource.live || resource.owner_frame!=frame) continue;
+        const auto contains=[&](auto&& self,const Value& value)->bool {
+            if (value.symbol==symbol) return true;
+            if (value.payload && self(self,*value.payload)) return true;
+            if (value.record_elements) for (const auto& [slot,member]:*value.record_elements) if (self(self,member)) return true;
+            if (value.array_elements) for (const auto& [slot,member]:*value.array_elements) if (self(self,member)) return true;
+            return false;
+        };
+        bool transfer=contains(contains,result),global_transfer=false;
+        for (const auto& [id,region]:state.regions) if (region.alive==Liveness::Live &&
+            (region.kind==RegionKind::Global || (caller && region.owner_frame!=frame && (region.kind==RegionKind::Stack || region.kind==RegionKind::Resource)))) {
+            for (const auto& [offset,cell]:region.cells) if (contains(contains,cell.value)) {
+                transfer=true;global_transfer|=region.kind==RegionKind::Global;
+            }
+        }
+        if (!transfer) fail(span,"scope exit leaves an owned native scalar resource unreleased");
+        resource.owner_frame=global_transfer?0:caller;
+        state.effects.push_back("transfer native scalar resource ownership");
+    }
     const auto* exiting=call_stack.empty()?nullptr:program.find(call_stack.back());
     if (!state.running_program && !terminated && caller==0 && exiting && identifiers.find(exiting->name)=="main")
         for (const auto& [id,region]:state.regions) if (region.declared_bytes || region.has_objects())
@@ -687,6 +707,7 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
     Frame frame;
     frame.id = state.fresh();
     frame.arguments = args;
+    if (fn.abstract_contract && fn.external) frame.abstract_native_arguments=args;
     frame.abstract_call_site = call_span;
     std::vector<std::pair<Id,Id>> consumed;
     // A consuming reference takes destruction responsibility for a complete
@@ -1887,6 +1908,8 @@ PreservationSnapshot Engine::capture_preservation(const State& state, Id exclude
     snapshot.global_slots=state.global_slots;
     snapshot.global_cleanup=state.global_cleanup;
     snapshot.pending_lifetimes=state.pending_relinquish;
+    for (const auto& [symbol,resource]:state.native_scalar_resources) if (resource.live)
+        snapshot.native_scalar_witnesses.emplace(symbol,Json::array({resource.domain.index(),resource.owner_frame,resource.readable,resource.writable}).dump());
     for (const auto& [key,fact] : state.abstract_fields) {
         auto precise = preservation_value(state,fact.value);
         if (precise) precise->push_back(fact.possible_writers);
@@ -1899,6 +1922,11 @@ PreservationSnapshot Engine::capture_preservation(const State& state, Id exclude
     return snapshot;
 }
 void Engine::check_preservation(State& after, const PreservationSnapshot& before, SourceSpan span) {
+    std::map<Id,std::string> native_scalar_witnesses;
+    for (const auto& [symbol,resource]:after.native_scalar_resources) if (resource.live)
+        native_scalar_witnesses.emplace(symbol,Json::array({resource.domain.index(),resource.owner_frame,resource.readable,resource.writable}).dump());
+    if (native_scalar_witnesses!=before.native_scalar_witnesses)
+        fail(span,"shared harness test changes incoming native scalar resource ownership");
     if (after.abstract_fields.size() != before.abstract_witnesses.size())
         fail(span,"shared harness test changes the incoming opaque abstract state");
     for (const auto& [key,witness] : before.abstract_witnesses) {
@@ -2376,11 +2404,39 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 if (core::abstract_proof_intrinsic(proof_operation)) {
                     if (!fn.abstract_contract || !ins.boolean || args.empty())
                         fail(ins.span,"abstract proof intrinsic requires an abstract contract");
-                    if (proof_operation==core::Intrinsic::AbstractReadCString) {
+                    if (proof_operation==core::Intrinsic::AbstractObserveScalarRange) {
+                        if (!frame.abstract_observation || args.size()!=3 || args[0].symbol!=frame.abstract_observation->symbol ||
+                            args[0].type!=frame.abstract_observation->type)
+                            fail(ins.span,"native scalar guarantee requires the actual observed result");
+                        const auto kind=builtin(args[0].type);const auto width=program.target_layout.pointer_size;
+                        const auto lower=mathematical_range(state,args[1],kind,width),upper=mathematical_range(state,args[2],kind,width);
+                        auto observed=mathematical_range(state,args[0],kind,width);
+                        if (!lower.exact() || !upper.exact() || lower.low.sgt(upper.low))
+                            fail(ins.span,"native scalar guarantee requires ordered exact bounds");
+                        observed.low=math_max(observed.low,lower.low);observed.high=math_min(observed.high,upper.low);
+                        if (observed.low.sgt(observed.high)) fail(ins.span,"native scalar guarantee contradicts its observed outcome");
+                        set_math_range(state.symbols.at(args[0].symbol),observed);state.intervals[args[0].symbol]=project_math(observed);
+                        state.effects.push_back("constrain the actual observed native scalar result");
+                    } else if (proof_operation==core::Intrinsic::AbstractRequireWritableBytes) {
+                        if (frame.abstract_observation || args.size()!=2 || !args[0].symbol || !args[1].symbol)
+                            fail(ins.span,"native writable byte requirement must precede observation");
+                        for (const auto& value:args) if (std::none_of(frame.abstract_native_arguments.begin(),frame.abstract_native_arguments.end(),[&](const auto& original){return value.type==original.type && value.symbol==original.symbol;}))
+                            fail(ins.span,"native writable byte requirement must designate original native arguments");
+                        require_writable_bytes(state,args[0],args[1],ins.span);
+                        frame.abstract_byte_output_inputs.emplace(args[0].symbol,args[1].symbol);
+                    } else if (proof_operation==core::Intrinsic::AbstractObserveByteOutput) {
+                        if (!frame.abstract_observation || args.size()!=3 || args[2].symbol!=frame.abstract_observation->symbol ||
+                            !frame.abstract_byte_output_inputs.contains({args[0].symbol,args[1].symbol}))
+                            fail(ins.span,"native byte output requires the checked original range and actual observed result");
+                        observe_byte_output(state,args[0],args[1],args[2],ins.span);
+                    } else if (proof_operation==core::Intrinsic::AbstractAcquireScalarResource || proof_operation==core::Intrinsic::AbstractRequireScalarResource ||
+                        proof_operation==core::Intrinsic::AbstractReleaseScalarResource || proof_operation==core::Intrinsic::AbstractAccessScalarResource) {
+                        native_scalar_resource(state,frame,*callee,args,ins.span);
+                    } else if (proof_operation==core::Intrinsic::AbstractReadCString) {
                         if (args.size()!=1 || frame.abstract_observation) fail(ins.span,"string read requirement must precede native observation");
                         bool original=false;
-                        for (usize index=0;index<frame.arguments.size();++index) {
-                            const auto& argument=frame.arguments[index];
+                        for (usize index=0;index<frame.abstract_native_arguments.size();++index) {
+                            const auto& argument=frame.abstract_native_arguments[index];
                             if (argument.type==args[0].type && compare(state,K::punc_equalequal,argument,args[0]).value_or(false)) {
                                 original=true;frame.abstract_string_inputs.push_back(index);
                             }
@@ -2396,7 +2452,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                             args[1].symbol!=frame.abstract_observation->symbol)
                             fail(ins.span,"string length guarantee requires the actual observed native result");
                         const bool checked=std::any_of(frame.abstract_string_inputs.begin(),frame.abstract_string_inputs.end(),[&](usize index) {
-                            const auto& argument=frame.arguments[index];
+                            const auto& argument=frame.abstract_native_arguments[index];
                             return argument.type==args[0].type && compare(state,K::punc_equalequal,argument,args[0]).value_or(false);
                         });
                         if (!checked) fail(ins.span,"string length guarantee requires a pre-observation read of its native input");
@@ -2424,7 +2480,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                         if (!initialized.exact() || (initialized.low!=0 && initialized.low!=1))
                             fail(ins.span,"output initialization outcome must be established on this path");
                         bool original=false;
-                        for (const auto& argument:frame.arguments)
+                        for (const auto& argument:frame.abstract_native_arguments)
                             if (argument.type==args[0].type && compare(state,K::punc_equalequal,argument,args[0]).value_or(false)) original=true;
                         if (!original) fail(ins.span,"output effect must designate an original native argument");
                         observe_native_output(state,args[0],initialized.low==1,ins.span);
@@ -2432,9 +2488,10 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     point(fn,state,frame,ins,true);
                     continue;
                 }
-                if (fn.abstract_contract && target!=fn.id && !closed_scalar_function(*callee))
-                    fail(ins.span,"abstract contract helper is outside the initial proof model: requires a closed scalar function");
-                if (fn.abstract_contract && target==fn.id) {
+                const bool proof_helper=callee->abstract_contract && !callee->external;
+                if (fn.abstract_contract && target!=fn.id && !proof_helper && !closed_scalar_function(*callee))
+                    fail(ins.span,"abstract contract helper is outside the initial proof model: requires a closed scalar function or proof helper");
+                if (fn.abstract_contract && fn.external && target==fn.id) {
                     if (frame.abstract_observation || args.size() != frame.arguments.size())
                         fail(ins.span,"abstract contract requires exactly one observation of its own native call");
                     for (usize argument=0;argument<args.size();++argument)
@@ -2470,7 +2527,40 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 const bool preserve = fn.id==test_entry && preserving_tests.contains(target.index());
                 std::optional<PreservationSnapshot> before;
                 if (preserve) before=capture_preservation(state);
-                auto outcomes = call(*callee,std::move(state),args,frame.id,ins.span);
+                std::vector<Outcome> outcomes;
+                if (proof_helper) {
+                    if (!fn.abstract_contract || !ins.boolean || args.size()!=callee->parameters.size() || callee->blocks.empty() ||
+                        std::find(call_stack.begin(),call_stack.end(),target)!=call_stack.end())
+                        fail(ins.span,"abstract proof helper requires a finite lexical abstract calling context");
+                    for (usize index=0;index<args.size();++index) if (args[index].type!=callee->parameters[index].type)
+                        fail(ins.span,"abstract proof helper argument type does not match its declaration");
+                    Frame helper;
+                    // The native observation and ownership/effect context
+                    // belongs to the enclosing abstract body, never to a
+                    // second native call. Local SSA bindings stay separate.
+                    helper.id=frame.id;helper.arguments=args;
+                    helper.abstract_native_arguments=frame.abstract_native_arguments;
+                    helper.abstract_observation=frame.abstract_observation;
+                    helper.abstract_call_site=frame.abstract_call_site;
+                    helper.abstract_branch_origins=frame.abstract_branch_origins;
+                    helper.abstract_string_inputs=frame.abstract_string_inputs;
+                    helper.abstract_resource_requirements=frame.abstract_resource_requirements;
+                    helper.abstract_byte_output_inputs=frame.abstract_byte_output_inputs;
+                    check_call_inputs(*callee,state,args,ins.span);
+                    call_stack.push_back(target);
+                    struct PopHelper { std::vector<Function::ID>& stack;~PopHelper(){stack.pop_back();} } pop_helper{call_stack};
+                    outcomes=execute(*callee,std::move(state),std::move(helper),callee->blocks.front().id,0);
+                    if (outcomes.empty()) fail(ins.span,"abstract proof helper has no returning proof path");
+                } else outcomes=call(*callee,std::move(state),args,frame.id,ins.span);
+                const auto import_helper_context=[&](Frame& caller,Outcome& outcome) {
+                    if (!proof_helper) return;
+                    if (outcome.terminated || !outcome.abstract_helper_context) fail(ins.span,"abstract proof helper cannot terminate or lose its lexical context");
+                    auto context=std::move(*outcome.abstract_helper_context);
+                    caller.abstract_branch_origins=std::move(context.branch_origins);
+                    caller.abstract_string_inputs=std::move(context.string_inputs);
+                    caller.abstract_resource_requirements=std::move(context.resource_requirements);
+                    caller.abstract_byte_output_inputs=std::move(context.byte_output_inputs);
+                };
                 if (before) for (auto& outcome:outcomes) {
                     if (outcome.terminated) fail(ins.span,"shared harness test does not return control to restore its incoming state");
                     check_preservation(outcome.state,*before,ins.span);
@@ -2480,6 +2570,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                         fail(ins.span,"nested harness does not return control for teardown and state restoration");
                 if (outcomes.empty()) goto next_path;
                 if (outcomes.size() == 1 && !outcomes.front().terminated) {
+                    import_helper_context(frame,outcomes.front());
                     state = std::move(outcomes.front().state);
                     assign(frame,ins.result,std::move(outcomes.front().result));
                     point(fn,state,frame,ins,true);
@@ -2488,8 +2579,12 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 // Push in reverse so the original outcome order, including
                 // terminated outcomes and proof-report points, is preserved.
                 for (auto at=outcomes.rbegin();at!=outcomes.rend();++at) {
+                    if (proof_helper && at->terminated) fail(ins.span,"abstract proof helper cannot terminate its caller");
                     if (at->terminated) pending.emplace_back(std::move(*at));
-                    else pending.emplace_back(Resume{std::move(at->state),frame,block_id,index+1,&ins,std::move(at->result)});
+                    else {
+                        auto resumed=frame;import_helper_context(resumed,*at);
+                        pending.emplace_back(Resume{std::move(at->state),std::move(resumed),block_id,index+1,&ins,std::move(at->result)});
+                    }
                 }
                 goto next_path;
             }
@@ -2499,6 +2594,13 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
         const auto& term = block.terminator;
         switch (term.kind) {
         case Term::Kind::Return:
+            if (fn.abstract_contract && !fn.external) {
+                if (term.value) fail(term.span,"abstract proof helper cannot return a value");
+                AbstractHelperContext context{std::move(frame.abstract_branch_origins),std::move(frame.abstract_string_inputs),
+                    std::move(frame.abstract_resource_requirements),std::move(frame.abstract_byte_output_inputs)};
+                completed.push_back({std::move(state),{},false,term.span,std::move(context)});
+                goto next_path;
+            }
             if (fn.abstract_contract) {
                 if (!frame.abstract_observation)
                     fail(term.span,"abstract contract returned without observing its native call");
@@ -2939,7 +3041,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
     // SCCs iteratively so a large source graph cannot exhaust the host stack.
     std::map<usize,std::vector<usize>> calls,callers;
     for (const auto& fn:program.functions) {
-        if (!fn.id || fn.external || fn.blocks.empty()) continue;
+        if (!fn.id || fn.external || fn.abstract_contract || fn.blocks.empty()) continue;
         auto& edges=calls[fn.id.index()];
         for (const auto& block:fn.blocks) for (const auto& ins:block.instructions) {
             if (ins.kind!=I::Kind::Call || !ins.callee) continue;
@@ -2983,7 +3085,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
     std::set<usize> direct_reachable, contextual_callbacks,contextual_recursive,contextual_thread_transitions;
     std::vector<Function::ID> direct_pending;
     for (const auto& fn:program.functions) {
-        if (!fn.id || fn.external || fn.blocks.empty() || disconnected_providers.contains(fn.id.index())) continue;
+        if (!fn.id || fn.external || fn.abstract_contract || fn.blocks.empty() || disconnected_providers.contains(fn.id.index())) continue;
         if (!existing_contextual(fn) && !callback_candidate(fn) && !recursive_candidate(fn) && !spawn_callback_candidate(fn) && !thread_transition_candidate(fn)) direct_pending.push_back(fn.id);
     }
     direct_pending.insert(direct_pending.end(),program.startup_functions.begin(),program.startup_functions.end());
@@ -3048,6 +3150,8 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
                 if (!start.state.global_cleanup.empty())
                     fail(start.state.global_cleanup.back().span,
                         "library global destruction requires a verified inter-call lifetime contract");
+                for (const auto& [symbol,resource]:start.state.native_scalar_resources) if (resource.live)
+                    fail(startup_span,"library initialization leaves an unsupported owned global native scalar resource");
                 for (const auto& [id,region]:start.state.regions) {
                     if (region.declared_bytes || region.has_objects())
                         undestroyed(startup_span,start.state,id,"library initialization leaves an unsupported constructed storage obligation");
@@ -3142,8 +3246,21 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
                 if (ins.callee && mutable_scalar_dependent.contains(ins.callee.index()))
                     changed|=mutable_scalar_dependent.insert(fn.id.index()).second;
     }
+    std::set<usize> native_resource_dependent;
+    for (const auto& fn:program.functions) for (const auto& block:fn.blocks) for (const auto& ins:block.instructions)
+        if (ins.callee) if (const auto* target=program.find(ins.callee);target && target->function_abi==core::intrinsic_binding &&
+            core::find_intrinsic(identifiers.find(target->name))==core::Intrinsic::AbstractRequireScalarResource)
+            native_resource_dependent.insert(fn.id.index());
+    changed=true;
+    while (changed) {
+        changed=false;
+        for (const auto& fn:program.functions) if (!native_resource_dependent.contains(fn.id.index()))
+            for (const auto& block:fn.blocks) for (const auto& ins:block.instructions)
+                if (ins.callee && native_resource_dependent.contains(ins.callee.index()))
+                    changed|=native_resource_dependent.insert(fn.id.index()).second;
+    }
     for (const auto& fn : program.functions) {
-        if (!fn.id || fn.external || fn.blocks.empty()) continue;
+        if (!fn.id || fn.external || fn.abstract_contract || fn.blocks.empty()) continue;
         // The helper's transition was checked in its actual startup context.
         // Registered cleanup is rejected until independent mutation and
         // destruction contracts can compose across a library boundary.
@@ -3222,7 +3339,9 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
             const bool inferred_record=static_contracts && (contextual(fn) || has_pointer_input) && fn.exported &&
                 !fn.native_extern && fn.function_abi.empty() && !address_taken.contains(fn.id.index()) &&
                 !fn.program_lifetime_helper;
-            state.infer_requirements = fn.id != test_entry && (inferred_byte || inferred_record ||
+            const bool inferred_native_resource=static_contracts && native_resource_dependent.contains(fn.id.index()) &&
+                fn.exported && !fn.native_extern && fn.function_abi.empty() && !address_taken.contains(fn.id.index()) && !fn.program_lifetime_helper;
+            state.infer_requirements = fn.id != test_entry && (inferred_byte || inferred_record || inferred_native_resource ||
                 !(fn.exported || fn.native_extern || identifiers.find(fn.name) == "main" ||
                     fn.program_lifetime_helper || is_private_provider_abi_definition(program, identifiers, fn)));
             if (mutable_scalar_entry) {
@@ -3236,6 +3355,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
                 }
             }
             if (inferred_record && !mutable_scalar_entry) entry["interfaceState"]="requires verified caller state; no record summary published";
+            if (inferred_native_resource && !mutable_scalar_entry) entry["interfaceState"]="requires verified caller resource ownership; no native scalar resource summary published";
             // This is a new independent proof entry, not a nested call.
             // Checked library startup precedes these fresh incoming
             // parameters. No representative from an earlier proof may

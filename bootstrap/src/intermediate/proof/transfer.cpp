@@ -736,6 +736,20 @@ Value Engine::binary(State& state, const I& ins, const Value& a, const Value& b)
 
 Value Engine::convert(State& state, const I& ins, const Value& source) {
     const auto target_kind=builtin(ins.type),source_kind=builtin(source.type);
+    const auto remember_integer_conversion=[&](Value converted) {
+        auto result=state.remember(std::move(converted));
+        const auto pointer_size=program.target_layout.pointer_size;
+        const auto target_width=integer_width(target_kind,pointer_size);
+        if (source.symbol && result.symbol && !source.type.pointer_depth && !result.type.pointer_depth &&
+            target_kind!=K::kw_bool && integer_width(source_kind,pointer_size) && target_width &&
+            within_math(mathematical_range(state,source,source_kind,pointer_size),integer_domain(target_kind,target_width))) {
+            // Value-preserving integer conversions keep mathematical
+            // identity, without granting the old resource-generation token
+            // or changing the native return's actual bit representation.
+            state.less_equal.emplace(source.symbol,result.symbol);state.less_equal.emplace(result.symbol,source.symbol);
+        }
+        return result;
+    };
     if (floating(target_kind) || floating(source_kind)) {
         Value out;out.type=ins.type;out.range=numeric_type_range(ins.type);
         if (floating(target_kind)) {
@@ -774,7 +788,7 @@ Value Engine::convert(State& state, const I& ins, const Value& source) {
             auto bits=target_kind==K::kw_bool?llvm::APInt(1,!number->isZero()):
                 (signed_integer_kind(source_kind)?number->sextOrTrunc(width):number->zextOrTrunc(width));
             set_exact_integer(out,bits,signed_integer_kind(target_kind));
-            return state.remember(out);
+            return remember_integer_conversion(std::move(out));
         }
     }
     if (ins.type.pointer_depth && source.type.pointer_depth) {
@@ -813,7 +827,7 @@ Value Engine::convert(State& state, const I& ins, const Value& source) {
             integer_width(target_kind,program.target_layout.pointer_size))
             out.numeric_origin=Value::NumericOrigin{K::none,source.symbol,0,true};
     }
-    return state.remember(out);
+    return remember_integer_conversion(std::move(out));
 }
 
 Value Engine::offset(State& state, const I& ins, const Value& pointer, const Value& index) {

@@ -22,7 +22,7 @@ bool Engine::covered(const State& state, const Region& region, const Address& ad
 
 std::optional<Id> Engine::inferred_loop_read_bound(const State& state,const Region& region,const Address& address,i64 width) const {
     if (width!=1 || !address.offset_symbol || !address.offset.low_known || address.offset.low<0 ||
-        region.kind!=RegionKind::Parameter || !region.parameter || region.parent || region.declared_bytes ||
+        region.kind!=RegionKind::Parameter || !region.parameter || region.parent || region.declared_bytes || region.initialization_forgotten ||
         region.alive==Liveness::Dead || region.nullness==Nullness::Null || region.discarded_range || !region.readable)
         return {};
     for (auto killed:region.possible_releases) if (!state.disjoint.contains(pair(address.region,killed))) return {};
@@ -45,6 +45,20 @@ bool Engine::initialized_range(const State& state,const Region& region,const Add
         const auto end=count.low_known?add(range.offset,count.low):std::optional<i64>{};
         const auto accessed=address.offset.high_known?add(address.offset.high,width):std::optional<i64>{};
         if (end && accessed && *accessed<=*end) return true;
+        if (range.count_symbol && accessed) {
+            const auto need=*accessed-range.offset;
+            // A returned native size may have been losslessly converted to
+            // another integer type. Follow proved mathematical lower bounds
+            // rather than requiring identical SSA storage types.
+            std::vector<Id> pending{range.count_symbol};std::set<Id> visited;
+            while (!pending.empty() && visited.size()<256) {
+                const auto symbol=pending.back();pending.pop_back();
+                if (!visited.insert(symbol).second) continue;
+                if (auto at=state.intervals.find(symbol);at!=state.intervals.end() && at->second.low_known && at->second.low>=need) return true;
+                for (const auto& [lower,upper]:state.less_equal) if (upper==symbol) pending.push_back(lower);
+                for (const auto& [lower,upper]:state.strict_less) if (upper==symbol) pending.push_back(lower);
+            }
+        }
     }
     return false;
 }

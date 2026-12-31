@@ -562,10 +562,16 @@ core::Result<Value::ID> ast_lowerer::lower_call_expression(FunctionBuild& build,
     const CandidateMatch& selected = candidates->front();
     const auto& selected_function = function(selected.declaration);
     if (selected_function.deleted) return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "selected function is deleted"});
+    const bool proof_helper=selected_function.abstract_contract && !selected_function.external;
+    if (proof_helper && !build.function.abstract_contract)
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,"abstract proof helper is only callable inside an abstract body"});
     if (!call.lookup_span.file) sources.mark(expression.span, call.source_name, core::SemanticKind::function, false,
         sources.declaration_name(selected_function.span, selected_function.name, core::SemanticKind::function));
     const auto& selected_parameters = context.parameter_lists.at(selected_function.parameters.index());
     const auto& selected_template_parameters = context.template_parameter_lists.at(selected_function.template_parameters.index()).parameters;
+    if (selected_function.abstract_contract && selected_function.c_variadic && call.arguments.size()!=selected_parameters.types.size())
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
+            "abstract variadic binding requires exactly its explicitly modeled arguments"});
     const TypeSubstitution substitution{selected.arguments, selected_template_parameters, {}, selected.mutabilities};
     for (usize index = 0; index < call.arguments.size(); ++index) {
         if (replay_arguments) {
@@ -746,7 +752,7 @@ core::Result<Value::ID> ast_lowerer::lower_call_expression(FunctionBuild& build,
     instruction.type = *transport;
     instruction.span = expression.span;
     instruction.callee = callee;
-    instruction.boolean = core::abstract_proof_intrinsic(intrinsic);
+    instruction.boolean = core::abstract_proof_intrinsic(intrinsic) || proof_helper;
     record_discardable_operation(build, expression.span, selected_function.discardable);
     instruction.arguments = std::move(arguments);
     append_instruction(build, std::move(instruction));

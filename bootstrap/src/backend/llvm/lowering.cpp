@@ -228,6 +228,7 @@ std::string llvm_lowerer::function_name(const intermediate::Function& function) 
 core::Result<void> llvm_lowerer::declare_functions() {
     std::set<std::string> definitions;
     for (const intermediate::Function& function : program.functions) {
+        if (function.abstract_contract && !function.external) continue;
         std::vector<llvm::Type*> parameters;
         parameters.reserve(function.parameters.size());
         for (const intermediate::Function::Parameter& parameter : function.parameters) {
