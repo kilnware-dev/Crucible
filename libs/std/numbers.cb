@@ -1,6 +1,7 @@
 import <std::limits>;
 import <std::error>;
 import <std::string>;
+import <clib>;
 
 namespace std {
     export enum class byte : u08 {}
@@ -66,7 +67,14 @@ namespace std {
         }
 
         fn view(this) -> string_view {
-            return string_view(&this.units[40 - this.count], this.count);
+            // A constructed decimal always contains between one and forty
+            // code units. Check the invariant before forming its suffix:
+            // both the subtraction and the complete read range then have
+            // the same bounded count, even for an abstract receiver.
+            usize count = this.count;
+            if (count == 0 || count > 40) { clib::abort(); }
+            usize begin = 40 - count;
+            return string_view(&this.units[begin], count);
         }
 
       private:
