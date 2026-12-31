@@ -903,7 +903,7 @@ std::vector<Outcome> Engine::native_window_class_operation(State state,Frame& fr
     const bool registering=operation==IN::AbstractRequireWindowClassRegistration || operation==IN::AbstractObserveWindowClassRegistration;
     const bool queue_seed=operation==IN::AbstractRequireIsolatedWindowQueueSeed || operation==IN::AbstractObserveIsolatedWindowQueueSeed;
     const auto expected=queue_seed?std::string_view("PeekMessageW"):registering?std::string_view("RegisterClassW"):std::string_view("UnregisterClassW");
-    if (!native.external || !native.abstract_contract || native.function_abi!="\"system\"" ||
+    if (!native.external || !native.abstract_contract || native.c_variadic || native.function_abi!="\"system\"" ||
         name!=expected || (!native.native_symbol.empty() && native.native_symbol!=expected) ||
         program.target_triple.find("windows")==std::string::npos ||
         !state.running_program || state.infer_requirements || state.independent_library_globals || state.has_children() || state.child_first_id ||
@@ -915,6 +915,22 @@ std::vector<Outcome> Engine::native_window_class_operation(State state,Frame& fr
     };
     if (queue_seed) {
         const bool reading=operation==IN::AbstractObserveIsolatedWindowQueueSeed;
+        const auto scalar_abi=[&](Type type,K kind) {
+            return !type.pointer_depth && !type.reference_access && builtin(type)==kind;
+        };
+        if (native.parameters.size()!=5 || !scalar_abi(native.return_type,K::kw_i32) ||
+            native.parameters[0].type.pointer_depth!=1 || !native.parameters[0].type.mutable_pointee() ||
+            native.parameters[0].type.reference_access || native.parameters[1].type.pointer_depth!=1 ||
+            native.parameters[1].type.mutable_pointee() || native.parameters[1].type.reference_access ||
+            !scalar_abi(native.parameters[2].type,K::kw_u32) || !scalar_abi(native.parameters[3].type,K::kw_u32) ||
+            !scalar_abi(native.parameters[4].type,K::kw_u32))
+            fail(span,"isolated queue seed requires exact native PeekMessageW ABI and 32-bit filters/remove/result");
+        const auto* hwnd_type=program.find(native.parameters[1].type.class_type);
+        if (!hwnd_type || !hwnd_type->incomplete)
+            fail(span,"isolated queue seed requires the native opaque HWND argument type");
+        auto hwnd_name=identifiers.find(hwnd_type->name);
+        if (const auto sep=hwnd_name.rfind("::");sep!=std::string_view::npos) hwnd_name.remove_prefix(sep+2);
+        if (hwnd_name!="HWND_t") fail(span,"isolated queue seed requires the exact native HWND role");
         if (!state.native_window_classes.empty() || frame.abstract_native_arguments.size()!=5 ||
             args.size()!=(reading?2:1) || !original(0,args[0]) ||
             state.observed_address_kind(frame.abstract_native_arguments[1].address)!=AddressKind::Null)
@@ -929,7 +945,7 @@ std::vector<Outcome> Engine::native_window_class_operation(State state,Frame& fr
             // storage has escaped and no other thread/resource can do so.
             // Private source-owned initialized globals remain internal; they
             // are not assumed that way solely from a missing window handle.
-            if (frame.abstract_observation || frame.abstract_isolated_queue_seed_checked ||
+            if (frame.abstract_observation || frame.abstract_isolated_queue_seed_checked || state.native_unknown_global_observer ||
                 !state.mutexes.empty() || !state.held_mutexes.empty() || !state.pending_mutex_acquires.empty() ||
                 !state.pending_relinquish.empty() || !state.global_cleanup.empty() || !state.abstract_fields.empty() ||
                 !state.abstract_distinct.empty() || !state.borrowed_native_regions.empty() ||
@@ -945,7 +961,7 @@ std::vector<Outcome> Engine::native_window_class_operation(State state,Frame& fr
                     fail(span,"native queue seed cannot assume externally named storage is inaccessible to foreign code");
             }
             for (const auto& [id,region]:state.regions) if (region.alive!=Liveness::Dead) {
-                if ((region.native_exposed && !region.read_only) || region.native_opaque || region.native_module_lease ||
+                if (region.native_global_publication_blocked || (region.native_exposed && !region.read_only) || region.native_opaque || region.native_module_lease ||
                     region.borrowed_value || region.terminated_string)
                     fail(span,"native queue seed requires no previously exposed mutable Cinnabar storage or retained native graph");
             }
@@ -967,7 +983,7 @@ std::vector<Outcome> Engine::native_window_class_operation(State state,Frame& fr
                 fail(span,"isolated native queue seed requires exact MSG member identities");
             if (i==0) {
                 const auto* handle=program.find(field.type.class_type);
-                if (field.type.pointer_depth!=1 || field.type.mutable_pointee() || !handle || !handle->incomplete)
+                if (field.type!=native.parameters[1].type || !handle || !handle->incomplete)
                     fail(span,"MSG HWND output must be an opaque native handle representation");
             } else if (i==5) {
                 const auto* point=program.find(field.type.class_type);
@@ -999,6 +1015,11 @@ std::vector<Outcome> Engine::native_window_class_operation(State state,Frame& fr
                 const auto* definition=program.find(member.class_type);
                 for (usize i=0;i<definition->fields.size();++i)
                     self(self,field_address(state,target,member,i,span),definition->fields[i].type);
+                if (reading) {
+                    auto& aggregate=state.regions.at(target.address.region);
+                    aggregate.cells.clear();aggregate.symbolic_cells.clear();aggregate.initialized_all=false;
+                    aggregate.initialized_ranges.clear();aggregate.literal_first_nul.reset();
+                }
                 return;
             }
             access(state,target,member,true,span);

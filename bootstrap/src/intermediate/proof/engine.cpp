@@ -1149,7 +1149,7 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
         // access caller storage. Check their concrete scalar ABI and lexical
         // self observation, not merely a similarly named foreign declaration.
         bool scalar_query=false;
-        if ((name=="GetCurrentThreadId" || name=="GetLastError") && fn.parameters.empty() &&
+        if ((name=="GetCurrentThreadId" || name=="GetLastError") && !fn.c_variadic && fn.parameters.empty() &&
             !fn.return_type.pointer_depth && !fn.return_type.reference_access && builtin(fn.return_type)==K::kw_u32) {
             usize observations=0,thread_identity_claims=0;
             bool safe=true;

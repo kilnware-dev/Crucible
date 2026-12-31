@@ -92,10 +92,38 @@ fn main(i32 argc, char** argv) -> i32 {
 '''
 formed_callback = queue_seed.replace('fn main(', '''extern "system" fn procedure(win32::HWND window, win32::WindowMessage message,
     win32::WPARAM w_param, win32::LPARAM l_param) -> win32::LRESULT { return 0; }
-fn main(''').replace('    win32::MSG message;', '    win32::WNDPROC address = &procedure;\n    win32::MSG message;').replace('return 0;', 'discard address; return 0;')
+fn main(''').replace('    win32::MSG message;', '    win32::WNDPROC address = &procedure;\n    win32::MSG message;').replace('    return 0;\n}', '    discard address; return 0;\n}')
 exposed_output = queue_seed.replace('    win32::MSG message;',
     '    win32::desktop_rect bounds; discard win32::GetClientRect(nullptr, &bounds);\n    win32::MSG message;')
+integer_exposed = queue_seed.replace('fn main(', '''extern "intrinsic" {
+    template<typename value_t> fn abstract_observe_borrowed_value(mut value_t* pointer);
+}
+extern "C" abstract fn borrow_int(mut i32* source) -> mut i32* {
+    mut i32* observed = borrow_int(source);
+    abstract_observe_borrowed_value<i32>(observed);
+    return observed;
+}
+extern "C" abstract fn observe_bits(usize bits) { observe_bits(bits); }
+fn main(''').replace('    win32::MSG message;',
+    '    mut i32 source = 7; observe_bits((usize)&source);\n    win32::MSG message;').replace('return 0;', 'discard borrow_int(&source); return 0;')
+wrong_queue_abi = r'''using HWND = class HWND_t*;
+class POINT { i32 x; i32 y; }
+class MSG { HWND hwnd; u32 message; usize wParam; ptrdiff lParam; u32 time; POINT pt; u32 lPrivate; }
+extern "intrinsic" fn __abstract_require_isolated_window_queue_seed(mut MSG* output);
+extern "intrinsic" fn __abstract_observe_isolated_window_queue_seed(mut MSG* output, i32 status);
+extern "system" abstract fn PeekMessageW(mut MSG* message, HWND window, u32 minimum, u32 maximum, u64 remove) -> i32 {
+    __abstract_require_isolated_window_queue_seed(message);
+    i32 status = PeekMessageW(message, window, minimum, maximum, remove);
+    __abstract_observe_isolated_window_queue_seed(message, status);
+    return status;
+}
+fn main(i32 argc, char** argv) -> i32 { MSG message; discard PeekMessageW(&message, nullptr, 0, 0, 0); return 0; }
+'''
 cases = [
+    ('isolated-queue-seed-rejects-integer-exposure', integer_exposed, 'native queue seed requires'),
+    ('isolated-queue-seed-exact-ABI-required', wrong_queue_abi, 'exact native PeekMessageW ABI'),
+    ('isolated-queue-seed-forgets-prior-initialized-member', queue_seed.replace('win32::MSG message;',
+        'win32::MSG message; message.time = (win32::DWORD)7;').replace('return 0;', 'return (i32)message.time;'), 'CAT1010'),
     ('isolated-queue-seed-before-registration', queue_seed, None),
     ('isolated-queue-seed-forgets-output', queue_seed.replace('return 0;', 'return (i32)message.time;'), 'CAT1010'),
     ('isolated-queue-seed-message-removal-rejected', queue_seed.replace('(win32::UINT)0, 0);', '(win32::UINT)0, 1);'), 'PM_NOREMOVE'),
