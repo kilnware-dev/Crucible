@@ -121,3 +121,65 @@ with tempfile.TemporaryDirectory(prefix='crucible-window-class-') as directory:
         print(name, 'exit', result.returncode, flush=True)
         assert (result.returncode == 0 if diagnostic is None else
                 result.returncode != 0 and diagnostic in output), (name, output)
+
+# A private imported ABI function is source-only until actual dispatch. A
+# valid registration without window creation cannot invoke its WndProc. A
+# direct invocation or a second unclassified escape must still reject the
+# deliberately impossible callback body even in a closed executable.
+producer_source = r'''import <windows>;
+namespace registration_demo {
+    extern "system" fn callback(win32::HWND window, win32::WindowMessage message,
+        win32::WPARAM w_param, win32::LPARAM l_param) -> win32::LRESULT {
+        mut i32* impossible = nullptr;
+        return (win32::LRESULT)*impossible;
+    }
+    export fn register_class(win32::HINSTANCE instance, wchar* name) -> win32::ATOM {
+        win32::WNDCLASSW description;
+        description.lpfnWndProc = &callback;
+        description.hInstance = instance;
+        description.lpszClassName = name;
+        return win32::RegisterClassW(&description);
+    }
+    export fn callback_address() -> win32::WNDPROC { return &callback; }
+    export fn invoke_direct() -> win32::LRESULT {
+        return callback(nullptr, (win32::WindowMessage)0, 0, 0);
+    }
+}
+'''
+registration_main = r'''include <windows>;
+import <windows>;
+include <producer>;
+import <producer>;
+fn main(i32 argc, char** argv) -> i32 {
+    win32::HINSTANCE instance = win32::GetModuleHandleW(nullptr);
+    if (instance == nullptr) { return 0; }
+    win32::ATOM atom = registration_demo::register_class(instance, L"Class");
+    if ((u16)atom == 0) { return 0; }
+    BODY
+    discard win32::UnregisterClassW((wchar*)(usize)(u16)atom, instance);
+    return 0;
+}
+'''
+with tempfile.TemporaryDirectory(prefix='crucible-window-context-') as directory:
+    root = Path(directory)
+    project = manifest.replace('  app:\n', '  producer:\n    type: static\n    entry: producer.cb\n  app:\n')
+    (root / 'cinnabar.yaml').write_text(project, encoding='utf-8')
+    for lib in ('windows', 'clib', 'runtime'):
+        shutil.copytree(repo / 'libs' / lib, root / 'libs' / lib)
+    (root / 'producer.cb').write_text('module producer { include "registration.cb"; import "registration.cb"; }', encoding='utf-8')
+    (root / 'registration.cb').write_text('include <windows>;\n'+producer_source, encoding='utf-8')
+    result = subprocess.run([compiler, '--batch', 'build', 'cinnabar.yaml', 'producer'], cwd=root,
+                            capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stdout + result.stderr
+    for name, body, expected in (
+        ('private-registration-does-not-invoke-callback', '', None),
+        ('direct-invocation-proves-callback', 'discard registration_demo::invoke_direct();', 'CAT1010'),
+        ('unclassified-address-still-requires-proof', 'win32::WNDPROC escaped = registration_demo::callback_address();', 'CAT1010'),
+        ('unmodeled-native-dispatch-still-rejected', 'win32::MSG msg; discard win32::PeekMessageW(&msg, nullptr, (win32::UINT)0, (win32::UINT)0, 0);', 'CAT1010'),
+    ):
+        (root / 'app.cb').write_text(registration_main.replace('BODY', body), encoding='utf-8')
+        result = subprocess.run([compiler, '--batch', 'check', 'cinnabar.yaml', 'app'], cwd=root,
+                                capture_output=True, text=True, timeout=60)
+        output = result.stdout + result.stderr
+        print(name, 'exit', result.returncode, flush=True)
+        assert (result.returncode == 0 if expected is None else result.returncode != 0 and expected in output), (name, output)
