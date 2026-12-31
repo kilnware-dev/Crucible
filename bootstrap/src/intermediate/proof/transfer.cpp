@@ -1041,6 +1041,57 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
         }
         return state.remember(std::move(value));
     };
+    if (ins.operation==K::punc_minus) {
+        // Retain the actual array backing, including its genuine one-past
+        // designation. No subtraction can manufacture a region or lifetime.
+        const auto width=size(ins.operand_type);
+        const auto pointer_bytes=program.target_layout.pointer_size;
+        if (!width || *width<=0 || !scalar(ins.operand_type) || !range.bounded() || range.low<0 ||
+            (pointer_bytes!=4 && pointer_bytes!=8) || pointer.address.kind!=AddressKind::Region ||
+            pointer.address.sum_member || !pointer.address.offset.exact() || pointer.address.offset.low<0)
+            fail(ins.span,"pointer retreat requires a live array and a bounded nonnegative index");
+        const auto& region=state.regions.at(pointer.address.region);
+        const auto* cls=program.find(region.object_type.class_type);
+        const bool fixed_array=(region.kind==RegionKind::Stack || region.kind==RegionKind::Global) && cls &&
+            cls->array_element.class_type && same_object_type(cls->array_element,ins.operand_type);
+        const bool typed_array=region.kind==RegionKind::Resource && region.typed_prefix &&
+            !region.retired_typed_prefix && region.retired_prefixes.empty() && same_object_type(region.typed_prefix->type,ins.operand_type);
+        if ((!fixed_array && !typed_array) || region.alive!=Liveness::Live || region.nullness!=Nullness::NonNull ||
+            region.discarded_range || region.storage_ended || region.native_exposed || region.foreign_consumed ||
+            region.backing || region.placement_object || region.quantified_index || region.native_module_lease ||
+            !covered(state,region,pointer.address,0) || (typed_array && !typed_prefix_covers(state,region,pointer.address,0)) ||
+            pointer.address.offset.low%*width)
+            fail(ins.span,"pointer retreat requires live original homogeneous array provenance");
+        // The general forward path checks child access after this point;
+        // retreat must perform the same exclusion before using a backing.
+        for (auto parent=region.parent;parent;parent=state.regions.at(parent).parent) {
+            const auto& outer=state.regions.at(parent);
+            if (outer.alive!=Liveness::Live || outer.storage_ended || outer.discarded_range)
+                fail(ins.span,"pointer retreat requires an enclosing live array owner");
+        }
+        thread_access(state,pointer.address.region,false,ins.span);
+        const i64 maximum_displacement=pointer_bytes==4?static_cast<i64>(std::numeric_limits<i32>::max()):maximum;
+        const auto lo=multiply_nonnegative(range.low,*width),hi=multiply_nonnegative(range.high,*width);
+        const auto start=pointer.address.offset.low;
+        if (!lo || !hi || *hi>maximum_displacement || start>maximum_displacement || *hi>start)
+            fail_input_predicate(state,pointer,ins.span,"pointer retreat is before the array start or its byte displacement is not representable",
+                "the nonnegative input index must retreat within the live original array extent and fit the target pointer displacement",
+                "Check the index against the number of array elements preceding the pointer.",&index);
+        Address destination=pointer.address;
+        destination.offset={start-*hi,start-*lo};destination.offset_symbol=0;
+        if (!range.exact()) {
+            const auto count=index.symbol?affine_symbol(state,index.symbol):std::optional<AffineBound>{};
+            const auto delta=count?affine_scale(*count,-*width):std::optional<AffineBound>{};
+            const auto bound=delta?affine_add(AffineBound{{},start},*delta):std::optional<AffineBound>{};
+            if (!bound) fail(ins.span,"varying pointer retreat requires its mathematical index identity");
+            destination.offset_symbol=state.remember_offset(*bound);
+        }
+        if (!covered(state,region,destination,0) || (typed_array && !typed_prefix_covers(state,region,destination,0)))
+            fail(ins.span,"pointer retreat is outside the live array provenance");
+        destination.scalar_lifetime=0;destination.scalar_origin=0;destination.prefix_origin.reset();
+        auto value=pointer;value.type=ins.type;value.address=destination;
+        return remember_derived(bind_scalar_lifetime(state,std::move(value),ins.operand_type));
+    }
     if (pointer.address.kind==AddressKind::Region) {
         // A heap context may already have been reclaimed by the running
         // child. Even deriving an interior address requires its lifetime.

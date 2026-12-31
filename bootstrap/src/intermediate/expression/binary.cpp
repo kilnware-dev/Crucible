@@ -500,9 +500,11 @@ core::Result<Value::ID> ast_lowerer::lower_binary_expression(FunctionBuild& buil
         if (!right) return right;
         left_type = right_type = common;
     }
-    if (binary.operation == frontend::Token::Kind::punc_plus &&
+    const bool pointer_retreat=binary.operation==frontend::Token::Kind::punc_minus &&
+        left_type.pointer_depth>0 && is_integer_type(right_type);
+    if (pointer_retreat || (binary.operation == frontend::Token::Kind::punc_plus &&
         ((left_type.pointer_depth > 0 && is_integer_type(right_type)) ||
-         (right_type.pointer_depth > 0 && is_integer_type(left_type)))) {
+         (right_type.pointer_depth > 0 && is_integer_type(left_type))))) {
         const Type pointer_type = left_type.pointer_depth > 0 ? left_type : right_type;
         if (expected != Type{} && pointer_type != expected && !implicit_conversion_rank(pointer_type, expected)) {
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
@@ -512,10 +514,19 @@ core::Result<Value::ID> ast_lowerer::lower_binary_expression(FunctionBuild& buil
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "function pointer arithmetic is invalid"});
         Type element_type = pointer_type;
         element_type.remove_pointers();
+        if (pointer_retreat && is_void_type(element_type))
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,"pointer retreat requires an object element type"});
         if (auto completed = complete_class(element_type, expression.span); !completed) return std::unexpected(completed.error());
         const Value::ID result = make_value(build, pointer_type, expression.span);
         Function::Instruction offset{};
         offset.kind = Function::Instruction::Kind::PointerOffset;
+        if (pointer_retreat) {
+            offset.operation=frontend::Token::Kind::punc_minus;
+            const auto index_kind=builtin_kind(right_type);
+            using K=frontend::Token::Kind;
+            offset.boolean=index_kind==K::kw_i08 || index_kind==K::kw_i16 || index_kind==K::kw_i32 ||
+                index_kind==K::kw_i64 || index_kind==K::kw_i128 || index_kind==K::kw_ptrdiff;
+        }
         offset.result = result;
         offset.type = pointer_type;
         offset.operand_type = element_type;

@@ -3048,7 +3048,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
         const auto definition=loop_defs.find(address.index());
         if (definition==loop_defs.end()) return {};
         const auto& offset=*definition->second;
-        if (offset.kind!=I::Kind::PointerOffset || offset.arguments.size()!=2 ||
+        if (offset.kind!=I::Kind::PointerOffset || offset.operation==K::punc_minus || offset.arguments.size()!=2 ||
             !same_object_type(offset.operand_type,type)) return {};
         auto base=stable_address(stable_address,offset.arguments.front(),0);
         const bool candidate_only=!base;

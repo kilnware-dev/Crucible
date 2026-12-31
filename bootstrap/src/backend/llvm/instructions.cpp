@@ -378,7 +378,16 @@ core::Result<llvm::Value*> llvm_lowerer::lower_instruction(const intermediate::F
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span,
                                                "IR pointer offset has an invalid pointer, index, or element type"});
         }
-        return builder.CreateGEP(element_type, pointer->second, index->second, "element.address");
+        auto* displacement=index->second;
+        if (instruction.operation==frontend::Token::Kind::punc_minus) {
+            // Negate at the target pointer index width, not at a narrow
+            // source integer width. The proof checks representability and
+            // the actual signed mathematical byte displacement first.
+            auto* index_type=module.getDataLayout().getIntPtrType(context);
+            displacement=builder.CreateIntCast(displacement,index_type,instruction.boolean,"retreat.index");
+            displacement=builder.CreateNeg(displacement,"retreat.displacement");
+        }
+        return builder.CreateGEP(element_type, pointer->second, displacement, "element.address");
     }
 
     if (instruction.kind == intermediate::Function::Instruction::Kind::MakeResult) {

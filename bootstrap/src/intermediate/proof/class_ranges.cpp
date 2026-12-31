@@ -357,7 +357,7 @@ bool Engine::summarize_class_lifetime_loop(const Function& fn,State& state,Frame
                 counter_store=&ins;instruction(fn,ins,iteration,iteration_frame);break;
             }
             case I::Kind::PointerOffset: {
-                if (object_offset || ins.arguments.size()!=2 || (!record(ins.operand_type) && !ins.operand_type.pointer_depth) ||
+                if (ins.operation==K::punc_minus || object_offset || ins.arguments.size()!=2 || (!record(ins.operand_type) && !ins.operand_type.pointer_depth) ||
                     (!begin && !counter_store) || (begin && counter_store)) return false;
                 base=lookup(iteration_frame,ins.arguments[0]);index_value=lookup(iteration_frame,ins.arguments[1]);
                 const auto expected=begin?current:lookup(iteration_frame,increment->result);
@@ -801,6 +801,7 @@ bool Engine::summarize_class_relocation_loop(const Function& fn,State& state,Fra
     const auto* dst_offset=defined(dst_id);const auto* src_offset=defined(src_id);
     if (!dst_offset || !src_offset || dst_offset==src_offset ||
         dst_offset->kind!=I::Kind::PointerOffset || src_offset->kind!=I::Kind::PointerOffset ||
+        dst_offset->operation==K::punc_minus || src_offset->operation==K::punc_minus ||
         dst_offset->arguments.size()!=2 || src_offset->arguments.size()!=2 ||
         !same_object_type(dst_offset->operand_type,type) || !same_object_type(src_offset->operand_type,type) ||
         defs.at(dst_id.index())>=placement->before_instruction || defs.at(src_id.index())>=relinquish->before_instruction)
