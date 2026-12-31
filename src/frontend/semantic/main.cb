@@ -168,18 +168,7 @@ namespace frontend {
             }
         }
         if (!contains_contracts) { return; }
-        for (usize index = 1; index <= state.program->syntax().size(); ++index) {
-            syntax_node_id node(index);
-            if (state.node(node).kind != syntax_kind::call || !state.info(node).callee.valid()) { continue; }
-            semantic_function_id target = state.info(node).callee;
-            function_semantics& function = state.program->function_data()[target.value() - 1];
-            if (!function.abstract_contract) { continue; }
-            // The one model-local occurrence is a symbolic observation,
-            // not a real call site requiring recursive instantiation.
-            if (state.node(node).begin >= state.node(function.declaration).begin
-                && state.node(node).end <= state.node(function.declaration).end) { continue; }
-            verify_contract_call(@state, node) ?? void;
-        }
+        verify_contract_calls(@state) ?? void;
         @state.program->set_verified_contracts();
     }
 
