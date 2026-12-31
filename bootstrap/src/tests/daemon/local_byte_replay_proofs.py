@@ -14,8 +14,7 @@ import tempfile
 
 exe = pathlib.Path(sys.argv[1]).resolve(strict=True)
 repo = pathlib.Path(__file__).resolve().parents[4]
-prefix = """include <clib>;
-import <clib>;
+prefix = """import <clib>;
 export fn guarded_copy(mut void* destination, void* source, usize size) {
     if (size == 0) { return; }
     clib::memcpy(destination, source, size);
@@ -57,7 +56,13 @@ cases = [
 for label, body, rejected in cases:
     with tempfile.TemporaryDirectory(prefix="local-byte-plan-") as directory:
         root = pathlib.Path(directory)
-        (root / "probe.cb").write_text(prefix + body, encoding="utf-8")
+        # A static producer must expose a real named Cinnabar interface.
+        # An exported declaration in a bare entry file can prove correctly
+        # yet has no module in which to publish its byte contract.
+        (root / "probe.cb").write_text(
+            'include <clib>; module probe { include "api.cb"; import "api.cb"; }',
+            encoding="utf-8")
+        (root / "api.cb").write_text(prefix + body, encoding="utf-8")
         manifest = root / "cinnabar.yaml"
         manifest.write_text(
             'version: "2026.12"\ncompiler: ' + json.dumps(exe.as_posix()) + '\n'
