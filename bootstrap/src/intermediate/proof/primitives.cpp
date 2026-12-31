@@ -957,8 +957,26 @@ std::vector<Outcome> Engine::native_window_class_operation(State state,Frame& fr
                 fail(span,"native queue seed requires closed source with no possible escaped Cinnabar callback or native interference domain");
             for (const auto& [slot,id]:state.global_slots) if (slot<program.named_storage.size()) {
                 const auto& named=program.named_storage[slot];
-                if (named.external || !named.native_symbol.empty() || !named.import_library.empty())
-                    fail(span,"native queue seed cannot assume externally named storage is inaccessible to foreign code");
+                if (named.external || !named.native_symbol.empty() || !named.import_library.empty()) {
+                    // Verified native immutable byte objects are seeded by Engine::run as
+                    // read-only Literal regions, not mutable global storage. A foreign
+                    // hook reading those bytes cannot reach a Cinnabar-owned mutable
+                    // graph. Never infer this solely from the declared array type.
+                    const auto found=state.regions.find(id);
+                    const auto type=slot<program.globals.size()?program.globals[slot]:Type{};
+                    const auto* cls=program.find(type.class_type);
+                    const bool immutable_bytes=named.external && !named.native_symbol.empty() &&
+                        found!=state.regions.end() && found->second.kind==RegionKind::Literal &&
+                        found->second.alive==Liveness::Live && found->second.read_only &&
+                        found->second.initialized_all && found->second.object_type==type &&
+                        !found->second.parent && !found->second.backing && !type.pointer_depth &&
+                        !type.reference_access && cls && cls->array_element.class_type &&
+                        builtin(cls->array_element)==K::kw_u08 && !cls->array_element.pointer_depth &&
+                        found->second.extent.exact() && found->second.extent.low>0 &&
+                        static_cast<u64>(found->second.extent.low)==cls->array_count;
+                    if (!immutable_bytes)
+                        fail(span,"native queue seed cannot assume externally named storage is inaccessible to foreign code: "+std::string(identifiers.find(named.name)));
+                }
             }
             for (const auto& [id,region]:state.regions) if (region.alive!=Liveness::Dead) {
                 if (region.native_global_publication_blocked || (region.native_exposed && !region.read_only) || region.native_opaque || region.native_module_lease ||
