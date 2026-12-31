@@ -3328,7 +3328,7 @@ std::optional<Id> Engine::infer_independent_record_overlay(State& state,const Va
     auto& raw=state.regions.at(raw_id);
     const auto* cls=program.find(type.class_type);
     const auto width=size(type),alignment=native_alignment(type);
-    if (!cls || !record(type) || !width || *width<=0 || !alignment || *alignment<=0 ||
+    if (!cls || !record(type) || cls->fields.size()>16 || !width || *width<=0 || !alignment || *alignment<=0 ||
         raw.kind!=RegionKind::Parameter || !raw.parameter || raw.parent || raw.backing ||
         raw.placement_object || raw.occupant || raw.read_only || raw.storage_ended ||
         raw.discarded_range || raw.foreign_consumed || raw.native_exposed || raw.borrowed_value ||
@@ -3620,7 +3620,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                             const auto* next=lifetime_ends.match(end_cursor+step,block_id,index);
                             return next && next->address==event.address && next->kind==kind && next->member_index==member;
                         };
-                        bool exact=cls && same_point(1,End::CheckDestroy);
+                        bool exact=cls && cls->fields.size()<=16 && same_point(1,End::CheckDestroy);
                         for (usize slot=0;exact && slot<cls->fields.size();++slot)
                             exact=same_point(slot+2,End::DestroyMember,cls->fields.size()-slot-1);
                         if (exact) exact=same_point(cls->fields.size()+2,End::Discard);
