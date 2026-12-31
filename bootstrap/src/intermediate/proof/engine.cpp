@@ -478,6 +478,45 @@ std::vector<Outcome> Engine::imported_byte_call(const Function& fn,const ByteCon
     return results;
 }
 
+void Engine::check_call_inputs(const Function& fn,State& state,const std::vector<Value>& args,SourceSpan call_span) {
+    // The implicit class receiver is an address in the ABI, but a
+    // designated object in the source language. Even an empty method needs
+    // that lifetime; its body need not happen to access a member.
+    if (!args.empty() && identifiers.find(fn.parameters.front().name)=="this") {
+        auto type=fn.parameters.front().type;
+        if (type.pointer_depth==1) {
+            type.remove_pointers();type.reference_access=0;
+            if (record(type)) access(state,args.front(),type,!fn.readonly_receiver,call_span);
+        }
+    }
+    // References require live storage even before their first use.
+    for (usize index = 0; index < args.size(); ++index) {
+        if (!fn.parameters[index].type.reference_access) continue;
+        auto type = fn.parameters[index].type;
+        type.remove_pointers(); type.reference_access = 0;
+        access(state,args[index],type,fn.parameters[index].type.reference_access == 2,call_span);
+    }
+}
+
+void Engine::check_call_result(const Function& fn,Outcome& outcome,Id frame_id) {
+    if (fn.return_type.reference_access) {
+        auto type = fn.return_type;
+        type.remove_pointers(); type.reference_access = 0;
+        if (!outcome.terminated) {
+            access(outcome.state,outcome.result,type,fn.return_type.reference_access == 2,fn.span);
+            outcome.result=bind_scalar_lifetime(outcome.state,std::move(outcome.result),type);
+        }
+    } else if (!outcome.terminated && fn.return_type.pointer_depth &&
+        outcome.result.address.kind==AddressKind::Region &&
+        outcome.state.regions.at(outcome.result.address.region).owner_frame!=frame_id) {
+        // A typed pointer borrowed from pre-existing storage (for
+        // example a member accessor) designates the extant object, not
+        // an owning allocation result or a freshly obtained backing.
+        auto type=fn.return_type;type.remove_pointers();type.reference_access=0;
+        outcome.result=bind_scalar_lifetime(outcome.state,std::move(outcome.result),type);
+    }
+}
+
 std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::vector<Value>& args,
     Id caller_frame, SourceSpan call_span) {
     budget(call_span);
@@ -552,42 +591,11 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
         consumed.emplace_back(address.region,region.owner_frame);
         reown(reown,state,address.region,frame.id);
     }
-    // The implicit class receiver is an address in the ABI, but a
-    // designated object in the source language. Even an empty method needs
-    // that lifetime; its body need not happen to access a member.
-    if (!args.empty() && identifiers.find(fn.parameters.front().name)=="this") {
-        auto type=fn.parameters.front().type;
-        if (type.pointer_depth==1) {
-            type.remove_pointers();type.reference_access=0;
-            if (record(type)) access(state,args.front(),type,!fn.readonly_receiver,call_span);
-        }
-    }
-    // References require live storage even before their first use.
-    for (usize index = 0; index < args.size(); ++index) {
-        if (!fn.parameters[index].type.reference_access) continue;
-        auto type = fn.parameters[index].type;
-        type.remove_pointers(); type.reference_access = 0;
-        access(state,args[index],type,fn.parameters[index].type.reference_access == 2,call_span);
-    }
+    check_call_inputs(fn,state,args,call_span);
     const auto frame_id = frame.id;
     auto outcomes = execute(fn,std::move(state),std::move(frame),fn.blocks.front().id,0);
     for (auto& outcome : outcomes) {
-        if (fn.return_type.reference_access) {
-            auto type = fn.return_type;
-            type.remove_pointers(); type.reference_access = 0;
-            if (!outcome.terminated) {
-                access(outcome.state,outcome.result,type,fn.return_type.reference_access == 2,fn.span);
-                outcome.result=bind_scalar_lifetime(outcome.state,std::move(outcome.result),type);
-            }
-        } else if (!outcome.terminated && fn.return_type.pointer_depth &&
-            outcome.result.address.kind==AddressKind::Region &&
-            outcome.state.regions.at(outcome.result.address.region).owner_frame!=frame_id) {
-            // A typed pointer borrowed from pre-existing storage (for
-            // example a member accessor) designates the extant object, not
-            // an owning allocation result or a freshly obtained backing.
-            auto type=fn.return_type;type.remove_pointers();type.reference_access=0;
-            outcome.result=bind_scalar_lifetime(outcome.state,std::move(outcome.result),type);
-        }
+        check_call_result(fn,outcome,frame_id);
         leave_frame(outcome.state,frame_id,caller_frame,outcome.result,
             outcome.exit_span.file?outcome.exit_span:fn.span,outcome.terminated);
         // The lifetime has ended, but the physical stack storage will still
@@ -816,12 +824,143 @@ std::optional<std::vector<Outcome>> Engine::reuse_scalar_summary(const Function&
     return single_outcome({std::move(state),std::move(value),false,span});
 }
 
+const Engine::LinearSummary* Engine::linear_summary(const Function& fn) {
+    if (auto found=linear_summaries.find(fn.id.index());found!=linear_summaries.end())
+        return found->second?&*found->second:nullptr;
+    auto [slot,inserted]=linear_summaries.emplace(fn.id.index(),std::nullopt);
+    if (fn.external || fn.inline_imported || fn.native_extern || fn.c_variadic || fn.meta_inline ||
+        !fn.function_abi.empty() || fn.program_lifetime_helper || fn.id==test_entry || primitives.contains(fn.id.index()) ||
+        fn.blocks.size()!=1 || !fn.lifetime_transitions.empty() ||
+        (!scalar(fn.return_type) && builtin(fn.return_type)!=K::kw_void)) return nullptr;
+    for (const auto& parameter:fn.parameters)
+        if (!scalar(parameter.type) || parameter.type.reference_access==3) return nullptr;
+    const auto& block=fn.blocks.front();
+    if (block.terminator.kind!=Term::Kind::Return || block.instructions.size()>256) return nullptr;
+    for (const auto& event:fn.lifetime_ends) if (event.block!=block.id || !event.address ||
+        event.before_instruction>block.instructions.size() || event.member_index ||
+        (event.kind!=Function::LifetimeEnd::Kind::Scope && event.kind!=Function::LifetimeEnd::Kind::ConditionalScope)) return nullptr;
+    struct Local { Type type; bool live{true}; intermediate::Value::ID value; };
+    std::map<usize,Local> locals;
+    std::map<usize,Type> values;
+    LinearSummary plan;
+    const auto available=[&](intermediate::Value::ID id){return id && values.contains(id.index());};
+    const auto define=[&](const I& ins) {
+        return ins.result && !locals.contains(ins.result.index()) && values.emplace(ins.result.index(),ins.type).second;
+    };
+    for (usize index=0;index<=block.instructions.size();++index) {
+        for (const auto& event:fn.lifetime_ends) if (event.before_instruction==index) {
+            auto local=locals.find(event.address.index());
+            // Every elided endpoint has only compiler-owned, nonescaping
+            // scalar storage. Its destruction cannot affect caller memory.
+            if (local==locals.end()) return nullptr;
+            local->second.live=false;++plan.elided;
+        }
+        if (index==block.instructions.size()) break;
+        const auto& ins=block.instructions[index];
+        if (ins.kind==I::Kind::Allocate) {
+            auto type=ins.type;
+            if (!type.pointer_depth) return nullptr;
+            type.remove_pointers();
+            if (!ins.result || ins.boolean || !scalar(ins.operand_type) || !size(ins.operand_type) ||
+                !same_object_type(type,ins.operand_type) || values.contains(ins.result.index()) ||
+                !locals.emplace(ins.result.index(),Local{ins.operand_type}).second) return nullptr;
+            ++plan.elided;continue;
+        }
+        if ((ins.kind==I::Kind::Load || ins.kind==I::Kind::Store) && !ins.arguments.empty() && ins.arguments.front()) {
+            auto local=locals.find(ins.arguments.front().index());
+            if (local!=locals.end()) {
+                auto& cell=local->second;
+                if (!cell.live || !same_object_type(cell.type,ins.type)) return nullptr;
+                if (ins.kind==I::Kind::Store) {
+                    if (ins.result || ins.arguments.size()!=2 || !available(ins.arguments[1]) ||
+                        !same_object_type(values.at(ins.arguments[1].index()),ins.type)) return nullptr;
+                    cell.value=ins.arguments[1];
+                } else {
+                    if (ins.arguments.size()!=1 || !cell.value || !define(ins)) return nullptr;
+                    // A load of an ordinary scalar cell returns its stored
+                    // value (and original symbolic/provenance identity).
+                    plan.actions.push_back({&ins,cell.value});
+                }
+                ++plan.elided;continue;
+            }
+        }
+        // No local address can be passed to another operation. The only
+        // allowed uses were the loads and stores handled above.
+        for (auto argument:ins.arguments) if (!available(argument)) return nullptr;
+        switch (ins.kind) {
+        case I::Kind::Parameter:
+            if (ins.parameter_index>=fn.parameters.size() || ins.type!=fn.parameters[ins.parameter_index].type || !ins.arguments.empty()) return nullptr;
+            break;
+        case I::Kind::Integer:case I::Kind::Boolean:case I::Kind::NullPointer:case I::Kind::ZeroInitialize:
+        case I::Kind::Floating:case I::Kind::SizeOf:case I::Kind::AlignOf:
+            if (!scalar(ins.type)) return nullptr;
+            break;
+        case I::Kind::Binary:case I::Kind::Conversion:
+            if (!scalar(ins.type) || !scalar(ins.operand_type)) return nullptr;
+            break;
+        case I::Kind::Load:
+            if (!scalar(ins.type) || ins.arguments.size()!=1) return nullptr;
+            break;
+        case I::Kind::Store:
+            if (!scalar(ins.type) || ins.arguments.size()!=2 || ins.result) return nullptr;
+            break;
+        case I::Kind::FieldAddress: {
+            const auto* cls=program.find(ins.operand_type.class_type);
+            if (!record(ins.operand_type) || !cls || ins.field_index>=cls->fields.size() || ins.arguments.size()!=1 || !ins.type.pointer_depth) return nullptr;
+            break;
+        }
+        case I::Kind::PointerOffset:
+            if (!ins.type.pointer_depth || ins.arguments.size()!=2) return nullptr;
+            break;
+        default:return nullptr;
+        }
+        if (ins.kind!=I::Kind::Store && !define(ins)) return nullptr;
+        plan.actions.push_back({&ins,{}});
+    }
+    if (block.terminator.value) {
+        if (!available(block.terminator.value) || !same_object_type(values.at(block.terminator.value.index()),fn.return_type)) return nullptr;
+    } else if (builtin(fn.return_type)!=K::kw_void) return nullptr;
+    // Even a direct read without scratch storage benefits from avoiding a
+    // complete per-call scan of all caller-owned regions.
+    slot->second=std::move(plan);++linear_summary_builds;
+    return &*slot->second;
+}
+
+std::vector<Outcome> Engine::apply_linear_summary(const Function& fn,const LinearSummary& plan,
+    State state,const std::vector<Value>& args,SourceSpan span) {
+    budget(span);
+    if (args.size()!=fn.parameters.size()) fail(span,"function body or parameter contract is incomplete");
+    if (std::find(call_stack.begin(),call_stack.end(),fn.id)!=call_stack.end())
+        fail(span,"recursive function requires a converged recursive state summary");
+    contextual_calls.insert(fn.id.index());
+    call_stack.push_back(fn.id);
+    struct Pop { std::vector<Function::ID>& stack;~Pop(){stack.pop_back();} } pop{call_stack};
+    Frame frame;frame.id=state.fresh();frame.arguments=args;
+    check_call_inputs(fn,state,args,span);
+    for (const auto& action:plan.actions) {
+        const auto& ins=*action.instruction;budget(ins.span);
+        if (action.forwarded) {
+            auto value=lookup(frame,action.forwarded);value.type=ins.type;
+            assign(frame,ins.result,std::move(value));
+        } else instruction(fn,ins,state,frame);
+    }
+    const auto& term=fn.blocks.front().terminator;
+    Outcome outcome{std::move(state),lookup(frame,term.value),false,term.span};
+    check_call_result(fn,outcome,frame.id);
+    // The classification proves no allocation, release, ownership change,
+    // or escape of local storage remains in the transition. Reads and
+    // writes to caller memory have already been checked in program order.
+    ++linear_summary_uses;linear_summary_elided+=plan.elided;
+    return single_outcome(std::move(outcome));
+}
+
 std::vector<Outcome> Engine::call(const Function& fn, State state, const std::vector<Value>& args, Id caller, SourceSpan span) {
     // The local semantic body is the executable transition relation for now.
     // Summaries expose its requirements and effects; a future fixed-point
     // summary cache can replace this bounded instantiation, not weaken it.
     try {
         if (auto reused=reuse_scalar_summary(fn,state,args,span)) return std::move(*reused);
+        if (const auto* plan=linear_summary(fn)) return apply_linear_summary(fn,*plan,std::move(state),args,span);
         // The region map already visits unique IDs in order. A set here
         // only adds allocations; the resulting IDs are iterated, never looked up.
         std::vector<Id> live;
@@ -975,11 +1114,12 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                 break;
             }
             case I::Kind::Call: {
-                if (is_header) return false;
                 const auto primitive=primitives.find(ins.callee.index());
                 const auto* callee=program.find(ins.callee);
-                if (primitive==primitives.end() || primitive->second.kind!=Primitive::Kind::Scalar || !callee ||
-                    (builtin(ins.type)!=K::kw_void && !integer(ins.type))) return false;
+                if (!callee || (builtin(ins.type)!=K::kw_void && !integer(ins.type))) return false;
+                const bool closed=closed_scalar_function(*callee);
+                const bool trusted=primitive!=primitives.end() && primitive->second.kind==Primitive::Kind::Scalar;
+                if (!closed && (is_header || !trusted)) return false;
                 for (const auto& p:callee->parameters) if (!integer(p.type)) return false;
                 break;
             }
@@ -1032,7 +1172,9 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                         if (!integer(value.type)) return false;
                         args.push_back(std::move(value));
                     }
-                    auto outcomes=primitive_call(*callee,std::move(current),args,frame.id,ins.span);
+                    auto outcomes=closed_scalar_function(*callee)
+                        ? call(*callee,std::move(current),args,frame.id,ins.span)
+                        : primitive_call(*callee,std::move(current),args,frame.id,ins.span);
                     if (outcomes.size()!=1 || outcomes.front().terminated) return false;
                     current=std::move(outcomes.front().state);
                     assign(values,ins.result,std::move(outcomes.front().result));
@@ -2345,7 +2487,9 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
         {"functions",std::move(summaries)},{"points",std::move(points)},
         {"localScalarSummaries",{{"bodyEvaluations",scalar_summary_body_evaluations},
             {"exactHits",scalar_summary_exact_hits},{"partitionHits",scalar_summary_partition_hits},
-            {"cachedSpecializations",scalar_summary_entries}}}};
+            {"cachedSpecializations",scalar_summary_entries}}},
+        {"localLinearSummaries",{{"compiled",linear_summary_builds},{"applications",linear_summary_uses},
+            {"elidedOperations",linear_summary_elided}}}};
     if (!immutable_storage.empty()) {
         auto storage=Json::array();
         for (const auto& [slot, bytes] : immutable_storage)
@@ -2363,8 +2507,14 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
     }
     output.report=root.dump(-1,' ',false,Json::error_handler_t::replace);
     // Never return a truncated JSON statement as if it were a proof.
-    if (output.report.size() > 900000)
-        output.report=R"({"status":"report_limit","reason":"proof report exceeds bounded inspection capacity"})";
+    if (output.report.size() > 900000) {
+        // Bounded inspection may omit detailed paths, not the measured
+        // reuse counters or the distinct outcome of verification itself.
+        Json limited{{"status","report_limit"},{"reason","proof report exceeds bounded inspection capacity"},
+            {"verificationStatus",root.at("status")},{"localScalarSummaries",root.at("localScalarSummaries")},
+            {"localLinearSummaries",root.at("localLinearSummaries")}};
+        output.report=limited.dump();
+    }
     return std::move(output);
 }
 

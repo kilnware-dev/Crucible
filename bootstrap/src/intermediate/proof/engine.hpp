@@ -76,6 +76,13 @@ class Engine {
     std::map<usize,LocalScalarSummary> local_scalar_summaries;
     usize scalar_summary_body_evaluations{}, scalar_summary_exact_hits{}, scalar_summary_partition_hits{};
     usize scalar_summary_entries{}, scalar_partition_probe_depth{};
+    // Ordered source-derived transitions: local scratch storage is proven
+    // non-escaping and forwarded; actual external reads/writes are replayed
+    // against the caller's current state with the same domain operations.
+    struct LinearAction { const I* instruction{}; intermediate::Value::ID forwarded; };
+    struct LinearSummary { std::vector<LinearAction> actions; usize elided{}; };
+    std::map<usize,std::optional<LinearSummary>> linear_summaries;
+    usize linear_summary_builds{}, linear_summary_uses{}, linear_summary_elided{};
 
 public:
     Engine(const Program& p, const frontend::SourceFileTable& s,
@@ -137,6 +144,10 @@ private:
     std::optional<ScalarContract> project_scalar_contract(const Function&,const std::vector<Value>&,const std::vector<Outcome>&) const;
     bool closed_scalar_function(const Function&,usize depth=0);
     std::optional<std::vector<Outcome>> reuse_scalar_summary(const Function&,State&,const std::vector<Value>&,SourceSpan);
+    const LinearSummary* linear_summary(const Function&);
+    std::vector<Outcome> apply_linear_summary(const Function&,const LinearSummary&,State,const std::vector<Value>&,SourceSpan);
+    void check_call_inputs(const Function&,State&,const std::vector<Value>&,SourceSpan);
+    void check_call_result(const Function&,Outcome&,Id frame_id);
     std::vector<Outcome> imported_scalar_call(const Function&, const ScalarContract&, State, const std::vector<Value>&, SourceSpan);
     std::vector<Outcome> invoke(const Function&, State, const std::vector<Value>& args,
         Id caller_frame, SourceSpan call_span);

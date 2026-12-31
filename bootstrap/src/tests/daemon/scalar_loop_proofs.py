@@ -39,6 +39,33 @@ fn main(i32 argc, char** argv) -> i32 {
     return 0;
 }"""
 cases={
+    "closed_scalar_helper_in_loop": ("""fn add(u32 left, u32 right) -> u32 { return left + right; }
+    fn main(i32 argc, char** argv) -> i32 {
+        u32 total = 0;
+        u32 counter = 0;
+        while (counter < 1000) {
+            total = add(total, counter);
+            ++counter;
+        }
+        if (total != 499500) { return 1; }
+        return 0;
+    }""",None),
+    "closed_scalar_helper_in_header": ("""fn less(u32 value, u32 bound) -> bool { return value < bound; }
+    fn main(i32 argc, char** argv) -> i32 {
+        u32 counter = 0;
+        while (less(counter, 1000)) { ++counter; }
+        if (counter != 1000) { return 1; }
+        return 0;
+    }""",None),
+    "future_invalid_scalar_helper_argument": ("""fn divide(i32 divisor) -> i32 { return 100 / divisor; }
+    fn main(i32 argc, char** argv) -> i32 {
+        i32 counter = 0;
+        while (counter < 200) {
+            discard divide(100 - counter);
+            ++counter;
+        }
+        return 0;
+    }""","loop did not converge"),
     "decreasing_wide_counter": (source,None),
     "increasing_counter": ("""export fn count() -> i32 {
         i32 counter = 0;
