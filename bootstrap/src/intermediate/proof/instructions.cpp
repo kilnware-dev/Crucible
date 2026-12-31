@@ -423,9 +423,10 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
                         const auto guard=state.protected_by.contains(id)?state.protected_by.at(id):id;
                         const auto& group=state.mutexes.at(guard).protected_regions;
                         if (state.regions.at(guard).kind!=RegionKind::Global || state.regions.at(guard).alive!=Liveness::Live ||
+                            state.regions.at(guard).native_exposed ||
                             std::any_of(group.begin(),group.end(),[&](Id object) {
                                 const auto& region=state.regions.at(object);
-                                return region.kind!=RegionKind::Global || region.alive!=Liveness::Live;
+                                return region.kind!=RegionKind::Global || region.alive!=Liveness::Live || region.native_exposed;
                             }))
                             fail(ins.span,"shared global mutex group lacks established live global identities");
                         state.child_shared_mutex_regions.insert(guard);
