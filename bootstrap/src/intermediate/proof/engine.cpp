@@ -1823,6 +1823,7 @@ bool Engine::summarize_readonly_retry_loop(const Function& fn,State& state,Frame
             !region.retired_typed_prefix && !region.class_range_known && !region.terminated_string &&
             !region.borrowed_value && !region.foreign_consumed && !region.initialization_forgotten &&
             !region.failure_storage && !region.quantified_read_origin && !region.quantified_index &&
+            !region.extent_symbol && !region.alignment_symbol && !region.literal_first_nul &&
             region.possible_releases.empty() && region.symbolic_cells.empty() && region.initialized_ranges.empty() &&
             region.cells.size()<=1;
     };
@@ -1890,7 +1891,7 @@ bool Engine::summarize_readonly_retry_loop(const Function& fn,State& state,Frame
         for (const auto& [id,region]:state.regions) if (region.alive!=Liveness::Dead) {
             if (!simple(region)) return false;
             if (id!=target && region.kind==RegionKind::Parameter &&
-                (target_region.kind==RegionKind::Parameter && !state.disjoint.contains(pair(id,target)))) return false;
+                !state.disjoint.contains(pair(id,target))) return false;
         }
 
         auto invariant=state;
