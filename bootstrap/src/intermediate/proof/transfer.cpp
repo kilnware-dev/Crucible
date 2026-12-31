@@ -1222,7 +1222,9 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
                     state.require(describe_region(state,pointer.address.region)+" requires live storage at mathematical byte offset #"+
                         std::to_string(destination.offset_symbol),ins.span);
                 } else if (region.alive!=Liveness::Live || !covered(state,region,destination,0))
-                    fail(ins.span,"pointer offset is outside the proven region");
+                    fail_input_predicate(state,pointer,ins.span,"pointer offset is outside the proven region",
+                        "the input index and pointer offset must stay within the live allocation extent",
+                        "Check the index and count against the supplied live allocation before calling.",&index);
                 // The old designation has already been checked. A newly
                 // derived live element bears its own generation witness.
                 destination.scalar_lifetime=0;destination.scalar_origin=0;destination.prefix_origin.reset();
