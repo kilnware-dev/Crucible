@@ -5,34 +5,103 @@ import <std::string>;
 import <std::vector>;
 import <std::span>;
 import <std::memory>;
+import <std::bytes>;
 import "../../process/types.cb";
 
 namespace std {
-    // CRT argv quoting: duplicate the original backslash run before a
-    // literal quote or the closing delimiter. No doubled count arithmetic.
-    fn append_process_argument(mut string& command, string_view argument) -> void | allocation_failure | overflow {
-        @command.push_back('\x22') ?? void;
-        usize slash_begin = 0;
-        for (usize index = 0; index < argument.size(); ++index) {
-            char value = argument.data()[index];
-            if (value == '\\') { continue; }
-            usize slash_count = index - slash_begin;
-            if (slash_count != 0) {
-                @command.append(argument.data() + slash_begin, slash_count) ?? void;
-                if (value == '\x22') {
-                    @command.append(argument.data() + slash_begin, slash_count) ?? void;
-                }
+    // CRT quoting needs one extra backslash before a literal quote,
+    // twice every backslash run before that quote or a closing delimiter,
+    // and no other escapes. Looking backward, only the next non-slash
+    // character matters. The closing delimiter starts the escaped run.
+    fn process_argument_escape(char value, usize previous) -> usize {
+        usize quote = (usize)(value == '\x22');
+        usize slash = (usize)(value == '\\');
+        return quote | (slash & previous);
+    }
+
+    // Zero denotes a size overflow; even an empty argv member needs two
+    // quote delimiters. This pass only reads the caller's counted bytes.
+    fn process_argument_size(char* bytes, usize length) -> usize {
+        usize count = 2;
+        usize escape = 1;
+        for (usize remaining = length; remaining != 0; --remaining) {
+            escape = process_argument_escape(bytes[remaining - 1], escape);
+            usize amount = 1 + escape;
+            if (count > usize::max - amount) { return 0; }
+            count += amount;
+        }
+        return count;
+    }
+
+    // Write an already measured argument into its exact output extent.
+    // The leading delimiter reserves one slot for the extra slash store
+    // in the unescaped case. That speculative byte is overwritten by the
+    // next earlier character or by the opening quote.
+    fn write_process_argument(mut char* destination, usize extent, char* bytes, usize length) -> bool {
+        if (extent < 2) { return false; }
+        usize cursor = extent - 1;
+        destination[cursor] = '\x22';
+        usize escape = 1;
+        for (usize remaining = length; remaining != 0; --remaining) {
+            if (cursor < 2) { return false; }
+            char value = bytes[remaining - 1];
+            escape = process_argument_escape(value, escape);
+            destination[cursor - 1] = value;
+            destination[cursor - 2] = '\\';
+            cursor -= 1 + escape;
+        }
+        if (cursor != 1) { return false; }
+        destination[0] = '\x22';
+        return true;
+    }
+
+    fn measure_process_command(string_view executable, span<string_view>& arguments) -> usize | overflow {
+        if (executable.size() > usize::max - 2) { return overflow((i128)executable.size() + 2); }
+        usize total = executable.size() + 2;
+        for (usize index = 0; index < arguments.size(); ++index) {
+            string_view& text = arguments.data()[index];
+            usize encoded = process_argument_size(text.data(), text.size());
+            if (encoded == 0) { return overflow((i128)usize::max + 1); }
+            if (total == usize::max || encoded > usize::max - total - 1) {
+                return overflow((i128)total + 1 + (i128)encoded);
             }
-            if (value == '\x22') { @command.push_back('\\') ?? void; }
-            @command.push_back(value) ?? void;
-            slash_begin = index + 1;
+            total += 1 + encoded;
         }
-        usize trailing = argument.size() - slash_begin;
-        if (trailing != 0) {
-            @command.append(argument.data() + slash_begin, trailing) ?? void;
-            @command.append(argument.data() + slash_begin, trailing) ?? void;
+        return total;
+    }
+
+    fn build_process_command(string_view executable, span<string_view>& arguments) ->
+        vector<char> | process_failure | allocation_failure | overflow {
+        usize required = measure_process_command(executable, arguments) ?? usize;
+        if (required < 2 || executable.size() > required - 2) {
+            return process_failure(process_failure_kind::argument_limit, 0);
         }
-        @command.push_back('\x22') ?? void;
+
+        // All output units have live storage before any writes. No
+        // allocation or relocation can occur during either write loop.
+        vector<char> command;
+        @command.resize(required) ?? void;
+        mut char* output = @command.data();
+        output[0] = '\x22';
+        if (!executable.empty()) { std::bytes::copy(output + 1, executable.data(), executable.size()); }
+        output[executable.size() + 1] = '\x22';
+        usize position = executable.size() + 2;
+
+        for (usize index = 0; index < arguments.size(); ++index) {
+            string_view& text = arguments.data()[index];
+            usize encoded = process_argument_size(text.data(), text.size());
+            if (position >= required || encoded == 0 || encoded > required - position - 1) {
+                return process_failure(process_failure_kind::argument_limit, 0);
+            }
+            output[position] = ' ';
+            position += 1;
+            if (!write_process_argument(output + position, encoded, text.data(), text.size())) {
+                return process_failure(process_failure_kind::argument_limit, 0);
+            }
+            position += encoded;
+        }
+        if (position != required) { return process_failure(process_failure_kind::argument_limit, 0); }
+        return $command;
     }
 
     fn windows_absolute_executable(string_view path) -> bool {
@@ -146,14 +215,7 @@ namespace std {
         if (!windows_absolute_executable(executable)) {
             return process_failure(process_failure_kind::invalid_executable, 0);
         }
-        string command;
-        @command.push_back('\x22') ?? void;
-        @command.append(executable.data(), executable.size()) ?? void;
-        @command.push_back('\x22') ?? void;
-        for (usize index = 0; index < arguments.size(); ++index) {
-            @command.push_back(' ') ?? void;
-            append_process_argument(@command, arguments.data()[index]) ?? void;
-        }
+        vector<char> command = build_process_command(executable, arguments) ?? vector<char>;
         vector<wchar> application = process_wide_text(executable) ?? {
             case vector<wchar> value: yield $value;
             case process_failure failure:
@@ -163,7 +225,7 @@ namespace std {
                 return failure;
             default failure: return $failure;
         };
-        vector<wchar> arguments_wide = process_wide_text(string_view(command)) ?? vector<wchar>;
+        vector<wchar> arguments_wide = process_wide_text(string_view(command.data(), command.size())) ?? vector<wchar>;
         process_setup setup;
         win32::process_startup_info_ex info = @setup.prepare() ?? win32::process_startup_info_ex;
         bool inherit = info.startup.flags == 0x100;
