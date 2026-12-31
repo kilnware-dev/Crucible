@@ -167,7 +167,7 @@ private:
     void expose_native_arguments(State&,const std::vector<Value>&);
     void invalidate_native_borrow_aliases(State&,Id,SourceSpan);
     void observe_native_output(State&,const Value&,bool,SourceSpan);
-    std::vector<Outcome> apply_primitive(const Function&, const Primitive&, State, const std::vector<Value>&, Id, SourceSpan);
+    std::vector<Outcome> apply_primitive(const Function&, const Primitive&, State, const std::vector<Value>&, Id, SourceSpan,const Value* observed=nullptr);
     bool byte_wrapper(const Function&) const;
     std::optional<ByteContract> infer_byte_contract(const Function&,const std::vector<Value>&,const std::vector<Outcome>&) const;
     std::vector<Outcome> imported_byte_call(const Function&,const ByteContract&,State,const std::vector<Value>&,Id,SourceSpan);
@@ -218,6 +218,7 @@ private:
     void typed_prefix_transition(State&, const Value&, const Value& count, Type, bool begin, SourceSpan, bool counted=true);
     void lifetime_transition(State&, Frame&, const Function::LifetimeTransition&);
     void invalidate(State&, Id, SourceSpan);
+    std::vector<Outcome> abstract_thread_call(const Function&,State,Frame&,const std::vector<Value>&,SourceSpan);
     void release(State&, const Primitive&, const std::vector<Value>&, SourceSpan);
 };
 

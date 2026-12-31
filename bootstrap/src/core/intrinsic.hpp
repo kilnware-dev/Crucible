@@ -36,7 +36,10 @@ enum class Intrinsic {
     AbstractObserveScalarRange,
     AbstractReadElements,
     AbstractRequireWritableElements,
-    AbstractObserveElementOutput
+    AbstractObserveElementOutput,
+    AbstractThreadSpawn,
+    AbstractThreadJoin,
+    AbstractThreadClose
 };
 
 inline constexpr std::string_view intrinsic_binding = "\"intrinsic\"";
@@ -75,6 +78,9 @@ inline constexpr Intrinsic find_intrinsic(std::string_view name) {
     if (name == "abstract_read_elements") return Intrinsic::AbstractReadElements;
     if (name == "abstract_require_writable_elements") return Intrinsic::AbstractRequireWritableElements;
     if (name == "abstract_observe_element_output") return Intrinsic::AbstractObserveElementOutput;
+    if (name == "abstract_thread_spawn") return Intrinsic::AbstractThreadSpawn;
+    if (name == "abstract_thread_join") return Intrinsic::AbstractThreadJoin;
+    if (name == "abstract_thread_close") return Intrinsic::AbstractThreadClose;
     return Intrinsic::None;
 }
 
@@ -83,6 +89,10 @@ inline constexpr bool source_location_intrinsic(Intrinsic operation) {
         operation == Intrinsic::SourceLocationColumn || operation == Intrinsic::SourceLocationFunction;
 }
 
+inline constexpr bool abstract_thread_intrinsic(Intrinsic operation) {
+    return operation == Intrinsic::AbstractThreadSpawn || operation == Intrinsic::AbstractThreadJoin ||
+        operation == Intrinsic::AbstractThreadClose;
+}
 inline constexpr bool abstract_proof_intrinsic(Intrinsic operation) {
     return operation == Intrinsic::AbstractReadBytes || operation == Intrinsic::AbstractObserveOutput ||
         operation == Intrinsic::AbstractObserveCString || operation == Intrinsic::AbstractReadCString ||
@@ -92,7 +102,8 @@ inline constexpr bool abstract_proof_intrinsic(Intrinsic operation) {
         operation == Intrinsic::AbstractRequireWritableBytes || operation == Intrinsic::AbstractObserveByteOutput ||
         operation == Intrinsic::AbstractObserveScalarRange ||
         operation == Intrinsic::AbstractReadElements || operation == Intrinsic::AbstractRequireWritableElements ||
-        operation == Intrinsic::AbstractObserveElementOutput;
+        operation == Intrinsic::AbstractObserveElementOutput ||
+        abstract_thread_intrinsic(operation);
 }
 
 inline constexpr bool source_location_text(Intrinsic operation) {

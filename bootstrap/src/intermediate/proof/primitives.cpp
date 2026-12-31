@@ -1427,8 +1427,73 @@ std::vector<Outcome> Engine::report_test_diagnostic(const Function& fn, State st
     return single_outcome({std::move(state),std::move(result)});
 }
 
+std::vector<Outcome> Engine::abstract_thread_call(const Function& helper,State state,Frame& frame,
+    const std::vector<Value>& args,SourceSpan span) {
+    if (!frame.abstract_observation || frame.abstract_thread_transition || state.child_first_id)
+        fail(span,"thread transition requires one actual observed native call in a parent context");
+    const auto operation=core::find_intrinsic(identifiers.find(helper.name));
+    const auto& observed=*frame.abstract_observation;
+    const auto original=[&](const Value& value) {
+        return std::any_of(frame.abstract_native_arguments.begin(),frame.abstract_native_arguments.end(),[&](const auto& input) {
+            return input.type==value.type && compare(state,K::punc_equalequal,input,value).value_or(false);
+        });
+    };
+    Primitive effect;
+    effect.family="abstract native thread";
+    effect.address_parameter=0;
+    Function signature;
+    signature.name=helper.name;signature.return_type=observed.type;
+    for (const auto& value:args) signature.parameters.push_back({.type=value.type});
+    if (operation==core::Intrinsic::AbstractThreadSpawn) {
+        if (args.size()!=3 && args.size()!=4)
+            fail(span,"thread spawn requires handle, actual callback, context and optional native output");
+        effect.kind=Primitive::Kind::Spawn;effect.source_parameter=1;effect.context_parameter=2;
+        effect.thread_pointer_handle=observed.type.pointer_depth!=0;
+        if (!original(args[1]) || !original(args[2]) || (args.size()==4 && !original(args[3])))
+            fail(span,"thread transition arguments must designate original native arguments");
+        if (args.size()==4) effect.thread_output_parameter=3;
+        if (effect.thread_pointer_handle) {
+            if (args[0].type!=observed.type || args[0].address.kind!=AddressKind::Region ||
+                args[0].address.region!=observed.address.region ||
+                args[0].address.sum_member || args[0].address.offset_symbol ||
+                !args[0].address.offset.exact() || args[0].address.offset.low!=0 ||
+                state.regions.at(observed.address.region).nullness!=Nullness::NonNull)
+                fail(span,"thread spawn requires the actual proved non-null native result");
+        } else {
+            if (!original(args[0]) || !state.interval(observed).exact())
+                fail(span,"thread spawn requires checked native success and the original handle output");
+            auto output=args[0].type;
+            if (output.pointer_depth!=1 || !output.mutable_pointee() || output.reference_access)
+                fail(span,"thread handle output requires writable scalar storage");
+            output.remove_pointers();
+            if (!scalar(output) || !integer_width(builtin(output),program.target_layout.pointer_size))
+                fail(span,"thread handle output requires writable scalar storage");
+        }
+    } else {
+        if (args.size()!=1 || !original(args[0]) || observed.type.pointer_depth ||
+            (!state.interval(observed).exact() &&
+             !(operation==core::Intrinsic::AbstractThreadClose && frame.abstract_thread_guarded)))
+            fail(span,"thread join or close requires checked native success and the original native handle");
+        if (operation==core::Intrinsic::AbstractThreadJoin) {
+            effect.kind=Primitive::Kind::Join;effect.thread_pointer_handle=args[0].type.pointer_depth!=0;
+        } else {
+            if (args[0].address.kind!=AddressKind::Region ||
+                std::any_of(state.children.begin(),state.children.end(),[&](const auto& child) {
+                    return child->handle_region==args[0].address.region;
+                }))
+                fail(span,"cannot close a native thread handle while its child remains outstanding");
+            effect.kind=Primitive::Kind::Release;
+            release(state,effect,args,span);
+            frame.abstract_thread_transition=true;
+            return single_outcome({std::move(state),{}});
+        }
+    }
+    frame.abstract_thread_transition=true;
+    return apply_primitive(signature,effect,std::move(state),args,frame.id,span,&observed);
+}
+
 std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive& p,State state,const std::vector<Value>& args,
-    Id caller_frame,SourceSpan span) {
+    Id caller_frame,SourceSpan span,const Value* observed) {
     for (const auto& arg:args) {
         check_scalar_lifetime(state,arg,span);
         if (arg.address.kind==AddressKind::Region && state.regions.at(arg.address.region).class_tail &&
@@ -1569,11 +1634,11 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
                     handle.address.sum_member || handle.address.offset_symbol || !handle.address.offset.exact() || handle.address.offset.low!=0 ||
                     state.regions.at(child->handle_region).alive!=Liveness::Live)
                     fail(span,"join requires the outstanding thread's original handle identity");
-                statuses(outcomes,state,false);
+                if (!observed) statuses(outcomes,state,false);
             } else {
                 if (child->handle_region || args.at(p.address_parameter).symbol!=child->handle_symbol)
                     fail(span,"join requires the outstanding thread's original handle identity");
-                statuses(outcomes,state,false);
+                if (!observed) statuses(outcomes,state,false);
             }
             state.children.erase(at);
             if (child->writes || child->atomic_writes) {
@@ -1611,7 +1676,8 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
                 }
             }
             state.effects.push_back("successful join publishes the child's checked state");
-            statuses(outcomes,std::move(state),true);
+            if (observed) outcomes.push_back({std::move(state),{}});
+            else statuses(outcomes,std::move(state),true);
             return outcomes;
         }
         const auto context=args.at(p.context_parameter);
@@ -1755,17 +1821,30 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
         Value handle;handle.type=handle_type;handle.range=numeric_type_range(handle_type);
         Id handle_region{};
         if (p.thread_pointer_handle) {
-            Value null;null.type=fn.return_type;null.address.kind=AddressKind::Null;
-            null=failed.remember(null);outcomes.push_back({std::move(failed),null});
-            handle_region=state.fresh();
-            Region region;region.kind=RegionKind::Resource;region.alive=Liveness::Live;region.nullness=Nullness::NonNull;
-            region.family=p.family;region.read_only=true;region.readable=false;region.extent=Interval::constant(0);region.owner_frame=caller_frame;
-            state.regions.emplace(handle_region,std::move(region));
-            handle.address={AddressKind::Region,handle_region,{0,0}};handle=state.remember(handle);
+            if (observed) {
+                handle=*observed;handle_region=handle.address.region;
+                auto& region=state.regions.at(handle_region);
+                if (region.kind!=RegionKind::External || region.owner_frame!=caller_frame ||
+                    region.alive!=Liveness::Unknown || region.nullness!=Nullness::NonNull)
+                    fail(span,"thread acquisition requires the fresh actual non-null native handle");
+                // Opaque identity and release responsibility only, never
+                // readable backing or a fabricated byte lifetime.
+                region.kind=RegionKind::Resource;region.alive=Liveness::Live;
+                region.family=p.family;region.read_only=true;region.readable=false;
+                region.extent=Interval::constant(0);
+            } else {
+                Value null;null.type=fn.return_type;null.address.kind=AddressKind::Null;
+                null=failed.remember(null);outcomes.push_back({std::move(failed),null});
+                handle_region=state.fresh();
+                Region region;region.kind=RegionKind::Resource;region.alive=Liveness::Live;region.nullness=Nullness::NonNull;
+                region.family=p.family;region.read_only=true;region.readable=false;region.extent=Interval::constant(0);region.owner_frame=caller_frame;
+                state.regions.emplace(handle_region,std::move(region));
+                handle.address={AddressKind::Region,handle_region,{0,0}};handle=state.remember(handle);
+            }
         } else {
             failed.regions.at(handle_id).cells.clear();failed.regions.at(handle_id).symbolic_cells.clear();
             failed.regions.at(handle_id).initialized_all=false;
-            statuses(outcomes,std::move(failed),false);
+            if (!observed) statuses(outcomes,std::move(failed),false);
             handle=state.remember(handle);store(state,handle_address,handle,handle_type,span);
         }
         auto child_state=state;
@@ -1854,7 +1933,8 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
             }
             parent.children.push_back(std::move(effect));
             parent.effects.push_back("start checked child; overlapping conflicting accesses require join");
-            if (p.thread_pointer_handle) outcomes.push_back({std::move(parent),handle});
+            if (observed) outcomes.push_back({std::move(parent),{}});
+            else if (p.thread_pointer_handle) outcomes.push_back({std::move(parent),handle});
             else statuses(outcomes,std::move(parent),true);
         }
         return outcomes;
