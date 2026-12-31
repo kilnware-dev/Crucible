@@ -257,6 +257,13 @@ core::Result<LValue> ast_lowerer::lower_lvalue(FunctionBuild& build,
                 resolved_member=*location;
             }
         }
+        if (!resolved_member && !member.indirect && build.function.abstract_contract && member.object.kind==member_kind) {
+            // Proof-only native record inspection designates nested records;
+            // it never loads a whole aggregate merely to select one member.
+            auto location=lower_lvalue(build,member.object);
+            if (!location) return std::unexpected(location.error());
+            if (!location->type.pointer_depth) resolved_member=*location;
+        }
         if (resolved_member || member.indirect) {
             auto location = resolved_member ? core::Result<LValue>{*resolved_member} : lower_arrow_receiver(build, member.object, expression.span);
             if (!location) return std::unexpected(location.error());

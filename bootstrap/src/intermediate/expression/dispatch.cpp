@@ -414,8 +414,18 @@ core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, 
             return loaded;
         }
     }
-    if (expression.kind == member_kind && build.function.abstract_contract)
-        return lower_abstract_field(build, expression);
+    if (expression.kind == member_kind && build.function.abstract_contract) {
+        // Direct opaque-handle fields remain proof-only facts. An explicit
+        // native pointer member chain is ordinary checked record inspection.
+        auto member_expression=expression;
+        bool native_record=false;
+        while (member_expression.kind==member_kind) {
+            const auto member=context.expressions.get<frontend::ast::expr::MemberAccess>(member_expression);
+            native_record |= member.indirect;
+            member_expression=member.object;
+        }
+        if (!native_record) return lower_abstract_field(build,expression);
+    }
     if (expression.kind == member_kind || expression.kind == subscript_kind) {
         auto lvalue = lower_lvalue(build, expression, {}, expression.kind == subscript_kind ? &subscript_receiver : nullptr);
         if (!lvalue) {

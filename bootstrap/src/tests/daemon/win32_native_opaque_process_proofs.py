@@ -50,8 +50,28 @@ body='''win32::HANDLE source=win32::GetStdHandle(0xfffffff5);
  std::free(list);
  if (win32::CloseHandle(duplicate)==win32::BOOL::FALSE) { clib::abort(); }
  return 0;'''
+process_call = """wchar[2] command; command[0]=(wchar)65; command[1]=(wchar)0;
+ win32::process_startup_info_ex startup;
+ STARTUP
+ win32::process_information child;
+ if (win32::CreateProcessW(L"app",&command[0],nullptr,nullptr,INHERIT,FLAGS,nullptr,nullptr,&startup,&child)!=win32::BOOL::FALSE) {
+     if (win32::CloseHandle(child.thread)==win32::BOOL::FALSE) { clib::abort(); }
+     if (win32::CloseHandle(child.process)==win32::BOOL::FALSE) { clib::abort(); }
+ }"""
+normal=process_call.replace('STARTUP','startup.startup.cb=(u32)#sizeof(win32::process_startup_info);').replace('INHERIT','win32::BOOL::FALSE').replace('FLAGS','0')
+extended=process_call.replace('STARTUP',"""startup.startup.cb=(u32)#sizeof(win32::process_startup_info_ex);
+ startup.startup.flags=0x100;
+ startup.attributes=list;
+ startup.startup.input=duplicate; startup.startup.output=duplicate; startup.startup.error=duplicate;""").replace('INHERIT','win32::BOOL::TRUE').replace('FLAGS','0x00080000').replace('{ clib::abort(); }','{ win32::DeleteProcThreadAttributeList(list); clib::abort(); }')
 cases={
  'actual_attribute_list':(body,None),
+ 'normal_startup':(normal+' return 0;',None),
+ 'extended_startup':(body.replace('BEFORE_DELETE','if (status!=win32::BOOL::FALSE) { '+extended+' }'),None),
+ 'bad_startup_size':(normal.replace('#sizeof(win32::process_startup_info)','1')+' return 0;','normal startup requires'),
+ 'unterminated_command':(normal.replace('command[1]=(wchar)0','command[1]=(wchar)66')+' return 0;','proved reachable zero'),
+ 'unretained_standard_handle':(body.replace('BEFORE_DELETE','if (status!=win32::BOOL::FALSE) { '+extended.replace('startup.startup.error=duplicate','startup.startup.error=source')+' }'),'retained live handle array'),
+ 'failed_install_cannot_launch':(body.replace('BEFORE_DELETE','if (status==win32::BOOL::FALSE) { '+extended+' }'),'successfully installed'),
+ 'ended_attribute_cannot_launch':(body.replace('AFTER_DELETE','if (status!=win32::BOOL::FALSE) { '+extended+' }'),'live object'),
  'free_live_opaque':(body.replace('BEFORE_DELETE','std::free(list);'),'placement-constructed objects'),
  'opaque_memory_access':(body.replace('BEFORE_DELETE','clib::memset(list,0,1);'),'native opaque'),
  'double_initialize':(body.replace('BEFORE_DELETE','discard win32::InitializeProcThreadAttributeList(list,1,0,&bytes);'),'vacant checked backing'),
