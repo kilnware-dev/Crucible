@@ -879,7 +879,18 @@ Value Engine::convert(State& state, const I& ins, const Value& source) {
         if (!ins.type.reference_access && kind(state,source.address)==AddressKind::Sentinel) return out;
         check_scalar_lifetime(state,out,ins.span);
         if (ins.type.reference_access) out=bind_scalar_lifetime(state,std::move(out),designated);
-        return resolve_designation(state,out,designated); // casts never revive old object provenance
+        out=resolve_designation(state,out,designated); // casts never revive old object provenance
+        if (!Failure::InputWitness::same_designation(source.type,out.type) ||
+            source.address.kind!=out.address.kind || source.address.region!=out.address.region ||
+            source.address.offset!=out.address.offset || source.address.offset_symbol!=out.address.offset_symbol ||
+            source.address.sum_member!=out.address.sum_member || source.address.scalar_lifetime!=out.address.scalar_lifetime) {
+            // No diagnostic forwarding through a reinterpretation or a
+            // newly resolved lifetime. This conversion may retain its proof
+            // symbol, so explicitly block the old diagnostic origin.
+            out.diagnostic_pointer_origin={};
+            out.diagnostic_pointer_origin_blocked=true;
+        }
+        return out;
     }
     Value out;
     out.type = ins.type;
@@ -960,6 +971,17 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
         state.regions.at(pointer.address.region).discarded_range))
         fail(ins.span,"pointer offset derives from an invalid region: its object lifetime has ended");
     const auto range = state.interval(index);
+    const auto remember_derived=[&](Value value) {
+        const auto& from=pointer.address;const auto& to=value.address;
+        const bool transparent=range.exact() && range.low==0 && Failure::InputWitness::same_designation(pointer.type,value.type) &&
+            from.kind==to.kind && from.region==to.region && from.offset==to.offset && from.offset_symbol==to.offset_symbol &&
+            from.sum_member==to.sum_member && from.scalar_lifetime==to.scalar_lifetime;
+        if (!transparent) {
+            value.diagnostic_pointer_origin={};
+            value.diagnostic_pointer_origin_blocked=true;
+        }
+        return state.remember(std::move(value));
+    };
     if (pointer.address.kind==AddressKind::Region) {
         // A heap context may already have been reclaimed by the running
         // child. Even deriving an interior address requires its lifetime.
@@ -975,7 +997,7 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
         if (object.quantified_index) {
             if (!state.quantified_read_ok || !range.exact() || range.low!=0 || !same_object_type(object.object_type,ins.operand_type))
                 fail(ins.span,"offsetting an arbitrary typed input element requires a new range proof");
-            auto value=pointer;value.type=ins.type;return state.remember(std::move(value));
+            auto value=pointer;value.type=ins.type;return remember_derived(std::move(value));
         }
         // A pointer to an independently placed class retains the identity of
         // that live object as well as its verified backing allocation. Offset
@@ -995,10 +1017,11 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
                 fail(ins.span,"pointer offset uses an invalidated placement identity");
             if (range.exact() && range.low==0) {
                 auto value=pointer;value.type=ins.type;
-                return state.remember(value);
+                return remember_derived(std::move(value));
             }
             auto base=pointer;
             base.address={AddressKind::Region,object.backing,{object.backing_offset,object.backing_offset}};
+            base.diagnostic_pointer_origin={};base.diagnostic_pointer_origin_blocked=true;
             return offset(state,ins,base,index);
         }
         // An inferred element of a typed input array is not a new backing
@@ -1012,6 +1035,7 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
                 fail(ins.span,"typed input array offset requires live original backing");
             auto base=pointer;
             base.address={AddressKind::Region,object.backing,{object.backing_offset,object.backing_offset}};
+            base.diagnostic_pointer_origin={};base.diagnostic_pointer_origin_blocked=true;
             return offset(state,ins,base,index);
         }
         const auto array=object.object_type;
@@ -1045,7 +1069,7 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
                 Value value=pointer;
                 value.type=ins.type;
                 value.address={AddressKind::Region,target->second,{0,0}};
-                return state.remember(std::move(value));
+                return remember_derived(std::move(value));
             }
         }
     }
@@ -1090,7 +1114,7 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
                     state.regions.emplace(element,std::move(representative));
                 }
                 auto value=pointer;value.type=ins.type;value.address={AddressKind::Region,element,{0,0}};
-                return state.remember(std::move(value));
+                return remember_derived(std::move(value));
             }
         }
     }
@@ -1108,7 +1132,7 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
             if (auto end=cstring_relative_terminator(state,region,start,index)) {
                 auto value=pointer;value.type=ins.type;
                 value.address.offset=state.interval(state.symbols.at(*end));value.address.offset_symbol=*end;
-                return state.remember(std::move(value));
+                return remember_derived(std::move(value));
             }
             const auto& fact=*region.terminated_string;
             Id relative_length=start==0?fact.length:0;
@@ -1129,7 +1153,7 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
                     if (state.proves_order(index.symbol,relative_length,true)) state.strict_less.emplace(absolute.symbol,fact.length);
                     value.address.offset=state.interval(absolute);value.address.offset_symbol=absolute.symbol;
                 }
-                return state.remember(std::move(value));
+                return remember_derived(std::move(value));
             }
         }
     }
@@ -1155,7 +1179,7 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
                 indexed.offset_symbol=state.remember_offset(*bytes);
                 if (inferred_loop_read_bound(state,region,indexed,*width)) {
                     auto value=pointer;value.type=ins.type;value.address=indexed;
-                    return state.remember(std::move(value));
+                    return remember_derived(std::move(value));
                 }
             }
         }
@@ -1203,7 +1227,7 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
                 // derived live element bears its own generation witness.
                 destination.scalar_lifetime=0;destination.scalar_origin=0;destination.prefix_origin.reset();
                 auto value=pointer;value.type=ins.type;value.address=destination;
-                return state.remember(bind_scalar_lifetime(state,std::move(value),ins.operand_type));
+                return remember_derived(bind_scalar_lifetime(state,std::move(value),ins.operand_type));
             }
         }
     }
@@ -1215,12 +1239,12 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
             !region.retired_typed_prefix && state.infer_requirements && region.parameter) {
             state.require(describe_region(state,pointer.address.region) + " requires live storage at symbolic byte offset #" + std::to_string(index.symbol),ins.span);
             auto value=pointer; value.type=ins.type; value.address.offset=range; value.address.offset_symbol=index.symbol;
-            return state.remember(value);
+            return remember_derived(std::move(value));
         }
         Address indexed=pointer.address;indexed.offset=range;indexed.offset_symbol=index.symbol;
         if (inferred_loop_read_bound(state,region,indexed,1)) {
             auto value=pointer;value.type=ins.type;value.address=indexed;
-            return state.remember(std::move(value));
+            return remember_derived(std::move(value));
         }
         if (!range.exact() && (region.declared_bytes || region.extent_symbol || region.typed_prefix) && (region.scalar_lifetimes.empty() || region.typed_prefix) &&
             region.alive == Liveness::Live && covered(state,region,indexed,0)) {
@@ -1229,7 +1253,7 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
             if (value.address.scalar_lifetime && region.typed_prefix) {
                 value.address.scalar_lifetime=0;value.address.scalar_origin=0;value.address.prefix_origin.reset();
             }
-            return state.remember(bind_scalar_lifetime(state,std::move(value),ins.operand_type));
+            return remember_derived(bind_scalar_lifetime(state,std::move(value),ins.operand_type));
         }
     }
     if (!width || !range.bounded() || range.low < 0 || pointer.address.sum_member ||
@@ -1286,7 +1310,7 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
             region.object_regions.emplace(*low,element);
         }
         auto value=pointer;value.type=ins.type;value.address={AddressKind::Region,element,{0,0}};
-        return state.remember(std::move(value));
+        return remember_derived(std::move(value));
     }
     auto value = pointer;
     value.type = ins.type;
@@ -1312,6 +1336,6 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
     value=bind_scalar_lifetime(state,std::move(value),ins.operand_type);
     // Preserve the actual generation of a live record reached by arithmetic;
     // an alias may not silently rebind after destruction or reconstruction.
-    return state.remember(resolve_designation(state,value,ins.operand_type));
+    return remember_derived(resolve_designation(state,value,ins.operand_type));
 }
 } // namespace intermediate::proof

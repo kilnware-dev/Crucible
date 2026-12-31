@@ -215,7 +215,7 @@ struct ExecutionProfile {
 std::optional<Failure::InputWitness> Engine::input_witness(const State& state,const Value& value) {
     const auto& address=value.address;
     const auto origin=value.diagnostic_pointer_origin?value.diagnostic_pointer_origin:value.symbol;
-    if (!origin || !value.type.pointer_depth || address.sum_member || address.offset_symbol ||
+    if (!origin || value.diagnostic_pointer_origin_blocked || !value.type.pointer_depth || address.sum_member || address.offset_symbol ||
         address.scalar_lifetime || address.prefix_origin || !address.offset.exact() ||
         address.kind==AddressKind::Sentinel) return {};
     Failure::InputWitness result;
