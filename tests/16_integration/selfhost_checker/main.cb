@@ -499,6 +499,16 @@ fn composed_caller_contracts() -> void ! assert_failure {
 }
 
 #[ "test" ]
+fn reusable_contract_predicates() -> void ! assert_failure {
+    exec assert(accepted("fn positive(i32 value) -> bool { return value > 0; } fn admissible(i32 value) -> bool { return positive(value) && value < 100; } extern \"C\" abstract fn abs(i32 value) -> i32 { if (!admissible(value)) { raise \"not admissible\"; } return abs(value); } fn main(i32 argc, char** argv) -> i32 { if (!admissible(argc)) { return 0; } return abs(argc); }"));
+    exec assert(accepted("fn admissible(i32 value) -> bool { return value == 1 || value == 3; } extern \"C\" abstract fn abs(i32 value) -> i32 { if (!admissible(value)) { raise \"not admissible\"; } return abs(value); } fn main(i32 argc, char** argv) -> i32 { bool allowed = admissible(argc); if (!allowed) { return 0; } return abs(argc); }"));
+    exec assert(rejected("fn admissible(i32 value) -> bool { return value > 0 && value < 100; } extern \"C\" abstract fn abs(i32 value) -> i32 { if (!admissible(value)) { raise \"not admissible\"; } return abs(value); } fn main(i32 argc, char** argv) -> i32 { if (argc <= 0 && argc >= 100) { return 0; } return abs(argc); }", frontend::semantic_error_kind::invalid_contract_context));
+    exec assert(omitted("extern \"C\" abstract fn f(i32 value) -> i32 { return f(value); } fn hidden(i32 value) -> bool { return f(value) > 0; } extern \"C\" abstract fn abs(i32 value) -> i32 { if (!hidden(value)) { raise \"bad\"; } return abs(value); } fn main(i32 argc, char** argv) -> i32 { return abs(42); }", frontend::unsupported_semantics_kind::abstract_contract));
+    exec assert(accepted("extern \"C\" abstract fn abs(i32 value) -> i32 { if (false && abs(value) > 0) { raise \"unreachable\"; } return abs(value); } fn main(i32 argc, char** argv) -> i32 { return abs(42); }"));
+    exec assert(omitted("extern \"C\" abstract fn abs(i32 value) -> i32 { if (value > 0 && abs(value) > 0) { raise \"bad\"; } return abs(value); } fn main(i32 argc, char** argv) -> i32 { return abs(argc); }", frontend::unsupported_semantics_kind::abstract_contract));
+}
+
+#[ "test" ]
 fn abstract_handle_contracts() -> void ! assert_failure {
     std::string source = read_source("fixtures/abstract_handle.cb") ?? {
         case std::string value: yield $value;

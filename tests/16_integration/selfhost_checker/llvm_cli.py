@@ -56,6 +56,18 @@ with tempfile.TemporaryDirectory() as directory:
     invalid = invoke("invalid-contract.cb", "--emit-llvm", cwd=root)
     assert invalid.returncode == 1 and not invalid.stdout and b"abstract contract rejected this calling context" in invalid.stderr, invalid
 
+    helper_source = b'fn positive(i32 value) -> bool { return value > 0; } fn admissible(i32 value) -> bool { return positive(value) && value < 100; } extern "C" abstract fn abs(i32 value) -> i32 { if (!admissible(value)) { raise "not admissible"; } return abs(value); } fn main(i32 argc, char** argv) -> i32 { return abs(42); }'
+    (root / "helper-contract.cb").write_bytes(helper_source)
+    helper = invoke("helper-contract.cb", "--emit-llvm", cwd=root)
+    assert helper.returncode == 0 and not helper.stderr and b"define i32 @abs" not in helper.stdout
+    (root / "helper-contract.ll").write_bytes(helper.stdout)
+    subprocess.run(["llvm-as", "helper-contract.ll", "-o", "helper-contract.bc"], cwd=root, check=True, timeout=30)
+    subprocess.run(["opt", "-passes=verify", "-disable-output", "helper-contract.bc"], cwd=root, check=True, timeout=30)
+    subprocess.run(["llc", "-filetype=obj", "-relocation-model=pic", "helper-contract.bc", "-o", "helper-contract.o"], cwd=root, check=True, timeout=30)
+    subprocess.run([os.environ.get("CC", "cc"), "helper-contract.o", "-o", "helper-contract"], cwd=root, check=True, timeout=30)
+    outcome = subprocess.run([root / "helper-contract"], cwd=root, capture_output=True, timeout=10)
+    assert (outcome.returncode, outcome.stdout, outcome.stderr) == (42, b"", b""), outcome
+
     (root / "memory.cb").write_bytes((fixtures / "abstract_memory.cb").read_bytes())
     memory = invoke("memory.cb", "--emit-llvm", cwd=root)
     assert memory.returncode == 0 and not memory.stderr, memory
