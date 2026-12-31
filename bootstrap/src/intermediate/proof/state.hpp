@@ -402,6 +402,15 @@ struct State {
         if (r.extent_symbol) if (auto at = intervals.find(r.extent_symbol); at != intervals.end()) return at->second;
         return r.extent;
     }
+    AddressKind observed_address_kind(const Address& address) const {
+        if (address.kind==AddressKind::Region && !address.sum_member && !address.offset_symbol &&
+            address.offset.exact() && address.offset.low==0) {
+            const auto& region=regions.at(address.region);
+            if (region.nullness==Nullness::Null) return AddressKind::Null;
+            if (region.all_ones_address.value_or(false)) return AddressKind::Sentinel;
+        }
+        return address.kind;
+    }
     Interval interval(const Value& v) const {
         if (v.symbol) if (auto at = intervals.find(v.symbol); at != intervals.end()) return at->second;
         return v.range;

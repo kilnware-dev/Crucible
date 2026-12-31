@@ -772,10 +772,10 @@ void Engine::native_opaque_use(State& state,Frame& frame,const Value& handle,con
             return name==expected && (native->native_symbol.empty() || native->native_symbol==expected);
         };
         if (exact("GetModuleHandleW") && frame.abstract_native_arguments.size()==1 &&
-            kind(state,frame.abstract_native_arguments[0].address)==AddressKind::Null)
+            state.observed_address_kind(frame.abstract_native_arguments[0].address)==AddressKind::Null)
             region.native_process_instance=true;
         if (exact("LoadCursorW") && frame.abstract_native_arguments.size()==2 &&
-            kind(state,frame.abstract_native_arguments[0].address)==AddressKind::Null) {
+            state.observed_address_kind(frame.abstract_native_arguments[0].address)==AddressKind::Null) {
             const auto& ordinal=frame.abstract_native_arguments[1];
             if (ordinal.address.kind==AddressKind::Unknown && ordinal.integer_bits &&
                 *ordinal.integer_bits==std::array<u64,2>{32512,0}) region.native_system_arrow=true;
@@ -861,6 +861,7 @@ std::vector<Outcome> Engine::native_window_class_operation(State state,Frame& fr
     const auto expected=registering?std::string_view("RegisterClassW"):std::string_view("UnregisterClassW");
     if (!native.external || !native.abstract_contract || native.function_abi!="\"system\"" ||
         name!=expected || (!native.native_symbol.empty() && native.native_symbol!=expected) ||
+        program.target_triple.find("windows")==std::string::npos ||
         !state.running_program || state.infer_requirements || state.independent_library_globals || state.has_children() || state.child_first_id ||
         scalar_partition_probe_depth || retry_trace || independent_object_inference_probe_depth)
         fail(span,"window-class capability requires its exact exclusive native registration boundary in a concrete program");
@@ -929,9 +930,9 @@ std::vector<Outcome> Engine::native_window_class_operation(State state,Frame& fr
         };
         if (!opaque_type(members[4].type,"HINSTANCE_t") || !opaque_type(members[5].type,"HICON_t") ||
             !opaque_type(members[6].type,"HICON_t") || !opaque_type(members[7].type,"HBRUSH_t") ||
-            !exact_borrowed(instance,true) || kind(state,members[5].address)!=AddressKind::Null ||
-            kind(state,members[7].address)!=AddressKind::Null ||
-            (kind(state,members[6].address)!=AddressKind::Null && !exact_borrowed(members[6],false)) ||
+            !exact_borrowed(instance,true) || state.observed_address_kind(members[5].address)!=AddressKind::Null ||
+            state.observed_address_kind(members[7].address)!=AddressKind::Null ||
+            (state.observed_address_kind(members[6].address)!=AddressKind::Null && !exact_borrowed(members[6],false)) ||
             !state.interval(members[0]).exact() || state.interval(members[0]).low!=0)
             fail(span,"window-class registration permits only the process instance, optional observed system arrow, null icon/brush and default style");
         if (!instance.symbol || instance.address.kind!=AddressKind::Region ||
@@ -939,7 +940,7 @@ std::vector<Outcome> Engine::native_window_class_operation(State state,Frame& fr
             state.regions.at(instance.address.region).nullness!=Nullness::NonNull ||
             !state.interval(members[2]).exact() || state.interval(members[2]).low!=0 ||
             !state.interval(members[3]).exact() || state.interval(members[3]).low!=0 ||
-            kind(state,members[8].address)!=AddressKind::Null || builtin(Type{members[8].type.class_type})!=K::kw_wchar ||
+            state.observed_address_kind(members[8].address)!=AddressKind::Null || builtin(Type{members[8].type.class_type})!=K::kw_wchar ||
             members[8].type.mutable_pointee() || builtin(class_name)!=K::kw_wchar || members[9].type.mutable_pointee())
             fail(span,"window-class registration requires the original instance, zero extra storage and no retained menu pointer");
         (void)require_terminated_elements(state,members[9],false,span);

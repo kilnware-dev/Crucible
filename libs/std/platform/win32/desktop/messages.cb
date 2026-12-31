@@ -195,16 +195,16 @@ namespace std::desktop {
             win32::WPARAM w_param, win32::LPARAM l_param) -> win32::LRESULT {
         u32 message = (u32)raw_message;
         if (message == message_nc_create) {
-            if (!register_creation(window, l_param)) { return 0; }
+            if (!register_creation(window, l_param) || state_for(window) == nullptr) { return 0; }
+            // WM_NCCREATE is handled here: TRUE continues native creation.
+            // The checked token was enough for our association, not proof
+            // that an arbitrary sender's remaining CREATESTRUCT is readable.
+            // Do not forward this opaque creation LPARAM to default handling.
+            return 1;
         }
 
         mut window_state* state = state_for(window);
-        if (state == nullptr) {
-            // DefWindowProcW may accept NCCREATE. A failed association must
-            // instead reject creation while the pending owner is retained.
-            if (message == message_nc_create) { return 0; }
-            return win32::DefWindowProcW(window, raw_message, w_param, l_param);
-        }
+        if (state == nullptr) { return win32::DefWindowProcW(window, raw_message, w_param, l_param); }
 
         // Pin the already selected state across every exit, including
         // native calls that can synchronously re-enter this procedure.
