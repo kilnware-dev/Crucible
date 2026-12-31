@@ -73,7 +73,8 @@ enum class Intrinsic {
     AssociateMutex,
     AcquirePermission,
     AbstractWaitHandle,
-    AbstractCurrentThreadId
+    AbstractCurrentThreadId,
+    AbstractObserveNonalertableSleep
 };
 
 inline constexpr std::string_view intrinsic_binding = "\"intrinsic\"";
@@ -149,6 +150,7 @@ inline constexpr Intrinsic find_intrinsic(std::string_view name) {
     if (name == "acquire_permission") return Intrinsic::AcquirePermission;
     if (name == "abstract_wait_handle") return Intrinsic::AbstractWaitHandle;
     if (name == "abstract_current_thread_id") return Intrinsic::AbstractCurrentThreadId;
+    if (name == "abstract_observe_nonalertable_sleep") return Intrinsic::AbstractObserveNonalertableSleep;
     return Intrinsic::None;
 }
 
@@ -196,7 +198,7 @@ inline constexpr bool abstract_proof_intrinsic(Intrinsic operation) {
         operation == Intrinsic::AbstractReadTerminatedElements ||
         operation == Intrinsic::AbstractRequireWritableTerminatedElements || operation == Intrinsic::AbstractObserveTerminatedMutation ||
         abstract_address_intrinsic(operation) ||
-        operation == Intrinsic::AbstractCurrentThreadId;
+        operation == Intrinsic::AbstractCurrentThreadId || operation == Intrinsic::AbstractObserveNonalertableSleep;
 }
 
 inline constexpr bool source_location_text(Intrinsic operation) {

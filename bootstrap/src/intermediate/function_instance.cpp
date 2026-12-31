@@ -286,6 +286,9 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
             if (core::source_location_intrinsic(operation)) {
                 valid = parameters.empty() && !declaration.c_variadic &&
                     result == (core::source_location_text(operation) ? builtin_type(K::kw_char,1) : builtin_type(K::kw_usize));
+            } else if (operation==I::AbstractObserveNonalertableSleep) {
+                valid = result==builtin_type(K::kw_void) && !declaration.c_variadic && declaration.failure_types.empty() &&
+                    parameters.empty();
             } else if (operation==I::AbstractCurrentThreadId) {
                 valid = result==builtin_type(K::kw_void) && !declaration.c_variadic && declaration.failure_types.empty() &&
                     parameters.size()==1 && parameters[0].type==builtin_type(K::kw_u32);

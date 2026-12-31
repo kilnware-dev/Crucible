@@ -668,7 +668,8 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
                     if (!helper) return false;
                     if (helper->function_abi==core::intrinsic_binding) {
                         auto op=core::find_intrinsic(identifiers.find(helper->name));
-                        return op==core::Intrinsic::AbstractCurrentThreadId || op==core::Intrinsic::AbstractObserveOutput;
+                        return op==core::Intrinsic::AbstractCurrentThreadId || op==core::Intrinsic::AbstractObserveOutput ||
+                            op==core::Intrinsic::AbstractObserveNonalertableSleep;
                     }
                     return closed_scalar_function(*helper);
                 });
@@ -1548,7 +1549,8 @@ std::vector<Outcome> Engine::call(const Function& fn, State state, const std::ve
 // checks on the widened iteration. No external writes, lifetime changes,
 // converging internal branches or foreign memory effects are summarized.
 // An early exit is kept as a separate outcome, not merged into the backedge.
-// Ordinary native code is untouched, including every scalar foreign call.
+// Ordinary native code is untouched. Only an explicit proof-only nonalertable
+// sleep claim can admit its checked single native observation into induction.
 bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,Function::BasicBlock::ID& block_id,std::vector<LoopExit>& side_exits,bool early,bool recursive_arithmetic) {
     if (!state.abstract_fields.empty() || !state.abstract_distinct.empty()) return false;
     using Block=Function::BasicBlock::ID;
@@ -1719,6 +1721,79 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
         return a.region;
     };
 
+    // A provider can explicitly claim that a void, nonalertable native sleep
+    // of one u32 duration performs no callback dispatch and no mutation of
+    // Cinnabar-observable state. Merely having scalar ABI arguments is NOT such a claim. Recognize
+    // only a straight-line proof body that observes the actual native call and
+    // then makes that claim; the ordinary interpreter still checks both.
+    // Avoid summarizing outstanding borrowed-native regions, integral-resource
+    // identities, mutexes, and transfers across even this scheduling effect.
+    const auto scheduling_context=[&](const State& current) {
+        return !current.has_children() && !current.child_first_id && current.mutexes.empty() &&
+            current.held_mutexes.empty() && current.pending_mutex_acquires.empty() &&
+            current.borrowed_native_regions.empty() && current.native_scalar_resources.empty() &&
+            current.pending_relinquish.empty() && current.abstract_fields.empty() && current.abstract_distinct.empty();
+    };
+    const auto native_sleep_observation=[&](const Function& callee)->bool {
+        if (!scheduling_context(state) || !callee.external || !callee.abstract_contract || callee.inline_imported ||
+            callee.c_variadic || callee.meta_inline || callee.program_lifetime_helper || callee.blocks.empty() ||
+            callee.function_abi!="\"system\"" || !callee.lifetime_transitions.empty() ||
+            callee.return_type.pointer_depth || callee.return_type.reference_access ||
+            builtin(callee.return_type)!=K::kw_void || callee.parameters.size()!=1) return false;
+        const auto duration=callee.parameters.front().type;
+        if (!integer(duration) || builtin(duration)!=K::kw_u32) return false;
+        std::set<usize> locals,visited;
+        for (const auto& block:callee.blocks) for (const auto& ins:block.instructions)
+            if (ins.kind==I::Kind::Allocate) {
+                if (ins.boolean || !ins.result || !integer(ins.operand_type) || ins.type.pointer_depth!=1) return false;
+                locals.insert(ins.result.index());
+            }
+        for (const auto& event:callee.lifetime_ends) if (!event.address || !locals.contains(event.address.index()) ||
+            event.member_index || (event.kind!=Function::LifetimeEnd::Kind::Scope &&
+            event.kind!=Function::LifetimeEnd::Kind::ConditionalScope)) return false;
+        bool observed=false,claimed=false;
+        auto at=callee.blocks.front().id;
+        while (at && at.index()<callee.blocks.size() && visited.insert(at.index()).second) {
+            const auto& block=callee.blocks.at(at.index());
+            for (const auto& ins:block.instructions) switch (ins.kind) {
+            case I::Kind::Parameter:case I::Kind::Integer:case I::Kind::Boolean:case I::Kind::ZeroInitialize:
+            case I::Kind::SizeOf:case I::Kind::AlignOf:
+                if (!integer(ins.type)) return false;
+                break;
+            case I::Kind::Load:case I::Kind::Store:
+                if (!integer(ins.type) || ins.arguments.empty() || !locals.contains(ins.arguments.front().index())) return false;
+                break;
+            case I::Kind::Conversion:
+                if (!integer(ins.type) || !integer(ins.operand_type)) return false;
+                break;
+            case I::Kind::Allocate:break;
+            case I::Kind::Call: {
+                if (ins.result || ins.type.pointer_depth || ins.type.reference_access || builtin(ins.type)!=K::kw_void)
+                    return false;
+                if (ins.callee==callee.id) {
+                    if (observed || claimed || ins.arguments.size()!=1) return false;
+                    observed=true;break;
+                }
+                const auto* marker=program.find(ins.callee);
+                if (!observed || claimed || !marker || !marker->external || marker->abstract_contract ||
+                    marker->c_variadic || !marker->parameters.empty() || !ins.boolean || !ins.arguments.empty() ||
+                    marker->return_type.pointer_depth || marker->return_type.reference_access ||
+                    builtin(marker->return_type)!=K::kw_void || marker->function_abi!=core::intrinsic_binding ||
+                    core::find_intrinsic(identifiers.find(marker->name))!=core::Intrinsic::AbstractObserveNonalertableSleep)
+                    return false;
+                claimed=true;break;
+            }
+            default:return false;
+            }
+            const auto& term=block.terminator;
+            if (term.kind==Term::Kind::Return)
+                return !term.value && observed && claimed && visited.size()==callee.blocks.size();
+            if (term.kind!=Term::Kind::Branch || !term.target || term.target.index()<=at.index()) return false;
+            at=term.target;
+        }
+        return false;
+    };
+
     // A branching read-only helper may be used inside an induction.
     // Prove its entire call graph has no externally observable writes or
     // escaping local storage; the helper still executes through the ordinary
@@ -1837,7 +1912,8 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                 const auto* linear=linear_summary(*callee);
                 const bool read_only=linear && !linear->writes_external;
                 const bool trusted=primitive!=primitives.end() && primitive->second.kind==Primitive::Kind::Scalar;
-                if (!closed && !read_only && (is_header || (!trusted && !readonly_helper(*callee)))) return false;
+                if (!closed && !read_only && (is_header || (!trusted && !readonly_helper(*callee) &&
+                    !native_sleep_observation(*callee)))) return false;
                 for (const auto& p:callee->parameters) if (!scalar(p.type)) return false;
                 break;
             }
@@ -1926,6 +2002,18 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                         auto value=lookup(values,arg);
                         if (!scalar(value.type)) return false;
                         args.push_back(std::move(value));
+                    }
+                    if (native_sleep_observation(*callee)) {
+                        if (!scheduling_context(current) || args.size()!=1 ||
+                            args[0].type.pointer_depth || args[0].type.reference_access || builtin(args[0].type)!=K::kw_u32 ||
+                            args[0].address.kind!=AddressKind::Unknown || args[0].function || args[0].payload ||
+                            args[0].record_elements || args[0].array_elements) return false;
+                        auto outcomes=call(*callee,std::move(current),args,frame.id,ins.span);
+                        if (outcomes.size()!=1 || outcomes.front().terminated ||
+                            !scheduling_context(outcomes.front().state)) return false;
+                        current=std::move(outcomes.front().state);
+                        assign(values,ins.result,std::move(outcomes.front().result));
+                        continue;
                     }
                     const auto* linear=linear_summary(*callee);
                     const bool branching_readonly=readonly_helper(*callee) && (!linear || linear->writes_external);
@@ -2697,6 +2785,22 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 for (usize i=first;i<ins.arguments.size();++i) args.push_back(lookup(frame,ins.arguments[i]));
                 const auto proof_operation=callee->function_abi==core::intrinsic_binding
                     ? core::find_intrinsic(identifiers.find(callee->name)) : core::Intrinsic::None;
+                if (proof_operation==core::Intrinsic::AbstractObserveNonalertableSleep) {
+                    if (!fn.abstract_contract || !fn.external || fn.function_abi!="\"system\"" || !ins.boolean ||
+                        !args.empty() || !frame.abstract_observation || frame.abstract_observation->type.pointer_depth ||
+                        frame.abstract_observation->type.reference_access || builtin(frame.abstract_observation->type)!=K::kw_void ||
+                        fn.parameters.size()!=1 || fn.parameters[0].type.pointer_depth || fn.parameters[0].type.reference_access ||
+                        builtin(fn.parameters[0].type)!=K::kw_u32)
+                        fail(ins.span,"nonalertable sleep claim requires the actual observed native void operation with one u32 duration");
+                    // The provider claims the scheduling operation itself
+                    // performs no callback dispatch or mutation of
+                    // Cinnabar-observable memory, identities or resources.
+                    // It grants no backing, access,
+                    // synchronization, lifetime, or termination guarantees.
+                    state.effects.push_back("observe nonalertable native sleep without Cinnabar state mutation");
+                    point(fn,state,frame,ins,true);
+                    continue;
+                }
                 if (proof_operation==core::Intrinsic::AbstractCurrentThreadId) {
                     if (!fn.abstract_contract || !ins.boolean || !frame.abstract_observation || args.size()!=1 ||
                         args[0].type!=frame.abstract_observation->type || args[0].symbol!=frame.abstract_observation->symbol ||
