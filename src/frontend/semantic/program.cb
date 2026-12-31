@@ -97,6 +97,8 @@ namespace frontend {
         usize parameter_count;
         semantic_type result;
         bool exported;
+        semantic_function_id next_overload;
+        semantic_function_id next_name_scope;
 
         fn function_semantics(
             identifier<usize> name_symbol,
@@ -109,7 +111,8 @@ namespace frontend {
             bool exported
         ) : this.name_symbol = name_symbol, this.scope = scope, this.declaration = declaration,
             this.body = body, this.first_parameter = first_parameter,
-            this.parameter_count = parameter_count, this.result = result, this.exported = exported {}
+            this.parameter_count = parameter_count, this.result = result, this.exported = exported,
+            this.next_overload = semantic_function_id(), this.next_name_scope = semantic_function_id() {}
     }
 
     export class binding_semantics {
@@ -143,7 +146,7 @@ namespace frontend {
         literal_out_of_range, untyped_initializer, immutable_assignment,
         not_designation, invalid_condition, unused_value, missing_return_operand,
         reachable_end, invalid_entry, duplicate_definition, invalid_type,
-        meta_division_by_zero
+        meta_division_by_zero, no_matching_overload, ambiguous_overload
     }
 
     export enum class unsupported_semantics_kind : u08 {
@@ -206,6 +209,18 @@ namespace frontend {
         }
         fn function_data(this) -> function_semantics* { return this.functions.data(); }
         fn function_count(this) -> usize { return this.functions.size(); }
+        fn lookup_function(this, semantic_namespace_id scope, identifier<usize> name) -> semantic_function_id {
+            if (!name.valid() || name.value() > this.function_heads.size()) { return semantic_function_id(); }
+            semantic_function_id current = this.function_heads.data()[name.value() - 1];
+            // Only groups with this exact spelling are visited. Each group
+            // is then traversed separately by overload resolution.
+            while (current.valid()) {
+                function_semantics& candidate = this.functions.data()[current.value() - 1];
+                if (candidate.scope == scope) { return current; }
+                current = candidate.next_name_scope;
+            }
+            return semantic_function_id();
+        }
         fn parameter_data(this) -> parameter_semantics* { return this.parameters.data(); }
         fn parameter_count(this) -> usize { return this.parameters.size(); }
         fn binding_data(this) -> binding_semantics* { return this.bindings.data(); }
@@ -241,10 +256,23 @@ namespace frontend {
             return @this.namespaces.intern(parent, name);
         }
 
-        fn add_function(mut this, function_semantics function)
+        fn add_function(mut this, function_semantics function, semantic_function_id previous)
             -> semantic_function_id | std::allocation_failure | std::overflow {
+            usize name = function.name_symbol.value();
+            if (!previous.valid()) {
+                if (name > this.function_heads.size()) { @this.function_heads.resize(name) ?? void; }
+                function.next_name_scope = this.function_heads.data()[name - 1];
+            }
             @this.functions.push_back($function) ?? void;
-            return semantic_function_id(this.functions.size());
+            semantic_function_id id(this.functions.size());
+            // IDs remain stable when the function vector grows. Never keep
+            // a pointer to the old vector storage across push_back.
+            if (previous.valid()) {
+                @this.functions.data()[previous.value() - 1].next_overload = id;
+            } else {
+                @this.function_heads.data()[name - 1] = id;
+            }
+            return id;
         }
 
         fn add_binding(mut this, binding_semantics binding)
@@ -260,6 +288,7 @@ namespace frontend {
         std::vector<node_semantics> annotations;
         namespace_registry namespaces;
         std::vector<function_semantics> functions;
+        std::vector<semantic_function_id> function_heads;
         std::vector<parameter_semantics> parameters;
         std::vector<binding_semantics> bindings;
         semantic_function_id entry_index;

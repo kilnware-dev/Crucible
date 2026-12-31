@@ -40,6 +40,27 @@ with tempfile.TemporaryDirectory() as directory:
     run("--check", "--", "ordinary.cb")
     write("namespaces.cb", (fixtures / "namespaces.cb").read_bytes())
     run("--check", "namespaces.cb")
+    write("overloads.cb", (fixtures / "overloads.cb").read_bytes())
+    run("--check", "overloads.cb")
+    overload_errors = (
+        (b"fn f(i16 x) -> i32 { return 1; } fn f(i32 x) -> i32 { return 2; } fn main(i32 argc, char** argv) -> i32 { return f(1); }", b"f(1)", b"call is ambiguous between visible overloads"),
+        (b"fn f(i16 x) -> i32 { return 1; } fn f(bool x) -> i32 { return 2; } fn main(i32 argc, char** argv) -> i32 { return f(argc); }", b"f(argc)", b"no visible overload matches these arguments"),
+        (b"fn f(i16 x) -> i32 { return 1; } fn f(i32 x, i32 y) -> i32 { return 2; } fn main(i32 argc, char** argv) -> i32 { return f(); }", b"f()", b"wrong argument count"),
+    )
+    for source, marker, detail in overload_errors:
+        write("overload-error.cb", source)
+        run("--check", "overload-error.cb", expected=1,
+            stderr=diagnostic("overload-error.cb", source, source.index(marker), len(marker), "semantic error", detail))
+    # Grow both the name index and the function arena well past their
+    # initial capacities. A name-group chain must retain the original
+    # stable function IDs even across many intervening declarations.
+    groups = ''.join(f'namespace n{index} {{ fn pick(i32 x) -> i32 {{ return 1; }} '
+                     f'fn pick(i16 x) -> i32 {{ return 2; }} }}\n'
+                     f'fn distinct{index}() -> i32 {{ return 3; }}\n' for index in range(128))
+    groups += ('fn main(i32 argc, char** argv) -> i32 { i32 wide = 1; i16 narrow = 1; '
+               'return n0::pick(wide) + n127::pick(narrow) + distinct0() + distinct127(); }')
+    write("overload-index.cb", groups.encode())
+    run("--check", "overload-index.cb")
     source = (b"namespace A { namespace B { fn value() -> i32 { return 1; } } "
               b"namespace C { fn read() -> i32 { return value(); } } } "
               b"fn main(i32 argc, char** argv) -> i32 { return A::C::read(); }")
@@ -99,8 +120,8 @@ with tempfile.TemporaryDirectory() as directory:
     # Legacy lexer byte output and its diagnostic format remain identical.
     write("lex.cb", b" " * 5000 + b"fn main() {}\n")
     run("--lex", "lex.cb",
-        stdout=(b"32 5000 2 0 fn\n2 5003 4 1 main\n133 5007 1 0 (\n"
-                b"134 5008 1 0 )\n131 5010 1 0 {\n132 5011 1 0 }\n0 5013 0 0 \n"))
+        stdout=(b"32 5000 2 0 fn\n2 5003 4 1 main\n134 5007 1 0 (\n"
+                b"135 5008 1 0 )\n132 5010 1 0 {\n133 5011 1 0 }\n0 5013 0 0 \n"))
     write("lex.cb", b" \r\n\t\0")
     lexical = b"lex.cb(2,2): lexical error (byte offset 4, length 1): \\0\n"
     run("--lex", "lex.cb", expected=1, stderr=lexical)

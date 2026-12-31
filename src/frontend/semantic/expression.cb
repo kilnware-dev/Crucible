@@ -113,23 +113,81 @@ namespace frontend {
         if (!function.valid()) {
             return state.fail(semantic_error_kind::unknown_name, callee);
         }
-        usize first = state.program->function_data()[function.value() - 1].first_parameter;
-        usize count = state.program->function_data()[function.value() - 1].parameter_count;
-        semantic_type result = state.program->function_data()[function.value() - 1].result;
+        // Lookup selects the lexical scope before overload resolution. An
+        // inner group hides the outer group even if no candidate matches.
+        usize argument_count = 0;
         syntax_node_id argument = state.next(callee);
-        usize index = 0;
-        while (argument.valid() && index < count) {
+        while (argument.valid()) {
+            ++argument_count;
+            argument = state.next(argument);
+        }
+        usize arity_matches = 0;
+        semantic_function_id selected;
+        semantic_function_id candidate = function;
+        while (candidate.valid()) {
+            function_semantics& signature = state.program->function_data()[candidate.value() - 1];
+            if (signature.parameter_count == argument_count) {
+                ++arity_matches;
+                selected = candidate;
+            }
+            candidate = signature.next_overload;
+        }
+        if (arity_matches == 0) {
+            return state.fail(semantic_error_kind::wrong_argument_count, id);
+        }
+        // Evaluate each argument once without applying a candidate's
+        // contextual conversion. Meta integers retain their exact value
+        // until a unique target has been chosen.
+        argument = state.next(callee);
+        while (argument.valid()) {
+            check_expression(@state, argument, depth + 1) ?? void;
+            argument = state.next(argument);
+        }
+        if (arity_matches > 1) {
+            selected = semantic_function_id();
+            candidate = function;
+            while (candidate.valid()) {
+                function_semantics& signature = state.program->function_data()[candidate.value() - 1];
+                if (signature.parameter_count == argument_count) {
+                    bool viable = true;
+                    argument = state.next(callee);
+                    for (usize index = 0; index < argument_count; ++index) {
+                        semantic_type expected = state.program->parameter_data()[signature.first_parameter + index].type;
+                        if (state.info(argument).role == semantic_role::meta_integer) {
+                            if (!integer_type(expected) || !representable(expected, state.info(argument).constant)) {
+                                viable = false;
+                                break;
+                            }
+                        } else if (state.info(argument).type != expected || expected == semantic_type::argument_vector) {
+                            viable = false;
+                            break;
+                        }
+                        argument = state.next(argument);
+                    }
+                    if (viable) {
+                        if (selected.valid()) {
+                            return state.fail(semantic_error_kind::ambiguous_overload, id);
+                        }
+                        selected = candidate;
+                    }
+                }
+                candidate = signature.next_overload;
+            }
+            if (!selected.valid()) {
+                return state.fail(semantic_error_kind::no_matching_overload, id);
+            }
+        }
+        function = selected;
+        usize first = state.program->function_data()[function.value() - 1].first_parameter;
+        semantic_type result = state.program->function_data()[function.value() - 1].result;
+        argument = state.next(callee);
+        for (usize index = 0; index < argument_count; ++index) {
             semantic_type expected = state.program->parameter_data()[first + index].type;
             if (expected == semantic_type::argument_vector) {
                 return state.omit(unsupported_semantics_kind::pointer_use, argument);
             }
-            check_expression(@state, argument, depth + 1) ?? void;
             @state.require_type(argument, expected) ?? void;
             argument = state.next(argument);
-            ++index;
-        }
-        if (argument.valid() || index != count) {
-            return state.fail(semantic_error_kind::wrong_argument_count, id);
         }
         @state.record(part, result, semantic_role::function_name, 0, semantic_binding_id(), function);
         @state.record(callee, result, semantic_role::function_name, 0, semantic_binding_id(), function);
