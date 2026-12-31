@@ -17,6 +17,7 @@ namespace frontend {
         usize first = state.program->function_data()[function.value() - 1].first_parameter;
         usize count = state.program->function_data()[function.value() - 1].parameter_count;
         syntax_node_id body = state.program->function_data()[function.value() - 1].body;
+        if (!body.valid()) { return; }
         semantic_type result = state.program->function_data()[function.value() - 1].result;
         state.scope = state.program->function_data()[function.value() - 1].scope;
         @state.active.clear();

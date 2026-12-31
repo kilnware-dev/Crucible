@@ -61,6 +61,7 @@ fn semantic_message(frontend::semantic_error_kind value) -> std::string_view {
     if (value == frontend::semantic_error_kind::meta_division_by_zero) { return "meta integer division by zero"; }
     if (value == frontend::semantic_error_kind::no_matching_overload) { return "no visible overload matches these arguments"; }
     if (value == frontend::semantic_error_kind::ambiguous_overload) { return "call is ambiguous between visible overloads"; }
+    if (value == frontend::semantic_error_kind::missing_definition) { return "selected declaration has no visible definition"; }
     return "unrecognized semantic error";
 }
 

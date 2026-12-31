@@ -146,7 +146,7 @@ namespace frontend {
         literal_out_of_range, untyped_initializer, immutable_assignment,
         not_designation, invalid_condition, unused_value, missing_return_operand,
         reachable_end, invalid_entry, duplicate_definition, invalid_type,
-        meta_division_by_zero, no_matching_overload, ambiguous_overload
+        meta_division_by_zero, no_matching_overload, ambiguous_overload, missing_definition
     }
 
     export enum class unsupported_semantics_kind : u08 {
@@ -273,6 +273,21 @@ namespace frontend {
                 @this.function_heads.data()[name - 1] = id;
             }
             return id;
+        }
+
+        fn complete_function(mut this, semantic_function_id id, syntax_node_id declaration,
+            syntax_node_id body, usize first_parameter, bool exported) {
+            // A prototype and its later definition retain one callable ID.
+            // The body uses the definition's parameter names and source.
+            mut function_semantics& function = @this.functions.data()[id.value() - 1];
+            function.declaration = declaration;
+            function.body = body;
+            function.first_parameter = first_parameter;
+            function.exported = function.exported || exported;
+        }
+
+        fn export_function(mut this, semantic_function_id id) {
+            @this.functions.data()[id.value() - 1].exported = true;
         }
 
         fn add_binding(mut this, binding_semantics binding)
