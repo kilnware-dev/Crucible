@@ -64,6 +64,18 @@ class Engine {
     const std::vector<HarnessBoundary>& harness_boundaries;
     const TestDiagnosticProjection& test_diagnostics;
     std::map<usize, Primitive> primitives;
+    // Reusable, compiler-verified value transitions remain process-local.
+    // Neither external contracts nor caller memory participate in these keys.
+    using IntegerBits = std::array<u64,2>;
+    struct LocalScalarSummary {
+        std::map<std::vector<IntegerBits>,IntegerBits> exact;
+        bool partition_attempted{};
+        std::optional<ScalarContract> partition;
+    };
+    std::map<usize,bool> closed_scalar_functions;
+    std::map<usize,LocalScalarSummary> local_scalar_summaries;
+    usize scalar_summary_body_evaluations{}, scalar_summary_exact_hits{}, scalar_summary_partition_hits{};
+    usize scalar_summary_entries{}, scalar_partition_probe_depth{};
 
 public:
     Engine(const Program& p, const frontend::SourceFileTable& s,
@@ -122,6 +134,9 @@ private:
     Function checked_record_program(const Function&,const std::string&,SourceSpan) const;
     std::vector<Outcome> imported_record_call(const Function&,const std::string&,State,const std::vector<Value>&,Id,SourceSpan);
     std::optional<ScalarContract> infer_scalar_contract(const Function&, const std::vector<Value>&, const std::vector<Outcome>&) const;
+    std::optional<ScalarContract> project_scalar_contract(const Function&,const std::vector<Value>&,const std::vector<Outcome>&) const;
+    bool closed_scalar_function(const Function&,usize depth=0);
+    std::optional<std::vector<Outcome>> reuse_scalar_summary(const Function&,State&,const std::vector<Value>&,SourceSpan);
     std::vector<Outcome> imported_scalar_call(const Function&, const ScalarContract&, State, const std::vector<Value>&, SourceSpan);
     std::vector<Outcome> invoke(const Function&, State, const std::vector<Value>& args,
         Id caller_frame, SourceSpan call_span);

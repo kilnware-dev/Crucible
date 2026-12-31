@@ -33,6 +33,8 @@ void Engine::budget(SourceSpan span) {
     if (stop.stop_requested()) fail(span,"state verification cancelled");
     if (++steps > 200000 || paths > 4096 || call_stack.size() > 64)
         fail(span,"state exploration budget exhausted; no proof was established");
+    if (scalar_partition_probe_depth && (steps>8192 || paths>128))
+        fail(span,"speculative scalar summary exceeded its exploration budget");
 }
 
 Engine::Json Engine::location(SourceSpan span) const {
@@ -230,11 +232,7 @@ std::optional<ScalarContract> Engine::infer_scalar_contract(const Function& fn,c
     const auto value_type=[&](Type type) {return !type.pointer_depth && !type.reference_access && scalar_contract_domain(builtin(type)).has_value();};
     if (!fn.exported || fn.external || fn.inline_imported || fn.meta_inline || fn.native_extern || fn.c_variadic || !fn.function_abi.empty() ||
         !value_type(fn.return_type) || fn.parameters.size()>16 || outcomes.empty() || outcomes.size()>128 || !fn.lifetime_transitions.empty()) return {};
-    ScalarContract contract;contract.result=builtin(fn.return_type);
-    for (const auto& parameter:fn.parameters) {
-        if (!value_type(parameter.type)) return {};
-        contract.parameters.push_back(builtin(parameter.type));
-    }
+    for (const auto& parameter:fn.parameters) if (!value_type(parameter.type)) return {};
     for (const auto& event:fn.lifetime_ends) if (event.kind!=Function::LifetimeEnd::Kind::Scope && event.kind!=Function::LifetimeEnd::Kind::ConditionalScope) return {};
     for (const auto& block:fn.blocks) for (const auto& ins:block.instructions) {
         switch (ins.kind) {
@@ -250,6 +248,18 @@ std::optional<ScalarContract> Engine::infer_scalar_contract(const Function& fn,c
             break;
         default:return {};
         }
+    }
+    return project_scalar_contract(fn,args,outcomes);
+}
+
+std::optional<ScalarContract> Engine::project_scalar_contract(const Function& fn,const std::vector<Value>& args,
+    const std::vector<Outcome>& outcomes) const {
+    ScalarContract contract;contract.result=builtin(fn.return_type);
+    if (!scalar_contract_domain(contract.result) || args.size()!=fn.parameters.size() ||
+        fn.parameters.size()>16 || outcomes.empty() || outcomes.size()>128) return {};
+    for (const auto& parameter:fn.parameters) {
+        if (parameter.type.pointer_depth || parameter.type.reference_access || !scalar_contract_domain(builtin(parameter.type))) return {};
+        contract.parameters.push_back(builtin(parameter.type));
     }
     for (const auto& outcome:outcomes) {
         if (outcome.terminated || !outcome.state.requirements.empty() || outcome.result.type!=fn.return_type) return {};
@@ -591,11 +601,227 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
     return outcomes;
 }
 
+// A closed value-only call graph cannot observe caller memory or transfer
+// ownership. Classify the actual lowered graph, not its name or declaration
+// annotations. Recursive graphs and opaque/indirect calls retain the existing
+// contextual proof path.
+bool Engine::closed_scalar_function(const Function& fn,usize depth) {
+    if (depth>=64) return false;
+    if (auto found=closed_scalar_functions.find(fn.id.index());found!=closed_scalar_functions.end()) return found->second;
+    auto [candidate,inserted]=closed_scalar_functions.emplace(fn.id.index(),false);
+    const auto integer=[&](Type type) {
+        return !type.pointer_depth && !type.reference_access && integer_width(builtin(type),program.target_layout.pointer_size);
+    };
+    if (fn.external || fn.inline_imported || fn.native_extern || fn.c_variadic || fn.meta_inline ||
+        !fn.function_abi.empty() || fn.program_lifetime_helper || fn.id==test_entry ||
+        primitives.contains(fn.id.index()) || fn.blocks.empty() || !fn.lifetime_transitions.empty() ||
+        !integer(fn.return_type) || fn.parameters.size()>16) return false;
+    for (const auto& parameter:fn.parameters) if (!integer(parameter.type)) return false;
+    std::set<usize> locals;
+    for (const auto& block:fn.blocks) for (const auto& ins:block.instructions) if (ins.kind==I::Kind::Allocate) {
+        if (ins.boolean || !ins.result || !integer(ins.operand_type) || ins.type.pointer_depth!=1) return false;
+        locals.insert(ins.result.index());
+    }
+    for (const auto& event:fn.lifetime_ends) if (!event.address || !locals.contains(event.address.index()) ||
+        (event.kind!=Function::LifetimeEnd::Kind::Scope && event.kind!=Function::LifetimeEnd::Kind::ConditionalScope)) return false;
+    for (const auto& block:fn.blocks) {
+        if (block.terminator.kind==Term::Kind::Terminate) return false;
+        for (const auto& ins:block.instructions) switch (ins.kind) {
+        case I::Kind::Integer:case I::Kind::Boolean:case I::Kind::Parameter:case I::Kind::ZeroInitialize:
+        case I::Kind::SizeOf:case I::Kind::AlignOf:
+            if (!integer(ins.type)) return false;
+            break;
+        case I::Kind::Load:case I::Kind::Store:
+            if (!integer(ins.type) || ins.arguments.empty() || !locals.contains(ins.arguments.front().index())) return false;
+            break;
+        case I::Kind::Conversion:case I::Kind::Binary:
+            if (!integer(ins.type) || !integer(ins.operand_type)) return false;
+            break;
+        case I::Kind::Allocate:break;
+        case I::Kind::Call: {
+            const auto* callee=program.find(ins.callee);
+            if (!callee || !integer(ins.type) || !closed_scalar_function(*callee,depth+1)) return false;
+            break;
+        }
+        default:return false;
+        }
+    }
+    return candidate->second=true;
+}
+
+std::optional<std::vector<Outcome>> Engine::reuse_scalar_summary(const Function& fn,State& state,
+    const std::vector<Value>& args,SourceSpan span) {
+    if (args.size()!=fn.parameters.size() || !closed_scalar_function(fn)) return {};
+    for (usize index=0;index<args.size();++index) if (args[index].type!=fn.parameters[index].type) return {};
+    auto& summary=local_scalar_summaries[fn.id.index()];
+    const auto pointer_size=program.target_layout.pointer_size;
+    const auto bits_value=[&](Type type,const IntegerBits& bits) {
+        Value value;value.type=type;value.range=numeric_type_range(type);
+        const auto kind=builtin(type);
+        const auto width=integer_width(kind,pointer_size);
+        const llvm::APInt repr(width,llvm::ArrayRef<u64>(bits.data(),(width+63)/64));
+        set_exact_integer(value,repr,signed_integer_kind(kind));
+        return value;
+    };
+    const auto pack=[](const llvm::APInt& bits) {
+        IntegerBits result{};
+        for (unsigned index=0;index<bits.getNumWords();++index) result[index]=bits.getRawData()[index];
+        return result;
+    };
+    std::vector<IntegerBits> key;
+    bool exact=true;
+    for (const auto& argument:args) {
+        const auto bits=exact_integer(argument,state.interval(argument),builtin(argument.type),pointer_size);
+        if (!bits) {exact=false;break;}
+        key.push_back(pack(*bits));
+    }
+    // Abandon an imprecise speculative summary, never a proof obligation.
+    // The existing contextual evaluator remains the fallback for every
+    // function or argument state outside the verified fragment.
+    const auto isolated=[&](State input,const std::vector<Value>& values,bool probe)->std::optional<std::vector<Outcome>> {
+        const auto old_steps=steps,old_paths=paths;
+        const auto old_points=record_points;
+        record_points=false;
+        ++scalar_summary_body_evaluations;
+        if (probe) {steps=0;paths=0;++scalar_partition_probe_depth;}
+        struct EndProbe { usize& depth;bool active;~EndProbe(){if (active) --depth;} } end_probe{scalar_partition_probe_depth,probe};
+        try {
+            auto results=invoke(fn,std::move(input),values,0,span);
+            record_points=old_points;
+            if (probe) {steps=old_steps;paths=old_paths;}
+            return results;
+        } catch (const Failure&) {
+            record_points=old_points;steps=old_steps;paths=old_paths;
+            if (stop.stop_requested()) throw;
+            return {};
+        }
+    };
+    // A total, disjoint partition with exact results (or original-argument
+    // identity) is a reusable relation for every incoming value. Candidate
+    // probes are bounded by the existing verifier and only attempted once.
+    if (!summary.partition_attempted && (!exact || summary.exact.size()>=2)) {
+        summary.partition_attempted=true;
+        usize instructions=0;
+        bool small=scalar_contract_domain(builtin(fn.return_type)).has_value();
+        for (const auto& parameter:fn.parameters) small &= scalar_contract_domain(builtin(parameter.type)).has_value();
+        for (const auto& block:fn.blocks) {
+            instructions+=block.instructions.size();
+            const auto& term=block.terminator;
+            if ((term.kind==Term::Kind::Branch || term.kind==Term::Kind::ConditionalBranch) &&
+                term.target.index()<=block.id.index()) small=false;
+            if (term.kind==Term::Kind::ConditionalBranch && term.alternate_target.index()<=block.id.index()) small=false;
+        }
+        if (small && instructions<=128) {
+            State symbolic;symbolic.infer_requirements=false;
+            std::vector<Value> values;
+            for (usize i=0;i<fn.parameters.size();++i) values.push_back(symbolic_parameter(symbolic,fn.parameters[i],i));
+            if (auto results=isolated(std::move(symbolic),values,true)) if (auto contract=project_scalar_contract(fn,values,*results)) {
+                bool precise=true;
+                for (usize i=0;i<contract->cases.size();++i) {
+                    const auto& a=contract->cases[i];
+                    if (!a.result_argument && a.result.low!=a.result.high) precise=false;
+                    for (usize j=0;j<i;++j) {
+                        const auto& b=contract->cases[j];
+                        bool overlaps=true;
+                        for (usize k=0;k<a.arguments.size();++k) if (a.arguments[k].high<b.arguments[k].low || b.arguments[k].high<a.arguments[k].low) {overlaps=false;break;}
+                        if (overlaps) precise=false;
+                    }
+                }
+                if (precise) summary.partition=std::move(*contract);
+            }
+        }
+    }
+    const auto summarized_result=[&](State& path,const ScalarCase& branch) {
+        if (branch.result_argument) return args[*branch.result_argument];
+        const auto kind=builtin(fn.return_type);
+        const auto bits=llvm::APInt(integer_width(kind,pointer_size),static_cast<u64>(branch.result.low),signed_integer_kind(kind));
+        return path.remember(bits_value(fn.return_type,pack(bits)));
+    };
+    if (summary.partition && summary.partition->cases.size()==1) {
+        // Total coverage of a single box is the entire input domain. No
+        // caller constraints change and no full-state copy is needed.
+        budget(span);++scalar_summary_partition_hits;contextual_calls.insert(fn.id.index());
+        auto result=summarized_result(state,summary.partition->cases.front());
+        return single_outcome({std::move(state),std::move(result),false,span});
+    }
+    if (summary.partition && exact) {
+        for (const auto& branch:summary.partition->cases) {
+            bool possible=true;
+            for (usize index=0;index<args.size();++index) {
+                const auto known=state.interval(args[index]);
+                const auto constraint=branch.arguments[index];
+                if (!known.exact() || known.low<constraint.low || known.low>constraint.high) {possible=false;break;}
+            }
+            if (!possible) continue;
+            budget(span);++scalar_summary_partition_hits;contextual_calls.insert(fn.id.index());
+            auto result=summarized_result(state,branch);
+            return single_outcome({std::move(state),std::move(result),false,span});
+        }
+    }
+    if (summary.partition && !exact) {
+        std::vector<Outcome> outcomes;
+        for (const auto& branch:summary.partition->cases) {
+            // Avoid copying the state for an impossible box. Repeated input
+            // symbols are intersected consistently in the actual path.
+            bool possible=true;
+            for (usize index=0;index<args.size();++index) {
+                const auto known=state.interval(args[index]);
+                const auto constraint=branch.arguments[index];
+                if ((known.low_known && known.low>constraint.high) || (known.high_known && known.high<constraint.low)) {possible=false;break;}
+                if (!args[index].symbol && !known.exact()) {possible=false;break;}
+            }
+            if (!possible) continue;
+            auto path=state;
+            for (usize index=0;index<args.size();++index) {
+                const auto known=path.interval(args[index]);const auto constraint=branch.arguments[index];
+                const Interval intersection{known.low_known?std::max(known.low,constraint.low):constraint.low,
+                    known.high_known?std::min(known.high,constraint.high):constraint.high};
+                if (intersection.low>intersection.high) {possible=false;break;}
+                if (builtin(args[index].type)==K::kw_bool && intersection.exact() && !known.exact() &&
+                    !assume(path,args[index],intersection.low!=0,span)) {possible=false;break;}
+                if (args[index].symbol) path.intervals.insert_or_assign(args[index].symbol,intersection);
+            }
+            if (!possible) continue;
+            auto result=summarized_result(path,branch);
+            outcomes.push_back({std::move(path),std::move(result),false,span});
+        }
+        if (!outcomes.empty()) {
+            budget(span);++scalar_summary_partition_hits;contextual_calls.insert(fn.id.index());
+            return outcomes;
+        }
+    }
+    if (!exact) return {};
+    if (auto found=summary.exact.find(key);found!=summary.exact.end()) {
+        budget(span);++scalar_summary_exact_hits;contextual_calls.insert(fn.id.index());
+        auto value=state.remember(bits_value(fn.return_type,found->second));
+        return single_outcome({std::move(state),std::move(value),false,span});
+    }
+    // Execute a new exact input in a compact isolated proof state. No caller
+    // region is reachable and only the checked numeric result is exported.
+    // Consequently no dead callee locals or temporary symbols accumulate in
+    // the caller, even for unique argument combinations.
+    State detached;detached.infer_requirements=false;
+    std::vector<Value> detached_arguments;
+    for (usize i=0;i<key.size();++i) detached_arguments.push_back(detached.remember(bits_value(fn.parameters[i].type,key[i])));
+    auto results=isolated(std::move(detached),detached_arguments,false);
+    if (!results || results->size()!=1 || results->front().terminated || !results->front().state.requirements.empty()) return {};
+    const auto& result=results->front();
+    const auto bits=exact_integer(result.result,result.state.interval(result.result),builtin(fn.return_type),pointer_size);
+    if (!bits || result.result.type!=fn.return_type) return {};
+    const auto packed=pack(*bits);
+    if (summary.exact.size()<256 && scalar_summary_entries<4096) {
+        summary.exact.emplace(std::move(key),packed);++scalar_summary_entries;
+    }
+    auto value=state.remember(bits_value(fn.return_type,packed));
+    return single_outcome({std::move(state),std::move(value),false,span});
+}
+
 std::vector<Outcome> Engine::call(const Function& fn, State state, const std::vector<Value>& args, Id caller, SourceSpan span) {
     // The local semantic body is the executable transition relation for now.
     // Summaries expose its requirements and effects; a future fixed-point
     // summary cache can replace this bounded instantiation, not weaken it.
     try {
+        if (auto reused=reuse_scalar_summary(fn,state,args,span)) return std::move(*reused);
         // The region map already visits unique IDs in order. A set here
         // only adds allocations; the resulting IDs are iterated, never looked up.
         std::vector<Id> live;
@@ -2116,7 +2342,10 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
     Json root{{"version",1},{"trustedPrimitives",std::move(trusted)},{"status",output.cancelled?"cancelled":output.diagnostics.empty()?"proved":"unproved"},
         {"scope","experimental scalar, pointer and ordinary scalar-field record state contracts for retained code; class calls checked in executable contexts; disconnected provider definitions are omitted, not proved; explicit placement is an accessible-storage UB boundary"},
         {"deferredUnreachableProviderBodies",disconnected_providers.size()},
-        {"functions",std::move(summaries)},{"points",std::move(points)}};
+        {"functions",std::move(summaries)},{"points",std::move(points)},
+        {"localScalarSummaries",{{"bodyEvaluations",scalar_summary_body_evaluations},
+            {"exactHits",scalar_summary_exact_hits},{"partitionHits",scalar_summary_partition_hits},
+            {"cachedSpecializations",scalar_summary_entries}}}};
     if (!immutable_storage.empty()) {
         auto storage=Json::array();
         for (const auto& [slot, bytes] : immutable_storage)
