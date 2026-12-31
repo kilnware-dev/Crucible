@@ -800,8 +800,8 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             // source-context verification for these actual call sites.
             for (const auto& owner:program->functions)
                 for (const auto& block:owner.blocks) for (const auto& ins:block.instructions)
-                    if (ins.callee) if (auto* callee=program->find(ins.callee))
-                        callee->source_defer_candidate=false;
+                    if (ins.callee && program->find(ins.callee))
+                        program->functions.at(ins.callee.index()).source_defer_candidate=false;
         }
     }
 
