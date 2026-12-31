@@ -1,0 +1,46 @@
+include <clib>; import <clib>;
+extern "intrinsic" { template<typename value_t> fn abstract_observe_borrowed_value(mut value_t* pointer); }
+extern "C" abstract fn borrow_int(mut i32* source) -> mut i32* {
+    mut i32* observed=borrow_int(source);
+    abstract_observe_borrowed_value<i32>(observed);
+    return observed;
+}
+extern "C" abstract fn observe_bits(usize bits) { observe_bits(bits); }
+class buffer {
+ public:
+    fn buffer() {}
+    fn allocate(mut this) {
+        mut usize* p=(mut usize*)clib::malloc(128 * #sizeof(usize));
+        if (p==nullptr) { clib::abort(); }
+        for (usize i=0; i<128; ++i) { new usize(void) @ (p+i); }
+        p[0]=7;
+        p[63]=9;
+        this.data=p; this.length=128;
+    }
+    fn truncate(mut this, usize target) {
+        while (this.length > target) {
+            this.length = this.length - 1;
+            discard $this.data[this.length];
+        }
+    }
+    fn release(mut this) {
+        @this.truncate(0);
+        clib::free(this.data); this.data=nullptr;
+    }
+    mut usize* data;
+    usize length;
+}
+class outer {
+ public:
+    fn outer() {
+        @this.inner.allocate();
+        usize& survivor=this.inner.data[0];
+        observe_bits((usize)&this.inner.length);
+        @this.inner.truncate(64);
+        if (survivor != 7 || this.inner.data[63] != 9) { i32* bad=nullptr; discard *bad; }
+        @this.inner.release();
+    }
+    buffer inner;
+}
+const outer published;
+fn main(i32 argc, char** argv)->i32 { mut i32 source=7; discard borrow_int(&source); return 0; }

@@ -59,3 +59,15 @@ source = "wrong_element_cannot_retire_suffix.cb"
 basis = "implementation"
 state-proofs = true
 reject = { code = "CAT1010", excludes = ["loop did not converge"] }
+
+[integer_smuggled_backing_no_suffix_proof]
+source = "integer_smuggled_backing_no_suffix_proof.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", line = 23 }
+
+[integer_smuggled_counter_no_suffix_proof]
+source = "integer_smuggled_counter_no_suffix_proof.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", line = 23 }
