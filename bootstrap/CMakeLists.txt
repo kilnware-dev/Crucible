@@ -161,6 +161,19 @@ set_target_properties(Crucible PROPERTIES
     OUTPUT_NAME crucible
 )
 
+# The proof interpreter has bounded logical recursion, but its C++ frames
+# can be substantially larger than the default 1 MiB Windows stack.
+# Reserve headroom for the compiler and its default worker threads only;
+# unused reserved pages are not committed. Runtime proof stack protection
+# still rejects exhausted native headroom instead of assuming a proof.
+if(WIN32)
+    if(MSVC)
+        target_link_options(Crucible PRIVATE "/STACK:8388608")
+    else()
+        target_link_options(Crucible PRIVATE "-Wl,--stack,8388608")
+    endif()
+endif()
+
 function(crucible_configure_target target)
     target_compile_features(${target} PRIVATE cxx_std_23)
     target_include_directories(${target} PRIVATE
