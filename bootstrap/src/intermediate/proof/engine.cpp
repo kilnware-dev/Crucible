@@ -6069,22 +6069,47 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     // cannot become replacement authority through a field.
                     std::set<Id> visited;
                     for (auto ancestor=region.parent;ancestor;) {
-                        if (!visited.insert(ancestor).second) fail(span,"member replacement has cyclic enclosing storage");
+                        if (!visited.insert(ancestor).second || visited.size()>64) fail(span,"member replacement requires a bounded noncyclic enclosing graph");
                         const auto& owner=state.regions.at(ancestor);
                         if (owner.alive!=Liveness::Live || owner.nullness!=Nullness::NonNull || owner.read_only ||
-                            owner.discarded_range || owner.storage_ended || owner.foreign_consumed || state.pending_relinquish.contains(ancestor))
+                            owner.discarded_range || owner.storage_ended || owner.foreign_consumed || owner.native_exposed ||
+                            owner.native_global_publication_blocked || owner.native_opaque || owner.kind==RegionKind::Parameter ||
+                            owner.kind==RegionKind::External || state.pending_relinquish.contains(ancestor))
                             fail(span,"member replacement requires its live writable enclosing lifetime");
                         if (owner.parent) {
                             const auto& upper=state.regions.at(owner.parent);
-                            if (std::none_of(upper.fields.begin(),upper.fields.end(),[&](const auto& member){return member.second==ancestor;}))
-                                fail(span,"member replacement lost an enclosing member identity");
+                            const auto* upper_type=program.find(upper.object_type.class_type);
+                            std::optional<usize> current_slot;
+                            for (const auto& [index,member]:upper.fields) if (member==ancestor) {
+                                if (current_slot) fail(span,"member replacement requires one unique enclosing slot");
+                                current_slot=index;
+                            }
+                            if (!current_slot || !upper_type || !record(upper.object_type) || upper_type->result_type || upper_type->untagged_union ||
+                                *current_slot>=upper_type->fields.size() || upper_type->fields[*current_slot].type!=owner.object_type)
+                                fail(span,"member replacement lost an exact typed enclosing member identity");
                         } else if (owner.backing) {
                             const auto& physical=state.regions.at(owner.backing);
-                            const bool raw=physical.kind==RegionKind::Resource || physical.declared_bytes;
-                            const bool retained=raw?physical.alive==Liveness::Live && physical.object_regions.contains(owner.backing_offset) &&
-                                physical.object_regions.at(owner.backing_offset)==ancestor:physical.occupant==ancestor;
-                            if (!retained || physical.storage_ended || physical.read_only || physical.foreign_consumed || physical.discarded_range)
-                                fail(span,"member replacement requires its actual retained physical backing");
+                            if (physical.storage_ended || physical.read_only || physical.foreign_consumed || physical.discarded_range ||
+                                physical.native_exposed || physical.native_global_publication_blocked || physical.native_opaque ||
+                                state.pending_relinquish.contains(owner.backing))
+                                fail(span,"member replacement requires its actual writable physical backing");
+                            const auto owner_width=size(owner.object_type),owner_alignment=native_alignment(owner.object_type);
+                            if (!owner_width || !owner_alignment || *owner_alignment<=0)
+                                fail(span,"member replacement requires the complete enclosing native layout");
+                            if (physical.kind==RegionKind::Resource || physical.declared_bytes || physical.object_regions.contains(owner.backing_offset)) {
+                                const auto object=physical.object_regions.find(owner.backing_offset);
+                                const auto layout=physical.objects.find(owner.backing_offset);
+                                const auto finish=add(owner.backing_offset,*owner_width);
+                                const auto alignment=proved_alignment(state,physical);
+                                if (physical.alive!=Liveness::Live || physical.nullness!=Nullness::NonNull || object==physical.object_regions.end() ||
+                                    object->second!=ancestor || layout==physical.objects.end() || layout->second!=owner.object_type ||
+                                    owner.backing_offset<0 || !finish || !proven_extent_at_least(state,physical,*finish) || !alignment ||
+                                    *alignment<*owner_alignment || owner.backing_offset%*owner_alignment!=0)
+                                    fail(span,"member replacement requires the actual live in-bounds aligned typed allocation object");
+                            } else if (physical.occupant!=ancestor || physical.object_type!=owner.object_type || physical.alive!=Liveness::Dead ||
+                                physical.nullness!=Nullness::NonNull || owner.backing_offset!=0 || !physical.extent.exact() ||
+                                physical.extent.low!=*owner_width || !physical.alignment || *physical.alignment<*owner_alignment)
+                                fail(span,"member replacement requires its exact retained complete-object storage");
                         }
                         ancestor=owner.parent;
                     }
