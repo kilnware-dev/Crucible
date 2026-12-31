@@ -171,6 +171,10 @@ struct State {
     // Function parameters owned by the top-level symbolic invocation. Its
     // callers may instantiate the resulting requirements; closed roots may not.
     bool infer_requirements{true};
+    // During one speculative inductive iteration, only stable incoming
+    // parameter values may bound a newly inferred *read-only* byte range.
+    // Other numeric/lifetime inference stays disabled in the widened state.
+    std::set<Id> loop_read_bounds;
 
     Id fresh() { return next_id++; }
     Value remember(Value v) {
@@ -186,6 +190,31 @@ struct State {
     Interval interval(const Value& v) const {
         if (v.symbol) if (auto at = intervals.find(v.symbol); at != intervals.end()) return at->second;
         return v.range;
+    }
+    // Compose directed mathematical inequalities without enumerating values.
+    // A strict proof must contain a strict edge. Bound the graph traversal;
+    // failure to find a path is never a proof of its negation.
+    bool proves_order(Id lower,Id upper,bool strict) const {
+        if (!lower || !upper) return false;
+        if (lower==upper) return !strict;
+        if (strict_less.contains({lower,upper}) || (!strict && less_equal.contains({lower,upper}))) return true;
+        std::vector<std::pair<Id,bool>> pending{{lower,false}};
+        std::set<std::pair<Id,bool>> visited;
+        for (usize index=0;index<pending.size() && visited.size()<4096;++index) {
+            const auto [node,has_strict]=pending[index];
+            if (!visited.emplace(node,has_strict).second) continue;
+            const auto follow=[&](const auto& edges,bool edge_strict) {
+                for (auto it=edges.lower_bound({node,Id{0}});it!=edges.end() && it->first==node;++it) {
+                    const bool ordered=has_strict || edge_strict;
+                    if (it->second==upper && (!strict || ordered)) return true;
+                    if (!visited.contains({it->second,ordered}) && pending.size()<8192)
+                        pending.emplace_back(it->second,ordered);
+                }
+                return false;
+            };
+            if (follow(strict_less,true) || follow(less_equal,false)) return true;
+        }
+        return false;
     }
     void require(std::string text, SourceSpan span = {}) {
         if (span.file && std::none_of(requirement_origins.begin(),requirement_origins.end(),[&](const RequirementOrigin& origin) {

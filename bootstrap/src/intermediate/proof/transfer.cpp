@@ -105,11 +105,15 @@ std::optional<bool> Engine::compare(const State& state, K op, const Value& a, co
         return op == K::punc_equalequal ? *equal : !*equal;
     }
     const auto x = state.interval(a), y = state.interval(b);
-    if (a.symbol && b.symbol && state.less_equal.contains({a.symbol,b.symbol})) {
+    if (a.symbol && a.symbol==b.symbol && integer_width(builtin(a.type),program.target_layout.pointer_size)) {
+        if (op==K::punc_equalequal || op==K::punc_lchevron_equal || op==K::punc_rchevron_equal) return true;
+        if (op==K::punc_exclamationequal || op==K::punc_lchevron || op==K::punc_rchevron) return false;
+    }
+    if (a.symbol && b.symbol && state.proves_order(a.symbol,b.symbol,false)) {
         if (op==K::punc_lchevron_equal) return true;
         if (op==K::punc_rchevron) return false;
     }
-    if (a.symbol && b.symbol && state.strict_less.contains({a.symbol,b.symbol})) {
+    if (a.symbol && b.symbol && state.proves_order(a.symbol,b.symbol,true)) {
         if (op == K::punc_lchevron || op == K::punc_lchevron_equal || op == K::punc_exclamationequal) return true;
         if (op == K::punc_rchevron || op == K::punc_rchevron_equal || op == K::punc_equalequal) return false;
     }
@@ -184,6 +188,10 @@ bool Engine::assume(State& state, const Value& condition, bool truth, SourceSpan
             if (op == K::punc_rchevron) state.strict_less.emplace(b.symbol,a.symbol);
             if (op == K::punc_lchevron_equal) state.less_equal.emplace(a.symbol,b.symbol);
             if (op == K::punc_rchevron_equal) state.less_equal.emplace(b.symbol,a.symbol);
+            if (op == K::punc_equalequal) {
+                state.less_equal.emplace(a.symbol,b.symbol);
+                state.less_equal.emplace(b.symbol,a.symbol);
+            }
         }
         const auto ak=builtin(a.type),bk=builtin(b.type);
         const auto pointer_size=program.target_layout.pointer_size;
@@ -212,6 +220,27 @@ bool Engine::assume(State& state, const Value& condition, bool truth, SourceSpan
                 state.assumptions.push_back("wide integer #"+std::to_string(a.symbol)+" refined by comparison");
                 return true;
             }
+            // Both bounds can be symbolic. An order comparison still
+            // narrows the endpoints of both mathematical ranges.
+            if (a.symbol && b.symbol && !x.exact() && !y.exact()) {
+                if (op==K::punc_rchevron || op==K::punc_rchevron_equal) {std::swap(a,b);std::swap(x,y);op=reverse(op);}
+                bool refined=false;
+                if (op==K::punc_lchevron || op==K::punc_lchevron_equal) {
+                    const auto delta=math_integer(op==K::punc_lchevron?1:0);
+                    x.high=math_min(x.high,y.high-delta);
+                    y.low=math_max(y.low,x.low+delta);
+                    refined=true;
+                } else if (op==K::punc_equalequal) {
+                    x.low=y.low=math_max(x.low,y.low);
+                    x.high=y.high=math_min(x.high,y.high);
+                    refined=true;
+                }
+                if (refined) {
+                    if (x.low.sgt(x.high) || y.low.sgt(y.high)) return false;
+                    set_math_range(state.symbols.at(a.symbol),x);state.intervals[a.symbol]=project_math(x);
+                    set_math_range(state.symbols.at(b.symbol),y);state.intervals[b.symbol]=project_math(y);
+                }
+            }
             state.assumptions.push_back("wide comparison at byte "+std::to_string(span.offset)+(truth?" is true":" is false"));
             return true;
         }
@@ -237,6 +266,28 @@ bool Engine::assume(State& state, const Value& condition, bool truth, SourceSpan
             state.intervals[a.symbol] = x;
             state.assumptions.push_back("value #" + std::to_string(a.symbol) + " refined to " + describe(state,a));
             return true;
+        }
+        if (a.symbol && b.symbol && !x.exact() && !y.exact()) {
+            if (op==K::punc_rchevron || op==K::punc_rchevron_equal) {std::swap(a,b);std::swap(x,y);op=reverse(op);}
+            const auto upper=[](Interval& target,i64 value) {target.high=target.high_known?std::min(target.high,value):value;target.high_known=true;};
+            const auto lower=[](Interval& target,i64 value) {target.low=target.low_known?std::max(target.low,value):value;target.low_known=true;};
+            bool refined=false;
+            if (op==K::punc_lchevron || op==K::punc_lchevron_equal) {
+                const bool strict=op==K::punc_lchevron;
+                if (y.high_known) {if (strict && y.high==minimum) return false;upper(x,y.high-(strict?1:0));}
+                if (x.low_known) {if (strict && x.low==maximum) return false;lower(y,x.low+(strict?1:0));}
+                refined=true;
+            } else if (op==K::punc_equalequal) {
+                if (x.low_known) lower(y,x.low);
+                if (y.low_known) lower(x,y.low);
+                if (x.high_known) upper(y,x.high);
+                if (y.high_known) upper(x,y.high);
+                refined=true;
+            }
+            if (refined) {
+                if ((x.bounded() && x.low>x.high) || (y.bounded() && y.low>y.high)) return false;
+                state.intervals[a.symbol]=x;state.intervals[b.symbol]=y;
+            }
         }
     }
     state.assumptions.push_back("comparison at byte " + std::to_string(span.offset) +
@@ -442,8 +493,8 @@ Value Engine::binary(State& state, const I& ins, const Value& a, const Value& b)
         }
         if (result) {
             if (!signed_integer && ins.operation==K::punc_minus && a.symbol && b.symbol) {
-                if (state.strict_less.contains({b.symbol,a.symbol})) result->low=math_max(result->low,one);
-                else if (state.less_equal.contains({b.symbol,a.symbol})) result->low=math_max(result->low,zero);
+                if (state.proves_order(b.symbol,a.symbol,true)) result->low=math_max(result->low,one);
+                else if (state.proves_order(b.symbol,a.symbol,false)) result->low=math_max(result->low,zero);
             }
             if (!signed_integer && ins.operation==K::punc_plus && guarded_unsigned_sum(state,a,b,ak,pointer_size,domain))
                 result->high=math_min(result->high,domain.high);
@@ -619,17 +670,22 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
     auto width = size(ins.operand_type);
     // Preserve a symbolic byte index rather than requiring enumeration of
     // runtime values. The recorded strict comparison proves its bound.
-    if (width && *width == 1 && index.symbol && !range.exact() && range.low_known && range.low >= 0 &&
+    if (width && *width == 1 && index.symbol && (!range.exact() || !state.loop_read_bounds.empty()) && range.low_known && range.low >= 0 &&
         pointer.address.kind == AddressKind::Region && pointer.address.offset.exact() &&
         pointer.address.offset.low == 0 && !pointer.address.offset_symbol && !pointer.address.sum_member) {
         const auto& region = state.regions.at(pointer.address.region);
-        if (region.kind == RegionKind::Parameter && !region.declared_bytes && state.infer_requirements && region.parameter) {
+        if (!range.exact() && region.kind == RegionKind::Parameter && !region.declared_bytes && state.infer_requirements && region.parameter) {
             state.require(describe_region(state,pointer.address.region) + " requires live storage at symbolic byte offset #" + std::to_string(index.symbol),ins.span);
             auto value=pointer; value.type=ins.type; value.address.offset=range; value.address.offset_symbol=index.symbol;
             return state.remember(value);
         }
         Address indexed=pointer.address;indexed.offset=range;indexed.offset_symbol=index.symbol;
-        if (region.declared_bytes && region.alive == Liveness::Live && covered(state,region,indexed,1)) {
+        if (inferred_loop_read_bound(state,region,indexed,1)) {
+            auto value=pointer;value.type=ins.type;value.address=indexed;
+            return state.remember(std::move(value));
+        }
+        if (!range.exact() && (region.declared_bytes || region.extent_symbol) && region.scalar_lifetimes.empty() &&
+            region.alive == Liveness::Live && covered(state,region,indexed,1)) {
             auto value = pointer; value.type = ins.type; value.address.offset = range;
             value.address.offset_symbol = index.symbol;
             return state.remember(value);

@@ -441,7 +441,11 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
             // Private/source function inference may ask its caller for a
             // real typed lifetime. This is not an exported unconditional
             // guarantee, and each concrete call still replays the body.
-            if (!state.infer_requirements || !region.parameter || !same_object_type(region.object_type,type))
+            const bool established_loop_input=!state.loop_read_bounds.empty() && !write &&
+                region.parameter_typed_lifetime && region.alive==Liveness::Live && region.nullness==Nullness::NonNull &&
+                std::all_of(region.possible_releases.begin(),region.possible_releases.end(),[&](Id killed){
+                    return state.disjoint.contains(pair(pointer.address.region,killed));});
+            if ((!state.infer_requirements && !established_loop_input) || !region.parameter || !same_object_type(region.object_type,type))
                 fail(span,"cannot prove that the argument refers to a live '"+name+"' object");
             for (auto killed:region.possible_releases) if (!state.disjoint.contains(pair(pointer.address.region,killed))) {
                 state.require("distinct allocation identities: "+describe_region(state,killed)+" and "+describe_region(state,pointer.address.region),span);
@@ -472,9 +476,10 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
     auto& region = state.regions.at(pointer.address.region);
     const auto offset = pointer.address.offset;
     const auto end = offset.bounded() ? add(offset.high, *width) : std::optional<i64>{};
+    const auto loop_bound=!write?inferred_loop_read_bound(state,region,pointer.address,*width):std::optional<Id>{};
     const bool infer_symbolic = region.kind==RegionKind::Parameter && !region.declared_bytes &&
         state.infer_requirements && pointer.address.offset_symbol && *width==1 && offset.low_known && offset.low>=0;
-    if ((!offset.bounded() || offset.low < 0 || !end) && !infer_symbolic && !covered(state,region,pointer.address,*width))
+    if ((!offset.bounded() || offset.low < 0 || !end) && !infer_symbolic && !loop_bound && !covered(state,region,pointer.address,*width))
         fail(span, "memory access range is not proven to be in bounds");
     if (region.alive == Liveness::Dead || region.discarded_range) {
         try { fail(span, "memory access uses an invalidated lifetime: " + describe_region(state, pointer.address.region)); }
@@ -487,9 +492,25 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
     if (region.nullness == Nullness::Null && region.kind == RegionKind::Parameter)
         fail(span, "memory access on a path proven to contain a null pointer with no live region");
     if (region.kind == RegionKind::Parameter && !region.declared_bytes) {
+        if (loop_bound) {
+            // This is a quantified incoming-state obligation, not a
+            // fabricated allocation. Concrete call contexts have no
+            // inference flag and must establish the same read normally.
+            state.require(describe_region(state,pointer.address.region)+" requires live readable initialized bytes [0, symbol #"+
+                std::to_string(*loop_bound)+")",span);
+            region.alive=Liveness::Live;region.nullness=Nullness::NonNull;
+            return;
+        }
         if (write && region.read_only) fail(span,"write requires writable storage");
         if (region.parent && (!end || offset.low<0 || !region.extent.low_known || *end>region.extent.low))
             fail(span,"access exceeds the designated parameter member");
+        if (!state.infer_requirements && !state.loop_read_bounds.empty() && !write && region.parent &&
+            region.parameter && region.alive==Liveness::Live && region.nullness==Nullness::NonNull && region.readable &&
+            offset.exact() && !pointer.address.offset_symbol && region.cells.contains(offset.low) &&
+            same_object_type(region.cells.at(offset.low).type,type) &&
+            std::all_of(region.possible_releases.begin(),region.possible_releases.end(),[&](Id killed){
+                return state.disjoint.contains(pair(pointer.address.region,killed));}))
+            return;
         if (!state.infer_requirements || !region.parameter || (!end && !infer_symbolic)) fail(span, "caller has not established a live region");
         for (const auto killed : region.possible_releases) {
             if (state.disjoint.contains(pair(killed, pointer.address.region))) continue;

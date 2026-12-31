@@ -903,6 +903,7 @@ const Engine::LinearSummary* Engine::linear_summary(const Function& fn) {
             break;
         case I::Kind::Store:
             if (!scalar(ins.type) || ins.arguments.size()!=2 || ins.result) return nullptr;
+            plan.writes_external=true;
             break;
         case I::Kind::FieldAddress: {
             const auto* cls=program.find(ins.operand_type.class_type);
@@ -982,10 +983,11 @@ std::vector<Outcome> Engine::call(const Function& fn, State state, const std::ve
     }
 }
 
-// Prove a finite, single-entry scalar loop by induction when explicit
-// exploration is exhausted. This is not a general loop interpreter: there
-// are no aliases created in the loop, placement/resource operations, nested
-// control flow, or foreign calls with memory effects in this initial domain.
+// Prove a finite, single-entry loop by induction when explicit exploration
+// is exhausted. Carried cells are still integers; read-only accesses to
+// external storage use the ordinary lifetime, extent and initialization
+// checks on the widened iteration. No external writes, lifetime changes,
+// nested control flow or foreign memory effects are summarized.
 // Ordinary native code is untouched, including every scalar foreign call.
 bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,Function::BasicBlock::ID& block_id) {
     using Block=Function::BasicBlock::ID;
@@ -1061,7 +1063,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
     // A modeled cell must be a complete frame-owned scalar allocation,
     // with an initialized value and no overlays or pending responsibility.
     const auto local_cell=[&](intermediate::Value::ID address,Type type)->std::optional<Id> {
-        if (!address || !local_allocations.contains(address.index()) || !integer(type)) return {};
+        if (!address || !local_allocations.contains(address.index()) || !scalar(type)) return {};
         const auto* allocation=local_allocations.at(address.index());
         if (allocation->boolean || !same_object_type(allocation->operand_type,type)) return {};
         auto at=frame.values.find(address.index());
@@ -1087,40 +1089,48 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
             for (auto arg:ins.arguments)
                 if (!arg || (loop_defs.contains(arg.index()) && !seen.contains(arg.index()))) return false;
             switch (ins.kind) {
-            case I::Kind::Integer:case I::Kind::Boolean:case I::Kind::ZeroInitialize:
-                if (!integer(ins.type)) return false;
+            case I::Kind::Integer:case I::Kind::Boolean:case I::Kind::ZeroInitialize:case I::Kind::NullPointer:
+                if (!scalar(ins.type)) return false;
                 break;
             case I::Kind::Conversion:case I::Kind::Binary:
-                if (!integer(ins.type) || !integer(ins.operand_type)) return false;
+                if (!scalar(ins.type) || !scalar(ins.operand_type)) return false;
+                break;
+            case I::Kind::FieldAddress:case I::Kind::PointerOffset:
+                if (!ins.type.pointer_depth) return false;
                 break;
             case I::Kind::Allocate:
-                if (is_header || !ins.result || ins.boolean || !integer(ins.operand_type)) return false;
+                if (is_header || !ins.result || ins.boolean || !scalar(ins.operand_type)) return false;
                 break;
             case I::Kind::Load:case I::Kind::Store: {
                 const bool write=ins.kind==I::Kind::Store;
-                if ((is_header && write) || !integer(ins.type) || ins.arguments.size()!=(write?2:1)) return false;
+                if ((is_header && write) || !scalar(ins.type) || ins.arguments.size()!=(write?2:1)) return false;
                 const auto address=ins.arguments.front();
                 if (temporaries.contains(address.index())) {
                     if (is_header || !same_object_type(local_allocations.at(address.index())->operand_type,ins.type)) return false;
-                } else {
+                } else if (write) {
+                    // Only direct, complete, frame-owned integer cells may
+                    // change across the induction step. An indirect store
+                    // could alias any cell or alter an external region.
                     auto id=local_cell(address,ins.type);
-                    if (!id) return false;
-                    if (write) {
-                        auto [at,inserted]=carried.try_emplace(*id,Carried{ins.type,
-                            mathematical_range(state,state.regions.at(*id).cells.at(0).value,builtin(ins.type),pointer_size),{}});
-                        at->second.stores.push_back(&ins);
-                    }
+                    if (!id || !integer(ins.type)) return false;
+                    auto [at,inserted]=carried.try_emplace(*id,Carried{ins.type,
+                        mathematical_range(state,state.regions.at(*id).cells.at(0).value,builtin(ins.type),pointer_size),{}});
+                    at->second.stores.push_back(&ins);
                 }
+                // Loads from nonlocal addresses are checked, not assumed,
+                // when the actual widened block is interpreted below.
                 break;
             }
             case I::Kind::Call: {
                 const auto primitive=primitives.find(ins.callee.index());
                 const auto* callee=program.find(ins.callee);
-                if (!callee || (builtin(ins.type)!=K::kw_void && !integer(ins.type))) return false;
+                if (!callee || (builtin(ins.type)!=K::kw_void && !scalar(ins.type))) return false;
                 const bool closed=closed_scalar_function(*callee);
+                const auto* linear=linear_summary(*callee);
+                const bool read_only=linear && !linear->writes_external;
                 const bool trusted=primitive!=primitives.end() && primitive->second.kind==Primitive::Kind::Scalar;
-                if (!closed && (is_header || !trusted)) return false;
-                for (const auto& p:callee->parameters) if (!integer(p.type)) return false;
+                if (!closed && !read_only && (is_header || !trusted)) return false;
+                for (const auto& p:callee->parameters) if (!scalar(p.type)) return false;
                 break;
             }
             default:return false;
@@ -1139,6 +1149,17 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
         State induction=state;
         Frame iteration=frame;
         induction.infer_requirements=false;
+        induction.loop_read_bounds.clear();
+        if (state.infer_requirements) {
+            const auto stable=[&](const Value& value) {
+                if (value.symbol && integer(value.type) && state.interval(value).low_known && state.interval(value).low>=0)
+                    induction.loop_read_bounds.insert(value.symbol);
+            };
+            for (const auto& [symbol,parameter]:state.parameter_symbols)
+                if (auto found=state.symbols.find(symbol);found!=state.symbols.end()) stable(found->second);
+            for (const auto& [id,region]:state.regions) if (region.kind==RegionKind::Parameter && region.alive==Liveness::Live)
+                for (const auto& [offset,cell]:region.cells) stable(cell.value);
+        }
         std::map<Id,Value> entry_values;
         for (const auto& [id,cell]:carried) {
             Value value;value.type=cell.type;
@@ -1156,7 +1177,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                     if (a.kind!=AddressKind::Region || a.sum_member || a.offset_symbol || !a.offset.exact() || a.offset.low!=0) return false;
                     auto& r=current.regions.at(a.region);
                     if (r.kind!=RegionKind::Stack || r.owner_frame!=frame.id || r.storage_frame!=frame.id ||
-                        r.alive!=Liveness::Live || !integer(r.object_type) || r.parent || r.backing || r.placement_object ||
+                        r.alive!=Liveness::Live || !scalar(r.object_type) || r.parent || r.backing || r.placement_object ||
                         r.declared_bytes || r.discarded_range || r.occupant || !r.objects.empty() || !r.object_regions.empty() ||
                         current.pending_relinquish.contains(a.region)) return false;
                     r.storage_ended=true;
@@ -1169,10 +1190,11 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                     std::vector<Value> args;
                     for (auto arg:ins.arguments) {
                         auto value=lookup(values,arg);
-                        if (!integer(value.type)) return false;
+                        if (!scalar(value.type)) return false;
                         args.push_back(std::move(value));
                     }
-                    auto outcomes=closed_scalar_function(*callee)
+                    const auto* linear=linear_summary(*callee);
+                    auto outcomes=(closed_scalar_function(*callee) || (linear && !linear->writes_external))
                         ? call(*callee,std::move(current),args,frame.id,ins.span)
                         : primitive_call(*callee,std::move(current),args,frame.id,ins.span);
                     if (outcomes.size()!=1 || outcomes.front().terminated) return false;
@@ -1235,7 +1257,13 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
             }
             if (!progresses) return false;
             exiting.infer_requirements=state.infer_requirements;
-            exiting.effects.push_back("verified inductive scalar loop with a strictly progressing finite integer bound");
+            exiting.loop_read_bounds.clear();
+            // The quantified read obligation is part of the function's
+            // inferred entry contract even though the body snapshot itself
+            // is intentionally discarded when we produce the loop exit.
+            for (const auto& requirement:induction.requirement_origins)
+                exiting.require(requirement.message,requirement.span);
+            exiting.effects.push_back("verified inductive loop with a strictly progressing finite integer bound and checked read-only memory access");
             // Discard speculative body facts; the continuing state is the
             // widened header filtered by its actual exit condition.
             for (auto value:body_defs) exit_frame.values.erase(value);
