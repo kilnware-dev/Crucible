@@ -416,8 +416,15 @@ core::Result<Value::ID> ast_lowerer::lower_call_expression(FunctionBuild& build,
     std::vector<Value::ID> arguments(call.arguments.size());
     std::vector<Type> argument_types(call.arguments.size());
     const auto initializer_list_kind = context.expressions.kind<frontend::ast::expr::InitializerList>();
+    // Selection may inspect a value, but binding a selected reference
+    // must not emit a speculative ordinary read of its storage. In
+    // particular an atomic load on a shared scalar cannot be preceded by
+    // a non-atomic load just because overload resolution needed its type.
     const bool replay_arguments = std::any_of(call.arguments.begin(), call.arguments.end(), [&](auto argument) {
-        return argument.kind == initializer_list_kind;
+        if (argument.kind == reference_kind || argument.kind == initializer_list_kind) return true;
+        if (argument.kind == unary_kind)
+            return context.expressions.get<frontend::ast::expr::Unary>(argument).operation == frontend::Token::Kind::punc_star;
+        return false;
     });
     std::optional<FunctionBuild> selection_probe;
     std::vector<Type> probe_failures, probe_results;
@@ -433,7 +440,7 @@ core::Result<Value::ID> ast_lowerer::lower_call_expression(FunctionBuild& build,
         }
     }
     auto& selection_build = selection_probe ? *selection_probe : build;
-    const auto gather_argument = [&](FunctionBuild& build, usize index) -> core::Result<void> {
+    const auto gather_argument = [&](FunctionBuild& build, usize index,bool bind_designation=false) -> core::Result<void> {
         arguments[index] = {};
         temporary_flags[index] = {};
         argument_types[index] = {};
@@ -464,6 +471,16 @@ core::Result<Value::ID> ast_lowerer::lower_call_expression(FunctionBuild& build,
         designations[index] = *info;
         if ((info->consuming || info->marked) && info->location.address) {
             argument_types[index] = info->location.type;
+            return {};
+        }
+        if (bind_designation && !info->consuming && !info->marked) {
+            if (!info->location.address) {
+                auto location=lower_lvalue(build,argument);
+                if (!location) return std::unexpected(location.error());
+                info->location=*location;
+            }
+            designations[index]=*info;
+            argument_types[index]=info->location.type;
             return {};
         }
         if (frontend::ast::is_meta_numeric(context, argument)) {
@@ -574,11 +591,11 @@ core::Result<Value::ID> ast_lowerer::lower_call_expression(FunctionBuild& build,
             "abstract variadic binding requires exactly its explicitly modeled arguments"});
     const TypeSubstitution substitution{selected.arguments, selected_template_parameters, {}, selected.mutabilities};
     for (usize index = 0; index < call.arguments.size(); ++index) {
-        if (replay_arguments) {
-            auto gathered = gather_argument(build, index);
-            if (!gathered) return std::unexpected(gathered.error());
-        }
         if (selected_function.c_variadic && index >= selected_parameters.types.size()) {
+            if (replay_arguments) {
+                auto gathered = gather_argument(build, index);
+                if (!gathered) return std::unexpected(gathered.error());
+            }
             const auto target = c_variadic_argument_type(argument_types[index], true);
             if (!target || designations[index].marked || designations[index].consuming)
                 return std::unexpected(core::Error{core::ErrorCode::SemanticError, call.arguments[index].span,
@@ -611,6 +628,14 @@ core::Result<Value::ID> ast_lowerer::lower_call_expression(FunctionBuild& build,
         }();
         if (!parameter_type) {
             return std::unexpected(parameter_type.error());
+        }
+        if (replay_arguments) {
+            const auto arg=call.arguments[index];
+            const bool simple_designation=arg.kind==reference_kind || (arg.kind==unary_kind &&
+                context.expressions.get<frontend::ast::expr::Unary>(arg).operation==frontend::Token::Kind::punc_star);
+            auto gathered=gather_argument(build,index,parameter_type->reference_access==1 &&
+                simple_designation && static_cast<bool>(designations[index].location.address));
+            if (!gathered) return std::unexpected(gathered.error());
         }
 
         if (!parameter_type->reference_access && temporary_flags[index] && arguments[index] &&
