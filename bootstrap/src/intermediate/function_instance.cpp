@@ -6,6 +6,7 @@
 #include "frontend/ast/expr/member_access.hpp"
 
 #include <utility>
+#include <set>
 
 namespace intermediate {
 
@@ -23,9 +24,11 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
 
     const frontend::ast::decl::Function::ID declaration_id{static_cast<u32>(queued.key.declaration.index.index() + 1)};
     const frontend::ast::decl::Function& declaration = function(declaration_id);
-    if (declaration.abstract_contract)
+    const bool analysis_body = !declaration.external || declaration.abstract_contract;
+    if (declaration.abstract_contract && (!declaration.external || !program.state_proofs || declaration.c_variadic ||
+        declaration.has_receiver || declaration.infer_results || declaration.infer_failures || !declaration.failure_types.empty()))
         return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, declaration.span,
-            "abstract foreign contract requires verifier-only lowering"});
+            "abstract foreign contract requires a fixed native signature and proof-enabled lowering"});
     if (declaration.execution_phase == frontend::Token::Kind::kw_meta)
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, declaration.span, "meta function has no runtime callable instance"});
     if (declaration.deleted) return std::unexpected(core::Error{core::ErrorCode::SemanticError, declaration.span, "selected function is deleted"});
@@ -64,6 +67,7 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
     build.function.span = declaration.span;
     build.function.exported = declaration.exported;
     build.function.external = declaration.external;
+    build.function.abstract_contract = declaration.abstract_contract;
     build.function.meta_inline = declaration.meta_inline;
     build.function.inline_imported = declaration.inline_imported;
     build.function.function_abi = declaration.function_abi;
@@ -93,7 +97,7 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
         build.readonly_receiver = !it->second;
         build.function.readonly_receiver = build.readonly_receiver;
     }
-    if (!declaration.external) {
+    if (analysis_body) {
         build.function.blocks.push_back(Function::BasicBlock{.id = Function::BasicBlock::ID{1}});
         build.current_block = Function::BasicBlock::ID{1};
         build.scopes.emplace_back();
@@ -121,6 +125,13 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
         TypeSubstitution{build.template_arguments, build.template_parameters, declaration.owner_class, build.mutabilities}, declaration.span, failure_probe);
     if (!transport) return std::unexpected(transport.error());
     build.function.return_type = *transport;
+    const auto abstract_scalar = [&](Type type) {
+        return !type.pointer_depth && !type.reference_access &&
+            (is_integer_type(type) || builtin_kind(type) == frontend::Token::Kind::kw_bool);
+    };
+    if (declaration.abstract_contract && !is_void_type(*transport) && !abstract_scalar(*transport))
+        return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, declaration.span,
+            "abstract foreign contract currently supports scalar values only"});
     if (declaration.c_variadic && !is_void_type(*result_type) && !c_variadic_argument_type(*result_type, false))
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, declaration.span,
             "unsupported fixed C variadic result type"});
@@ -161,7 +172,7 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
         const IdentifierTable::Symbol receiver_name = sources.identifier_table().intern("this");
         build.function.parameters.push_back({receiver_type, receiver_name, declaration.span});
 
-        if (!declaration.external) {
+        if (analysis_body) {
             const Value::ID receiver = make_value(build, receiver_type, declaration.span);
             Function::Instruction parameter{};
             parameter.kind = Function::Instruction::Kind::Parameter;
@@ -201,6 +212,9 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
             return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, declaration.span,
                 "array parameter adjustment is not yet lowered"});
         }
+        if (declaration.abstract_contract && !abstract_scalar(*parameter_type))
+            return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, declaration.span,
+                "abstract foreign contract currently supports scalar values only"});
         if (is_void_type(*parameter_type))
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, declaration.span, "parameter cannot have void type"});
         if (declaration.c_variadic && !c_variadic_argument_type(*parameter_type, false))
@@ -216,7 +230,7 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
             build.parameter_packs.at(source_name).push_back(parameter_name);
         }
         build.function.parameters.push_back({*parameter_type, parameter_name, declaration.span});
-        if (!declaration.external) {
+        if (analysis_body) {
             const Value::ID value = make_value(build, *parameter_type, declaration.span);
             Function::Instruction instruction{};
             instruction.kind = Function::Instruction::Kind::Parameter;
@@ -250,7 +264,7 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
         }
     }
 
-    if (declaration.external) {
+    if (declaration.external && !declaration.abstract_contract) {
         if (declaration.function_abi == core::intrinsic_binding) {
             const auto operation = core::find_intrinsic(sources.identifier_table().find(declaration.name));
             const auto result = build.function.return_type;
@@ -400,6 +414,76 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
         } else exit_block.terminator.kind = Function::BasicBlock::Terminator::Kind::Unreachable;
     }
 
+
+    if (declaration.abstract_contract) {
+        using I = Function::Instruction;
+        using Term = Function::BasicBlock::Terminator;
+        const auto unsupported_model = [&](SourceSpan span) {
+            return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, span,
+                "abstract foreign contract operation is outside the initial scalar proof model"});
+        };
+        // A nonterminating model must never erase the actual native return
+        // path. Until abstract loop summaries exist, require a finite CFG.
+        std::vector<usize> incoming(build.function.blocks.size());
+        for (const auto& block : build.function.blocks) {
+            const auto& term = block.terminator;
+            const auto count_edge = [&](Function::BasicBlock::ID target) -> bool {
+                if (!target || target.index() >= incoming.size()) return false;
+                ++incoming[target.index()];
+                return true;
+            };
+            if ((term.kind == Term::Kind::Branch || term.kind == Term::Kind::ConditionalBranch) && !count_edge(term.target))
+                return unsupported_model(term.span);
+            if (term.kind == Term::Kind::ConditionalBranch && !count_edge(term.alternate_target))
+                return unsupported_model(term.span);
+        }
+        std::vector<usize> ready;
+        for (usize index = 0; index < incoming.size(); ++index) if (!incoming[index]) ready.push_back(index);
+        for (usize index = 0; index < ready.size(); ++index) {
+            const auto& term = build.function.blocks.at(ready[index]).terminator;
+            const auto remove_edge = [&](Function::BasicBlock::ID target) {
+                if (!--incoming[target.index()]) ready.push_back(target.index());
+            };
+            if (term.kind == Term::Kind::Branch || term.kind == Term::Kind::ConditionalBranch) remove_edge(term.target);
+            if (term.kind == Term::Kind::ConditionalBranch) remove_edge(term.alternate_target);
+        }
+        if (ready.size() != incoming.size())
+            return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, declaration.span,
+                "abstract contract currently requires finite acyclic control flow"});
+        std::set<usize> locals;
+        for (const auto& block : build.function.blocks) for (const auto& ins : block.instructions)
+            if (ins.kind == I::Kind::Allocate) {
+                if (ins.boolean || !ins.result || !abstract_scalar(ins.operand_type) || ins.type.pointer_depth != 1)
+                    return unsupported_model(ins.span);
+                locals.insert(ins.result.index());
+            }
+        if (!build.function.lifetime_transitions.empty()) return unsupported_model(declaration.span);
+        for (const auto& event : build.function.lifetime_ends)
+            if (!event.address || !locals.contains(event.address.index()) ||
+                (event.kind != Function::LifetimeEnd::Kind::Scope && event.kind != Function::LifetimeEnd::Kind::ConditionalScope))
+                return unsupported_model(event.span);
+        for (const auto& block : build.function.blocks) {
+            if (block.terminator.kind == Term::Kind::Terminate) return unsupported_model(block.terminator.span);
+            for (const auto& ins : block.instructions) switch (ins.kind) {
+            case I::Kind::Integer: case I::Kind::Boolean: case I::Kind::Parameter: case I::Kind::ZeroInitialize:
+            case I::Kind::SizeOf: case I::Kind::AlignOf:
+                if (!abstract_scalar(ins.type)) return unsupported_model(ins.span);
+                break;
+            case I::Kind::Load: case I::Kind::Store:
+                if (!abstract_scalar(ins.type) || ins.arguments.empty() || !locals.contains(ins.arguments.front().index()))
+                    return unsupported_model(ins.span);
+                break;
+            case I::Kind::Binary: case I::Kind::Conversion:
+                if (!abstract_scalar(ins.type) || !abstract_scalar(ins.operand_type)) return unsupported_model(ins.span);
+                break;
+            case I::Kind::Allocate: break;
+            case I::Kind::Call:
+                if (ins.callee != function_id) return unsupported_model(ins.span);
+                break;
+            default: return unsupported_model(ins.span);
+            }
+        }
+    }
 
     if (!failure_probe && !result_probe) program.functions.at(function_id.index()) = std::move(build.function);
     return {};

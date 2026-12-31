@@ -64,6 +64,9 @@ export class llvm_emitter {
     fn preflight(this) -> void | llvm_emission_error {
         for (usize index = 0; index < this.source->function_count(); ++index) {
             frontend::function_semantics& function = this.source->function_data()[index];
+            if (function.abstract_contract) {
+                return this.problem(llvm_emission_error_kind::unsupported_operation, function.declaration);
+            }
             if (function.exported) {
                 return this.problem(llvm_emission_error_kind::unsupported_export, function.declaration);
             }

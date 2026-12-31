@@ -19,6 +19,12 @@ namespace frontend {
         mut checked_program* program;
         std::vector<semantic_binding_id> active;
         semantic_namespace_id scope;
+        semantic_function_id checking_function;
+
+        fn in_abstract_contract(this) -> bool {
+            return this.checking_function.valid()
+                && this.program->function_data()[this.checking_function.value() - 1].abstract_contract;
+        }
 
         std::vector<usize> visible_files;
         std::vector<source_file_id> visibility_queue;
@@ -204,7 +210,7 @@ namespace frontend {
             syntax_node_id part = this.child(id, 0);
             bool readonly = false;
             bool explicit_mutable = false;
-            while (part.valid() && (this.op(part) == token_kind::kw_const || this.op(part) == token_kind::kw_mut)) {
+            while (part.valid() && this.node(part).kind == syntax_kind::type_part && (this.op(part) == token_kind::kw_const || this.op(part) == token_kind::kw_mut)) {
                 if (this.op(part) == token_kind::kw_const) {
                     if (explicit_mutable) { return this.fail(semantic_error_kind::invalid_type, part); }
                     if (readonly) { return this.omit(unsupported_semantics_kind::qualifier, part); }
@@ -220,6 +226,9 @@ namespace frontend {
                 return this.omit(unsupported_semantics_kind::type_shape, id);
             }
 
+            if (this.node(part).kind != syntax_kind::type_part) {
+                return this.omit(unsupported_semantics_kind::type_shape, part);
+            }
             token_kind atom = this.op(part);
             syntax_node_id suffix = this.next(part);
             if (allow_argument_vector && atom == token_kind::kw_char && !readonly && !explicit_mutable
