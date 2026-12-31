@@ -11,8 +11,35 @@ namespace intermediate::proof {
 class Failure : public std::exception {
 public:
     core::Error error;
-    struct CallOrigin { Function::ID callee; SourceSpan call; };
+    struct CallOrigin { Function::ID callee; SourceSpan call; std::optional<usize> input_parameter; };
     std::vector<CallOrigin> calls;
+    // A diagnostic witness, never an inferred assumption or acceptance rule.
+    struct InputWitness {
+        Id symbol{}, region{};
+        AddressKind kind{};
+        Interval offset;
+        Nullness nullness{Nullness::Unknown};
+        Liveness alive{Liveness::Unknown};
+        RegionKind region_kind{};
+        Type object_type;
+        Id owner{}, storage{}, extent_symbol{}, alignment_symbol{};
+        Interval extent;
+        std::optional<i64> alignment;
+        bool storage_ended{}, discarded{}, foreign_consumed{}, exposed{}, initialized_all{}, initialization_forgotten{}, readable{}, read_only{}, declared_bytes{};
+        usize cells{};
+        bool same_input(const InputWitness& current) const {
+            return symbol==current.symbol && region==current.region && kind==current.kind && offset==current.offset &&
+                (nullness==Nullness::Unknown || nullness==current.nullness) &&
+                alive==current.alive && region_kind==current.region_kind && object_type==current.object_type &&
+                owner==current.owner && storage==current.storage && extent_symbol==current.extent_symbol &&
+                alignment_symbol==current.alignment_symbol && extent==current.extent && alignment==current.alignment &&
+                storage_ended==current.storage_ended && discarded==current.discarded && foreign_consumed==current.foreign_consumed &&
+                exposed==current.exposed && initialized_all==current.initialized_all && initialization_forgotten==current.initialization_forgotten &&
+                readable==current.readable && read_only==current.read_only && declared_bytes==current.declared_bytes && cells==current.cells;
+        }
+    };
+    struct ActualInputPredicate { InputWitness input; std::string predicate; std::string help; };
+    std::optional<ActualInputPredicate> actual_input_predicate;
     // This is a caller-bound unsupported capability, not a proof of an
     // invalid operation and not permission to ignore arbitrary failures.
     struct CallerObjectCapability {
@@ -150,6 +177,10 @@ public:
 
 private:
     [[noreturn]] void fail(SourceSpan span, std::string message) const;
+    static std::optional<Failure::InputWitness> input_witness(const State&, const Value&);
+    [[noreturn]] void fail_input_predicate(const State&, const Value&, SourceSpan, std::string message,
+        std::string predicate, std::string help) const;
+
     [[noreturn]] void undestroyed(SourceSpan exit, const State&, Id region, std::string message) const;
     [[noreturn]] void overwritten_resource(SourceSpan later, const State&, Id region, std::string message) const;
 

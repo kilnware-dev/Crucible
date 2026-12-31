@@ -64,6 +64,43 @@ fn main(i32 argc, char** argv) -> i32 {
     return broken(argc);
 }
 """, "CAT1010", "return *bad; // expected primary", False),
+    ("same_null_not_same_input", """
+fn broken(i32* input) -> i32 {
+    i32* local = nullptr;
+    return *local; // expected primary
+}
+fn main(i32 argc, char** argv) -> i32 {
+    return broken(nullptr);
+}
+""", "CAT1010", "return *local; // expected primary", False),
+    ("local_defect_at_nested_call", helper + """
+fn outer(i32* input) -> i32 {
+    i32* local = nullptr;
+    return read_value(local); // expected primary
+}
+fn main(i32 argc, char** argv) -> i32 {
+    return outer(nullptr);
+}
+""", "call to read_value does not satisfy inferred requirement", "return read_value(local); // expected primary", True),
+    ("conditional_guard_accepts_null", """
+fn guarded(i32* input) -> i32 {
+    if (input == nullptr) { return 0; }
+    return *input;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    return guarded(nullptr);
+}
+""", None, None, False),
+    ("actual_index_requirement", """
+fn at(i32* input) -> i32 {
+    return input[2];
+}
+fn main(i32 argc, char** argv) -> i32 {
+    i32[1] source;
+    return at(&source[0]); // expected primary
+}
+""", "call to at does not satisfy inferred requirement", "return at(&source[0]); // expected primary", True),
+
 ]
 with tempfile.TemporaryDirectory(prefix="inferred-call-diag-") as directory:
     root = Path(directory)

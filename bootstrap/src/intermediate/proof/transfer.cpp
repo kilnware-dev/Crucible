@@ -953,7 +953,9 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
         fail(ins.span,"indexing an all-ones native address sentinel has no backing storage");
     if (pointer.address.kind == AddressKind::Null ||
         (pointer.address.kind == AddressKind::Region && state.regions.at(pointer.address.region).nullness == Nullness::Null))
-        fail(ins.span,"indexing a null pointer has no live constructed object on this path");
+        fail_input_predicate(state,pointer,ins.span,"indexing a null pointer has no live constructed object on this path",
+            "pointer != nullptr and designates a live object or array",
+            "Check for nullptr before calling; pass live storage covering the required index.");
     if (pointer.address.kind == AddressKind::Region && (state.regions.at(pointer.address.region).alive == Liveness::Dead ||
         state.regions.at(pointer.address.region).discarded_range))
         fail(ins.span,"pointer offset derives from an invalid region: its object lifetime has ended");
@@ -1242,7 +1244,9 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
         fail(ins.span, "pointer offset derives from an invalid region");
     auto destination=pointer.address;destination.offset={*low,*high};destination.offset_symbol=0;
     if (region.kind != RegionKind::Parameter && !covered(state,region,destination,0))
-        fail(ins.span, "pointer offset is outside the proven region");
+        fail_input_predicate(state,pointer,ins.span,"pointer offset is outside the proven region",
+            "the pointer offset must stay within the live allocation extent",
+            "Check the index and count against the supplied live allocation before calling.");
     if (region.kind == RegionKind::Parameter) {
         if (!state.infer_requirements) fail(ins.span,"caller has not established pointer offset provenance");
         state.require(describe_region(state,pointer.address.region) +

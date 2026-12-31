@@ -212,6 +212,42 @@ struct ExecutionProfile {
     throw Failure(std::move(error));
 }
 
+std::optional<Failure::InputWitness> Engine::input_witness(const State& state,const Value& value) {
+    const auto& address=value.address;
+    if (!value.symbol || !value.type.pointer_depth || address.sum_member || address.offset_symbol ||
+        address.scalar_lifetime || address.prefix_origin || !address.offset.exact() ||
+        address.kind==AddressKind::Sentinel) return {};
+    Failure::InputWitness result;
+    result.symbol=value.symbol;result.region=address.region;result.kind=address.kind;result.offset=address.offset;
+    if (address.kind!=AddressKind::Region) return result;
+    const auto at=state.regions.find(address.region);
+    if (at==state.regions.end()) return {};
+    const auto& region=at->second;
+    // Complete simple backing only. A compound/overlay/member state may
+    // have been changed by the callee; do not guess an input requirement.
+    if (region.parent || region.backing || region.occupant || region.placement_object || region.has_objects() ||
+        !region.fields.empty() || !region.ended_objects.empty() || !region.scalar_lifetimes.empty() ||
+        !region.symbolic_cells.empty() || !region.initialized_ranges.empty() || region.terminated_string ||
+        region.retired_typed_prefix || region.borrowed_value || !region.possible_releases.empty()) return {};
+    result.nullness=region.nullness;result.alive=region.alive;result.region_kind=region.kind;result.object_type=region.object_type;
+    result.owner=region.owner_frame;result.storage=region.storage_frame;result.extent=state.extent(region);
+    result.extent_symbol=region.extent_symbol;result.alignment=region.alignment;result.alignment_symbol=region.alignment_symbol;
+    result.storage_ended=region.storage_ended;result.discarded=region.discarded_range;
+    result.foreign_consumed=region.foreign_consumed;result.exposed=region.native_exposed;
+    result.initialized_all=region.initialized_all;result.initialization_forgotten=region.initialization_forgotten;
+    result.readable=region.readable;result.read_only=region.read_only;result.declared_bytes=region.declared_bytes;
+    result.cells=region.cells.size();return result;
+}
+[[noreturn]] void Engine::fail_input_predicate(const State& state,const Value& input,SourceSpan span,
+    std::string message,std::string predicate,std::string help) const {
+    try {fail(span,std::move(message));}
+    catch (Failure& failure) {
+        if (auto witness=input_witness(state,input))
+            failure.actual_input_predicate=Failure::ActualInputPredicate{std::move(*witness),std::move(predicate),std::move(help)};
+        throw;
+    }
+}
+
 [[noreturn]] void Engine::undestroyed(SourceSpan exit, const State& state, Id id, std::string message) const {
     const auto& region=state.regions.at(id);
     core::Error error{core::ErrorCode::StateProofFailed,exit,std::move(message)};
@@ -2239,6 +2275,10 @@ std::vector<Outcome> Engine::call(const Function& fn, State state, const std::ve
     // The local semantic body is the executable transition relation for now.
     // Summaries expose its requirements and effects; a future fixed-point
     // summary cache can replace this bounded instantiation, not weaken it.
+    std::vector<std::pair<usize,Failure::InputWitness>> entry_pointers;
+    if (!fn.external && fn.function_abi.empty() && span.file)
+        for (usize index=0;index<args.size();++index)
+            if (auto witness=input_witness(state,args[index])) entry_pointers.emplace_back(index,std::move(*witness));
     try {
         if (auto reused=reuse_scalar_summary(fn,state,args,span)) {
             if (call_stats) ++call_stats->scalar_summary_returns;
@@ -2276,7 +2316,17 @@ std::vector<Outcome> Engine::call(const Function& fn, State state, const std::ve
         // Preserve the actual unwind, innermost call first. Reanchor only
         // after independently checking which operation was an inferred
         // precondition of a successfully verified callee.
-        if (span.file) failure.calls.push_back({fn.id,span});
+        std::optional<usize> input_parameter;
+        if (failure.actual_input_predicate) {
+            for (const auto& [index,witness]:entry_pointers)
+                if (witness.same_input(failure.actual_input_predicate->input)) {
+                    // More than one matching input may be aliased; report
+                    // only the uniquely attributable parameter.
+                    if (input_parameter) {input_parameter.reset();break;}
+                    input_parameter=index;
+                }
+        }
+        if (span.file) failure.calls.push_back({fn.id,span,input_parameter});
         throw;
     }
 }
@@ -5953,9 +6003,19 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
         std::vector<std::string> predicates;
         if (!completeness_failure) for (const auto& call:failure.calls) {
             if (same_span(call.call,internal_span)) continue;
-            const auto checked=verified_requirements.find(call.callee.index());
             const auto* called=program.find(call.callee);
-            if (checked==verified_requirements.end() || !called) continue;
+            if (!called) continue;
+            if (failure.actual_input_predicate) {
+                if (!call.input_parameter || *call.input_parameter>=called->parameters.size()) continue;
+                const auto index=*call.input_parameter;
+                const auto name=std::string(identifiers.find(called->parameters[index].name));
+                caller=call.call;callee=called;
+                predicates={"argument "+std::to_string(index+1)+(name.empty()?"":" ('"+name+"')")+
+                    ": "+failure.actual_input_predicate->predicate};
+                continue;
+            }
+            const auto checked=verified_requirements.find(call.callee.index());
+            if (checked==verified_requirements.end()) continue;
             std::vector<std::string> at_origin;
             for (const auto& origin:checked->second)
                 if (same_span(origin.span,internal_span) &&
@@ -5982,6 +6042,8 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
             for (const auto& label:diagnostic.labels()) at_call.add_label(label.span,label.message,label.style);
             for (const auto& note:diagnostic.notes()) at_call.add_note(note);
             for (const auto& help:diagnostic.help()) at_call.add_help(help);
+            if (failure.actual_input_predicate) at_call.add_help(failure.actual_input_predicate->help);
+
             for (const auto& suggestion:diagnostic.suggestions())
                 at_call.add_suggestion(suggestion.message,suggestion.insertion_point,suggestion.insertion);
             std::string relevant=actual;

@@ -631,7 +631,9 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
     const auto width = size(type);
     if (!width || !scalar(type)) fail(span, "memory access has no supported object-lifetime proof");
     if (pointer.address.kind != AddressKind::Region)
-        fail(span, "memory access requires a live region; " + describe(state, pointer) + " has no such proof");
+        fail_input_predicate(state,designation,span,"memory access requires a live region; " + describe(state,pointer) + " has no such proof",
+            "pointer must designate live storage for the accessed object",
+            "Check for nullptr and pass the address of a live object or valid backing storage before this call.");
     auto& region = state.regions.at(pointer.address.region);
     if (region.class_tail) fail(span,"raw memory access cannot bypass a summarized class lifetime range");
     const auto offset = region.terminated_string && pointer.address.offset_symbol
@@ -649,9 +651,13 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
         state.infer_requirements && pointer.address.offset_symbol && !type.pointer_depth && offset.low_known && offset.low>=0 &&
         (*width==1 || typed_prefix_index(state,pointer.address,*width).has_value());
     if ((!offset.bounded() || offset.low < 0 || !end) && !infer_symbolic && !loop_bound && !terminated_bound && !covered(state,region,pointer.address,*width))
-        fail(span, "memory access range is not proven to be in bounds");
+        fail_input_predicate(state,designation,span,"memory access range is not proven to be in bounds",
+            "the accessed range must lie within the live storage extent",
+            "Prove the accessed byte range lies inside the supplied allocation before calling.");
     if (region.alive == Liveness::Dead || region.discarded_range) {
-        try { fail(span, "memory access uses an invalidated lifetime: " + describe_region(state, pointer.address.region)); }
+        try { fail_input_predicate(state,designation,span,"memory access uses an invalidated lifetime: " + describe_region(state,pointer.address.region),
+                "the accessed object lifetime must still be live",
+                "Pass a live object address; do not release or destroy the object before calling."); }
         catch (Failure& failure) {
             if (region.invalidating_call.file) failure.error.add_label(region.invalidating_call,"lifetime invalidated by this call");
             else if (region.explicit_end_origin.file) failure.error.add_label(region.explicit_end_origin,"lifetime ended by this operation");
@@ -659,7 +665,9 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
         }
     }
     if (region.nullness == Nullness::Null && region.kind == RegionKind::Parameter)
-        fail(span, "memory access on a path proven to contain a null pointer with no live region");
+        fail_input_predicate(state,designation,span,"memory access on a path proven to contain a null pointer with no live region",
+            "pointer != nullptr and points to a live object",
+            "Check for nullptr before the call and pass a live object address.");
     if (region.typed_prefix) {
         const auto stride=size(region.typed_prefix->type);
         if (region.alive!=Liveness::Live || region.nullness!=Nullness::NonNull ||
@@ -739,9 +747,11 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
             fail(span,"access requires readable initialized bytes through the borrowed string terminator");
         return;
     }
-    if (!covered(state,region,pointer.address,*width)) fail(span, end ? "access ends at byte " + std::to_string(*end) +
+    if (!covered(state,region,pointer.address,*width)) fail_input_predicate(state,designation,span,end ? "access ends at byte " + std::to_string(*end) +
         " but only " + std::to_string(state.extent(region).low) + " bytes are proven available" :
-        "symbolic access is not proven within the declared lifetime range");
+        "symbolic access is not proven within the declared lifetime range",
+        "the full accessed byte range must fit the supplied live storage",
+        "Pass storage large enough for the accessed object or check the range before calling.");
     if (write && region.read_only) fail(span, "write requires writable storage");
     if (write && !region.object_regions.empty()) for (const auto& [start,object]:region.object_regions) {
         const auto finish=add(start,size(state.regions.at(object).object_type).value_or(0));
@@ -942,7 +952,9 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
         // writing one element initialized the whole allocation.
         if (!offsets.bounded() || !byte_type(type) ||
             offsets.high-offsets.low > 4096)
-            fail(span, "load requires initialized bytes; storage exists but the object or byte has not been initialized");
+            fail_input_predicate(state,pointer,span,"load requires initialized bytes; storage exists but the object or byte has not been initialized",
+                "the accessed object bytes must be initialized",
+                "Initialize the required live object before passing its address.");
         Interval contents;
         bool first=true;
         for (auto offset=offsets.low;;++offset) {
