@@ -45,8 +45,8 @@ api="""namespace global_demo {
     using opaque_token = class opaque_token_t*;
     mut u32 count;
     mut opaque_token token;
-    export fn read_count() -> u32 { return atomic_load<u32>(count, (u08)2); }
-    export fn set_count(u32 next) { atomic_store<u32>(@count, next, (u08)3); }
+    export fn read_count() -> u32 { return atomic_load<u32>(count, (u08)1); }
+    export fn set_count(u32 next) { atomic_store<u32>(@count, next, (u08)2); }
     export fn token_is_null() -> bool { return token == nullptr; }
     export fn address_of_count() -> mut u32* { return &count; }
 }
