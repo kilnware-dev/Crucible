@@ -8,7 +8,20 @@ import tempfile
 compiler=Path(sys.argv[1]).resolve()
 providers=Path(__file__).resolve().parents[4]/'libs'
 manifest='''version: "2026.12"
+platforms:
+  host:
+    triple: host
+    inherit-target-types: true
+  windows:
+    triple: x86_64-pc-windows-msvc
+    types:
+      - std::platform::Windows
+  linux:
+    triple: x86_64-unknown-linux-gnu
+    types:
+      - std::platform::Linux
 defaults:
+  platform: host
   profile: checked
 profiles:
   checked:
