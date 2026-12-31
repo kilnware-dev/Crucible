@@ -39,3 +39,15 @@ source = "orphaned_member_of_replaced_parent.cb"
 basis = "implementation"
 state-proofs = true
 reject = { code = "CAT1010", message = "live writable enclosing storage", line = 10 }
+
+[readonly_arrow_member_rejected]
+source = "readonly_arrow_member_rejected.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1006", message = "cannot relocate an immutable subobject", line = 5 }
+
+[null_arrow_member_rejected]
+source = "null_arrow_member_rejected.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "through a null pointer", line = 4 }
