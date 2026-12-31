@@ -1906,6 +1906,40 @@ std::optional<AffineBound> Engine::require_terminated_elements(State& state,cons
         }
         return end;
     };
+    // A compact snapshot is a typed whole-array cell, not a scalar zero
+    // at byte offset zero. Use the same live/exclusive/initialized marker
+    // validation as ordinary exact element loads. The candidate must still
+    // satisfy the original aligned reachable-prefix and extent obligations.
+    if (!write && same_object_type(element,type)) if (const auto* compact=compact_integral_array(state,region)) {
+        if (compact->array_elements) for (const auto& [offset,value]:*compact->array_elements)
+            if (auto end=candidate(AffineBound{{},offset},Cell{value.type,value})) return end;
+        const auto& run=*compact->integral_array_run;
+        const auto at=[&](i64 t)->std::optional<AffineBound> {
+            if (t<0 || t>=run.count) return {};
+            const auto displacement=multiply_nonnegative(run.index_step,t);
+            if (!displacement || *displacement>run.first_index) return {};
+            const auto index=run.first_index-*displacement;
+            const auto offset=multiply_nonnegative(index,*stride);
+            if (!offset || (compact->array_elements && compact->array_elements->contains(*offset))) return {};
+            const auto number=integral_array_run_value(region.object_type,run,index);
+            if (!number || *number!=0) return {};
+            Value zero;zero.type=type;zero.range=Interval::constant(0);
+            return candidate(AffineBound{{},*offset},Cell{type,zero});
+        };
+        if (run.value_step==0 && run.first_value==0) {
+            // Descending physical indices: the highest unoverridden zero
+            // is sufficient for any reachable prefix. At most the bounded
+            // number of overrides can hide candidates, never iterate the
+            // potentially enormous array itself.
+            const i64 limit=static_cast<i64>(compact->array_elements?compact->array_elements->size():0)+1;
+            for (i64 t=0;t<std::min(run.count,limit);++t) if (auto end=at(t)) return end;
+        } else if (run.value_step>0 && run.first_value<=0 && run.first_value%run.value_step==0) {
+            // A monotone nonconstant run has at most one exact zero.
+            // Divide before negation to avoid overflow for INT64_MIN.
+            const auto quotient=run.first_value/run.value_step;
+            if (quotient!=std::numeric_limits<i64>::min()) if (auto end=at(-quotient)) return end;
+        }
+    }
     for (const auto& [offset,cell]:region.cells)
         if (auto end=candidate(AffineBound{{},offset},cell)) return end;
     for (const auto& [symbol,cell]:region.symbolic_cells)

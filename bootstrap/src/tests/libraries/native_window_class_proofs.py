@@ -132,6 +132,9 @@ extern "C" abstract fn unrelated_strlen(char* text) -> usize {
 }
 '''
 cases = [
+    ('registered-compact-default-terminator', base.replace('name[1] = (wchar)0;','').replace('BODY',release), None),
+    ('registered-compact-no-terminator', base.replace('name[1] = (wchar)0;', 'name[1] = (wchar)66;').replace('BODY',release), 'proved reachable zero'),
+    ('registered-compact-terminator-before-start', base.replace('name[0] = (wchar)65;', 'name[0] = (wchar)0;').replace('name[1] = (wchar)0;', 'name[1] = (wchar)66;').replace('&name[0]','&name[1]').replace('BODY',release), 'proved reachable zero'),
     ('isolated-queue-seed-rejects-integer-exposure', integer_exposed, 'native queue seed requires'),
     ('isolated-queue-seed-exact-ABI-required', wrong_queue_abi, 'exact native PeekMessageW ABI'),
     ('isolated-queue-seed-forgets-prior-initialized-member', queue_seed.replace('win32::MSG message;',
