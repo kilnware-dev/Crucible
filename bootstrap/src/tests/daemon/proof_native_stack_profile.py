@@ -43,6 +43,7 @@ def check(label, text, expected, mode=None):
             'compiler: ' + json.dumps(exe.as_posix()) + '\n'
             'default_target: app\n'
             'platforms:\n  host:\n    triple: host\n    inherit-target-types: true\n'
+            '  windows:\n    triple: x86_64-pc-windows-msvc\n    types:\n      - std::platform::Windows\n'
             'profiles:\n  debug:\n    optimization: O0\n    proofs: true\n'
             'targets:\n  app:\n    type: executable\n    entry: main.cb\n', encoding="utf-8")
         env = os.environ.copy()
@@ -71,7 +72,13 @@ def check(label, text, expected, mode=None):
         print(f"{label} PASS", flush=True)
         return sorted(diagnostic.findall(output)), output
 
-assert check("valid_normal", source, 0)[0] == check("valid_profile", source, 0, "1")[0]
-assert check("invalid_normal", bad, 1)[0] == check("invalid_profile", bad, 1, "1")[0]
-_, deep_output = check("deep_reject_without_crash", deep, 1, "stack")
-assert ("budget exhausted" in deep_output or "native verifier stack headroom exhausted" in deep_output), deep_output
+if "--guard-only" in sys.argv[2:]:
+    # The same linked object code with a deliberately reduced native reserve
+    # should reject before the Win64 interpreter exhausts its real stack.
+    _, output = check("deep_native_headroom_reject", deep, 1, "stack")
+    assert "native verifier stack headroom exhausted" in output, output
+else:
+    assert check("valid_normal", source, 0)[0] == check("valid_profile", source, 0, "1")[0]
+    assert check("invalid_normal", bad, 1)[0] == check("invalid_profile", bad, 1, "1")[0]
+    _, deep_output = check("deep_reject_without_crash", deep, 1, "stack")
+    assert ("budget exhausted" in deep_output or "native verifier stack headroom exhausted" in deep_output), deep_output
