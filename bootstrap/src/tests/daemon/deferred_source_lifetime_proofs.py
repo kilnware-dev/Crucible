@@ -173,6 +173,21 @@ with tempfile.TemporaryDirectory(prefix="deferred-source-lifetime-") as director
     assert code != 0 and "source replay requires enabled state verification" in output, output
     print("unchecked_consumer_rejected PASS", flush=True)
 
+    # A deferred ordinary helper may be retained *internally* when an
+    # actual native ABI entry proves its concrete call. It must not be
+    # omitted from that entry's body or exposed as an unchecked CBI symbol.
+    retained = root / "retained-native-helper"
+    producer(retained, api + allocator + '\nexport extern "C" fn native_entry() -> i32 {\n' + acquire +
+        "deferred_demo::end_if(storage, true); free(storage); return 0;\n}")
+    code, output = run(retained, "build", "producer")
+    assert code == 0, output
+    retained_cbi = list((retained / ".build").rglob("producer.cbi"))
+    assert len(retained_cbi) == 1, retained_cbi
+    retained_data = retained_cbi[0].read_text(encoding="utf-8")
+    assert not re.search(r'^\d+ "[^\r\n]*end_if', retained_data, re.MULTILINE), retained_data
+    assert re.search(r'^\d+ "[^\r\n]*native_entry', retained_data, re.MULTILINE), retained_data
+    print("actual_native_entry_retains_private_verified_call PASS", flush=True)
+
     # An uncalled source-only defect is never a verified native body.
     # Its actual caller must diagnose it; a native ABI entry invoking it
     # must also reject the producer itself.
