@@ -166,7 +166,7 @@ private:
     void observe_byte_output(State&,const Value&,const Value&,const Value&,SourceSpan);
     void require_output_count(State&,const Value&,SourceSpan);
     void observe_transfer_count(State&,const Value&,const Value&,const Value&,bool,SourceSpan);
-    void native_synchronous_handle(State&,Frame&,const Value&,bool,SourceSpan);
+    void native_synchronous_handle(State&,Frame&,const Value&,core::Intrinsic,SourceSpan);
     void native_opaque_use(State&,Frame&,const Value&,const Value*,core::Intrinsic,SourceSpan);
     void native_handle_output(State&,Frame&,const Value&,std::optional<bool>,bool,SourceSpan);
     void native_opaque_object(State&,Frame&,const Function&,const std::vector<Value>&,SourceSpan);
@@ -177,7 +177,7 @@ private:
     void expire_native_borrows(State&,Id preserve_frame,Id preserve_region,SourceSpan);
     void expose_native_arguments(State&,const std::vector<Value>&);
     void invalidate_native_borrow_aliases(State&,Id,SourceSpan);
-    void observe_native_output(State&,const Value&,bool,SourceSpan);
+    void observe_native_output(State&,const Value&,std::optional<bool>,SourceSpan);
     std::vector<Outcome> apply_primitive(const Function&, const Primitive&, State, const std::vector<Value>&, Id, SourceSpan,const Value* observed=nullptr);
     bool byte_wrapper(const Function&) const;
     std::optional<ByteContract> infer_byte_contract(const Function&,const std::vector<Value>&,const std::vector<Outcome>&) const;

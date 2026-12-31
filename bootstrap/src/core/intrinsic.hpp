@@ -23,6 +23,7 @@ enum class Intrinsic {
     SourceLocationFunction,
     AbstractReadBytes,
     AbstractObserveOutput,
+    AbstractRequireOutput,
     AbstractObserveCString,
     AbstractReadCString,
     AbstractObserveCStringLength,
@@ -36,6 +37,7 @@ enum class Intrinsic {
     AbstractRequireOutputCount,
     AbstractObserveTransferCount,
     AbstractObserveSynchronousHandle,
+    AbstractObserveSynchronousInputHandle,
     AbstractRequireSynchronousHandle,
     AbstractObserveScalarRange,
     AbstractReadElements,
@@ -96,6 +98,7 @@ inline constexpr Intrinsic find_intrinsic(std::string_view name) {
     if (name == "source_location_function") return Intrinsic::SourceLocationFunction;
     if (name == "abstract_read_bytes") return Intrinsic::AbstractReadBytes;
     if (name == "abstract_observe_output") return Intrinsic::AbstractObserveOutput;
+    if (name == "abstract_require_output") return Intrinsic::AbstractRequireOutput;
     if (name == "abstract_observe_cstring") return Intrinsic::AbstractObserveCString;
     if (name == "abstract_read_cstring") return Intrinsic::AbstractReadCString;
     if (name == "abstract_observe_cstring_length") return Intrinsic::AbstractObserveCStringLength;
@@ -109,6 +112,7 @@ inline constexpr Intrinsic find_intrinsic(std::string_view name) {
     if (name == "abstract_require_output_count") return Intrinsic::AbstractRequireOutputCount;
     if (name == "abstract_observe_transfer_count") return Intrinsic::AbstractObserveTransferCount;
     if (name == "abstract_observe_synchronous_handle") return Intrinsic::AbstractObserveSynchronousHandle;
+    if (name == "abstract_observe_synchronous_input_handle") return Intrinsic::AbstractObserveSynchronousInputHandle;
     if (name == "abstract_require_synchronous_handle") return Intrinsic::AbstractRequireSynchronousHandle;
     if (name == "abstract_observe_scalar_range") return Intrinsic::AbstractObserveScalarRange;
     if (name == "abstract_read_elements") return Intrinsic::AbstractReadElements;
@@ -166,13 +170,15 @@ inline constexpr bool checked_proof_intrinsic(Intrinsic operation) {
 }
 inline constexpr bool abstract_proof_intrinsic(Intrinsic operation) {
     return operation == Intrinsic::AbstractReadBytes || operation == Intrinsic::AbstractObserveOutput ||
+        operation == Intrinsic::AbstractRequireOutput ||
         operation == Intrinsic::AbstractObserveCString || operation == Intrinsic::AbstractReadCString ||
         operation == Intrinsic::AbstractObserveCStringLength || operation == Intrinsic::AbstractObserveBorrowedValue ||
         operation == Intrinsic::AbstractAcquireScalarResource || operation == Intrinsic::AbstractRequireScalarResource ||
         operation == Intrinsic::AbstractReleaseScalarResource || operation == Intrinsic::AbstractAccessScalarResource ||
         operation == Intrinsic::AbstractRequireWritableBytes || operation == Intrinsic::AbstractObserveByteOutput ||
         operation == Intrinsic::AbstractRequireOutputCount || operation == Intrinsic::AbstractObserveTransferCount ||
-        operation == Intrinsic::AbstractObserveSynchronousHandle || operation == Intrinsic::AbstractRequireSynchronousHandle ||
+        operation == Intrinsic::AbstractObserveSynchronousHandle || operation == Intrinsic::AbstractObserveSynchronousInputHandle ||
+        operation == Intrinsic::AbstractRequireSynchronousHandle ||
         operation == Intrinsic::AbstractObserveScalarRange ||
         operation == Intrinsic::AbstractReadElements || operation == Intrinsic::AbstractRequireWritableElements ||
         operation == Intrinsic::AbstractObserveElementOutput ||

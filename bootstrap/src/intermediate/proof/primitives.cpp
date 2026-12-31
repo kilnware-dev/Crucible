@@ -124,7 +124,7 @@ void Engine::require_read_bytes(State& state,const Value& pointer,const Value& a
 // A native output only changes the value facts of a pre-existing, writable
 // object. This initial slice deliberately fails closed on abstract parameter
 // roots rather than synthesizing an incoming initialization after failure.
-void Engine::observe_native_output(State& state,const Value& destination,bool initialized,SourceSpan span) {
+void Engine::observe_native_output(State& state,const Value& destination,std::optional<bool> initialized,SourceSpan span) {
     auto type=destination.type;type.remove_pointers();
     const auto supported=[&](auto&& self,Type t)->bool {
         if (t.pointer_depth || t.reference_access) return false;
@@ -145,6 +145,7 @@ void Engine::observe_native_output(State& state,const Value& destination,bool in
     if (state.regions.at(root).kind!=RegionKind::Stack || resolved.address.region!=root ||
         resolved.address.offset.low!=0 || !same_object_type(state.regions.at(root).object_type,type))
         fail(span,"native output currently requires a concrete live stack object; abstract aliases are not modeled");
+    if (!initialized.has_value()) return; // validate backing without changing initialization facts
     const auto update=[&](auto&& self,const Value& target,Type t)->void {
         if (!scalar(t)) {
             const auto* cls=program.find(t.class_type);
@@ -160,13 +161,13 @@ void Engine::observe_native_output(State& state,const Value& destination,bool in
         // typed designation and its lifetime identities remain unchanged.
         region.cells.clear();region.symbolic_cells.clear();region.initialized_all=false;
         region.initialized_ranges.clear();region.literal_first_nul.reset();
-        if (initialized) {
+        if (*initialized) {
             Value value;value.type=t;value.range=numeric_type_range(t);value=state.remember(std::move(value));
             store(state,at,value,t,span);
         }
     };
     update(update,resolved,type);
-    state.effects.push_back(initialized?"observe initialization of existing native output":"forget unspecified native output initialization");
+    state.effects.push_back(*initialized?"observe initialization of existing native output":"forget unspecified native output initialization");
 }
 
 void Engine::expire_native_borrows(State& state,Id preserve_frame,Id preserve_region,SourceSpan span) {
@@ -789,7 +790,8 @@ void Engine::native_opaque_object(State& state,Frame& frame,const Function& oper
     fail(span,"unsupported native opaque object transition");
 }
 
-void Engine::native_synchronous_handle(State& state,Frame& frame,const Value& handle,bool establish,SourceSpan span) {
+void Engine::native_synchronous_handle(State& state,Frame& frame,const Value& handle,core::Intrinsic operation,SourceSpan span) {
+    using IN=core::Intrinsic;
     const auto& address=handle.address;
     if (address.kind!=AddressKind::Region || address.sum_member || address.offset_symbol || !address.offset.exact() || address.offset.low!=0)
         fail(span,"native synchronous I/O requires an exact handle identity");
@@ -797,7 +799,21 @@ void Engine::native_synchronous_handle(State& state,Frame& frame,const Value& ha
     if (region.alive==Liveness::Dead || region.nullness==Nullness::Null || region.parent || region.backing || region.storage_ended)
         fail(span,"native synchronous I/O requires a live handle identity");
     const auto owned=region.kind==RegionKind::Resource && region.family=="native_handle";
-    if (establish) {
+    if (operation==IN::AbstractObserveSynchronousInputHandle) {
+        const bool borrowed=region.kind==RegionKind::External && region.family=="native_borrowed_handle";
+        const bool original=std::any_of(frame.abstract_native_arguments.begin(),frame.abstract_native_arguments.end(),[&](const auto& value) {
+            return value.type==handle.type && value.symbol==handle.symbol;
+        });
+        if (!frame.abstract_observation || !original || (!owned && !borrowed) ||
+            region.alive!=Liveness::Live || region.nullness!=Nullness::NonNull || region.all_ones_address.value_or(false))
+            fail(span,"synchronous input guarantee must designate the original live native handle after observation");
+        // A trusted native query can establish a capability on its original
+        // live input, without manufacturing an address or transferring ownership.
+        region.native_synchronous=true;
+        state.effects.push_back("establish blocking native I/O capability on queried handle identity");
+        return;
+    }
+    if (operation==IN::AbstractObserveSynchronousHandle) {
         if (!frame.abstract_observation || frame.abstract_observation->type!=handle.type ||
             frame.abstract_observation->address.kind!=AddressKind::Region || frame.abstract_observation->address.region!=address.region ||
             region.nullness!=Nullness::NonNull || (!owned && (region.kind!=RegionKind::External || !region.requires_explicit_backing)))

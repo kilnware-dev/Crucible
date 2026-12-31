@@ -2809,9 +2809,10 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                             frame.abstract_owned_handle_outputs.insert(args[0].symbol);
                         }
                     } else if (proof_operation==core::Intrinsic::AbstractObserveSynchronousHandle ||
+                        proof_operation==core::Intrinsic::AbstractObserveSynchronousInputHandle ||
                         proof_operation==core::Intrinsic::AbstractRequireSynchronousHandle) {
                         if (args.size()!=1) fail(ins.span,"invalid native synchronous handle requirement");
-                        native_synchronous_handle(state,frame,args[0],proof_operation==core::Intrinsic::AbstractObserveSynchronousHandle,ins.span);
+                        native_synchronous_handle(state,frame,args[0],proof_operation,ins.span);
                     } else if (proof_operation==core::Intrinsic::AbstractRequireOutputCount) {
                         if (frame.abstract_observation || args.size()!=1 || !args[0].symbol ||
                             std::none_of(frame.abstract_native_arguments.begin(),frame.abstract_native_arguments.end(),[&](const auto& original){
@@ -2950,6 +2951,12 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                             });
                         };
                         if (original(args[0]) && original(args[1])) frame.abstract_byte_read_inputs.emplace(args[0].symbol,args[1].symbol);
+                    } else if (proof_operation==core::Intrinsic::AbstractRequireOutput) {
+                        if (frame.abstract_observation || args.size()!=1 || !args[0].symbol ||
+                            std::none_of(frame.abstract_native_arguments.begin(),frame.abstract_native_arguments.end(),[&](const auto& original) {
+                                return original.type==args[0].type && original.symbol==args[0].symbol;
+                            })) fail(ins.span,"native output requirement must designate an original argument before observation");
+                        observe_native_output(state,args[0],std::nullopt,ins.span);
                     } else {
                         if (args.size()!=2 || !frame.abstract_observation) fail(ins.span,"output effect requires native observation first");
                         const auto initialized=state.interval(args[1]);
@@ -2960,6 +2967,11 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                             if (argument.type==args[0].type && compare(state,K::punc_equalequal,argument,args[0]).value_or(false)) original=true;
                         if (!original) fail(ins.span,"output effect must designate an original native argument");
                         observe_native_output(state,args[0],initialized.low==1,ins.span);
+                        const auto pointed=Type{args[0].type.class_type};
+                        if (args[0].symbol && scalar(pointed) && integer_width(builtin(pointed),program.target_layout.pointer_size)) {
+                            if (initialized.low==1) frame.abstract_initialized_outputs.insert(args[0].symbol);
+                            else frame.abstract_initialized_outputs.erase(args[0].symbol);
+                        }
                     }
                     point(fn,state,frame,ins,true);
                     continue;
@@ -3036,6 +3048,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     helper.abstract_byte_output_inputs=frame.abstract_byte_output_inputs;
                     helper.abstract_byte_read_inputs=frame.abstract_byte_read_inputs;
                     helper.abstract_count_outputs=frame.abstract_count_outputs;
+                    helper.abstract_initialized_outputs=frame.abstract_initialized_outputs;
                     helper.abstract_owned_handle_outputs=frame.abstract_owned_handle_outputs;
                     helper.abstract_opaque_storage_inputs=frame.abstract_opaque_storage_inputs;
                     helper.abstract_opaque_lifetime_inputs=frame.abstract_opaque_lifetime_inputs;
@@ -3063,6 +3076,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     caller.abstract_byte_output_inputs=std::move(context.byte_output_inputs);
                     caller.abstract_byte_read_inputs=std::move(context.byte_read_inputs);
                     caller.abstract_count_outputs=std::move(context.count_outputs);
+                    caller.abstract_initialized_outputs=std::move(context.initialized_outputs);
                     caller.abstract_owned_handle_outputs=std::move(context.owned_handle_outputs);
                     caller.abstract_opaque_storage_inputs=std::move(context.opaque_storage_inputs);
                     caller.abstract_opaque_lifetime_inputs=std::move(context.opaque_lifetime_inputs);
@@ -3101,6 +3115,18 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 }
                 goto next_path;
             }
+            if (fn.abstract_contract && ins.kind==I::Kind::Load) {
+                const auto pointer=lookup(frame,ins.arguments.front());
+                const auto local=pointer.address.kind==AddressKind::Region &&
+                    state.regions.at(pointer.address.region).kind==RegionKind::Stack &&
+                    state.regions.at(pointer.address.region).owner_frame==frame.id;
+                const auto field=!frame.abstract_observation && pointer.symbol && frame.abstract_native_field_addresses.contains(pointer.symbol);
+                if (!local && !field && (!frame.abstract_observation || !pointer.symbol ||
+                    !frame.abstract_initialized_outputs.contains(pointer.symbol) ||
+                    ins.type.pointer_depth || ins.type.reference_access ||
+                    !integer_width(builtin(ins.type),program.target_layout.pointer_size)))
+                    fail(ins.span,"abstract native read requires an original scalar output successfully observed on this path");
+            }
             instruction(fn,ins,state,frame);
             point(fn,state,frame,ins,true);
         }
@@ -3111,7 +3137,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 if (term.value) fail(term.span,"abstract proof helper cannot return a value");
                 AbstractHelperContext context{std::move(frame.abstract_branch_origins),std::move(frame.abstract_native_field_values),std::move(frame.abstract_string_inputs),
                     std::move(frame.abstract_resource_requirements),std::move(frame.abstract_byte_output_inputs),
-                    std::move(frame.abstract_byte_read_inputs),std::move(frame.abstract_count_outputs),std::move(frame.abstract_owned_handle_outputs),
+                    std::move(frame.abstract_byte_read_inputs),std::move(frame.abstract_count_outputs),std::move(frame.abstract_initialized_outputs),std::move(frame.abstract_owned_handle_outputs),
                     std::move(frame.abstract_opaque_storage_inputs),std::move(frame.abstract_opaque_lifetime_inputs),std::move(frame.abstract_handle_array_inputs),
                     std::move(frame.abstract_element_reads),std::move(frame.abstract_element_writes),
                     std::move(frame.abstract_terminated_reads),std::move(frame.abstract_terminated_writes),

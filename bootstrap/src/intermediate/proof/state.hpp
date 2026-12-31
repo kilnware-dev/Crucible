@@ -416,6 +416,7 @@ struct Frame {
     std::set<std::pair<Id,Id>> abstract_byte_output_inputs;
     std::set<std::pair<Id,Id>> abstract_byte_read_inputs;
     std::set<Id> abstract_count_outputs;
+    std::set<Id> abstract_initialized_outputs; // actual native scalar output pointers observed on this path
     std::set<Id> abstract_owned_handle_outputs;
     std::set<std::pair<Id,usize>> abstract_opaque_storage_inputs,abstract_opaque_lifetime_inputs;
     std::map<std::pair<Id,Id>,std::pair<Id,std::set<Id>>> abstract_handle_array_inputs;
@@ -447,6 +448,7 @@ struct AbstractHelperContext {
     std::set<std::pair<Id,Id>> byte_output_inputs;
     std::set<std::pair<Id,Id>> byte_read_inputs;
     std::set<Id> count_outputs;
+    std::set<Id> initialized_outputs;
     std::set<Id> owned_handle_outputs;
     std::set<std::pair<Id,usize>> opaque_storage_inputs,opaque_lifetime_inputs;
     std::map<std::pair<Id,Id>,std::pair<Id,std::set<Id>>> handle_array_inputs;
