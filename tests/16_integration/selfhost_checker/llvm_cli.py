@@ -77,6 +77,20 @@ with tempfile.TemporaryDirectory() as directory:
     outcome = subprocess.run([root / "prototypes"], cwd=root, capture_output=True, timeout=10)
     assert (outcome.returncode, outcome.stdout, outcome.stderr) == (42, b"", b""), outcome
 
+    (root / "division.cb").write_bytes((fixtures / "division.cb").read_bytes())
+    divided = invoke("division.cb", "--emit-llvm", cwd=root)
+    assert divided.returncode == 0 and not divided.stderr, divided
+    for opcode in (b"sdiv i32", b"srem i32", b"udiv i32", b"urem i32"):
+        assert opcode in divided.stdout, (opcode, divided.stdout)
+    (root / "division.ll").write_bytes(divided.stdout)
+    subprocess.run(["llvm-as", "division.ll", "-o", "division.bc"], cwd=root, check=True, timeout=30)
+    subprocess.run(["opt", "-passes=verify", "-disable-output", "division.bc"], cwd=root, check=True, timeout=30)
+    subprocess.run(["llc", "-filetype=obj", "-relocation-model=pic", "division.bc", "-o", "division.o"],
+                   cwd=root, check=True, timeout=30)
+    subprocess.run([os.environ.get("CC", "cc"), "division.o", "-o", "division"], cwd=root, check=True, timeout=30)
+    outcome = subprocess.run([root / "division"], cwd=root, capture_output=True, timeout=10)
+    assert (outcome.returncode, outcome.stdout, outcome.stderr) == (42, b"", b""), outcome
+
     # Frontend failure must not emit anything to stdout; preserve the exact
     # diagnostic from --check instead of passing malformed text to LLVM.
     (root / "mismatch.cb").write_bytes((fixtures / "type_mismatch.cb").read_bytes())
@@ -87,8 +101,12 @@ with tempfile.TemporaryDirectory() as directory:
 
     prefix = b"fn main(i32 argc, char** argv) -> i32 { "
     cases = (
-        (b"return argc / 2; }", "outside native LLVM subset: this runtime operation"),
-        (b"return 0; discard argc % 2; }", "outside native LLVM subset: this runtime operation"),
+        (b"return argc / argc; }", "outside native LLVM subset: this runtime operation"),
+        (b"return argc / 0; }", "outside native LLVM subset: this runtime operation"),
+        (b"return argc / -1; }", "outside native LLVM subset: this runtime operation"),
+        (b"argc /= 0; return argc; }", "outside native LLVM subset: this runtime operation"),
+        (b"argc %= -1; return argc; }", "outside native LLVM subset: this runtime operation"),
+        (b"return 0; discard argc % argc; }", "outside native LLVM subset: this runtime operation"),
         (b"return 0; } export fn helper() -> i32 { return 1; }",
          "outside native LLVM subset: exported function"),
     )

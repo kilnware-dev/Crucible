@@ -73,14 +73,22 @@ export class llvm_emitter {
             frontend::semantic_role role = this.info(id).role;
             if (kind == frontend::syntax_kind::binary && role == frontend::semantic_role::value) {
                 frontend::token_kind op = this.operation(id);
-                std::string_view instruction = llvm_binary(op, this.info(this.child(id, 0)).type);
+                frontend::semantic_type type = this.info(this.child(id, 0)).type;
+                std::string_view instruction = llvm_binary(op, type);
+                if (llvm_division(op) && !llvm_divisor_safe(type, this.info(this.child(id, 1)).role, this.info(this.child(id, 1)).constant)) {
+                    return this.problem(llvm_emission_error_kind::unsupported_operation, id);
+                }
                 if (instruction.empty() && !llvm_logical(op)) {
                     return this.problem(llvm_emission_error_kind::unsupported_operation, id);
                 }
             }
             if (kind == frontend::syntax_kind::binary && role == frontend::semantic_role::discarded_effect) {
                 frontend::token_kind op = this.operation(id);
-                if (op != frontend::token_kind::punc_equal && llvm_compound(op) == frontend::token_kind::end_of_file) {
+                frontend::token_kind binary = llvm_compound(op);
+                if (llvm_division(binary) && !llvm_divisor_safe(this.info(this.child(id, 0)).type, this.info(this.child(id, 1)).role, this.info(this.child(id, 1)).constant)) {
+                    return this.problem(llvm_emission_error_kind::unsupported_operation, id);
+                }
+                if (op != frontend::token_kind::punc_equal && binary == frontend::token_kind::end_of_file) {
                     return this.problem(llvm_emission_error_kind::unsupported_operation, id);
                 }
             }

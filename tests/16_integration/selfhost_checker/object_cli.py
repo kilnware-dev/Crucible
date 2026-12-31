@@ -54,7 +54,7 @@ with tempfile.TemporaryDirectory() as directory:
             assert conflict.returncode == 2 and not conflict.stdout and conflict.stderr, conflict
         missing = subprocess.run([binary, "--emit-object"], env=environment, cwd=root, capture_output=True, timeout=30)
         assert (missing.returncode, missing.stdout, missing.stderr) == (2, b"", b"missing argument: source\n"), missing
-    (root / "unsupported.cb").write_text("fn main(i32 argc, char** argv) -> i32 { return 0; discard argc % 2; }")
+    (root / "unsupported.cb").write_text("fn main(i32 argc, char** argv) -> i32 { return 0; discard argc % argc; }")
     unsupported = invoke(compiler, "unsupported.cb", "--emit-object", cwd=root, capture_output=True)
     emitted = invoke(compiler, "unsupported.cb", "--emit-llvm", cwd=root, capture_output=True)
     assert (unsupported.returncode, unsupported.stdout, unsupported.stderr) == (3, b"", emitted.stderr), unsupported
