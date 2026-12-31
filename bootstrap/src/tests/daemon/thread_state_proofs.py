@@ -89,9 +89,21 @@ worker="    *pointer = 7;"
 read_only=source.replace(worker,"    if (*pointer != 2) { return context; }").replace("return value - 7;","return value - 2;")
 atomic_load='extern "intrinsic" fn atomic_load(i32& object, u08 ordering) -> i32;\n'
 atomic_store='extern "intrinsic" fn atomic_store(mut i32& object, i32 value, u08 ordering);\n'
+atomic_source=atomic_load+atomic_store+source.replace(worker,"    atomic_store(@*pointer, 7, 4);").replace("return value - 7;","return 0;")
 cases={
-    "atomic_parent_unmodeled":(atomic_load+source.replace(join,"    discard atomic_load(argc, 4);\n"+join),"foreign effects while a child thread is active"),
-    "atomic_child_unmodeled":(atomic_store+source.replace(worker,"    atomic_store(@*pointer, 7, 4);"),"foreign effects are outside the initial child thread proof slice"),
+    "atomic_disjoint_parent":(atomic_load+source.replace(join,"    discard atomic_load(argc, 4);\n"+join),None),
+    "atomic_child_store":(atomic_source,None),
+    "atomic_shared_read":(atomic_source.replace(join,"    discard atomic_load(value, 4);\n"+join),None),
+    "atomic_shared_write":(atomic_source.replace(join,"    atomic_store(@value, 9, 4);\n"+join),None),
+    "atomic_shared_reference_helper":(atomic_source.replace('extern "C" fn worker','fn save(mut i32& location) { atomic_store(@location, 7, 4); }\nextern "C" fn worker').replace("atomic_store(@*pointer, 7, 4);","save(@*pointer);").replace(join,"    save(@value);\n"+join),None),
+    "atomic_mixed_parent_read":(atomic_source.replace(join,"    discard value;\n"+join),"mixed atomic and ordinary accesses"),
+    "atomic_mixed_parent_write":(atomic_source.replace(join,"    value = 0;\n"+join),"mixed atomic and ordinary accesses"),
+    "atomic_mixed_child_read":(atomic_source.replace("atomic_store(@*pointer, 7, 4);","discard *pointer; atomic_store(@*pointer, 7, 4);"),"mixed atomic and ordinary accesses"),
+    "atomic_mixed_ordinary_child":(atomic_load+source.replace(join,"    discard atomic_load(value, 4);\n"+join),"mixed atomic and ordinary accesses"),
+    "atomic_shared_no_exact_read":(atomic_source.replace(join,"    discard 1 / atomic_load(value, 4);\n"+join),"division requires a proven nonzero divisor"),
+    "atomic_child_no_exact_read":(atomic_source.replace("atomic_store(@*pointer, 7, 4);","discard 1 / atomic_load(*pointer, 4);").replace(join,"    atomic_store(@value, 0, 4);\n"+join),"division requires a proven nonzero divisor"),
+    "atomic_join_widens":(atomic_source.replace(join,"    atomic_store(@value, 0, 4);\n"+join).replace("return 0;\n}","return 1 / value;\n}"),"division requires a proven nonzero divisor"),
+    "atomic_unjoined_lifetime":(atomic_source.replace(join,""),"shared atomic context lifetime cannot end while child is outstanding"),
     "joined_write":(source,None),
     "disjoint_parent_write":(source.replace(join,"    mut i32 other = 10; other = 11;\n"+join).replace("return value - 7;","return value + other - 18;"),None),
     "read_read":(read_only.replace(join,"    i32 before = value;\n"+join).replace("return value - 2;","return value + before - 4;"),None),
@@ -106,11 +118,27 @@ cases={
     "double_join":(source.replace(join,join+"\n"+join),"join requires the outstanding thread's original handle identity"),
     "wrong_handle":(source.replace(join,join.replace("pthread_join(thread,","pthread_join(0,")),"join requires the outstanding thread's original handle identity"),
     "opaque_child_call":(source.replace(worker,"    abort();"),"foreign effects are outside the initial child thread proof slice"),
-    "opaque_parent_call":(source.replace(join,"    discard pthread_create(&thread, nullptr, &worker, &value);\n"+join),"foreign effects while a child thread is active"),
+    "overlapping_child_context":(source.replace(join,"    discard pthread_create(&thread, nullptr, &worker, &value);\n"+join),"thread spawn context overlaps an outstanding child's scalar context"),
     "unknown_argument_name":(source.replace('"attributes": nullptr','"wrong_name": nullptr'),"unknown foreign contract parameter: wrong_name"),
     "wrong_argument_value":(source.replace('pthread_create(&thread, nullptr,','pthread_create(&thread, &value,'),"requires parameter 'attributes' to be nullptr"),
     "string_status":(source.replace('"success": 0','"success": "0"'),"state result condition must be an actual integral or Boolean value"),
 }
+
+# Children share one region machine. Joining one exact handle does not
+# end the interference or ownership obligations of its siblings.
+multi_source=source.replace(spawn,"    i32 second = 3; usize sibling;\n"+spawn).replace(join,
+    "    if (pthread_create(&sibling, nullptr, &worker, &second) != 0) {\n"+join+"\n        return 0;\n    }\n"+
+    join+"\n    if (pthread_join(sibling, nullptr) != 0) { abort(); }").replace("return value - 7;","return value + second - 14;")
+multi_cases={
+    "multi_child_disjoint":(multi_source,None),
+    "multi_child_reverse_join":(multi_source.replace(join+"\n    if (pthread_join(sibling, nullptr) != 0) { abort(); }",
+        "    if (pthread_join(sibling, nullptr) != 0) { abort(); }\n"+join),None),
+    "multi_child_remaining_race":(multi_source.replace(join+"\n    if (pthread_join(sibling",join+"\n    discard second;\n    if (pthread_join(sibling"),"access conflicts with an outstanding child thread"),
+    "multi_child_remaining_unjoined":(multi_source.replace("    if (pthread_join(sibling, nullptr) != 0) { abort(); }","").replace("return value + second - 14;","return 0;"),"access conflicts with an outstanding child thread"),
+    "multi_child_handle_mismatch":(multi_source.replace("pthread_join(sibling,","pthread_join(thread,"),"join requires the outstanding thread's original handle identity"),
+    "multi_child_same_context":(multi_source.replace("&worker, &second)","&worker, &value)"),"thread spawn context overlaps"),
+}
+cases.update(multi_cases)
 
 # Portable check-only witness for a foreign spawn ABI that returns its
 # pointer handle and also optionally initializes a separate integral ID.
@@ -238,6 +266,7 @@ def build(p):
     return subprocess.run([str(compiler),"--batch","build",str(p/"cinnabar.yaml"),"app"],text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=30)
 
 for name,(code,diagnostic) in cases.items():
+    if len(sys.argv)>2 and not name.startswith(sys.argv[2]): continue
     with tempfile.TemporaryDirectory(prefix="thread-proof-"+name+"-") as temp:
         p=pathlib.Path(temp)
         (p/"main.cb").write_text(code)
@@ -250,7 +279,7 @@ for name,(code,diagnostic) in cases.items():
         else:
             assert result.returncode==0,(name,result.stdout)
             assert subprocess.run([str(artifact)],timeout=10).returncode==0,name
-            if name in ("joined_write","heap_consumed_graph","heap_borrowed_graph","thread_local_scalar"):
+            if name in ("joined_write","heap_consumed_graph","heap_borrowed_graph","thread_local_scalar","atomic_shared_write","multi_child_disjoint"):
                 before=hashlib.sha256(artifact.read_bytes()).digest()
                 (p/"cinnabar.yaml").write_text(manifest.replace("proofs: true","proofs: false"))
                 normal=build(p)

@@ -1005,14 +1005,21 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
     Id caller_frame, SourceSpan span) {
     for (const auto& arg:args) check_scalar_lifetime(state,arg,span);
     const auto at = primitives.find(fn.id.index());
-    if (state.child_first_id && (at==primitives.end() || at->second.kind!=Primitive::Kind::Release ||
+    // Only compiler-recognized native integral operations qualify as
+    // atomic. An identically named foreign function remains opaque.
+    using Atomic = core::Intrinsic;
+    const auto intrinsic=fn.function_abi==core::intrinsic_binding?core::find_intrinsic(identifiers.find(fn.name)):core::Intrinsic::None;
+    const bool atomic_intrinsic=intrinsic>=Atomic::AtomicLoad && intrinsic<=Atomic::AtomicFetchXor;
+    if (state.child_first_id && !atomic_intrinsic && (at==primitives.end() || at->second.kind!=Primitive::Kind::Release ||
         args.at(at->second.address_parameter).address.kind!=AddressKind::Region ||
         !state.child_graph_roots.contains(args.at(at->second.address_parameter).address.region) ||
         std::any_of(args.begin(),args.end(),[&](const Value& arg) {
             return &arg!=&args.at(at->second.address_parameter) && arg.type.pointer_depth;
         })))
         fail(span,"foreign effects are outside the initial child thread proof slice");
-    if (state.active_child && (at==primitives.end() || (at->second.kind!=Primitive::Kind::Join && at->second.kind!=Primitive::Kind::Terminate)))
+    if (!state.child_first_id && state.has_children() && !atomic_intrinsic &&
+        (at==primitives.end() || (at->second.kind!=Primitive::Kind::Join &&
+          at->second.kind!=Primitive::Kind::Spawn && at->second.kind!=Primitive::Kind::Terminate)))
         fail(span,"foreign effects while a child thread is active need an interference contract");
     if (fn.function_abi==core::intrinsic_binding &&
         core::find_intrinsic(identifiers.find(fn.name))==core::Intrinsic::AtomicFence) {
@@ -1027,14 +1034,21 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
         if (operation>=Atomic::AtomicLoad && operation<=Atomic::AtomicFetchXor) {
             // These are actual compiler-generated integral operations, not
             // native effects inferred from a similarly named user function.
-            // The existing concurrency gate above still rejects concurrent
-            // execution: no synchronization or interference facts follow.
+            // For a shared exact scalar context, every access records its
+            // mode. No acquire/release, fence or lock proof is inferred.
             auto type=fn.parameters.at(0).type;
             type.remove_pointers();type.reference_access=0;
             const auto pointer=resolve_designation(state,args.at(0),type);
             const auto width=native_alignment(type);
-            access(state,pointer,type,operation!=Atomic::AtomicLoad,span);
+            access(state,pointer,type,operation!=Atomic::AtomicLoad,span,AccessMode::Atomic);
             const auto& region=state.regions.at(pointer.address.region);
+            const bool shared_child=state.child_first_id && pointer.address.region==state.child_context;
+            const auto* shared_parent=state.child_first_id?nullptr:state.shared_context(pointer.address.region);
+            if ((shared_child || shared_parent) &&
+                (region.kind!=RegionKind::Stack || region.backing || region.parent || region.declared_bytes ||
+                 pointer.address.sum_member || pointer.address.offset_symbol || !pointer.address.offset.exact() ||
+                 pointer.address.offset.low!=0 || !same_object_type(region.object_type,type)))
+                fail(span,"shared atomic access requires an exact complete integral stack object");
             if (!width || pointer.address.offset_symbol || !pointer.address.offset.exact())
                 fail(span,"atomic access requires a proved aligned object address");
             if (const auto alignment=proved_alignment(state,region);
@@ -1048,17 +1062,25 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
             } else fail(span,"atomic access requires a proved aligned object address");
 
             // Unsupported memory orderings trap in the intrinsic lowering.
-            // This models the normally returning path only. In this
-            // sequential slice ordering changes no state or permissions.
+            // The proof makes no ordering claims; an unknown observation
+            // represents arbitrary interleavings. A later successful join
+            // ends the interference but does not restore stale values.
             if (operation==Atomic::AtomicStore) {
-                store(state,pointer,args.at(1),type,span);
+                store(state,pointer,args.at(1),type,span,AccessMode::Atomic);
                 return single_outcome({std::move(state),{}});
             }
-            const auto observed=load(state,pointer,type,span);
+            auto observed=load(state,pointer,type,span,AccessMode::Atomic);
+            if (shared_child || (shared_parent && shared_parent->atomic_writes)) {
+                // In the child the parent may write at any point, including
+                // between two atomic reads. In the parent, only a potential
+                // child write introduces this uncertainty.
+                observed={};observed.type=type;observed.range=numeric_type_range(type);
+                observed=state.remember(std::move(observed));
+            }
             if (operation==Atomic::AtomicLoad)
                 return single_outcome({std::move(state),observed});
             if (operation==Atomic::AtomicExchange) {
-                store(state,pointer,args.at(1),type,span);
+                store(state,pointer,args.at(1),type,span,AccessMode::Atomic);
                 return single_outcome({std::move(state),observed});
             }
             if (operation==Atomic::AtomicCompareExchange) {
@@ -1069,7 +1091,7 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
                 std::vector<Outcome> outcomes;
                 if (!equal || *equal) {
                     auto success=state;
-                    store(success,pointer,args.at(2),type,span);
+                    store(success,pointer,args.at(2),type,span,AccessMode::Atomic);
                     outcomes.push_back({std::move(success),args.at(1)});
                 }
                 if (!equal || !*equal) outcomes.push_back({std::move(state),observed});
@@ -1097,7 +1119,7 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
                 set_exact_integer(next,bits,signed_integer_kind(kind));
             }
             next=state.remember(std::move(next));
-            store(state,pointer,next,type,span);
+            store(state,pointer,next,type,span,AccessMode::Atomic);
             return single_outcome({std::move(state),observed});
         }
     }
@@ -1181,7 +1203,7 @@ Interval Engine::read_string(State& state, const Value& text, SourceSpan span) {
 std::vector<Outcome> Engine::report_test_diagnostic(const Function& fn, State state, const std::vector<Value>& args, SourceSpan span) {
     if (!test_entry || !test_diagnostics.slot ||
         std::find(call_stack.begin(),call_stack.end(),test_entry)==call_stack.end() ||
-        state.child_first_id || state.active_child)
+        state.child_first_id || state.has_children())
         fail(span,"test diagnostic requires an active verified test execution context");
     const auto slot=*test_diagnostics.slot;
     const auto found=state.global_slots.find(slot);
@@ -1222,7 +1244,7 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
             // A normal process exit runs registered program cleanup, but
             // does not unwind automatic objects in the active call stack.
             if (state.normal_termination) fail(span,"program cleanup cannot recursively request normal termination");
-            if (state.active_child) fail(span,"normal process exit leaves an unjoined child thread");
+            if (state.has_children()) fail(span,"normal process exit leaves an unjoined child thread");
             if (!state.pending_relinquish.empty()) fail(span,"normal process exit leaves an incomplete lifetime transfer");
             for (const auto& [id,region]:state.regions) if (region.owner_frame && region.alive==Liveness::Live &&
                 ((region.kind==RegionKind::Stack && (region.placement_object ||
@@ -1233,7 +1255,7 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
             state.effects.push_back("normal process termination with program cleanup, without local unwinding");
         } else {
             state.normal_termination=false;
-            state.active_child.reset(); // abnormal termination ends the entire process
+            state.children.clear(); // abnormal termination ends the entire process
             state.effects.push_back("explicit process termination");
         }
         return single_outcome({std::move(state),{},true,span});
@@ -1329,9 +1351,19 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
     if (p.kind==Primitive::Kind::Spawn || p.kind==Primitive::Kind::Join) {
         std::vector<Outcome> outcomes;
         if (p.kind==Primitive::Kind::Join) {
-            const auto child=state.active_child;
-            if (!child || p.family!=child->family)
+            // Select the outstanding original identity, never an arbitrary
+            // equal numeric handle or a sibling's effect.
+            const auto& argument=args.at(p.address_parameter);
+            const auto at=std::find_if(state.children.begin(),state.children.end(),[&](const auto& candidate) {
+                if (candidate->family!=p.family) return false;
+                return p.thread_pointer_handle
+                    ? candidate->handle_region && argument.address.kind==AddressKind::Region &&
+                        argument.address.region==candidate->handle_region
+                    : !candidate->handle_region && argument.symbol==candidate->handle_symbol;
+            });
+            if (at==state.children.end())
                 fail(span,"join requires the outstanding thread's original handle identity");
+            const auto child=*at;
             if (p.thread_pointer_handle) {
                 const auto& handle=args.at(p.address_parameter);
                 if (!child->handle_region || handle.address.kind!=AddressKind::Region || handle.address.region!=child->handle_region ||
@@ -1344,10 +1376,17 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
                     fail(span,"join requires the outstanding thread's original handle identity");
                 statuses(outcomes,state,false);
             }
-            state.active_child.reset();
-            if (child->writes) {
+            state.children.erase(at);
+            if (child->writes || child->atomic_writes) {
                 auto after=child->after;
-                for (auto& [offset,cell]:after.cells) cell.value=state.remember(std::move(cell.value));
+                for (auto& [offset,cell]:after.cells) {
+                    if (child->atomic_writes) {
+                        // Parent and child stores may be interleaved;
+                        // preserve initialization, not an unsound final value.
+                        cell.value={};cell.value.type=cell.type;cell.value.range=numeric_type_range(cell.type);
+                    }
+                    cell.value=state.remember(std::move(cell.value));
+                }
                 state.regions.at(child->context)=std::move(after);
             }
             if (!child->graph_after.empty()) {
@@ -1376,7 +1415,6 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
             statuses(outcomes,std::move(state),true);
             return outcomes;
         }
-        if (state.active_child) fail(span,"only one active child is supported by this thread proof slice");
         const auto context=args.at(p.context_parameter);
         Value handle_address;
         Type handle_type=fn.return_type;
@@ -1438,6 +1476,9 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
                     budget(span);
                     const auto id=pending[index];
                     if (!graph_roots.insert(id).second) continue;
+                    for (const auto& child:state.children)
+                        if (child->graph_roots.contains(id))
+                            fail(span,"thread spawn context overlaps an outstanding child's exclusive heap graph");
                     const auto& resource=state.regions.at(id);
                     if (resource.kind!=RegionKind::Resource || resource.owner_frame!=owner || resource.alive!=Liveness::Live ||
                         resource.nullness!=Nullness::NonNull || resource.parent || resource.backing || resource.storage_ended)
@@ -1475,6 +1516,8 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
                 }
             } else context_id=complete_stack(context);
         }
+        if (state.shared_context(context_id))
+            fail(span,"thread spawn context overlaps an outstanding child's scalar context");
         if (handle_id && context_id==handle_id) fail(span,"thread handle storage must be distinct from child context");
         if (handle_id) access(state,handle_address,handle_type,true,span);
         Value output_address;Type output_type;Id output_id{};
@@ -1547,6 +1590,7 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
             auto effect=std::make_shared<State::ChildEffect>();
             effect->handle_symbol=handle.symbol;effect->handle_region=handle_region;effect->context=context_id;effect->family=p.family;effect->spawn_span=span;
             effect->reads=child.state.child_reads;effect->writes=child.state.child_writes;
+            effect->atomic_reads=child.state.child_atomic_reads;effect->atomic_writes=child.state.child_atomic_writes;
             if (context_id) {
                 effect->after=child.state.regions.at(context_id);
                 // No pointer-valued or aggregate escape from the child. New
@@ -1609,7 +1653,7 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
                     effect->graph_after.emplace(id,std::move(snapshot));
                 }
             }
-            parent.active_child=std::move(effect);
+            parent.children.push_back(std::move(effect));
             parent.effects.push_back("start checked child; overlapping conflicting accesses require join");
             if (p.thread_pointer_handle) outcomes.push_back({std::move(parent),handle});
             else statuses(outcomes,std::move(parent),true);

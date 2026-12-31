@@ -134,7 +134,7 @@ private:
     Value resolve_designation(const State&, const Value&, Type) const;
     bool contextual(const Function&) const;
     void end_stack(State&,Id,SourceSpan);
-    void thread_access(State&,Id,bool,SourceSpan,bool lifetime=false);
+    void thread_access(State&,Id,bool,SourceSpan,bool lifetime=false,AccessMode mode=AccessMode::Ordinary);
     std::set<usize> contextual_calls;
     bool byte_type(Type type) const;
     std::string describe(const State&, const Value&) const;
@@ -198,9 +198,9 @@ private:
     void instruction(const Function&, const I&, State&, Frame&);
     std::vector<Outcome> call(const Function&, State, const std::vector<Value>&, Id, SourceSpan);
     void leave_frame(State&, Id frame, Id caller, const Value& result, SourceSpan, bool terminated);
-    void access(State&, const Value&, Type, bool write, SourceSpan);
-    void store(State&, const Value&, const Value&, Type, SourceSpan);
-    Value load(State&, const Value&, Type, SourceSpan);
+    void access(State&, const Value&, Type, bool write, SourceSpan, AccessMode mode=AccessMode::Ordinary);
+    void store(State&, const Value&, const Value&, Type, SourceSpan, AccessMode mode=AccessMode::Ordinary);
+    Value load(State&, const Value&, Type, SourceSpan, AccessMode mode=AccessMode::Ordinary);
     bool assume(State&, const Value&, bool, SourceSpan);
     Value binary(State&, const I&, const Value&, const Value&);
     Value convert(State&, const I&, const Value&);

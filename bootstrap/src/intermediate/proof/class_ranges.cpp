@@ -112,7 +112,7 @@ std::optional<Value> Engine::uniform_class_probe(const Function* method,Type typ
         if (outcomes.size()!=1 || outcomes.front().terminated) return {};
         probe=std::move(outcomes.front().state);
     }
-    if (!probe.pending_relinquish.empty() || probe.active_child || probe.child_first_id ||
+    if (!probe.pending_relinquish.empty() || probe.has_children() || probe.child_first_id ||
         !probe.abstract_fields.empty() || !probe.global_slots.empty()) return {};
     for (const auto& [region_id,region]:probe.regions) {
         if (region.kind==RegionKind::Resource || region.kind==RegionKind::External ||
@@ -147,7 +147,7 @@ std::optional<Value> Engine::uniform_class_probe(const Function* method,Type typ
 // compresses only identical default class states and their lifetime debt.
 bool Engine::summarize_class_lifetime_loop(const Function& fn,State& state,Frame& frame,
     Function::BasicBlock::ID& block_id,std::vector<LoopExit>& alternatives) {
-    if (state.active_child || state.child_first_id || !state.pending_relinquish.empty()) return false;
+    if (state.has_children() || state.child_first_id || !state.pending_relinquish.empty()) return false;
     using End=Function::LifetimeEnd::Kind;
     const auto header=block_id;
     const auto& head=fn.blocks.at(header.index());
