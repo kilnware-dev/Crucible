@@ -1,0 +1,21 @@
+// EXPECTED: ACCEPT - same condition frees only unchosen owner before dereference
+include <clib>; import <clib>;
+fn choose(mut i32* a, mut i32* b, bool first) -> mut i32* {
+    if (first) { return a; }
+    return b;
+}
+fn main(i32 argc,char** argv)->i32 {
+    mut void* p=clib::malloc(16);
+    if(p==nullptr){return 0;}
+    mut void* q=clib::malloc(16);
+    if(q==nullptr){clib::free(p);return 0;}
+    mut i32* a=(mut i32*)p;
+    mut i32* b=(mut i32*)q;
+    new i32(11) @ (a);
+    new i32(23) @ (b);
+    mut i32* selected=choose(a,b,argc==2);
+    if(argc==2){discard $b[0]; clib::free(q);}else{discard $a[0]; clib::free(p);}
+    i32 value=*selected;
+    if(argc==2){discard $a[0]; clib::free(p);}else{discard $b[0]; clib::free(q);}
+    return value;
+}

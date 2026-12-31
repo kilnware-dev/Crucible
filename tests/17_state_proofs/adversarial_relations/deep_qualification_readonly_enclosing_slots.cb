@@ -1,0 +1,9 @@
+// EXPECTED: ACCEPT - both enclosing slots become readonly, deepest mutable object capability remains
+fn main(i32 argc,char** argv)->i32 {
+    i32 a=1; mut i32* p=&a;
+    mut i32 mut** pp=&p;
+    mut i32 mut* mut** full=&pp;
+    mut i32*** view=full;
+    ***view=42;
+    return a;
+}

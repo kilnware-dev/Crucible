@@ -1,0 +1,78 @@
+# Adversarial proof cases, manually reasoned and individually checked against 05d2585.
+# Draft cases preserve the mathematically correct outcome while a specific completeness gap is outstanding.
+# Vector partial-fill cases currently stop at loop induction (line 123), before checking the later stale reference.
+# Native valid case currently stops at abort on failed-join path; direct original example reproduces this unrelated gate.
+
+[saved_sum_survives_operand_mutation]
+source = "saved_sum_survives_operand_mutation.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[recomputed_sum_after_operand_mutation]
+source = "recomputed_sum_after_operand_mutation.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "pointer offset is outside the proven region", line = 9 }
+
+[conditional_returned_pointer_keeps_selected_owner]
+source = "conditional_returned_pointer_keeps_selected_owner.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[conditional_returned_pointer_selected_owner_released]
+source = "conditional_returned_pointer_selected_owner_released.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "memory access uses an invalidated lifetime of a scalar placement object", line = 18 }
+
+[partial_reuse_preserves_adjacent_live_alias]
+source = "partial_reuse_preserves_adjacent_live_alias.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[partial_reuse_does_not_revive_first_alias]
+source = "partial_reuse_does_not_revive_first_alias.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "memory access uses an invalidated lifetime of a scalar placement object", line = 15 }
+
+[deep_qualification_readonly_enclosing_slots]
+source = "deep_qualification_readonly_enclosing_slots.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[deep_qualification_mutable_outer_laundering]
+source = "deep_qualification_mutable_outer_laundering.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1006", message = "initializer has the wrong type: expected mut i32* mut**, got mut i32 mut* mut**", line = 6 }
+
+[vector_partial_fill_then_conditional_growth]
+source = "vector_partial_fill_then_conditional_growth.cb"
+basis = "draft"
+state-proofs = true
+check = true
+
+[vector_partial_fill_successful_growth_stale]
+source = "vector_partial_fill_successful_growth_stale.cb"
+basis = "draft"
+state-proofs = true
+reject = { code = "CAT1010", message = "invalidated lifetime" }
+
+[native_join_status_through_helper]
+source = "native_join_status_through_helper.cb"
+basis = "draft"
+state-proofs = true
+platforms = ["win32"]
+check = true
+
+[native_join_failure_helper_does_not_publish]
+source = "native_join_failure_helper_does_not_publish.cb"
+basis = "implementation"
+state-proofs = true
+platforms = ["win32"]
+reject = { code = "CAT1010", message = "read access conflicts with an outstanding child thread", line = 32 }
