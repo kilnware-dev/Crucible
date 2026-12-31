@@ -471,14 +471,24 @@ fn scalar_abstract_contract() -> void ! assert_failure {
     exec assert(accepted("extern \"C\" abstract fn abs(i32 value) -> i32 { if (value < 0) { raise \"negative argument\"; } i32 result = abs(value); return result; } fn main(i32 argc, char** argv) -> i32 { return abs(42); }"));
     exec assert(rejected("extern \"C\" abstract fn abs(i32 value) -> i32 { if (value < 0) { raise \"negative argument\"; } return abs(value); } fn main(i32 argc, char** argv) -> i32 { return abs(-1); }",
         frontend::semantic_error_kind::invalid_contract_context));
-    exec assert(omitted("extern \"C\" abstract fn abs(i32 value) -> i32 { if (value < 0) { raise \"negative argument\"; } return abs(value); } fn main(i32 argc, char** argv) -> i32 { return abs(argc); }",
-        frontend::unsupported_semantics_kind::abstract_contract));
+    exec assert(rejected("extern \"C\" abstract fn abs(i32 value) -> i32 { if (value < 0) { raise \"negative argument\"; } return abs(value); } fn main(i32 argc, char** argv) -> i32 { return abs(argc); }",
+        frontend::semantic_error_kind::invalid_contract_context));
     exec assert(rejected("extern \"C\" abstract fn abs(i32 value) -> i32 { discard abs(value); return 42; } fn main(i32 argc, char** argv) -> i32 { return abs(42); }",
         frontend::semantic_error_kind::invalid_contract));
     exec assert(rejected("extern \"C\" abstract fn abs(i32 value) -> i32 { discard abs(value); return abs(value); } fn main(i32 argc, char** argv) -> i32 { return abs(42); }",
         frontend::semantic_error_kind::invalid_contract));
     exec assert(rejected("extern \"C\" abstract fn abs(i32 value) -> i32 { return abs(1); } fn main(i32 argc, char** argv) -> i32 { return abs(42); }",
         frontend::semantic_error_kind::invalid_contract));
+}
+
+#[ "test" ]
+fn correlated_abstract_outcomes() -> void ! assert_failure {
+    exec assert(accepted("extern \"C\" abstract fn f(i32 value) -> i32 { if (value < 0) { if (value >= 0) { raise \"impossible\"; } } return f(value); } fn main(i32 argc, char** argv) -> i32 { return f(argc); }"));
+    exec assert(accepted("extern \"C\" abstract fn f(i32 value) -> i32 { i32 result = f(value); if (result == 0) { return result; } if (result == 0) { raise \"impossible\"; } return result; } fn main(i32 argc, char** argv) -> i32 { return f(argc); }"));
+    exec assert(accepted("extern \"C\" abstract fn f(i32 value) -> i32 { if (value < 0) { return f(value); } return f(value); } fn main(i32 argc, char** argv) -> i32 { return f(argc); }"));
+    exec assert(rejected("extern \"C\" abstract fn f(i32 value) -> i32 { i32 result = f(value); if (result == 0) { raise \"possible\"; } return result; } fn main(i32 argc, char** argv) -> i32 { return f(argc); }", frontend::semantic_error_kind::invalid_contract_context));
+    exec assert(rejected("extern \"C\" abstract fn f(i32 value) -> i32 { i32 result = f(value); if (result == 0) { return 7; } return result; } fn main(i32 argc, char** argv) -> i32 { return f(argc); }", frontend::semantic_error_kind::invalid_contract));
+    exec assert(accepted("extern \"C\" abstract fn f(i32 value) -> i32 { if (value != 7) { if (value == 7) { raise \"impossible\"; } } return f(value); } fn main(i32 argc, char** argv) -> i32 { return f(argc); }"));
 }
 
 #[ "test" ]
