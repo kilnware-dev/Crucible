@@ -79,24 +79,51 @@ namespace std {
         };
     }
 
-    fn native_file_failure(i32 code, string_view operation, string_view resource) ->
-        not_found | permission_denied | interrupted | resource_exhausted | error !
-        allocation_failure | overflow {
-        if (code == 2 || code == 20) { return not_found(resource); }
-        if (code == 1 || code == 13 || code == 30) { return permission_denied(resource); }
-        if (code == 4) { return interrupted(resource, operation); }
+    enum class native_file_error_kind : u08 {
+        missing, denied, interrupted, exhausted, other
+    }
+
+    fn classify_native_file_error(i32 code) -> native_file_error_kind {
+        if (code == 2 || code == 20) { return native_file_error_kind::missing; }
+        if (code == 1 || code == 13 || code == 30) { return native_file_error_kind::denied; }
+        if (code == 4) { return native_file_error_kind::interrupted; }
         if (code == 12 || code == 23 || code == 24 || code == 28 || code == 122) {
-            return resource_exhausted(resource, "operating system resource exhausted");
+            return native_file_error_kind::exhausted;
+        }
+        return native_file_error_kind::other;
+    }
+
+    template<typename result_t>
+    fn native_file_failure(i32 code, string_view operation, string_view resource) -> result_t !
+        not_found | permission_denied | interrupted | resource_exhausted | error | allocation_failure | overflow {
+        native_file_error_kind kind = classify_native_file_error(code);
+        if (kind == native_file_error_kind::missing) { raise not_found(resource); }
+        if (kind == native_file_error_kind::denied) { raise permission_denied(resource); }
+        if (kind == native_file_error_kind::interrupted) { raise interrupted(resource, operation); }
+        if (kind == native_file_error_kind::exhausted) {
+            raise resource_exhausted(resource, "operating system resource exhausted");
         }
 
-        string message;
-        append_file_diagnostic(@message, operation);
-        append_file_diagnostic(@message, " '");
-        append_file_diagnostic(@message, resource);
-        append_file_diagnostic(@message, "': Linux error errno ");
         decimal_text number = format(code);
-        append_file_diagnostic(@message, number.view());
-        return error($message);
+        string_view opening(" '");
+        string_view explanation("': Linux error errno ");
+        string_view digits = number.view();
+        string message;
+        // Allocate the diagnostic's complete extent once. All components
+        // are length-bounded views; the wide sum cannot wrap at usize.
+        u128 required = (u128)operation.size() + (u128)opening.size() + (u128)resource.size()
+                      + (u128)explanation.size() + (u128)digits.size();
+        if (required > (u128)message.max_size()) { raise overflow((i128)required); }
+        @message.reserve((usize)required) ?? {
+            case void: yield;
+            default failure: raise $failure;
+        };
+        append_file_diagnostic(@message, operation);
+        append_file_diagnostic(@message, opening);
+        append_file_diagnostic(@message, resource);
+        append_file_diagnostic(@message, explanation);
+        append_file_diagnostic(@message, digits);
+        raise error($message);
     }
 
     export fn open_native_file(
@@ -120,7 +147,7 @@ namespace std {
         native_file_handle handle = clib::open(path.data(), flags, permissions);
         if (handle == -1) {
             i32 code = *clib::__errno_location();
-            native_file_failure(code, "Open", path) ?? { default failure: raise $failure; };
+            return native_file_failure<native_file_handle>(code, "Open", path);
         }
         return handle;
     }
@@ -143,7 +170,7 @@ namespace std {
         i64 transferred = clib::read(handle, buffer, requested);
         if (transferred < 0) {
             i32 code = *clib::__errno_location();
-            native_file_failure(code, "Read", resource) ?? { default failure: raise $failure; };
+            return native_file_failure<usize>(code, "Read", resource);
         }
         if ((usize)transferred > requested) { raise error("Native read returned more bytes than requested"); }
         return (usize)transferred;
@@ -156,16 +183,19 @@ namespace std {
         string_view resource)
         -> usize !
         not_found | permission_denied | interrupted | resource_exhausted | error | allocation_failure | overflow {
-        return transfer_native_write(handle, buffer, count) ?? {
-            case usize transferred: yield transferred;
-            case std::io::write_failure failure:
-                if (failure.reason == std::io::write_failure_kind::invalid_count) {
-                    raise error("Native write returned more bytes than requested");
-                }
-                native_file_failure((i32)failure.native_code, "Write", resource) ?? {
-                    default detail: raise $detail;
-                };
-        };
+        if (count == 0) { return 0; }
+        usize requested = count;
+        if (requested > (usize)i64::max) { requested = (usize)i64::max; }
+        // Unlike the console API, this function raises typed filesystem
+        // failures. Classify the actual errno once, rather than producing
+        // and then reclassifying an intermediate console failure kind.
+        i64 transferred = clib::write(handle, buffer, requested);
+        if (transferred < 0) {
+            i32 code = *clib::__errno_location();
+            return native_file_failure<usize>(code, "Write", resource);
+        }
+        if ((usize)transferred > requested) { raise error("Native write returned more bytes than requested"); }
+        return (usize)transferred;
     }
 
     export fn seek_native_file(
@@ -177,7 +207,7 @@ namespace std {
         if (offset > (usize)i64::max) { raise overflow((i128)offset); }
         if (clib::lseek(handle, (i64)offset, native_file_begin) < 0) {
             i32 code = *clib::__errno_location();
-            native_file_failure(code, "Seek", resource) ?? { default failure: raise $failure; };
+            native_file_failure<void>(code, "Seek", resource);
         }
     }
 }
