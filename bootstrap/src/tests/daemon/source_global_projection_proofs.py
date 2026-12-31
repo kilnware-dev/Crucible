@@ -49,6 +49,7 @@ api="""namespace global_demo {
     thread_local mut Box* pending;
     export fn set_pending(mut Box* item) { pending = item; }
     export fn read_pending() -> mut Box* { return pending; }
+    export fn address_of_pending() -> mut Box** { return &pending; }
     export fn read_count() -> u32 { return atomic_load<u32>(count, (u08)1); }
     export fn set_count(u32 next) { atomic_store<u32>(@count, next, (u08)2); }
     export fn token_is_null() -> bool { return token == nullptr; }
@@ -130,6 +131,12 @@ with tempfile.TemporaryDirectory(prefix="source-global-projection-") as temp:
         ("retained_native_producer_reference_rejected",valid,api+'\nexport extern "C" fn native_entry() -> u32 { return global_demo::read_count(); }',wrapper,"CAT1010"),
         ("retained_native_intermediate_reference_rejected",valid,api,wrapper+'\nexport extern "C" fn native_entry() -> u32 { return global_demo::read_count(); }',"CAT1010"),
         ("retained_native_tls_reference_rejected",valid,api+'\nexport extern "C" fn native_tls() -> i32 { if (global_demo::read_pending() == nullptr) { return 0; } return 1; }',wrapper,"CAT1010"),
+        ("opaque_native_tls_slot_escape_rejected", """include <producer>; import <producer>;
+extern "C" fn retain_pending(mut global_demo::Box** slot);
+fn main(i32 argc, char** argv) -> i32 {
+    retain_pending(global_demo::address_of_pending()); return 0;
+}
+""",api,wrapper,"foreign call has no trusted state-transition contract"),
         ("stale_tls_pointer_actual_caller_rejected", """include <producer>; import <producer>;
 fn main(i32 argc, char** argv) -> i32 {
     { mut global_demo::Box local; local.value = 9; global_demo::set_pending(&local); }
