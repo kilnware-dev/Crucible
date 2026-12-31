@@ -121,6 +121,8 @@ class Engine {
     usize independent_object_inference_probe_depth{}; // no new ownership obligations in speculative loop replay
     ExecutionProfile* profile{}; // opt-in diagnostics only, scoped to run()
     usize state_trace_next_step{}; // opt-in, reset on each proof root
+    void project_closed_call(Outcome&,Id,const std::vector<Value>&);
+    usize projected_regions{},projected_symbols{};
     std::uintptr_t native_stack_low{},native_stack_high{};
     bool record_points{};
     bool static_contracts{};

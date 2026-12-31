@@ -1,0 +1,17 @@
+[repeated_local_scope]
+source = "repeated_local_scope.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[returned_stale_alias]
+source = "returned_stale_alias.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "lifetime" }
+
+[returned_affine_origin]
+source = "returned_affine_origin.cb"
+basis = "implementation"
+state-proofs = true
+check = true

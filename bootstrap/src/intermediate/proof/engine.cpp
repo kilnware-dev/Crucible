@@ -2742,7 +2742,162 @@ std::vector<Outcome> Engine::apply_linear_summary(const Function& fn,const Linea
     return single_outcome(std::move(outcome));
 }
 
+// The caller was suspended before first_fresh. Its frame cannot contain a
+// freshly created identity except through a returned value or a side effect
+// on existing storage. Keep every pre-entry identity, and close reachability
+// from actual surviving data/obligations through every fresh symbol/region.
+// This removes only unreachable proof history, never reuses IDs, merges two
+// states, changes a retained interval, or invents a source call summary.
+void Engine::project_closed_call(Outcome& outcome,Id first_fresh,const std::vector<Value>& args) {
+    auto& state=outcome.state;
+    if (outcome.terminated || outcome.abstract_helper_context || !state.running_program || state.infer_requirements ||
+        state.independent_library_globals || state.infer_independent_object_end || state.normal_termination ||
+        !state.loop_read_bounds.empty() || !state.inferred_byte_effects.empty() || !state.inferred_independent_object_ends.empty() ||
+        state.has_children() || state.child_first_id || state.child_context || state.current_thread_identity || state.child_entry ||
+        !state.child_graph_roots.empty() || !state.child_graph_regions.empty() || !state.child_shared_mutex_regions.empty() ||
+        !state.native_thread_observations.empty() || !state.mutexes.empty() || !state.protected_by.empty() ||
+        !state.held_mutexes.empty() || !state.pending_mutex_acquires.empty() || !state.lock_order.empty() ||
+        !state.borrowed_native_regions.empty() || !state.native_scalar_resources.empty() || !state.abstract_fields.empty() ||
+        !state.abstract_distinct.empty() || !state.pending_relinquish.empty() || !state.native_window_classes.empty() ||
+        state.native_window_class_effect || !state.native_window_class_encodings.empty() || receiver_trace || retry_trace ||
+        progress_probe_depth || scalar_partition_probe_depth || independent_object_inference_probe_depth ||
+        state.next_id<=first_fresh+1) return;
+    // Tiny value-only calls need no full old-state traversal. Their few
+    // symbols will be collected with the next enclosing nontrivial call.
+    // Any fresh local storage still warrants projection, even for a tiny call.
+    if (state.next_id-first_fresh<32 && state.regions.lower_bound(first_fresh)==state.regions.end()) return;
+    std::set<Id> retained;
+    std::vector<Id> work;
+    const auto mark=[&](Id id) {
+        if (id>=first_fresh && retained.insert(id).second) work.push_back(id);
+    };
+    const auto marked=[&](Id id) {return id<first_fresh || retained.contains(id);};
+    const auto affine=[&](const AffineBound& bound) {for (const auto& [id,coefficient]:bound.terms) mark(id);};
+    // Shared Value snapshots are immutable during projection. Walk the
+    // actual nested values without recursive native-stack depth.
+    std::vector<const Value*> values;
+    const auto trace_value=[&](const Value& value) {
+        values.push_back(&value);
+        while (!values.empty()) {
+            const auto* v=values.back();values.pop_back();
+            mark(v->symbol);mark(v->address.region);mark(v->address.offset_symbol);mark(v->address.scalar_lifetime);mark(v->address.sum_generation);
+            mark(v->diagnostic_pointer_slot);mark(v->diagnostic_pointer_origin);
+            if (v->address.prefix_origin) affine(*v->address.prefix_origin);
+            if (v->condition) {mark(v->condition->left);mark(v->condition->right);}
+            if (v->numeric_origin) {mark(v->numeric_origin->left);mark(v->numeric_origin->right);}
+            if (v->payload) values.push_back(v->payload.get());
+            if (v->record_elements) for (const auto& [index,member]:*v->record_elements) values.push_back(&member);
+            if (v->array_elements) for (const auto& [index,member]:*v->array_elements) values.push_back(&member);
+        }
+    };
+    const auto trace_region=[&](const Region& region) {
+        mark(region.parent);mark(region.backing);mark(region.occupant);mark(region.native_global_publication);mark(region.sum_generation);
+        mark(region.extent_symbol);mark(region.alignment_symbol);mark(region.native_entry_argv_count);
+        mark(region.native_entry_string_source);mark(region.quantified_index);
+        mark(region.owner_overwrite_replacement);mark(region.alias_assignment_slot);mark(region.first_release_slot);
+        for (const auto& [index,field]:region.fields) mark(field);
+        for (const auto& [offset,object]:region.object_regions) mark(object);
+        for (const auto& [offset,generation]:region.scalar_lifetimes) mark(generation);
+        for (const auto& [offset,cell]:region.cells) trace_value(cell.value);
+        for (const auto& [index,cell]:region.symbolic_cells) {mark(index);trace_value(cell.value);}
+        for (const auto& range:region.initialized_ranges) mark(range.count_symbol);
+        if (region.terminated_string) {
+            mark(region.terminated_string->length);
+            for (const auto& [offset,suffix]:region.terminated_string->suffixes) {mark(suffix.length);mark(suffix.terminator);}
+        }
+        if (region.typed_prefix) {
+            affine(region.typed_prefix->count);affine(region.typed_prefix->initialized);mark(region.typed_prefix->generation);
+        }
+        for (const auto& retired:region.retired_prefixes) {
+            affine(retired.first);affine(retired.last);mark(retired.generation);
+        }
+        if (region.class_tail) {mark(region.class_tail->end_symbol);trace_value(region.class_tail->prototype);}
+        if (region.native_opaque) {
+            mark(region.native_opaque->generation);
+            for (auto id:region.native_opaque->retained_storage) mark(id);
+            for (auto id:region.native_opaque->retained_handles) mark(id);
+        }
+        for (auto id:region.possible_releases) mark(id);
+    };
+    const auto retireable=[&](Id id,const Region& region) {
+        // Never erase a native/foreign/resource identity, a still-live or
+        // unresolved object, a debt, a potentially escaped local, or a new
+        // semantic child with backing/ownership in the older caller frame.
+        return id>=first_fresh && region.kind==RegionKind::Stack && region.alive==Liveness::Dead &&
+            region.owner_frame>=first_fresh && (!region.storage_frame || region.storage_frame>=first_fresh) &&
+            !region.native_exposed && !region.native_global_publication && !region.native_global_publication_blocked &&
+            !region.compact_array_blocked && !region.native_module_lease && !region.borrowed_value && !region.foreign_consumed &&
+            !region.failure_storage && !region.declared_bytes && !region.has_objects() &&
+            !region.quantified_read_origin && !region.requires_explicit_backing;
+    };
+    // All non-candidate regions survive; all historical caller identities
+    // survive. Scan their actual payloads, including replaced old pointer
+    // slots now designating a newly created object.
+    for (const auto& [id,region]:state.regions) if (!retireable(id,region)) {
+        mark(id);if (id<first_fresh) trace_region(region);
+    }
+    const auto old_symbols_end=state.symbols.lower_bound(first_fresh);
+    for (auto at=state.symbols.begin();at!=old_symbols_end;++at) trace_value(at->second);
+    const auto old_offsets_end=state.pointer_offsets.lower_bound(first_fresh);
+    for (auto at=state.pointer_offsets.begin();at!=old_offsets_end;++at) affine(at->second);
+    for (const auto& value:args) trace_value(value);
+    trace_value(outcome.result);
+    for (const auto& [slot,id]:state.global_slots) mark(id);
+    for (const auto& [id,index]:state.parameter_symbols) mark(id);
+    for (auto id:state.parameter_member_symbols) mark(id);
+    // Do not lose existing expression reuse evidence. Its bounded cache
+    // encodes [kind,op,left-is-symbol,left,right-is-symbol,right].
+    for (const auto& [key,id]:state.integer_expression_values) {
+        mark(id);if (key[2]) mark(key[3]);if (key[4]) mark(key[5]);
+    }
+    // Preserve every exact disjointness witness. Numeric order is transitive:
+    // retain the entire connected component of any reachable endpoint, even
+    // if its proof uses an otherwise dead intermediate symbolic value.
+    for (const auto& [a,b]:state.disjoint) {mark(a);mark(b);}
+    std::map<Id,std::vector<Id>> related;
+    const auto relations=[&](const auto& edges) {
+        for (const auto& [a,b]:edges) {
+            if (a<first_fresh) {mark(b);continue;}
+            if (b<first_fresh) {mark(a);continue;}
+            related[a].push_back(b);related[b].push_back(a);
+        }
+    };
+    relations(state.less_equal);relations(state.strict_less);
+    for (usize index=0;index<work.size();++index) {
+        const auto id=work[index];
+        if (const auto found=state.regions.find(id);found!=state.regions.end()) trace_region(found->second);
+        if (const auto found=state.symbols.find(id);found!=state.symbols.end()) trace_value(found->second);
+        if (const auto found=state.pointer_offsets.find(id);found!=state.pointer_offsets.end()) affine(found->second);
+        if (const auto found=related.find(id);found!=related.end()) for (auto peer:found->second) mark(peer);
+    }
+    const auto prior_regions=state.regions.size(),prior_symbols=state.symbols.size();
+    const auto prune=[&](auto& entries) {
+        for (auto at=entries.lower_bound(first_fresh);at!=entries.end();) {
+            if (!marked(at->first)) at=entries.erase(at);else ++at;
+        }
+    };
+    prune(state.regions);prune(state.symbols);prune(state.intervals);prune(state.pointer_offsets);
+    const auto prune_order=[&](auto& edges) {
+        for (auto at=edges.begin();at!=edges.end();) {
+            if (!marked(at->first) && !marked(at->second)) at=edges.erase(at);else ++at;
+        }
+    };
+    prune_order(state.less_equal);prune_order(state.strict_less);
+    projected_regions+=prior_regions-state.regions.size();projected_symbols+=prior_symbols-state.symbols.size();
+    if (std::getenv("CRUCIBLE_PROOF_FRAME_PROJECTION_TRACE") &&
+        (prior_regions!=state.regions.size() || prior_symbols!=state.symbols.size()))
+        std::fprintf(stderr,"PROOF_FRAME_PROJECTION fresh=%llu regions=%zu->%zu symbols=%zu->%zu\n",
+            static_cast<unsigned long long>(first_fresh),prior_regions,state.regions.size(),prior_symbols,state.symbols.size());
+}
+
 std::vector<Outcome> Engine::call(const Function& fn, State state, const std::vector<Value>& args, Id caller, SourceSpan span) {
+    const auto first_fresh=state.next_id;
+    const bool project=caller && !fn.external && !fn.abstract_contract && !fn.native_extern && !fn.inline_imported &&
+        fn.function_abi.empty() && !fn.program_lifetime_helper && state.running_program && !state.infer_requirements;
+    const auto finish=[&](std::vector<Outcome> outcomes) {
+        if (project) for (auto& outcome:outcomes) project_closed_call(outcome,first_fresh,args);
+        return outcomes;
+    };
     if (unsupported_crt_callback_configuration(fn)) fail(span,"native CRT allocator callback configuration requires a checked interference contract");
     if (receiver_trace && (fn.external || fn.native_extern || fn.abstract_contract ||
         !fn.function_abi.empty() || fn.inline_imported || fn.program_lifetime_helper ||
@@ -2769,12 +2924,12 @@ std::vector<Outcome> Engine::call(const Function& fn, State state, const std::ve
     try {
         if (!receiver_trace) if (auto reused=reuse_scalar_summary(fn,state,args,span)) {
             if (call_stats) ++call_stats->scalar_summary_returns;
-            return std::move(*reused);
+            return finish(std::move(*reused));
         }
         const bool native_callback=state.child_first_id && state.child_entry==fn.id;
         if (!receiver_trace) if (const auto* plan=linear_summary(fn,native_callback)) {
             if (call_stats) ++call_stats->linear_summary_calls;
-            return apply_linear_summary(fn,*plan,std::move(state),args,span,native_callback,caller);
+            return finish(apply_linear_summary(fn,*plan,std::move(state),args,span,native_callback,caller));
         }
         // The region map already visits unique IDs in order. A set here
         // only adds allocations; the resulting IDs are iterated, never looked up.
@@ -2797,7 +2952,7 @@ std::vector<Outcome> Engine::call(const Function& fn, State state, const std::ve
             auto& region=result.state.regions.at(id);
             if (region.alive==Liveness::Dead || region.discarded_range) region.invalidating_call=span;
         }
-        return results;
+        return finish(std::move(results));
     }
     catch (Failure& failure) {
         // Preserve the actual unwind, innermost call first. Reanchor only
@@ -5685,11 +5840,11 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 }
                 const auto estimate=state.regions.size()*sizeof(Region)+state.symbols.size()*sizeof(Value)+
                     cells*sizeof(Cell)+state.intervals.size()*sizeof(Interval);
-                std::fprintf(stderr,"PROOF_STATE_TRACE function=%.*s block=%zu steps=%zu paths=%zu depth=%zu regions=%zu live=%zu dead=%zu cells=%zu fields=%zu symbols=%zu intervals=%zu order=%zu disjoint=%zu offsets=%zu expressions=%zu frame_values=%zu pending=%zu completed=%zu lower_bytes=%zu\n",
+                std::fprintf(stderr,"PROOF_STATE_TRACE function=%.*s block=%zu steps=%zu paths=%zu depth=%zu regions=%zu live=%zu dead=%zu cells=%zu fields=%zu symbols=%zu intervals=%zu order=%zu disjoint=%zu offsets=%zu expressions=%zu frame_values=%zu pending=%zu completed=%zu lower_bytes=%zu projected_regions=%zu projected_symbols=%zu\n",
                     static_cast<int>(state_trace_name.size()),state_trace_name.data(),block_id.index(),steps,paths,call_stack.size(),
                     state.regions.size(),live,dead,cells,fields,state.symbols.size(),state.intervals.size(),
                     state.less_equal.size()+state.strict_less.size(),state.disjoint.size(),state.pointer_offsets.size(),
-                    state.integer_expression_values.size(),frame.values.size(),pending.size(),completed.size(),estimate);
+                    state.integer_expression_values.size(),frame.values.size(),pending.size(),completed.size(),estimate,projected_regions,projected_symbols);
             }
             if (progress_probe && block_id==progress_probe->header) {
                 if (progress_probe->entered) {

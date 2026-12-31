@@ -1,0 +1,16 @@
+fn escaped() -> i32* {
+    i32 local=7;
+    return &local;
+}
+fn churn(i32* source) -> i32 {
+    i32 scratch=*source;
+    i32* local=&scratch;
+    if (*local==0) { return 1; }
+    return *local+1;
+}
+fn main(i32 argc,char** argv)->i32 {
+    i32* old=escaped();
+    i32 count=0;
+    for (usize i=0;i<8;++i) { count=churn(&count); }
+    return *old;
+}
