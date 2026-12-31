@@ -3340,6 +3340,25 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
     struct Carried { Type type; MathRange invariant; std::vector<const I*> stores; };
     std::map<Id,Carried> carried;
     std::set<usize> seen;
+    // Lowering a designated nested member may emit an unused aggregate
+    // value read while deriving the actual member address. The ordinary
+    // evaluator still checks every constituent load/lifetime; this neither
+    // admits record stores nor allows record values as carried state or
+    // arguments. Prove the aggregate SSA result has no executable consumer.
+    const auto unused_record_read=[&](const I& ins) {
+        if (ins.kind!=I::Kind::Load || !ins.result || ins.type.pointer_depth ||
+            ins.type.reference_access || !record(ins.type)) return false;
+        for (const auto& block:fn.blocks) {
+            if (block.terminator.value==ins.result || block.terminator.condition==ins.result) return false;
+            for (const auto& consumer:block.instructions)
+                if (std::find(consumer.arguments.begin(),consumer.arguments.end(),ins.result)!=consumer.arguments.end())
+                    return false;
+        }
+        for (const auto& event:fn.lifetime_transitions)
+            if (event.address==ins.result || event.count==ins.result) return false;
+        for (const auto& event:fn.lifetime_ends) if (event.address==ins.result) return false;
+        return true;
+    };
     const auto check_block=[&](const Function::BasicBlock& block,bool is_header)->bool {
         for (const auto& ins:block.instructions) {
             for (auto arg:ins.arguments)
@@ -3359,7 +3378,16 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                 break;
             case I::Kind::Load:case I::Kind::Store: {
                 const bool write=ins.kind==I::Kind::Store;
-                if ((is_header && write) || !scalar(ins.type) || ins.arguments.size()!=(write?2:1)) return (prefix_note("check_block",__LINE__),false);
+                if ((is_header && write) || (!scalar(ins.type) && !unused_record_read(ins)) ||
+                    ins.arguments.size()!=(write?2:1)) {
+                    if (prefix_trace) std::fprintf(stderr,
+                        "PROOF_PREFIX_TRACE access=%s builtin=%d class=%zu pointers=%u reference=%u arguments=%zu header=%d result=%zu\n",
+                        write?"store":"load",static_cast<int>(builtin(ins.type)),
+                        ins.type.class_type?ins.type.class_type.index():0,
+                        static_cast<unsigned>(ins.type.pointer_depth),static_cast<unsigned>(ins.type.reference_access),
+                        ins.arguments.size(),static_cast<int>(is_header),ins.result?ins.result.index():0);
+                    return (prefix_note("check_block",__LINE__),false);
+                }
                 const auto address=ins.arguments.front();
                 if (temporaries.contains(address.index())) {
                     if (is_header || !same_object_type(local_allocations.at(address.index())->operand_type,ins.type)) return (prefix_note("check_block",__LINE__),false);
@@ -3605,6 +3633,8 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
         // No other call, side exit or externally observable store is
         // admitted. Actual memory checks below still prove the access.
         for (const auto& [id,ins]:loop_defs) if (ins->kind==I::Kind::Call) return false;
+        if (std::any_of(test.instructions.begin(),test.instructions.end(),
+                [](const auto& ins){return ins.kind==I::Kind::Call;})) return false;
         for (auto block:*body) {
             const auto& b=fn.blocks.at(block.index());
             if (b.terminator.kind!=Term::Kind::Branch ||
