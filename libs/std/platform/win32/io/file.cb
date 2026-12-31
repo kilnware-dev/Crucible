@@ -52,22 +52,30 @@ namespace std {
         usize resource_size = resource.size();
         usize prefix_size = prefix.size();
         usize detail_size = detail.size();
-        i128 total = (i128)operation_size + (i128)resource_size + (i128)prefix_size + (i128)detail_size + 5;
-        if (total > (i128)usize::max - 1) { raise overflow(total); }
+        // A wide unsigned sum preserves the same non-negative arithmetic
+        // for every segment. Four usize counts plus five bytes fit u128
+        // on supported targets; the final bound includes string's NUL.
+        u128 resource_begin_wide = (u128)operation_size + 2;
+        u128 resource_end_wide = resource_begin_wide + (u128)resource_size;
+        u128 prefix_begin_wide = resource_end_wide + 3;
+        u128 detail_begin_wide = prefix_begin_wide + (u128)prefix_size;
+        u128 total = detail_begin_wide + (u128)detail_size;
+        if (total > (u128)usize::max - 1) { raise overflow((i128)total); }
         usize length = (usize)total;
+        usize resource_begin = (usize)resource_begin_wide;
+        usize resource_end = (usize)resource_end_wide;
+        usize prefix_begin = (usize)prefix_begin_wide;
+        usize detail_begin = (usize)detail_begin_wide;
         mut vector<char> assembled;
         @assembled.resize(length) ?? {
             case void: yield;
             default failure: raise $failure;
         };
         mut char* destination = @assembled.data();
-        usize resource_begin = operation_size + 2;
-        usize prefix_begin = resource_begin + resource_size + 3;
-        usize detail_begin = prefix_begin + prefix_size;
         std::bytes::copy(destination, operation.data(), operation_size);
         std::bytes::copy(destination + operation_size, " '", 2);
         std::bytes::copy(destination + resource_begin, resource.data(), resource_size);
-        std::bytes::copy(destination + resource_begin + resource_size, "': ", 3);
+        std::bytes::copy(destination + resource_end, "': ", 3);
         std::bytes::copy(destination + prefix_begin, prefix.data(), prefix_size);
         std::bytes::copy(destination + detail_begin, detail.data(), detail_size);
         mut string message;

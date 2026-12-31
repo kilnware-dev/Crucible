@@ -919,8 +919,14 @@ Value Engine::convert(State& state, const I& ins, const Value& source) {
     } else if (!source.type.pointer_depth && integer_width(source_kind,program.target_layout.pointer_size) &&
         integer_width(target_kind,program.target_layout.pointer_size) &&
         (wide_integer(source_kind,program.target_layout.pointer_size) || wide_integer(target_kind,program.target_layout.pointer_size))) {
-        const auto input=mathematical_range(state,source,source_kind,program.target_layout.pointer_size);
+        auto input=mathematical_range(state,source,source_kind,program.target_layout.pointer_size);
         const auto domain=integer_domain(target_kind,integer_width(target_kind,program.target_layout.pointer_size));
+        // A checked upper bound on a nonwrapping unsigned sum constrains
+        // its ordered predecessors too. Recover only existing proven
+        // order bounds when the cast's lower endpoint already fits; do
+        // not preserve expression identity across a potentially lossy cast.
+        if (target_kind!=K::kw_bool && !within_math(input,domain) && input.low.sge(domain.low))
+            input=ordered_upper_range(state,source,source_kind,program.target_layout.pointer_size);
         if (target_kind==K::kw_bool) {
             if (input.low.isStrictlyPositive() || input.high.isNegative()) out.range=Interval::constant(1);
         } else if (within_math(input,domain)) {
