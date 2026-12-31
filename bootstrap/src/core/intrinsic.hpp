@@ -163,10 +163,10 @@ inline constexpr Intrinsic find_intrinsic(std::string_view name) {
     if (name == "abstract_acquire_module_lease") return Intrinsic::AbstractAcquireModuleLease;
     if (name == "abstract_require_module_lease") return Intrinsic::AbstractRequireModuleLease;
     if (name == "abstract_observe_module_release") return Intrinsic::AbstractObserveModuleRelease;
-    if (name == "abstract_require_window_class_registration") return Intrinsic::AbstractRequireWindowClassRegistration;
-    if (name == "abstract_observe_window_class_registration") return Intrinsic::AbstractObserveWindowClassRegistration;
-    if (name == "abstract_require_window_class_use") return Intrinsic::AbstractRequireWindowClassUse;
-    if (name == "abstract_observe_window_class_release") return Intrinsic::AbstractObserveWindowClassRelease;
+    if (name == "__abstract_require_window_class_registration") return Intrinsic::AbstractRequireWindowClassRegistration;
+    if (name == "__abstract_observe_window_class_registration") return Intrinsic::AbstractObserveWindowClassRegistration;
+    if (name == "__abstract_require_window_class_use") return Intrinsic::AbstractRequireWindowClassUse;
+    if (name == "__abstract_observe_window_class_release") return Intrinsic::AbstractObserveWindowClassRelease;
     return Intrinsic::None;
 }
 

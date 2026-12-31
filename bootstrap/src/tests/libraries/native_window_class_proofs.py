@@ -58,7 +58,34 @@ fn main(i32 argc, char** argv) -> i32 {
 }
 '''
 release = 'discard win32::UnregisterClassW(encoded, instance); return 0;'
+# The explicit new names must be recognized in the declaration registry and
+# lowered as proof-only intrinsics, never as ordinary callable native code.
+old_intrinsic = r'''include <windows>;
+import <windows>;
+extern "intrinsic" fn abstract_require_window_class_registration(win32::WNDCLASSW* description);
+fn main(i32 argc, char** argv) -> i32 { return 0; }
+'''
+ordinary_intrinsic = r'''include <windows>;
+import <windows>;
+extern "intrinsic" fn __abstract_require_window_class_registration(win32::WNDCLASSW* description);
+fn main(i32 argc, char** argv) -> i32 {
+    win32::WNDCLASSW description;
+    __abstract_require_window_class_registration(&description);
+    return 0;
+}
+'''
+wrong_signature = r'''extern "intrinsic" fn __abstract_observe_window_class_registration(u32 token);
+extern "C" abstract fn invalid_registration() -> u32 {
+    u32 token = invalid_registration();
+    __abstract_observe_window_class_registration(token);
+    return token;
+}
+fn main(i32 argc, char** argv) -> i32 { discard invalid_registration(); return 0; }
+'''
 cases = [
+    ('old-unprefixed-window-intrinsic-rejected', old_intrinsic, 'unknown compiler intrinsic'),
+    ('prefixed-window-intrinsic-remains-proof-only', ordinary_intrinsic, 'abstract proof intrinsic is only valid in an abstract contract'),
+    ('prefixed-window-intrinsic-exact-ABI-required', wrong_signature, 'invalid compiler intrinsic signature'),
     ('registered-exact-atom', base.replace('BODY', release), None),
     ('registration-requires-exact-callback', base.replace('description.lpfnWndProc = &procedure;',
         'description.lpfnWndProc = (win32::WNDPROC)(usize)1;').replace('BODY', release), 'CAT1010'),
