@@ -759,7 +759,10 @@ bool Engine::summarize_class_relocation_loop(const Function& fn,State& state,Fra
         if (event.block==header || (!in_loop(event.block) && (body_value(event.address)||body_value(event.count)))) return false;
         if (!in_loop(event.block)) continue;
         if (latch && event.block==latch) event.before_instruction+=latch_start;
-        if (placement_value || !event.begin || event.count || (!record(event.type) && !event.type.pointer_depth) ||
+        const bool integral=!event.type.pointer_depth && !event.type.reference_access &&
+            integer_width(builtin(event.type),program.target_layout.pointer_size) &&
+            builtin(event.type)!=K::kw_u08 && builtin(event.type)!=K::kw_bool;
+        if (placement_value || !event.begin || event.count || (!record(event.type) && !event.type.pointer_depth && !integral) ||
             event.before_instruction>body.instructions.size()) return false;
         placement_value=event;
     }
@@ -778,6 +781,9 @@ bool Engine::summarize_class_relocation_loop(const Function& fn,State& state,Fra
     if (!placement || !relinquish || !discard || placement->address==relinquish->address ||
         discard->before_instruction<=relinquish->before_instruction) return false;
     const auto type=placement->type;
+    const bool integral_move=!type.pointer_depth && !type.reference_access &&
+        integer_width(builtin(type),program.target_layout.pointer_size) &&
+        builtin(type)!=K::kw_u08 && builtin(type)!=K::kw_bool;
     const auto* cls=program.find(type.class_type);
     const auto stride=size(type),alignment=native_alignment(type);
     if (!cls || !stride || *stride<=0 || !alignment || *alignment<=0 || *stride%*alignment ||
@@ -887,7 +893,7 @@ bool Engine::summarize_class_relocation_loop(const Function& fn,State& state,Fra
             !old.parent && !old.backing && (!old.object_type.class_type || same_object_type(old.object_type,type));
         const auto valid=[&](const Region& region) {
             return !region.parent && !region.backing && !region.read_only && !region.discarded_range &&
-                !region.foreign_consumed && !region.declared_bytes && !region.typed_prefix && !region.retired_typed_prefix &&
+                !region.foreign_consumed && !region.declared_bytes && (integral_move || !region.typed_prefix) && !region.retired_typed_prefix &&
                 region.alive!=Liveness::Dead && region.nullness!=Nullness::Null;
         };
         if (!valid(old) || !valid(fresh) ||
@@ -942,7 +948,7 @@ bool Engine::summarize_class_relocation_loop(const Function& fn,State& state,Fra
                     return false;
                 counter_store=&ins;accounted.insert(pos);mark(mark,ins.arguments[0]);continue;
             }
-            if (type.pointer_depth) {
+            if (type.pointer_depth || integral_move) {
                 const auto* read=defined(ins.arguments[1]);
                 if (!read || read->kind!=I::Kind::Load || read->arguments.size()!=1 ||
                     strip(ins.arguments[0])!=dst_id || strip(read->arguments[0])!=src_id ||
@@ -966,7 +972,124 @@ bool Engine::summarize_class_relocation_loop(const Function& fn,State& state,Fra
                 !moved.insert(origin->field_index).second) return false;
             accounted.insert(pos);mark(mark,ins.arguments[0]);mark(mark,ins.arguments[1]);
         }
-        if (!increase || !counter_store || moved.size()!=(type.pointer_depth?1:cls->fields.size()) || accounted.size()!=body.instructions.size()) return false;
+        if (!increase || !counter_store || moved.size()!=((type.pointer_depth || integral_move)?1:cls->fields.size()) ||
+            accounted.size()!=body.instructions.size()) return false;
+        if (integral_move) {
+            // Generated non-failing integral relocation, not a byte copy:
+            // actual placement, exact same-index source load/destination
+            // store and source relinquish/discard are all accounted above.
+            // Base i=0 has [0,n) live and initialized in the old allocation,
+            // [0,n) vacant in an independent new allocation. For arbitrary
+            // i<n, [0,i) have moved, and this one real generated operation
+            // extends the fresh initialized prefix while retiring exactly
+            // source[i]. Distinct backing/aligned strides mean no preceding
+            // destination or untouched source identity is affected.
+            if (incoming_source || incoming.has_children() || incoming.child_first_id ||
+                incoming.child_context || !incoming.mutexes.empty() || !incoming.held_mutexes.empty() ||
+                !incoming.pending_mutex_acquires.empty() || !incoming.borrowed_native_regions.empty() ||
+                !incoming.native_scalar_resources.empty() || !incoming.native_thread_observations.empty() ||
+                !incoming.abstract_fields.empty() || !incoming.abstract_distinct.empty()) return false;
+            const auto closed_backing=[&](const Region& r) {
+                return r.kind==RegionKind::Resource && r.alive==Liveness::Live && r.nullness==Nullness::NonNull &&
+                    r.readable && !r.read_only && !r.parameter && !r.family.empty() && !r.storage_ended &&
+                    !r.parent && !r.backing && !r.placement_object && !r.occupant && !r.declared_bytes &&
+                    !r.discarded_range && !r.foreign_consumed && !r.borrowed_value && !r.initialization_forgotten &&
+                    !r.native_opaque && !r.native_module_lease && !r.class_tail && !r.retired_typed_prefix &&
+                    r.retired_prefixes.empty() && r.ended_objects.empty() && r.fields.empty() &&
+                    r.object_regions.empty() && r.possible_releases.empty();
+            };
+            if (!closed_backing(old) || !closed_backing(fresh) ||
+                fresh.owner_frame!=frame.id || fresh.native_exposed || fresh.native_global_publication_blocked ||
+                fresh.typed_prefix || !fresh.objects.empty() || !fresh.scalar_lifetimes.empty() ||
+                !fresh.cells.empty() || !fresh.symbolic_cells.empty() || fresh.initialized_all ||
+                !fresh.initialized_ranges.empty() || !source.type.mutable_pointee() ||
+                !destination.type.mutable_pointee()) return false;
+            if (old.native_exposed &&
+                (old.owner_frame || old.native_global_publication_blocked || incoming.native_unknown_global_observer ||
+                    !internal_source_global(incoming,old.native_global_publication))) return false;
+            const auto old_alignment=proved_alignment(incoming,old);
+            if (!old_alignment || *old_alignment<*alignment ||
+                !counted_extent_fits(incoming,old,*count,*stride) ||
+                !counted_extent_fits(incoming,fresh,*count,*stride)) return false;
+            for (const auto& [id,region]:incoming.regions) if (id!=src && id!=dst) {
+                if (region.parent==src || region.backing==src || region.parent==dst || region.backing==dst) return false;
+                if (region.alive!=Liveness::Dead &&
+                    (region.kind==RegionKind::Parameter || region.kind==RegionKind::External) &&
+                    (!region.cells.empty() || !region.symbolic_cells.empty() || region.has_objects() ||
+                        region.initialized_all || !region.initialized_ranges.empty()) &&
+                    (!incoming.disjoint.contains(pair(id,src)) || !incoming.disjoint.contains(pair(id,dst)))) return false;
+            }
+            // Admit either already-counted lifetimes or a complete exact
+            // initialized independent scalar representation. Existing
+            // aliases keep their exact generation until the checked
+            // retirement, which invalidates every moved source identity.
+            if (old.typed_prefix) {
+                if (!same_object_type(old.typed_prefix->type,type) ||
+                    !affine_equal(incoming,old.typed_prefix->count,*count) ||
+                    !affine_equal(incoming,old.typed_prefix->initialized,*count)) return false;
+                if (old.objects.size()!=old.scalar_lifetimes.size()) return false;
+                for (const auto& [offset,object]:old.objects)
+                    if (offset<0 || offset%*stride || !same_object_type(object,type) ||
+                        !old.scalar_lifetimes.contains(offset) || !old.scalar_lifetimes.at(offset) ||
+                        !affine_order(incoming,AffineBound{{},offset / *stride},*count,true)) return false;
+            } else {
+                if (old.objects.empty() || old.objects.size()!=old.scalar_lifetimes.size() ||
+                    old.objects.size()>4096 || !affine_equal(incoming,AffineBound{{},static_cast<i64>(old.objects.size())},*count))
+                    return false;
+                i64 i=0;
+                for (const auto& [offset,object]:old.objects) {
+                    const auto position=multiply_nonnegative(i++,*stride);
+                    const auto cell=old.cells.find(offset);
+                    if (!position || offset!=*position || !same_object_type(object,type) ||
+                        !old.scalar_lifetimes.contains(offset) || !old.scalar_lifetimes.at(offset) ||
+                        (!old.initialized_all && (cell==old.cells.end() || !same_object_type(cell->second.type,type))))
+                        return false;
+                }
+            }
+            // The exact generated store is the source scalar load's value;
+            // retain only already-proved exact integral cells at matching
+            // offsets. Unknown initialized elements remain unknown values,
+            // not uninitialized or fabricated known data.
+            std::map<i64,Cell> copied;
+            for (const auto& [offset,cell]:old.cells) {
+                if (offset<0 || offset%*stride || !same_object_type(cell.type,type) ||
+                    !same_object_type(cell.value.type,type) ||
+                    !affine_order(incoming,AffineBound{{},offset / *stride},*count,true) ||
+                    cell.value.address.kind!=AddressKind::Unknown || cell.value.function ||
+                    cell.value.payload || cell.value.record_elements || cell.value.array_elements) return false;
+                copied.emplace(offset,cell);
+            }
+            // The actual condition is strict i<n and the accounted
+            // increment is unsigned +1: n is representable in precisely the
+            // counter type, so i+1<=n cannot wrap. Normal exit is verified by
+            // re-evaluating the actual false header below.
+            thread_access(incoming,src,true,head.terminator.span,true);
+            thread_access(incoming,dst,true,head.terminator.span,true);
+            auto count_value=bound;
+            // Choose the compact semantic representation even for a small
+            // exact n: every destination element has the new prefix epoch
+            // and its own index, and the original source generations remain
+            // invalidated by the full checked retirement.
+            count_value.integer_bits.reset();
+            typed_prefix_transition(incoming,destination,count_value,type,true,placement->span,true);
+            if (!fresh.typed_prefix || !affine_equal(incoming,fresh.typed_prefix->count,*count)) return false;
+            fresh.typed_prefix->initialized=*count;
+            fresh.cells=std::move(copied);
+            typed_prefix_transition(incoming,source,bound,type,false,discard->span,true);
+            if (old.has_objects() || !old.scalar_lifetimes.empty()) return false;
+            store(incoming,counter_address,bound,counter.type,head.terminator.span);
+            incoming.effects.push_back("relocate live initialized integral prefix by actual same-index move and retire source lifetimes");
+            for (const auto& [id,position]:defs) values.values.erase(id);
+            if (!run_head(incoming,values) || !assume(incoming,lookup(values,head.terminator.condition),false,head.terminator.span))
+                return false;
+            if (can_exit) {
+                alternatives.push_back({std::move(no_body),frame,header});
+                auto& alternative=alternatives.back();
+                if (!run_head(alternative.state,alternative.frame)) return false;
+                alternative.block=exit;
+            }
+            state=std::move(incoming);frame=std::move(values);block_id=exit;return true;
+        }
         if (!old.class_tail) {
             if (!incoming_source || old.class_range_known || old.has_objects() || !old.object_regions.empty()) return false;
             incoming.require(describe_region(incoming,src)+" requires actual live independent class elements through the relocation count",head.terminator.span);
