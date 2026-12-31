@@ -332,11 +332,26 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
                 } else if (operation==I::AbstractObserveScalarRange) {
                     valid &= parameters.size()==3 && !parameters[0].type.pointer_depth && !parameters[0].type.reference_access &&
                         is_integer_type(parameters[0].type) && parameters[1].type==parameters[0].type && parameters[2].type==parameters[0].type;
+                } else if (operation==I::AbstractObserveSynchronousHandle || operation==I::AbstractRequireSynchronousHandle) {
+                    valid &= parameters.size()==1 && parameters[0].type.pointer_depth==1 && !parameters[0].type.reference_access &&
+                        builtin_kind(parameters[0].type)==K::kw_void;
+                } else if (operation==I::AbstractRequireOutputCount || operation==I::AbstractObserveTransferCount) {
+                    const bool observe=operation==I::AbstractObserveTransferCount;
+                    valid &= parameters.size()==(observe?4:1);
+                    if (valid) {
+                        const auto result=parameters[observe?2:0].type;
+                        valid = result.pointer_depth==1 && !result.reference_access && result.mutable_pointee() &&
+                            builtin_kind(result)==K::kw_u32;
+                        if (observe) valid &= parameters[0].type.pointer_depth==1 && !parameters[0].type.reference_access &&
+                            builtin_kind(parameters[0].type)==K::kw_void && parameters[1].type==builtin_type(K::kw_u32) &&
+                            parameters[3].type==builtin_type(K::kw_bool);
+                    }
                 } else if (operation==I::AbstractRequireWritableBytes || operation==I::AbstractObserveByteOutput) {
                     const bool output=operation==I::AbstractObserveByteOutput;
                     valid &= parameters.size()==(output?3:2) && parameters[0].type.pointer_depth==1 &&
                         !parameters[0].type.reference_access && parameters[0].type.mutable_pointee() &&
-                        builtin_kind(parameters[0].type)==K::kw_void && parameters[1].type==builtin_type(K::kw_usize);
+                        builtin_kind(parameters[0].type)==K::kw_void && (parameters[1].type==builtin_type(K::kw_usize) ||
+                            (!output && parameters[1].type==builtin_type(K::kw_u32)));
                     if (valid && output) valid=parameters[2].type==builtin_type(K::kw_i64);
                 } else if (operation==I::AbstractAcquireScalarResource || operation==I::AbstractAccessScalarResource ||
                     operation==I::AbstractRequireScalarResource || operation==I::AbstractReleaseScalarResource) {
@@ -383,7 +398,8 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
                 } else if (valid && parameters.size()==2) {
                     const auto pointer=parameters[0].type;
                     if (operation==I::AbstractReadBytes)
-                        valid = pointer==builtin_type(K::kw_void,1) && parameters[1].type==builtin_type(K::kw_usize);
+                        valid = pointer==builtin_type(K::kw_void,1) && (parameters[1].type==builtin_type(K::kw_usize) ||
+                            parameters[1].type==builtin_type(K::kw_u32));
                     else valid = pointer.pointer_depth==1 && !pointer.reference_access && pointer.mutable_pointee() &&
                         builtin_kind(pointer)!=K::kw_void && parameters[1].type==builtin_type(K::kw_bool);
                 } else valid=false;

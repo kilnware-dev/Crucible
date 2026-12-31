@@ -99,6 +99,7 @@ struct Region {
     Liveness alive{Liveness::Unknown};
     Nullness nullness{Nullness::Unknown};
     std::optional<bool> all_ones_address; // native pointer representation, not a backing or lifetime identity
+    bool native_synchronous{}; // proved blocking native I/O capability, never memory backing
     std::optional<usize> parameter;
     std::string parameter_path; // semantic path within a root argument, not a byte offset
     bool parameter_typed_lifetime{}; // pointer-range facts alone do not prove a class lifetime
@@ -380,6 +381,8 @@ struct Frame {
     std::vector<usize> abstract_string_inputs;
     std::set<Id> abstract_resource_requirements;
     std::set<std::pair<Id,Id>> abstract_byte_output_inputs;
+    std::set<std::pair<Id,Id>> abstract_byte_read_inputs;
+    std::set<Id> abstract_count_outputs;
     std::vector<std::pair<Value,Value>> abstract_element_reads,abstract_element_writes;
     bool abstract_thread_transition{};
     bool abstract_thread_guarded{}; // actual native result participates in a path guard
@@ -405,6 +408,8 @@ struct AbstractHelperContext {
     std::vector<usize> string_inputs;
     std::set<Id> resource_requirements;
     std::set<std::pair<Id,Id>> byte_output_inputs;
+    std::set<std::pair<Id,Id>> byte_read_inputs;
+    std::set<Id> count_outputs;
     std::vector<std::pair<Value,Value>> element_reads,element_writes;
     std::vector<std::pair<Value,std::optional<AffineBound>>> terminated_reads,terminated_writes;
     bool thread_transition{},thread_guarded{};

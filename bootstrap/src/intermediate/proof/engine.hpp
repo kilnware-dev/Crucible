@@ -163,6 +163,9 @@ private:
     void native_scalar_resource(State&,Frame&,const Function&,const std::vector<Value>&,SourceSpan);
     void require_writable_bytes(State&,const Value&,const Value&,SourceSpan);
     void observe_byte_output(State&,const Value&,const Value&,const Value&,SourceSpan);
+    void require_output_count(State&,const Value&,SourceSpan);
+    void observe_transfer_count(State&,const Value&,const Value&,const Value&,bool,SourceSpan);
+    void native_synchronous_handle(State&,Frame&,const Value&,bool,SourceSpan);
     void observe_cstring_length(State&,const Value&,const Value&,SourceSpan);
     static bool equal_symbols(const State&,Id,Id);
     std::optional<Id> cstring_relative_terminator(const State&,const Region&,i64,const Value&) const;
