@@ -3144,6 +3144,32 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
     std::map<const I*,Id> prefix_stores;
     std::set<Id> prefix_writes;
     bool has_nonlocal_call=false;
+    const I* byte_copy_store=nullptr;
+    const I* byte_copy_load=nullptr;
+    Id byte_copy_target{},byte_copy_source{};
+    const auto raw_byte_region=[&](intermediate::Value::ID address)->std::optional<Id> {
+        const auto definition=loop_defs.find(address.index());
+        if (definition==loop_defs.end()) return {};
+        const auto& offset=*definition->second;
+        if (offset.kind!=I::Kind::PointerOffset || offset.operation==K::punc_minus ||
+            offset.arguments.size()!=2 || builtin(offset.operand_type)!=K::kw_u08 ||
+            offset.operand_type.pointer_depth || offset.operand_type.reference_access) return {};
+        const auto base=frame.values.find(offset.arguments.front().index());
+        if (base==frame.values.end()) return {};
+        const auto& a=base->second.address;
+        if (a.kind!=AddressKind::Region || a.sum_member || a.offset_symbol || !a.offset.exact() ||
+            a.offset.low!=0 || !state.regions.contains(a.region)) return {};
+        const auto& r=state.regions.at(a.region);
+        if (r.kind!=RegionKind::Resource || !r.owner_frame || r.parameter || r.family.empty() ||
+            r.alive!=Liveness::Live || r.nullness!=Nullness::NonNull || !r.readable ||
+            !r.declared_bytes || r.storage_ended || r.native_exposed || r.borrowed_value ||
+            r.foreign_consumed || r.initialization_forgotten || r.parent || r.backing ||
+            r.placement_object || r.occupant || r.discarded_range || r.has_objects() ||
+            !r.scalar_lifetimes.empty() || !r.ended_objects.empty() || !r.retired_prefixes.empty() ||
+            r.retired_typed_prefix || r.native_opaque || r.native_module_lease ||
+            !r.possible_releases.empty() || state.pending_relinquish.contains(a.region)) return {};
+        return a.region;
+    };
     usize nonlocal_calls=0;
     const I* receiver_call=nullptr;
 
@@ -3328,7 +3354,22 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                     } else if (auto scratch=prefix_cell(address,ins.type)) {
                         prefix_stores.emplace(&ins,*scratch);
                         prefix_writes.insert(*scratch);
-                    } else return false;
+                    } else {
+                        // A single actual byte load/store pair can establish
+                        // a fresh destination initialized prefix, including
+                        // the copy into enlarged reserved storage.
+                        if (byte_copy_store || !integer(ins.type) || builtin(ins.type)!=K::kw_u08) return false;
+                        const auto source=loop_defs.find(ins.arguments.back().index());
+                        if (source==loop_defs.end() || source->second->kind!=I::Kind::Load ||
+                            source->second->arguments.size()!=1 || !same_object_type(source->second->type,ins.type)) return false;
+                        const auto dest=raw_byte_region(address);
+                        const auto src=raw_byte_region(source->second->arguments.front());
+                        if (!dest || !src || *dest==*src) return false;
+                        const auto& resource=state.regions.at(*dest);
+                        if (resource.owner_frame!=frame.id || resource.read_only) return false;
+                        byte_copy_store=&ins;byte_copy_load=source->second;
+                        byte_copy_target=*dest;byte_copy_source=*src;
+                    }
                 }
                 // Loads from nonlocal addresses are checked, not assumed,
                 // when the actual widened block is interpreted below.
@@ -3533,6 +3574,72 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
         carried.begin()->second.invariant=invariant;
         coupled=CoupledReceiver{receiver,*length,*capacity,*data,*backing,rank,capacity_value,*limit,limit_range};
     }
+    struct ByteCopy { Id rank{}; Value limit; AffineBound bound; };
+    std::optional<ByteCopy> byte_copy;
+    if (byte_copy_store) {
+        if (early || recursive_arithmetic || receiver_call || has_nonlocal_call || !prefix_writes.empty() ||
+            carried.size()!=1 || !body_if_true || !state.pending_relinquish.empty() ||
+            !state.borrowed_native_regions.empty() || !state.native_scalar_resources.empty() ||
+            !state.held_mutexes.empty() || !state.pending_mutex_acquires.empty()) return false;
+        // No other call, side exit or externally observable store is
+        // admitted. Actual memory checks below still prove the access.
+        for (const auto& [id,ins]:loop_defs) if (ins->kind==I::Kind::Call) return false;
+        for (auto block:*body) {
+            const auto& b=fn.blocks.at(block.index());
+            if (b.terminator.kind!=Term::Kind::Branch ||
+                std::any_of(b.instructions.begin(),b.instructions.end(),[](const auto& ins){return ins.kind==I::Kind::Call;})) return false;
+        }
+        const auto rank=carried.begin()->first;
+        const auto& counter=state.regions.at(rank).cells.at(0).value;
+        const auto index=state.interval(counter);
+        if (!index.exact() || index.low<0 || index.low>4096 ||
+            carried.begin()->second.stores.size()!=1 || state.regions.at(rank).owner_frame!=frame.id ||
+            state.regions.at(rank).storage_frame!=frame.id) return false;
+        const auto predicate=loop_defs.find(test.terminator.condition.index());
+        if (predicate==loop_defs.end() || predicate->second->kind!=I::Kind::Binary ||
+            predicate->second->operation!=K::punc_lchevron || predicate->second->arguments.size()!=2) return false;
+        const auto& args=predicate->second->arguments;
+        const auto left=loop_defs.find(args.front().index());
+        if (left==loop_defs.end() || left->second->kind!=I::Kind::Load || left->second->arguments.size()!=1 ||
+            local_cell(left->second->arguments.front(),counter.type)!=rank) return false;
+        const auto previous=frame.values.find(args.back().index());
+        if (previous==frame.values.end() || !previous->second.symbol ||
+            !same_object_type(previous->second.type,counter.type)) return false;
+        const auto limit=previous->second;
+        const auto bound=affine_value(state,limit);
+        const auto range=state.interval(limit);
+        const auto current=affine_value(state,counter);
+        const auto& dest=state.regions.at(byte_copy_target);
+        const auto& src=state.regions.at(byte_copy_source);
+        const auto dest_extent=affine_interval(state,state.extent(dest),dest.extent_symbol);
+        const auto src_extent=affine_interval(state,state.extent(src),src.extent_symbol);
+        if (!bound || !current || !dest_extent || !src_extent || !range.bounded() ||
+            range.low<0 || range.high>4096 || !affine_order(state,{},*current) ||
+            !affine_order(state,*current,*bound) || !affine_order(state,*bound,*dest_extent) ||
+            !affine_order(state,*bound,*src_extent)) return false;
+        // Base: prove the actually initialized destination bytes visited
+        // already. Do not copy unknown cells or their value facts.
+        for (i64 j=0;j<index.low;++j) {
+            const Address address{AddressKind::Region,byte_copy_target,{j,j}};
+            const auto cell=dest.cells.find(j);
+            if (!dest.initialized_all && (cell==dest.cells.end() || cell->second.type.pointer_depth ||
+                builtin(cell->second.type)!=K::kw_u08) && !initialized_range(state,dest,address,1)) return false;
+        }
+        for (const auto& [id,r]:state.regions) if (r.alive!=Liveness::Dead) {
+            if (r.parent==byte_copy_target || r.backing==byte_copy_target ||
+                r.parent==byte_copy_source || r.backing==byte_copy_source) return false;
+            if ((r.kind==RegionKind::Parameter || r.kind==RegionKind::External) &&
+                (!r.cells.empty() || !r.symbolic_cells.empty() || r.initialized_all ||
+                    !r.initialized_ranges.empty() || r.has_objects()) &&
+                (!state.disjoint.contains(pair(id,byte_copy_target)) ||
+                    !state.disjoint.contains(pair(id,byte_copy_source)))) return false;
+            if (r.native_module_lease || r.native_opaque || r.borrowed_value) return false;
+        }
+        const MathRange invariant{math_integer(0),math_integer(range.high)};
+        if (!within_math(invariant,integer_domain(builtin(counter.type),integer_width(builtin(counter.type),pointer_size)))) return false;
+        carried.begin()->second.invariant=invariant;
+        byte_copy=ByteCopy{rank,limit,*bound};
+    }
     struct UniformFill {
         Id resource{}, rank{};
         Type type;
@@ -3666,6 +3773,15 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
             bytes.literal_first_nul.reset();bytes.terminated_string.reset();
             bytes.initialized_ranges.push_back({0,induction.interval(rank),rank.symbol});
         }
+        if (byte_copy) {
+            const auto& rank=entry_values.at(byte_copy->rank);
+            induction.less_equal.emplace(rank.symbol,byte_copy->limit.symbol);
+            auto& target=induction.regions.at(byte_copy_target);
+            target.cells.clear();target.symbolic_cells.clear();
+            target.initialized_all=false;target.initialized_ranges.clear();
+            target.literal_first_nul.reset();target.terminated_string.reset();
+            target.initialized_ranges.push_back({0,induction.interval(rank),rank.symbol});
+        }
         const auto run_block=[&](const Function::BasicBlock& block,State& current,Frame& values)->bool {
             for (usize index=0;index<=block.instructions.size();++index) {
                 budget(fn.span);
@@ -3763,6 +3879,17 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                         current=std::move(outcomes.front().state);
                         assign(values,ins.result,std::move(outcomes.front().result));
                     }
+                } else if (byte_copy && (&ins==byte_copy_load || &ins==byte_copy_store)) {
+                    const auto address=lookup(values,ins.arguments.front()).address;
+                    const auto index=affine_interval(current,address.offset,address.offset_symbol);
+                    const auto rank=affine_value(current,entry_values.at(byte_copy->rank));
+                    const bool reading=&ins==byte_copy_load;
+                    if (address.kind!=AddressKind::Region || address.sum_member ||
+                        address.region!=(reading?byte_copy_source:byte_copy_target) ||
+                        !index || !rank || !affine_equal(current,*index,*rank)) return false;
+                    // In particular, the ordinary load must establish
+                    // initialization of the actual source byte at i.
+                    instruction(fn,ins,current,values);
                 } else if (auto at=prefix_stores.find(&ins);at!=prefix_stores.end()) {
                     // Check the actual indexed designation on every
                     // representative iteration, not the syntactic base or
@@ -3827,6 +3954,15 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                         (!found->second.high_known || found->second.high>64);
                 };
                 if (!condition.condition || (!symbolic_bound(condition.condition->left) && !symbolic_bound(condition.condition->right))) return false;
+            }
+            if (byte_copy) {
+                const auto& args=loop_defs.at(test.terminator.condition.index())->arguments;
+                const auto actual_rank=affine_value(induction,lookup(iteration,args.front()));
+                const auto actual_limit=affine_value(induction,lookup(iteration,args.back()));
+                const auto rank=affine_value(induction,entry_values.at(byte_copy->rank));
+                if (!actual_rank || !actual_limit || !rank ||
+                    !affine_equal(induction,*actual_rank,*rank) ||
+                    !affine_equal(induction,*actual_limit,byte_copy->bound)) return false;
             }
             auto exiting=induction;
             const bool can_exit=assume(exiting,condition,!body_if_true,test.terminator.span);
@@ -3909,6 +4045,16 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                         !(region.kind==RegionKind::Parameter && region.quantified_read_origin &&
                           !region.owner_frame && !region.has_objects())) return false;
             }
+            if (byte_copy) {
+                const auto& rank=entry_values.at(byte_copy->rank);
+                const auto prior=affine_value(induction,rank);
+                const auto next=affine_value(induction,induction.regions.at(byte_copy->rank).cells.at(0).value);
+                const auto successor=prior?affine_add(*prior,AffineBound{{},1}):std::optional<AffineBound>{};
+                const auto exit_rank=affine_value(exiting,rank);
+                if (!next || !successor || !affine_equal(induction,*next,*successor) ||
+                    !affine_order(induction,{},*next) || !affine_order(induction,*next,byte_copy->bound) ||
+                    !can_exit || !exit_rank || !affine_equal(exiting,*exit_rank,byte_copy->bound)) return false;
+            }
             if (coupled) {
                 const auto& rank=entry_values.at(coupled->rank);
                 const auto prior=affine_value(induction,rank);
@@ -3921,6 +4067,13 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                     !affine_order(induction,*successor,coupled->capacity_bound)) return false;
                 const auto exit_rank=affine_value(exiting,rank);
                 if (!can_exit || !exit_rank || !affine_equal(exiting,*exit_rank,coupled->capacity_bound)) return false;
+            }
+            if (coupled || byte_copy) {
+                const auto changed_backing=coupled?coupled->backing:byte_copy_target;
+                const auto changed_rank=coupled?coupled->rank:byte_copy->rank;
+                const auto changed_length=coupled?coupled->length:Id{};
+                // The checked step observed exactly one actual byte write
+                // and either the coupled length update or local rank update.
                 // The scoped call step checked precisely one actual write
                 // at i and one length update, rejected every other existing
                 // write/opaque effect, and used no lifetime transition.
@@ -4036,7 +4189,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                             x.retained_storage!=y.retained_storage || x.retained_handles!=y.retained_handles ||
                             x.handles_installed!=y.handles_installed) return false;
                     }
-                    if (id!=coupled->backing) {
+                    if (id!=changed_backing) {
                         if (before.initialized_all!=after.initialized_all ||
                             before.initialized_ranges.size()!=after.initialized_ranges.size() ||
                             before.literal_first_nul!=after.literal_first_nul ||
@@ -4055,13 +4208,21 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                                     suffix.terminator!=match->second.terminator) return false;
                             }
                         }
-                        if (id!=coupled->rank && id!=coupled->length && before.alive!=Liveness::Dead &&
+                        if (id!=changed_rank && id!=changed_length && before.alive!=Liveness::Dead &&
                             (!same_cells(before.cells,after.cells) || !same_cells(before.symbolic_cells,after.symbolic_cells)))
                             return false;
                     }
                 }
                 for (const auto& [id,region]:induction.regions)
                     if (!state.regions.contains(id) && region.alive!=Liveness::Dead) return false;
+                if (byte_copy) {
+                    auto& target=exiting.regions.at(byte_copy_target);
+                    target.initialized_ranges.clear();
+                    target.initialized_ranges.push_back({0,exiting.interval(byte_copy->limit),byte_copy->limit.symbol});
+                }
+            }
+            if (coupled) {
+                const auto& rank=entry_values.at(coupled->rank);
                 for (auto field:{coupled->data,coupled->capacity}) {
                     const auto a=preservation_value(state,state.regions.at(field).cells.at(0).value);
                     const auto b=preservation_value(induction,induction.regions.at(field).cells.at(0).value);
@@ -4141,7 +4302,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                     if (next.low.slt(cell.invariant.low) || next.high.sgt(cell.invariant.high)) return false;
                     continue;
                 }
-                if (coupled && id==coupled->rank) continue; // exact relational successor already checked
+                if ((coupled && id==coupled->rank) || (byte_copy && id==byte_copy->rank)) continue; // exact relational successor already checked
 
                 if (next.low.slt(cell.invariant.low)) {cell.invariant.low=domain.low;widen=true;}
                 if (next.high.sgt(cell.invariant.high)) {cell.invariant.high=domain.high;widen=true;}
@@ -4152,7 +4313,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
             // changes strictly in the same direction on every backedge.
             // Check the actual arithmetic range, including unsigned wrap,
             // rather than treating a syntactic subtraction as progress.
-            bool progresses=fill.has_value() || coupled.has_value(); // actual relational successor checked above
+            bool progresses=fill.has_value() || coupled.has_value() || byte_copy.has_value(); // actual relational successor checked above
             for (const auto& [id,cell]:carried) {
                 if (cell.stores.size()!=1) continue;
                 auto source=loop_defs.find(cell.stores.front()->arguments.at(1).index());
@@ -4178,7 +4339,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
             // The quantified read obligation is part of the function's
             // inferred entry contract even though the body snapshot itself
             // is intentionally discarded when we produce the loop exit.
-            if (!prefix_writes.empty() || coupled) for (const auto& requirement:induction.requirements) exiting.require(requirement);
+            if (!prefix_writes.empty() || coupled || byte_copy) for (const auto& requirement:induction.requirements) exiting.require(requirement);
             for (const auto& requirement:induction.requirement_origins)
                 exiting.require(requirement.message,requirement.span);
             for (auto& alternative:candidate_exits) {
@@ -4189,7 +4350,9 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                     alternative.state.require(requirement.message,requirement.span);
                 alternative.state.effects.push_back("verified side exit of inductive loop");
             }
-            exiting.effects.push_back(coupled?
+            exiting.effects.push_back(byte_copy?
+                "verified disjoint byte-copy initialized prefix by actual checked source load, destination store, successor and normal-exit induction":
+                coupled?
                 "verified coupled receiver length and initialized byte prefix by actual checked source-call induction":
                 (fill?
                 "verified constant scalar prefix by base, actual checked store, successor and normal-exit induction":
