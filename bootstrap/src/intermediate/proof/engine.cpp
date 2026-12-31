@@ -5170,7 +5170,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
         const auto internal_span=diagnostic.span();
         const auto actual=diagnostic.message();
         const auto contains=[](std::string_view text,std::string_view token){return text.find(token)!=std::string_view::npos;};
-        const bool completeness_failure=contains(actual,"budget exhausted") || contains(actual,"stack") ||
+        const bool completeness_failure=contains(actual,"budget exhausted") || contains(actual,"verifier stack") || contains(actual,"stack exhaustion") ||
             contains(actual,"did not converge") || contains(actual,"not supported") ||
             contains(actual,"unsupported") || contains(actual,"cancelled") ||
             contains(actual,"could not establish a proof");
