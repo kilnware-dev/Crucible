@@ -31,7 +31,7 @@ namespace frontend {
         syntax_node_id body = state.child(declaration, 2);
         semantic_type result = semantic_type::void_value;
         if (body.valid() && state.node(body).kind == syntax_kind::type) {
-            resolved_type returned = state.resolve_type(body, type_context::result, false) ?? resolved_type;
+            resolved_type returned = state.resolve_type(body, type_context::result, false, abstract_contract) ?? resolved_type;
             result = returned.type;
             @state.record(body, result, semantic_role::type);
             body = state.next(body);
@@ -41,7 +41,7 @@ namespace frontend {
         syntax_node_id parameter = state.child(parameters, 0);
         while (parameter.valid()) {
             syntax_node_id type_node = state.child(parameter, 0);
-            resolved_type declared = state.resolve_type(type_node, type_context::parameter, main_function && count == 1) ?? resolved_type;
+            resolved_type declared = state.resolve_type(type_node, type_context::parameter, main_function && count == 1, abstract_contract) ?? resolved_type;
             @state.record(type_node, declared.type, semantic_role::type);
             syntax_node_id parameter_name = state.child(parameter, 1);
             identifier<usize> parameter_symbol;;

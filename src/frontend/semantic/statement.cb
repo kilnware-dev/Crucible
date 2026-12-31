@@ -103,6 +103,50 @@ namespace frontend {
     }
     export fn check_effect(mut semantic_checker& state, syntax_node_id id, usize depth) -> check_status {
         syntax_node_id left = state.child(id, 0);
+        if (state.node(left).kind == syntax_kind::qualified_name && state.simple_name(left)) {
+            identifier<usize> name = state.symbol(state.child(left, 0));
+            if (!state.lookup_binding(name).valid()) {
+                semantic_namespace_id scope = state.scope;
+                usize space = 0;
+                while (true) {
+                    space = state.program->lookup_abstract_space(scope, name);
+                    if (space != 0 || !scope.valid()) { break; }
+                    scope = state.enclosing_namespace(scope);
+                }
+                if (space != 0) {
+                    if (!state.in_abstract_contract()) {
+                        return state.omit(unsupported_semantics_kind::abstract_contract, id);
+                    }
+                    token_kind operation = state.op(id);
+                    syntax_node_id right = state.child(id, 1);
+                    syntax_node_id pointer = right;
+                    syntax_node_id extent;
+                    if (operation == token_kind::punc_plusequal) {
+                        if (state.node(right).kind != syntax_kind::brace_initializer) {
+                            return state.fail(semantic_error_kind::type_mismatch, right);
+                        }
+                        pointer = state.child(right, 0);
+                        if (!pointer.valid()) { return state.fail(semantic_error_kind::type_mismatch, right); }
+                        extent = state.next(pointer);
+                        if (!extent.valid() || state.next(extent).valid()) {
+                            return state.fail(semantic_error_kind::type_mismatch, right);
+                        }
+                        check_expression(@state, extent, depth + 1) ?? void;
+                        @state.require_type(extent, semantic_type::abstract_size) ?? void;
+                    } else if (operation != token_kind::punc_minusequal) {
+                        return state.fail(semantic_error_kind::type_mismatch, id);
+                    }
+                    check_expression(@state, pointer, depth + 1) ?? void;
+                    semantic_type type = state.info(pointer).type;
+                    if (type != semantic_type::abstract_void_pointer && type != semantic_type::abstract_mutable_void_pointer) {
+                        return state.fail(semantic_error_kind::type_mismatch, pointer);
+                    }
+                    @state.program->add_abstract_effect(abstract_memory_effect(space, id, pointer, extent)) ?? void;
+                    @state.record(id, semantic_type::void_value, semantic_role::discarded_effect);
+                    return;
+                }
+            }
+        }
         check_expression(@state, left, depth + 1) ?? void;
         if (state.info(left).role != semantic_role::designation) {
             return state.fail(semantic_error_kind::not_designation, left);

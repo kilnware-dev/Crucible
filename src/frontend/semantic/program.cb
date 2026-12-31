@@ -13,7 +13,7 @@ namespace frontend {
         unknown, void_value, boolean,
         signed_8, signed_16, signed_32, signed_64, signed_128,
         unsigned_8, unsigned_16, unsigned_32, unsigned_64, unsigned_128,
-        argument_vector
+        argument_vector, abstract_void_pointer, abstract_mutable_void_pointer, abstract_null_pointer, abstract_size
     }
 
     export enum class semantic_role : u08 {
@@ -196,6 +196,29 @@ namespace frontend {
             this.extent = source_extent(offset, length, file) {}
     }
 
+    // These records describe proof-machine objects, never native globals.
+    export class abstract_space {
+        identifier<usize> name;
+        semantic_namespace_id scope;
+        syntax_node_id declaration;
+
+        fn abstract_space(identifier<usize> name, semantic_namespace_id scope,
+            syntax_node_id declaration)
+            : this.name = name, this.scope = scope, this.declaration = declaration {}
+    }
+
+    export class abstract_memory_effect {
+        usize space;
+        syntax_node_id statement;
+        syntax_node_id pointer;
+        syntax_node_id extent;
+
+        fn abstract_memory_effect(usize space, syntax_node_id statement,
+            syntax_node_id pointer, syntax_node_id extent)
+            : this.space = space, this.statement = statement,
+              this.pointer = pointer, this.extent = extent {}
+    }
+
     export class source_dependency {
         source_file_id target;
         usize offset;
@@ -241,6 +264,25 @@ namespace frontend {
         fn binding_data(this) -> binding_semantics* { return this.bindings.data(); }
         fn binding_count(this) -> usize { return this.bindings.size(); }
         fn entry(this) -> semantic_function_id { return this.entry_index; }
+
+        fn lookup_abstract_space(this, semantic_namespace_id scope, identifier<usize> name) -> usize {
+            for (usize index = 0; index < this.abstract_spaces.size(); ++index) {
+                abstract_space& space = this.abstract_spaces.data()[index];
+                if (space.scope == scope && space.name == name) { return index + 1; }
+            }
+            return 0;
+        }
+
+        fn add_abstract_space(mut this, abstract_space space) -> void | std::allocation_failure | std::overflow {
+            return @this.abstract_spaces.push_back($space);
+        }
+
+        fn abstract_space_count(this) -> usize { return this.abstract_spaces.size(); }
+        fn abstract_space_data(this) -> abstract_space* { return this.abstract_spaces.data(); }
+
+        fn add_abstract_effect(mut this, abstract_memory_effect effect) -> void | std::allocation_failure | std::overflow {
+            return @this.abstract_effects.push_back($effect);
+        }
 
         fn dependency_head(this, source_file_id file, bool registration) -> usize {
             if (registration) { return this.registration_heads.data()[file.value() - 1]; }
@@ -332,6 +374,8 @@ namespace frontend {
         fn set_entry(mut this, semantic_function_id function) { this.entry_index = function; }
 
       private:
+        std::vector<abstract_space> abstract_spaces;
+        std::vector<abstract_memory_effect> abstract_effects;
         std::vector<usize> registration_heads;
         std::vector<usize> import_heads;
         std::vector<source_dependency> dependencies;

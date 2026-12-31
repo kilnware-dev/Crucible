@@ -205,7 +205,8 @@ namespace frontend {
             this,
             syntax_node_id id,
             type_context context,
-            bool allow_argument_vector
+            bool allow_argument_vector,
+            bool abstract_signature = false
         ) -> type_result {
             syntax_node_id part = this.child(id, 0);
             bool readonly = false;
@@ -236,6 +237,16 @@ namespace frontend {
                 syntax_node_id second = this.next(suffix);
                 if (second.valid() && this.op(second) == token_kind::punc_star && !this.next(second).valid()) {
                     return resolved_type(semantic_type::argument_vector, false);
+                }
+            }
+            if (abstract_signature || this.in_abstract_contract()) {
+                if (atom == token_kind::kw_void && suffix.valid()
+                    && this.op(suffix) == token_kind::punc_star && !this.next(suffix).valid() && !readonly) {
+                    if (explicit_mutable) { return resolved_type(semantic_type::abstract_mutable_void_pointer, false); }
+                    return resolved_type(semantic_type::abstract_void_pointer, false);
+                }
+                if (atom == token_kind::kw_usize && !suffix.valid() && !explicit_mutable) {
+                    return resolved_type(semantic_type::abstract_size, readonly);
                 }
             }
             if (suffix.valid()) {
