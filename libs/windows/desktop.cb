@@ -132,6 +132,13 @@ namespace win32 {
         }
         return LoadCursorW(instance, name);
     }
+    // Query only the owner thread. The optional process output is not
+    // used, so this native observation writes no Cinnabar memory and
+    // supplies neither a live HWND proof nor callback authenticity.
+    export extern "system" abstract fn GetWindowThreadProcessId(HWND window, mut u32* process) -> u32 {
+        if (process != nullptr) { raise "only the native window owner-thread query is modeled"; }
+        return GetWindowThreadProcessId(window, process);
+    }
     export extern "system" fn SetWindowLongPtrW(HWND window, i32 index, ptrdiff value) -> ptrdiff;
     // GWLP_USERDATA retrieves a scalar value stored by the window's
     // creator. This observation does not recover the provenance of any

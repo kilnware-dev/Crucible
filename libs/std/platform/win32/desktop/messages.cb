@@ -81,6 +81,9 @@ namespace std::desktop {
         mut window_state* expected = pending_state;
         if (expected == nullptr || window == nullptr || expected->registered_window != nullptr ||
             registered_for(window) != nullptr) { return false; }
+        // A genuine WndProc runs on the window owner thread. This check is
+        // necessary but does not authenticate the message or its LPARAM.
+        if (win32::GetWindowThreadProcessId(window, nullptr) != win32::GetCurrentThreadId()) { return false; }
         // Read only the pointer-width CREATESTRUCT token through a checked
         // OS snapshot. A matching value does not create pointer provenance;
         // the matched pointer is the already retained pending identity.
@@ -178,7 +181,12 @@ namespace std::desktop {
         }
 
         mut window_state* state = state_for(window);
-        if (state == nullptr) { return win32::DefWindowProcW(window, raw_message, w_param, l_param); }
+        if (state == nullptr) {
+            // DefWindowProcW may accept NCCREATE. A failed association must
+            // instead reject creation while the pending owner is retained.
+            if (message == message_nc_create) { return 0; }
+            return win32::DefWindowProcW(window, raw_message, w_param, l_param);
+        }
 
         // Pin the already selected state across every exit, including
         // native calls that can synchronously re-enter this procedure.
