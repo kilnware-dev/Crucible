@@ -1,0 +1,158 @@
+include <clib>; import <clib>;
+class owned_buffer {
+  public:
+    fn owned_buffer() {}
+    fn data(mut this) -> mut usize* { return this.storage; }
+    fn fill(mut this, usize count) {
+        for (usize index = 0; index < count; ++index) {
+            @this.data()[index] = 3;
+        }
+    }
+    mut usize* storage;
+    u32 preserved;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    owned_buffer buffer;
+    buffer.preserved = 7;
+    mut usize* scratch = (mut usize*)clib::malloc(128 * #sizeof(usize));
+    if (scratch == nullptr) { return 0; }
+    new usize() @ (scratch + 0);
+    new usize() @ (scratch + 1);
+    new usize() @ (scratch + 2);
+    new usize() @ (scratch + 3);
+    new usize() @ (scratch + 4);
+    new usize() @ (scratch + 5);
+    new usize() @ (scratch + 6);
+    new usize() @ (scratch + 7);
+    new usize() @ (scratch + 8);
+    new usize() @ (scratch + 9);
+    new usize() @ (scratch + 10);
+    new usize() @ (scratch + 11);
+    new usize() @ (scratch + 12);
+    new usize() @ (scratch + 13);
+    new usize() @ (scratch + 14);
+    new usize() @ (scratch + 15);
+    new usize() @ (scratch + 16);
+    new usize() @ (scratch + 17);
+    new usize() @ (scratch + 18);
+    new usize() @ (scratch + 19);
+    new usize() @ (scratch + 20);
+    new usize() @ (scratch + 21);
+    new usize() @ (scratch + 22);
+    new usize() @ (scratch + 23);
+    new usize() @ (scratch + 24);
+    new usize() @ (scratch + 25);
+    new usize() @ (scratch + 26);
+    new usize() @ (scratch + 27);
+    new usize() @ (scratch + 28);
+    new usize() @ (scratch + 29);
+    new usize() @ (scratch + 30);
+    new usize() @ (scratch + 31);
+    new usize() @ (scratch + 32);
+    new usize() @ (scratch + 33);
+    new usize() @ (scratch + 34);
+    new usize() @ (scratch + 35);
+    new usize() @ (scratch + 36);
+    new usize() @ (scratch + 37);
+    new usize() @ (scratch + 38);
+    new usize() @ (scratch + 39);
+    new usize() @ (scratch + 40);
+    new usize() @ (scratch + 41);
+    new usize() @ (scratch + 42);
+    new usize() @ (scratch + 43);
+    new usize() @ (scratch + 44);
+    new usize() @ (scratch + 45);
+    new usize() @ (scratch + 46);
+    new usize() @ (scratch + 47);
+    new usize() @ (scratch + 48);
+    new usize() @ (scratch + 49);
+    new usize() @ (scratch + 50);
+    new usize() @ (scratch + 51);
+    new usize() @ (scratch + 52);
+    new usize() @ (scratch + 53);
+    new usize() @ (scratch + 54);
+    new usize() @ (scratch + 55);
+    new usize() @ (scratch + 56);
+    new usize() @ (scratch + 57);
+    new usize() @ (scratch + 58);
+    new usize() @ (scratch + 59);
+    new usize() @ (scratch + 60);
+    new usize() @ (scratch + 61);
+    new usize() @ (scratch + 62);
+    new usize() @ (scratch + 63);
+    new usize() @ (scratch + 64);
+    new usize() @ (scratch + 65);
+    new usize() @ (scratch + 66);
+    new usize() @ (scratch + 67);
+    new usize() @ (scratch + 68);
+    new usize() @ (scratch + 69);
+    new usize() @ (scratch + 70);
+    new usize() @ (scratch + 71);
+    new usize() @ (scratch + 72);
+    new usize() @ (scratch + 73);
+    new usize() @ (scratch + 74);
+    new usize() @ (scratch + 75);
+    new usize() @ (scratch + 76);
+    new usize() @ (scratch + 77);
+    new usize() @ (scratch + 78);
+    new usize() @ (scratch + 79);
+    new usize() @ (scratch + 80);
+    new usize() @ (scratch + 81);
+    new usize() @ (scratch + 82);
+    new usize() @ (scratch + 83);
+    new usize() @ (scratch + 84);
+    new usize() @ (scratch + 85);
+    new usize() @ (scratch + 86);
+    new usize() @ (scratch + 87);
+    new usize() @ (scratch + 88);
+    new usize() @ (scratch + 89);
+    new usize() @ (scratch + 90);
+    new usize() @ (scratch + 91);
+    new usize() @ (scratch + 92);
+    new usize() @ (scratch + 93);
+    new usize() @ (scratch + 94);
+    new usize() @ (scratch + 95);
+    new usize() @ (scratch + 96);
+    new usize() @ (scratch + 97);
+    new usize() @ (scratch + 98);
+    new usize() @ (scratch + 99);
+    new usize() @ (scratch + 100);
+    new usize() @ (scratch + 101);
+    new usize() @ (scratch + 102);
+    new usize() @ (scratch + 103);
+    new usize() @ (scratch + 104);
+    new usize() @ (scratch + 105);
+    new usize() @ (scratch + 106);
+    new usize() @ (scratch + 107);
+    new usize() @ (scratch + 108);
+    new usize() @ (scratch + 109);
+    new usize() @ (scratch + 110);
+    new usize() @ (scratch + 111);
+    new usize() @ (scratch + 112);
+    new usize() @ (scratch + 113);
+    new usize() @ (scratch + 114);
+    new usize() @ (scratch + 115);
+    new usize() @ (scratch + 116);
+    new usize() @ (scratch + 117);
+    new usize() @ (scratch + 118);
+    new usize() @ (scratch + 119);
+    new usize() @ (scratch + 120);
+    new usize() @ (scratch + 121);
+    new usize() @ (scratch + 122);
+    new usize() @ (scratch + 123);
+    new usize() @ (scratch + 124);
+    new usize() @ (scratch + 125);
+    new usize() @ (scratch + 126);
+    new usize() @ (scratch + 127);
+    buffer.storage = scratch;
+    mut usize* alias = &scratch[127];
+    @buffer.fill(128);
+    if (buffer.preserved != 7 || scratch[0] != 3 || *alias != 3) {
+        i32* bad = nullptr; discard *bad;
+    }
+
+    for (usize index = 0; index < 128; ++index) { discard $scratch[index]; }
+    clib::free(scratch);
+    buffer.storage = nullptr;
+    return 0;
+}

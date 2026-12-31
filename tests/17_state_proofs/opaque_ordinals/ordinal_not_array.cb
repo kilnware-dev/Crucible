@@ -1,0 +1,13 @@
+include "../../../libs/windows/types.cb";
+include "../../../libs/windows/window.cb";
+include "../../../libs/windows/desktop.cb";
+import "../../../libs/windows/types.cb";
+import "../../../libs/windows/window.cb";
+import "../../../libs/windows/desktop.cb";
+fn main(i32 argc, char** argv) -> i32 {
+
+        wchar* token = (wchar*)(usize)32512;
+        discard token + 1;
+        return 0;
+    
+}

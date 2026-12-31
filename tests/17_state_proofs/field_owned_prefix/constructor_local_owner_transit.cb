@@ -1,0 +1,29 @@
+include <clib>; import <clib>;
+class owned_buffer {
+  public:
+    fn owned_buffer() {
+        mut usize* scratch = (mut usize*)clib::malloc(128 * #sizeof(usize));
+        if (scratch == nullptr) { clib::abort(); }
+        for (usize index = 0; index < 128; ++index) { new usize(void) @ (scratch + index); }
+        clib::memset(scratch, 0, 128 * #sizeof(usize));
+        this.storage = scratch;
+        this.preserved = 7;
+        @this.fill(128);
+        if (this.preserved != 7 || this.storage[0] != 3 || this.storage[127] != 3) {
+            i32* bad = nullptr; discard *bad;
+        }
+    }
+    fn ~owned_buffer() {
+        for (usize index = 0; index < 128; ++index) { discard $this.storage[index]; }
+        clib::free(this.storage);
+    }
+    fn data(mut this) -> mut usize* { return this.storage; }
+    fn fill(mut this, usize count) {
+        for (usize index = 0; index < count; ++index) {
+            @this.data()[index] = 3;
+        }
+    }
+    mut usize* storage;
+    u32 preserved;
+}
+fn main(i32 argc, char** argv) -> i32 { owned_buffer buffer; return 0; }

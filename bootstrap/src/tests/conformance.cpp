@@ -15,6 +15,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -215,6 +216,7 @@ NativeResult execute_fixture(const fs::path& binary, const fs::path& work, unsig
 
 struct Case {
     std::string id, kind, basis;
+    bool state_proof{};
     fs::path source;
     Json expected, custom;
     std::vector<std::string> platforms;
@@ -227,6 +229,7 @@ Case parse_case(std::string_view metadata, const fs::path& snapshot) {
     result.id = item.at("id");
     result.kind = item.at("kind");
     result.basis = item.at("basis");
+    result.state_proof = item.value("state_proof",false);
     result.source = snapshot / from_utf8(item.at("source").get<std::string>());
     result.expected = item.at("expected");
     result.custom = item.at("custom");
@@ -253,7 +256,7 @@ struct Fixtures {
     bool state_proofs;
     std::map<std::set<std::string>, fs::path> prepared;
     std::map<fs::path, std::string> library_fingerprints;
-    std::map<std::set<std::string>, std::string> validated_libraries;
+    std::map<std::pair<std::set<std::string>,bool>, std::string> validated_libraries;
     std::mutex libraries_mutex;
 
     explicit Fixtures(unsigned seconds, bool proofs_enabled) : timeout(seconds), state_proofs(proofs_enabled) {
@@ -319,10 +322,11 @@ struct Fixtures {
         }
     }
 
-    void validate_libraries(const std::set<std::string>& libraries, const fs::path& work) {
+    void validate_libraries(const std::set<std::string>& libraries, const fs::path& work, bool proof_fixture=false) {
         if (libraries.empty()) return;
         std::lock_guard lock(libraries_mutex);
-        auto existing = validated_libraries.find(libraries);
+        const auto key=std::pair{libraries,state_proofs || proof_fixture};
+        auto existing = validated_libraries.find(key);
         if (existing != validated_libraries.end()) {
             if (!existing->second.empty()) throw std::runtime_error(existing->second);
             return;
@@ -332,15 +336,16 @@ struct Fixtures {
                 if (!libraries.contains(name)) continue;
                 auto configuration = settings(snapshot / "libs" / name / "main.cb", work, libraries);
                 configuration.library_name = name;
+                configuration.state_proofs=key.second;
                 configuration.project_contracts.erase(name);
                 project_sources(configuration, libraries, work, name);
                 auto checked = compile(std::move(configuration), {}, {}, name == "clib" ? Kind::library_interface : Kind::static_library);
                 if (checked.status != driver::CompilationStatus::success)
                     throw std::runtime_error("dependency check failed: " + name + "\n" + checked.message + "\n" + checked.diagnostics);
             }
-            validated_libraries.emplace(libraries, std::string{});
+            validated_libraries.emplace(key, std::string{});
         } catch (const std::exception& error) {
-            validated_libraries.emplace(libraries, error.what());
+            validated_libraries.emplace(key, error.what());
             throw;
         }
     }
@@ -396,7 +401,7 @@ struct Fixtures {
                     "  host:\n    triple: host\n    inherit-target-types: true\n"
                     "  windows:\n    triple: x86_64-pc-windows-msvc\n    types:\n      - std::platform::Windows\n"
                     "  linux:\n    triple: x86_64-unknown-linux-gnu\n    types:\n      - std::platform::Linux\n"
-                    "profiles:\n  debug:\n    optimization: O0\n    proofs: " << (state_proofs ? "true" : "false") << '\n'
+                    "profiles:\n  debug:\n    optimization: O0\n    proofs: " << (state_proofs || test.state_proof ? "true" : "false") << '\n'
                  << "targets:\n  program:\n    type: executable\n    entry: " << quoted(test.source) << '\n';
         if (!test.source_paths.empty()) {
             manifest << "    source-paths:\n";
@@ -420,10 +425,13 @@ struct Fixtures {
         { Capture capture(standard, errors); status = driver::daemon::shell(work / "cinnabar.yaml", &backend::compile, {}, check_only ? "check" : "build", "program"); }
         const auto report = standard.str(), diagnostics = errors.str();
         if (test.kind == "reject") {
+            if (test.expected.is_array() || (test.expected.is_object() &&
+                (test.expected.contains("line") || test.expected.contains("contains") || test.expected.contains("excludes"))))
+                throw std::runtime_error("structured diagnostic expectations require an independent source fixture");
             // Manifest-backed rejection must identify the selected target, not
             // a prerequisite's diagnostic. The workspace returns 2 when blocked.
             const auto code = test.expected.is_string() ? test.expected.get<std::string>() : test.expected.at("code").get<std::string>();
-            const auto message = test.expected.is_string() ? std::string{} : test.expected.at("message").get<std::string>();
+            const auto message = test.expected.is_string() ? std::string{} : test.expected.value("message",std::string{});
             std::istringstream lines(report);
             bool matched = false;
             for (std::string line; std::getline(lines, line);)
@@ -437,11 +445,34 @@ struct Fixtures {
 bool expected_diagnostic(const Case& test, const driver::CompilationResult& result) {
     if (result.status != driver::CompilationStatus::diagnostics_error || result.structured_diagnostics.empty()) return false;
     const auto diagnostics = Json::parse(result.structured_diagnostics);
-    const auto code = test.expected.is_string() ? test.expected.get<std::string>() : test.expected.at("code").get<std::string>();
-    const auto message = test.expected.is_string() ? std::string{} : test.expected.at("message").get<std::string>();
-    for (const auto& diagnostic : diagnostics.at("diagnostics")) {
-        if (diagnostic.value("severity", "") == "error" && diagnostic.value("code", "") == code &&
-            diagnostic.value("message", "").find(message) != std::string::npos) return true;
+    const auto& items=diagnostics.at("diagnostics");
+    const auto possibilities=test.expected.is_array()?test.expected:Json::array({test.expected});
+    for (const auto& spec:possibilities) {
+        const auto code=spec.is_string()?spec.get<std::string>():spec.at("code").get<std::string>();
+        const auto message=spec.is_string()?std::string{}:spec.value("message",std::string{});
+        for (usize index=0;index<items.size();++index) {
+            const auto& diagnostic=items[index];
+            const auto primary=diagnostic.value("message",std::string{});
+            if (diagnostic.value("severity", "")!="error" || diagnostic.value("code", "")!=code ||
+                primary.find(message)==std::string::npos) continue;
+            if (!spec.is_object()) return true;
+            if (spec.contains("line")) {
+                if (!diagnostic.contains("location")) continue;
+                const auto& location=diagnostic.at("location");
+                if (location.value("line",std::numeric_limits<usize>::max())+1!=spec.at("line").get<usize>() ||
+                    fs::weakly_canonical(from_utf8(location.at("path").get<std::string>()))!=fs::weakly_canonical(test.source)) continue;
+            }
+            std::string details;
+            for (usize n=index+1;n<items.size() && items[n].value("severity", "")!="error";++n)
+                if (items[n].value("severity", "")=="note" || items[n].value("severity", "")=="help")
+                    details+=items[n].value("message",std::string{})+'\n';
+            bool matched=true;
+            for (const auto& fragment:spec.value("contains",Json::array()))
+                if (details.find(fragment.get<std::string>())==std::string::npos) matched=false;
+            for (const auto& fragment:spec.value("excludes",Json::array()))
+                if (primary.find(fragment.get<std::string>())!=std::string::npos || details.find(fragment.get<std::string>())!=std::string::npos) matched=false;
+            if (matched) return true;
+        }
     }
     return false;
 }
@@ -452,7 +483,7 @@ void verify_case(Fixtures& fixtures, const Case& test, usize index, bool check_o
     fs::create_directories(products);
     const auto binary = artifact_path(products, "program", Kind::executable);
     const bool reject = test.kind == "reject";
-    const bool semantic = reject || check_only;
+    const bool semantic = reject || test.kind=="check" || check_only;
     if (!test.custom.empty()) {
         const auto before = steady_clock::now();
         fixtures.build_custom(test, work, semantic);
@@ -464,8 +495,9 @@ void verify_case(Fixtures& fixtures, const Case& test, usize index, bool check_o
     } else {
         auto settings = fixtures.settings(test.source, work, test.libraries);
         settings.source_paths = test.source_paths;
+        settings.state_proofs |= test.state_proof;
         if (semantic) {
-            fixtures.validate_libraries(test.libraries, work);
+            fixtures.validate_libraries(test.libraries, work, test.state_proof);
             fixtures.project_sources(settings, test.libraries, work);
         } else {
             if (test.libraries.contains("clib")) fixtures.validate_libraries({"clib"}, work);
@@ -508,13 +540,14 @@ int run_conformance(int argc, char** argv) {
         std::string test_filter, suite_filter;
         unsigned timeout = 30;
         unsigned jobs = std::clamp(std::thread::hardware_concurrency(), 1u, 8u);
-        bool list = false, check_only = false, reject_only = false, state_proofs = false;
+        bool list = false, check_only = false, reject_only = false, state_proofs = false, proof_regressions=false;
         for (int i = 1; i < argc; ++i) {
             std::string_view option(argv[i]);
             if (option == "--list") list = true;
             else if (option == "--check-only" || option == "--semantic-only") check_only = true;
             else if (option == "--reject-only") reject_only = true;
             else if (option == "--state-proofs") state_proofs = true;
+            else if (option == "--proof-regressions") proof_regressions = true;
             else if ((option == "--test" || option == "--suite" || option == "--timeout" || option == "--jobs") && i + 1 < argc) {
                 const std::string value(argv[++i]);
                 if (option == "--test") test_filter = value;
@@ -527,7 +560,7 @@ int run_conformance(int argc, char** argv) {
                     else timeout = static_cast<unsigned>(seconds);
                 }
             } else if (option == "--help") {
-                std::cout << "crucible_conformance (or crucible_test --conformance) [--test ID] [--suite PATH] [--list] [--check-only] [--reject-only] [--state-proofs] [--timeout SECONDS] [--jobs N]\n";
+                std::cout << "crucible_conformance (or crucible_test --conformance) [--test ID] [--suite PATH] [--list] [--check-only] [--reject-only] [--state-proofs] [--proof-regressions] [--timeout SECONDS] [--jobs N]\n";
                 return 0;
             } else throw std::runtime_error("unknown conformance option: " + std::string(option));
         }
@@ -539,6 +572,7 @@ int run_conformance(int argc, char** argv) {
             if (!test_filter.empty() && test.id != test_filter) continue;
             if (!suite_filter.empty() && suite_filter != "." && !test.id.starts_with(suite_filter + "/")) continue;
             if (reject_only && test.kind != "reject") continue;
+            if (proof_regressions && !test.state_proof) continue;
             ++selected;
             if (test.basis == "draft" || (!test.platforms.empty() && std::find(test.platforms.begin(), test.platforms.end(), platform) == test.platforms.end())) {
                 ++skipped;

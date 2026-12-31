@@ -1,0 +1,18 @@
+include "../../../libs/windows/types.cb";
+include "../../../libs/windows/window.cb";
+include "../../../libs/windows/desktop.cb";
+import "../../../libs/windows/types.cb";
+import "../../../libs/windows/window.cb";
+import "../../../libs/windows/desktop.cb";
+fn main(i32 argc, char** argv) -> i32 {
+
+        wchar* selected = (wchar*)(usize)32512;
+        if (argc > 0) { selected = (wchar*)(void*)(wchar*)(usize)32513; }
+        if (argc > 0) {
+            if (selected != (wchar*)(usize)32513) { i32* bad = nullptr; return *bad; }
+        } else {
+            if (selected != (wchar*)(usize)32512) { i32* bad = nullptr; return *bad; }
+        }
+        return 0;
+    
+}

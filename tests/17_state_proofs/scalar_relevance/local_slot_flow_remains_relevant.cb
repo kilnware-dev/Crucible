@@ -1,0 +1,9 @@
+fn choose(i32 value, i32 noise) -> i32 {
+    i32 copied = noise;
+    return copied;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    if (choose(1, 3) != 3) { return 1; }
+    if (choose(1, 4) == 4) { mut i32* invalid = nullptr; return *invalid; }
+    return 0;
+}

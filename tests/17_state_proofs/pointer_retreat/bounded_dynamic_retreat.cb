@@ -1,0 +1,1 @@
+fn main(i32 argc, char** argv) -> i32 { i32[2] arr = {10, 20}; i32* p = &arr[0]; i32* end = p + 2; if (argc >= 1 && argc <= 2) { i32* q = end - argc; return *q; } return 0; }

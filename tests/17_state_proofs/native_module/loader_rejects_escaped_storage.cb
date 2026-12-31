@@ -1,0 +1,26 @@
+include "../../../libs/windows/types.cb";
+include "../../../libs/windows/concurrency.cb";
+include "../../../libs/windows/shared_library.cb";
+import "../../../libs/windows/types.cb";
+import "../../../libs/windows/concurrency.cb";
+import "../../../libs/windows/shared_library.cb";
+#["state": {"operation": "terminate"}]
+extern "C" fn abort();
+
+        extern "intrinsic" fn abstract_require_output(mut i32* value);
+        extern "intrinsic" fn abstract_observe_output(mut i32* value, bool initialized);
+        extern "C" abstract fn expose(mut i32* value) {
+            abstract_require_output(value);
+            expose(value);
+            abstract_observe_output(value, true);
+        }
+    fn main(i32 argc, char** argv) -> i32 {
+
+        i32 value = 7;
+        expose(&value);
+    win32::HMODULE handle = win32::LoadLibraryA("fixture.dll");
+    if (handle == nullptr) { return 0; }
+if (win32::FreeLibrary(handle) == win32::BOOL::FALSE) { abort(); }
+
+return 0;
+}

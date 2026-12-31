@@ -1,0 +1,13 @@
+# Semantic-only regression sources; compiled by the embedded native conformance runner.
+
+[bounded_runtime_vector_preserved]
+source = "bounded_runtime_vector_preserved.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[bounded_runtime_vector_stale_after_growth]
+source = "bounded_runtime_vector_stale_after_growth.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "invalidated lifetime" }

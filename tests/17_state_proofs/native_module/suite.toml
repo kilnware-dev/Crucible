@@ -1,0 +1,106 @@
+# Semantic-only regression sources; compiled by the embedded native conformance runner.
+
+[owned_module_lifecycle]
+source = "owned_module_lifecycle.cb"
+basis = "implementation"
+state-proofs = true
+platforms = ["win32"]
+check = true
+
+[separate_load_leases]
+source = "separate_load_leases.cb"
+basis = "implementation"
+state-proofs = true
+platforms = ["win32"]
+check = true
+
+[failure_retains_lease]
+source = "failure_retains_lease.cb"
+basis = "implementation"
+state-proofs = true
+platforms = ["win32"]
+check = true
+
+[release_then_lookup]
+source = "release_then_lookup.cb"
+basis = "implementation"
+state-proofs = true
+platforms = ["win32"]
+reject = { code = "CAT1010", message = "requires a live owned module lease" }
+
+[double_release]
+source = "double_release.cb"
+basis = "implementation"
+state-proofs = true
+platforms = ["win32"]
+reject = { code = "CAT1010", message = "requires a live owned module lease" }
+
+[failed_release_cannot_be_forgotten]
+source = "failed_release_cannot_be_forgotten.cb"
+basis = "implementation"
+state-proofs = true
+platforms = ["win32"]
+reject = { code = "CAT1010", message = "owned resource" }
+
+[module_not_generic_handle]
+source = "module_not_generic_handle.cb"
+basis = "implementation"
+state-proofs = true
+platforms = ["win32"]
+reject = { code = "CAT1010", message = "requires a live owned or explicitly borrowed opaque handle" }
+
+[raw_pointer_not_module]
+source = "raw_pointer_not_module.cb"
+basis = "implementation"
+state-proofs = true
+platforms = ["win32"]
+reject = { code = "CAT1010", message = "module lease requires an exact opaque identity" }
+
+[module_not_memory]
+source = "module_not_memory.cb"
+basis = "implementation"
+state-proofs = true
+platforms = ["win32"]
+reject = { code = "CAT1010", message = "native module lease is an ownership token" }
+
+[query_not_callable]
+source = "query_not_callable.cb"
+basis = "implementation"
+state-proofs = true
+platforms = ["win32"]
+reject = { code = "CAT1010", message = "indirect call has no proven state-transition contract" }
+
+[loader_rejects_lease_cast_as_text]
+source = "loader_rejects_lease_cast_as_text.cb"
+basis = "implementation"
+state-proofs = true
+platforms = ["win32"]
+reject = { code = "CAT1010", message = "native module loader requires the exact original checked lease role" }
+
+[loader_rejects_scalar_pointer_bits]
+source = "loader_rejects_scalar_pointer_bits.cb"
+basis = "implementation"
+state-proofs = true
+platforms = ["win32"]
+reject = { code = "CAT1010", message = "native module loader has an unsupported externally reachable argument" }
+
+[loader_rejects_other_live_native_handle]
+source = "loader_rejects_other_live_native_handle.cb"
+basis = "implementation"
+state-proofs = true
+platforms = ["win32"]
+reject = { code = "CAT1010", message = "other native handles" }
+
+[loader_rejects_borrowed_handle]
+source = "loader_rejects_borrowed_handle.cb"
+basis = "implementation"
+state-proofs = true
+platforms = ["win32"]
+reject = { code = "CAT1010", message = "native module loader cannot preserve escaped, borrowed or global Cinnabar state" }
+
+[loader_rejects_escaped_storage]
+source = "loader_rejects_escaped_storage.cb"
+basis = "implementation"
+state-proofs = true
+platforms = ["win32"]
+reject = { code = "CAT1010", message = "native module loader cannot preserve escaped, borrowed or global Cinnabar state" }

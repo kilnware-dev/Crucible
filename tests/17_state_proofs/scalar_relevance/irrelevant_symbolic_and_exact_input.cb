@@ -1,0 +1,11 @@
+fn leaf(u32 value, i32 noise) -> u32 {
+    i32 copied = noise;
+    discard copied;
+    return value * 7;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    if (leaf(1, argc) != 7) { mut i32* invalid = nullptr; return *invalid; }
+    if (leaf(1, 123) != 7) { mut i32* invalid = nullptr; return *invalid; }
+    if (leaf(1, 456) != 7) { mut i32* invalid = nullptr; return *invalid; }
+    return 0;
+}

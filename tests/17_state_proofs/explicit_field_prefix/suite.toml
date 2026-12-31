@@ -1,0 +1,13 @@
+# Semantic-only regression sources; compiled by the embedded native conformance runner.
+
+[explicit_generation_preserved]
+source = "explicit_generation_preserved.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[explicit_generation_reconstructed_rejects_old_alias]
+source = "explicit_generation_reconstructed_rejects_old_alias.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "invalidated lifetime of a scalar placement object" }

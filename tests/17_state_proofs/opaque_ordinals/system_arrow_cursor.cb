@@ -1,0 +1,12 @@
+include "../../../libs/windows/types.cb";
+include "../../../libs/windows/window.cb";
+include "../../../libs/windows/desktop.cb";
+import "../../../libs/windows/types.cb";
+import "../../../libs/windows/window.cb";
+import "../../../libs/windows/desktop.cb";
+fn main(i32 argc, char** argv) -> i32 {
+
+        discard win32::LoadCursorW(nullptr, (win32::LPCWSTR)(usize)32512);
+        return 0;
+    
+}

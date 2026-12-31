@@ -1,0 +1,8 @@
+
+fn guarded(i32* input) -> i32 {
+    if (input == nullptr) { return 0; }
+    return *input;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    return guarded(nullptr);
+}

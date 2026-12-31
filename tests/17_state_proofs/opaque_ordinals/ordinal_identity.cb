@@ -1,0 +1,15 @@
+include "../../../libs/windows/types.cb";
+include "../../../libs/windows/window.cb";
+include "../../../libs/windows/desktop.cb";
+import "../../../libs/windows/types.cb";
+import "../../../libs/windows/window.cb";
+import "../../../libs/windows/desktop.cb";
+fn main(i32 argc, char** argv) -> i32 {
+
+        wchar* one = (wchar*)(usize)32512;
+        wchar* same = (wchar*)(ptrdiff)32512;
+        wchar* other = (wchar*)(usize)32513;
+        if (one != same || one == other) { i32* bad = nullptr; return *bad; }
+        return 0;
+    
+}

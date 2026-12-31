@@ -1,0 +1,67 @@
+# Semantic-only regression sources; compiled by the embedded native conformance runner.
+
+[repeated_equal_swap]
+source = "repeated_equal_swap.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[commuted_equal_swap]
+source = "commuted_equal_swap.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[inverse_condition_swap]
+source = "inverse_condition_swap.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[different_constant_not_correlated]
+source = "different_constant_not_correlated.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010" }
+
+[mutated_condition_not_correlated]
+source = "mutated_condition_not_correlated.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010" }
+
+[repeated_sum]
+source = "repeated_sum.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[commuted_sum]
+source = "commuted_sum.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[changed_sum]
+source = "changed_sum.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010" }
+
+[changed_operand]
+source = "changed_operand.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010" }
+
+[independent_operand]
+source = "independent_operand.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010" }
+
+[overflow_not_waived]
+source = "overflow_not_waived.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010" }

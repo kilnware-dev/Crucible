@@ -1,0 +1,6 @@
+fn choose(u32 value, i32 noise) -> u32 { return value + 1; }
+fn main(i32 argc, char** argv) -> i32 {
+    if (choose(6, argc) != 7) { return 1; }
+    if (choose(7, argc) == 8) { mut i32* invalid = nullptr; return *invalid; }
+    return 0;
+}

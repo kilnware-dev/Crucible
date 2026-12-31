@@ -1,0 +1,14 @@
+
+fn read_value(i32* input) -> i32 {
+    return *input;
+}
+
+fn middle(i32* first, i32* second) -> i32 {
+    return read_value(first); // expected primary
+}
+fn outer(i32* input) -> i32 {
+    return middle(input, input);
+}
+fn main(i32 argc, char** argv) -> i32 {
+    return outer(nullptr);
+}

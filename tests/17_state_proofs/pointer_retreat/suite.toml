@@ -1,0 +1,55 @@
+# Semantic-only regression sources; compiled by the embedded native conformance runner.
+
+[exact_one_past_retreat]
+source = "exact_one_past_retreat.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[bounded_dynamic_retreat]
+source = "bounded_dynamic_retreat.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[narrow_index_retreat]
+source = "narrow_index_retreat.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[before_start_rejected]
+source = "before_start_rejected.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010" }
+
+[one_past_dereference_rejected]
+source = "one_past_dereference_rejected.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010" }
+
+[unbounded_retreat_rejected]
+source = "unbounded_retreat_rejected.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010" }
+
+[one_past_alias_rejected]
+source = "one_past_alias_rejected.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010" }
+
+[dead_array_rejected]
+source = "dead_array_rejected.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010" }
+
+[ended_allocation_rejected]
+source = "ended_allocation_rejected.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010" }

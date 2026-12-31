@@ -1,0 +1,61 @@
+# Semantic-only regression sources; compiled by the embedded native conformance runner.
+
+[unchecked_valid_swap]
+source = "unchecked_valid_swap.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[unchecked_missing_swap]
+source = "unchecked_missing_swap.cb"
+basis = "implementation"
+state-proofs = true
+reject = [{ code = "CAT1010", message = "assignment overwrites the last tracked address", line = 20, contains = ["release attempts to free the replacement address again"] }, { code = "CAT1010", message = "release requires a live owned resource", line = 23, contains = ["assignment makes this pointer refer to an allocation already referenced"] }]
+
+[forced_null_alias_release]
+source = "forced_null_alias_release.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "release requires a live owned resource", line = 25, contains = ["assignment makes this pointer refer to an allocation already referenced", "release a shared allocation only once"] }
+
+[valid_swap]
+source = "valid_swap.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[lost_owner]
+source = "lost_owner.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "assignment overwrites the last tracked address", line = 23 }
+
+[retained_alias]
+source = "retained_alias.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[null_overwrite]
+source = "null_overwrite.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[abort_after_overwrite]
+source = "abort_after_overwrite.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[actual_duplicate_free]
+source = "actual_duplicate_free.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "release requires a live resource", line = 23 }
+
+[confirmed_leak_without_duplicate]
+source = "confirmed_leak_without_duplicate.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "assignment overwrites the last tracked address", line = 21 }
