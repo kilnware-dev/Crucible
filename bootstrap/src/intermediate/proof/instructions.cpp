@@ -28,6 +28,47 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
     out.type=ins.type;
     out.range=numeric_type_range(ins.type);
     switch (ins.kind) {
+    case I::Kind::AbstractMemoryAdd: case I::Kind::AbstractMemoryRemove: {
+        if (!fn.abstract_contract || !frame.abstract_observation || ins.field_index>=program.abstract_spaces.size())
+            fail(ins.span,"abstract memory effects require an observed native call and a declared space");
+        const auto family="abstract memory "+std::string(identifiers.find(program.abstract_spaces[ins.field_index]));
+        const auto pointer=arg(0);
+        const auto& address=pointer.address;
+        if (ins.kind==I::Kind::AbstractMemoryRemove) {
+            // Use the ordinary backing-lifetime release rule, scoped by
+            // this abstract space's identity rather than a native API name.
+            Primitive effect;
+            effect.kind=Primitive::Kind::Release;
+            effect.family=family;
+            effect.address_parameter=0;
+            release(state,effect,{pointer},ins.span);
+            return;
+        }
+        if (address.kind!=AddressKind::Region || address.sum_member || address.offset_symbol ||
+            !address.offset.exact() || address.offset.low!=0 ||
+            frame.abstract_observation->address.kind!=AddressKind::Region ||
+            frame.abstract_observation->address.region!=address.region)
+            fail(ins.span,"abstract memory addition requires the fresh observed native address");
+        auto& region=state.regions.at(address.region);
+        if (region.kind!=RegionKind::External || region.owner_frame!=frame.id ||
+            region.alive!=Liveness::Unknown || region.nullness!=Nullness::NonNull)
+            fail(ins.span,"abstract memory addition requires a fresh non-null observed address");
+        const auto extent_value=arg(1);
+        const auto extent=state.interval(extent_value);
+        if (!extent.low_known || extent.low<0)
+            fail(ins.span,"abstract memory extent is not a proved nonnegative byte count");
+        // Establish only backing bytes and a release obligation. Neither
+        // typed lifetimes nor initialized contents are created implicitly.
+        region.kind=RegionKind::Resource;
+        region.family=family;
+        region.alive=Liveness::Live;
+        region.extent=extent;
+        region.extent_symbol=extent_value.symbol;
+        region.read_only=!pointer.type.mutable_pointee();
+        region.alignment=1;
+        state.effects.push_back("add backing storage to "+family);
+        return;
+    }
     case I::Kind::Parameter: {
         auto value=frame.arguments.at(ins.parameter_index);
         value.type=ins.type;

@@ -465,3 +465,26 @@ fn abstract_contract_syntax() -> void ! assert_failure {
         && rejected("extern \"C\" abstract fn native_call(i32 value) -> i32 { return true; } fn main(i32 argc, char** argv) -> i32 { return 0; }",
             frontend::semantic_error_kind::type_mismatch));
 }
+
+#[ "test" ]
+fn abstract_memory_initializer_syntax() -> void ! assert_failure {
+    std::string source = read_source("fixtures/abstract_memory.cb") ?? {
+        case std::string value: yield $value;
+        default: raise assert_failure();
+    };
+    frontend::parsed_source tree = frontend::parse(source) ?? {
+        case frontend::parsed_source value: yield $value;
+        default: raise assert_failure();
+    };
+    usize initializers = 0;
+    for (usize index = 0; index < tree.size(); ++index) {
+        if (tree.data()[index].kind == frontend::syntax_kind::brace_initializer) {
+            ++initializers;
+            frontend::syntax_node_id first = tree.data()[index].first_child;
+            exec assert(first.valid());
+            frontend::syntax_node_id second = tree.data()[first.value() - 1].next_sibling;
+            exec assert(second.valid() && !tree.data()[second.value() - 1].next_sibling.valid());
+        }
+    }
+    exec assert(initializers == 1 && omitted(source, frontend::unsupported_semantics_kind::abstract_contract));
+}

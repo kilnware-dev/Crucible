@@ -46,17 +46,17 @@ cases = {
                    + entry("return native_call(42);"), "negative result"),
     "duplicate": ('extern "C" fn native_call(i32 value) -> i32;\n' + model + entry("return 0;"),
                   "must be the single declaration"),
-    "non_scalar": ('extern "C" abstract fn pointer_call(void* ptr) { pointer_call(ptr); }\n'
-                   + entry("return 0;"), "supports scalar values only"),
+    "non_scalar": ('extern "C" abstract fn pointer_call(void** ptr) { pointer_call(ptr); }\n'
+                   + entry("return 0;"), "supports scalar values and single pointers only"),
     "other_native": ('extern "C" fn unrelated(i32 value) -> i32;\n'
                      + model.replace("i32 result = native_call(value);", "i32 result = unrelated(value);")
-                     + entry("return native_call(42);"), "outside the initial scalar proof model"),
+                     + entry("return native_call(42);"), "outside the initial proof model"),
     "infinite_model": (model.replace("i32 result = native_call(value);", "while (true) {} i32 result = native_call(value);")
                        + entry("return native_call(42);"), "finite acyclic control flow"),
     "memory_declaration": ("abstract #memory memory;\nabstract #memory vulkan;\n" + entry("return 0;"),
-                           "abstract state declarations require the abstract-state verifier"),
+                           None),
     "abstract_class": ("abstract class Resource { bool recording; }\n" + entry("return 0;"),
-                       "abstract state declarations require the abstract-state verifier"),
+                       "abstract class declarations require the abstract-state verifier"),
 }
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)

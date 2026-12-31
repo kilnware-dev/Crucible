@@ -24,7 +24,8 @@ struct Function {
     struct Instruction {
         enum class Kind : u08 { Integer, Boolean, NullPointer, String, ZeroInitialize, SizeOf, AlignOf, Parameter, FunctionAddress, VirtualFunctionAddress, IndirectCall, Call, Binary, Conversion,
                                 Allocate, GlobalAddress, RegisterDestruction, Load, Store, FieldAddress, PointerOffset, MakeResult,
-                                ResultAlternativeCheck, ResultPayload, FreePayload, Floating };
+                                ResultAlternativeCheck, ResultPayload, FreePayload, Floating,
+                                AbstractMemoryAdd, AbstractMemoryRemove };
         enum class ConversionKind : u08 { Identity, NumericPromotion, Explicit };
 
         Kind kind{Kind::Integer};

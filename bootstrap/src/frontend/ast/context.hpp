@@ -74,6 +74,13 @@ struct ast_context {
         bool external{};
     };
     std::vector<Global> globals;
+    // Compiler-only memory spaces are independent of runtime named storage.
+    struct AbstractSpace {
+        IdentifierTable::Symbol name;
+        SourceSpan span;
+        bool exported{};
+    };
+    std::vector<AbstractSpace> abstract_spaces;
     struct QualifiedConstant {
         IdentifierTable::Symbol name;
         Type::ID type;

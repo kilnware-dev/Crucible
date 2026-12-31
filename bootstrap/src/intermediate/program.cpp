@@ -13,6 +13,7 @@
 #include <utility>
 #include <unordered_map>
 #include <unordered_set>
+#include <set>
 #include "frontend/token_name.hpp"
 
 namespace intermediate {
@@ -167,6 +168,11 @@ bool ast_lowerer::replay_bodies(const ReplayState& previous,
         return false;
     };
     cancellation = stop;
+    if (!context.abstract_spaces.empty() || !program.abstract_spaces.empty() ||
+        std::any_of(context.declarations.pool<frontend::ast::decl::Function>().begin(),
+            context.declarations.pool<frontend::ast::decl::Function>().end(),
+            [](const auto& declaration) { return declaration.abstract_contract; }))
+        return reject("abstract contract replay requires full proof-model reconstruction");
     instance_to_function = previous.functions;
     instance_to_class = previous.classes;
     canonical_classes = previous.canonical;
@@ -727,6 +733,20 @@ core::Result<Program> ast_lowerer::lower(std::stop_token stop, const RootFilter&
         return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, {}, "compilation cancelled"});
     };
     if (stop.stop_requested()) return cancelled();
+    program.abstract_spaces.clear();
+    std::set<u32> abstract_space_names;
+    for (const auto& space : context.abstract_spaces) {
+        if (!program.state_proofs)
+            return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, space.span,
+                "abstract memory spaces require proofs enabled"});
+        if (space.exported && !program.library_name.empty())
+            return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, space.span,
+                "exporting an abstract memory space requires a serialized verified model"});
+        if (!abstract_space_names.insert(space.name.index()).second)
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, space.span,
+                "duplicate abstract memory space"});
+        program.abstract_spaces.push_back(space.name);
+    }
     // A native model must not disappear through ordinary declaration
     // coalescing or a proof-disabled compilation.
     const auto& contract_declarations = context.declarations.pool<frontend::ast::decl::Function>();

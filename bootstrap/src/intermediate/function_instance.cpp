@@ -125,13 +125,13 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
         TypeSubstitution{build.template_arguments, build.template_parameters, declaration.owner_class, build.mutabilities}, declaration.span, failure_probe);
     if (!transport) return std::unexpected(transport.error());
     build.function.return_type = *transport;
-    const auto abstract_scalar = [&](Type type) {
-        return !type.pointer_depth && !type.reference_access &&
-            (is_integer_type(type) || builtin_kind(type) == frontend::Token::Kind::kw_bool);
+    const auto abstract_value = [&](Type type) {
+        return !type.reference_access && (type.pointer_depth == 1 ||
+            (!type.pointer_depth && (is_integer_type(type) || builtin_kind(type) == frontend::Token::Kind::kw_bool)));
     };
-    if (declaration.abstract_contract && !is_void_type(*transport) && !abstract_scalar(*transport))
+    if (declaration.abstract_contract && !is_void_type(*transport) && !abstract_value(*transport))
         return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, declaration.span,
-            "abstract foreign contract currently supports scalar values only"});
+            "abstract foreign contract currently supports scalar values and single pointers only"});
     if (declaration.c_variadic && !is_void_type(*result_type) && !c_variadic_argument_type(*result_type, false))
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, declaration.span,
             "unsupported fixed C variadic result type"});
@@ -212,9 +212,9 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
             return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, declaration.span,
                 "array parameter adjustment is not yet lowered"});
         }
-        if (declaration.abstract_contract && !abstract_scalar(*parameter_type))
+        if (declaration.abstract_contract && !abstract_value(*parameter_type))
             return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, declaration.span,
-                "abstract foreign contract currently supports scalar values only"});
+                "abstract foreign contract currently supports scalar values and single pointers only"});
         if (is_void_type(*parameter_type))
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, declaration.span, "parameter cannot have void type"});
         if (declaration.c_variadic && !c_variadic_argument_type(*parameter_type, false))
@@ -420,7 +420,7 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
         using Term = Function::BasicBlock::Terminator;
         const auto unsupported_model = [&](SourceSpan span) {
             return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, span,
-                "abstract foreign contract operation is outside the initial scalar proof model"});
+                "abstract foreign contract operation is outside the initial proof model"});
         };
         // A nonterminating model must never erase the actual native return
         // path. Until abstract loop summaries exist, require a finite CFG.
@@ -453,7 +453,7 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
         std::set<usize> locals;
         for (const auto& block : build.function.blocks) for (const auto& ins : block.instructions)
             if (ins.kind == I::Kind::Allocate) {
-                if (ins.boolean || !ins.result || !abstract_scalar(ins.operand_type) || ins.type.pointer_depth != 1)
+                if (ins.boolean || !ins.result || !abstract_value(ins.operand_type) || ins.type.pointer_depth != ins.operand_type.pointer_depth + 1)
                     return unsupported_model(ins.span);
                 locals.insert(ins.result.index());
             }
@@ -465,16 +465,28 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
         for (const auto& block : build.function.blocks) {
             if (block.terminator.kind == Term::Kind::Terminate) return unsupported_model(block.terminator.span);
             for (const auto& ins : block.instructions) switch (ins.kind) {
-            case I::Kind::Integer: case I::Kind::Boolean: case I::Kind::Parameter: case I::Kind::ZeroInitialize:
+            case I::Kind::Integer: case I::Kind::Boolean: case I::Kind::NullPointer: case I::Kind::Parameter: case I::Kind::ZeroInitialize:
             case I::Kind::SizeOf: case I::Kind::AlignOf:
-                if (!abstract_scalar(ins.type)) return unsupported_model(ins.span);
+                if (!abstract_value(ins.type)) return unsupported_model(ins.span);
                 break;
             case I::Kind::Load: case I::Kind::Store:
-                if (!abstract_scalar(ins.type) || ins.arguments.empty() || !locals.contains(ins.arguments.front().index()))
+                if (!abstract_value(ins.type) || ins.arguments.empty() || !locals.contains(ins.arguments.front().index()))
                     return unsupported_model(ins.span);
                 break;
-            case I::Kind::Binary: case I::Kind::Conversion:
-                if (!abstract_scalar(ins.type) || !abstract_scalar(ins.operand_type)) return unsupported_model(ins.span);
+            case I::Kind::Binary:
+                if (!abstract_value(ins.type) || !abstract_value(ins.operand_type) ||
+                    (ins.operand_type.pointer_depth && ins.operation != frontend::Token::Kind::punc_equalequal &&
+                        ins.operation != frontend::Token::Kind::punc_exclamationequal))
+                    return unsupported_model(ins.span);
+                break;
+            case I::Kind::Conversion:
+                if (!abstract_value(ins.type) || !abstract_value(ins.operand_type) ||
+                    bool(ins.type.pointer_depth) != bool(ins.operand_type.pointer_depth)) return unsupported_model(ins.span);
+                break;
+            case I::Kind::AbstractMemoryAdd: case I::Kind::AbstractMemoryRemove:
+                if (ins.field_index >= program.abstract_spaces.size() ||
+                    ins.arguments.size() != (ins.kind == I::Kind::AbstractMemoryAdd ? 2 : 1))
+                    return unsupported_model(ins.span);
                 break;
             case I::Kind::Allocate: break;
             case I::Kind::Call:
