@@ -85,7 +85,10 @@ namespace std {
             }
         }
 
-        fn prepare(mut this, mut win32::process_startup_info_ex& info) -> bool | process_failure | allocation_failure {
+        // Startup info is a plain native record. Return it by value so
+        // its construction cannot alias the setup object's owned state.
+        fn prepare(mut this) -> win32::process_startup_info_ex | process_failure | allocation_failure {
+            win32::process_startup_info_ex info;
             win32::HANDLE[3] handles;
             handles[0] = win32::GetStdHandle(0xfffffff6);
             handles[1] = win32::GetStdHandle(0xfffffff5);
@@ -96,7 +99,7 @@ namespace std {
             }
             if (available == 0) {
                 info.startup.cb = (u32)#sizeof(win32::process_startup_info);
-                return false;
+                return $info;
             }
             if (available != 3) { return process_failure(process_failure_kind::launch, 6); }
 
@@ -132,7 +135,7 @@ namespace std {
             info.startup.output = this.inherited[1];
             info.startup.error = this.inherited[2];
             info.attributes = this.attributes;
-            return true;
+            return $info;
         }
     }
 
@@ -162,8 +165,8 @@ namespace std {
         };
         vector<wchar> arguments_wide = process_wide_text(string_view(command)) ?? vector<wchar>;
         process_setup setup;
-        win32::process_startup_info_ex info;
-        bool inherit = @setup.prepare(@info) ?? bool;
+        win32::process_startup_info_ex info = @setup.prepare() ?? win32::process_startup_info_ex;
+        bool inherit = info.startup.flags == 0x100;
         win32::BOOL inherit_flag = win32::BOOL::FALSE;
         u32 flags = 0;
         if (inherit) {
