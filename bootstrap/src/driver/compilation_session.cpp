@@ -684,7 +684,8 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             if (file.interface_only || file.foreign_source || file.private_generated_source) continue;
             const bool executable_body=validation_target==backend::ArtifactKind::executable;
             const bool static_body=validation_target==backend::ArtifactKind::static_library;
-            if (executable_body || (static_body && (fn.source_replayed_template || file.imported_library_source))) {
+            if (executable_body || (static_body && (fn.source_replayed_template || file.imported_library_source ||
+                    sources.is_source_library(file.library_owner)))) {
                 fn.source_replayed_caller_requirements=true;
                 continue;
             }
