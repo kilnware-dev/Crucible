@@ -42,12 +42,63 @@ namespace std::desktop {
     mut u32 desktop_thread;
     mut u32 live_windows;
 
+    // The gate serializes init, shutdown and wake, including the native
+    // calls. A zero desktop_thread is unpublished. The separate cleanup
+    // owner is gate-protected and identifies an unfinished DPI restoration.
+    mut u32 desktop_lifecycle_gate;
+    mut u32 desktop_cleanup_owner;
+
+    // Only the published owner thread reads or writes this flag. Native
+    // calls may dispatch callbacks, so reentrant owner operations must
+    // not teardown or mutate the desktop while another is active.
+    mut bool desktop_operation_active;
+
     fn thread_id() -> u32 {
         return atomic::load<u32>(desktop_thread, atomic::order::acquire);
     }
 
     fn on_desktop_thread() -> bool {
-        return thread_id() != 0 && thread_id() == win32::GetCurrentThreadId();
+        u32 owner = thread_id();
+        return owner != 0 && owner == win32::GetCurrentThreadId();
+    }
+
+    class desktop_lifecycle_guard {
+        fn desktop_lifecycle_guard() {
+            u32 expected = 0;
+            this.held = atomic::compare_exchange<u32>(@desktop_lifecycle_gate, @expected,
+                1, atomic::order::acq_rel, atomic::order::acquire);
+        }
+
+        delete fn desktop_lifecycle_guard(desktop_lifecycle_guard& other);
+        delete fn desktop_lifecycle_guard(desktop_lifecycle_guard$ other);
+
+        fn ~desktop_lifecycle_guard() {
+            if (this.held) { atomic::store<u32>(@desktop_lifecycle_gate, 0, atomic::order::release); }
+        }
+
+        fn acquired(this) -> bool { return this.held; }
+
+        bool held;
+    }
+
+    class desktop_operation_guard {
+        fn desktop_operation_guard() : this.held = false {
+            if (on_desktop_thread() && !desktop_operation_active) {
+                desktop_operation_active = true;
+                this.held = true;
+            }
+        }
+
+        delete fn desktop_operation_guard(desktop_operation_guard& other);
+        delete fn desktop_operation_guard(desktop_operation_guard$ other);
+
+        fn ~desktop_operation_guard() {
+            if (this.held) { desktop_operation_active = false; }
+        }
+
+        fn acquired(this) -> bool { return this.held; }
+
+        bool held;
     }
 
     fn class_identifier() -> wchar* {
@@ -57,10 +108,18 @@ namespace std::desktop {
 
     // Initialize once on the thread that will service native messages.
     export fn init() -> void | module_handle_failed | class_registration_failed | dpi_configuration_failed | desktop_thread_mismatch {
-        if (thread_id() != 0) {
-            if (!on_desktop_thread()) { return desktop_thread_mismatch(); }
+        desktop_lifecycle_guard lifecycle;
+        if (!lifecycle.acquired()) { return desktop_thread_mismatch(); }
+        u32 current = win32::GetCurrentThreadId();
+        if (current == 0) { return desktop_thread_mismatch(); }
+        u32 owner = thread_id();
+        if (owner != 0) {
+            if (owner != current || desktop_operation_active) { return desktop_thread_mismatch(); }
             return;
         }
+        // An unsuccessful previous native rollback still belongs to that
+        // live thread. It must finish shutdown before another init.
+        if (desktop_cleanup_owner != 0) { return desktop_thread_mismatch(); }
 
         win32::HINSTANCE handle = win32::GetModuleHandleW(nullptr);
         if (handle == nullptr) { return module_handle_failed((u32)win32::GetLastError()); }
@@ -83,7 +142,14 @@ namespace std::desktop {
         win32::ATOM registered = win32::RegisterClassW(&description);
         if ((u16)registered == 0) {
             u32 code = (u32)win32::GetLastError();
-            discard win32::SetThreadDpiAwarenessContext(prior);
+            if (win32::SetThreadDpiAwarenessContext(prior) == nullptr) {
+                // A failed rollback is not an idle native desktop. Keep the
+                // original saved context for shutdown to retry on this owner.
+                u32 restore_code = (u32)win32::GetLastError();
+                previous_dpi_context = prior;
+                desktop_cleanup_owner = current;
+                return dpi_configuration_failed(restore_code);
+            }
             return class_registration_failed(code);
         }
 
@@ -94,30 +160,54 @@ namespace std::desktop {
         instance = handle;
         window_class = registered;
         previous_dpi_context = prior;
-        atomic::store<u32>(@desktop_thread, win32::GetCurrentThreadId(), atomic::order::release);
+        atomic::store<u32>(@desktop_thread, current, atomic::order::release);
     }
 
-    // External event producers and window users must finish before shutdown.
-    export fn shutdown() -> void | shutdown_failed {
-        if (thread_id() == 0) { return; }
-        if (!on_desktop_thread()) { return shutdown_failed(error_access_denied); }
-        if (live_windows != 0) { return shutdown_failed(error_busy); }
-        if (win32::UnregisterClassW(class_identifier(), instance) == win32::BOOL::FALSE) {
+    // Called with the lifecycle gate held, after the class is gone (or
+    // registration failed). Failed DPI restoration is retryable, and its
+    // saved context is not lost.
+    fn finish_desktop_restore() -> void | shutdown_failed {
+        if (win32::SetThreadDpiAwarenessContext(previous_dpi_context) == nullptr) {
             return shutdown_failed((u32)win32::GetLastError());
+        }
+        previous_dpi_context = nullptr;
+        desktop_cleanup_owner = 0;
+    }
+
+    // The owner thread must remain live through shutdown and any native
+    // cleanup retry. An active callback-bearing owner operation prevents
+    // teardown, as does a concurrent lifecycle call such as wake.
+    export fn shutdown() -> void | shutdown_failed {
+        desktop_lifecycle_guard lifecycle;
+        if (!lifecycle.acquired()) { return shutdown_failed(error_busy); }
+        u32 current = win32::GetCurrentThreadId();
+        u32 owner = thread_id();
+        if (owner == 0) {
+            if (desktop_cleanup_owner == 0) { return; }
+            if (desktop_cleanup_owner != current) { return shutdown_failed(error_access_denied); }
+            return finish_desktop_restore();
+        }
+        if (owner != current) { return shutdown_failed(error_access_denied); }
+        if (desktop_operation_active || live_windows != 0) { return shutdown_failed(error_busy); }
+
+        // Reentrant native callbacks cannot start an owner operation during
+        // teardown. Wake is excluded by the held gate.
+        atomic::store<u32>(@desktop_thread, 0, atomic::order::release);
+        if (win32::UnregisterClassW(class_identifier(), instance) == win32::BOOL::FALSE) {
+            u32 code = (u32)win32::GetLastError();
+            atomic::store<u32>(@desktop_thread, owner, atomic::order::release);
+            return shutdown_failed(code);
         }
 
         instance = nullptr;
         window_class = (win32::ATOM)0;
-        win32::desktop_dpi_context prior = previous_dpi_context;
-        previous_dpi_context = nullptr;
-        bool restored = win32::SetThreadDpiAwarenessContext(prior) != nullptr;
-        u32 code = (u32)win32::GetLastError();
-        atomic::store<u32>(@desktop_thread, 0, atomic::order::release);
-        if (!restored) { return shutdown_failed(code); }
+        desktop_cleanup_owner = owner;
+        return finish_desktop_restore();
     }
 
-    export fn poll_events() -> void | event_wait_failed {
-        if (!on_desktop_thread()) { return event_wait_failed(error_access_denied); }
+    // Call only with an owner operation guard held; native dispatch may
+    // reenter the desktop. Both public event functions share this body.
+    fn poll_native_events() -> void | event_wait_failed {
         win32::MSG message;
         // Bound each batch so a continuous input stream cannot starve the
         // caller's platform request service or its completion checks.
@@ -132,19 +222,35 @@ namespace std::desktop {
         }
     }
 
+    export fn poll_events() -> void | event_wait_failed {
+        if (!on_desktop_thread()) { return event_wait_failed(error_access_denied); }
+        desktop_operation_guard operation;
+        if (!operation.acquired()) { return event_wait_failed(error_busy); }
+        return poll_native_events();
+    }
+
     // A native blocking wait; the finite timeout also makes a lost wake
-    // recoverable if posting a thread message itself fails.
+    // recoverable if posting a thread message itself fails. The lifecycle
+    // gate is not held here, so wake can post from another thread.
     export fn wait_events() -> void | event_wait_failed {
         if (!on_desktop_thread()) { return event_wait_failed(error_access_denied); }
+        desktop_operation_guard operation;
+        if (!operation.acquired()) { return event_wait_failed(error_busy); }
         u32 status = win32::MsgWaitForMultipleObjectsEx(0, nullptr, 500, queue_all_input, wait_input_available);
         if (status == win32::WAIT_FAILED) { return event_wait_failed((u32)win32::GetLastError()); }
         if (status != win32::WAIT_OBJECT_0 && status != win32::WAIT_TIMEOUT) {
             return event_wait_failed(error_invalid_parameter);
         }
-        return poll_events();
+        return poll_native_events();
     }
 
     export fn wake_events() -> void | event_wake_failed {
+        // Acquire before reading the destination ID. The gate stays held
+        // through the asynchronous post, preventing a stale owner snapshot
+        // from escaping after shutdown/reinitialization. Never block the
+        // owner thread or a reentrant caller waiting for the gate.
+        desktop_lifecycle_guard lifecycle;
+        if (!lifecycle.acquired()) { return event_wake_failed(error_busy); }
         u32 thread = thread_id();
         if (thread == 0) { return event_wake_failed(error_invalid_handle); }
         if (win32::PostThreadMessageW(thread, (win32::UINT)message_wake, 0, 0) == win32::BOOL::FALSE) {
@@ -209,6 +315,8 @@ namespace std::desktop {
             ! invalid_dimensions | not_initialized | creation_failed | allocation_failure | overflow {
             if (!valid_size(size)) { raise invalid_dimensions(); }
             if (!on_desktop_thread()) { raise not_initialized(); }
+            desktop_operation_guard operation;
+            if (!operation.acquired()) { raise creation_failed(error_busy); }
             if (live_windows == u32::max) { raise overflow(); }
 
             vector<wchar> wide = title_utf16(title);
@@ -278,6 +386,8 @@ namespace std::desktop {
         fn resize(mut this, std::math::dim2 size) -> void | invalid_dimensions | resize_failed {
             if (!valid_size(size)) { return invalid_dimensions(); }
             if (!on_desktop_thread()) { return resize_failed(error_access_denied); }
+            desktop_operation_guard operation;
+            if (!operation.acquired()) { return resize_failed(error_busy); }
             if (this.handle == nullptr || win32::IsWindow(this.handle) == win32::BOOL::FALSE) {
                 return resize_failed(error_invalid_handle);
             }
@@ -297,6 +407,8 @@ namespace std::desktop {
         fn destroy(mut this) -> void | destroy_failed {
             if (this.handle == nullptr) { return; }
             if (!on_desktop_thread()) { return destroy_failed(error_access_denied); }
+            desktop_operation_guard operation;
+            if (!operation.acquired()) { return destroy_failed(error_busy); }
             // A native handle can be recycled. Only destroy the identity
             // whose WndProc still points at this window's owned state.
             if (win32::IsWindow(this.handle) != win32::BOOL::FALSE) {
