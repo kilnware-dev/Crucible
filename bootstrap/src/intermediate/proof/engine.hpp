@@ -124,6 +124,7 @@ class Engine {
     bool record_points{};
     bool static_contracts{};
     bool executable_target{};
+    const ImmutableNativeStorage* verified_native_storage{}; // exact archive receipts, borrowed only during run()
     bool native_borrows_available{};
     Function::ID test_entry;
     const std::set<usize>& preserving_tests;

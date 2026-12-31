@@ -965,7 +965,8 @@ std::vector<Outcome> Engine::native_window_class_operation(State state,Frame& fr
                     const auto found=state.regions.find(id);
                     const auto type=slot<program.globals.size()?program.globals[slot]:Type{};
                     const auto* cls=program.find(type.class_type);
-                    const bool immutable_bytes=named.external && !named.native_symbol.empty() &&
+                    const bool immutable_bytes=verified_native_storage && verified_native_storage->contains(slot) &&
+                        named.external && !named.native_symbol.empty() &&
                         found!=state.regions.end() && found->second.kind==RegionKind::Literal &&
                         found->second.alive==Liveness::Live && found->second.read_only &&
                         found->second.initialized_all && found->second.object_type==type &&

@@ -6214,6 +6214,8 @@ std::set<usize> unreachable_provider_functions(const Program& program, const fro
 
 Verification Engine::run(const std::set<usize>& disconnected_providers,
     const ImmutableNativeStorage& immutable_storage, bool shared_library_target) {
+    verified_native_storage=&immutable_storage;
+    struct ResetNativeStorage { const ImmutableNativeStorage*& value; ~ResetNativeStorage(){value=nullptr;} } reset_native_storage{verified_native_storage};
     const auto native_stack=core::current_native_stack();
     native_stack_low=native_stack.low;native_stack_high=native_stack.high;
 #ifdef _WIN32

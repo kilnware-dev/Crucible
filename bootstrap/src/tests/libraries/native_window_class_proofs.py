@@ -125,6 +125,9 @@ cases = [
     ('isolated-queue-seed-forgets-prior-initialized-member', queue_seed.replace('win32::MSG message;',
         'win32::MSG message; message.time = (win32::DWORD)7;').replace('return 0;', 'return (i32)message.time;'), 'CAT1010'),
     ('isolated-queue-seed-before-registration', queue_seed, None),
+    ('isolated-queue-seed-does-not-authorize-mutable-extern',
+        queue_seed.replace('fn main(', 'extern "C" mut i32 counter;\nfn main(')
+        .replace('return 0;', 'return counter;'), 'CAT1010'),
     ('isolated-queue-seed-forgets-output', queue_seed.replace('return 0;', 'return (i32)message.time;'), 'CAT1010'),
     ('isolated-queue-seed-message-removal-rejected', queue_seed.replace('(win32::UINT)0, 0);', '(win32::UINT)0, 1);'), 'PM_NOREMOVE'),
     ('isolated-queue-seed-rejects-formed-callback', formed_callback, 'no possible escaped Cinnabar callback'),
