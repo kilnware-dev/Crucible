@@ -178,7 +178,7 @@ fn completion() -> void ! assert_failure {
 fn omitted_and_invalid() -> void ! assert_failure {
     exec assert(omitted("fn main(i32 argc, char** argv) -> i32 { f32 x; return 0; }", frontend::unsupported_semantics_kind::type_shape)
         && omitted("fn main(i32 argc, char** argv) -> i32 { i32 x; return x = 1; }", frontend::unsupported_semantics_kind::assignment_value)
-        && omitted("fn main(i32 argc, char** argv) -> i32 { return 0; } fn f(i32 x) {} fn f(i16 x) {}", frontend::unsupported_semantics_kind::overload_set)
+        && accepted("fn main(i32 argc, char** argv) -> i32 { return 0; } fn f(i32 x) {} fn f(i16 x) {}")
         && rejected("fn main(i32 argc, char** argv) -> i32 { return 0; } fn f(i32 x) {} fn f(i32 x) {}", frontend::semantic_error_kind::duplicate_definition)
         && rejected("fn main(i32 argc, char** argv) { return; }", frontend::semantic_error_kind::invalid_entry)
         && omitted("fn main(i32 argc, char** argv) -> i32 { discard this; return 0; }", frontend::unsupported_semantics_kind::expression_form)
@@ -256,3 +256,17 @@ fn bounded_left_deep_expression() -> void ! assert_failure {
 }
 
 fn main(i32 argc, char** argv) -> i32 { return 0; }
+
+#[ "test" ]
+fn overload_resolution() -> void ! assert_failure {
+    std::string source = read_source("fixtures/overloads.cb") ?? {
+        case std::string value: yield $value;
+        default: raise assert_failure();
+    };
+    exec assert(accepted(source));
+    exec assert(rejected("fn f(i16 x) -> i32 { return 1; } fn f(i32 x) -> i32 { return 2; } fn main(i32 argc, char** argv) -> i32 { return f(1); }", frontend::semantic_error_kind::ambiguous_overload));
+    exec assert(rejected("fn f(i16 x) -> i32 { return 1; } fn f(bool x) -> i32 { return 2; } fn main(i32 argc, char** argv) -> i32 { return f(argc); }", frontend::semantic_error_kind::no_matching_overload));
+    exec assert(rejected("fn f(i16 x) {} fn f(i32 x) {} fn f(i16 x) {} fn main(i32 argc, char** argv) -> i32 { return 0; }", frontend::semantic_error_kind::duplicate_definition));
+    exec assert(rejected("namespace a { fn f(i32 x) -> i32 { return 1; } namespace b { fn f(i16 x) -> i32 { return 2; } fn g(i32 x) -> i32 { return f(x); } } } fn main(i32 argc, char** argv) -> i32 { return a::b::g(argc); }", frontend::semantic_error_kind::type_mismatch));
+    exec assert(rejected("fn main(i32 argc, char** argv) -> i32 { return f(); } fn f(i16 x) -> i32 { return 1; } fn f(i32 x, i32 y) -> i32 { return 2; }", frontend::semantic_error_kind::wrong_argument_count));
+}

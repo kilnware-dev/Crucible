@@ -56,7 +56,8 @@ namespace frontend {
         }
 
         semantic_function_id previous = state.lookup_function_in(owner, name_symbol);
-        if (previous.valid()) {
+        semantic_function_id tail;
+        while (previous.valid()) {
             function_semantics& earlier = state.program->function_data()[previous.value() - 1];
             bool same = earlier.parameter_count == count;
             if (same) {
@@ -72,10 +73,15 @@ namespace frontend {
                 return state.fail(semantic_error_kind::duplicate_definition, declaration,
                     semantic_type::unknown, semantic_type::unknown, earlier.declaration);
             }
-            return state.omit(unsupported_semantics_kind::overload_set, declaration);
+            if (main_function) {
+                return state.fail(semantic_error_kind::invalid_entry, declaration,
+                    semantic_type::unknown, semantic_type::unknown, earlier.declaration);
+            }
+            tail = previous;
+            previous = earlier.next_overload;
         }
         semantic_function_id id = @state.program->add_function(function_semantics(name_symbol, owner, declaration,
-            body, first, count, result, state.node(declaration).exported)) ?? semantic_function_id;
+            body, first, count, result, state.node(declaration).exported), tail) ?? semantic_function_id;
         @state.record(declaration, result, semantic_role::function_name, 0, semantic_binding_id(), id);
         @state.record(name, result, semantic_role::function_name, 0, semantic_binding_id(), id);
         if (main_function) {

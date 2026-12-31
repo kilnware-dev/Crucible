@@ -1,0 +1,13 @@
+fn pick(i32 value) -> i32 { return 7; }
+fn pick(i16 value) -> i32 { return 11; }
+fn pick() -> i32 { return 3; }
+namespace scope {
+    fn choose(i08 value) -> i32 { return 8; }
+}
+fn scope::choose(i16 value) -> i32 { return 13; }
+fn main(i32 argc, char** argv) -> i32 {
+    i32 wide = 1;
+    i16 narrow = 1;
+    i08 small = 1;
+    return pick(wide) + pick(narrow) + pick() + scope::choose(300) + scope::choose(small);
+}

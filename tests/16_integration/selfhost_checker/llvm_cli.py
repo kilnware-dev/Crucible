@@ -52,6 +52,19 @@ with tempfile.TemporaryDirectory() as directory:
     outcome = subprocess.run([root / "namespaces"], cwd=root, capture_output=True, timeout=10)
     assert (outcome.returncode, outcome.stdout, outcome.stderr) == (42, b"", b""), outcome
 
+    (root / "overloads.cb").write_bytes((fixtures / "overloads.cb").read_bytes())
+    overloaded = invoke("overloads.cb", "--emit-llvm", cwd=root)
+    assert overloaded.returncode == 0 and not overloaded.stderr and overloaded.stdout.count(b"define ") == 6, overloaded
+    assert overloaded.stdout.count(b"call i32 @__crucible_f") == 5, overloaded.stdout
+    (root / "overloads.ll").write_bytes(overloaded.stdout)
+    subprocess.run(["llvm-as", "overloads.ll", "-o", "overloads.bc"], cwd=root, check=True, timeout=30)
+    subprocess.run(["opt", "-passes=verify", "-disable-output", "overloads.bc"], cwd=root, check=True, timeout=30)
+    subprocess.run(["llc", "-filetype=obj", "-relocation-model=pic", "overloads.bc", "-o", "overloads.o"],
+                   cwd=root, check=True, timeout=30)
+    subprocess.run([os.environ.get("CC", "cc"), "overloads.o", "-o", "overloads"], cwd=root, check=True, timeout=30)
+    outcome = subprocess.run([root / "overloads"], cwd=root, capture_output=True, timeout=10)
+    assert (outcome.returncode, outcome.stdout, outcome.stderr) == (42, b"", b""), outcome
+
     # Frontend failure must not emit anything to stdout; preserve the exact
     # diagnostic from --check instead of passing malformed text to LLVM.
     (root / "mismatch.cb").write_bytes((fixtures / "type_mismatch.cb").read_bytes())

@@ -16,8 +16,8 @@ with tempfile.TemporaryDirectory() as directory:
     Path(os.fsdecode(path)).write_bytes(b' ' * 5000 + b'fn main() {}\n')
     result = run(b'--lex', path)
     assert result.returncode == 0 and result.stderr == b'', result
-    assert result.stdout == (b'32 5000 2 0 fn\n2 5003 4 1 main\n133 5007 1 0 (\n'
-                             b'134 5008 1 0 )\n131 5010 1 0 {\n132 5011 1 0 }\n'
+    assert result.stdout == (b'32 5000 2 0 fn\n2 5003 4 1 main\n134 5007 1 0 (\n'
+                             b'135 5008 1 0 )\n132 5010 1 0 {\n133 5011 1 0 }\n'
                              b'0 5013 0 0 \n'), result.stdout
     # The first available descriptor may be zero: it is not the closed sentinel.
     result = subprocess.run([executable, b"--lex", path], stdout=subprocess.PIPE,
