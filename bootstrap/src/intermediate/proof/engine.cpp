@@ -4947,15 +4947,19 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     fn.blocks.at(latch.index()).terminator.target!=block_id)) return false;
                 const auto iteration=[&](auto id){return id==body_id || (latch && id==latch);};
                 return std::any_of(fn.lifetime_transitions.begin(),fn.lifetime_transitions.end(),[&](const auto& event) {
-                    return iteration(event.block) && event.begin && !event.count &&
-                        (record(event.type) || event.type.pointer_depth);
+                    return iteration(event.block) && !event.count &&
+                        ((event.begin && (record(event.type) || event.type.pointer_depth)) ||
+                            (!event.begin && candidate_header.instructions.back().operation==K::punc_rchevron &&
+                                !event.type.pointer_depth && !event.type.reference_access &&
+                                integer_width(builtin(event.type),program.target_layout.pointer_size)));
                 }) || std::any_of(fn.lifetime_ends.begin(),fn.lifetime_ends.end(),[&](const auto& event) {
                     return iteration(event.block) && event.kind==Function::LifetimeEnd::Kind::IndirectRelinquish;
                 });
             };
             if (state.native_window_classes.empty() && (visits==1 || visits==16 || visits>64) && possible_class_range()) {
                 std::vector<LoopExit> class_exits;
-                if (summarize_class_relocation_loop(fn,state,frame,block_id,class_exits) ||
+                if (summarize_integral_suffix_loop(fn,state,frame,block_id,class_exits) ||
+                    summarize_class_relocation_loop(fn,state,frame,block_id,class_exits) ||
                     summarize_class_lifetime_loop(fn,state,frame,block_id,class_exits)) {
                     for (auto at=class_exits.rbegin();at!=class_exits.rend();++at) {
                         ++paths;
