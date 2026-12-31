@@ -268,9 +268,16 @@ with tempfile.TemporaryDirectory(prefix='crucible-window-context-') as directory
         ('consumed-record-load-still-requires-proof', 'win32::WNDCLASSW escaped = registration_demo::register_and_return_record(instance, L"OtherClass");', 'CAT1010'),
         ('unmodeled-native-dispatch-still-rejected', 'win32::MSG msg; discard win32::PeekMessageW(&msg, nullptr, (win32::UINT)0, (win32::UINT)0, 0);', 'CAT1010'),
     ):
-        (root / 'app.cb').write_text(registration_main.replace('BODY', body), encoding='utf-8')
+        application = registration_main.replace('BODY', body)
+        if name == 'consumed-record-load-still-requires-proof':
+            # Do not let a second attempted registration fail for an unrelated
+            # retained-class reason. The actual escaped record is the only one.
+            application = registration_main.split('    win32::ATOM atom =', 1)[0] + body + '\n    return 0;\n}\n'
+        (root / 'app.cb').write_text(application, encoding='utf-8')
         result = subprocess.run([compiler, '--batch', 'check', 'cinnabar.yaml', 'app'], cwd=root,
                                 capture_output=True, text=True, timeout=60)
         output = result.stdout + result.stderr
         print(name, 'exit', result.returncode, flush=True)
         assert (result.returncode == 0 if expected is None else result.returncode != 0 and expected in output), (name, output)
+        if name == 'consumed-record-load-still-requires-proof':
+            assert 'null has no such proof' in output and 'registration_demo::callback' in output, (name, output)
