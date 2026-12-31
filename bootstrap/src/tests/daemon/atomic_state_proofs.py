@@ -100,3 +100,27 @@ with tempfile.TemporaryDirectory(prefix="atomic-proofs-") as temp:
     assert result.returncode == 0,result.stdout+result.stderr
     artifact = root / ".build/checked" / ("app.exe" if sys.platform == "win32" else "app")
     assert subprocess.run([artifact],timeout=10).returncode == 0
+
+# An independent library transition over its own mutable scalar does not
+# enter foreign code when the operation is a compiler-bound intrinsic.
+# Arbitrary external calls still need an interference contract.
+with tempfile.TemporaryDirectory(prefix="atomic-library-proofs-") as temp:
+    root = Path(temp)
+    (root / "cinnabar.yaml").write_text(manifest.replace("type: executable", "type: static"))
+    library = bindings + """mut i32 counter = 0;
+export fn current() -> i32 { return atomic_load(counter, 1); }
+export fn update(i32 value) { atomic_store(@counter, value, 2); }
+"""
+    cases = {
+        "closed_atomic_library": (library, None),
+        "closed_atomic_bad_load": (library.replace("atomic_load(counter, 1)", "atomic_load(counter, 2)"), "proved valid memory order"),
+        "closed_atomic_bad_store": (library.replace("atomic_store(@counter, value, 2)", "atomic_store(@counter, value, 1)"), "proved valid memory order"),
+        "opaque_foreign_interference": (library + 'extern "C" fn foreign_observe() -> i32;\nexport fn foreign_entry() -> i32 { discard current(); return foreign_observe(); }\n', "verified foreign interference contract"),
+    }
+    for name, (source, diagnostic) in cases.items():
+        (root / "main.cb").write_text(source)
+        result = subprocess.run([compiler, "--batch", "check", "cinnabar.yaml", "app"], cwd=root,
+                                capture_output=True, text=True, timeout=60)
+        output = result.stdout + result.stderr
+        assert (result.returncode == 0 if diagnostic is None else result.returncode != 0 and diagnostic in output), (name, output)
+        print(name, "PASS", flush=True)
