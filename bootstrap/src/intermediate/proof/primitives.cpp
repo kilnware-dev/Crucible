@@ -957,7 +957,8 @@ std::vector<Outcome> Engine::native_window_class_operation(State state,Frame& fr
                 fail(span,"native queue seed requires closed source with no possible escaped Cinnabar callback or native interference domain");
             for (const auto& [slot,id]:state.global_slots) if (slot<program.named_storage.size()) {
                 const auto& named=program.named_storage[slot];
-                if (named.external || !named.native_symbol.empty() || !named.import_library.empty()) {
+                if ((named.external || !named.native_symbol.empty() || !named.import_library.empty()) &&
+                    !internal_source_global(state,id)) {
                     // Verified native immutable byte objects are seeded by Engine::run as
                     // read-only Literal regions, not mutable global storage. A foreign
                     // hook reading those bytes cannot reach a Cinnabar-owned mutable

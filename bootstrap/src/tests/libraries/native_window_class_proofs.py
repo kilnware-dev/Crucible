@@ -173,6 +173,37 @@ with tempfile.TemporaryDirectory(prefix='crucible-window-class-') as directory:
         assert (result.returncode == 0 if diagnostic is None else
                 result.returncode != 0 and diagnostic in output), (name, output)
 
+
+# Materialization receipts preserve a private source-owned global in the
+# final executable even though its declared owner is an imported library.
+# Retained foreign storage cannot be relabeled as such a private identity.
+queue_global_source = r'''namespace queue_globals {
+    using opaque_token = class opaque_token_t*;
+    mut opaque_token instance;
+    export fn instance_is_null() -> bool { return instance == nullptr; }
+}'''
+queue_global_main = queue_seed.replace('fn main(', 'include <producer>;\nimport <producer>;\nfn main(').replace(
+    'return 0;', 'if (!queue_globals::instance_is_null()) { mut i32* bad = nullptr; *bad = 1; } return 0;')
+for name, producer, expected in (
+    ('isolated-queue-materialized-private-global', queue_global_source, None),
+    ('isolated-queue-retained-native-global-rejected', queue_global_source.replace('mut opaque_token instance;',
+        'extern "C" mut opaque_token instance;'), 'CAT1010'),
+):
+    with tempfile.TemporaryDirectory(prefix='crucible-window-source-global-') as directory:
+        root = Path(directory)
+        project = manifest.replace('  app:\n', '  producer:\n    type: static\n    entry: producer.cb\n  app:\n')
+        (root / 'cinnabar.yaml').write_text(project, encoding='utf-8')
+        for lib in ('windows', 'clib', 'runtime'):
+            shutil.copytree(repo / 'libs' / lib, root / 'libs' / lib)
+        (root / 'producer.cb').write_text('module producer { include "globals.cb"; import "globals.cb"; }', encoding='utf-8')
+        (root / 'globals.cb').write_text(producer, encoding='utf-8')
+        (root / 'app.cb').write_text(queue_global_main, encoding='utf-8')
+        result = subprocess.run([compiler, '--batch', 'check', 'cinnabar.yaml', 'app'], cwd=root,
+                                capture_output=True, text=True, timeout=60)
+        output = result.stdout + result.stderr
+        print(name, 'exit', result.returncode, flush=True)
+        assert (result.returncode == 0 if expected is None else result.returncode != 0 and expected in output), (name, output)
+
 # A private imported ABI function is source-only until actual dispatch. A
 # valid registration without window creation cannot invoke its WndProc. A
 # direct invocation or a second unclassified escape must still reject the
