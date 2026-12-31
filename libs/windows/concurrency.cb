@@ -15,21 +15,25 @@ export namespace win32 {
     extern "system" fn QueryPerformanceFrequency(mut i64* result) -> BOOL;
     #["state": {"operation": "output", "destination": "result"}]
     extern "system" fn GetSystemTimePreciseAsFileTime(mut FILETIME* result);
-    #["state": {
-        "operation": "release",
-        "family": "native_handle",
-        "address": "handle",
-        "failure": BOOL::FALSE
-    }]
-    extern "system" fn CloseHandle(HANDLE handle) -> BOOL;
-    #["state": {
-        "operation": "join",
-        "family": "native_handle",
-        "handle": "handle",
-        "success": WAIT_OBJECT_0,
-        "arguments": {"milliseconds": INFINITE}
-    }]
-    extern "system" fn WaitForSingleObject(HANDLE handle, u32 milliseconds) -> u32;
+    extern "intrinsic" {
+        fn abstract_thread_spawn(HANDLE handle, (extern "system" fn(mut void*) -> u32)* entry, mut void* context, mut u32* thread_id);
+        fn abstract_thread_join(HANDLE handle);
+        fn abstract_release_handle(HANDLE handle);
+        fn abstract_observe_output(mut u32* output, bool initialized);
+    }
+    extern "system" abstract fn CloseHandle(HANDLE handle) -> BOOL {
+        BOOL result = CloseHandle(handle);
+        if (result == BOOL::FALSE) { return result; }
+        abstract_release_handle(handle);
+        return result;
+    }
+    extern "system" abstract fn WaitForSingleObject(HANDLE handle, u32 milliseconds) -> u32 {
+        if (milliseconds != INFINITE) { raise "thread join requires an infinite wait"; }
+        u32 result = WaitForSingleObject(handle, milliseconds);
+        if (result != WAIT_OBJECT_0) { return result; }
+        abstract_thread_join(handle);
+        return result;
+    }
     #["state": {"operation": "scalar"}]
     extern "system" fn GetCurrentThreadId() -> u32;
     #["state": {"operation": "scalar"}]
@@ -38,18 +42,14 @@ export namespace win32 {
     extern "system" fn GetActiveProcessorCount(u16 group) -> u32;
     #["state": {"operation": "scalar"}]
     extern "system" fn SwitchToThread() -> BOOL;
-    #["state": {
-        "operation": "spawn",
-        "family": "native_handle",
-        "entry": "entry",
-        "context": "context",
-        "output": "thread_id",
-        "failure": nullptr,
-        "arguments": {
-            "attributes": nullptr,
-            "stack_size": 0,
-            "flags": 0
+    extern "system" abstract fn CreateThread(mut void* attributes, usize stack_size, (extern "system" fn(mut void*) -> u32)* entry, mut void* context, u32 flags, mut u32* thread_id) -> HANDLE {
+        if (attributes != nullptr || stack_size != 0 || flags != 0) { raise "unsupported native thread creation options"; }
+        HANDLE handle = CreateThread(attributes, stack_size, entry, context, flags, thread_id);
+        if (handle == nullptr) {
+            if (thread_id != nullptr) { abstract_observe_output(thread_id, false); }
+            return handle;
         }
-    }]
-    extern "system" fn CreateThread(mut void* attributes, usize stack_size, (extern "system" fn(mut void*) -> u32)* entry, mut void* context, u32 flags, mut u32* thread_id) -> HANDLE;
+        abstract_thread_spawn(handle, entry, context, thread_id);
+        return handle;
+    }
 }

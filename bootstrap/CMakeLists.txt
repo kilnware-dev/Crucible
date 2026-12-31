@@ -433,6 +433,9 @@ if(BUILD_TESTING)
     add_test(NAME daemon_abstract_thread_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/abstract_thread_proofs.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_abstract_thread_proofs PROPERTIES LABELS integration TIMEOUT 120)
+    add_test(NAME daemon_abstract_handle_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/abstract_handle_proofs.py" $<TARGET_FILE:Crucible>)
+    set_tests_properties(daemon_abstract_handle_proofs PROPERTIES LABELS integration TIMEOUT 120)
     add_test(NAME daemon_cbi_state_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/cbi_state_proofs.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_cbi_state_proofs PROPERTIES LABELS integration TIMEOUT 120)

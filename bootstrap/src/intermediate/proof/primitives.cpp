@@ -1439,6 +1439,28 @@ std::vector<Outcome> Engine::abstract_thread_call(const Function& helper,State s
             return input.type==value.type && compare(state,K::punc_equalequal,input,value).value_or(false);
         });
     };
+    static constexpr std::string_view opaque_handle_family="native_handle";
+    if (operation==core::Intrinsic::AbstractAcquireHandle) {
+        if (args.size()!=1 || observed.type.pointer_depth!=1 || args[0].type!=observed.type ||
+            args[0].address.kind!=AddressKind::Region || args[0].address.region!=observed.address.region ||
+            args[0].address.sum_member || args[0].address.offset_symbol ||
+            !args[0].address.offset.exact() || args[0].address.offset.low!=0)
+            fail(span,"opaque handle acquisition requires the actual observed native result");
+        auto& region=state.regions.at(observed.address.region);
+        if (region.kind!=RegionKind::External || region.owner_frame!=frame.id ||
+            region.alive!=Liveness::Unknown || region.all_ones_address.value_or(false) ||
+            (region.nullness!=Nullness::NonNull && region.all_ones_address!=false))
+            fail(span,"opaque handle acquisition requires a fresh native success identity");
+        // The native contract explicitly establishes a new opaque handle.
+        // This is an ownership/lifetime token, not an allocated byte buffer.
+        region.kind=RegionKind::Resource;region.alive=Liveness::Live;
+        region.nullness=Nullness::NonNull;region.family=opaque_handle_family;
+        region.object_type=observed.type;region.read_only=true;region.readable=false;
+        region.extent=Interval::constant(0);
+        frame.abstract_thread_transition=true;
+        state.effects.push_back("acquire actual observed opaque native handle identity");
+        return single_outcome({std::move(state),{}});
+    }
     Primitive effect;
     effect.family="abstract native thread";
     effect.address_parameter=0;
@@ -1450,6 +1472,7 @@ std::vector<Outcome> Engine::abstract_thread_call(const Function& helper,State s
             fail(span,"thread spawn requires handle, actual callback, context and optional native output");
         effect.kind=Primitive::Kind::Spawn;effect.source_parameter=1;effect.context_parameter=2;
         effect.thread_pointer_handle=observed.type.pointer_depth!=0;
+        if (effect.thread_pointer_handle) effect.family=opaque_handle_family;
         if (!original(args[1]) || !original(args[2]) || (args.size()==4 && !original(args[3])))
             fail(span,"thread transition arguments must designate original native arguments");
         if (args.size()==4) effect.thread_output_parameter=3;
@@ -1472,17 +1495,22 @@ std::vector<Outcome> Engine::abstract_thread_call(const Function& helper,State s
         }
     } else {
         if (args.size()!=1 || !original(args[0]) || observed.type.pointer_depth ||
-            (!state.interval(observed).exact() &&
-             !(operation==core::Intrinsic::AbstractThreadClose && frame.abstract_thread_guarded)))
+            (builtin(observed.type)!=K::kw_void && !state.interval(observed).exact() &&
+             !(operation==core::Intrinsic::AbstractReleaseHandle && frame.abstract_thread_guarded)))
             fail(span,"thread join or close requires checked native success and the original native handle");
         if (operation==core::Intrinsic::AbstractThreadJoin) {
             effect.kind=Primitive::Kind::Join;effect.thread_pointer_handle=args[0].type.pointer_depth!=0;
+            if (effect.thread_pointer_handle) effect.family=opaque_handle_family;
         } else {
+            effect.family=opaque_handle_family;
             if (args[0].address.kind!=AddressKind::Region ||
                 std::any_of(state.children.begin(),state.children.end(),[&](const auto& child) {
                     return child->handle_region==args[0].address.region;
                 }))
                 fail(span,"cannot close a native thread handle while its child remains outstanding");
+            const auto& region=state.regions.at(args[0].address.region);
+            if (region.object_type.class_type && region.object_type!=args[0].type)
+                fail(span,"opaque handle release requires its original handle type");
             effect.kind=Primitive::Kind::Release;
             release(state,effect,args,span);
             frame.abstract_thread_transition=true;
@@ -1836,7 +1864,8 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
                 // Opaque identity and release responsibility only, never
                 // readable backing or a fabricated byte lifetime.
                 region.kind=RegionKind::Resource;region.alive=Liveness::Live;
-                region.family=p.family;region.read_only=true;region.readable=false;
+                region.family=p.family;region.object_type=handle.type;
+                region.read_only=true;region.readable=false;
                 region.extent=Interval::constant(0);
             } else {
                 Value null;null.type=fn.return_type;null.address.kind=AddressKind::Null;
