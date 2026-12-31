@@ -6027,6 +6027,74 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     end_stack(state,member.address.region,span);
                     continue;
                 }
+                if (event.kind==End::ReplaceMember) {
+                    // The compiler emitted this exact endpoint only after
+                    // executing the old member's complete destructor and
+                    // reverse member-destruction events. Its immediately
+                    // paired placement transition must target the same
+                    // assignment-only SSA designation and exact type.
+                    const auto* next=lifetime_transitions.match(transition_cursor,block_id,index);
+                    if (!next || !next->begin || next->count || next->address!=event.address ||
+                        !same_object_type(next->type,region.object_type) || !region.parent ||
+                        region.alive!=Liveness::Live || region.nullness!=Nullness::NonNull || region.read_only ||
+                        region.discarded_range || region.storage_ended || region.foreign_consumed || region.native_exposed ||
+                        region.declared_bytes || region.has_objects() || state.pending_relinquish.contains(id) ||
+                        (region.kind!=RegionKind::Stack && region.kind!=RegionKind::Global) || !generated_sum_payload_record(region.object_type))
+                        fail(span,"built-in member replacement requires a destroyed ordinary record in its exact current writable slot");
+                    const auto* definition=program.find(region.object_type.class_type);
+                    const auto width=size(region.object_type),alignment=native_alignment(region.object_type);
+                    if (!definition || !width || !alignment || !region.extent.exact() || region.extent.low!=*width ||
+                        !region.alignment || region.alignment!=alignment || region.fields.size()!=definition->fields.size())
+                        fail(span,"member replacement requires its complete checked layout and actual ended fields");
+                    for (usize slot=0;slot<definition->fields.size();++slot) {
+                        const auto found=region.fields.find(slot);
+                        if (found==region.fields.end()) fail(span,"member replacement lacks an actual destroyed field");
+                        const auto& child=state.regions.at(found->second);
+                        if (child.parent!=id || child.alive!=Liveness::Dead || !same_object_type(child.object_type,definition->fields[slot].type) ||
+                            child.declared_bytes || child.has_objects() || state.pending_relinquish.contains(found->second))
+                            fail(span,"member replacement cannot revive an undestroyed field or retain an old object debt");
+                    }
+                    const auto& enclosing=state.regions.at(region.parent);
+                    const auto* parent_type=program.find(enclosing.object_type.class_type);
+                    std::optional<usize> slot;
+                    for (const auto& [index,member]:enclosing.fields) if (member==id) {
+                        if (slot) fail(span,"member replacement requires one unique enclosing storage slot");
+                        slot=index;
+                    }
+                    if (!slot || !parent_type || !record(enclosing.object_type) || *slot>=parent_type->fields.size() ||
+                        parent_type->fields[*slot].base || !same_object_type(parent_type->fields[*slot].type,region.object_type))
+                        fail(span,"member replacement requires its actual ordinary member slot in the enclosing record");
+                    // The enclosing graph itself remains live. In particular
+                    // a dead enclosing object or a reused heap/stack backing
+                    // cannot become replacement authority through a field.
+                    std::set<Id> visited;
+                    for (auto ancestor=region.parent;ancestor;) {
+                        if (!visited.insert(ancestor).second) fail(span,"member replacement has cyclic enclosing storage");
+                        const auto& owner=state.regions.at(ancestor);
+                        if (owner.alive!=Liveness::Live || owner.nullness!=Nullness::NonNull || owner.read_only ||
+                            owner.discarded_range || owner.storage_ended || owner.foreign_consumed || state.pending_relinquish.contains(ancestor))
+                            fail(span,"member replacement requires its live writable enclosing lifetime");
+                        if (owner.parent) {
+                            const auto& upper=state.regions.at(owner.parent);
+                            if (std::none_of(upper.fields.begin(),upper.fields.end(),[&](const auto& member){return member.second==ancestor;}))
+                                fail(span,"member replacement lost an enclosing member identity");
+                        } else if (owner.backing) {
+                            const auto& physical=state.regions.at(owner.backing);
+                            const bool raw=physical.kind==RegionKind::Resource || physical.declared_bytes;
+                            const bool retained=raw?physical.alive==Liveness::Live && physical.object_regions.contains(owner.backing_offset) &&
+                                physical.object_regions.at(owner.backing_offset)==ancestor:physical.occupant==ancestor;
+                            if (!retained || physical.storage_ended || physical.read_only || physical.foreign_consumed || physical.discarded_range)
+                                fail(span,"member replacement requires its actual retained physical backing");
+                        }
+                        ancestor=owner.parent;
+                    }
+                    // The placement handler creates a fresh member region
+                    // and updates the enclosing slot. Every old alias still
+                    // names this dead region or one of its ended children.
+                    region.explicit_end_origin=span;end_stack(state,id,span);
+                    state.effects.push_back("end old member lifetime for built-in replacement");
+                    continue;
+                }
                 if (event.kind==End::MemberRelinquish || event.kind==End::MemberEnd) {
                     if (event.kind==End::MemberEnd && region.parent && region.alive==Liveness::Dead && region.invalidating_call.file &&
                         !state.pending_relinquish.contains(id)) {

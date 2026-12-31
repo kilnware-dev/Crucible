@@ -325,6 +325,37 @@ core::Result<Value::ID> ast_lowerer::lower_binary_expression(FunctionBuild& buil
                             "assignment source evaluation relocated the destination"});
                 }
             }
+            // A built-in member assignment is destruction followed by
+            // construction in the same member storage, not a write through
+            // the old member's ended subobject identities. Use a fresh
+            // assignment-only designation (the native conversion is an
+            // identity) so old pointers/references cannot be rebound when
+            // proof establishes the replacement's fresh lifetime.
+            const auto* replacement_type=program.find(lvalue->type.class_type);
+            const bool member_replacement=program.state_proofs &&
+                binary.left.kind==context.expressions.kind<frontend::ast::expr::MemberAccess>() &&
+                replacement_type && !replacement_type->result_type && !replacement_type->untagged_union &&
+                !replacement_type->array_element.class_type && replacement_type->virtual_slots.empty();
+            if (member_replacement) {
+                const auto address_type=build.value_types.at(lvalue->address);
+                const auto fresh=make_value(build,address_type,expression.span);
+                I identity{};identity.kind=I::Kind::Conversion;identity.result=fresh;
+                identity.type=address_type;identity.operand_type=address_type;
+                identity.arguments={lvalue->address};identity.span=expression.span;
+                append_instruction(build,std::move(identity));
+                lvalue->address=fresh;
+            }
+            const auto destroy_for_assignment=[&]()->core::Result<void> {
+                auto destroyed=destroy_object(build,lvalue->type,lvalue->address,expression.span);
+                if (!destroyed) return destroyed;
+                if (member_replacement) {
+                    const auto point=build.function.blocks.at(build.current_block.index()).instructions.size();
+                    build.function.lifetime_ends.push_back({build.current_block,point,lvalue->address,expression.span,
+                        Function::LifetimeEnd::Kind::ReplaceMember});
+                    build.function.lifetime_transitions.push_back({build.current_block,point,lvalue->address,{},lvalue->type,expression.span,true});
+                }
+                return {};
+            };
             const auto found = build.designated_values.find(*value);
             if (found != build.designated_values.end()) {
                 auto allowed = implicit_copyable(lvalue->type, expression.span);
@@ -350,7 +381,7 @@ core::Result<Value::ID> ast_lowerer::lower_binary_expression(FunctionBuild& buil
                         .kind = Term::Kind::ConditionalBranch, .condition = same,
                         .target = done, .alternate_target = replace, .span = expression.span};
                     build.current_block = replace;
-                    auto destroyed = destroy_object(build, lvalue->type, lvalue->address, expression.span);
+                    auto destroyed = destroy_for_assignment();
                     if (!destroyed) return std::unexpected(destroyed.error());
                     // A fallible copy after destruction would require tracking an
                     // unoccupied destination on its failure paths. Reject for now.
@@ -363,7 +394,7 @@ core::Result<Value::ID> ast_lowerer::lower_binary_expression(FunctionBuild& buil
                     auto copied = copy_for_value(build, *value, expression.span);
                     if (!copied) return copied;
                     value = *copied;
-                    auto destroyed = destroy_object(build, lvalue->type, lvalue->address, expression.span);
+                    auto destroyed = destroy_for_assignment();
                     if (!destroyed) return std::unexpected(destroyed.error());
                     I store{};
                     store.kind = I::Kind::Store; store.type = lvalue->type;
@@ -372,7 +403,7 @@ core::Result<Value::ID> ast_lowerer::lower_binary_expression(FunctionBuild& buil
                 }
             } else {
                 consume_associated_value(build, *value, expression.span);
-                auto destroyed = destroy_object(build, lvalue->type, lvalue->address, expression.span);
+                auto destroyed = destroy_for_assignment();
                 if (!destroyed) return std::unexpected(destroyed.error());
                 I store{};
                 store.kind = I::Kind::Store; store.type = lvalue->type;
