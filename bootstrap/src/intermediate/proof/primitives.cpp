@@ -1431,7 +1431,10 @@ void Engine::register_primitives() {
     native_borrows_available=std::any_of(program.functions.begin(),program.functions.end(),[&](const auto& fn) {
         if (fn.function_abi!=core::intrinsic_binding) return false;
         const auto operation=core::find_intrinsic(identifiers.find(fn.name));
-        return operation==core::Intrinsic::AbstractObserveCString || operation==core::Intrinsic::AbstractObserveBorrowedValue;
+        // Module isolation relies on the same monotone native exposure tracking,
+        // even in a program which never observes borrowed native storage.
+        return operation==core::Intrinsic::AbstractObserveCString || operation==core::Intrinsic::AbstractObserveBorrowedValue ||
+            operation==core::Intrinsic::AbstractRequireModuleIsolation;
     });
     if (!test_diagnostics.reporters.empty()) {
         // IDs and the private slot originate from the same generator that

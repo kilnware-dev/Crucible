@@ -18,6 +18,10 @@ platforms:
   host:
     triple: host
     inherit-target-types: true
+  windows:
+    triple: x86_64-pc-windows-msvc
+    types:
+      - std::platform::Windows
 profiles:
   checked:
     optimization: O0
@@ -71,7 +75,13 @@ cases = {
     "failed_release_cannot_be_forgotten": (entry(load +
         'discard win32::FreeLibrary(handle);'), "owned resource"),
     "module_not_generic_handle": (entry(load +
-        'discard win32::CloseHandle((mut void*)handle);'), "requires a live owned or explicitly borrowed opaque handle"),
+        'discard use_nonmodule(handle);', '''
+        extern "intrinsic" fn abstract_require_handle_use(win32::HMODULE handle, bool allow_borrowed);
+        extern "C" abstract fn use_nonmodule(win32::HMODULE handle) -> i32 {
+            abstract_require_handle_use(handle, false);
+            return use_nonmodule(handle);
+        }
+    '''), "requires a live owned or explicitly borrowed opaque handle"),
     "raw_pointer_not_module": (entry(
         'discard win32::GetProcAddress((win32::HMODULE)(usize)1, "symbol");'), "module lease requires an exact opaque identity"),
     "module_not_memory": (entry(load + 'discard *((char*)handle);\n' + close),
