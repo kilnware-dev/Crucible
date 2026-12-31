@@ -1,4 +1,5 @@
 #include "intermediate/proof/engine.hpp"
+#include "intermediate/proof/numeric.hpp"
 
 namespace intermediate::proof {
 
@@ -8,7 +9,7 @@ bool Engine::covered(const State& state, const Region& region, const Address& ad
     }
     const auto end = add(address.offset.high,width);
     return address.offset.bounded() && address.offset.low >= 0 && end &&
-        state.extent(region).low_known && *end <= state.extent(region).low;
+        proven_extent_at_least(state,region,*end);
 }
 
 std::optional<Id> Engine::inferred_loop_read_bound(const State& state,const Region& region,const Address& address,i64 width) const {
@@ -75,8 +76,7 @@ void Engine::lifetime_transition(State& state, Frame& frame, const Function::Lif
                 root.alive!=Liveness::Live || root.nullness!=Nullness::NonNull || root.discarded_range || root.foreign_consumed || root.read_only)
                 fail(event.span,"class placement requires live writable backing of its native layout");
             auto last=add(*offset,*width);
-            const auto extent=state.extent(root);
-            if (!last || !extent.low_known || *last>extent.low)
+            if (!last || !proven_extent_at_least(state,root,*last))
                 fail(event.span,"class placement exceeds its proved backing byte range");
             if (const auto known=proved_alignment(state,root);known && (*known<*alignment || *offset%*alignment!=0))
                 fail(event.span,"class placement lacks proved backing alignment");

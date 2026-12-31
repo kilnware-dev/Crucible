@@ -96,6 +96,78 @@ inline void set_math_range(Value& v,const MathRange& r) {
 inline bool within_math(const MathRange& value,const MathRange& domain) {
     return value.low.sge(domain.low) && value.high.sle(domain.high);
 }
+// A later branch can establish a stronger lower bound on an operand
+// of an already computed byte extent. Relate the immutable symbols
+// through certified mathematical arithmetic and comparison edges.
+// The projection is conservative; exhaustion only loses precision.
+inline bool proven_integer_at_least(const State& state,Id root,i64 required,bool contradiction_probe=false) {
+    if (!root || required<0) return false;
+    const auto root_value=state.symbols.find(root);
+    if (root_value==state.symbols.end() || root_value->second.type.pointer_depth) return false;
+    // Callers supply an integer symbol (acquisition and counted lifetime
+    // extents are integral). Only identically typed comparison predecessors
+    // and certified non-wrapping unsigned origins can strengthen a bound.
+    // A contradiction probe derives a lower bound even against an old
+    // incompatible upper bound; it is used only to prune impossible paths,
+    // never to certify access to backing storage.
+    usize budget=256;
+    std::set<std::pair<Id,i64>> active;
+    const auto proof=[&](auto&& self,Id symbol,i64 minimum,usize depth)->bool {
+        if (!budget || depth>12 || !symbol) return false;
+        --budget;
+        const auto value=state.symbols.find(symbol);
+        if (value==state.symbols.end() || value->second.type.pointer_depth) return false;
+        const auto interval=state.interval(value->second);
+        if (interval.low_known && interval.low>=minimum) return true;
+        // Never reconstruct a bound contradicting a known machine value.
+        if (!contradiction_probe && interval.high_known && interval.high<minimum) return false;
+        if (!active.emplace(symbol,minimum).second) return false;
+        const auto conclude=[&](bool result) {active.erase({symbol,minimum});return result;};
+        if (const auto& origin=value->second.numeric_origin;origin && origin->no_wrap) {
+            if (minimum<=0) return conclude(true); // certified unsigned operation
+            const auto left=state.symbols.find(origin->left),right=state.symbols.find(origin->right);
+            if (left!=state.symbols.end() && right!=state.symbols.end()) {
+                const auto a=state.interval(left->second),b=state.interval(right->second);
+                if (a.low_known && b.low_known && a.low>=0 && b.low>=0) {
+                    if (origin->operation==K::punc_star) {
+                        // x * y >= minimum when y's proved lower bound is
+                        // positive and x >= ceil(minimum / y).
+                        const auto enough=[&](Id operand,i64 factor) {
+                            if (minimum<=0) return true;
+                            return factor>0 && self(self,operand,minimum/factor+(minimum%factor!=0),depth+1);
+                        };
+                        if (enough(origin->left,b.low) || enough(origin->right,a.low)) return conclude(true);
+                    } else if (origin->operation==K::punc_plus) {
+                        if (self(self,origin->left,std::max<i64>(0,minimum-b.low),depth+1) ||
+                            self(self,origin->right,std::max<i64>(0,minimum-a.low),depth+1)) return conclude(true);
+                    }
+                }
+            }
+        }
+        // The graph uses mathematical order, not wrapping arithmetic.
+        // For integer predecessors a < b implies b >= a + 1.
+        const auto comparable=[&](Id predecessor) {
+            const auto prior=state.symbols.find(predecessor);
+            return prior!=state.symbols.end() && same_object_type(prior->second.type,value->second.type);
+        };
+        for (const auto& [lower,upper]:state.less_equal)
+            if (upper==symbol && comparable(lower) && self(self,lower,minimum,depth+1)) return conclude(true);
+        if (minimum>std::numeric_limits<i64>::min())
+            for (const auto& [lower,upper]:state.strict_less)
+                if (upper==symbol && comparable(lower) && self(self,lower,minimum-1,depth+1)) return conclude(true);
+        return conclude(false);
+    };
+    return proof(proof,root,required,0);
+}
+
+inline bool proven_extent_at_least(const State& state,const Region& region,i64 required) {
+    const auto extent=state.extent(region);
+    if (required<0) return false;
+    if (extent.low_known && extent.low>=required) return true;
+    if ((extent.high_known && extent.high<required) || !region.extent_symbol) return false;
+    return proven_integer_at_least(state,region.extent_symbol,required);
+}
+
 inline const Value* symbol_value(const State& state,Id id) {
     auto at=state.symbols.find(id);
     return at==state.symbols.end()?nullptr:&at->second;

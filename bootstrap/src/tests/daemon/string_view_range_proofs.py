@@ -49,6 +49,27 @@ cases = [
     std::string_view empty_view(empty);
     if (!empty_view.empty() || !empty_view.equals(std::string_view()) || std::hash(empty) != std::hash(empty_view)) { return 3; }
     '''), None),
+    ('terminated_append_concat', program('''
+    std::string text;
+    @text.append("abc") ?? { case void: yield; default: return 0; };
+    std::string combined = text.concat("def") ?? { case std::string value: yield $value; default: return 0; };
+    if (!combined.view().equals(std::string_view("abcdef"))) { return 1; }
+    '''), None),
+    ('unterminated_append', program('''
+    std::string text;
+    char[2] bytes;
+    bytes[0] = 'a';
+    bytes[1] = 'b';
+    @text.append(&bytes[0]) ?? { case void: yield; default: return 0; };
+    '''), ('no proved null terminator',)),
+    ('unterminated_concat', program('''
+    std::string text;
+    @text.append("a") ?? { case void: yield; default: return 0; };
+    char[2] bytes;
+    bytes[0] = 'a';
+    bytes[1] = 'b';
+    std::string combined = text.concat(&bytes[0]) ?? { case std::string value: yield $value; default: return 0; };
+    '''), ('no proved null terminator',)),
     ('oversized_view', program('''
     mut char[2] bytes;
     bytes[0] = 'a';

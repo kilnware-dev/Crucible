@@ -175,6 +175,47 @@ bool Engine::assume(State& state, const Value& condition, bool truth, SourceSpan
     auto a = state.symbols.at(condition.condition->left);
     auto b = state.symbols.at(condition.condition->right);
     if (auto actual = compare(state, op, a, b)) return *actual;
+    // A refinement can contradict an earlier order constraint even when
+    // both comparisons were individually feasible. Such a branch has no
+    // execution (e.g. count <= capacity, capacity < 16, count > 16).
+    // Only check established same-type integer edges touching a refined
+    // operand; never prune on an unknown interval or an assumed relation.
+    const auto order_feasible=[&] {
+        const auto contradiction=[&](const auto& edges,bool strict) {
+            for (const auto& [lower,upper]:edges) {
+                if (lower!=a.symbol && lower!=b.symbol && upper!=a.symbol && upper!=b.symbol) continue;
+                const auto first=state.symbols.find(lower),second=state.symbols.find(upper);
+                if (first==state.symbols.end() || second==state.symbols.end() ||
+                    !same_object_type(first->second.type,second->second.type) || first->second.type.pointer_depth ||
+                    !integer_width(builtin(first->second.type),program.target_layout.pointer_size)) continue;
+                const auto low=state.interval(first->second),high=state.interval(second->second);
+                if (low.low_known && high.high_known && (strict?low.low>=high.high:low.low>high.high)) return true;
+            }
+            return false;
+        };
+        if (contradiction(state.less_equal,false) || contradiction(state.strict_less,true)) return false;
+        // Immutable arithmetic results may have been bounded by an earlier
+        // branch of an allocator, then one of their operands is refined.
+        // Check the refined symbols and their derived arithmetic values;
+        // if a certified lower bound exceeds the current upper bound, the
+        // branch is impossible rather than a too-small live allocation.
+        std::set<Id> affected;
+        if (a.symbol) affected.insert(a.symbol);
+        if (b.symbol) affected.insert(b.symbol);
+        for (const auto& [id,value]:state.symbols)
+            if (value.numeric_origin && value.numeric_origin->no_wrap &&
+                (affected.contains(value.numeric_origin->left) || affected.contains(value.numeric_origin->right)))
+                affected.insert(id);
+        for (const auto id:affected) {
+            const auto found=state.symbols.find(id);
+            if (found==state.symbols.end() || found->second.type.pointer_depth ||
+                !integer_width(builtin(found->second.type),program.target_layout.pointer_size)) continue;
+            const auto range=state.interval(found->second);
+            if (range.high_known && range.high>=0 && range.high<std::numeric_limits<i64>::max() &&
+                proven_integer_at_least(state,id,range.high+1,true)) return false;
+        }
+        return true;
+    };
     if (a.type.pointer_depth || b.type.pointer_depth) {
         const auto opaque_base = [&](const Value& value) {
             const auto& address = value.address;
@@ -237,7 +278,7 @@ bool Engine::assume(State& state, const Value& condition, bool truth, SourceSpan
                 set_math_range(state.symbols.at(a.symbol),x);
                 state.intervals[a.symbol]=project_math(x);
                 state.assumptions.push_back("wide integer #"+std::to_string(a.symbol)+" refined by comparison");
-                return true;
+                return order_feasible();
             }
             // Both bounds can be symbolic. An order comparison still
             // narrows the endpoints of both mathematical ranges.
@@ -261,7 +302,7 @@ bool Engine::assume(State& state, const Value& condition, bool truth, SourceSpan
                 }
             }
             state.assumptions.push_back("wide comparison at byte "+std::to_string(span.offset)+(truth?" is true":" is false"));
-            return true;
+            return order_feasible();
         }
         auto x = state.interval(a), y = state.interval(b);
         if (!y.exact() && x.exact()) { std::swap(a,b); std::swap(x,y); op = reverse(op); }
@@ -284,7 +325,7 @@ bool Engine::assume(State& state, const Value& condition, bool truth, SourceSpan
             if (x.bounded() && x.low > x.high) return false;
             state.intervals[a.symbol] = x;
             state.assumptions.push_back("value #" + std::to_string(a.symbol) + " refined to " + describe(state,a));
-            return true;
+            return order_feasible();
         }
         if (a.symbol && b.symbol && !x.exact() && !y.exact()) {
             if (op==K::punc_rchevron || op==K::punc_rchevron_equal) {std::swap(a,b);std::swap(x,y);op=reverse(op);}
@@ -311,7 +352,7 @@ bool Engine::assume(State& state, const Value& condition, bool truth, SourceSpan
     }
     state.assumptions.push_back("comparison at byte " + std::to_string(span.offset) +
         (truth ? " is true" : " is false"));
-    return true;
+    return a.type.pointer_depth || b.type.pointer_depth || order_feasible();
 }
 
 Value Engine::binary(State& state, const I& ins, const Value& a, const Value& b) {
@@ -324,12 +365,24 @@ Value Engine::binary(State& state, const I& ins, const Value& a, const Value& b)
     const bool unsigned_origin=ak==bk && ak==builtin(ins.type) && a.symbol && b.symbol &&
         !a.type.pointer_depth && !b.type.pointer_depth && integer_width(ak,pointer_size) && !signed_integer_kind(ak);
     if (unsigned_origin && (ins.operation==K::punc_plus || ins.operation==K::punc_minus ||
-        ins.operation==K::punc_percent || ins.operation==K::punc_ampersand))
+        ins.operation==K::punc_star || ins.operation==K::punc_percent || ins.operation==K::punc_ampersand))
         value.numeric_origin=Value::NumericOrigin{ins.operation,a.symbol,b.symbol,false};
     const auto remember_numeric=[&](Value v) {
         auto remembered=state.remember(std::move(v));
-        if (remembered.numeric_origin && remembered.numeric_origin->operation==K::punc_percent &&
-            remembered.numeric_origin->no_wrap) state.strict_less.emplace(remembered.symbol,b.symbol);
+        if (remembered.numeric_origin && remembered.numeric_origin->no_wrap) {
+            // Non-wrapping unsigned arithmetic gives mathematical order
+            // facts even if operand intervals become sharper later.
+            const auto operation=remembered.numeric_origin->operation;
+            if (operation==K::punc_percent) state.strict_less.emplace(remembered.symbol,b.symbol);
+            else if (operation==K::punc_plus) {
+                const auto left=state.interval(a),right=state.interval(b);
+                (right.low_known && right.low>0 ? state.strict_less : state.less_equal).emplace(a.symbol,remembered.symbol);
+                (left.low_known && left.low>0 ? state.strict_less : state.less_equal).emplace(b.symbol,remembered.symbol);
+            } else if (operation==K::punc_minus) {
+                const auto right=state.interval(b);
+                (right.low_known && right.low>0 ? state.strict_less : state.less_equal).emplace(remembered.symbol,a.symbol);
+            }
+        }
         return remembered;
     };
     // A caller may already have established the bit-test which a foreign
@@ -405,6 +458,8 @@ Value Engine::binary(State& state, const I& ins, const Value& a, const Value& b)
         const auto preserve=[&](Value operand) {operand.type=ins.type;return operand;};
         if (ins.operation==K::punc_plus && ai && ai->isZero()) return preserve(b);
         if ((ins.operation==K::punc_plus || ins.operation==K::punc_minus) && bi && bi->isZero()) return preserve(a);
+        if (ins.operation==K::punc_star && ai && ai->isOne()) return preserve(b);
+        if (ins.operation==K::punc_star && bi && bi->isOne()) return preserve(a);
     }
     if (ai && bi) {
         const auto sign=signed_integer_kind(ak);const auto& x=*ai;const auto& y=*bi;
@@ -448,6 +503,7 @@ Value Engine::binary(State& state, const I& ins, const Value& a, const Value& b)
                 bool unsigned_overflow=false;
                 if (ins.operation==K::punc_plus) { (void)x.uadd_ov(y,unsigned_overflow); }
                 else if (ins.operation==K::punc_minus) unsigned_overflow=x.ult(y);
+                else if (ins.operation==K::punc_star) { (void)x.umul_ov(y,unsigned_overflow); }
                 value.numeric_origin->no_wrap=!unsigned_overflow;
             }
             set_exact_integer(value,bits,signed_integer_kind(builtin(ins.type)));
@@ -793,7 +849,7 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
     auto& region = state.regions.at(pointer.address.region);
     if (region.alive == Liveness::Dead || region.discarded_range || region.nullness == Nullness::Null)
         fail(ins.span, "pointer offset derives from an invalid region");
-    if (region.kind != RegionKind::Parameter && *high > state.extent(region).low)
+    if (region.kind != RegionKind::Parameter && !proven_extent_at_least(state,region,*high))
         fail(ins.span, "pointer offset is outside the proven region");
     if (region.kind == RegionKind::Parameter) {
         if (!state.infer_requirements) fail(ins.span,"caller has not established pointer offset provenance");

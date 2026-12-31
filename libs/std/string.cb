@@ -87,9 +87,8 @@ namespace std {
         }
 
         fn append(mut this, char_t* data) -> void | allocation_failure | overflow {
-            usize length = 0;
-            while (data[length] != char_t()) { ++length; }
-            @this.append(data, length) ?? void;
+            basic_string_view<char_t> source(data);
+            @this.append(source.data(), source.size()) ?? void;
         }
 
         fn assign(mut this, char_t* data, usize length) -> void | allocation_failure | overflow {
@@ -148,12 +147,12 @@ namespace std {
 
         fn concat(this, char_t* other) -> basic_string | allocation_failure | overflow {
             std::basic_string<char_t> result;
-            usize other_length = 0;
-            while (other[other_length] != char_t()) { ++other_length; }
+            basic_string_view<char_t> source(other);
+            usize other_length = source.size();
             if (other_length > this.max_size() - this.length) { return overflow((i128)this.length + (i128)other_length); }
             @result.reserve(this.length + other_length) ?? void;
             @result.append(this.data, this.length) ?? void;
-            @result.append(other, other_length) ?? void;
+            @result.append(source.data(), other_length) ?? void;
             return $result;
         }
 
