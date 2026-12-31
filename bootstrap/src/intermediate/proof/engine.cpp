@@ -2115,7 +2115,7 @@ std::optional<Engine::Json> Engine::preservation_region(const State& state, cons
         !region.symbolic_cells.empty() || !region.initialized_ranges.empty()) return {};
     Json result = Json::array({static_cast<int>(region.kind),static_cast<int>(region.nullness),
         region.all_ones_address.has_value()?(*region.all_ones_address?2:1):0,
-        region.native_synchronous,
+        region.native_synchronous,region.native_inheritable,
         region.owner_frame,region.storage_frame,region.backing,region.backing_offset,region.occupant,
         region.storage_ended,region.placement_object,region.parent,region.sum_generation,
         region.object_type.class_type ? region.object_type.class_type.index()+1 : 0,
@@ -2778,10 +2778,15 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                         if (args.empty() || args.size()!=(proof_operation==core::Intrinsic::AbstractObserveBorrowedHandle?1:2))
                             fail(ins.span,"invalid opaque native handle observation arguments");
                         native_opaque_use(state,frame,args[0],args.size()==2?&args[1]:nullptr,proof_operation,ins.span);
+                    } else if (proof_operation==core::Intrinsic::AbstractRequireOpaqueStorage ||
+                        proof_operation==core::Intrinsic::AbstractObserveOpaqueStorage || proof_operation==core::Intrinsic::AbstractRequireOpaqueLifetime ||
+                        proof_operation==core::Intrinsic::AbstractObserveOpaqueEnd || proof_operation==core::Intrinsic::AbstractRequireHandleArray ||
+                        proof_operation==core::Intrinsic::AbstractObserveOpaqueHandleArray) {
+                        native_opaque_object(state,frame,*callee,args,ins.span);
                     } else if (proof_operation==core::Intrinsic::AbstractRequireOwnedHandleOutput ||
                         proof_operation==core::Intrinsic::AbstractObserveOwnedHandleOutput) {
                         const bool observe=proof_operation==core::Intrinsic::AbstractObserveOwnedHandleOutput;
-                        if (args.empty() || args.size()!=(observe?2:1) || !args[0].symbol ||
+                        if (args.empty() || (args.size()!=(observe?2:1) && !(observe && args.size()==3)) || !args[0].symbol ||
                             std::none_of(frame.abstract_native_arguments.begin(),frame.abstract_native_arguments.end(),[&](const auto& original){
                                 return original.type==args[0].type && original.symbol==args[0].symbol;
                             })) fail(ins.span,"owned native handle output must designate an original native argument");
@@ -2790,10 +2795,16 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                                 fail(ins.span,"owned native handle output requires checked original storage and native observation");
                             const auto success=state.interval(args[1]);
                             if (!success.exact() || (success.low!=0 && success.low!=1)) fail(ins.span,"native handle output outcome must be established");
-                            native_handle_output(state,frame,args[0],success.low==1,ins.span);
+                            bool inheritable=false;
+                            if (args.size()==3) {
+                                const auto inherit=state.interval(args[2]);
+                                if (!inherit.exact() || (inherit.low!=0 && inherit.low!=1)) fail(ins.span,"native handle inheritance capability must be established");
+                                inheritable=inherit.low==1;
+                            }
+                            native_handle_output(state,frame,args[0],success.low==1,inheritable,ins.span);
                         } else {
                             if (frame.abstract_observation) fail(ins.span,"native handle output requirement must precede observation");
-                            native_handle_output(state,frame,args[0],std::nullopt,ins.span);
+                            native_handle_output(state,frame,args[0],std::nullopt,false,ins.span);
                             frame.abstract_owned_handle_outputs.insert(args[0].symbol);
                         }
                     } else if (proof_operation==core::Intrinsic::AbstractObserveSynchronousHandle ||
@@ -3024,6 +3035,9 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     helper.abstract_byte_read_inputs=frame.abstract_byte_read_inputs;
                     helper.abstract_count_outputs=frame.abstract_count_outputs;
                     helper.abstract_owned_handle_outputs=frame.abstract_owned_handle_outputs;
+                    helper.abstract_opaque_storage_inputs=frame.abstract_opaque_storage_inputs;
+                    helper.abstract_opaque_lifetime_inputs=frame.abstract_opaque_lifetime_inputs;
+                    helper.abstract_handle_array_inputs=frame.abstract_handle_array_inputs;
                     helper.abstract_element_reads=frame.abstract_element_reads;
                     helper.abstract_element_writes=frame.abstract_element_writes;
                     helper.abstract_terminated_reads=frame.abstract_terminated_reads;
@@ -3047,6 +3061,9 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     caller.abstract_byte_read_inputs=std::move(context.byte_read_inputs);
                     caller.abstract_count_outputs=std::move(context.count_outputs);
                     caller.abstract_owned_handle_outputs=std::move(context.owned_handle_outputs);
+                    caller.abstract_opaque_storage_inputs=std::move(context.opaque_storage_inputs);
+                    caller.abstract_opaque_lifetime_inputs=std::move(context.opaque_lifetime_inputs);
+                    caller.abstract_handle_array_inputs=std::move(context.handle_array_inputs);
                     caller.abstract_element_reads=std::move(context.element_reads);
                     caller.abstract_element_writes=std::move(context.element_writes);
                     caller.abstract_terminated_reads=std::move(context.terminated_reads);
@@ -3092,6 +3109,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 AbstractHelperContext context{std::move(frame.abstract_branch_origins),std::move(frame.abstract_string_inputs),
                     std::move(frame.abstract_resource_requirements),std::move(frame.abstract_byte_output_inputs),
                     std::move(frame.abstract_byte_read_inputs),std::move(frame.abstract_count_outputs),std::move(frame.abstract_owned_handle_outputs),
+                    std::move(frame.abstract_opaque_storage_inputs),std::move(frame.abstract_opaque_lifetime_inputs),std::move(frame.abstract_handle_array_inputs),
                     std::move(frame.abstract_element_reads),std::move(frame.abstract_element_writes),
                     std::move(frame.abstract_terminated_reads),std::move(frame.abstract_terminated_writes),
                     frame.abstract_thread_transition,frame.abstract_thread_guarded};

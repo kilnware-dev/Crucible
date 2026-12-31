@@ -567,7 +567,7 @@ void Engine::native_opaque_use(State& state,Frame& frame,const Value& handle,con
     state.effects.push_back("observe borrowed opaque native handle identity without ownership");
 }
 
-void Engine::native_handle_output(State& state,Frame& frame,const Value& destination,std::optional<bool> success,SourceSpan span) {
+void Engine::native_handle_output(State& state,Frame& frame,const Value& destination,std::optional<bool> success,bool inheritable,SourceSpan span) {
     auto type=destination.type;type.remove_pointers();type.reference_access=0;
     const auto supported=[&](auto&& self,Type t)->bool {
         if (t.reference_access) return false;
@@ -619,6 +619,7 @@ void Engine::native_handle_output(State& state,Frame& frame,const Value& destina
         if (t.pointer_depth) {
             Region handle;handle.kind=RegionKind::Resource;handle.alive=Liveness::Live;handle.nullness=Nullness::NonNull;
             handle.all_ones_address=false;handle.owner_frame=frame.id;handle.family="native_handle";
+            handle.native_inheritable=inheritable;
             handle.object_type=t;handle.read_only=true;handle.readable=false;handle.extent=Interval::constant(0);
             const auto identity=state.fresh();state.regions.emplace(identity,std::move(handle));
             actual.address={AddressKind::Region,identity,{0,0}};
@@ -628,6 +629,128 @@ void Engine::native_handle_output(State& state,Frame& frame,const Value& destina
     walk(walk,resolved,type);
     if (success) state.effects.push_back(*success?"observe actual native output handles and transfer ownership to the checked output object":
         "forget unspecified failed native handle output representation");
+}
+
+void Engine::native_opaque_object(State& state,Frame& frame,const Function& operation,const std::vector<Value>& args,SourceSpan span) {
+    using IN=core::Intrinsic;
+    const auto kind=core::find_intrinsic(identifiers.find(operation.name));
+    const auto original=[&](const Value& value) {
+        return value.symbol && std::any_of(frame.abstract_native_arguments.begin(),frame.abstract_native_arguments.end(),[&](const auto& argument){
+            return value.type==argument.type && value.symbol==argument.symbol;
+        });
+    };
+    if (kind==IN::AbstractRequireHandleArray) {
+        if (frame.abstract_observation || args.size()!=2 || !original(args[0]) || !original(args[1]))
+            fail(span,"retained native handle array must designate original arguments before observation");
+        const auto& address=args[0].address;const auto bytes=state.interval(args[1]);
+        const i64 stride=program.target_layout.pointer_size;
+        if (address.kind!=AddressKind::Region || address.sum_member || address.offset_symbol || !address.offset.exact() ||
+            address.offset.low<0 || address.offset.low%stride || !bytes.exact() || bytes.low<=0 || bytes.low%stride || bytes.low/stride>4096)
+            fail(span,"native retained handle array requires a bounded integral number of exact pointer slots");
+        thread_access(state,address.region,false,span);
+        const auto& region=state.regions.at(address.region);
+        auto element=region.object_type;
+        if (const auto* cls=program.find(element.class_type);cls && cls->array_element.class_type) element=cls->array_element;
+        const auto end=add(address.offset.low,bytes.low);const auto extent=state.extent(region);
+        if (region.alive!=Liveness::Live || region.nullness!=Nullness::NonNull || !region.readable ||
+            element.pointer_depth!=1 || element.reference_access || size(element)!=stride || !end || !extent.low_known || *end>extent.low)
+            fail(span,"native retained handle array exceeds its live typed pointer storage");
+        std::set<Id> handles;
+        for (i64 offset=address.offset.low;offset<*end;offset+=stride) {
+            budget(span);auto at=args[0];at.type=element;++at.type.pointer_depth;
+            at.address.offset=Interval::constant(offset);
+            const auto handle=load(state,at,element,span);
+            if (handle.address.kind!=AddressKind::Region || handle.address.sum_member || handle.address.offset_symbol ||
+                !handle.address.offset.exact() || handle.address.offset.low!=0)
+                fail(span,"native retained handle array includes an unresolved handle");
+            const auto& resource=state.regions.at(handle.address.region);
+            if (resource.kind!=RegionKind::Resource || resource.family!="native_handle" || resource.alive!=Liveness::Live ||
+                resource.nullness!=Nullness::NonNull || !resource.native_inheritable)
+                fail(span,"native retained handle array requires live owned inheritable handles");
+            handles.insert(handle.address.region);
+        }
+        frame.abstract_handle_array_inputs.insert_or_assign({args[0].symbol,args[1].symbol},std::pair{address.region,std::move(handles)});
+        return;
+    }
+    if (args.empty() || !original(args[0]) || operation.template_arguments.size()!=1 ||
+        operation.template_arguments[0].kind!=instantiation::TemplateArgument::Kind::Type)
+        fail(span,"native opaque object requires its original backing and nominal domain");
+    const auto domain=operation.template_arguments[0].type.class_type;
+    const auto& address=args[0].address;
+    if (address.kind!=AddressKind::Region || address.sum_member || address.offset_symbol || !address.offset.exact() || address.offset.low!=0)
+        fail(span,"native opaque object requires a complete allocation base");
+    auto& region=state.regions.at(address.region);
+    if (region.kind!=RegionKind::Resource || region.alive!=Liveness::Live || region.nullness!=Nullness::NonNull ||
+        region.parent || region.backing || region.read_only || region.storage_ended || region.foreign_consumed || region.discarded_range ||
+        !region.possible_releases.empty())
+        fail(span,"native opaque object requires an independently owned live writable backing allocation");
+    const auto key=std::pair{args[0].symbol,domain.index()};
+    if (kind==IN::AbstractRequireOpaqueStorage) {
+        if (frame.abstract_observation || args.size()!=3 || !original(args[1]) || region.has_objects() || region.declared_bytes)
+            fail(span,"native opaque construction requires vacant checked backing before observation");
+        thread_access(state,address.region,true,span,false,AccessMode::NativeOpaque);
+        auto type=args[1].type;type.remove_pointers();type.reference_access=0;
+        const auto amount=load(state,args[1],type,span);
+        const auto extent=affine_value(state,amount);
+        const auto alignment=state.interval(args[2]);
+        const auto proved=proved_alignment(state,region);
+        if (builtin(type)!=K::kw_usize || !extent || !affine_order(state,{},*extent,true) ||
+            !counted_extent_fits(state,region,*extent,1) || !alignment.exact() || alignment.low<=0 ||
+            (alignment.low&(alignment.low-1)) || !proved || *proved<alignment.low)
+            fail(span,"native opaque construction exceeds its proved nonempty aligned backing extent");
+        frame.abstract_opaque_storage_inputs.insert(key);
+        return;
+    }
+    if (kind==IN::AbstractObserveOpaqueStorage) {
+        if (!frame.abstract_observation || args.size()!=1 || !frame.abstract_opaque_storage_inputs.contains(key) || region.has_objects() || region.declared_bytes)
+            fail(span,"native opaque construction requires the checked vacant backing and actual observation");
+        thread_access(state,address.region,true,span,false,AccessMode::NativeOpaque);
+        region.native_opaque=Region::NativeOpaqueObject{domain,state.fresh()};
+        state.effects.push_back("begin native opaque object lifetime in existing allocation backing");
+        return;
+    }
+    if (!region.native_opaque || region.native_opaque->domain!=domain)
+        fail(span,"native opaque operation requires a live object of its established domain");
+    if (kind==IN::AbstractRequireOpaqueLifetime) {
+        if (frame.abstract_observation || args.size()!=2) fail(span,"native opaque lifetime requirement must precede observation");
+        const auto installed=state.interval(args[1]);
+        if (!installed.exact() || (installed.low!=0 && installed.low!=1)) fail(span,"native opaque retained array requirement must be established");
+        if (installed.low && !region.native_opaque->handles_installed)
+            fail(span,"native opaque object has no successfully installed retained handle array");
+        for (auto storage:region.native_opaque->retained_storage) if (state.regions.at(storage).alive!=Liveness::Live)
+            fail(span,"native opaque object retains an ended storage lifetime");
+        for (auto handle:region.native_opaque->retained_handles) if (state.regions.at(handle).alive!=Liveness::Live)
+            fail(span,"native opaque object retains an ended handle lifetime");
+        thread_access(state,address.region,false,span,false,AccessMode::NativeOpaque);
+        frame.abstract_opaque_lifetime_inputs.insert(key);
+        return;
+    }
+    if (!frame.abstract_observation || !frame.abstract_opaque_lifetime_inputs.contains(key))
+        fail(span,"native opaque transition requires its pre-observation live object proof");
+    thread_access(state,address.region,true,span,false,AccessMode::NativeOpaque);
+    if (kind==IN::AbstractObserveOpaqueEnd) {
+        if (args.size()!=1) fail(span,"invalid native opaque lifetime endpoint");
+        region.native_opaque.reset();
+        state.effects.push_back("end native opaque object lifetime and release retained borrow obligations");
+        return;
+    }
+    if (kind==IN::AbstractObserveOpaqueHandleArray) {
+        if (args.size()!=4 || !original(args[1]) || !original(args[2])) fail(span,"native opaque retained array must designate original values");
+        const auto found=frame.abstract_handle_array_inputs.find({args[1].symbol,args[2].symbol});
+        const auto installed=state.interval(args[3]);
+        if (found==frame.abstract_handle_array_inputs.end() || !installed.exact() || (installed.low!=0 && installed.low!=1) ||
+            !region.native_opaque->retained_storage.empty() || !region.native_opaque->retained_handles.empty())
+            fail(span,"native opaque retained array requires a checked original array and no unsupported replacement");
+        // Even failure does not prove that the foreign object did not retain
+        // the address during partial mutation. Hold dependencies until its
+        // checked destruction; only success establishes installed state.
+        region.native_opaque->retained_storage.insert(found->second.first);
+        region.native_opaque->retained_handles=found->second.second;
+        region.native_opaque->handles_installed=installed.low==1;
+        state.effects.push_back("retain native array backing and handle identities until opaque object destruction");
+        return;
+    }
+    fail(span,"unsupported native opaque object transition");
 }
 
 void Engine::native_synchronous_handle(State& state,Frame& frame,const Value& handle,bool establish,SourceSpan span) {
@@ -2125,11 +2248,20 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
             (p.kind==Primitive::Kind::Copy || p.kind==Primitive::Kind::Fill || p.kind==Primitive::Kind::CompareBytes ||
              p.kind==Primitive::Kind::ReadString || p.kind==Primitive::Kind::Output))
             fail(span,"foreign memory operation uses an all-ones native address sentinel");
+        if (arg.address.kind==AddressKind::Region && (p.kind==Primitive::Kind::Copy || p.kind==Primitive::Kind::Fill ||
+            p.kind==Primitive::Kind::CompareBytes || p.kind==Primitive::Kind::ReadString || p.kind==Primitive::Kind::Output))
+            native_retained_storage(state,arg.address.region,false,false,span,AccessMode::Ordinary);
         if (arg.address.kind==AddressKind::Region && state.regions.at(arg.address.region).class_tail &&
             (p.kind==Primitive::Kind::Copy || p.kind==Primitive::Kind::Fill || p.kind==Primitive::Kind::CompareBytes ||
              p.kind==Primitive::Kind::ReadString || p.kind==Primitive::Kind::Output))
             fail(span,"foreign raw-memory operation cannot bypass a summarized class lifetime range");
     }
+    if ((p.kind==Primitive::Kind::Copy || p.kind==Primitive::Kind::Fill || p.kind==Primitive::Kind::Output) &&
+        p.address_parameter<args.size() && args[p.address_parameter].address.kind==AddressKind::Region)
+        native_retained_storage(state,args[p.address_parameter].address.region,true,false,span,AccessMode::Ordinary);
+    if (p.kind==Primitive::Kind::Spawn && std::any_of(state.regions.begin(),state.regions.end(),[](const auto& entry){
+        return entry.second.alive==Liveness::Live && entry.second.native_opaque.has_value();
+    })) fail(span,"thread spawn requires no outstanding native opaque object or retained foreign storage");
     if (p.kind!=Primitive::Kind::Scalar && p.kind!=Primitive::Kind::ReadString && p.kind!=Primitive::Kind::CompareBytes)
         state.quantified_read_ok=false;
     if (p.kind==Primitive::Kind::Terminate) {

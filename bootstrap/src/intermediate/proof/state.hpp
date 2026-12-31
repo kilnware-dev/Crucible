@@ -100,6 +100,7 @@ struct Region {
     Nullness nullness{Nullness::Unknown};
     std::optional<bool> all_ones_address; // native pointer representation, not a backing or lifetime identity
     bool native_synchronous{}; // proved blocking native I/O capability, never memory backing
+    bool native_inheritable{}; // actual native handle capability, not a byte permission
     std::optional<usize> parameter;
     std::string parameter_path; // semantic path within a root argument, not a byte offset
     bool parameter_typed_lifetime{}; // pointer-range facts alone do not prove a class lifetime
@@ -190,7 +191,14 @@ struct Region {
     };
     std::optional<ClassTail> class_tail;
     bool class_range_known{}; // an ended range cannot be inferred live again
-    bool has_objects() const { return !objects.empty() || typed_prefix.has_value() || class_tail.has_value(); }
+    struct NativeOpaqueObject {
+        Class::ID domain;
+        Id generation{};
+        std::set<Id> retained_storage,retained_handles;
+        bool handles_installed{};
+    };
+    std::optional<NativeOpaqueObject> native_opaque;
+    bool has_objects() const { return !objects.empty() || typed_prefix.has_value() || class_tail.has_value() || native_opaque.has_value(); }
     // A release of another unclassified parameter may also have invalidated
     // this parameter. A subsequent access requires distinct provenance.
     std::set<Id> possible_releases;
@@ -201,7 +209,7 @@ struct Region {
     bool quantified_read_origin{};
 };
 
-enum class AccessMode { Ordinary, Binding, Atomic };
+enum class AccessMode { Ordinary, Binding, Atomic, NativeOpaque };
 
 struct State {
     // Outstanding known children share this machine's region identities.
@@ -408,6 +416,8 @@ struct Frame {
     std::set<std::pair<Id,Id>> abstract_byte_read_inputs;
     std::set<Id> abstract_count_outputs;
     std::set<Id> abstract_owned_handle_outputs;
+    std::set<std::pair<Id,usize>> abstract_opaque_storage_inputs,abstract_opaque_lifetime_inputs;
+    std::map<std::pair<Id,Id>,std::pair<Id,std::set<Id>>> abstract_handle_array_inputs;
     std::vector<std::pair<Value,Value>> abstract_element_reads,abstract_element_writes;
     bool abstract_thread_transition{};
     bool abstract_thread_guarded{}; // actual native result participates in a path guard
@@ -436,6 +446,8 @@ struct AbstractHelperContext {
     std::set<std::pair<Id,Id>> byte_read_inputs;
     std::set<Id> count_outputs;
     std::set<Id> owned_handle_outputs;
+    std::set<std::pair<Id,usize>> opaque_storage_inputs,opaque_lifetime_inputs;
+    std::map<std::pair<Id,Id>,std::pair<Id,std::set<Id>>> handle_array_inputs;
     std::vector<std::pair<Value,Value>> element_reads,element_writes;
     std::vector<std::pair<Value,std::optional<AffineBound>>> terminated_reads,terminated_writes;
     bool thread_transition{},thread_guarded{};

@@ -54,12 +54,29 @@ namespace win32 {
         mut process_startup_info* startup,
         mut process_information* information
     ) -> BOOL;
+    // Nominal abstract-machine domain of a native attribute-list lifetime,
+    // separate from the caller's backing allocation and retained handles.
+    class process_attribute_domain {};
+
     extern "intrinsic" {
         fn abstract_require_handle_use(HANDLE handle, bool allow_borrowed);
         template<typename value_t>
         fn abstract_require_owned_handle_output(mut value_t* output);
         template<typename value_t>
         fn abstract_observe_owned_handle_output(mut value_t* output, bool success);
+        template<typename value_t>
+        fn abstract_observe_owned_handle_output(mut value_t* output, bool success, bool inheritable);
+        template<typename domain_t>
+        fn abstract_require_opaque_storage(mut void* storage, mut usize* bytes, usize alignment);
+        template<typename domain_t>
+        fn abstract_observe_opaque_storage(mut void* storage);
+        template<typename domain_t>
+        fn abstract_require_opaque_lifetime(mut void* storage, bool installed);
+        template<typename domain_t>
+        fn abstract_observe_opaque_end(mut void* storage);
+        fn abstract_require_handle_array(void* value, usize bytes);
+        template<typename domain_t>
+        fn abstract_observe_opaque_handle_array(mut void* storage, void* value, usize bytes, bool installed);
         template<typename value_t>
         fn abstract_observe_output(mut value_t* output, bool initialized);
     }
@@ -83,11 +100,29 @@ namespace win32 {
             abstract_observe_owned_handle_output<HANDLE>(result, false);
             return status;
         }
-        abstract_observe_owned_handle_output<HANDLE>(result, true);
+        if (inherit == BOOL::FALSE) {
+            abstract_observe_owned_handle_output<HANDLE>(result, true, false);
+        } else {
+            abstract_observe_owned_handle_output<HANDLE>(result, true, true);
+        }
         return status;
     }
-    extern "system" fn InitializeProcThreadAttributeList(mut void* list, u32 count, u32 flags, mut usize* bytes) -> BOOL;
-    extern "system" fn UpdateProcThreadAttribute(
+    extern "system" abstract fn InitializeProcThreadAttributeList(mut void* list, u32 count, u32 flags, mut usize* bytes) -> BOOL {
+        if (count != 1 || flags != 0) { raise "only a one-entry native attribute list is modeled"; }
+        if (list == nullptr) {
+            BOOL status = InitializeProcThreadAttributeList(list, count, flags, bytes);
+            abstract_observe_output<usize>(bytes, true);
+            return status;
+        }
+        abstract_require_opaque_storage<process_attribute_domain>(list, bytes, (#sizeof(mut void*) * 2));
+        BOOL status = InitializeProcThreadAttributeList(list, count, flags, bytes);
+        if (status != BOOL::FALSE) {
+            abstract_observe_opaque_storage<process_attribute_domain>(list);
+        }
+        abstract_observe_output<usize>(bytes, true);
+        return status;
+    }
+    extern "system" abstract fn UpdateProcThreadAttribute(
         mut void* list,
         u32 flags,
         usize attribute,
@@ -95,8 +130,25 @@ namespace win32 {
         usize bytes,
         mut void* previous,
         mut usize* returned
-    ) -> BOOL;
-    extern "system" fn DeleteProcThreadAttributeList(mut void* list);
+    ) -> BOOL {
+        if (flags != 0 || attribute != 0x00020002 || previous != nullptr || returned != nullptr) {
+            raise "only a native inherited-handle-list attribute is modeled";
+        }
+        abstract_require_opaque_lifetime<process_attribute_domain>(list, false);
+        abstract_require_handle_array(value, bytes);
+        BOOL status = UpdateProcThreadAttribute(list, flags, attribute, value, bytes, previous, returned);
+        if (status == BOOL::FALSE) {
+            abstract_observe_opaque_handle_array<process_attribute_domain>(list, value, bytes, false);
+            return status;
+        }
+        abstract_observe_opaque_handle_array<process_attribute_domain>(list, value, bytes, true);
+        return status;
+    }
+    extern "system" abstract fn DeleteProcThreadAttributeList(mut void* list) {
+        abstract_require_opaque_lifetime<process_attribute_domain>(list, false);
+        DeleteProcThreadAttributeList(list);
+        abstract_observe_opaque_end<process_attribute_domain>(list);
+    }
     extern "system" abstract fn GetExitCodeProcess(HANDLE process, mut u32* status) -> BOOL {
         abstract_require_handle_use(process, false);
         BOOL result = GetExitCodeProcess(process, status);
@@ -219,7 +271,7 @@ namespace std {
             if (bytes == 0 || (u32)win32::GetLastError() != 122) {
                 return process_failure(process_failure_kind::launch, (u32)win32::GetLastError());
             }
-            this.attributes = std::malloc(bytes, #alignof(mut void*)) ?? mut void*;
+            this.attributes = std::malloc(bytes, (#sizeof(mut void*) * 2)) ?? mut void*;
             if (win32::InitializeProcThreadAttributeList(this.attributes, 1, 0, &bytes) == win32::BOOL::FALSE) {
                 return process_failure(process_failure_kind::launch, (u32)win32::GetLastError());
             }
