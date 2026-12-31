@@ -116,6 +116,7 @@ struct Region {
     std::map<Id, Cell> symbolic_cells;
     // Lifetime declarations are distinct from backing memory and value
     // initialization. External address origins carry no automatic access.
+    bool requires_explicit_backing{}; // modeled native results have no implicit placement trust
     bool declared_bytes{};
     bool discarded_range{};
     SourceSpan invalidating_call{};

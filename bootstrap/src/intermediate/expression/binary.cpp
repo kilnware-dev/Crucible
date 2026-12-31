@@ -9,6 +9,7 @@
 #include "frontend/ast/expr/conversion.hpp"
 #include "frontend/ast/expr/integer.hpp"
 #include "frontend/ast/expr/reference.hpp"
+#include "frontend/ast/expr/initializer_list.hpp"
 #include "frontend/ast/expr/string.hpp"
 #include "frontend/ast/expr/size.hpp"
 #include "frontend/ast/expr/unary.hpp"
@@ -24,6 +25,74 @@ core::Result<Value::ID> ast_lowerer::lower_binary_expression(FunctionBuild& buil
     const auto integer_kind = context.expressions.kind<frontend::ast::expr::Integer>();
     const auto nullptr_kind = context.expressions.kind<frontend::ast::expr::Nullptr>();
     const auto binary = context.expressions.get<frontend::ast::expr::Binary>(expression);
+    using K = frontend::Token::Kind;
+    if ((binary.operation == K::punc_plusequal || binary.operation == K::punc_minusequal) &&
+        binary.left.kind == context.expressions.kind<frontend::ast::expr::Reference>()) {
+        const auto name = context.expressions.get<frontend::ast::expr::Reference>(binary.left).name;
+        if (!lookup_local(build.scopes, build.lookup_scope_floor, name, LocalLookupMode::addressable)) {
+            const auto spelling = sources.identifier_table().find(name);
+            std::string scope(sources.identifier_table().find(build.function.name));
+            const auto separator = scope.rfind("::");
+            scope = separator == std::string::npos ? "" : scope.substr(0, separator + 2);
+            std::optional<usize> selected;
+            for (;;) {
+                const auto candidate = scope + std::string(spelling);
+                for (usize index = 0; index < context.abstract_spaces.size(); ++index) {
+                    const auto& space = context.abstract_spaces[index];
+                    if (sources.identifier_table().find(space.name) == candidate &&
+                        frontend::declaration_visible_at(sources, space.span, space.exported, expression.span, true)) {
+                        selected = index;
+                        break;
+                    }
+                }
+                if (selected || scope.empty()) break;
+                scope.resize(scope.size() - 2);
+                const auto parent = scope.rfind("::");
+                scope.resize(parent == std::string::npos ? 0 : parent + 2);
+            }
+            if (selected) {
+                if (!build.function.abstract_contract)
+                    return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
+                        "abstract memory is not addressable runtime storage"});
+                const bool addition = binary.operation == K::punc_plusequal;
+                frontend::ast::Expression::ID address_expression = binary.right;
+                frontend::ast::Expression::ID extent_expression{};
+                if (addition) {
+                    if (binary.right.kind != context.expressions.kind<frontend::ast::expr::InitializerList>())
+                        return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
+                            "abstract memory addition requires { pointer, size }"});
+                    const auto& elements = context.expressions.get<frontend::ast::expr::InitializerList>(binary.right).elements;
+                    if (elements.size() != 2)
+                        return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
+                            "abstract memory addition requires { pointer, size }"});
+                    address_expression = elements[0]; extent_expression = elements[1];
+                }
+                auto address = lower_expression(build,address_expression);
+                if (!address) return address;
+                if (!*address || build.value_types.at(*address).pointer_depth != 1 ||
+                    build.value_types.at(*address).reference_access)
+                    return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
+                        "abstract memory operation requires a pointer value"});
+                Function::Instruction effect{};
+                effect.kind = addition ? Function::Instruction::Kind::AbstractMemoryAdd : Function::Instruction::Kind::AbstractMemoryRemove;
+                effect.type = builtin_type(K::kw_void);
+                effect.field_index = *selected;
+                effect.span = expression.span;
+                effect.arguments.push_back(*address);
+                if (addition) {
+                    const auto length_type = builtin_type(K::kw_usize);
+                    auto extent = lower_expression(build,extent_expression,length_type);
+                    if (!extent) return extent;
+                    if (!*extent || build.value_types.at(*extent) != length_type)
+                        return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
+                            "abstract memory extent requires usize"});
+                    effect.arguments.push_back(*extent);
+                }
+                append_instruction(build,std::move(effect));
+                return Value::ID{};
+            }
+        }
+    }
     if (binary.operation == frontend::Token::Kind::punc_question) {
         auto condition = lower_expression(build, binary.left, builtin_type(frontend::Token::Kind::kw_bool));
         if (!condition) return condition;

@@ -23,6 +23,7 @@ class descent {
     bool half{};
     bool allow_associated_block{true};
     bool in_template_default{};
+    bool in_abstract_contract{};
     // Only local syntax ambiguities (type/expression and template/call)
     // speculate. A failed lookahead rolls back every allocation it made.
     struct checkpoint {
@@ -537,8 +538,11 @@ class descent {
     ID assignment() {
         nesting guard(*this);
         auto first = primary();
-        if (is(peek(), {K::punc_equal, K::punc_plusequal, K::punc_minusequal, K::punc_starequal, K::punc_slashequal, K::punc_percentequal, K::punc_ampersandequal, K::punc_pipeequal, K::punc_caretequal, K::punc_lchevron_lchevron_equal, K::punc_rchevron_rchevron_equal}))
-            return make(L::binary_expression, {first, take(peek()), assignment()});
+        if (is(peek(), {K::punc_equal, K::punc_plusequal, K::punc_minusequal, K::punc_starequal, K::punc_slashequal, K::punc_percentequal, K::punc_ampersandequal, K::punc_pipeequal, K::punc_caretequal, K::punc_lchevron_lchevron_equal, K::punc_rchevron_rchevron_equal})) {
+            const bool brace_operand = in_abstract_contract && peek() == K::punc_plusequal && ahead() == K::punc_lbrace;
+            auto operation = take(peek());
+            return make(L::binary_expression, {first, operation, brace_operand ? initializer_list_argument() : assignment()});
+        }
         auto condition = binary(9, first);
         if (peek() == K::punc_question) {
             auto question = take(K::punc_question);
@@ -708,7 +712,11 @@ class descent {
             returned.push_back(result_tail());
         }
         parts.push_back(make(foreign ? L::foreign_return_type : L::return_type, returned));
-        parts.push_back(abstract_contract ? block() : peek() == K::punc_lbrace ? block() : take(K::punc_semicolon));
+        if (abstract_contract) {
+            struct Restore { bool& flag; bool prior; ~Restore() { flag = prior; } } restore{in_abstract_contract, in_abstract_contract};
+            in_abstract_contract = true;
+            parts.push_back(block());
+        } else parts.push_back(peek() == K::punc_lbrace ? block() : take(K::punc_semicolon));
         return make(L::foreign_function, parts);
     }
     ID qualified_constant() {

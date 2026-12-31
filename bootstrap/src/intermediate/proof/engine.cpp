@@ -2070,6 +2070,17 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     Value observed;
                     observed.type=fn.return_type;
                     observed.range=numeric_type_range(fn.return_type);
+                    if (fn.return_type.pointer_depth) {
+                        const auto id=state.fresh();
+                        Region region;
+                        region.kind=RegionKind::External;
+                        region.owner_frame=frame.id;
+                        region.requires_explicit_backing=true;
+                        // Observing a native address is not proof of backing
+                        // storage, and creates no constructed object.
+                        state.regions.emplace(id,std::move(region));
+                        observed.address={AddressKind::Region,id,{0,0}};
+                    }
                     observed=state.remember(std::move(observed));
                     frame.abstract_observation=observed;
                     assign(frame,ins.result,std::move(observed));

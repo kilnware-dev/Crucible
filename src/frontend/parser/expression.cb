@@ -355,6 +355,20 @@ namespace frontend {
         return state.unexpected();
     }
 
+    fn parse_initializer(mut syntax_parser& state, usize depth) -> node_result {
+        syntax_node_id id = @state.start(syntax_kind::brace_initializer, state.cursor, 0, false) ?? syntax_node_id;
+        @state.expect(token_kind::punc_lbrace) ?? void;
+        while (state.peek() != token_kind::punc_rbrace) {
+            syntax_node_id item = parse_expression(@state, depth + 1) ?? syntax_node_id;
+            @state.adopt(id, item);
+            if (state.peek() != token_kind::punc_comma) { break; }
+            @state.advance();
+        }
+        @state.expect(token_kind::punc_rbrace) ?? void;
+        @state.complete(id);
+        return $id;
+    }
+
     fn parse_assignment(
         mut syntax_parser& state,
         syntax_node_id first,
@@ -362,8 +376,12 @@ namespace frontend {
     ) -> node_result {
         syntax_node_id assignment = @state.start(syntax_kind::binary, state.begin_of(first), state.cursor + 1, false) ?? syntax_node_id;
         @state.adopt(assignment, first);
+        bool brace_operand = state.abstract_context && state.peek() == token_kind::punc_plusequal
+            && state.at(state.cursor + 1) == token_kind::punc_lbrace;
         @state.advance();
-        syntax_node_id right = parse_expression(@state, depth + 1) ?? syntax_node_id;
+        syntax_node_id right;
+        if (brace_operand) { right = parse_initializer(@state, depth + 1) ?? syntax_node_id; }
+        else { right = parse_expression(@state, depth + 1) ?? syntax_node_id; }
         @state.adopt(assignment, right);
         @state.complete(assignment);
         return $assignment;

@@ -54,6 +54,8 @@ void Engine::lifetime_transition(State& state, Frame& frame, const Function::Lif
         fail(event.span,"changing the lifetime of an inferred typed input element requires verified backing storage");
     thread_access(state,id,true,event.span,true);
     auto& region = state.regions.at(id);
+    if (event.begin && region.kind==RegionKind::External && region.requires_explicit_backing)
+        fail(event.span,"placement requires explicitly established backing storage for a modeled native result");
     const auto* event_class=program.find(event.type.class_type);
     const bool tagged_sum=event_class && !event.type.pointer_depth && !event.type.reference_access &&
         event_class->result_type && !event_class->failure_transport;

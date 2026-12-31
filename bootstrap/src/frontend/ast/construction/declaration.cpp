@@ -232,8 +232,18 @@ for (;;) {
             scope.inside_namespace, scope.inside_module, 0, exported_declaration, abi});
         continue;
     }
-    if (declaration_rule == syntax_kind::abstract_class || declaration_rule == syntax_kind::abstract_global)
-        return unsupported(declaration_node, "abstract state declarations require the abstract-state verifier");
+    if (declaration_rule == syntax_kind::abstract_global) {
+        if (!abi.empty() || thread_local_storage)
+            return unsupported(declaration_node, "abstract memory spaces cannot declare runtime linkage or thread storage");
+        const auto parts = tree.children(declaration_node);
+        const auto symbol = tokens[tree.position(parts.at(2).begin()).token_index].text;
+        const auto name = qualify_symbol(symbol, namespace_prefix);
+        mark_child(parts.at(2), SK::variable, true);
+        context.abstract_spaces.push_back({name, span_of(declaration_node), exported_declaration});
+        continue;
+    }
+    if (declaration_rule == syntax_kind::abstract_class)
+        return unsupported(declaration_node, "abstract class declarations require the abstract-state verifier");
     if (declaration_rule == syntax_kind::expression_statement) continue;
     if (declaration_rule == syntax_kind::namespace_declaration ||
         declaration_rule == syntax_kind::module_declaration) {
