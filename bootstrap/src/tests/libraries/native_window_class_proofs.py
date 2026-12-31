@@ -218,7 +218,7 @@ for name, producer, expected in (
         (root / 'producer.cb').write_text('module producer { include "globals.cb"; import "globals.cb"; }', encoding='utf-8')
         (root / 'globals.cb').write_text(producer, encoding='utf-8')
         (root / 'app.cb').write_text(queue_global_main, encoding='utf-8')
-        result = subprocess.run([compiler, '--batch', 'check', 'cinnabar.yaml', 'app'], cwd=root,
+        result = subprocess.run([compiler, '--batch', 'build', 'cinnabar.yaml', 'app'], cwd=root,
                                 capture_output=True, text=True, timeout=60)
         output = result.stdout + result.stderr
         print(name, 'exit', result.returncode, flush=True)
