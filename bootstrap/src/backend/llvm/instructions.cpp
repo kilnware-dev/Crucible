@@ -200,7 +200,7 @@ core::Result<llvm::Value*> llvm_lowerer::lower_instruction(const intermediate::F
         auto* initializer = llvm::ConstantDataArray::getString(context, *value, true);
         auto* global = reuse_literal(instruction, initializer, false);
         if (!global) {
-            global = builder.CreateGlobalString(value, "string", 0, &module);
+            global = builder.CreateGlobalString(*value, "string", 0, &module);
             if (replaying) literal_changes.insert(global);
         }
         remember_literal(instruction, global, false);
