@@ -32,6 +32,12 @@ namespace std::desktop {
         return current;
     }
 
+    // Includes locally owned states before their window object publishes
+    // its live count. A synchronous callback may reenter desktop shutdown.
+    export fn desktop_registry_busy() -> bool {
+        return pending_state != nullptr || registered_states != nullptr;
+    }
+
     export fn begin_creation(mut window_state& expected) -> bool {
         if (pending_state != nullptr || expected.registered_window != nullptr || expected.registry_next != nullptr) {
             return false;
@@ -44,6 +50,10 @@ namespace std::desktop {
     // have returned. Retiring a different identity is an invariant failure.
     export fn retire_window_state(mut window_state& expected) -> bool {
         if (expected.callbacks_active() || expected.registered_window == nullptr) { return false; }
+        // A depth of zero is not destruction authority. If the HWND still
+        // exists (including a recycled handle), retain the owner and fail
+        // closed rather than removing its association.
+        if (win32::IsWindow(expected.registered_window) != win32::BOOL::FALSE) { return false; }
         mut window_state* previous = nullptr;
         mut window_state* current = registered_states;
         while (current != nullptr) {
@@ -67,8 +77,7 @@ namespace std::desktop {
             // A failed native creation normally destroys its temporary HWND.
             // Do not release our owner if the candidate is actually still live.
             if (expected.registered_window != nullptr) {
-                if (win32::IsWindow(expected.registered_window) != win32::BOOL::FALSE ||
-                    !retire_window_state(@expected)) { clib::abort(); }
+                if (!retire_window_state(@expected)) { clib::abort(); }
             }
             return;
         }

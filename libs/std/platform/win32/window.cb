@@ -103,7 +103,7 @@ namespace std::desktop {
     export fn shutdown() -> void | shutdown_failed {
         if (thread_id() == 0) { return; }
         if (!on_desktop_thread()) { return shutdown_failed(error_access_denied); }
-        if (live_windows != 0) { return shutdown_failed(error_busy); }
+        if (live_windows != 0 || desktop_registry_busy()) { return shutdown_failed(error_busy); }
         if (win32::UnregisterClassW(class_identifier(), instance) == win32::BOOL::FALSE) {
             return shutdown_failed((u32)win32::GetLastError());
         }
@@ -243,6 +243,13 @@ namespace std::desktop {
                 if (state_for(created) != allocated || win32::DestroyWindow(created) == win32::BOOL::FALSE ||
                     !retire_window_state(@*allocated)) { clib::abort(); }
                 raise creation_failed(code);
+            }
+            // Native creation/resize/show can reenter another constructor.
+            // Check the count once more before this instance is published.
+            if (live_windows == u32::max) {
+                if (state_for(created) != allocated || win32::DestroyWindow(created) == win32::BOOL::FALSE ||
+                    !retire_window_state(@*allocated)) { clib::abort(); }
+                raise overflow();
             }
             this.handle = created;
             @this.state.reset(@owned.release());
