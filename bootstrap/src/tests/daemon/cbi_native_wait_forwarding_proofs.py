@@ -1,8 +1,8 @@
-"""Producer-verified direct native-wait CBI forwarding on the same PC process.
+"""Producer-verified direct native-wait CBI forwarding, same-process proof.
 
-Builds only two tiny static archives so producer evidence binds exact bytes.
-Never links or executes a native application. Concrete caller proofs still
-check the original native abstract wait and its incoming handle requirement.
+Builds one tiny standalone archive and one executable (never runs the
+executable). Uses actual Win32 kernel entry names, not synthetic unresolved
+symbols or a competing explicit native archive.
 """
 from pathlib import Path
 import json
@@ -33,25 +33,25 @@ targets:
     type: static
     entry: bridge.cb
   app:
-    type: static
+    type: executable
     entry: main.cb
 """
 api = r'''extern "intrinsic" {
     fn abstract_require_handle_use(mut void* handle, bool allow_borrowed);
     fn abstract_wait_handle(mut void* handle);
 }
-export extern "system" abstract fn native_wait(mut void* handle, u32 milliseconds) -> u32 {
+export extern "system" abstract fn WaitForSingleObject(mut void* handle, u32 milliseconds) -> u32 {
     abstract_require_handle_use(handle, true);
-    u32 result = native_wait(handle, milliseconds);
+    u32 result = WaitForSingleObject(handle, milliseconds);
     if (result != 0) { return result; }
     abstract_wait_handle(handle);
     return result;
 }
 export fn forward_wait(mut void* handle, u32 milliseconds) -> u32 {
-    return native_wait(handle, milliseconds);
+    return WaitForSingleObject(handle, milliseconds);
 }
 export fn forward_literal(mut void* handle) -> u32 {
-    return native_wait(handle, 0);
+    return WaitForSingleObject(handle, 0);
 }
 '''
 consumer = r'''include <bridge>;
@@ -63,51 +63,60 @@ extern "intrinsic" {
 }
 #[ "state": { "operation": "terminate" } ]
 extern "C" fn abort();
-extern "C" abstract fn fixture_acquire() -> mut void* {
-    mut void* handle = fixture_acquire();
+extern "system" abstract fn CreateEventW(mut void* security, i32 manual_reset, i32 initial_state, wchar* name) -> mut void* {
+    if (security != nullptr || manual_reset != 1 || initial_state != 1 || name != nullptr) {
+        raise "only unnamed signaled manual-reset events are modeled here";
+    }
+    mut void* handle = CreateEventW(security, manual_reset, initial_state, name);
     if (handle == nullptr) { return handle; }
     abstract_acquire_handle(handle);
     return handle;
 }
-extern "C" abstract fn fixture_close(mut void* handle) -> u32 {
+extern "system" abstract fn CloseHandle(mut void* handle) -> i32 {
     abstract_require_handle_use(handle, false);
-    u32 status = fixture_close(handle);
-    if (status != 0) { return status; }
+    i32 status = CloseHandle(handle);
+    if (status == 0) { return status; }
     abstract_release_handle(handle);
     return status;
 }
 '''
 valid = consumer + r'''
-export fn outer_wait(mut void* input) -> u32 { return forward_literal(input); }
-export fn check_concrete() {
-    mut void* handle = fixture_acquire();
-    if (handle == nullptr) { return; }
+fn outer_wait(mut void* input) -> u32 { return forward_literal(input); }
+fn main(i32 argc, char** argv) -> i32 {
+    mut void* handle = CreateEventW(nullptr, 1, 1, nullptr);
+    if (handle == nullptr) { return 0; }
     if (forward_wait(handle, 0) != 0) { abort(); }
-    if (fixture_close(handle) != 0) { abort(); }
+    if (outer_wait(handle) != 0) { abort(); }
+    if (CloseHandle(handle) == 0) { abort(); }
+    return 0;
 }
 '''
 invalid = consumer + r'''
-export fn invalid_handle() {
+fn main(i32 argc, char** argv) -> i32 {
     i32 value = 7;
     discard forward_wait((mut void*)&value, 0);
+    return 0;
 }
 '''
 multi = api + r'''
 export fn two_native_waits(mut void* handle) -> u32 {
-    discard native_wait(handle, 0);
-    return native_wait(handle, 0);
+    discard WaitForSingleObject(handle, 0);
+    return WaitForSingleObject(handle, 0);
 }
 '''
 unsupported = consumer + r'''
-export fn unsupported_multi_operation(mut void* input) -> u32 {
-    return two_native_waits(input);
+fn main(i32 argc, char** argv) -> i32 {
+    mut void* handle = CreateEventW(nullptr, 1, 1, nullptr);
+    if (handle == nullptr) { return 0; }
+    discard two_native_waits(handle);
+    if (CloseHandle(handle) == 0) { abort(); }
+    return 0;
 }
 '''
 
 def write(root, source, bridge_api=api, settings=manifest):
     (root/"cinnabar.yaml").write_text(settings, encoding="utf-8")
-    (root/"main.cb").write_text('module app { include "consumer.cb"; import "consumer.cb"; }', encoding="utf-8")
-    (root/"consumer.cb").write_text(source, encoding="utf-8")
+    (root/"main.cb").write_text(source, encoding="utf-8")
     if bridge_api is not None:
         (root/"bridge.cb").write_text('module bridge { include "api.cb"; import "api.cb"; }', encoding="utf-8")
         (root/"api.cb").write_text(bridge_api, encoding="utf-8")
@@ -125,7 +134,7 @@ with tempfile.TemporaryDirectory(prefix="cbi-native-wait-") as directory:
     built = run(positive, "build", "app")
     assert built.returncode == 0, output(built)
     assert (positive/".build/checked/bridge.cbi").exists()
-    print("producer-bound concrete and symbolic capability replay PASS", flush=True)
+    print("producer-bound concrete capability replay through direct and local forwarding PASS", flush=True)
 
     negative = root/"negative"; negative.mkdir(); write(negative, invalid)
     checked = run(negative, "build", "app")
@@ -137,8 +146,6 @@ with tempfile.TemporaryDirectory(prefix="cbi-native-wait-") as directory:
     assert checked.returncode != 0 and "CAT1010" in output(checked) and "foreign call has no trusted state-transition contract" in output(checked), output(checked)
     print("multi-operation wrapper not published as one forwarding operation PASS", flush=True)
 
-    # A descriptor and its archive in another compiler process do not
-    # constitute producer-specific verified effect evidence.
     prebuilt = root/"prebuilt"; prebuilt.mkdir()
     external_path = json.dumps((positive/".build/checked").as_posix())
     settings = manifest.replace('  bridge:\n    type: static\n    entry: bridge.cb\n', '').replace(
