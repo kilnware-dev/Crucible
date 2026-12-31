@@ -580,7 +580,7 @@ std::optional<ScalarContract> Engine::infer_scalar_contract(const Function& fn,c
     if (!fn.exported || fn.external || fn.inline_imported || fn.meta_inline || fn.native_extern || fn.c_variadic || !fn.function_abi.empty() ||
         !value_type(fn.return_type) || fn.parameters.size()>16 || outcomes.empty() || outcomes.size()>128 || !fn.lifetime_transitions.empty()) return {};
     for (const auto& parameter:fn.parameters) if (!value_type(parameter.type)) return {};
-    for (const auto& event:fn.lifetime_ends) if (event.kind!=Function::LifetimeEnd::Kind::Scope && event.kind!=Function::LifetimeEnd::Kind::ConditionalScope) return {};
+    for (const auto& event:fn.lifetime_ends) if (event.relocation_destination || (event.kind!=Function::LifetimeEnd::Kind::Scope && event.kind!=Function::LifetimeEnd::Kind::ConditionalScope)) return {};
     for (const auto& block:fn.blocks) for (const auto& ins:block.instructions) {
         switch (ins.kind) {
         case I::Kind::Integer:case I::Kind::Boolean:case I::Kind::Parameter:case I::Kind::ZeroInitialize:
@@ -683,7 +683,7 @@ bool Engine::byte_wrapper(const Function& fn) const {
         type.remove_pointers();return builtin(type)==K::kw_void;
     };
     for (const auto& parameter:fn.parameters) if (!argument_type(parameter.type)) return false;
-    for (const auto& event:fn.lifetime_ends) if (event.kind!=Function::LifetimeEnd::Kind::Scope && event.kind!=Function::LifetimeEnd::Kind::ConditionalScope) return false;
+    for (const auto& event:fn.lifetime_ends) if (event.relocation_destination || (event.kind!=Function::LifetimeEnd::Kind::Scope && event.kind!=Function::LifetimeEnd::Kind::ConditionalScope)) return false;
     std::set<usize> locals;
     for (const auto& block:fn.blocks) for (const auto& ins:block.instructions)
         if (ins.kind==I::Kind::Allocate) {
@@ -812,7 +812,7 @@ const Engine::ByteReplayPlan* Engine::byte_replay_plan(const Function& fn) {
         };
         for (usize at=0;at<=block.instructions.size();++at) {
             for (const auto& event:fn.lifetime_ends) if (event.block==block.id && event.before_instruction==at) {
-                if (!event.address || event.member_index ||
+                if (event.relocation_destination || !event.address || event.member_index ||
                     (event.kind!=Function::LifetimeEnd::Kind::Scope && event.kind!=Function::LifetimeEnd::Kind::ConditionalScope)) return {};
                 const auto local=scratch.locals.find(event.address.index());
                 if (local==scratch.locals.end() || !local->second.live) return {};
@@ -1845,7 +1845,7 @@ bool Engine::closed_scalar_function(const Function& fn) {
             if (ins.boolean || !ins.result || !integer(ins.operand_type) || ins.type.pointer_depth!=1) return reject();
             locals.insert(ins.result.index());
         }
-        for (const auto& event:current.lifetime_ends) if (!event.address || !locals.contains(event.address.index()) ||
+        for (const auto& event:current.lifetime_ends) if (event.relocation_destination || !event.address || !locals.contains(event.address.index()) ||
             (event.kind!=Function::LifetimeEnd::Kind::Scope && event.kind!=Function::LifetimeEnd::Kind::ConditionalScope)) return reject();
         for (const auto& block:current.blocks) {
             if (block.terminator.kind==Term::Kind::Terminate) return reject();
@@ -2266,7 +2266,7 @@ bool Engine::native_wait_forwarding_target(const Function& fn) const {
         default: return false;
         }
     }
-    for (const auto& event:fn.lifetime_ends) if (!event.address || !slots.contains(event.address.index()) ||
+    for (const auto& event:fn.lifetime_ends) if (event.relocation_destination || !event.address || !slots.contains(event.address.index()) ||
         event.member_index || (event.kind!=Function::LifetimeEnd::Kind::Scope && event.kind!=Function::LifetimeEnd::Kind::ConditionalScope)) return false;
     return observations==1 && requirements==1 && waits==1;
 }
@@ -2286,7 +2286,7 @@ const Engine::LinearSummary* Engine::linear_summary(const Function& fn,bool nati
         if (!scalar(parameter.type) || parameter.type.reference_access==3) return nullptr;
     const auto& block=fn.blocks.front();
     if (block.terminator.kind!=Term::Kind::Return || block.instructions.size()>256) return nullptr;
-    for (const auto& event:fn.lifetime_ends) if (event.block!=block.id || !event.address ||
+    for (const auto& event:fn.lifetime_ends) if (event.relocation_destination || event.block!=block.id || !event.address ||
         event.before_instruction>block.instructions.size() || event.member_index ||
         (event.kind!=Function::LifetimeEnd::Kind::Scope && event.kind!=Function::LifetimeEnd::Kind::ConditionalScope)) return nullptr;
     struct Local { Type type; bool live{true}; intermediate::Value::ID value; };
@@ -2842,7 +2842,7 @@ bool Engine::summarize_readonly_retry_loop(const Function& fn,State& state,Frame
         for (const auto& block:helper.blocks) for (const auto& ins:block.instructions)
             if (ins.kind==I::Kind::Allocate) locals.insert(ins.result.index());
         for (const auto& event:helper.lifetime_ends)
-            if (!event.address || !locals.contains(event.address.index()) || event.member_index ||
+            if (event.relocation_destination || !event.address || !locals.contains(event.address.index()) || event.member_index ||
                 (event.kind!=Function::LifetimeEnd::Kind::Scope && event.kind!=Function::LifetimeEnd::Kind::ConditionalScope))
                 return {};
         unsigned effects=0,observations=0,markers=0;
@@ -2912,7 +2912,7 @@ bool Engine::summarize_readonly_retry_loop(const Function& fn,State& state,Frame
             if (body_value(event.address) || body_value(event.relocation_destination)) return false;
             continue;
         }
-        if (!event.address || !temporaries.contains(event.address.index()) || event.member_index ||
+        if (event.relocation_destination || !event.address || !temporaries.contains(event.address.index()) || event.member_index ||
             (event.kind!=Function::LifetimeEnd::Kind::Scope && event.kind!=Function::LifetimeEnd::Kind::ConditionalScope))
             return false;
     }
@@ -3302,7 +3302,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
             if (normal_exit_blocks.contains(event.block.index()) && (refers_to_body(event.address) || refers_to_body(event.relocation_destination))) return false;
             continue;
         }
-        if (event.block==header || !event.address || !temporaries.contains(event.address.index()) ||
+        if (event.relocation_destination || event.block==header || !event.address || !temporaries.contains(event.address.index()) ||
             (event.kind!=Function::LifetimeEnd::Kind::Scope && event.kind!=Function::LifetimeEnd::Kind::ConditionalScope))
             return false;
     }
@@ -3631,7 +3631,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                 if (ins.boolean || !ins.result || !integer(ins.operand_type) || ins.type.pointer_depth!=1) return false;
                 locals.insert(ins.result.index());
             }
-        for (const auto& event:callee.lifetime_ends) if (!event.address || !locals.contains(event.address.index()) ||
+        for (const auto& event:callee.lifetime_ends) if (event.relocation_destination || !event.address || !locals.contains(event.address.index()) ||
             event.member_index || (event.kind!=Function::LifetimeEnd::Kind::Scope &&
             event.kind!=Function::LifetimeEnd::Kind::ConditionalScope)) return false;
         bool observed=false,claimed=false;
@@ -3706,7 +3706,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                     locals.insert(ins.result.index());
                 }
             for (const auto& event:current.lifetime_ends)
-                if (!event.address || !locals.contains(event.address.index()) || event.member_index ||
+                if (event.relocation_destination || !event.address || !locals.contains(event.address.index()) || event.member_index ||
                     (event.kind!=Function::LifetimeEnd::Kind::Scope && event.kind!=Function::LifetimeEnd::Kind::ConditionalScope)) return reject();
             for (const auto& block:current.blocks) {
                 if (block.terminator.kind!=Term::Kind::Return && block.terminator.kind!=Term::Kind::Branch &&

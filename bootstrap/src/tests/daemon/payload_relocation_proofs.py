@@ -139,11 +139,39 @@ custom_nested=nested_owner.replace('    stateless_policy empty;', '''    statele
     fn policy() {}
     fn policy(policy$ source) { this.code = source.code + 1; abandon $source; }''')
 
+stale_same_address='''include <clib>;
+import <clib>;
+class stateless_policy {}
+class item {
+    i32* pointer;
+    stateless_policy policy;
+    fn item(i32* p) : this.pointer = p {}
+}
+fn choose(i32* pointer) -> item | bool { return item(pointer); }
+fn main(i32 argc, char** argv) -> i32 {
+    mut i32* backing=(mut i32*)clib::malloc(4);
+    if (backing==nullptr) { return 0; }
+    new i32(7) @ (backing);
+    i32* stale=&*backing;
+    discard $*backing;
+    new i32(9) @ (backing);
+    item moved=choose(stale) ?? {
+        case item value: yield $value;
+        case bool: discard $*backing; clib::free(backing); return 0;
+    };
+    discard *moved.pointer;
+    discard $*backing;
+    clib::free(backing);
+    return 0;
+}
+'''
+
 cases=[('active_class_payload_cleanup',destroyed,None),('default_active_class_payload_cleanup',default_destroyed,None),
        ('expired_class_payload_field',expired_field,'invalidated lifetime'),('ordinary_record_payload',ordinary,None),('raised_owned_payload',raised,None),
        ('ordinary_scalar_payload',scalar,None),('stale_payload_alias',stale,'invalidated lifetime'),
        ('nested_generated_owned_payload',nested_owner,None),('stale_nested_payload_alias',stale_nested,'invalidated lifetime'),
-       ('nested_custom_move_not_generated',custom_nested,'CAT1010')]
+       ('nested_custom_move_not_generated',custom_nested,'CAT1010'),
+       ('nested_move_does_not_revive_same_address',stale_same_address,'invalidated lifetime')]
 for name,source,diagnostic in cases:
     with tempfile.TemporaryDirectory(prefix='payload-relocation-'+name) as tmp:
         path=pathlib.Path(tmp);config=path/'cinnabar.yaml'
