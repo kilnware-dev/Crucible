@@ -115,6 +115,18 @@ class Engine {
     usize linear_summary_builds{}, linear_summary_uses{}, linear_summary_elided{};
     usize callback_summary_builds{},callback_summary_uses{},callback_summary_elided{};
     usize thread_summary_builds{},thread_summary_uses{},thread_summary_elided{};
+    // A bounded source-only control-flow plan for ordinary void byte
+    // forwarding wrappers. Local scalar temporaries are forwarded, but the
+    // exact source branch and actual native representation transition run
+    // against every caller's present state. No inferred CBI is substituted.
+    struct ByteReplayBlock {
+        std::vector<LinearAction> actions;
+        const Function::BasicBlock::Terminator* term{};
+        usize target{},alternate{},elided{};
+    };
+    struct ByteReplayPlan { std::vector<ByteReplayBlock> blocks; };
+    std::map<usize,std::optional<ByteReplayPlan>> byte_replay_plans;
+    usize byte_replay_builds{},byte_replay_uses{},byte_replay_elided{};
 
 public:
     Engine(const Program& p, const frontend::SourceFileTable& s,
@@ -207,6 +219,8 @@ private:
     std::optional<std::vector<Outcome>> reuse_scalar_summary(const Function&,State&,const std::vector<Value>&,SourceSpan);
     bool native_wait_forwarding_target(const Function&) const;
     const LinearSummary* linear_summary(const Function&,bool native_callback=false,bool wait_forwarding=false);
+    const ByteReplayPlan* byte_replay_plan(const Function&);
+    std::vector<Outcome> apply_byte_replay(const Function&,const ByteReplayPlan&,State,const std::vector<Value>&,Id,SourceSpan);
     std::optional<ThreadContract> infer_thread_contract(const Function&,bool wait_forwarding=false);
     std::vector<Outcome> imported_thread_call(const Function&,const ThreadContract&,State,const std::vector<Value>&,Id,SourceSpan);
     std::vector<Outcome> apply_linear_summary(const Function&,const LinearSummary&,State,const std::vector<Value>&,SourceSpan,bool native_callback,Id caller_frame);

@@ -36,7 +36,7 @@ struct ExecutionProfile {
     bool active{};
     struct CallStats {
         std::string_view name;
-        usize invocations{}, external_invocations{}, dispatches{}, scalar_summary_returns{}, linear_summary_calls{};
+        usize invocations{}, external_invocations{}, dispatches{}, scalar_summary_returns{}, linear_summary_calls{},byte_plan_calls{};
         usize inclusive_budgets{}, self_budgets{};
         Clock::duration inclusive{},self{};
         bool reported{};
@@ -166,9 +166,9 @@ struct ExecutionProfile {
                 stats.reported=true;
                 const auto inclusive=std::chrono::duration_cast<std::chrono::microseconds>(stats.inclusive).count();
                 const auto self=std::chrono::duration_cast<std::chrono::microseconds>(stats.self).count();
-                std::fprintf(stderr,"PROOF_PROFILE callee session=%llu root=%zu callee=%zu name=%.*s invoke=%zu external=%zu dispatch=%zu scalar_summary_returns=%zu linear_summary_calls=%zu inclusive_us=%lld self_us=%lld inclusive_budgets=%zu self_budgets=%zu\n",
+                std::fprintf(stderr,"PROOF_PROFILE callee session=%llu root=%zu callee=%zu name=%.*s invoke=%zu external=%zu dispatch=%zu scalar_summary_returns=%zu linear_summary_calls=%zu byte_plan_calls=%zu inclusive_us=%lld self_us=%lld inclusive_budgets=%zu self_budgets=%zu\n",
                     session,root,index+1,static_cast<int>(stats.name.size()),stats.name.empty()?"":stats.name.data(),
-                    stats.invocations,stats.external_invocations,stats.dispatches,stats.scalar_summary_returns,stats.linear_summary_calls,
+                    stats.invocations,stats.external_invocations,stats.dispatches,stats.scalar_summary_returns,stats.linear_summary_calls,stats.byte_plan_calls,
                     static_cast<long long>(inclusive),static_cast<long long>(self),stats.inclusive_budgets,stats.self_budgets);
             }
         };
@@ -702,6 +702,237 @@ bool Engine::byte_wrapper(const Function& fn) const {
         }
     }
     return calls==1;
+}
+
+// Extract at most two paths of an actual source byte wrapper. This uses the
+// existing closed byte-wrapper classifier, but deliberately does *not* apply
+// its serialized CBI contract locally: doing so could drop native borrow,
+// alias/interference, and return correlations. The executable plan retains
+// source instructions and the real native callee. Only proved nonescaping
+// scalar scratch slots are eliminated, separately on each static path.
+const Engine::ByteReplayPlan* Engine::byte_replay_plan(const Function& fn) {
+    if (!static_contracts || !fn.id || program.find(fn.id)!=&fn || !fn.exported ||
+        fn.external || fn.abstract_contract || fn.program_lifetime_helper || fn.id==test_entry ||
+        fn.return_type.pointer_depth || fn.return_type.reference_access || builtin(fn.return_type)!=K::kw_void ||
+        fn.blocks.empty() || fn.blocks.size()>8) return nullptr;
+    if (auto found=byte_replay_plans.find(fn.id.index());found!=byte_replay_plans.end())
+        return found->second?&*found->second:nullptr;
+    auto [slot,inserted]=byte_replay_plans.emplace(fn.id.index(),std::nullopt);
+    if (!byte_wrapper(fn)) return nullptr;
+    usize branches=0,instructions=fn.lifetime_ends.size();
+    for (const auto& block:fn.blocks) {
+        branches+=block.terminator.kind==Term::Kind::ConditionalBranch;
+        instructions+=block.instructions.size();
+    }
+    if (branches>1 || instructions>256) return nullptr;
+    struct Local { Type type; bool live{true}; intermediate::Value::ID value; };
+    struct Scratch { std::map<usize,Local> locals; std::map<usize,Type> values; };
+    ByteReplayPlan plan;
+    std::set<usize> visiting;
+    const auto compile=[&](auto&& self,Function::BasicBlock::ID id,Scratch scratch)->std::optional<usize> {
+        if (!id || id.index()>=fn.blocks.size() || plan.blocks.size()>=16 ||
+            !visiting.insert(id.index()).second) return {};
+        struct Pop { std::set<usize>& ids;usize id;~Pop(){ids.erase(id);} } pop{visiting,id.index()};
+        const auto& block=fn.blocks[id.index()];
+        const auto index=plan.blocks.size();
+        plan.blocks.emplace_back();
+        ByteReplayBlock compiled;
+        compiled.term=&block.terminator;
+        const auto available=[&](intermediate::Value::ID value){return value && scratch.values.contains(value.index());};
+        const auto define=[&](const I& ins) {
+            return ins.result && !scratch.locals.contains(ins.result.index()) &&
+                scratch.values.emplace(ins.result.index(),ins.type).second;
+        };
+        for (usize at=0;at<=block.instructions.size();++at) {
+            for (const auto& event:fn.lifetime_ends) if (event.block==block.id && event.before_instruction==at) {
+                if (!event.address || event.member_index ||
+                    (event.kind!=Function::LifetimeEnd::Kind::Scope && event.kind!=Function::LifetimeEnd::Kind::ConditionalScope)) return {};
+                const auto local=scratch.locals.find(event.address.index());
+                if (local==scratch.locals.end() || !local->second.live) return {};
+                local->second.live=false;++compiled.elided;
+            }
+            if (at==block.instructions.size()) break;
+            const auto& ins=block.instructions[at];
+            if (ins.kind==I::Kind::Allocate) {
+                auto element=ins.type;
+                if (!element.pointer_depth) return {};
+                element.remove_pointers();
+                if (!ins.result || ins.boolean || !scalar(ins.operand_type) || !size(ins.operand_type) ||
+                    !same_object_type(element,ins.operand_type) || scratch.values.contains(ins.result.index()) ||
+                    !scratch.locals.emplace(ins.result.index(),Local{ins.operand_type}).second) return {};
+                ++compiled.elided;continue;
+            }
+            if (ins.kind==I::Kind::Load || ins.kind==I::Kind::Store) {
+                if (ins.arguments.empty() || !ins.arguments.front()) return {};
+                const auto local=scratch.locals.find(ins.arguments.front().index());
+                if (local==scratch.locals.end() || !local->second.live || !same_object_type(local->second.type,ins.type)) return {};
+                auto& cell=local->second;
+                if (ins.kind==I::Kind::Store) {
+                    if (ins.result || ins.arguments.size()!=2 || !available(ins.arguments[1]) ||
+                        !same_object_type(scratch.values.at(ins.arguments[1].index()),ins.type)) return {};
+                    cell.value=ins.arguments[1];
+                } else {
+                    if (ins.arguments.size()!=1 || !cell.value || !define(ins)) return {};
+                    compiled.actions.push_back({&ins,cell.value});
+                }
+                ++compiled.elided;continue;
+            }
+            // No scratch address may reach the branch, native call or any
+            // other operation. Values preserve their original symbol and
+            // provenance when a compiler temporary is forwarded.
+            for (auto arg:ins.arguments) if (!available(arg)) return {};
+            switch (ins.kind) {
+            case I::Kind::Parameter:
+                if (ins.parameter_index>=fn.parameters.size() || ins.type!=fn.parameters[ins.parameter_index].type ||
+                    !ins.arguments.empty()) return {};
+                break;
+            case I::Kind::Integer:case I::Kind::Boolean:case I::Kind::ZeroInitialize:case I::Kind::NullPointer:
+            case I::Kind::Conversion:case I::Kind::Binary:
+                if (!scalar(ins.type)) return {};
+                break;
+            case I::Kind::Call: {
+                const auto* callee=program.find(ins.callee);
+                if (!callee || !callee->external || ins.arguments.size()!=callee->parameters.size() ||
+                    !same_object_type(ins.type,callee->return_type)) return {};
+                for (usize i=0;i<ins.arguments.size();++i)
+                    if (callee->parameters[i].type.reference_access ||
+                        !same_object_type(scratch.values.at(ins.arguments[i].index()),callee->parameters[i].type)) return {};
+                break;
+            }
+            default:return {};
+            }
+            // The retained representation ABI may return a discarded
+            // pointer (including void*) even though its Cinnabar wrapper
+            // returns void. Replay that call regardless; only a present
+            // result register becomes available to later source operations.
+            if (ins.kind!=I::Kind::Call || ins.result) {
+                if (!define(ins)) return {};
+            }
+            compiled.actions.push_back({&ins,{}});
+        }
+        const auto& term=block.terminator;
+        switch (term.kind) {
+        case Term::Kind::Return:
+            if (term.value) return {};
+            break;
+        case Term::Kind::Branch: {
+            auto next=self(self,term.target,std::move(scratch));
+            if (!next) return {};
+            compiled.target=*next;break;
+        }
+        case Term::Kind::ConditionalBranch: {
+            if (!available(term.condition) || builtin(scratch.values.at(term.condition.index()))!=K::kw_bool) return {};
+            auto yes=self(self,term.target,scratch);
+            auto no=self(self,term.alternate_target,std::move(scratch));
+            if (!yes || !no) return {};
+            compiled.target=*yes;compiled.alternate=*no;break;
+        }
+        default:return {};
+        }
+        plan.blocks[index]=std::move(compiled);
+        return index;
+    };
+    const auto entry=compile(compile,fn.blocks.front().id,Scratch{});
+    if (!entry || *entry!=0) return nullptr;
+    slot->second=std::move(plan);++byte_replay_builds;
+    return &*slot->second;
+}
+
+std::vector<Outcome> Engine::apply_byte_replay(const Function& fn,const ByteReplayPlan& plan,
+    State state,const std::vector<Value>& args,Id caller_frame,SourceSpan span) {
+    budget(span);
+    if (args.size()!=fn.parameters.size() || plan.blocks.empty() ||
+        std::find(call_stack.begin(),call_stack.end(),fn.id)!=call_stack.end())
+        fail(span,"byte forwarding plan requires a complete nonrecursive call");
+    contextual_calls.insert(fn.id.index());
+    call_stack.push_back(fn.id);
+    struct Pop { std::vector<Function::ID>& stack;~Pop(){stack.pop_back();} } pop{call_stack};
+    Frame frame;frame.id=state.fresh();frame.arguments=args;
+    check_call_inputs(fn,state,args,span);
+    const auto frame_id=frame.id;
+    struct Resume { State state;Frame frame;usize block{},action{};bool resumed_call{}; };
+    std::vector<std::variant<Resume,Outcome>> pending;
+    std::vector<Outcome> completed;
+    pending.emplace_back(Resume{std::move(state),std::move(frame)});
+    ++byte_replay_uses;
+    while (!pending.empty()) {
+        auto next=std::move(pending.back());pending.pop_back();
+        if (auto* leaf=std::get_if<Outcome>(&next)) {completed.push_back(std::move(*leaf));continue;}
+        auto path=std::move(std::get<Resume>(next));
+        if (path.resumed_call) ++paths;
+        for (;;) {
+            if (path.block>=plan.blocks.size()) fail(span,"byte forwarding plan lost its checked source block");
+            const auto& block=plan.blocks[path.block];
+            if (!path.action) {budget(block.term->span);byte_replay_elided+=block.elided;}
+            if (path.action<block.actions.size()) {
+                const auto& action=block.actions[path.action++];
+                const auto& ins=*action.instruction;
+                budget(ins.span);
+                if (action.forwarded) {
+                    auto value=lookup(path.frame,action.forwarded);value.type=ins.type;
+                    assign(path.frame,ins.result,std::move(value));
+                    continue;
+                }
+                if (ins.kind!=I::Kind::Call) {
+                    instruction(fn,ins,path.state,path.frame);continue;
+                }
+                const auto* callee=program.find(ins.callee);
+                if (!callee) fail(ins.span,"byte forwarding plan lost its checked native binding");
+                std::vector<Value> actual;
+                for (auto argument:ins.arguments) actual.push_back(lookup(path.frame,argument));
+                // Use the ordinary foreign/abstract call route, not a
+                // reconstructed byte effect. All capability, native borrow,
+                // interference, return and diagnostic checks remain intact.
+                guard_native_stack(ins.span);
+                auto outcomes=call(*callee,std::move(path.state),actual,frame_id,ins.span);
+                if (outcomes.empty()) break;
+                for (usize i=outcomes.size();i>1;--i) {
+                    auto& outcome=outcomes[i-1];
+                    if (outcome.terminated) pending.emplace_back(std::move(outcome));
+                    else {
+                        auto branch=path.frame;
+                        assign(branch,ins.result,std::move(outcome.result));
+                        pending.emplace_back(Resume{std::move(outcome.state),std::move(branch),path.block,path.action,true});
+                    }
+                }
+                auto& first=outcomes.front();
+                if (first.terminated) {completed.push_back(std::move(first));break;}
+                path.state=std::move(first.state);
+                assign(path.frame,ins.result,std::move(first.result));
+                continue;
+            }
+            const auto& term=*block.term;
+            if (term.kind==Term::Kind::Return) {
+                completed.push_back({std::move(path.state),{},false,term.span});break;
+            }
+            if (term.kind==Term::Kind::Branch) {path.block=block.target;path.action=0;continue;}
+            if (term.kind!=Term::Kind::ConditionalBranch) fail(term.span,"invalid byte forwarding terminator");
+            auto condition=lookup(path.frame,term.condition);
+            if (const auto known=path.state.interval(condition);known.exact()) {
+                path.block=known.low!=0?block.target:block.alternate;path.action=0;continue;
+            }
+            auto left=path.state;
+            const bool yes=assume(left,condition,true,term.span);
+            const bool no=assume(path.state,condition,false,term.span);
+            if (yes && no) {
+                ++paths;
+                pending.emplace_back(Resume{std::move(path.state),path.frame,block.alternate,0,false});
+                path.state=std::move(left);path.block=block.target;path.action=0;continue;
+            }
+            if (!yes && !no) break;
+            if (yes) {path.state=std::move(left);path.block=block.target;}
+            else path.block=block.alternate;
+            path.action=0;
+        }
+    }
+    // Match ordinary invoke: leaf checking and frame cleanup happen only
+    // after the full ordered body exploration has completed.
+    for (auto& outcome:completed) {
+        check_call_result(fn,outcome,frame_id);
+        leave_frame(outcome.state,frame_id,caller_frame,outcome.result,
+            outcome.exit_span.file?outcome.exit_span:fn.span,outcome.terminated);
+    }
+    return completed;
 }
 
 std::optional<ByteContract> Engine::infer_byte_contract(const Function& fn,const std::vector<Value>& args,
@@ -1887,7 +2118,17 @@ std::vector<Outcome> Engine::call(const Function& fn, State state, const std::ve
         for (const auto& [id,region]:state.regions)
             if (region.alive==Liveness::Live && !region.discarded_range) live.push_back(id);
         guard_native_stack(span);
-        auto results=invoke(fn,std::move(state),args,caller,span);
+        // Keep the surrounding caller's invalidation diagnostics. The
+        // source-only byte plan is sequential; contexts outside this first
+        // slice continue through ordinary interpretation.
+        const auto* bytes=(!state.has_children() && !state.child_first_id && state.mutexes.empty() &&
+            state.held_mutexes.empty() && state.pending_mutex_acquires.empty() &&
+            state.borrowed_native_regions.empty() && state.pending_relinquish.empty() &&
+            state.loop_read_bounds.empty() && !scalar_partition_probe_depth)
+            ? byte_replay_plan(fn):nullptr;
+        if (bytes && call_stats) ++call_stats->byte_plan_calls;
+        auto results=bytes?apply_byte_replay(fn,*bytes,std::move(state),args,caller,span):
+            invoke(fn,std::move(state),args,caller,span);
         for (auto& result:results) for (auto id:live) {
             auto& region=result.state.regions.at(id);
             if (region.alive==Liveness::Dead || region.discarded_range) region.invalidating_call=span;
@@ -5570,6 +5811,8 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
             {"cachedSpecializations",scalar_summary_entries}}},
         {"localLinearSummaries",{{"compiled",linear_summary_builds},{"applications",linear_summary_uses},
             {"elidedOperations",linear_summary_elided}}},
+        {"localByteReplayPlans",{{"compiled",byte_replay_builds},{"applications",byte_replay_uses},
+            {"elidedOperations",byte_replay_elided}}},
         {"nativeCallbackSummaries",{{"compiled",callback_summary_builds},{"applications",callback_summary_uses},
             {"elidedOperations",callback_summary_elided}}},
         {"threadTransitionSummaries",{{"compiled",thread_summary_builds},{"applications",thread_summary_uses},
@@ -5596,7 +5839,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
         // reuse counters or the distinct outcome of verification itself.
         Json limited{{"status","report_limit"},{"reason","proof report exceeds bounded inspection capacity"},
             {"verificationStatus",root.at("status")},{"localScalarSummaries",root.at("localScalarSummaries")},
-            {"localLinearSummaries",root.at("localLinearSummaries")}};
+            {"localLinearSummaries",root.at("localLinearSummaries")},{"localByteReplayPlans",root.at("localByteReplayPlans")}};
         output.report=limited.dump();
     }
     return std::move(output);
