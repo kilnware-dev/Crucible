@@ -146,7 +146,11 @@ struct Region {
     };
     std::optional<TerminatedString> terminated_string;
     bool borrowed_value{}; // read-only native scalar, lifetime bounded by native observations
-    bool native_exposed{}; // actual native argument reached this storage identity
+    bool native_exposed{}; // actual or conservatively published native reachability
+    // Nonzero only when every exposure was publication through this exact
+    // source-owned global. An actual native argument or ambiguous publication
+    // irreversibly clears the witness while leaving native_exposed true.
+    Id native_global_publication{};
     bool failure_storage{}; // compiler-owned heap storage for a raised payload
     bool failure_released{}; // backing release is separate from logical lifetime end
     u64 sum_generation{};

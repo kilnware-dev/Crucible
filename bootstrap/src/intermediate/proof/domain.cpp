@@ -1019,6 +1019,24 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
     return state.remember(value);
 }
 
+bool Engine::internal_source_global(const State& state,Id id) const {
+    if (!id || !executable_target || !state.running_program || state.independent_library_globals) return false;
+    const auto at=state.regions.find(id);
+    if (at==state.regions.end() || at->second.kind!=RegionKind::Global ||
+        at->second.alive!=Liveness::Live || at->second.parent || at->second.backing ||
+        at->second.owner_frame || at->second.storage_ended) return false;
+    std::optional<usize> slot;
+    for (const auto& [index,region]:state.global_slots) if (region==id) {
+        if (slot) return false;
+        slot=index;
+    }
+    if (!slot || *slot>=program.named_storage.size() || *slot>=program.globals.size() ||
+        program.thread_local_slots.contains(*slot)) return false;
+    const auto& named=program.named_storage[*slot];
+    return !named.external && !named.dynamic_import && named.native_symbol.empty() &&
+        (named.import_library.empty() || program.materialized_source_global_slots.contains(*slot));
+}
+
 void Engine::store(State& state, const Value& pointer, const Value& value, Type type, SourceSpan span, AccessMode mode) {
     if (receiver_trace) {
         const auto& address=pointer.address;
@@ -1095,8 +1113,16 @@ void Engine::store(State& state, const Value& pointer, const Value& value, Type 
             const auto& r=state.regions.at(root);
             // Storing a stack address in native-reachable memory exposes
             // that stack object for subsequent native observations.
-            if (r.native_exposed || r.kind==RegionKind::Global || r.kind==RegionKind::Resource || r.kind==RegionKind::External)
-                expose_native_arguments(state,{value});
+            if (r.native_exposed || r.kind==RegionKind::Global || r.kind==RegionKind::Resource || r.kind==RegionKind::External) {
+                // Publication into an actual internal source-global slot is
+                // still conservative native reachability. Unlike passing an
+                // argument to native code, it has no actual foreign observer.
+                // A previously observed root may retain aliases: never
+                // classify subsequent publication through that root as pure.
+                const bool publication=internal_source_global(state,root) &&
+                    (!r.native_exposed || r.native_global_publication==root);
+                expose_native_arguments(state,{value},publication?root:0);
+            }
         }
     }
     if (pointer.address.sum_member) {

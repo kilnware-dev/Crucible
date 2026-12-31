@@ -184,13 +184,16 @@ void Engine::expire_native_borrows(State& state,Id preserve_frame,Id preserve_re
     }
 }
 
-void Engine::expose_native_arguments(State& state,const std::vector<Value>& args) {
+void Engine::expose_native_arguments(State& state,const std::vector<Value>& args,Id source_global_publication) {
     if (!native_borrows_available) return;
     std::set<Id> visited;
     std::function<void(const Value&)> expose_value;
     const auto expose_region=[&](auto&& self,Id id)->void {
         if (!id || !visited.insert(id).second) return;
-        auto& region=state.regions.at(id);region.native_exposed=true;
+        auto& region=state.regions.at(id);
+        if (!region.native_exposed) region.native_global_publication=source_global_publication;
+        else if (region.native_global_publication!=source_global_publication) region.native_global_publication=0;
+        region.native_exposed=true;
         self(self,region.parent);self(self,region.backing);
         for (const auto& [slot,field]:region.fields) self(self,field);
         for (const auto& [offset,object]:region.object_regions) self(self,object);
