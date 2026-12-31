@@ -1,3 +1,5 @@
+import "main.cb";
+
 export namespace clib {
     // x86_64 glibc ABI. Spawn attributes and file actions are unused.
     using process_argument = char*;
@@ -11,5 +13,28 @@ export namespace clib {
         process_vector argv,
         process_vector environment
     ) -> i32;
-    extern "C" fn waitpid(i32 pid, mut i32* status, i32 options) -> i32;
+    extern "intrinsic" {
+        template<typename value_t>
+        fn abstract_require_output(mut value_t* destination);
+    }
+
+    // waitpid can receive a null status pointer. Otherwise prove the
+    // complete output object writable before the call. A positive return
+    // initializes it (even a traced-child stop); on a nonpositive return
+    // no status value is guaranteed by this contract.
+    extern "C" abstract fn waitpid(i32 pid, mut i32* status, i32 options) -> i32 {
+        if (status != nullptr) {
+            abstract_require_output<i32>(status);
+        }
+        i32 waited = waitpid(pid, status, options);
+        abstract_observe_scalar_range<i32>(waited, -1, 2147483647);
+        if (status != nullptr) {
+            if (waited > 0) {
+                abstract_observe_output<i32>(status, true);
+            } else {
+                abstract_observe_output<i32>(status, false);
+            }
+        }
+        return waited;
+    }
 }
