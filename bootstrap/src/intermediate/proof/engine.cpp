@@ -1133,6 +1133,54 @@ void Engine::check_call_result(const Function& fn,Outcome& outcome,Id frame_id) 
     }
 }
 
+// The C runtime strlen operation neither dispatches callbacks nor retains
+// its argument. Only the exact native ABI plus a closed, ordered proof body
+// using the checked string primitives can claim that property.
+bool Engine::exact_nonretaining_strlen(const Function& fn) const {
+    auto name=identifiers.find(fn.name);
+    if (const auto sep=name.rfind("::");sep!=std::string_view::npos) name.remove_prefix(sep+2);
+    if (name!="strlen" || !fn.external || !fn.abstract_contract || fn.function_abi!="\"C\"" || fn.c_variadic || fn.dynamic_import ||
+        (!fn.native_symbol.empty() && fn.native_symbol!=name) || fn.parameters.size()!=1 || fn.blocks.empty() ||
+        fn.return_type.pointer_depth || fn.return_type.reference_access || builtin(fn.return_type)!=K::kw_usize)
+        return false;
+    auto input=fn.parameters[0].type;
+    if (input.pointer_depth!=1 || input.reference_access || input.mutable_pointee()) return false;
+    input.remove_pointers();
+    if (builtin(input)!=K::kw_char) return false;
+    usize stage=0;
+    std::set<usize> visited;
+    auto current=fn.blocks.front().id;
+    while (current && current.index()<fn.blocks.size() && visited.insert(current.index()).second) {
+        const auto& block=fn.blocks.at(current.index());
+        for (const auto& ins:block.instructions) {
+            if (ins.kind==I::Kind::Call) {
+                if (ins.callee==fn.id) {
+                    if (stage!=1 || !ins.result || ins.arguments.size()!=1) return false;
+                    ++stage;continue;
+                }
+                const auto* helper=program.find(ins.callee);
+                if (!helper || helper->function_abi!=core::intrinsic_binding || !ins.boolean || ins.result)
+                    return false;
+                const auto operation=core::find_intrinsic(identifiers.find(helper->name));
+                if ((stage==0 && operation==core::Intrinsic::AbstractReadCString && ins.arguments.size()==1) ||
+                    (stage==2 && operation==core::Intrinsic::AbstractObserveCStringLength && ins.arguments.size()==2)) {
+                    ++stage;continue;
+                }
+                return false;
+            }
+            switch (ins.kind) {
+                case I::Kind::Parameter: case I::Kind::Allocate: case I::Kind::Load: case I::Kind::Store:
+                case I::Kind::Conversion: case I::Kind::Integer: case I::Kind::Boolean: case I::Kind::ZeroInitialize: break;
+                default:return false;
+            }
+        }
+        if (block.terminator.kind==Term::Kind::Return) return stage==3 && block.terminator.value;
+        if (block.terminator.kind!=Term::Kind::Branch) return false;
+        current=block.terminator.target;
+    }
+    return false;
+}
+
 std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::vector<Value>& args,
     Id caller_frame, SourceSpan call_span) {
     ExecutionProfile::Invocation profiled(profile,fn.id,profile?identifiers.find(fn.name):std::string_view{},
@@ -1171,8 +1219,9 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
             }
             scalar_query=safe && observations==1 && thread_identity_claims==(name=="GetCurrentThreadId"?1:0);
         }
-        if (!fn.abstract_contract || fn.function_abi!="\"system\"" || !(name=="UnregisterClassW" || scalar_query) ||
-            (!fn.native_symbol.empty() && fn.native_symbol!=name))
+        if (!exact_nonretaining_strlen(fn) &&
+            (!fn.abstract_contract || fn.function_abi!="\"system\"" || !(name=="UnregisterClassW" || scalar_query) ||
+             (!fn.native_symbol.empty() && fn.native_symbol!=name)))
             fail(call_span,"native operation while a window callback is retained requires a concrete callback interference contract");
     }
     if (fn.abstract_contract) {
@@ -5807,7 +5856,13 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     // The explicit loader isolation claim permits only
                     // checked nonretained terminated inputs and opaque module
                     // lease tokens. It cannot expose new Cinnabar storage.
-                    if (!spawn_model && !frame.abstract_module_isolated) expose_native_arguments(state,args);
+                    const bool nonretaining_strlen=exact_nonretaining_strlen(fn);
+                    if (nonretaining_strlen) {
+                        if (std::find(frame.abstract_string_inputs.begin(),frame.abstract_string_inputs.end(),0)==frame.abstract_string_inputs.end())
+                            fail(ins.span,"native strlen requires its original checked string before observation");
+                        (void)read_string(state,args[0],ins.span);
+                    }
+                    if (!spawn_model && !frame.abstract_module_isolated && !nonretaining_strlen) expose_native_arguments(state,args);
                     Value observed;
                     observed.type=fn.return_type;
                     observed.range=numeric_type_range(fn.return_type);
