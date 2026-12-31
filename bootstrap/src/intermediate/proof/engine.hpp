@@ -236,7 +236,7 @@ private:
     bool scalar(Type type) const;
     bool record(Type type) const;
     bool generated_sum_payload_record(Type type) const;
-    void check_generated_sum_payload_destination(State&,Id source,const Value& destination,Id frame,SourceSpan);
+    void check_generated_sum_payload_destination(State&,Id source,const Value& destination,Id frame,SourceSpan,bool lexical_transfer=false);
     bool structured_array(Type type) const;
     Value array_element_address(State&, const Value&, Type, usize, SourceSpan);
     Value field_address(State&, const Value&, Type, usize, SourceSpan);

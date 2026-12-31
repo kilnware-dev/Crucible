@@ -5993,7 +5993,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 if (receiver_trace && event.kind!=End::Scope && event.kind!=End::ConditionalScope)
                     fail(event.span,"receiver induction cannot change existing object lifetimes");
                 const auto span=event.span.file?event.span:fn.span;
-                if (!event.address || event.kind==End::Unsupported || (event.relocation_destination && event.kind!=End::SumPayloadEnd && event.kind!=End::ReplaceLocal)) fail(span,
+                if (!event.address || event.kind==End::Unsupported || (event.relocation_destination && event.kind!=End::SumPayloadEnd && event.kind!=End::ReplaceLocal && event.kind!=End::TransferTemporary)) fail(span,
                     "physical relocation, explicit destruction or placement construction needs an object-lifetime transition proof");
                 if (event.kind==End::ConditionalScope) {
                     // This endpoint belongs to compiler-materialized trivial
@@ -6226,6 +6226,39 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     };
                     remember_end(remember_end,member.address.region);
                     end_stack(state,member.address.region,span);
+                    continue;
+                }
+                if (event.kind==End::TransferTemporary) {
+                    // The preceding actual assignment store consumes the
+                    // constructor's complete fresh value. Check the original
+                    // allocation and exact source load, not a numerically
+                    // equal pointer or an arbitrary local responsibility.
+                    if (!event.relocation_destination || region.kind!=RegionKind::Stack || region.parent || region.backing ||
+                        region.owner_frame!=frame.id || region.storage_frame!=frame.id || region.alive!=Liveness::Live ||
+                        region.nullness!=Nullness::NonNull || region.failure_storage || region.lexical_replacement_storage ||
+                        region.placement_object || region.storage_ended || region.discarded_range || region.foreign_consumed ||
+                        region.native_exposed || region.native_global_publication_blocked || region.read_only || region.declared_bytes ||
+                        region.has_objects() || region.occupant || !region.possible_releases.empty() || state.pending_relinquish.contains(id) ||
+                        !generated_sum_payload_record(region.object_type) || !index)
+                        fail(span,"assignment transfer requires its exact fresh unescaped complete temporary");
+                    const auto& store=block.instructions.at(index-1);
+                    if (store.kind!=I::Kind::Store || store.type!=region.object_type || store.arguments.size()!=2 ||
+                        store.arguments[0]!=event.relocation_destination)
+                        fail(span,"assignment temporary must end after its actual destination store");
+                    usize allocations=0,loads=0;
+                    for (const auto& candidate:fn.blocks) for (const auto& ins:candidate.instructions) {
+                        if (ins.kind==I::Kind::Allocate && ins.result==event.address && !ins.boolean && ins.operand_type==region.object_type)
+                            ++allocations;
+                        if (ins.kind==I::Kind::Load && ins.result==store.arguments[1] && ins.type==region.object_type &&
+                            ins.arguments.size()==1 && ins.arguments[0]==event.address) ++loads;
+                    }
+                    if (allocations!=1 || loads!=1)
+                        fail(span,"assignment temporary needs its unique construction allocation and actual transferred value load");
+                    const auto destination=lookup(frame,event.relocation_destination);
+                    check_scalar_lifetime(state,destination,span);
+                    check_generated_sum_payload_destination(state,id,destination,frame.id,span,true);
+                    region.storage_ended=true;region.explicit_end_origin=span;end_stack(state,id,span);
+                    state.effects.push_back("consume actual assigned temporary and retire its original storage generation");
                     continue;
                 }
                 if (event.kind==End::ReplaceLocal) {

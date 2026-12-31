@@ -123,14 +123,15 @@ bool Engine::generated_sum_payload_record(Type type) const {
     return supported(supported,type,0);
 }
 
-void Engine::check_generated_sum_payload_destination(State& state,Id source,const Value& destination,Id frame,SourceSpan span) {
+void Engine::check_generated_sum_payload_destination(State& state,Id source,const Value& destination,Id frame,SourceSpan span,bool lexical_transfer) {
     const auto& address=destination.address;
     if (address.kind!=AddressKind::Region || address.sum_member || address.offset_symbol || !address.offset.exact() ||
         address.offset.low!=0 || address.region==source || !destination.type.pointer_depth)
         fail(span,"generated nested payload relocation needs its actual distinct complete destination");
     const auto target=state.regions.find(address.region);
     const auto& original=state.regions.at(source);
-    if (target==state.regions.end() || target->second.kind!=RegionKind::Stack || target->second.parent || target->second.backing ||
+    if (target==state.regions.end() || target->second.kind!=RegionKind::Stack || target->second.parent ||
+        (lexical_transfer ? !target->second.lexical_replacement_storage : bool(target->second.backing)) ||
         target->second.owner_frame!=frame || !generated_sum_payload_record(original.object_type))
         fail(span,"generated nested payload relocation needs its actual live construction storage");
     // Equality of machine addresses alone is not evidence that relocation
@@ -179,6 +180,9 @@ void Engine::check_generated_sum_payload_destination(State& state,Id source,cons
                 !object.discarded_range && !object.foreign_consumed && !object.declared_bytes && !object.has_objects() &&
                 !object.occupant && !object.failure_released && object.owner_frame==frame && same_object_type(object.object_type,type);
         };
+        if (lexical_transfer && (before.native_exposed || before.native_global_publication_blocked || before.read_only ||
+            !before.possible_releases.empty() || before.placement_object || before.backing))
+            fail(span,"transferred temporary must retain its exact unescaped owned member lifetimes");
         if (!live(before) || !live(after) || (from!=source && state.pending_relinquish.contains(from)) ||
             state.pending_relinquish.contains(into))
             fail(span,"generated payload relocation must preserve occupied member lifetimes and discharge only the matching source");

@@ -437,6 +437,26 @@ core::Result<Value::ID> ast_lowerer::lower_binary_expression(FunctionBuild& buil
                 store.kind = I::Kind::Store; store.type = lvalue->type;
                 store.arguments = {lvalue->address, *value}; store.span = expression.span;
                 append_instruction(build, std::move(store));
+                // The fresh RHS construction is consumed by this actual
+                // representation transfer, not independently destroyed.
+                // Prove the destination received its complete value before
+                // retiring the temporary's old storage/aliases. A lexical
+                // or associated owner cannot masquerade as this temporary.
+                if (lexical_replacement_owner) {
+                    const auto temporary=build.construction_storage.find(*value);
+                    if (temporary!=build.construction_storage.end() && temporary->second!=lexical_replacement_owner &&
+                        !build.failure_storage.contains(temporary->second)) {
+                        bool local=false;
+                        for (const auto& scope:build.scopes) for (const auto& binding:scope)
+                            if (binding.address==temporary->second) local=true;
+                        if (!local) {
+                            const auto point=build.function.blocks.at(build.current_block.index()).instructions.size();
+                            build.function.lifetime_ends.push_back({build.current_block,point,temporary->second,expression.span,
+                                Function::LifetimeEnd::Kind::TransferTemporary,0,lvalue->address});
+                            build.construction_storage.erase(temporary);
+                        }
+                    }
+                }
             }
             const auto result = make_value(build, lvalue->type, expression.span);
             I load{};
