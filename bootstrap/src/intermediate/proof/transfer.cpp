@@ -74,8 +74,15 @@ std::optional<bool> Engine::compare(const State& state, K op, const Value& a, co
             if (left_backing == right_backing && !a.address.sum_member && !b.address.sum_member &&
                 !a.address.offset_symbol && !b.address.offset_symbol &&
                 a.address.offset.exact() && b.address.offset.exact()) {
-                const auto x=add(left.backing_offset,a.address.offset.low),y=add(right.backing_offset,b.address.offset.low);
-                if (x && y) equal=*x==*y;
+                if (left.quantified_index || right.quantified_index) {
+                    if (a.address.region==b.address.region) equal=a.address.offset.low==b.address.offset.low;
+                    // Otherwise the representatives may describe the same
+                    // or different physical element; do not compare a
+                    // placeholder backing offset.
+                } else {
+                    const auto x=add(left.backing_offset,a.address.offset.low),y=add(right.backing_offset,b.address.offset.low);
+                    if (x && y) equal=*x==*y;
+                }
             }
             else if (a.address.offset.exact() && a.address.offset.low == 0 &&
                 b.address.offset.exact() && b.address.offset.low == 0 &&
@@ -743,6 +750,11 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
     const auto range = state.interval(index);
     if (pointer.address.kind==AddressKind::Region) {
         const auto& object=state.regions.at(pointer.address.region);
+        if (object.quantified_index) {
+            if (!state.quantified_read_ok || !range.exact() || range.low!=0 || !same_object_type(object.object_type,ins.operand_type))
+                fail(ins.span,"offsetting an arbitrary typed input element requires a new range proof");
+            auto value=pointer;value.type=ins.type;return state.remember(std::move(value));
+        }
         // A pointer to an independently placed class retains the identity of
         // that live object as well as its verified backing allocation. Offset
         // from the live element's actual backing position, then bind a new
@@ -816,13 +828,58 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
         }
     }
     auto width = size(ins.operand_type);
+    // During a read-only induction over a symbolic input array, bind an
+    // arbitrary element only after proving its index is strictly bounded
+    // by a stable incoming count. This records a quantified caller
+    // requirement; it does not create physical allocation or construction.
+    const auto typed_start=width && *width>0 && range.bounded() && range.low>=0 ?
+        multiply_nonnegative(range.high,*width):std::optional<i64>{};
+    if (state.quantified_read_ok && !state.loop_read_bounds.empty() && typed_start && add(*typed_start,*width) &&
+        record(ins.operand_type) && index.symbol &&
+        pointer.address.kind==AddressKind::Region && pointer.address.offset.exact() && pointer.address.offset.low==0 &&
+        !pointer.address.offset_symbol && !pointer.address.sum_member) {
+        auto& root=state.regions.at(pointer.address.region);
+        if (root.kind==RegionKind::Parameter && root.parameter && !root.parent && !root.backing && !root.declared_bytes &&
+            root.readable && same_object_type(root.object_type,ins.operand_type) && root.possible_releases.empty()) {
+            for (auto bound:state.loop_read_bounds) {
+                const auto found=state.intervals.find(bound);
+                if (!state.proves_order(index.symbol,bound,true) &&
+                    !(found!=state.intervals.end() && found->second.low_known && range.high<found->second.low)) continue;
+                state.require(describe_region(state,pointer.address.region)+
+                    " requires live readable typed input elements [0, symbol #"+std::to_string(bound)+")",ins.span);
+                root.alive=Liveness::Live;root.nullness=Nullness::NonNull;
+                Id element{};
+                for (const auto& [id,region]:state.regions)
+                    if (region.backing==pointer.address.region && region.quantified_index==index.symbol) {
+                        if (region.alive!=Liveness::Live || !same_object_type(region.object_type,ins.operand_type))
+                            fail(ins.span,"arbitrary typed input element no longer has its proved lifetime");
+                        element=id;break;
+                    }
+                if (!element) {
+                    element=state.fresh();Region representative;
+                    representative.kind=RegionKind::Parameter;representative.parameter=root.parameter;
+                    representative.parameter_path=root.parameter_path+"[symbol #"+std::to_string(index.symbol)+"]";
+                    representative.parent=pointer.address.region;representative.backing=pointer.address.region;
+                    representative.quantified_index=index.symbol;representative.quantified_read_origin=true;
+                    representative.object_type=ins.operand_type;representative.extent=Interval::constant(*width);
+                    representative.alignment=native_alignment(ins.operand_type);
+                    representative.parameter_typed_lifetime=true;representative.alive=Liveness::Live;
+                    representative.nullness=Nullness::NonNull;representative.read_only=true;
+                    state.regions.emplace(element,std::move(representative));
+                }
+                auto value=pointer;value.type=ins.type;value.address={AddressKind::Region,element,{0,0}};
+                return state.remember(std::move(value));
+            }
+        }
+    }
     // Preserve a symbolic byte index rather than requiring enumeration of
     // runtime values. The recorded strict comparison proves its bound.
     if (width && *width == 1 && index.symbol && (!range.exact() || !state.loop_read_bounds.empty()) && range.low_known && range.low >= 0 &&
         pointer.address.kind == AddressKind::Region && pointer.address.offset.exact() &&
         pointer.address.offset.low == 0 && !pointer.address.offset_symbol && !pointer.address.sum_member) {
         const auto& region = state.regions.at(pointer.address.region);
-        if (!range.exact() && region.kind == RegionKind::Parameter && !region.declared_bytes && state.infer_requirements && region.parameter) {
+        if (!range.exact() && region.kind == RegionKind::Parameter && !region.declared_bytes && !region.typed_prefix &&
+            !region.retired_typed_prefix && state.infer_requirements && region.parameter) {
             state.require(describe_region(state,pointer.address.region) + " requires live storage at symbolic byte offset #" + std::to_string(index.symbol),ins.span);
             auto value=pointer; value.type=ins.type; value.address.offset=range; value.address.offset_symbol=index.symbol;
             return state.remember(value);
@@ -832,11 +889,14 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
             auto value=pointer;value.type=ins.type;value.address=indexed;
             return state.remember(std::move(value));
         }
-        if (!range.exact() && (region.declared_bytes || region.extent_symbol) && region.scalar_lifetimes.empty() &&
+        if (!range.exact() && (region.declared_bytes || region.extent_symbol || region.typed_prefix) && region.scalar_lifetimes.empty() &&
             region.alive == Liveness::Live && covered(state,region,indexed,1)) {
             auto value = pointer; value.type = ins.type; value.address.offset = range;
             value.address.offset_symbol = index.symbol;
-            return state.remember(value);
+            if (value.address.scalar_lifetime && region.typed_prefix && !typed_prefix_covers(state,region,indexed,1)) {
+                value.address.scalar_lifetime=0;value.address.scalar_origin=0;
+            }
+            return state.remember(bind_scalar_lifetime(state,std::move(value),ins.operand_type));
         }
     }
     if (!width || !range.bounded() || range.low < 0 || pointer.address.sum_member ||
@@ -849,7 +909,8 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
     auto& region = state.regions.at(pointer.address.region);
     if (region.alive == Liveness::Dead || region.discarded_range || region.nullness == Nullness::Null)
         fail(ins.span, "pointer offset derives from an invalid region");
-    if (region.kind != RegionKind::Parameter && !proven_extent_at_least(state,region,*high))
+    auto destination=pointer.address;destination.offset={*low,*high};destination.offset_symbol=0;
+    if (region.kind != RegionKind::Parameter && !covered(state,region,destination,0))
         fail(ins.span, "pointer offset is outside the proven region");
     if (region.kind == RegionKind::Parameter) {
         if (!state.infer_requirements) fail(ins.span,"caller has not established pointer offset provenance");
@@ -898,7 +959,11 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
         pointer.address.offset.exact() && pointer.address.offset.low == 0 && !pointer.address.offset_symbol)
         value.address.offset_symbol = index.symbol;
     else value.address.offset_symbol = 0;
-    if (value.address.scalar_lifetime) {
+    if (value.address.scalar_lifetime && region.typed_prefix && region.typed_prefix->generation==value.address.scalar_lifetime) {
+        if (!typed_prefix_covers(state,region,value.address,*width)) {
+            value.address.scalar_lifetime=0;value.address.scalar_origin=0;
+        }
+    } else if (value.address.scalar_lifetime) {
         const auto& object=region.objects.at(value.address.scalar_origin);
         const auto object_end=add(value.address.scalar_origin,size(object).value_or(0));
         const auto accessed=add(*high,*width);

@@ -463,7 +463,12 @@ void Engine::release(State& state, const Primitive& primitive, const std::vector
                 fail(span, "release length does not prove the entire original mapped region");
         }
     }
-    if (region.declared_bytes || !region.objects.empty())
+    if (region.typed_prefix) {
+        auto count=region.typed_prefix->count;
+        if (region.typed_prefix->count_symbol) if (const auto found=state.intervals.find(region.typed_prefix->count_symbol);found!=state.intervals.end()) count=found->second;
+        if (count.exact() && count.low==0) region.typed_prefix.reset();
+    }
+    if (region.declared_bytes || region.has_objects())
         fail(span,"destroy all placement-constructed objects and discard byte lifetimes before releasing storage");
     invalidate(state,pointer.address.region,span);
 }
@@ -562,7 +567,10 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
             return single_outcome({std::move(state),observed});
         }
     }
-    if (at == primitives.end()) return opaque_call(fn,std::move(state),args,caller_frame,span);
+    if (at == primitives.end()) {
+        state.quantified_read_ok=false;
+        return opaque_call(fn,std::move(state),args,caller_frame,span);
+    }
     return apply_primitive(fn,at->second,std::move(state),args,caller_frame,span);
 }
 
@@ -572,8 +580,9 @@ Interval Engine::read_string(State& state, const Value& text, SourceSpan span) {
     if (address.kind!=AddressKind::Region || address.sum_member || address.offset_symbol || !address.offset.exact() || address.offset.low<0)
         fail(span,"string read requires proved readable null-terminated character storage");
     auto& region=state.regions.at(address.region);
-    if (region.kind==RegionKind::Parameter && region.parameter && state.infer_requirements &&
-        address.offset.low==0 && region.alive!=Liveness::Dead && region.nullness!=Nullness::Null && !region.discarded_range) {
+    if (region.kind==RegionKind::Parameter && region.parameter && state.infer_requirements && !region.typed_prefix &&
+        !region.retired_typed_prefix && !region.has_objects() && address.offset.low==0 &&
+        region.alive!=Liveness::Dead && region.nullness!=Nullness::Null && !region.discarded_range) {
         for (auto killed:region.possible_releases) if (!state.disjoint.contains(pair(address.region,killed))) {
             state.require("distinct allocation identities: "+describe_region(state,killed)+" and "+describe_region(state,address.region),span);
             state.disjoint.insert(pair(address.region,killed));
@@ -648,6 +657,8 @@ std::vector<Outcome> Engine::report_test_diagnostic(const Function& fn, State st
 std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive& p,State state,const std::vector<Value>& args,
     Id caller_frame,SourceSpan span) {
     for (const auto& arg:args) check_scalar_lifetime(state,arg,span);
+    if (p.kind!=Primitive::Kind::Scalar && p.kind!=Primitive::Kind::ReadString && p.kind!=Primitive::Kind::CompareBytes)
+        state.quantified_read_ok=false;
     if (p.kind==Primitive::Kind::Terminate) {
         if (p.program_cleanup) {
             // A normal process exit runs registered program cleanup, but
@@ -795,7 +806,7 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
             const auto& region=state.regions.at(a.region);
             if (region.kind!=RegionKind::Stack || region.parent || region.backing || region.occupant || region.storage_ended ||
                 !region.storage_frame || region.failure_storage || region.alive!=Liveness::Live ||
-                !scalar(region.object_type) || region.object_type.pointer_depth || region.declared_bytes || !region.objects.empty())
+                !scalar(region.object_type) || region.object_type.pointer_depth || region.declared_bytes || region.has_objects())
                 fail(span,"initial thread proof supports complete scalar stack storage only");
             return a.region;
         };
@@ -915,6 +926,67 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
         const bool fill=p.kind==Primitive::Kind::Fill, copy=p.kind==Primitive::Kind::Copy;
         const auto first=args.at(p.address_parameter), second=args.at(p.source_parameter);
         const auto count_value=args.at(*p.extent_parameter);
+        // A homogeneous live scalar prefix is typed occupancy, not raw byte
+        // storage. A complete representation write initializes its scalar
+        // members without constructing additional objects or inventing
+        // pointer provenance. The initial slice supports integral types with
+        // all bit patterns valid (not bool), and matching complete copies.
+        const auto prefix_base=[&](const Value& pointer,bool write)->Region* {
+            const auto& address=pointer.address;
+            if (address.kind!=AddressKind::Region || address.sum_member || address.offset_symbol ||
+                !address.offset.exact() || address.offset.low!=0) return nullptr;
+            auto& target=state.regions.at(address.region);
+            if (!target.typed_prefix) return nullptr;
+            const auto kind=builtin(target.typed_prefix->type);
+            if (target.alive!=Liveness::Live || target.nullness!=Nullness::NonNull || target.discarded_range ||
+                (write?target.read_only:!target.readable) || kind==K::kw_bool ||
+                !integer_width(kind,program.target_layout.pointer_size) ||
+                !counted_extent_equal(state,*target.typed_prefix,count_value))
+                fail(span,"typed prefix representation operation requires its complete live accessible scalar range");
+            for (const auto killed:target.possible_releases) if (!state.disjoint.contains(pair(address.region,killed))) {
+                if (!state.infer_requirements || target.kind!=RegionKind::Parameter || !target.parameter)
+                    fail(span,"typed prefix representation may use an invalidated allocation lifetime");
+                state.require("distinct allocation identities: "+describe_region(state,address.region)+" and "+
+                    describe_region(state,killed),span);state.disjoint.insert(pair(address.region,killed));
+            }
+            return &target;
+        };
+        if ((fill || copy) && first.address.kind==AddressKind::Region &&
+            state.regions.at(first.address.region).typed_prefix) {
+            auto* destination=prefix_base(first,true);
+            if (!destination) fail(span,"typed prefix write requires its base designation");
+            if (copy) {
+                auto* source=prefix_base(second,false);
+                if (!source || !same_object_type(source->typed_prefix->type,destination->typed_prefix->type) ||
+                    !source->typed_prefix->initialized)
+                    fail(span,"typed prefix copy requires matching initialized scalar source lifetimes");
+                const auto a=first.address.region,b=second.address.region;
+                if (a==b && !p.may_overlap) fail(span,"copy requires disjoint typed prefix backing");
+                if (a!=b && !(destination->kind==RegionKind::Resource && source->kind==RegionKind::Resource) &&
+                    !state.disjoint.contains(pair(a,b))) {
+                    if (!state.infer_requirements || (destination->kind!=RegionKind::Parameter && source->kind!=RegionKind::Parameter))
+                        fail(span,"cannot prove disjoint typed prefix backing");
+                    state.require("copy arguments require disjoint typed prefix backing",span);
+                    state.disjoint.insert(pair(a,b));
+                }
+            }
+            destination->typed_prefix->initialized=true;
+            destination->cells.clear();destination->symbolic_cells.clear();
+            // Forget values, never lifetimes, in potentially aliasing input
+            // regions. Every represented scalar member remains initialized.
+            if (destination->kind==RegionKind::Parameter) for (auto& [id,other]:state.regions)
+                if (id!=first.address.region && other.kind==RegionKind::Parameter && !state.disjoint.contains(pair(id,first.address.region))) {
+                    other.cells.clear();other.symbolic_cells.clear();
+                }
+            Value result;
+            if (fn.return_type.pointer_depth) {result=first;result.type=fn.return_type;}
+            else {result.type=fn.return_type;result.range=numeric_type_range(result.type);result=state.remember(result);}
+            state.effects.push_back(fill?"initialize complete typed scalar prefix representation":"copy complete initialized typed scalar prefix representation");
+            return single_outcome({std::move(state),std::move(result)});
+        }
+        if ((first.address.kind==AddressKind::Region && state.regions.at(first.address.region).typed_prefix) ||
+            (!fill && second.address.kind==AddressKind::Region && state.regions.at(second.address.region).typed_prefix))
+            fail(span,"typed prefix representation operation needs a supported complete-range transition");
         const auto abstract=[&](const Value& pointer) {
             return state.infer_requirements && pointer.address.kind==AddressKind::Region &&
                 state.regions.at(pointer.address.region).kind==RegionKind::Parameter && state.regions.at(pointer.address.region).parameter.has_value();
@@ -953,7 +1025,7 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
                     (write?region.read_only:!region.readable)) fail(span,"byte range is not live and accessible on this path");
                 auto type=region.object_type;const auto* cls=program.find(type.class_type);
                 if (!type.pointer_depth && cls && cls->array_element.class_type) type=cls->array_element;
-                if (!region.objects.empty() || !region.object_regions.empty() || !region.fields.empty() ||
+                if (region.has_objects() || !region.object_regions.empty() || !region.fields.empty() ||
                     !(region.declared_bytes || region.kind==RegionKind::Resource || byte_type(type)))
                     fail(span,"symbolic byte-range operation requires byte storage without overlapping typed objects");
                 const bool relational=address.offset.low==0 && count_value.symbol && region.extent_symbol &&

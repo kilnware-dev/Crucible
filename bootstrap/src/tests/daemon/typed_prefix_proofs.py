@@ -1,0 +1,130 @@
+"""Counted scalar occupancy is distinct from backing bytes and initialization."""
+import pathlib
+import subprocess
+import sys
+import tempfile
+
+compiler = pathlib.Path(sys.argv[1]).resolve()
+repo = pathlib.Path(__file__).resolve().parents[4]
+platform = 'Windows' if sys.platform == 'win32' else 'Linux'
+triple = 'x86_64-pc-windows-msvc' if sys.platform == 'win32' else 'x86_64-unknown-linux-gnu'
+manifest = f'''version: "2026.12"
+defaults:
+  profile: checked
+  platform: native
+platforms:
+  native:
+    triple: {triple}
+    types:
+      - std::platform::{platform}
+profiles:
+  checked:
+    optimization: O0
+    proofs: true
+    tests: false
+targets:
+  app:
+    type: executable
+    entry: main.cb
+    library-paths:
+      - "{(repo / 'libs').as_posix()}"
+'''
+source = '''include <std>; import <std::memory>;
+include <clib>; import <clib>;
+fn construct(mut char* data, usize count) {
+    for (usize index = 0; index < count; ++index) { new char(void) @ (data + index); }
+}
+fn destroy(mut char* data, usize count) {
+    for (usize index = 0; index < count; ++index) { discard $data[index]; }
+}
+fn exercise(usize count, usize index) -> i32 {
+    if (count < 1 || count > 1000 || index >= count) { return 0; }
+    mut char* first = (mut char*)(std::malloc(count, #alignof(char)) ?? { case mut void* value: yield value; default: return 0; });
+    construct(first, count);
+    clib::memset(first, 65, count);
+    char value = first[index];
+    destroy(first, count);
+    std::free(first);
+    return (i32)value - 65;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    if (argc < 0) { return 0; }
+    return exercise((usize)argc + 100, (usize)argc);
+}
+'''
+copy = source.replace('    char value = first[index];', '''    mut char* second = (mut char*)(std::malloc(count, #alignof(char)) ?? { case mut void* value: yield value; default: destroy(first,count); std::free(first); return 0; });
+    construct(second,count);
+    clib::memcpy(second,first,count);
+    char value = second[index];
+    destroy(second,count);
+    std::free(second);''')
+wide = source.replace('char', 'wchar').replace('wchar** argv', 'char** argv').replace(
+    'std::malloc(count, #alignof(wchar))', 'std::malloc(count * #sizeof(wchar), #alignof(wchar))').replace(
+    'clib::memset(first, 65, count);', 'clib::memset(first, 0, count * #sizeof(wchar));').replace(
+    'wchar value = first[index];', 'wchar value = first[0];').replace(' - 65;', ';')
+exact = source[:source.index('fn exercise')] + '''fn main(i32 argc, char** argv) -> i32 {
+    mut char* data = (mut char*)(std::malloc(2,#alignof(char)) ?? { case mut void* value: yield value; default: return 0; });
+    construct(data,2);
+    data[0] = 'a';
+    data[1] = 'b';
+    char value = data[0];
+    destroy(data,2);
+    std::free(data);
+    return (i32)value - 97;
+}
+'''
+zero = source[:source.index('fn exercise')] + '''fn main(i32 argc, char** argv) -> i32 {
+    construct((mut char*)nullptr,0);
+    destroy((mut char*)nullptr,0);
+    return 0;
+}
+'''
+empty_runtime = source[:source.index('fn exercise')] + '''fn exercise(usize count) -> i32 {
+    if (count > 1000) { return 0; }
+    mut char* data = (mut char*)clib::malloc(count);
+    if (data == nullptr) { return 0; }
+    construct(data,count);
+    if (count == 0) { clib::free(data); return 0; }
+    destroy(data,count);
+    clib::free(data);
+    return 0;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    if (argc < 1) { return 0; }
+    return exercise((usize)argc - 1);
+}
+'''
+cases = [
+    ('empty_runtime_prefix', empty_runtime, None),
+    ('runtime_count', source, None),
+    ('complete_copy', copy, None),
+    ('wide_scalar_prefix', wide, None),
+    ('small_exact_count', exact, None),
+    ('zero_trip_null', zero, None),
+    ('invalid_backing', source.replace('std::malloc(count,', 'std::malloc(count - 1,'), ('backing byte range',)),
+    ('uninitialized_read', source.replace('    clib::memset(first, 65, count);\n', ''), ('initialized', 'initialization')),
+    ('partial_discard', source.replace('    destroy(first, count);', '    destroy(first, count - 1);'), ('complete live typed prefix',)),
+    ('double_discard', source.replace('    destroy(first, count);', '    destroy(first, count);\n    destroy(first, count);'), ('matching live typed prefix', 'invalidated lifetime')),
+    ('release_live_prefix', source.replace('    destroy(first, count);\n', ''), ('destroy all placement-constructed objects',)),
+    ('alias_after_discard', source.replace('    char value = first[index];', '    char& value = first[index];'), ('invalidated lifetime',)),
+    ('alias_after_reconstruction', source.replace('    char value = first[index];', '    char& value = first[index];').replace(
+        '    destroy(first, count);\n    std::free(first);', '    destroy(first, count);\n    construct(first,count);\n    clib::memset(first,65,count);\n    char read = value;\n    destroy(first,count);\n    std::free(first);').replace('return (i32)value - 65;', 'return (i32)read - 65;'), ('invalidated lifetime',)),
+    ('unoccupied_tail', source.replace('std::malloc(count,','std::malloc(count+1,').replace('first[index]', 'first[count]'), ('live element of the proved typed prefix',)),
+    ('uninitialized_copy', copy.replace('    clib::memset(first, 65, count);\n', ''), ('initialized scalar source lifetimes',)),
+]
+for name, text, diagnostics in cases:
+    with tempfile.TemporaryDirectory(prefix='typed-prefix-' + name) as folder:
+        project = pathlib.Path(folder)
+        (project / 'cinnabar.yaml').write_text(manifest)
+        (project / 'main.cb').write_text(text)
+        result = subprocess.run([str(compiler), '--batch', 'build', str(project / 'cinnabar.yaml'), 'app'],
+                                cwd=project, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=90)
+        binaries = list((project / '.build/checked').rglob('app.exe' if sys.platform == 'win32' else 'app'))
+        if diagnostics:
+            assert result.returncode != 0 and 'CAT1010' in result.stdout, (name,result.stdout)
+            assert any(diag in result.stdout for diag in diagnostics), (name,result.stdout)
+            assert not binaries, (name,binaries)
+        else:
+            assert result.returncode == 0 and len(binaries) == 1, (name,result.stdout)
+            assert subprocess.run([str(binaries[0])],timeout=10).returncode == 0, name
+        print(name, 'PASS', flush=True)

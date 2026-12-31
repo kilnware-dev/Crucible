@@ -17,7 +17,7 @@
 
 namespace intermediate {
 
-// A canonical counted loop whose only operation is a byte lifetime
+// A canonical counted loop whose only operation is a trivial scalar lifetime
 // transition has no observable native effect. Its induction establishes
 // every index in [0, count) exactly once, including a zero-trip loop.
 // Other loops follow ordinary lowering and must be proved separately.
@@ -65,7 +65,20 @@ core::Result<bool> ast_lowerer::lower_trivial_lifetime_range(FunctionBuild& buil
     const auto statement = block.statements.front();
     Expression::ID base{}, index{};
     bool begin = false;
-    auto object_type = builtin_type(K::kw_u08);
+    Type object_type;
+    const auto trivial_scalar=[&](Type type) {
+        if (type.pointer_depth || type.reference_access) return false;
+        const auto* cls=program.find(type.class_type);
+        if (!cls) return false;
+        switch (cls->builtin_type) {
+        case K::kw_bool:case K::kw_char:case K::kw_wchar:case K::kw_dchar:
+        case K::kw_i08:case K::kw_u08:case K::kw_i16:case K::kw_u16:
+        case K::kw_i32:case K::kw_u32:case K::kw_i64:case K::kw_u64:
+        case K::kw_i128:case K::kw_u128:case K::kw_usize:case K::kw_ptrdiff:
+        case K::kw_f32:case K::kw_f64:return true;
+        default:return false;
+        }
+    };
     if (statement.kind == context.statements.kind<stmt::Expression>()) {
         const auto expression = context.statements.get<stmt::Expression>(statement).expression;
         if (expression.kind != expressions.kind<expr::New>()) return false;
@@ -73,7 +86,8 @@ core::Result<bool> ast_lowerer::lower_trivial_lifetime_range(FunctionBuild& buil
         if (construction.arguments.size() != 1 || !is_void_initializer(construction.arguments.front())) return false;
         auto type = resolve_body_type(build, construction.type, expression.span);
         if (!type) return std::unexpected(type.error());
-        if (*type != object_type) return false;
+        if (!trivial_scalar(*type)) return false;
+        object_type=*type;
         const auto storage = construction.storage;
         if (storage.kind == expressions.kind<expr::Binary>()) {
             const auto& offset = expressions.get<expr::Binary>(storage);
@@ -97,8 +111,7 @@ core::Result<bool> ast_lowerer::lower_trivial_lifetime_range(FunctionBuild& buil
     const auto base_name = reference(base);
     if ((!base_name && !direct_member(base)) || base_name == loop.variable_name || reference(index) != loop.variable_name) return false;
     const auto* local = base_name ? lookup_local(build.scopes, build.lookup_scope_floor, base_name, LocalLookupMode::read) : nullptr;
-    auto byte_pointer = object_type; ++byte_pointer.pointer_depth; byte_pointer.set_mutable_pointee(true);
-    if (base_name && (!local || local->relocated || local->type != byte_pointer)) return false;
+    if (base_name && (!local || local->relocated)) return false;
     // Inspect field types without lowering arbitrary user expressions.
     const auto member_type=[&](Expression::ID value) -> Type {
         const auto& member=expressions.get<expr::MemberAccess>(value);
@@ -107,7 +120,11 @@ core::Result<bool> ast_lowerer::lower_trivial_lifetime_range(FunctionBuild& buil
         for (const auto& field:definition->fields) if (field.name==member.member) return field.type;
         return {};
     };
-    if (!base_name && member_type(base)!=byte_pointer) return false;
+    const auto storage_type=base_name?local->type:member_type(base);
+    if (storage_type.pointer_depth!=1 || storage_type.reference_access || !storage_type.mutable_pointee()) return false;
+    auto element=storage_type;element.remove_pointers();element.reference_access=0;
+    if (!trivial_scalar(element) || (begin && element!=object_type)) return false;
+    object_type=element;
     if (direct_member(condition.right) && member_type(condition.right)!=count_type) return false;
     auto index_type = resolve_body_type(build, loop.variable_type, statement_id.span);
     if (!index_type) return std::unexpected(index_type.error());
@@ -143,6 +160,16 @@ core::Result<bool> ast_lowerer::lower_trivial_lifetime_range(FunctionBuild& buil
             build.function.blocks.at(build.current_block.index()).instructions.size(),
             address, count, object_type, statement_id.span, begin});
     }
+    // Lifetime endpoints and transitions are processed at instruction
+    // boundaries. A final pure loop must precede the enclosing scope's
+    // cleanup, which otherwise lands at the same boundary. An unused IR
+    // constant gives the two operations distinct ordering without emitting
+    // a machine instruction or changing proof-on/off native semantics.
+    Function::Instruction boundary{};
+    boundary.kind=Function::Instruction::Kind::Integer;
+    boundary.result=make_value(build,count_type,statement_id.span);
+    boundary.type=count_type;boundary.integer="0";boundary.span=statement_id.span;
+    append_instruction(build,std::move(boundary));
     return true;
 }
 

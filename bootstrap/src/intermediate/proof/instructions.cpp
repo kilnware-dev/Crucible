@@ -456,7 +456,7 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
         // A successful explicit relocation has already ended the source
         // object's logical lifetime; its ABI backing is still owned until
         // this compiler-emitted physical release. Never revive that object.
-        if (region.declared_bytes || !region.objects.empty())
+        if (region.declared_bytes || region.has_objects())
             undestroyed(ins.span,state,payload.address.region,"payload release leaves constructed lifetimes outstanding");
         region.failure_released=true;
         end_stack(state,payload.address.region,ins.span);
