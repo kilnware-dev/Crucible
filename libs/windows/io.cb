@@ -1,0 +1,100 @@
+import "types.cb";
+
+namespace win32 {
+    // IO_STATUS_BLOCK consists of an NTSTATUS/pointer-sized union and
+    // ULONG_PTR Information. Model only the status member, not the padding.
+    export class native_io_status_block {
+        i32 status;
+        usize information;
+    }
+
+    extern "intrinsic" {
+        fn abstract_require_handle_use(HANDLE handle, bool allow_borrowed);
+        fn abstract_observe_synchronous_input_handle(HANDLE handle);
+        template<typename value_t> fn abstract_require_output(mut value_t* output);
+        template<typename value_t> fn abstract_observe_output(mut value_t* output, bool initialized);
+        fn abstract_require_synchronous_handle(HANDLE handle);
+        fn abstract_read_bytes(void* buffer, u32 requested);
+        fn abstract_require_writable_bytes(mut void* buffer, u32 requested);
+        fn abstract_require_output_count(mut u32* actual);
+        template<typename pointer_t>
+        fn abstract_observe_transfer_count(pointer_t buffer, u32 requested, mut u32* actual, bool writes_buffer);
+    }
+
+    abstract fn require_synchronous_transfer(HANDLE handle, mut u32* actual, mut void* overlapped) {
+        if (overlapped != nullptr) { raise "overlapped native I/O is not modeled"; }
+        abstract_require_synchronous_handle(handle);
+        abstract_require_output_count(actual);
+    }
+
+    export extern "system" abstract fn ReadFile(HANDLE handle, mut void* buffer, u32 requested, mut u32* actual, mut void* overlapped) -> BOOL {
+        require_synchronous_transfer(handle, actual, overlapped);
+        abstract_require_writable_bytes(buffer, requested);
+        BOOL status = ReadFile(handle, buffer, requested, actual, overlapped);
+        // The synchronous output count is initialized even on failure. It
+        // denotes the bytes actually transferred, including partial pipes.
+        abstract_observe_transfer_count<mut void*>(buffer, requested, actual, true);
+        return status;
+    }
+
+    export extern "system" abstract fn WriteFile(HANDLE handle, void* buffer, u32 requested, mut u32* actual, mut void* overlapped) -> BOOL {
+        require_synchronous_transfer(handle, actual, overlapped);
+        abstract_read_bytes(buffer, requested);
+        BOOL status = WriteFile(handle, buffer, requested, actual, overlapped);
+        abstract_observe_transfer_count<void*>(buffer, requested, actual, false);
+        return status;
+    }
+
+    // FileModeInformation is an always-synchronous native query even for
+    // an asynchronous input handle (WDK IoIsOperationSynchronous).
+    // Only the actual successful returned mode can establish synchronous I/O.
+    export extern "system" abstract fn NtQueryInformationFile(HANDLE handle, mut native_io_status_block* io_status,
+        mut u32* mode, u32 length, u32 information_class) -> i32 {
+        if (length != 4 || information_class != 16) { raise "only FileModeInformation is modeled"; }
+        abstract_require_handle_use(handle, true);
+        abstract_require_output<native_io_status_block>(io_status);
+        abstract_require_output_count(mode);
+        i32 status = NtQueryInformationFile(handle, io_status, mode, length, information_class);
+        if (status != 0) {
+            abstract_observe_output<native_io_status_block>(io_status, false);
+            abstract_observe_output<u32>(mode, false);
+            return status;
+        }
+        abstract_observe_output<native_io_status_block>(io_status, true);
+        abstract_observe_output<u32>(mode, true);
+        // FILE_SYNCHRONOUS_IO_ALERT | FILE_SYNCHRONOUS_IO_NONALERT
+        if ((*mode & (u32)0x30) != 0) {
+            abstract_observe_synchronous_input_handle(handle);
+        }
+        return status;
+    }
+
+    export extern "system" abstract fn GetConsoleMode(HANDLE handle, mut u32* mode) -> BOOL {
+        abstract_require_handle_use(handle, true);
+        abstract_require_output_count(mode);
+        BOOL status = GetConsoleMode(handle, mode);
+        if (status == BOOL::FALSE) { abstract_observe_output<u32>(mode, false); }
+        else { abstract_observe_output<u32>(mode, true); }
+        return status;
+    }
+
+    // WriteConsoleA has no overlapped form. It fails on redirected file/pipe
+    // handles. Its ANSI code-page behavior is the console's native behavior,
+    // not a conversion of redirected bytes by our library.
+    export extern "system" abstract fn WriteConsoleA(HANDLE handle, void* buffer, u32 requested, mut u32* actual, mut void* reserved) -> BOOL {
+        if (reserved != nullptr) { raise "console output requires null reserved argument"; }
+        abstract_require_handle_use(handle, true);
+        abstract_require_output_count(actual);
+        abstract_read_bytes(buffer, requested);
+        BOOL status = WriteConsoleA(handle, buffer, requested, actual, reserved);
+        if (status == BOOL::FALSE) { abstract_observe_output<u32>(actual, false); }
+        else { abstract_observe_transfer_count<void*>(buffer, requested, actual, false); }
+        return status;
+    }
+
+    export extern "system" abstract fn SetFilePointerEx(HANDLE handle, i64 offset, mut i64* position, u32 origin) -> BOOL {
+        if (position != nullptr) { raise "native seek output position is not modeled"; }
+        abstract_require_synchronous_handle(handle);
+        return SetFilePointerEx(handle, offset, position, origin);
+    }
+}

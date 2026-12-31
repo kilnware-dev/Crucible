@@ -9,6 +9,9 @@ include "concurrency.cb";
 include "window.cb";
 include "error.cb";
 include "shared_library.cb";
+include "process.cb";
+include "io.cb";
+include "desktop.cb";
 
 
 module windows {
@@ -17,4 +20,7 @@ module windows {
     import "concurrency.cb";
     import "window.cb";
     import "error.cb";
+    import "process.cb";
+    import "io.cb";
+    import "desktop.cb";
 }
