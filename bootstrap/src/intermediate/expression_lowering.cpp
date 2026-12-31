@@ -671,9 +671,10 @@ core::Result<Value::ID> ast_lowerer::lower_function_address(FunctionBuild& build
     if (declaration.abstract_contract && !declaration.external)
         return std::unexpected(core::Error{core::ErrorCode::SemanticError,span,"abstract proof helper has no callable address"});
     const auto intrinsic=core::find_intrinsic(sources.identifier_table().find(declaration.name));
-    if (declaration.function_abi == core::intrinsic_binding && core::abstract_proof_intrinsic(intrinsic))
+    if (declaration.function_abi == core::intrinsic_binding &&
+        (core::abstract_proof_intrinsic(intrinsic) || core::checked_proof_intrinsic(intrinsic)))
         return std::unexpected(core::Error{core::ErrorCode::SemanticError,span,
-            "an abstract proof intrinsic has no callable address"});
+            "a proof intrinsic has no callable address"});
     if (declaration.function_abi == core::intrinsic_binding && core::source_location_intrinsic(intrinsic))
         return std::unexpected(core::Error{core::ErrorCode::SemanticError,span,
             "a source-location intrinsic has no callable address"});

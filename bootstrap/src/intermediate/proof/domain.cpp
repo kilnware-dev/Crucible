@@ -333,12 +333,48 @@ void Engine::thread_access(State& state,Id id,bool write,SourceSpan span,bool li
         if (lifetime)
             fail(span,"independent library entry cannot end or replace a retained global lifetime");
     }
-    if (!state.child_first_id && !state.has_children()) return;
     auto root=id;
     while (state.regions.at(root).backing || state.regions.at(root).parent) {
         const auto& region=state.regions.at(root);
         root=region.backing?region.backing:region.parent;
     }
+    const auto protected_region=state.protected_by.find(root);
+    const auto mutex=state.mutexes.find(root);
+    if (protected_region!=state.protected_by.end() || mutex!=state.mutexes.end()) {
+        const auto guard=protected_region!=state.protected_by.end()?protected_region->second:root;
+        if (state.child_first_id && root<state.child_first_id && !state.child_shared_mutex_regions.contains(root))
+            fail(span,"child has no permission to this mutex-associated region");
+        if (lifetime) {
+            for (auto pending=state.pending_mutex_acquires.begin();pending!=state.pending_mutex_acquires.end();) {
+                if (pending->second==guard) {
+                    const auto range=state.interval(state.symbols.at(pending->first));
+                    if (range.low_known && range.low>0) {pending=state.pending_mutex_acquires.erase(pending);continue;}
+                }
+                ++pending;
+            }
+            if (state.shared_mutex_region(root) || state.shared_mutex_region(guard) || state.held_mutexes.contains(guard) ||
+                std::any_of(state.pending_mutex_acquires.begin(),state.pending_mutex_acquires.end(),[&](const auto& pending){return pending.second==guard;}))
+                fail(span,"mutex-associated lifetime cannot end while permission or sharing is outstanding");
+            // With no sharing/acquisition left, ordinary physical lifetime
+            // end retires the association; it never creates another owner.
+            if (mutex!=state.mutexes.end()) {
+                for (auto object:mutex->second.protected_regions) state.protected_by.erase(object);
+                state.mutexes.erase(mutex);
+            } else {
+                state.mutexes.at(guard).protected_regions.erase(root);
+                state.protected_by.erase(protected_region);
+            }
+            return;
+        }
+        if (mode==AccessMode::Binding) return;
+        if (mutex!=state.mutexes.end()) {
+            if (mode!=AccessMode::Atomic)
+                fail(span,"registered mutex word may only be accessed by its checked atomic protocol");
+        } else if (!state.held_mutexes.contains(guard))
+            fail(span,"access to protected region requires this thread's exclusive mutex permission");
+        return;
+    }
+    if (!state.child_first_id && !state.has_children()) return;
     if (state.child_first_id) {
         const auto& shared=state.regions.at(root);
         if (shared.kind==RegionKind::Literal && shared.read_only && !write && !lifetime) return;
@@ -905,6 +941,27 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
 void Engine::store(State& state, const Value& pointer, const Value& value, Type type, SourceSpan span, AccessMode mode) {
     if (pointer.address.kind==AddressKind::Region) {
         thread_access(state,pointer.address.region,true,span,false,mode);
+        if (!state.mutexes.empty()) {
+            const auto physical=[&](Id region) {
+                while (state.regions.at(region).backing || state.regions.at(region).parent) {
+                    const auto& item=state.regions.at(region);region=item.backing?item.backing:item.parent;
+                }
+                return region;
+            };
+            const auto& target=state.regions.at(physical(pointer.address.region));
+            if (target.kind==RegionKind::Global || target.kind==RegionKind::External ||
+                target.kind==RegionKind::Parameter || !target.owner_frame) {
+                const auto aliases=[&](auto&& self,const Value& source)->bool {
+                    if (source.address.kind==AddressKind::Region &&
+                        (state.mutexes.contains(physical(source.address.region)) || state.protected_by.contains(physical(source.address.region)))) return true;
+                    if (source.payload && self(self,*source.payload)) return true;
+                    if (source.record_elements) for (const auto& [slot,member]:*source.record_elements) if (self(self,member)) return true;
+                    if (source.array_elements) for (const auto& [offset,element]:*source.array_elements) if (self(self,element)) return true;
+                    return false;
+                };
+                if (aliases(aliases,value)) fail(span,"cannot publish an externally reachable alias to a mutex-associated region");
+            }
+        }
         for (const auto& child:state.children) if (!child->graph_roots.empty()) {
             const auto physical=[&](Id id) {
                 while (state.regions.at(id).backing || state.regions.at(id).parent) {

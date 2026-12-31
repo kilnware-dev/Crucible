@@ -229,6 +229,9 @@ private:
     void typed_prefix_transition(State&, const Value&, const Value& count, Type, bool begin, SourceSpan, bool counted=true);
     void lifetime_transition(State&, Frame&, const Function::LifetimeTransition&);
     void invalidate(State&, Id, SourceSpan);
+    void checked_mutex_operation(const Function&,State&,const std::vector<Value>&,SourceSpan);
+    void validate_mutex_exit(const State&,SourceSpan);
+    void widen_mutex_region(State&,Id,SourceSpan);
     void abstract_address_sync(const Function&,State&,Frame&,const std::vector<Value>&,SourceSpan);
     std::vector<Outcome> abstract_thread_call(const Function&,State,Frame&,const std::vector<Value>&,SourceSpan);
     void release(State&, const Primitive&, const std::vector<Value>&, SourceSpan);

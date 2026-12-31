@@ -1,5 +1,6 @@
 #include "frontend/narrow_string.hpp"
 #include "core/integer_literal.hpp"
+#include "core/intrinsic.hpp"
 #include "intermediate/native_symbol.hpp"
 #include <set>
 #include <algorithm>
@@ -771,6 +772,9 @@ core::Result<llvm::Value*> llvm_lowerer::lower_instruction(const intermediate::F
                                            "LLVM lowering does not support this IR instruction"});
     }
 
+    if (const auto* target=program.find(instruction.callee);target && target->function_abi==core::intrinsic_binding &&
+        core::checked_proof_intrinsic(core::find_intrinsic(identifiers.find(target->name))))
+        return static_cast<llvm::Value*>(nullptr); // verified proof operation, no runtime effect
     const auto callee = functions.find(instruction.callee);
     if (callee == functions.end()) {
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span,

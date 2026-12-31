@@ -439,6 +439,9 @@ if(BUILD_TESTING)
     add_test(NAME daemon_abstract_address_sync_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/abstract_address_sync_proofs.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_abstract_address_sync_proofs PROPERTIES LABELS integration TIMEOUT 120)
+    add_test(NAME daemon_mutex_permission_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/mutex_permission_proofs.py" $<TARGET_FILE:Crucible>)
+    set_tests_properties(daemon_mutex_permission_proofs PROPERTIES LABELS integration TIMEOUT 120)
     add_test(NAME daemon_cbi_state_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/cbi_state_proofs.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_cbi_state_proofs PROPERTIES LABELS integration TIMEOUT 120)

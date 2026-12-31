@@ -214,6 +214,7 @@ struct State {
         SourceSpan spawn_span{};
         Region after;
         std::set<Id> graph_roots;
+        std::set<Id> shared_mutex_regions;
         std::map<Id,Region> graph_after;
     };
     std::vector<std::shared_ptr<const ChildEffect>> children;
@@ -226,6 +227,21 @@ struct State {
     Id child_first_id{}, child_context{};
     Function::ID child_entry; // exact callback role established by spawn
     std::set<Id> child_graph_roots, child_graph_regions;
+    std::set<Id> child_shared_mutex_regions;
+    // Explicit, checked association; identities remain the original physical
+    // stack regions. A capability is held only by this analyzed thread.
+    struct Mutex { std::set<Id> protected_regions; };
+    std::map<Id,Mutex> mutexes;
+    std::map<Id,Id> protected_by;
+    std::set<Id> held_mutexes;
+    std::map<Id,Id> pending_mutex_acquires; // actual atomic observation symbol -> guard
+    std::set<std::pair<Id,Id>> lock_order;
+    bool shared_mutex_region(Id id) const {
+        if (child_shared_mutex_regions.contains(id)) return true;
+        return std::any_of(children.begin(),children.end(),[&](const auto& child) {
+            return child->shared_mutex_regions.contains(id);
+        });
+    }
     bool child_reads{}, child_writes{}, child_atomic_reads{}, child_atomic_writes{};
     std::map<Id, Region> regions;
     std::set<Id> borrowed_native_regions; // active borrowed native region identities
