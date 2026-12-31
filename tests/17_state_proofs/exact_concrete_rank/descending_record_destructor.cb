@@ -1,0 +1,17 @@
+class witness {
+ public:
+    fn witness(mut usize* total, usize item) : this.total=total, this.item=item {}
+    fn ~witness() { this.total[0]=this.total[0]+this.item; }
+    mut usize* total;
+    usize item;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    mut usize total=0;
+    mut usize count=80;
+    while(count>0) {
+        witness item(&total,count);
+        count=count-1;
+    }
+    if(total!=3240) { i32* bad=nullptr; discard *bad; }
+    return 0;
+}

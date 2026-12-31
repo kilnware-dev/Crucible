@@ -59,3 +59,33 @@ source = "nested_outer_late_no_exit.cb"
 basis = "implementation"
 state-proofs = true
 reject = { code = "CAT1010", message = "loop did not converge", line = 4 }
+
+[descending_record_destructor]
+source = "descending_record_destructor.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[descending_record_late_invalid]
+source = "descending_record_late_invalid.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "null", line = 4 }
+
+[descending_exact_scalar]
+source = "descending_exact_scalar.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[descending_nondecreasing_rejected]
+source = "descending_nondecreasing_rejected.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "rank is no longer exact and strictly decreasing" }
+
+[descending_unknown_rejected]
+source = "descending_unknown_rejected.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "null", line = 7 }

@@ -5585,7 +5585,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
         const auto& head=fn.blocks.at(header);
         if (head.terminator.kind!=Term::Kind::ConditionalBranch || head.instructions.empty()) return nullptr;
         const auto& cmp=head.instructions.back();
-        if (cmp.kind!=I::Kind::Binary || cmp.operation!=K::punc_lchevron ||
+        if (cmp.kind!=I::Kind::Binary || (cmp.operation!=K::punc_lchevron && cmp.operation!=K::punc_rchevron) ||
             cmp.result!=head.terminator.condition || cmp.arguments.size()!=2 ||
             cmp.operand_type.pointer_depth || cmp.operand_type.reference_access ||
             !integer_width(builtin(cmp.operand_type),program.target_layout.pointer_size) ||
@@ -7006,17 +7006,21 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     exact_loop_body(header):nullptr;
                 if (body) {
                     const auto& cmp=block.instructions.back();
-                    const auto left=state.interval(lookup(frame,cmp.arguments[0]));
-                    const auto right=state.interval(lookup(frame,cmp.arguments[1]));
+                    const bool ascending=cmp.operation==K::punc_lchevron;
+                    // The actual strict unsigned comparison establishes the
+                    // orientation; a descending counter uses the symmetric
+                    // mathematical difference. No symbolic or wrapped rank.
+                    const auto lower=state.interval(lookup(frame,cmp.arguments[ascending?0:1]));
+                    const auto upper=state.interval(lookup(frame,cmp.arguments[ascending?1:0]));
                     const auto observed=state.interval(condition);
                     if (observed.exact() && !observed.low) {
                         // This is the actual checked exit, not an
                         // inferred termination or a manufactured state.
                         frame.exact_loop_rank.insert_or_assign(header,std::nullopt);
-                    } else if (observed.exact() && observed.low && left.exact() && right.exact() &&
-                        left.low>=0 && right.low>left.low &&
-                        (progress==frame.exact_loop_rank.end() || right.low-left.low<*progress->second)) {
-                        const auto remaining=right.low-left.low;
+                    } else if (observed.exact() && observed.low && lower.exact() && upper.exact() &&
+                        lower.low>=0 && upper.low>lower.low &&
+                        (progress==frame.exact_loop_rank.end() || upper.low-lower.low<*progress->second)) {
+                        const auto remaining=upper.low-lower.low;
                         if (progress!=frame.exact_loop_rank.end())
                             // Only the statically verified DAG gets fresh
                             // per-iteration visit accounting; no effects,

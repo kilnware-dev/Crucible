@@ -1,0 +1,10 @@
+fn main(i32 argc, char** argv)->i32 {
+    if(argc<0 || argc>=80) { return 0; }
+    mut usize count=80;
+    while(count>0) {
+        if(count==10) { count=(usize)argc; }
+        else { count=count-1; }
+        if(count==2) { i32* bad=nullptr; discard *bad; }
+    }
+    return 0;
+}
