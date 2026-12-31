@@ -59,6 +59,7 @@ cases=[
     ('old-local-child-pointer',entry('Value local=Value(1); i32* old=&local.n; Value parsed=Value(7); local=$parsed; return *old;'),'invalidated lifetime'),
     ('old-complete-local-reference',entry('Value local=Value(1); Value& old=local; Value parsed=Value(7); local=$parsed; return old.n;'),'invalidated lifetime'),
     ('local-replacement-owner-bits-escape',entry('Value local=Value(1); discard (usize)&local; Value parsed=Value(7); local=$parsed; return local.n;'),'actual live writable lexical owning slot'),
+    ('local-replacement-retained-slot-publication',entry('Value local=Value(1); Value* slot=nullptr; discard (usize)&slot; slot=&local; Value parsed=Value(7); local=$parsed; return local.n;'),'actual live writable lexical owning slot'),
     ('receiver-captured-before-local-replacement',
         entry('Value local=Value(1); return local.read((select() ?? { case i32 v: Value parsed=Value(7); local=$parsed; yield v; default: return 0; }));')
             .replace('fn Value() :', 'fn read(this,i32 ignored)->i32 { return this.n; } fn Value() :')

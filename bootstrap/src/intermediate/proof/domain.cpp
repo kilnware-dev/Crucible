@@ -1447,7 +1447,7 @@ void Engine::store(State& state, const Value& pointer, const Value& value, Type 
                 if (aliases(aliases,value)) fail(span,"cannot publish an externally reachable alias to an outstanding child's exclusive heap context");
             }
         }
-        if (native_borrows_available && (value.address.kind==AddressKind::Region || value.payload || value.record_elements || value.array_elements)) {
+        if (value.address.kind==AddressKind::Region || value.payload || value.record_elements || value.array_elements) {
             auto root=pointer.address.region;
             while (state.regions.at(root).parent || state.regions.at(root).backing) {
                 const auto& r=state.regions.at(root);root=r.parent?r.parent:r.backing;
@@ -1455,7 +1455,10 @@ void Engine::store(State& state, const Value& pointer, const Value& value, Type 
             const auto& r=state.regions.at(root);
             // Storing a stack address in native-reachable memory exposes
             // that stack object for subsequent native observations.
-            if (r.native_exposed || r.kind==RegionKind::Global || r.kind==RegionKind::Resource || r.kind==RegionKind::External) {
+            if (r.native_exposed || r.native_global_publication_blocked || (native_borrows_available &&
+                (r.kind==RegionKind::Global || r.kind==RegionKind::Resource || r.kind==RegionKind::External)) ||
+                (!native_borrows_available && (r.kind==RegionKind::External ||
+                    (r.kind==RegionKind::Global && !internal_source_global(state,root))))) {
                 // Publication into an actual internal source-global slot is
                 // still conservative native reachability. Unlike passing an
                 // argument to native code, it has no actual foreign observer.
