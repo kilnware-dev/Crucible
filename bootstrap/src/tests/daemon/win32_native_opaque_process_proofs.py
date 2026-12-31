@@ -24,8 +24,8 @@ targets:
     library-paths:
       - "{(repo/'libs').as_posix()}"
 '''
-source=(repo/'libs/std/platform/win32/process.cb').read_text()
-bindings=source[source.index('namespace win32 {'):source.index('\nnamespace std {')]
+source=(repo/'libs/windows/process.cb').read_text()
+bindings=source[source.index('namespace win32 {'):]
 base='''include <std>; import <std::memory>;
 include <clib>; import <clib>;
 include "types.cb"; import "types.cb";
