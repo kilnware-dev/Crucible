@@ -964,11 +964,14 @@ Value Engine::convert(State& state, const I& ins, const Value& source) {
             source.address.kind!=out.address.kind || source.address.region!=out.address.region ||
             source.address.offset!=out.address.offset || source.address.offset_symbol!=out.address.offset_symbol ||
             source.address.sum_member!=out.address.sum_member || source.address.scalar_lifetime!=out.address.scalar_lifetime) {
-            // No diagnostic forwarding through a reinterpretation or a
-            // newly resolved lifetime. This conversion may retain its proof
-            // symbol, so explicitly block the old diagnostic origin.
-            out.diagnostic_pointer_origin={};
-            out.diagnostic_pointer_origin_blocked=true;
+            // This legal conversion materializes a distinct designation.
+            // Its proof symbol may be retained, but its diagnostic origin
+            // must not match the old input through a local reinterpretation
+            // or a newly resolved lifetime. Give the new value its own
+            // diagnostic-only identity: if subsequently passed to a call,
+            // that actual caller can establish (or fail) its own predicate.
+            out.diagnostic_pointer_origin=state.fresh();
+            out.diagnostic_pointer_origin_blocked=false;
         }
         return out;
     }

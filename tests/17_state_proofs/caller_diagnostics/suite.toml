@@ -88,4 +88,10 @@ reject = { code = "CAT1010", message = "pointer offset is outside the proven reg
 source = "callee_derived_index_stays_body.cb"
 basis = "implementation"
 state-proofs = true
-reject = { code = "CAT1010", message = "pointer offset is outside the proven region", line = 3, excludes = ["does not satisfy inferred requirement"] }
+reject = { code = "CAT1010", message = "access ends at byte 8 but only 4 bytes are proven available", line = 3, excludes = ["does not satisfy inferred requirement"] }
+
+[new_local_designation_actual_boundary]
+source = "new_local_designation_actual_boundary.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "call to read_value does not satisfy inferred requirement", line = 7, contains = ["requirement originates here:", "Establish before this call:"] }
