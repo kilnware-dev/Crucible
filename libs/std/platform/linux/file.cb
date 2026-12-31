@@ -20,56 +20,54 @@ namespace std {
     meta const i32 native_file_close_on_exec = 524288;
     meta const i32 native_file_begin = 0;
 
-    // The UTF-8 machine counts ordinary remaining continuation bytes
-    // (0..3) and remembers exceptional second-byte constraints separately.
-    // These are scalar states, not indexes into a table or memory offsets.
-    meta const u08 utf8_after_e0 = 4;
-    meta const u08 utf8_after_ed = 5;
-    meta const u08 utf8_after_f0 = 6;
-    meta const u08 utf8_after_f4 = 7;
-    meta const u08 utf8_invalid = 8;
+    // Finite scalar states, not indexes into a table or memory offsets.
+    enum class native_utf8_state : u08 {
+        complete, one, two, three, after_e0, after_ed, after_f0, after_f4, invalid
+    }
 
-    fn utf8_transition(u08 expected, u08 byte) -> u08 {
-        if (expected == 0) {
-            if (byte < 0x80) { return 0; }
-            if (byte >= 0xc2 && byte <= 0xdf) { return 1; }
-            if (byte == 0xe0) { return utf8_after_e0; }
-            if (byte == 0xed) { return utf8_after_ed; }
-            if (byte >= 0xe1 && byte <= 0xef) { return 2; }
-            if (byte == 0xf0) { return utf8_after_f0; }
-            if (byte == 0xf4) { return utf8_after_f4; }
-            if (byte >= 0xf1 && byte <= 0xf3) { return 3; }
-            return utf8_invalid;
+    fn utf8_transition(native_utf8_state expected, u08 byte) -> native_utf8_state {
+        if (expected == native_utf8_state::complete) {
+            if (byte < 0x80) { return native_utf8_state::complete; }
+            if (byte >= 0xc2 && byte <= 0xdf) { return native_utf8_state::one; }
+            if (byte == 0xe0) { return native_utf8_state::after_e0; }
+            if (byte == 0xed) { return native_utf8_state::after_ed; }
+            if (byte >= 0xe1 && byte <= 0xef) { return native_utf8_state::two; }
+            if (byte == 0xf0) { return native_utf8_state::after_f0; }
+            if (byte == 0xf4) { return native_utf8_state::after_f4; }
+            if (byte >= 0xf1 && byte <= 0xf3) { return native_utf8_state::three; }
+            return native_utf8_state::invalid;
         }
 
-        if (byte < 0x80 || byte > 0xbf) { return utf8_invalid; }
-        if (expected == utf8_after_e0) {
-            if (byte < 0xa0) { return utf8_invalid; }
-            return 1;
+        if (byte < 0x80 || byte > 0xbf) { return native_utf8_state::invalid; }
+        if (expected == native_utf8_state::after_e0) {
+            if (byte < 0xa0) { return native_utf8_state::invalid; }
+            return native_utf8_state::one;
         }
-        if (expected == utf8_after_ed) {
-            if (byte > 0x9f) { return utf8_invalid; }
-            return 1;
+        if (expected == native_utf8_state::after_ed) {
+            if (byte > 0x9f) { return native_utf8_state::invalid; }
+            return native_utf8_state::one;
         }
-        if (expected == utf8_after_f0) {
-            if (byte < 0x90) { return utf8_invalid; }
-            return 2;
+        if (expected == native_utf8_state::after_f0) {
+            if (byte < 0x90) { return native_utf8_state::invalid; }
+            return native_utf8_state::two;
         }
-        if (expected == utf8_after_f4) {
-            if (byte > 0x8f) { return utf8_invalid; }
-            return 2;
+        if (expected == native_utf8_state::after_f4) {
+            if (byte > 0x8f) { return native_utf8_state::invalid; }
+            return native_utf8_state::two;
         }
-        if (expected <= 3) { return expected - (u08)1; }
-        return utf8_invalid;
+        if (expected == native_utf8_state::one) { return native_utf8_state::complete; }
+        if (expected == native_utf8_state::two) { return native_utf8_state::one; }
+        if (expected == native_utf8_state::three) { return native_utf8_state::two; }
+        return native_utf8_state::invalid;
     }
 
     fn valid_native_utf8_path(string_view path) -> bool {
-        u08 expected = 0;
+        native_utf8_state expected = native_utf8_state::complete;
         for (usize index = 0; index < path.size(); ++index) {
             expected = utf8_transition(expected, (u08)path.data()[index]);
-            if (expected == utf8_invalid) { return false; }
+            if (expected == native_utf8_state::invalid) { return false; }
         }
-        return expected == 0;
+        return expected == native_utf8_state::complete;
     }
 
     fn append_file_diagnostic(mut string& message, string_view text) ! allocation_failure | overflow {
@@ -101,12 +99,14 @@ namespace std {
         if (kind == native_file_error_kind::denied) { raise permission_denied(resource); }
         if (kind == native_file_error_kind::interrupted) { raise interrupted(resource, operation); }
         if (kind == native_file_error_kind::exhausted) {
-            raise resource_exhausted(resource, "operating system resource exhausted");
+            raise resource_exhausted(resource, string_view("operating system resource exhausted", 35));
         }
 
         decimal_text number = format(code);
-        string_view opening(" '");
-        string_view explanation("': Linux error errno ");
+        // All diagnostic fragments below are fixed ASCII literals. Use their
+        // known code-unit counts, not a second native strlen traversal.
+        string_view opening(" '", 2);
+        string_view explanation("': Linux error errno ", 21);
         string_view digits = number.view();
         string message;
         // Allocate the diagnostic's complete extent once. All components
@@ -134,7 +134,7 @@ namespace std {
         bool truncate)
         -> native_file_handle !
         invalid_path | not_found | permission_denied | interrupted | resource_exhausted | error | allocation_failure | overflow {
-        if (!valid_native_utf8_path(path)) { raise invalid_path(path, "invalid UTF-8"); }
+        if (!valid_native_utf8_path(path)) { raise invalid_path(path, string_view("invalid UTF-8", 13)); }
         // These independent booleans select bits, not separate native
         // control-flow paths. Preserve the same three access modes while
         // avoiding repeated proof of the identical open/error transition.
@@ -148,7 +148,7 @@ namespace std {
         native_file_handle handle = clib::open(path.data(), flags, permissions);
         if (handle == -1) {
             i32 code = *clib::__errno_location();
-            return native_file_failure<native_file_handle>(code, "Open", path);
+            return native_file_failure<native_file_handle>(code, string_view("Open", 4), path);
         }
         return handle;
     }
@@ -171,9 +171,9 @@ namespace std {
         i64 transferred = clib::read(handle, buffer, requested);
         if (transferred < 0) {
             i32 code = *clib::__errno_location();
-            return native_file_failure<usize>(code, "Read", resource);
+            return native_file_failure<usize>(code, string_view("Read", 4), resource);
         }
-        if ((usize)transferred > requested) { raise error("Native read returned more bytes than requested"); }
+        if ((usize)transferred > requested) { raise error(string_view("Native read returned more bytes than requested", 46)); }
         return (usize)transferred;
     }
 
@@ -193,9 +193,9 @@ namespace std {
         i64 transferred = clib::write(handle, buffer, requested);
         if (transferred < 0) {
             i32 code = *clib::__errno_location();
-            return native_file_failure<usize>(code, "Write", resource);
+            return native_file_failure<usize>(code, string_view("Write", 5), resource);
         }
-        if ((usize)transferred > requested) { raise error("Native write returned more bytes than requested"); }
+        if ((usize)transferred > requested) { raise error(string_view("Native write returned more bytes than requested", 47)); }
         return (usize)transferred;
     }
 
@@ -208,7 +208,7 @@ namespace std {
         if (offset > (usize)i64::max) { raise overflow((i128)offset); }
         if (clib::lseek(handle, (i64)offset, native_file_begin) < 0) {
             i32 code = *clib::__errno_location();
-            native_file_failure<void>(code, "Seek", resource);
+            native_file_failure<void>(code, string_view("Seek", 4), resource);
         }
     }
 }
