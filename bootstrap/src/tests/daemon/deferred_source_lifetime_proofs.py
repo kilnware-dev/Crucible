@@ -59,6 +59,7 @@ api = """namespace deferred_demo {
     export fn proved_end(mut Plain* item, bool last) {
         if (last) { discard $*item; }
     }
+    export fn verified_identity(i32 value) -> i32 { return value; }
 }
 """
 allocator = """abstract #memory memory;
@@ -117,11 +118,15 @@ with tempfile.TemporaryDirectory(prefix="deferred-source-lifetime-") as director
     assert "STATE-SOURCE-REPLAY-1 1" in data, data
     # The source contains the name; an ordinal/symbol entry must not bind it.
     assert not re.search(r'^\d+ "[^\r\n]*end_if', data, re.MULTILINE), data
-    assert re.search(r'^\d+ "[^\r\n]*proved_end', data, re.MULTILINE), (
-        "successfully independently proved public helper lost its original native binding", data)
+    assert not re.search(r'^\d+ "[^\r\n]*proved_end', data, re.MULTILINE), (
+        "descriptive lifetime proof has no executable CBI contract and must retain source", data)
+    assert re.search(r'^\d+ "[^\r\n]*verified_identity', data, re.MULTILINE), (
+        "public helper with an executable scalar contract lost its native binding", data)
     print("producer_source_only_and_verified_binding PASS", flush=True)
 
     cases = [
+        ("verified_native_contract_caller_accepts", "return deferred_demo::verified_identity(7);", 0, None),
+        ("symbolically_proved_source_replay_accepts", "mut deferred_demo::Plain* storage = (mut deferred_demo::Plain*)malloc(#sizeof(deferred_demo::Plain)); if (storage == nullptr) { return 0; } new deferred_demo::Plain() @ (storage); storage->value = 7; deferred_demo::proved_end(storage, true); free(storage); return 0;", 0, None),
         ("concrete_caller_accepts", acquire +
          "deferred_demo::end_if(storage, true); free(storage); return 0;", 0, None),
         ("generic_concrete_caller_accepts", acquire +

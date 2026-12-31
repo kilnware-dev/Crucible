@@ -5731,7 +5731,23 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
             }
             entry["status"]="proved_under_requirements";
             profile_root.status="proved";
-            if (source_caller_probe) output.verified_source_roots.insert(fn.id.index());
+            if (source_caller_probe) {
+                const auto index=fn.id.index();
+                // A descriptive successful inference is not, by itself, a
+                // callable CBI contract. Preserve an ordinary native symbol
+                // only when the consumer can execute one of the checked
+                // structured transition formats. Otherwise retain exact
+                // source and the inferred requirements for actual replay.
+                if (output.scalar_contracts.contains(index) || output.byte_contracts.contains(index) ||
+                    output.record_contracts.contains(index) || output.thread_contracts.contains(index)) {
+                    output.verified_source_roots.insert(index);
+                } else {
+                    output.deferred_source_roots.insert(index);
+                    ++deferred_source_caller_obligations;
+                    entry["status"]="proved_under_requirements_source_replay";
+                    entry["interfaceState"]="symbolic inference succeeded; no executable CBI transition available; actual consumer verifies retained source";
+                }
+            }
         } catch (Failure& error) {
             if (stop.stop_requested()) { output.cancelled=true; profile_root.status="cancelled"; break; }
             if (source_caller_probe) {
