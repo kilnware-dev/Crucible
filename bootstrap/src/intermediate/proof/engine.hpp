@@ -4,6 +4,7 @@
 #include "intermediate/proof/state.hpp"
 #include "core/intrinsic.hpp"
 #include <nlohmann/json.hpp>
+#include <cstdint>
 
 namespace intermediate::proof {
 
@@ -61,6 +62,7 @@ class Engine {
     std::vector<Function::ID> call_stack;
     usize steps{}, paths{};
     ExecutionProfile* profile{}; // opt-in diagnostics only, scoped to run()
+    std::uintptr_t native_stack_low{},native_stack_high{};
     bool record_points{};
     bool static_contracts{};
     bool executable_target{};
@@ -125,6 +127,7 @@ public:
 private:
     [[noreturn]] void fail(SourceSpan span, std::string message) const;
     [[noreturn]] void undestroyed(SourceSpan exit, const State&, Id region, std::string message) const;
+    void guard_native_stack(SourceSpan span) const;
     void budget(SourceSpan span);
     K builtin(Type type) const;
     std::optional<i64> size(Type type) const;

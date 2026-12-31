@@ -118,6 +118,7 @@ std::optional<Value> Engine::uniform_class_probe(const Function* method,Type typ
     }
     if (method) {
         auto actual=receiver;actual.type=method->parameters.front().type;
+        guard_native_stack(span);
         auto outcomes=invoke(*method,std::move(probe),{actual},0,span);
         if (outcomes.size()!=1 || outcomes.front().terminated) return {};
         probe=std::move(outcomes.front().state);
@@ -184,6 +185,7 @@ bool Engine::input_class_destructor_probe(const Function* method,Type type,Sourc
     auto receiver=symbolic_input(symbolic,method->parameters.front().type,0,"",span);
     if (receiver.address.kind!=AddressKind::Region) return false;
     const auto root=receiver.address.region;
+    guard_native_stack(span);
     auto outcomes=invoke(*method,std::move(symbolic),{receiver},0,span);
     if (outcomes.empty()) return false;
     for (const auto& outcome:outcomes) {
@@ -611,6 +613,7 @@ bool Engine::summarize_class_lifetime_loop(const Function& fn,State& state,Frame
             std::vector<Outcome> outcomes;
             if (method) {
                 auto argument=receiver;argument.type=method->parameters.front().type;
+                guard_native_stack(head.terminator.span);
                 outcomes=invoke(*method,std::move(path),{argument},frame.id,head.terminator.span);
             } else outcomes.push_back({std::move(path),{},false});
             std::vector<State> retired;

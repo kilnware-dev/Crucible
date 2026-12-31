@@ -2107,6 +2107,7 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
     }
     if (at == primitives.end())
         fail(span,"foreign call has no trusted state-transition contract: "+std::string(identifiers.find(fn.name)));
+    guard_native_stack(span);
     return apply_primitive(fn,at->second,std::move(state),args,caller_frame,span);
 }
 
@@ -2514,11 +2515,13 @@ std::vector<Outcome> Engine::abstract_thread_call(const Function& helper,State s
         }
     }
     frame.abstract_thread_transition=true;
+    guard_native_stack(span);
     return apply_primitive(signature,effect,std::move(state),args,frame.id,span,&observed);
 }
 
 std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive& p,State state,const std::vector<Value>& args,
     Id caller_frame,SourceSpan span,const Value* observed) {
+    guard_native_stack(span);
     for (const auto& arg:args) {
         check_scalar_lifetime(state,arg,span);
         if ((arg.address.kind==AddressKind::Sentinel || (arg.address.kind==AddressKind::Region &&
@@ -2953,6 +2956,7 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
         // inherit a lock held by the creating thread.
         child_state.held_mutexes.clear();child_state.pending_mutex_acquires.clear();
         child_state.infer_requirements=false;
+        guard_native_stack(span);
         auto children=call(*entry,std::move(child_state),{context},caller_frame,span);
         if (children.empty()) fail(span,"child has no established returning path");
         for (auto& child:children) {

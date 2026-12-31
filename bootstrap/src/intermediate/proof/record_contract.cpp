@@ -327,6 +327,7 @@ std::vector<Outcome> Engine::imported_record_call(const Function& fn,const std::
     const std::vector<Value>& args,Id caller_frame,SourceSpan span) {
     if (args.size()!=fn.parameters.size()) fail(span,"inferred CBI record contract parameter count does not match the call");
     auto replay=checked_record_program(fn,encoded,span);
+    guard_native_stack(span);
     auto paths=invoke(replay,std::move(state),args,caller_frame,span);
     for (auto& path:paths) path.state.effects.push_back("apply inferred CBI record transition for "+std::string(identifiers.find(fn.name)));
     return paths;

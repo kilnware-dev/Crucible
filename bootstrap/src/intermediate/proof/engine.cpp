@@ -34,7 +34,7 @@ struct ExecutionProfile {
     Clock::time_point started;
     bool active{};
 
-    ExecutionProfile() noexcept {
+    explicit ExecutionProfile(core::NativeStackRange bounds) noexcept {
         const auto* setting=std::getenv("CRUCIBLE_PROOF_PROFILE");
         if (!setting) return;
         const std::string_view value(setting);
@@ -45,7 +45,6 @@ struct ExecutionProfile {
         session=sequence.fetch_add(1,std::memory_order_relaxed)+1;
         // This is only a sampled OS allocation range; it is not a
         // guarantee about the bytes needed by any future C++ frame.
-        const auto bounds=core::current_native_stack();
         stack_low=bounds.low;stack_high=bounds.high;
     }
 
@@ -128,10 +127,27 @@ struct ExecutionProfile {
     throw Failure(std::move(error));
 }
 
+void Engine::guard_native_stack(SourceSpan span) const {
+#ifdef _WIN32
+    // Win64 MSVC can probe an entire very large interpreter frame in its
+    // prologue, before that frame's first budget call. Keep reserve for the
+    // next frame, its helper calls, and a normal diagnostic unwind. This is
+    // an operational rejection, not a proof fact or permission to skip work.
+    constexpr std::uintptr_t minimum_headroom=512*1024;
+    const auto probe=reinterpret_cast<std::uintptr_t>(&span);
+    if (!native_stack_low || probe<native_stack_low || probe>=native_stack_high ||
+        probe-native_stack_low<minimum_headroom)
+        fail(span,"native verifier stack headroom exhausted; no proof was established");
+#else
+    (void)span;
+#endif
+}
+
 void Engine::budget(SourceSpan span) {
     if (profile) profile->sample(reinterpret_cast<std::uintptr_t>(&span),call_stack.size(),steps,paths,
         call_stack.empty()?0:call_stack.back().index()+1);
     if (stop.stop_requested()) fail(span,"state verification cancelled");
+    guard_native_stack(span);
     if (++steps > 200000 || paths > 4096 || call_stack.size() > 64)
         fail(span,"state exploration budget exhausted after "+std::to_string(steps)+" steps, "+
             std::to_string(paths)+" paths and "+std::to_string(call_stack.size())+" call frames; no proof was established");
@@ -656,6 +672,7 @@ std::vector<Outcome> Engine::imported_byte_call(const Function& fn,const ByteCon
     }
     Function effect_fn=fn;
     effect_fn.return_type={program.find_builtin(primitive.kind==Primitive::Kind::CompareBytes?K::kw_i32:K::kw_void)->id};
+    guard_native_stack(span);
     auto paths=apply_primitive(effect_fn,primitive,std::move(state),operands,caller_frame,span);
     for (auto& path:paths) {
         Value result;
@@ -996,6 +1013,7 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
     }
     check_call_inputs(fn,state,args,call_span);
     const auto frame_id = frame.id;
+    guard_native_stack(call_span);
     auto outcomes = execute(fn,std::move(state),std::move(frame),fn.blocks.front().id,0);
     if (fn.abstract_contract && outcomes.empty())
         fail(call_span,"abstract contract has no modeled native outcome");
@@ -1110,6 +1128,7 @@ std::optional<std::vector<Outcome>> Engine::reuse_scalar_summary(const Function&
         if (probe) {steps=0;paths=0;++scalar_partition_probe_depth;}
         struct EndProbe { usize& depth;bool active;~EndProbe(){if (active) --depth;} } end_probe{scalar_partition_probe_depth,probe};
         try {
+            guard_native_stack(span);
             auto results=invoke(fn,std::move(input),values,0,span);
             record_points=old_points;
             if (probe) {steps=old_steps;paths=old_paths;}
@@ -1734,6 +1753,7 @@ std::vector<Outcome> Engine::apply_linear_summary(const Function& fn,const Linea
 }
 
 std::vector<Outcome> Engine::call(const Function& fn, State state, const std::vector<Value>& args, Id caller, SourceSpan span) {
+    guard_native_stack(span);
     // The local semantic body is the executable transition relation for now.
     // Summaries expose its requirements and effects; a future fixed-point
     // summary cache can replace this bounded instantiation, not weaken it.
@@ -1746,6 +1766,7 @@ std::vector<Outcome> Engine::call(const Function& fn, State state, const std::ve
         std::vector<Id> live;
         for (const auto& [id,region]:state.regions)
             if (region.alive==Liveness::Live && !region.discarded_range) live.push_back(id);
+        guard_native_stack(span);
         auto results=invoke(fn,std::move(state),args,caller,span);
         for (auto& result:results) for (auto id:live) {
             auto& region=result.state.regions.at(id);
@@ -3721,6 +3742,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                         const auto cleanup=state.interval(args[0]);
                         if (!cleanup.exact() || (cleanup.low!=0 && cleanup.low!=1)) fail(ins.span,"native termination cleanup must be known");
                         Primitive primitive;primitive.kind=Primitive::Kind::Terminate;primitive.program_cleanup=cleanup.low==1;
+                        guard_native_stack(ins.span);
                         auto outcomes=apply_primitive(fn,primitive,std::move(state),frame.abstract_native_arguments,frame.id,ins.span);
                         for (auto& outcome:outcomes) completed.push_back(std::move(outcome));
                         goto next_path;
@@ -3747,6 +3769,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                         // replaces, the actual observed native result identity.
                         Function effect=*callee;effect.return_type=args.back().type;
                         const std::vector<Value> operands(args.begin(),args.begin()+3);
+                        guard_native_stack(ins.span);
                         auto outcomes=apply_primitive(effect,primitive,std::move(state),operands,frame.id,ins.span);
                         if (outcomes.size()!=1 || outcomes.front().terminated) fail(ins.span,"native representation transition must have a single returning outcome");
                         auto outcome=std::move(outcomes.front());state=std::move(outcome.state);
@@ -4074,9 +4097,13 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     check_call_inputs(*callee,state,args,ins.span);
                     call_stack.push_back(target);
                     struct PopHelper { std::vector<Function::ID>& stack;~PopHelper(){stack.pop_back();} } pop_helper{call_stack};
+                    guard_native_stack(ins.span);
                     outcomes=execute(*callee,std::move(state),std::move(helper),callee->blocks.front().id,0);
                     if (outcomes.empty()) fail(ins.span,"abstract proof helper has no returning proof path");
-                } else outcomes=call(*callee,std::move(state),args,frame.id,ins.span);
+                } else {
+                    guard_native_stack(ins.span);
+                    outcomes=call(*callee,std::move(state),args,frame.id,ins.span);
+                }
                 const auto import_helper_context=[&](Frame& caller,Outcome& outcome) {
                     if (!proof_helper) return;
                     if (outcome.terminated || !outcome.abstract_helper_context) fail(ins.span,"abstract proof helper cannot terminate or lose its lexical context");
@@ -4291,6 +4318,7 @@ std::vector<Outcome> Engine::run_program(const Function& entry,State state,const
         std::vector<Outcome> next;
         for (auto& start:starts) {
             if (start.terminated) {next.push_back(std::move(start));continue;}
+            guard_native_stack(startup->span);
             auto outcomes=invoke(*startup,std::move(start.state),{},0,startup->span);
             next.insert(next.end(),std::make_move_iterator(outcomes.begin()),std::make_move_iterator(outcomes.end()));
         }
@@ -4299,6 +4327,7 @@ std::vector<Outcome> Engine::run_program(const Function& entry,State state,const
     std::vector<Outcome> pending;
     for (auto& start:starts) {
         if (start.terminated) {pending.push_back(std::move(start));continue;}
+        guard_native_stack(entry.span);
         auto outcomes=invoke(entry,std::move(start.state),args,0,entry.span);
         pending.insert(pending.end(),std::make_move_iterator(outcomes.begin()),std::make_move_iterator(outcomes.end()));
     }
@@ -4395,7 +4424,17 @@ std::set<usize> unreachable_provider_functions(const Program& program, const fro
 
 Verification Engine::run(const std::set<usize>& disconnected_providers,
     const ImmutableNativeStorage& immutable_storage, bool shared_library_target) {
-    ExecutionProfile execution_profile;
+    const auto native_stack=core::current_native_stack();
+    native_stack_low=native_stack.low;native_stack_high=native_stack.high;
+#ifdef _WIN32
+    if (!native_stack_low || native_stack_high<=native_stack_low) {
+        output.diagnostics.emplace_back(core::ErrorCode::StateProofFailed,SourceSpan{},
+            "native verifier stack allocation could not be established; no proof was established");
+        output.report=R"({"status":"rejected","reason":"native stack allocation unavailable"})";
+        return std::move(output);
+    }
+#endif
+    ExecutionProfile execution_profile(native_stack);
     profile=execution_profile.enabled?&execution_profile:nullptr;
     struct ResetProfile { ExecutionProfile*& value; ~ResetProfile(){value=nullptr;} } reset_profile{profile};
     // The omission list is evidence derived from the exact program, not a
@@ -4760,6 +4799,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
                 std::vector<Outcome> next;
                 for (auto& start:starts) {
                     if (start.terminated) { next.push_back(std::move(start)); continue; }
+                    guard_native_stack(startup->span);
                     auto outcomes=invoke(*startup,std::move(start.state),{},0,startup->span);
                     next.insert(next.end(),std::make_move_iterator(outcomes.begin()),std::make_move_iterator(outcomes.end()));
                 }
@@ -5001,6 +5041,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
                 std::none_of(state.regions.begin(),state.regions.end(),[](const auto& region) {
                     return region.second.quantified_read_origin;
                 })) state.quantified_read_ok=true;
+            guard_native_stack(fn.span);
             auto results=fn.id == test_entry || (executable && identifiers.find(fn.name)=="main")
                 ? run_program(fn,std::move(state),arguments) : invoke(fn,std::move(state),arguments,0,fn.span);
             if (independent_global) for (const auto& result:results) {
