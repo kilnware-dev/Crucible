@@ -43,4 +43,6 @@ for name,source,accepted,library in cases:
         (root/'main.cb').write_text(source)
         result=subprocess.run([str(compiler),'--batch','check',str(config),'app'],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=60)
         assert (result.returncode==0 if accepted else result.returncode!=0 and 'CAT1010' in result.stdout),(name,result.stdout)
+        if name=='loop-address-bits-invalidates-after-summary':
+            assert 'native executable argument storage escaped its readonly startup contract' in result.stdout,(name,result.stdout)
         print(name,'PASS',flush=True)
