@@ -380,6 +380,8 @@ struct Frame {
     std::set<Id> abstract_resource_requirements;
     std::set<std::pair<Id,Id>> abstract_byte_output_inputs;
     std::vector<std::pair<Value,Value>> abstract_element_reads,abstract_element_writes;
+    bool abstract_thread_transition{};
+    bool abstract_thread_guarded{}; // actual native result participates in a path guard
     SourceSpan abstract_call_site{};
     std::vector<SourceSpan> abstract_branch_origins;
     std::map<usize, Value> values;
@@ -402,6 +404,7 @@ struct AbstractHelperContext {
     std::set<Id> resource_requirements;
     std::set<std::pair<Id,Id>> byte_output_inputs;
     std::vector<std::pair<Value,Value>> element_reads,element_writes;
+    bool thread_transition{},thread_guarded{};
 };
 struct Outcome {
     State state; Value result; bool terminated{}; SourceSpan exit_span{};

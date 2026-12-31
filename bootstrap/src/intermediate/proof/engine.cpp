@@ -586,7 +586,15 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
                     return instruction.kind==I::Kind::AbstractMemoryAdd;
                 });
             });
-        if ((!state.child_first_id && state.has_children()) || (state.child_first_id && !child_release) || (state.independent_library_globals && opaque_model))
+        const bool thread_model=std::any_of(fn.blocks.begin(),fn.blocks.end(),[&](const auto& block) {
+            return std::any_of(block.instructions.begin(),block.instructions.end(),[&](const auto& ins) {
+                if (ins.kind!=I::Kind::Call || !ins.callee) return false;
+                const auto* helper=program.find(ins.callee);
+                return helper && helper->function_abi==core::intrinsic_binding &&
+                    core::abstract_thread_intrinsic(core::find_intrinsic(identifiers.find(helper->name)));
+            });
+        });
+        if ((!state.child_first_id && state.has_children() && !thread_model) || (state.child_first_id && !child_release) || (state.independent_library_globals && opaque_model))
             fail(call_span,"abstract foreign contract requires an exclusive calling context");
     }
     if (fn.external && !fn.abstract_contract) {
@@ -2526,6 +2534,23 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 for (usize i=first;i<ins.arguments.size();++i) args.push_back(lookup(frame,ins.arguments[i]));
                 const auto proof_operation=callee->function_abi==core::intrinsic_binding
                     ? core::find_intrinsic(identifiers.find(callee->name)) : core::Intrinsic::None;
+                if (core::abstract_thread_intrinsic(proof_operation)) {
+                    if (!fn.abstract_contract || !ins.boolean)
+                        fail(ins.span,"thread proof operation requires an abstract native contract");
+                    auto outcomes=abstract_thread_call(*callee,std::move(state),frame,args,ins.span);
+                    if (outcomes.empty()) goto next_path;
+                    if (outcomes.size()==1 && !outcomes.front().terminated) {
+                        state=std::move(outcomes.front().state);
+                        assign(frame,ins.result,std::move(outcomes.front().result));
+                        point(fn,state,frame,ins,true);
+                        continue;
+                    }
+                    for (auto at=outcomes.rbegin();at!=outcomes.rend();++at) {
+                        if (at->terminated) pending.emplace_back(std::move(*at));
+                        else pending.emplace_back(Resume{std::move(at->state),frame,block_id,index+1,&ins,std::move(at->result)});
+                    }
+                    goto next_path;
+                }
                 if (core::abstract_proof_intrinsic(proof_operation)) {
                     if (!fn.abstract_contract || !ins.boolean || args.empty())
                         fail(ins.span,"abstract proof intrinsic requires an abstract contract");
@@ -2668,7 +2693,18 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                             !compare(state,K::punc_equalequal,args[argument],frame.arguments[argument]).value_or(false))
                             fail(ins.span,"abstract contract observes different arguments than the native call");
                     expire_native_borrows(state,frame.id,0,ins.span);
-                    expose_native_arguments(state,args);
+                    // Thread creation transfers its original context to a
+                    // checked child. Do not mark the creation itself as an
+                    // earlier unknown native exposure.
+                    const bool spawn_model=std::any_of(fn.blocks.begin(),fn.blocks.end(),[&](const auto& block) {
+                        return std::any_of(block.instructions.begin(),block.instructions.end(),[&](const auto& operation) {
+                            if (operation.kind!=I::Kind::Call || !operation.callee) return false;
+                            const auto* intrinsic=program.find(operation.callee);
+                            return intrinsic && intrinsic->function_abi==core::intrinsic_binding &&
+                                core::find_intrinsic(identifiers.find(intrinsic->name))==core::Intrinsic::AbstractThreadSpawn;
+                        });
+                    });
+                    if (!spawn_model) expose_native_arguments(state,args);
                     Value observed;
                     observed.type=fn.return_type;
                     observed.range=numeric_type_range(fn.return_type);
@@ -2717,6 +2753,8 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     helper.abstract_byte_output_inputs=frame.abstract_byte_output_inputs;
                     helper.abstract_element_reads=frame.abstract_element_reads;
                     helper.abstract_element_writes=frame.abstract_element_writes;
+                    helper.abstract_thread_transition=frame.abstract_thread_transition;
+                    helper.abstract_thread_guarded=frame.abstract_thread_guarded;
                     check_call_inputs(*callee,state,args,ins.span);
                     call_stack.push_back(target);
                     struct PopHelper { std::vector<Function::ID>& stack;~PopHelper(){stack.pop_back();} } pop_helper{call_stack};
@@ -2733,6 +2771,8 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     caller.abstract_byte_output_inputs=std::move(context.byte_output_inputs);
                     caller.abstract_element_reads=std::move(context.element_reads);
                     caller.abstract_element_writes=std::move(context.element_writes);
+                    caller.abstract_thread_transition=context.thread_transition;
+                    caller.abstract_thread_guarded=context.thread_guarded;
                 };
                 if (before) for (auto& outcome:outcomes) {
                     if (outcome.terminated) fail(ins.span,"shared harness test does not return control to restore its incoming state");
@@ -2771,7 +2811,8 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 if (term.value) fail(term.span,"abstract proof helper cannot return a value");
                 AbstractHelperContext context{std::move(frame.abstract_branch_origins),std::move(frame.abstract_string_inputs),
                     std::move(frame.abstract_resource_requirements),std::move(frame.abstract_byte_output_inputs),
-                    std::move(frame.abstract_element_reads),std::move(frame.abstract_element_writes)};
+                    std::move(frame.abstract_element_reads),std::move(frame.abstract_element_writes),
+                    frame.abstract_thread_transition,frame.abstract_thread_guarded};
                 completed.push_back({std::move(state),{},false,term.span,std::move(context)});
                 goto next_path;
             }
@@ -2807,6 +2848,9 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
         case Term::Kind::Branch: block_id=term.target; begin=0; break;
         case Term::Kind::ConditionalBranch: {
             auto condition = lookup(frame,term.condition);
+            if (fn.abstract_contract && frame.abstract_observation && condition.condition &&
+                (condition.condition->left==frame.abstract_observation->symbol || condition.condition->right==frame.abstract_observation->symbol))
+                frame.abstract_thread_guarded=true;
             // Ask the same interval predicate used by assume() before forking
             // a complete proof state. On an exact condition assume() does
             // not mutate facts, record requirements, or add path assumptions.
@@ -3167,6 +3211,21 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
                     if (!modeled) if (const auto* wrapper=program.find(consumer->callee)) {
                         if (auto imported=program.imported_thread_contracts.find(wrapper->native_symbol);imported!=program.imported_thread_contracts.end())
                             modeled=imported->second.spawn && imported->second.callback_parameter==argument;
+                        if (!modeled && wrapper->abstract_contract && argument<wrapper->parameters.size()) {
+                            const auto type=wrapper->parameters[argument].type;
+                            const bool unique=std::count_if(wrapper->parameters.begin(),wrapper->parameters.end(),[&](const auto& parameter) {
+                                return parameter.type==type;
+                            })==1;
+                            if (unique) modeled=std::any_of(wrapper->blocks.begin(),wrapper->blocks.end(),[&](const auto& candidate) {
+                                return std::any_of(candidate.instructions.begin(),candidate.instructions.end(),[&](const auto& ins) {
+                                    if (ins.kind!=I::Kind::Call || !ins.callee) return false;
+                                    const auto* operation=program.find(ins.callee);
+                                    return operation && operation->function_abi==core::intrinsic_binding &&
+                                        core::find_intrinsic(identifiers.find(operation->name))==core::Intrinsic::AbstractThreadSpawn &&
+                                        operation->parameters.size()>=3 && operation->parameters[1].type==type;
+                                });
+                            });
+                        }
                         const bool contains_spawn=std::any_of(wrapper->blocks.begin(),wrapper->blocks.end(),[&](const auto& candidate) {
                             return std::any_of(candidate.instructions.begin(),candidate.instructions.end(),[&](const auto& ins) {
                                 if (ins.kind!=I::Kind::Call || !ins.callee) return false;

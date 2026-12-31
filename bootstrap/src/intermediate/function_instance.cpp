@@ -131,14 +131,14 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
     const auto abstract_value = [&](Type type) {
         const auto* cls=program.find(type.class_type);
         const bool scalar_enum=cls && cls->scoped_enum && frontend::numeric_integer_kind(builtin_kind(type)).first!=0;
-        return !type.reference_access && (type.pointer_depth == 1 ||
+        return !type.reference_access && (type.pointer_depth != 0 ||
             (!type.pointer_depth && (is_integer_type(type) || scalar_enum || builtin_kind(type) == frontend::Token::Kind::kw_bool)));
     };
     if (proof_helper && !is_void_type(*transport))
         return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, declaration.span,"abstract proof helper must return void"});
     if (declaration.abstract_contract && !is_void_type(*transport) && !abstract_value(*transport))
         return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, declaration.span,
-            "abstract foreign contract currently supports scalar values and single pointers only"});
+            "abstract foreign contract currently supports scalar values and opaque pointer designations only"});
     if (declaration.c_variadic && !is_void_type(*result_type) && !c_variadic_argument_type(*result_type, false))
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, declaration.span,
             "unsupported fixed C variadic result type"});
@@ -221,7 +221,7 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
         }
         if (declaration.abstract_contract && !abstract_value(*parameter_type))
             return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, declaration.span,
-                "abstract foreign contract currently supports scalar values and single pointers only"});
+                "abstract foreign contract currently supports scalar values and opaque pointer designations only"});
         if (is_void_type(*parameter_type))
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, declaration.span, "parameter cannot have void type"});
         if (declaration.c_variadic && !c_variadic_argument_type(*parameter_type, false))
@@ -285,6 +285,31 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
             if (core::source_location_intrinsic(operation)) {
                 valid = parameters.empty() && !declaration.c_variadic &&
                     result == (core::source_location_text(operation) ? builtin_type(K::kw_char,1) : builtin_type(K::kw_usize));
+            } else if (core::abstract_thread_intrinsic(operation)) {
+                valid = result==builtin_type(K::kw_void) && !declaration.c_variadic && declaration.failure_types.empty() &&
+                    !parameters.empty() && !parameters[0].type.reference_access;
+                if (operation==I::AbstractThreadSpawn) {
+                    valid &= (parameters.size()==3 || parameters.size()==4) && parameters[0].type.pointer_depth==1;
+                    if (valid) {
+                        const auto entry_type=parameters[1].type;
+                        const auto context_type=parameters[2].type;
+                        const auto* signature=program.find(entry_type.class_type);
+                        valid = !entry_type.reference_access && entry_type.pointer_depth==1 && signature &&
+                            signature->function_signature && signature->signature_types.size()==2 &&
+                            signature->signature_types[1]==context_type && context_type.pointer_depth==1 &&
+                            !context_type.reference_access;
+                        if (parameters.size()==4) {
+                            auto output=parameters[3].type;
+                            valid &= output.pointer_depth==1 && !output.reference_access && output.mutable_pointee();
+                            if (output.pointer_depth) output.remove_pointers();
+                            valid &= is_integer_type(output) && !output.pointer_depth && !output.reference_access;
+                        }
+                    }
+                } else {
+                    valid &= parameters.size()==1 && (parameters[0].type.pointer_depth==1 ||
+                        (!parameters[0].type.pointer_depth && is_integer_type(parameters[0].type)));
+                    if (operation==I::AbstractThreadClose) valid &= parameters[0].type.pointer_depth==1;
+                }
             } else if (core::abstract_proof_intrinsic(operation)) {
                 valid = result == builtin_type(K::kw_void) && !declaration.c_variadic && declaration.failure_types.empty();
                 if (operation==I::AbstractObserveScalarRange) {
