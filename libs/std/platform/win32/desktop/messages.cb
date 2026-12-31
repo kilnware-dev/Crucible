@@ -1,6 +1,7 @@
 import "native.cb";
 import "input.cb";
 import "state.cb";
+import "callback_pin.cb";
 
 import <windows>;
 import <std::math>;
@@ -97,6 +98,9 @@ namespace std::desktop {
         mut window_state* state = state_for(window);
         if (state == nullptr) { return win32::DefWindowProcW(window, raw_message, w_param, l_param); }
 
+        // Pin the already selected state across every exit, including
+        // native calls that can synchronously re-enter this procedure.
+        callback_pin active = @state->pin_callback();
         switch (message) {
             case message_nc_destroy:
                 @state->close();

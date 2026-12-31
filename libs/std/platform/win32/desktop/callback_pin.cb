@@ -1,0 +1,25 @@
+import <clib>;
+
+namespace std::desktop {
+    // All callback/native operation pins are acquired on the owning
+    // desktop thread. Nested synchronous Win32 callbacks share this
+    // depth; a state may be destroyed only while no pin is held.
+    export class callback_pin {
+        fn callback_pin(mut u32& depth) : this.depth = &depth {
+            if (depth == (u32)0xffffffff) { clib::abort(); }
+            depth = depth + 1;
+        }
+
+        delete fn callback_pin(callback_pin& other);
+        delete fn callback_pin(callback_pin$ other);
+
+        fn ~callback_pin() {
+            mut u32& depth = *this.depth;
+            if (depth == 0) { clib::abort(); }
+            depth = depth - 1;
+        }
+
+      private:
+        mut u32* depth;
+    }
+}

@@ -1,5 +1,6 @@
 import "input.cb";
 import "event_queue.cb";
+import "callback_pin.cb";
 
 import <std::atomic>;
 import <std::math>;
@@ -31,6 +32,17 @@ namespace std::desktop {
         fn window_state() {}
         delete fn window_state(window_state& other);
         delete fn window_state(window_state$ other);
+
+        // These are owner-thread-only pins. Nested synchronous native
+        // callbacks and operations must finish before the owning window
+        // may release this state.
+        fn pin_callback(mut this) -> callback_pin {
+            return callback_pin(@this.callback_depth);
+        }
+
+        fn callbacks_active(this) -> bool {
+            return this.callback_depth != 0;
+        }
 
         fn set_framebuffer(mut this, u32 width, u32 height) {
             u64 packed = (u64)width | ((u64)height << 32);
@@ -174,6 +186,7 @@ namespace std::desktop {
         u64 framebuffer;
         u32 closed;
         u32 queue_lock;
+        u32 callback_depth;
         input_queue events;
         std::math::pos2 last_pointer;
         u32 buttons;
