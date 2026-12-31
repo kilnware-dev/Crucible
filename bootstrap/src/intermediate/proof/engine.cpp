@@ -5018,6 +5018,10 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 return std::any_of(fn.lifetime_transitions.begin(),fn.lifetime_transitions.end(),[&](const auto& event) {
                     return iteration(event.block) && !event.count &&
                         ((event.begin && (record(event.type) || event.type.pointer_depth)) ||
+                            (event.begin && candidate_header.instructions.back().operation==K::punc_lchevron &&
+                                !latch && !event.type.pointer_depth && !event.type.reference_access &&
+                                builtin(event.type)!=K::kw_u08 && builtin(event.type)!=K::kw_bool &&
+                                integer_width(builtin(event.type),program.target_layout.pointer_size)) ||
                             (!event.begin && candidate_header.instructions.back().operation==K::punc_rchevron &&
                                 !event.type.pointer_depth && !event.type.reference_access &&
                                 integer_width(builtin(event.type),program.target_layout.pointer_size)));
