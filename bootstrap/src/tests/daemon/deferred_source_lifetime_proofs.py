@@ -237,8 +237,10 @@ with tempfile.TemporaryDirectory(prefix="deferred-source-lifetime-") as director
     tampered = root / "tampered-library"
     shutil.copytree(library, tampered)
     modified = tampered / descriptor.name
-    changed = data.replace("if (last) { discard $*item; }",
-        "mut i32* bad = nullptr; *bad = 1; if (last) { discard $*item; }")
+    original = "if (last) { discard $*item; }"
+    defect = "mut i32* p=nullptr; *p=1;".ljust(len(original))
+    assert len(defect) == len(original)
+    changed = data.replace(original, defect)
     assert changed != data
     modified.write_text(changed, encoding="utf-8")
     project = root / "tampered-consumer"
