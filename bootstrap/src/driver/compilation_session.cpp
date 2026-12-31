@@ -793,6 +793,15 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
                 if (!address_taken.contains(root.id.index()))
                     candidate.source_defer_candidate=true;
             }
+            // A successful independent candidate may be restored as a
+            // native public root. Do not speculatively defer any source body
+            // that another producer body references, even on a syntactically
+            // present infeasible branch. Generic instances already have
+            // source-context verification for these actual call sites.
+            for (const auto& owner:program->functions)
+                for (const auto& block:owner.blocks) for (const auto& ins:block.instructions)
+                    if (ins.callee) if (auto* callee=program->find(ins.callee))
+                        callee->source_defer_candidate=false;
         }
     }
 
