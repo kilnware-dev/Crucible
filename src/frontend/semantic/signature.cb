@@ -6,19 +6,25 @@ import "frontend/shared/token.cb";
 import "frontend/parser/syntax.cb";
 import "frontend/parser/main.cb";
 import "frontend/semantic/program.cb";
+import "frontend/semantic/namespace.cb";
 
 import "frontend/semantic/types.cb";
 import "frontend/semantic/context.cb";
 
 namespace frontend {
-    export fn check_signature(mut semantic_checker& state, syntax_node_id declaration) -> check_status {
+    export fn check_signature(mut semantic_checker& state, syntax_node_id declaration, semantic_namespace_id scope) -> check_status {
         syntax_node_id name = state.child(declaration, 0);
+        semantic_namespace_id owner = scope;
         if (!state.simple_name(name)) {
-            return state.omit(unsupported_semantics_kind::qualified_name, name);
+            owner = state.qualified_scope(scope, name);
+            if (!owner.valid()) { return state.fail(semantic_error_kind::unknown_name, name); }
         }
-        syntax_node_id name_part = state.child(name, 0);
+        syntax_node_id name_part = state.last_name_part(name);
         identifier<usize> name_symbol = state.symbol(name_part);
-        bool main_function = state.symbol_is(name_part, "main");
+        if (state.lookup_namespace(owner, name_symbol).valid()) {
+            return state.omit(unsupported_semantics_kind::ambiguous_binding, name);
+        }
+        bool main_function = !owner.valid() && state.symbol_is(name_part, "main");
         syntax_node_id parameters = state.child(declaration, 1);
         syntax_node_id body = state.child(declaration, 2);
         semantic_type result = semantic_type::void_value;
@@ -49,7 +55,7 @@ namespace frontend {
             parameter = state.next(parameter);
         }
 
-        semantic_function_id previous = state.lookup_function(name_symbol);
+        semantic_function_id previous = state.lookup_function_in(owner, name_symbol);
         if (previous.valid()) {
             function_semantics& earlier = state.program->function_data()[previous.value() - 1];
             bool same = earlier.parameter_count == count;
@@ -68,7 +74,7 @@ namespace frontend {
             }
             return state.omit(unsupported_semantics_kind::overload_set, declaration);
         }
-        semantic_function_id id = @state.program->add_function(function_semantics(name_symbol, declaration,
+        semantic_function_id id = @state.program->add_function(function_semantics(name_symbol, owner, declaration,
             body, first, count, result, state.node(declaration).exported)) ?? semantic_function_id;
         @state.record(declaration, result, semantic_role::function_name, 0, semantic_binding_id(), id);
         @state.record(name, result, semantic_role::function_name, 0, semantic_binding_id(), id);

@@ -1205,7 +1205,30 @@ Class::ID ast_lowerer::ensure_class_slot(InstanceRequest::ID request) {
 }
 
 void ast_lowerer::append_instruction(FunctionBuild& build, Function::Instruction instruction) {
-    build.function.blocks.at(build.current_block.index()).instructions.push_back(std::move(instruction));
+    auto& block=build.function.blocks.at(build.current_block.index());
+    using I=Function::Instruction;
+    if (program.state_proofs && (instruction.kind==I::Kind::Call || instruction.kind==I::Kind::IndirectCall)) {
+        // A materialized class value passed by value becomes the callee's
+        // parameter. Its caller-side construction storage is no longer a
+        // second live object. End that identity at the handoff, without
+        // emitting a second destructor or changing the native call ABI.
+        for (usize index=instruction.kind==I::Kind::IndirectCall?1:0;index<instruction.arguments.size();++index) {
+            const auto arg=instruction.arguments[index];
+            const auto value=build.value_types.find(arg);
+            const auto origin=build.construction_storage.find(arg);
+            if (value==build.value_types.end() || origin==build.construction_storage.end() ||
+                value->second.pointer_depth || value->second.reference_access ||
+                build.failure_storage.contains(origin->second)) continue;
+            const auto address=origin->second;
+            const auto marked=std::any_of(build.function.lifetime_ends.rbegin(),build.function.lifetime_ends.rend(),[&](const auto& event) {
+                return event.block==build.current_block && event.before_instruction==block.instructions.size() &&
+                    event.address==address && event.kind==Function::LifetimeEnd::Kind::Scope;
+            });
+            if (!marked) build.function.lifetime_ends.push_back({build.current_block,block.instructions.size(),address,
+                instruction.span,Function::LifetimeEnd::Kind::Scope});
+        }
+    }
+    block.instructions.push_back(std::move(instruction));
 }
 
 Function::BasicBlock::ID ast_lowerer::add_block(FunctionBuild& build) {

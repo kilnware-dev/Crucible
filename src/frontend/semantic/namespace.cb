@@ -1,0 +1,63 @@
+import <std::vector>;
+import <std::error>;
+import "frontend/shared/identifier.cb";
+
+namespace frontend {
+    // A zero namespace ID denotes the enclosing global scope. Real
+    // namespaces are interned by (parent identity, name symbol), not by the
+    // syntax node that first opened them.
+    export class semantic_namespace_id {
+      public:
+        fn semantic_namespace_id() : this.index = 0 {}
+        fn semantic_namespace_id(usize index) : this.index = index {}
+        implicit fn semantic_namespace_id(semantic_namespace_id& other) : this.index = other.index {}
+        fn operator==(this, semantic_namespace_id other) -> bool { return this.index == other.index; }
+        fn operator!=(this, semantic_namespace_id other) -> bool { return this.index != other.index; }
+        fn valid(this) -> bool { return this.index != 0; }
+        fn value(this) -> usize { return this.index; }
+      private:
+        usize index;
+    }
+
+    export class namespace_semantics {
+        semantic_namespace_id parent;
+        identifier<usize> name_symbol;
+
+        fn namespace_semantics(semantic_namespace_id parent, identifier<usize> name_symbol)
+            : this.parent = parent, this.name_symbol = name_symbol {}
+    }
+
+    // A namespace has one identity regardless of how many declaration
+    // blocks reopen it. The parent must have been registered first.
+    export class namespace_registry {
+      public:
+        fn namespace_registry() {}
+        fn size(this) -> usize { return this.entries.size(); }
+
+        fn find(this, semantic_namespace_id parent, identifier<usize> name) -> semantic_namespace_id {
+            for (usize index = 0; index < this.entries.size(); ++index) {
+                namespace_semantics& candidate = this.entries.data()[index];
+                if (candidate.parent == parent && candidate.name_symbol == name) {
+                    return semantic_namespace_id(index + 1);
+                }
+            }
+            return semantic_namespace_id();
+        }
+
+        fn parent(this, semantic_namespace_id scope) -> semantic_namespace_id {
+            if (!scope.valid() || scope.value() > this.entries.size()) { return semantic_namespace_id(); }
+            return this.entries.data()[scope.value() - 1].parent;
+        }
+
+        fn intern(mut this, semantic_namespace_id parent, identifier<usize> name)
+            -> semantic_namespace_id | std::allocation_failure | std::overflow {
+            semantic_namespace_id previous = this.find(parent, name);
+            if (previous.valid()) { return previous; }
+            @this.entries.push_back(namespace_semantics(parent, name)) ?? void;
+            return semantic_namespace_id(this.entries.size());
+        }
+
+      private:
+        std::vector<namespace_semantics> entries;
+    }
+}

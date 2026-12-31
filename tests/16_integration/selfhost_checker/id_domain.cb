@@ -6,6 +6,7 @@ include "../../../src/frontend/lexer/operator_trie.cb";
 include "../../../src/frontend/lexer/keywords.cb";
 include "../../../src/frontend/lexer/main.cb";
 include "../../../src/frontend/parser/syntax.cb";
+include "../../../src/frontend/semantic/namespace.cb";
 include "../../../src/frontend/semantic/program.cb";
 import "frontend/parser/syntax.cb";
 import "frontend/semantic/program.cb";
