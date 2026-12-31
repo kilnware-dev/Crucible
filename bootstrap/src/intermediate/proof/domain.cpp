@@ -488,6 +488,50 @@ bool Engine::compact_integral_array_storage(const State& state,const Region& reg
         region.alignment && *region.alignment>=*alignment;
 }
 
+void Engine::check_complete_integral_array_access(State& state,const Value& pointer,Type array,
+    bool write,SourceSpan span,AccessMode mode) {
+    const auto* cls=program.find(array.class_type);
+    if (!cls || !cls->array_count || !cls->array_element.class_type || cls->array_element.pointer_depth ||
+        cls->array_element.reference_access ||
+        !integer_width(builtin(cls->array_element),program.target_layout.pointer_size))
+        return; // unrelated existing aggregate domains keep their own checks
+    const auto width=size(array),stride=size(cls->array_element);
+    const auto alignment=native_alignment(cls->array_element);
+    const auto count=cls->array_count;
+    const auto bytes=stride && *stride>0 && count<=static_cast<usize>(std::numeric_limits<i64>::max())?
+        multiply_nonnegative(static_cast<i64>(count),*stride):std::optional<i64>{};
+    const auto& address=pointer.address;
+    if (!width || !bytes || *bytes!=*width || native_size(array)!=width || native_size(cls->array_element)!=stride || !alignment ||
+        address.kind!=AddressKind::Region || address.sum_member || address.offset_symbol ||
+        address.scalar_lifetime || address.prefix_origin || !address.offset.exact() || address.offset.low!=0)
+        fail(span,"complete integral array access requires its actual exact layout and designation");
+    const auto& region=state.regions.at(address.region);
+    // Exact aggregate transfer must never hide an independently placed or
+    // ended element. Endpoint checks are sufficient only for this single
+    // homogeneous complete object; interior lifetimes cannot differ.
+    if ((region.kind!=RegionKind::Stack && region.kind!=RegionKind::Global) ||
+        region.alive!=Liveness::Live || region.nullness!=Nullness::NonNull ||
+        !same_object_type(region.object_type,array) || region.storage_ended ||
+        region.discarded_range || region.foreign_consumed || region.declared_bytes ||
+        region.has_objects() || !region.ended_objects.empty() || !region.scalar_lifetimes.empty() ||
+        !region.fields.empty() || !region.object_regions.empty() || region.typed_prefix ||
+        region.retired_typed_prefix || !region.retired_prefixes.empty() ||
+        region.occupant || region.placement_object || region.backing ||
+        !region.alignment || *region.alignment<*alignment ||
+        !region.possible_releases.empty() || !covered(state,region,address,*width))
+        fail(span,"complete integral array access requires live homogeneous full-range storage");
+    // Run the existing actual scalar access gate on the exact first and
+    // final objects. This retains thread access, accessible enclosing
+    // lifetime, read/write permission, alignment and provenance checks.
+    auto endpoint=pointer;
+    endpoint.type=cls->array_element;++endpoint.type.pointer_depth;
+    access(state,endpoint,cls->array_element,write,span,mode);
+    if (count>1) {
+        endpoint.address.offset=Interval::constant(*bytes-*stride);
+        access(state,endpoint,cls->array_element,write,span,mode);
+    }
+}
+
 const Value* Engine::compact_integral_array(const State& state,const Region& region) const {
     if (!region.initialized_all || region.cells.size()!=1 || !region.symbolic_cells.empty() ||
         !compact_integral_array_storage(state,region)) return nullptr;
@@ -1073,6 +1117,8 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
         if ((storage.kind!=RegionKind::Stack && storage.kind!=RegionKind::Global &&
                 !(storage.kind==RegionKind::Literal && storage.read_only)) || storage.alive!=Liveness::Live ||
             !same_object_type(storage.object_type,type)) fail(span,"array value has no live object");
+        if (storage.kind==RegionKind::Stack || storage.kind==RegionKind::Global)
+            check_complete_integral_array_access(state,pointer,type,false,span,mode);
         if (!storage.initialized_all) {
             if (cls->array_count>4096) fail(span,"array initialization coverage exceeds proof budget");
             const auto width=*size(cls->array_element);
@@ -1491,6 +1537,7 @@ void Engine::store(State& state, const Value& pointer, const Value& value, Type 
             state.effects.push_back("initialize "+describe_region(state,pointer.address.region));
         } else if ((region.kind!=RegionKind::Stack && region.kind!=RegionKind::Global) || region.alive!=Liveness::Live)
             fail(span,"array initialization requires live local or global storage");
+        else check_complete_integral_array_access(state,pointer,type,true,span,mode);
         region.initialized_all = true;
         region.cells.clear();region.symbolic_cells.clear();
         bool installed_compact=false;

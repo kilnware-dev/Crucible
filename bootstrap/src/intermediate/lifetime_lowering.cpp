@@ -750,34 +750,49 @@ core::Result<Value::ID> ast_lowerer::copy_object(FunctionBuild& build, Type type
                         return std::unexpected(core::Error {core::ErrorCode::SemanticError, span, "class has no copy constructor"});
                 }
             }
-            struct OwnerGuard {
-                FunctionBuild& build;
-                frontend::ast::decl::Class::ID saved;
-                ~OwnerGuard() { build.owner_class = saved; }
-            } guard {build, build.owner_class};
-            if (definition.declaration.index)
-                build.owner_class = frontend::ast::decl::Class::ID {static_cast<u32>(definition.declaration.index.index() + 1)};
-            for (usize index = 0; index < definition.fields.size(); ++index) {
-                const auto& member = definition.fields[index];
-                auto pointer = member.type;
-                ++pointer.pointer_depth;
-                auto address = [&](Value::ID object) {
-                    const auto result = make_value(build, pointer, member.span);
-                    I field {};
-                    field.kind = I::Kind::FieldAddress;
-                    field.result = result;
-                    field.type = pointer;
-                    field.operand_type = type;
-                    field.field_index = index;
-                    field.span = member.span;
-                    field.arguments = {object};
-                    append_instruction(build, std::move(field));
-                    return result;
-                };
-                const auto target = address(destination);
-                const auto origin = address(source);
-                auto copied = copy_object(build, member.type, target, origin, member.span, false, true);
-                if (!copied) return std::unexpected(copied.error());
+            const auto element=definition.array_element;
+            if (definition.layout_complete && definition.array_count && element.class_type &&
+                !element.pointer_depth && !element.reference_access && definition.virtual_slots.empty() &&
+                frontend::numeric_integer_kind(builtin_kind(element)).first) {
+                // A compiler-owned primitive integral array has no element
+                // copy constructor effects. Use its actual typed aggregate
+                // load/store, not synthesized element stores, so ordinary
+                // native code and proof snapshot semantics are identical.
+                const auto snapshot=make_value(build,type,span);
+                I load{};load.kind=I::Kind::Load;load.result=snapshot;load.type=type;
+                load.span=span;load.arguments={source};append_instruction(build,std::move(load));
+                I store{};store.kind=I::Kind::Store;store.type=type;
+                store.span=span;store.arguments={destination,snapshot};append_instruction(build,std::move(store));
+            } else {
+                struct OwnerGuard {
+                    FunctionBuild& build;
+                    frontend::ast::decl::Class::ID saved;
+                    ~OwnerGuard() { build.owner_class = saved; }
+                } guard {build, build.owner_class};
+                if (definition.declaration.index)
+                    build.owner_class = frontend::ast::decl::Class::ID {static_cast<u32>(definition.declaration.index.index() + 1)};
+                for (usize index = 0; index < definition.fields.size(); ++index) {
+                    const auto& member = definition.fields[index];
+                    auto pointer = member.type;
+                    ++pointer.pointer_depth;
+                    auto address = [&](Value::ID object) {
+                        const auto result = make_value(build, pointer, member.span);
+                        I field {};
+                        field.kind = I::Kind::FieldAddress;
+                        field.result = result;
+                        field.type = pointer;
+                        field.operand_type = type;
+                        field.field_index = index;
+                        field.span = member.span;
+                        field.arguments = {object};
+                        append_instruction(build, std::move(field));
+                        return result;
+                    };
+                    const auto target = address(destination);
+                    const auto origin = address(source);
+                    auto copied = copy_object(build, member.type, target, origin, member.span, false, true);
+                    if (!copied) return std::unexpected(copied.error());
+                }
             }
         }
     } else {

@@ -73,3 +73,9 @@ source = "unescaped_small_copy_override_snapshot.cb"
 basis = "implementation"
 state-proofs = true
 check = true
+
+[pure_array_self_copy]
+source = "pure_array_self_copy.cb"
+basis = "implementation"
+state-proofs = true
+check = true
