@@ -26,7 +26,14 @@ enum class Intrinsic {
     AbstractObserveCString,
     AbstractReadCString,
     AbstractObserveCStringLength,
-    AbstractObserveBorrowedValue
+    AbstractObserveBorrowedValue,
+    AbstractAcquireScalarResource,
+    AbstractRequireScalarResource,
+    AbstractReleaseScalarResource,
+    AbstractAccessScalarResource,
+    AbstractRequireWritableBytes,
+    AbstractObserveByteOutput,
+    AbstractObserveScalarRange
 };
 
 inline constexpr std::string_view intrinsic_binding = "\"intrinsic\"";
@@ -55,6 +62,13 @@ inline constexpr Intrinsic find_intrinsic(std::string_view name) {
     if (name == "abstract_read_cstring") return Intrinsic::AbstractReadCString;
     if (name == "abstract_observe_cstring_length") return Intrinsic::AbstractObserveCStringLength;
     if (name == "abstract_observe_borrowed_value") return Intrinsic::AbstractObserveBorrowedValue;
+    if (name == "abstract_acquire_scalar_resource") return Intrinsic::AbstractAcquireScalarResource;
+    if (name == "abstract_require_scalar_resource") return Intrinsic::AbstractRequireScalarResource;
+    if (name == "abstract_release_scalar_resource") return Intrinsic::AbstractReleaseScalarResource;
+    if (name == "abstract_access_scalar_resource") return Intrinsic::AbstractAccessScalarResource;
+    if (name == "abstract_require_writable_bytes") return Intrinsic::AbstractRequireWritableBytes;
+    if (name == "abstract_observe_byte_output") return Intrinsic::AbstractObserveByteOutput;
+    if (name == "abstract_observe_scalar_range") return Intrinsic::AbstractObserveScalarRange;
     return Intrinsic::None;
 }
 
@@ -66,7 +80,11 @@ inline constexpr bool source_location_intrinsic(Intrinsic operation) {
 inline constexpr bool abstract_proof_intrinsic(Intrinsic operation) {
     return operation == Intrinsic::AbstractReadBytes || operation == Intrinsic::AbstractObserveOutput ||
         operation == Intrinsic::AbstractObserveCString || operation == Intrinsic::AbstractReadCString ||
-        operation == Intrinsic::AbstractObserveCStringLength || operation == Intrinsic::AbstractObserveBorrowedValue;
+        operation == Intrinsic::AbstractObserveCStringLength || operation == Intrinsic::AbstractObserveBorrowedValue ||
+        operation == Intrinsic::AbstractAcquireScalarResource || operation == Intrinsic::AbstractRequireScalarResource ||
+        operation == Intrinsic::AbstractReleaseScalarResource || operation == Intrinsic::AbstractAccessScalarResource ||
+        operation == Intrinsic::AbstractRequireWritableBytes || operation == Intrinsic::AbstractObserveByteOutput ||
+        operation == Intrinsic::AbstractObserveScalarRange;
 }
 
 inline constexpr bool source_location_text(Intrinsic operation) {

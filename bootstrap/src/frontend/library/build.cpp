@@ -74,7 +74,7 @@ core::Result<Interface> build(std::string name, backend::ArtifactKind kind, cons
     // Cinnabar module (a plugin may only be accessed via a native loader).
     if (kind == backend::ArtifactKind::shared_library) {
         for (auto& fn : program.functions) {
-            if (fn.external || !fn.exported || !fn.native_symbol.empty() ||
+            if (fn.external || fn.abstract_contract || !fn.exported || !fn.native_symbol.empty() ||
                 fn.declaration.kind != context.declarations.kind<ast::decl::Function>()) continue;
             const auto& decl = declarations.at(fn.declaration.index.index());
             if (!own_source(sources.get(decl.span.file)) || decl.owner_class ||
@@ -127,7 +127,7 @@ core::Result<Interface> build(std::string name, backend::ArtifactKind kind, cons
     if (rich) {
         if (value.foreign) {
             for (const auto& decl : declarations)
-                if (own_source(sources.get(decl.span.file)) && !decl.external && (decl.exported || symbol_context(sources.get(decl.span.file), decl.span.offset))) return fail("foreign interface contains a function definition", decl.span);
+                if (own_source(sources.get(decl.span.file)) && !decl.external && !decl.abstract_contract && (decl.exported || symbol_context(sources.get(decl.span.file), decl.span.offset))) return fail("foreign interface contains a function definition", decl.span);
         }
         // Import edges resolve against the producer's dependency scope.
         // Re-exporting whole external modules still needs explicit provenance.

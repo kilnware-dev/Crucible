@@ -120,6 +120,7 @@ struct Region {
     bool read_only{};
     bool readable{true};
     bool initialized_all{};
+    bool initialization_forgotten{}; // native output replaced unknown prior byte representation
     struct InitializedRange { i64 offset{}; Interval count; Id count_symbol{}; };
     std::vector<InitializedRange> initialized_ranges;
     std::optional<i64> literal_first_nul;
@@ -212,6 +213,16 @@ struct State {
     bool child_reads{}, child_writes{};
     std::map<Id, Region> regions;
     std::set<Id> borrowed_native_regions; // active borrowed native region identities
+    // Integral native handles retain generation identity through ordinary
+    // value copies; numeric equality/reuse never resurrects a retired one.
+    struct NativeScalarResource {
+        Class::ID domain;
+        Id owner_frame{};
+        bool live{}, readable{}, writable{};
+        u64 revision{};
+        SourceSpan origin;
+    };
+    std::map<Id,NativeScalarResource> native_scalar_resources;
     // Opaque facts are separate from physical storage and keyed by the
     // observed handle identity plus its declared proof-only field.
     struct AbstractFieldFact {
@@ -341,6 +352,7 @@ struct State {
 // immutable serialized value witnesses, not shared mutable Value payloads.
 struct PreservationSnapshot {
     std::map<Id,std::optional<std::string>> witnesses;
+    std::map<Id,std::string> native_scalar_witnesses;
     std::map<std::pair<Id,usize>,std::optional<std::string>> abstract_witnesses;
     std::map<usize,Id> global_slots;
     std::vector<State::GlobalCleanup> global_cleanup;
@@ -350,9 +362,14 @@ struct PreservationSnapshot {
 struct Frame {
     Id id{};
     std::vector<Value> arguments;
+    // The lexical helper sees only its own arguments. Validation of proof
+    // effects still names the containing native model's original arguments.
+    std::vector<Value> abstract_native_arguments;
     // The true native result is observed once per modeled path.
     std::optional<Value> abstract_observation;
     std::vector<usize> abstract_string_inputs;
+    std::set<Id> abstract_resource_requirements;
+    std::set<std::pair<Id,Id>> abstract_byte_output_inputs;
     SourceSpan abstract_call_site{};
     std::vector<SourceSpan> abstract_branch_origins;
     std::map<usize, Value> values;
@@ -369,7 +386,16 @@ inline void assign(Frame& frame, intermediate::Value::ID id, Value value) {
     if (id) frame.values.insert_or_assign(id.index(), std::move(value));
 }
 
-struct Outcome { State state; Value result; bool terminated{}; SourceSpan exit_span{}; };
+struct AbstractHelperContext {
+    std::vector<SourceSpan> branch_origins;
+    std::vector<usize> string_inputs;
+    std::set<Id> resource_requirements;
+    std::set<std::pair<Id,Id>> byte_output_inputs;
+};
+struct Outcome {
+    State state; Value result; bool terminated{}; SourceSpan exit_span{};
+    std::optional<AbstractHelperContext> abstract_helper_context;
+};
 
 // std::vector's initializer_list constructor copies its const elements, even
 // when the State was moved into the Outcome. A known single transition can

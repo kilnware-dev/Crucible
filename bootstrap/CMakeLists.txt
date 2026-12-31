@@ -406,6 +406,12 @@ if(BUILD_TESTING)
     add_test(NAME daemon_abstract_cstring_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/abstract_cstring_proofs.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_abstract_cstring_proofs PROPERTIES LABELS integration TIMEOUT 120)
+    add_test(NAME daemon_abstract_helper_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/abstract_helper_proofs.py" $<TARGET_FILE:Crucible>)
+    set_tests_properties(daemon_abstract_helper_proofs PROPERTIES LABELS integration TIMEOUT 120)
+    add_test(NAME daemon_clib_native_descriptor_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/clib_native_descriptor_proofs.py" $<TARGET_FILE:Crucible>)
+    set_tests_properties(daemon_clib_native_descriptor_proofs PROPERTIES LABELS integration TIMEOUT 120)
     add_test(NAME daemon_construction_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/construction_proofs.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_construction_proofs PROPERTIES LABELS integration TIMEOUT 120)

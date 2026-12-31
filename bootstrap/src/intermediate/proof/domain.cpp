@@ -793,7 +793,7 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
             at!=region.symbolic_cells.end() && same_object_type(at->second.type,type)) {
             auto value=at->second.value; value.type=type; return value;
         }
-        if (!initialized && (region.kind!=RegionKind::Parameter || region.declared_bytes || region.typed_prefix))
+        if (!initialized && (region.kind!=RegionKind::Parameter || region.declared_bytes || region.typed_prefix || region.initialization_forgotten))
             fail(span,"load requires initialization of this symbolic object or byte");
     }
     if (pointer.address.offset.exact() && !pointer.address.offset_symbol) {
@@ -818,7 +818,7 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
             return state.remember(value);
         }
     }
-    if (!initialized && (region.kind != RegionKind::Parameter || region.declared_bytes || region.typed_prefix ||
+    if (!initialized && (region.kind != RegionKind::Parameter || region.declared_bytes || region.typed_prefix || region.initialization_forgotten ||
         (pointer.address.offset.exact() && region.objects.contains(pointer.address.offset.low)))) {
         const auto offsets=pointer.address.offset;
         // A variable byte index can read a set of initialized elements.
@@ -848,7 +848,7 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
     // A semantic input member has a symbolic value, not invented
     // pointee liveness. Preserve its identity until a possibly aliasing
     // write clears the cell; actual calls check the required initialization.
-    if (region.kind==RegionKind::Parameter && region.parent && region.parameter &&
+    if (region.kind==RegionKind::Parameter && region.parent && region.parameter && !region.initialization_forgotten &&
         same_object_type(region.object_type,type) && pointer.address.offset.exact() &&
         pointer.address.offset.low==0 && !pointer.address.offset_symbol &&
         (state.infer_requirements || (!state.loop_read_bounds.empty() && state.quantified_read_input(pointer.address.region)))) {

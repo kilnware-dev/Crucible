@@ -461,6 +461,13 @@ for (;;) {
         function_node = guard.at(2).id;
         function_rule = tree.get(function_node).kind;
     }
+    const bool abstract_helper = function_rule == syntax_kind::abstract_helper;
+    if (abstract_helper) {
+        function_node=tree.children(function_node).back().id;
+        function_rule=tree.get(function_node).kind;
+        if (function_rule!=syntax_kind::function || !abi.empty())
+            return unsupported(function_node,"abstract proof helper requires an ordinary function body without native linkage");
+    }
     const bool implicit_function = function_rule == syntax_kind::implicit_function;
     if (implicit_function) {
         function_node = tree.children(function_node).back().id;
@@ -474,6 +481,13 @@ for (;;) {
     auto function = parse_function(function_node, namespace_prefix, exported_declaration, external, {}, {});
     if (!function) {
         return std::unexpected(function.error());
+    }
+    if (abstract_helper) {
+        if (function->forward_declaration || function->deleted || function->has_receiver || function->c_variadic ||
+            function->infer_results || function->infer_failures || !function->failure_types.empty() ||
+            (!function->result_types.empty() && (function->result_types.size()!=1 || function->result_types[0].kind!=Token::Kind::kw_void || !function->result_types[0].suffixes.empty())))
+            return unsupported(function_node,"abstract proof helper requires a body with no native result, receiver or failures");
+        function->abstract_contract=true;
     }
     if (implicit_function) {
         if (!function->qualified_conversion)

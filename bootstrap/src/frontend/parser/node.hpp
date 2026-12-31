@@ -141,6 +141,7 @@ enum class syntax_kind : u08 {
     phase_call,
     abstract_class,
     abstract_global,
+    abstract_helper,
 };
 
 struct syntax_node {

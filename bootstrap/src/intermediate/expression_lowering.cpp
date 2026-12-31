@@ -668,6 +668,8 @@ core::Result<Value::ID> ast_lowerer::lower_function_address(FunctionBuild& build
     if (!match) return std::unexpected(match.error());
     const auto [selected, selected_type] = *match;
     const auto& declaration=context.declarations.get<frontend::ast::decl::Function>(selected);
+    if (declaration.abstract_contract && !declaration.external)
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError,span,"abstract proof helper has no callable address"});
     const auto intrinsic=core::find_intrinsic(sources.identifier_table().find(declaration.name));
     if (declaration.function_abi == core::intrinsic_binding && core::abstract_proof_intrinsic(intrinsic))
         return std::unexpected(core::Error{core::ErrorCode::SemanticError,span,

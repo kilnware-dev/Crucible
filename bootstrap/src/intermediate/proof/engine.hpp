@@ -155,6 +155,9 @@ private:
     void require_read_bytes(State&,const Value&,const Value&,SourceSpan);
     void observe_cstring(State&,const Value&,const std::vector<Value>&,SourceSpan);
     void observe_borrowed_value(State&,const Value&,SourceSpan);
+    void native_scalar_resource(State&,Frame&,const Function&,const std::vector<Value>&,SourceSpan);
+    void require_writable_bytes(State&,const Value&,const Value&,SourceSpan);
+    void observe_byte_output(State&,const Value&,const Value&,const Value&,SourceSpan);
     void observe_cstring_length(State&,const Value&,const Value&,SourceSpan);
     static bool equal_symbols(const State&,Id,Id);
     std::optional<Id> cstring_relative_terminator(const State&,const Region&,i64,const Value&) const;

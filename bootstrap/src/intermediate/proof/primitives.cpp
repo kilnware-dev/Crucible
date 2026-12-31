@@ -51,7 +51,7 @@ void Engine::require_read_bytes(State& state,const Value& pointer,const Value& a
     }
     if (address.offset_symbol || !address.offset.exact() || address.offset.low<0)
         fail(span,"native read requires proved byte-range provenance");
-    if (region.kind==RegionKind::Parameter && state.infer_requirements && region.parameter) {
+    if (region.kind==RegionKind::Parameter && state.infer_requirements && region.parameter && !region.initialization_forgotten) {
         if (region.alive==Liveness::Dead || region.nullness==Nullness::Null || region.discarded_range || region.storage_ended || region.foreign_consumed || !region.readable)
             fail(span,"native read designates invalidated storage");
         for (auto killed:region.possible_releases) if (!state.disjoint.contains(pair(address.region,killed))) {
@@ -110,7 +110,8 @@ void Engine::require_read_bytes(State& state,const Value& pointer,const Value& a
         fail(span,"native read requires a supported byte representation");
     if (region.initialized_all) return;
     for (const auto& range:region.initialized_ranges)
-        if (range.offset==address.offset.low && amount.symbol && range.count_symbol==amount.symbol) return;
+        if (range.offset==address.offset.low && amount.symbol && range.count_symbol &&
+            state.proves_order(amount.symbol,range.count_symbol,false)) return;
     if (count.high_known && initialized_range(state,region,address,count.high)) return;
     if (!count.high_known || count.high>4096) fail(span,"cannot prove native read range initialized");
     if (!byte_type(byte)) for (const auto& cls:program.classes) if (cls.builtin_type==K::kw_u08) {byte={cls.id};break;}
@@ -355,6 +356,180 @@ void Engine::observe_cstring_length(State& state,const Value& text,const Value& 
         fact->suffixes.insert_or_assign(address.offset.low,Region::TerminatedString::Suffix{observed.symbol,terminator});
     }
     state.effects.push_back("relate actual native string length to the proved first terminator");
+}
+
+void Engine::require_writable_bytes(State& state,const Value& pointer,const Value& amount,SourceSpan span) {
+    const auto count=state.interval(amount);
+    if (count.exact() && count.low==0) return;
+    if (builtin(amount.type)!=K::kw_usize) fail(span,"native writable byte extent requires a nonnegative size");
+    check_scalar_lifetime(state,pointer,span);
+    const auto& address=pointer.address;
+    if (address.kind!=AddressKind::Region || address.sum_member)
+        fail(span,"native output requires proved writable byte-range provenance");
+    thread_access(state,address.region,true,span);
+    auto& region=state.regions.at(address.region);
+    if (region.alive==Liveness::Dead || region.nullness==Nullness::Null || region.discarded_range || region.storage_ended ||
+        region.foreign_consumed || region.read_only || region.borrowed_value || region.terminated_string)
+        fail(span,"native output requires live writable byte storage");
+    if (region.retired_typed_prefix || region.class_tail || state.quantified_read_input(address.region))
+        fail(span,"native output requires a supported live representation range");
+    if (region.typed_prefix) {
+        const auto& prefix=*region.typed_prefix;
+        const auto start=affine_interval(state,address.offset,address.offset_symbol);
+        const auto bytes=affine_value(state,amount);
+        const auto finish=start && bytes?affine_add(*start,*bytes):std::optional<AffineBound>{};
+        if (region.alive!=Liveness::Live || region.nullness!=Nullness::NonNull || !region.possible_releases.empty() ||
+            !byte_type(prefix.type) || size(prefix.type)!=1 || !start || !bytes || !finish ||
+            !affine_order(state,{},*start) || !affine_order(state,{},*bytes) || !affine_order(state,*finish,prefix.count))
+            fail(span,"native writable byte count exceeds proved live typed prefix");
+        return;
+    }
+    if (address.offset_symbol || !address.offset.exact() || address.offset.low<0)
+        fail(span,"native output requires proved writable byte-range provenance");
+    if (region.kind==RegionKind::Parameter && state.infer_requirements && region.parameter && !region.parent && !region.backing) {
+        for (auto killed:region.possible_releases) if (!state.disjoint.contains(pair(address.region,killed))) {
+            state.require("distinct allocation identities: "+describe_region(state,address.region)+" and "+describe_region(state,killed),span);
+            state.disjoint.insert(pair(address.region,killed));
+        }
+        state.require(describe_region(state,address.region)+" requires live writable byte lifetimes without incompatible overlapping objects",span);
+        region.alive=Liveness::Live;region.nullness=Nullness::NonNull;
+        return;
+    }
+    if (region.alive!=Liveness::Live || region.nullness!=Nullness::NonNull || region.parent || region.backing)
+        fail(span,"native output requires an independently established live writable byte region");
+    auto element=region.object_type;
+    if (const auto* cls=program.find(element.class_type);cls && cls->array_element.class_type) element=cls->array_element;
+    if (!(region.declared_bytes || byte_type(element)) || !region.objects.empty() || !region.object_regions.empty() ||
+        !region.fields.empty() || !region.ended_objects.empty())
+        fail(span,"native output requires live byte objects without overlapping incompatible typed lifetimes");
+    const auto extent=state.extent(region),end=count; // projected upper bound where available
+    const auto finish=end.high_known?add(address.offset.low,end.high):std::optional<i64>{};
+    const bool relational=address.offset.low==0 && amount.symbol && region.extent_symbol && state.proves_order(amount.symbol,region.extent_symbol,false);
+    if (!relational && (!finish || !extent.low_known || *finish>extent.low))
+        fail(span,"native writable byte count exceeds proved storage range");
+}
+
+void Engine::observe_byte_output(State& state,const Value& pointer,const Value& requested,const Value& actual,SourceSpan span) {
+    auto transferred=state.interval(actual);
+    const auto count=state.interval(requested);
+    const bool failed=transferred.high_known && transferred.high<0;
+    const bool success=transferred.low_known && transferred.low>=0;
+    if (!failed && !success) fail(span,"native byte output effect requires a proved success or failure status branch");
+    if (success) {
+        // A successful native byte transfer returns its actual count; the
+        // specified API guarantees this count does not exceed the request.
+        if (count.high_known) {transferred.high=transferred.high_known?std::min(transferred.high,count.high):count.high;transferred.high_known=true;}
+        if (transferred.bounded() && transferred.low>transferred.high)
+            fail(span,"native transfer result contradicts the proved requested byte count");
+        state.intervals[actual.symbol]=transferred;
+        if (requested.symbol) state.less_equal.emplace(actual.symbol,requested.symbol);
+    }
+    if ((count.exact() && count.low==0) || (success && transferred.exact() && transferred.low==0)) return;
+    if (pointer.address.kind!=AddressKind::Region)
+        fail(span,"native output effect has no checked original byte storage");
+    const auto id=pointer.address.region;
+    auto& region=state.regions.at(id);
+    // Unknown writes forget previous value facts. Only the successful
+    // returned prefix is newly initialized; byte/object lifetimes do not end.
+    region.cells.clear();region.symbolic_cells.clear();region.literal_first_nul.reset();
+    region.initialization_forgotten=true;
+    if (region.typed_prefix) {
+        auto& prefix=*region.typed_prefix;
+        if (failed) prefix.initialized={};
+        else {
+            const auto start=affine_interval(state,pointer.address.offset,pointer.address.offset_symbol);
+            const auto transferred_count=affine_value(state,actual);
+            const auto end=start && transferred_count?affine_add(*start,*transferred_count):std::optional<AffineBound>{};
+            if (start && end && affine_order(state,*start,prefix.initialized) && affine_order(state,*end,prefix.count)) {
+                // No initialization hole. Preserve the old extent where known;
+                // otherwise the returned prefix alone is sufficient.
+                if (!affine_order(state,*end,prefix.initialized)) prefix.initialized=*end;
+            }
+        }
+        region.initialized_all=false;region.initialized_ranges.clear();
+    } else if (failed) {
+        region.initialized_all=false;region.initialized_ranges.clear();
+    } else {
+        if (region.initialized_ranges.size()>=256) region.initialized_ranges.erase(region.initialized_ranges.begin());
+        region.initialized_ranges.push_back({pointer.address.offset.low,transferred,actual.symbol});
+        const auto extent=state.extent(region);
+        if (pointer.address.offset.low==0 && ((actual.symbol && region.extent_symbol && equal_symbols(state,actual.symbol,region.extent_symbol)) ||
+            (transferred.low_known && extent.high_known && transferred.low>=extent.high))) region.initialized_all=true;
+    }
+    if (region.kind==RegionKind::Parameter) for (auto& [other_id,other]:state.regions)
+        if (id!=other_id && other.kind==RegionKind::Parameter && !state.disjoint.contains(pair(id,other_id))) {
+            other.cells.clear();other.symbolic_cells.clear();other.initialized_ranges.clear();other.initialized_all=false;
+            other.initialization_forgotten=true;other.literal_first_nul.reset();
+            if (other.typed_prefix) other.typed_prefix->initialized={};
+        }
+    state.effects.push_back(failed?"forget unspecified failed native byte output":"initialize actual observed native output prefix");
+}
+
+void Engine::native_scalar_resource(State& state,Frame& frame,const Function& operation,const std::vector<Value>& args,SourceSpan span) {
+    const auto kind=core::find_intrinsic(identifiers.find(operation.name));
+    using IN=core::Intrinsic;
+    if (args.empty() || !args[0].symbol || operation.template_arguments.size()!=1 ||
+        operation.template_arguments[0].kind!=instantiation::TemplateArgument::Kind::Type)
+        fail(span,"native scalar resource requires a nominal domain and symbolic handle identity");
+    const auto domain=operation.template_arguments[0].type.class_type;
+    const auto symbol=args[0].symbol;
+    const auto rights=[&](usize index)->bool {
+        if (index>=args.size()) fail(span,"native scalar resource lacks explicit access mode");
+        const auto value=state.interval(args[index]);
+        if (!value.exact() || (value.low!=0 && value.low!=1)) fail(span,"native scalar resource access mode must be established on this path");
+        return value.low!=0;
+    };
+    const auto original=[&] {
+        return std::any_of(frame.abstract_native_arguments.begin(),frame.abstract_native_arguments.end(),[&](const auto& value) {
+            return value.type==args[0].type && value.symbol==symbol;
+        });
+    };
+    auto found=state.native_scalar_resources.find(symbol);
+    if (kind==IN::AbstractAcquireScalarResource) {
+        const auto handle=state.interval(args[0]);
+        if (!frame.abstract_observation || frame.abstract_observation->symbol!=symbol || args.size()!=3 ||
+            !handle.low_known || handle.low<0 || found!=state.native_scalar_resources.end())
+            fail(span,"native scalar resource acquisition requires a fresh successful observed handle");
+        state.native_scalar_resources.emplace(symbol,State::NativeScalarResource{domain,frame.id,true,rights(1),rights(2),0,span});
+        state.effects.push_back("acquire owned native scalar resource identity");
+        return;
+    }
+    if (!original()) fail(span,"native scalar resource effect must designate an original native argument");
+    if (kind==IN::AbstractRequireScalarResource) {
+        if (frame.abstract_observation || args.size()!=1) fail(span,"native resource ownership must be required before observation");
+        if (found==state.native_scalar_resources.end() && state.infer_requirements && state.parameter_symbols.contains(symbol)) {
+            // Infer an actual caller obligation, never mint a concrete owned
+            // handle from an integer value or permit numeric resurrection.
+            state.require("argument "+std::to_string(state.parameter_symbols.at(symbol)+1)+" requires ownership of a live native resource in this domain",span);
+            found=state.native_scalar_resources.emplace(symbol,State::NativeScalarResource{domain,0,true,false,false,0,span}).first;
+        }
+        if (found==state.native_scalar_resources.end() || found->second.domain!=domain || !found->second.live)
+            fail(span,"release requires a live owned native scalar resource identity");
+        frame.abstract_resource_requirements.insert(symbol);
+        return;
+    }
+    if (kind==IN::AbstractReleaseScalarResource) {
+        if (!frame.abstract_observation || args.size()!=1 || !frame.abstract_resource_requirements.contains(symbol) ||
+            found==state.native_scalar_resources.end() || found->second.domain!=domain || !found->second.live)
+            fail(span,"native resource release requires pre-observation ownership and a live native scalar resource identity");
+        found->second.live=false;++found->second.revision;
+        state.effects.push_back("consume native scalar resource ownership");
+        return;
+    }
+    if (kind==IN::AbstractAccessScalarResource) {
+        if (frame.abstract_observation || args.size()!=3) fail(span,"native scalar resource access must precede observation");
+        const auto read=rights(1),write=rights(2);
+        if (found!=state.native_scalar_resources.end() && (found->second.domain!=domain || !found->second.live ||
+            (read && !found->second.readable) || (write && !found->second.writable)))
+            fail(span,"native resource use requires a live identity with the requested access mode");
+        // Unowned raw descriptors (e.g. process console descriptors) may
+        // fail natively. They gain no ownership, success, or position fact.
+        // All possibly shared open-file-description state becomes unknown.
+        for (auto& [id,resource]:state.native_scalar_resources) if (resource.live && resource.domain==domain) ++resource.revision;
+        state.effects.push_back("observe potentially changing native resource access, without assuming success or position");
+        return;
+    }
+    fail(span,"unknown native scalar resource proof operation");
 }
 
 void Engine::register_primitives() {
@@ -948,7 +1123,7 @@ Interval Engine::read_string(State& state, const Value& text, SourceSpan span) {
     if (!address.offset.exact() || address.offset.low<0)
         fail(span,"string read requires proved readable null-terminated character storage");
     if (region.kind==RegionKind::Parameter && region.parameter && state.infer_requirements && !region.typed_prefix &&
-        !region.retired_typed_prefix && !region.has_objects() && address.offset.low==0 &&
+        !region.retired_typed_prefix && !region.has_objects() && !region.initialization_forgotten && address.offset.low==0 &&
         region.alive!=Liveness::Dead && region.nullness!=Nullness::Null && !region.discarded_range) {
         for (auto killed:region.possible_releases) if (!state.disjoint.contains(pair(address.region,killed))) {
             state.require("distinct allocation identities: "+describe_region(state,killed)+" and "+describe_region(state,address.region),span);
@@ -1648,7 +1823,7 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
             fail(span,"typed prefix representation operation needs a supported range transition");
         const auto abstract=[&](const Value& pointer) {
             return state.infer_requirements && pointer.address.kind==AddressKind::Region &&
-                state.regions.at(pointer.address.region).kind==RegionKind::Parameter && state.regions.at(pointer.address.region).parameter.has_value();
+                state.regions.at(pointer.address.region).kind==RegionKind::Parameter && !state.regions.at(pointer.address.region).initialization_forgotten && state.regions.at(pointer.address.region).parameter.has_value();
         };
         const auto base=[&](const Value& pointer) {return abstract(pointer) && pointer.address.offset.exact() &&
             !pointer.address.offset_symbol && !pointer.address.sum_member && pointer.address.offset.low==0;};
@@ -1792,7 +1967,7 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
         const auto is_parameter=[&](const Value& pointer) {
             const auto& address=pointer.address;
             return address.kind==AddressKind::Region && !address.sum_member && !address.offset_symbol && address.offset.exact() &&
-                address.offset.low==0 && state.regions.at(address.region).kind==RegionKind::Parameter && state.regions.at(address.region).parameter.has_value();
+                address.offset.low==0 && state.regions.at(address.region).kind==RegionKind::Parameter && !state.regions.at(address.region).initialization_forgotten && state.regions.at(address.region).parameter.has_value();
         };
         Value result;result.type=fn.return_type;result.range=numeric_type_range(result.type);
         const auto finish=[&]() {

@@ -434,7 +434,7 @@ core::Result<void> llvm_lowerer::lower(std::stop_token stop) {
         llvm::appendToGlobalCtors(module, functions.at(id), 65535);
     for (const intermediate::Function& function : program.functions) {
         if (stop.stop_requested()) return cancelled();
-        if (function.external) continue;
+        if (function.external || function.abstract_contract) continue;
         auto lowered = lower_function(function);
         if (!lowered) {
             return lowered;

@@ -13,22 +13,89 @@ export namespace clib {
     meta const i32 CLOCK_MONOTONIC = 1;
 
     extern "C" {
-        fn open(char* path, i32 flags, ...) -> i32;
-        fn read(i32 fd, mut void* buffer, usize count) -> i64;
-        fn lseek(i32 fd, i64 offset, i32 origin) -> i64;
-        fn close(i32 fd) -> discard i32;
     }
+    // A nominal proof domain, not the descriptor's integer representation.
+    class descriptor_domain {};
+
     extern "intrinsic" {
+        template<typename value_t>
+        fn abstract_observe_scalar_range(value_t actual, value_t minimum, value_t maximum);
+        template<typename domain_t>
+        fn abstract_acquire_scalar_resource(i32 handle, bool readable, bool writable);
+        template<typename domain_t>
+        fn abstract_require_scalar_resource(i32 handle);
+        template<typename domain_t>
+        fn abstract_release_scalar_resource(i32 handle);
+        template<typename domain_t>
+        fn abstract_access_scalar_resource(i32 handle, bool readable, bool writable);
         fn abstract_read_bytes(void* source, usize size);
+        fn abstract_require_writable_bytes(mut void* destination, usize size);
+        fn abstract_observe_byte_output(mut void* destination, usize requested, i64 actual);
         template<typename value_t>
         fn abstract_observe_output(mut value_t* destination, bool initialized);
         template<typename value_t>
         fn abstract_observe_borrowed_value(mut value_t* pointer);
     }
 
+    // Linux x86_64: mode_t is an unsigned 32-bit argument. Keep the
+    // variadic C ABI while exposing exactly the three arguments modeled here.
+    extern "C" abstract fn open(char* path, i32 flags, u32 mode, ...) -> i32 {
+        abstract_read_cstring(path);
+        i32 fd = open(path, flags, mode);
+        abstract_observe_scalar_range<i32>(fd, -1, 2147483647);
+        if (fd == -1) {
+            return fd;
+        }
+        i32 access = flags & 3;
+        // O_PATH creates an owned descriptor but not a read/write handle.
+        if ((flags & 0x200000) != 0) {
+            abstract_acquire_scalar_resource<descriptor_domain>(fd, false, false);
+        } else if (access == 0) {
+            abstract_acquire_scalar_resource<descriptor_domain>(fd, true, false);
+        } else if (access == 1) {
+            abstract_acquire_scalar_resource<descriptor_domain>(fd, false, true);
+        } else if (access == 2) {
+            abstract_acquire_scalar_resource<descriptor_domain>(fd, true, true);
+        } else {
+            abstract_acquire_scalar_resource<descriptor_domain>(fd, false, false);
+        }
+        return fd;
+    }
+
+    extern "C" abstract fn close(i32 fd) -> discard i32 {
+        abstract_require_scalar_resource<descriptor_domain>(fd);
+        i32 status = close(fd);
+        abstract_observe_scalar_range<i32>(status, -1, 0);
+        // Linux consumes a valid open descriptor even when close reports
+        // EINTR: retrying must never be treated as retaining ownership.
+        abstract_release_scalar_resource<descriptor_domain>(fd);
+        return status;
+    }
+
+    extern "C" abstract fn lseek(i32 fd, i64 offset, i32 origin) -> i64 {
+        abstract_access_scalar_resource<descriptor_domain>(fd, false, false);
+        return lseek(fd, offset, origin);
+    }
+
+    extern "C" abstract fn read(i32 fd, mut void* buffer, usize count) -> i64 {
+        abstract_access_scalar_resource<descriptor_domain>(fd, true, false);
+        abstract_require_writable_bytes(buffer, count);
+        i64 transferred = read(fd, buffer, count);
+        abstract_observe_scalar_range<i64>(transferred, -1, 9223372036854775807);
+        if (transferred < 0) {
+            abstract_observe_byte_output(buffer, count, transferred);
+            return transferred;
+        }
+        abstract_observe_byte_output(buffer, count, transferred);
+        return transferred;
+    }
+
     extern "C" abstract fn write(i32 fd, void* buffer, usize count) -> i64 {
+        abstract_access_scalar_resource<descriptor_domain>(fd, false, true);
         abstract_read_bytes(buffer, count);
-        return write(fd, buffer, count);
+        i64 transferred = write(fd, buffer, count);
+        abstract_observe_scalar_range<i64>(transferred, -1, 9223372036854775807);
+        return transferred;
     }
 
     extern "C" abstract fn clock_gettime(i32 clock, mut timespec* result) -> i32 {
