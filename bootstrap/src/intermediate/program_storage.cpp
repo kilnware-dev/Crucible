@@ -1059,6 +1059,15 @@ core::Result<void> ast_lowerer::lower_global_variables() {
     startup.terminate_escaping_failure = true;
     startup.current_block = add_block(startup);
     startup.scopes.emplace_back();
+    // These are local to the real startup builder. Overload probes may
+    // copy a FunctionBuild, and other functions may hoist setup of their
+    // own; neither can shift the actual startup declaration ranges.
+    struct CapturedInitializer {
+        usize slot;
+        Program::SourceGlobalInitializer range;
+        usize entry_prefix;
+    };
+    std::vector<CapturedInitializer> source_initializers;
     std::vector<usize> order;
     for (usize index = 0; index < context.globals.size(); ++index) order.push_back(index);
     std::stable_sort(order.begin(), order.end(), [&](usize left, usize right) {
@@ -1151,6 +1160,7 @@ core::Result<void> ast_lowerer::lower_global_variables() {
         }
         const auto initializer_block=startup.current_block;
         const auto initializer_begin=startup.function.blocks.at(initializer_block.index()).instructions.size();
+        const auto initializer_prefix=startup.entry_prefix_growth;
         auto initialized = lower_statement(startup, global.initializer);
         if (!initialized) return initialized;
         if (startup.scopes.back().empty()) {
@@ -1164,10 +1174,14 @@ core::Result<void> ast_lowerer::lower_global_variables() {
         }
         auto promoted = promote_program_storage(startup, startup.scopes.back().back(), index, global.declaration.span);
         if (!promoted) return promoted;
-        if (startup.current_block==initializer_block &&
+        // The narrow pure initializer must not itself hoist hidden
+        // temporaries or span multiple blocks. Later unrelated declarations
+        // may prepend their own entry setup; account for that at publication.
+        if (startup.current_block==initializer_block && startup.entry_prefix_growth==initializer_prefix &&
             source_global_record_candidate(program,context,index))
-            program.source_global_initializers.emplace(index,Program::SourceGlobalInitializer{
-                {},initializer_block,initializer_begin,startup.function.blocks.at(initializer_block.index()).instructions.size()});
+            source_initializers.push_back({index,Program::SourceGlobalInitializer{
+                {},initializer_block,initializer_begin,startup.function.blocks.at(initializer_block.index()).instructions.size()},
+                initializer_prefix});
         startup.scopes.back().clear();
     }
     startup.function.name = sources.identifier_table().intern("$program_startup");
@@ -1175,8 +1189,16 @@ core::Result<void> ast_lowerer::lower_global_variables() {
         .kind = Function::BasicBlock::Terminator::Kind::Return};
     startup.function.id = Function::ID{static_cast<u32>(program.functions.size() + 1)};
     program.startup_functions.push_back(startup.function.id);
-    for (auto& [slot,initializer]:program.source_global_initializers)
-        if (!initializer.function) initializer.function=startup.function.id;
+    for (auto& captured:source_initializers) {
+        auto& initializer=captured.range;
+        initializer.function=startup.function.id;
+        if (initializer.block==startup.function.blocks.front().id) {
+            const auto displacement=startup.entry_prefix_growth-captured.entry_prefix;
+            initializer.begin+=displacement;
+            initializer.end+=displacement;
+        }
+        program.source_global_initializers.insert_or_assign(captured.slot,initializer);
+    }
     program.functions.push_back(std::move(startup.function));
     return {};
 }

@@ -181,6 +181,17 @@ record_api="""namespace record_demo {
     export const Writer out(standard_selector);
     export const Writer err((u32)2);
     export fn address_of_out() -> Writer* { return &out; }
+    // A later initializer's nontrivial temporary hoists hidden pointer
+    // and activity slots to the entry block, before the earlier source
+    // initializer ranges. Keep its scalar retained storage ordinary.
+    class InitProbe {
+      public:
+        fn InitProbe(u32 value) : this.value=value {}
+        fn ~InitProbe() {}
+        u32 value;
+    }
+    fn observe_probe(InitProbe& value) -> u32 { return value.value; }
+    const u32 producer_probe=observe_probe(InitProbe(17));
 }
 """
 record_wrapper="""include <producer>; import <producer>;
@@ -190,8 +201,16 @@ namespace record_wrapper {
 """
 record_main="""include <producer>; import <producer>;
 include <wrapper>; import <wrapper>;
+class ConsumerInitProbe {
+  public:
+    fn ConsumerInitProbe(u32 value) : this.value=value {}
+    fn ~ConsumerInitProbe() {}
+    u32 value;
+}
+fn observe_consumer_probe(ConsumerInitProbe& value) -> u32 { return value.value; }
+const u32 consumer_probe=observe_consumer_probe(ConsumerInitProbe(19));
 fn main(i32 argc, char** argv) -> i32 {
-    if (record_demo::out.selector != 1 || record_demo::err.selector != 2 ||
+    if (consumer_probe != 19 || record_demo::out.selector != 1 || record_demo::err.selector != 2 ||
         record_demo::address_of_out() != &record_demo::out ||
         record_wrapper::address_of_out() != &record_demo::out ||
         &record_demo::out == &record_demo::err) {

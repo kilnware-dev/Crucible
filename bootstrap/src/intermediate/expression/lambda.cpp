@@ -598,6 +598,7 @@ Value::ID ast_lowerer::register_expression_temporary(FunctionBuild& build, Type 
     for (auto& event:build.function.lifetime_ends) if (event.block==entry_id) event.before_instruction+=setup.size();
     for (auto& event:build.function.lifetime_transitions) if (event.block==entry_id) event.before_instruction+=setup.size();
     entry.insert(entry.begin(), setup.begin(), setup.end());
+    build.entry_prefix_growth+=setup.size();
     I save {};
     save.kind = I::Kind::Store; save.type = pointer; save.arguments = {slot, address}; save.span = span;
     append_instruction(build, std::move(save));
