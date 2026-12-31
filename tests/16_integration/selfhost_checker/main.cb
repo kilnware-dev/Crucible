@@ -300,3 +300,14 @@ fn integer_widths_and_shifts() -> void ! assert_failure {
         && rejected("fn main(i32 argc, char** argv) -> i32 { i128 value = 1; u128 other = value; return 0; }", frontend::semantic_error_kind::type_mismatch)
         && omitted("fn main(i32 argc, char** argv) -> i32 { u128 value = 18446744073709551616; return 0; }", frontend::unsupported_semantics_kind::meta_range));
 }
+
+#[ "test" ]
+fn explicit_integer_casts() -> void ! assert_failure {
+    exec assert(accepted("fn main(i32 argc, char** argv) -> i32 { u08 value = (u08)-1; i32 wide = (i32)value; return (i32)(wide + 1); }")
+        && accepted("fn main(i32 argc, char** argv) -> i32 { u128 value = (u128)-1; return (i32)(i08)value; }")
+        && accepted("fn main(i32 argc, char** argv) -> i32 { i32 number = 4; return (number) + 1; }")
+        && rejected("fn main(i32 argc, char** argv) -> i32 { i08 value = (i08)128; return 0; }", frontend::semantic_error_kind::literal_out_of_range)
+        && rejected("fn main(i32 argc, char** argv) -> i32 { u08 value = (u08)-1; return value; }", frontend::semantic_error_kind::type_mismatch)
+        && omitted("fn main(i32 argc, char** argv) -> i32 { discard (void*)argc; return 0; }", frontend::unsupported_semantics_kind::type_shape)
+        && omitted("fn main(i32 argc, char** argv) -> i32 { discard (f32)argc; return 0; }", frontend::unsupported_semantics_kind::type_shape));
+}

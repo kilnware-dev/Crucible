@@ -60,6 +60,12 @@ namespace frontend {
         return integer_width(type) != 0;
     }
 
+    export fn signed_integer_type(semantic_type type) -> bool {
+        return type == semantic_type::signed_8 || type == semantic_type::signed_16
+            || type == semantic_type::signed_32 || type == semantic_type::signed_64
+            || type == semantic_type::signed_128;
+    }
+
     export fn representable(semantic_type type, i128 value) -> bool {
         if (type == semantic_type::signed_8) { return value >= (i128)i08::min && value <= (i128)i08::max; }
         if (type == semantic_type::signed_16) { return value >= (i128)i16::min && value <= (i128)i16::max; }

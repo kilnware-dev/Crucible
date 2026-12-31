@@ -55,6 +55,18 @@ namespace frontend {
         return $id;
     }
 
+    fn parse_cast(mut syntax_parser& state, usize depth) -> node_result {
+        syntax_node_id id = @state.start(syntax_kind::cast, state.cursor, 0, false) ?? syntax_node_id;
+        @state.advance();
+        syntax_node_id target = @state.type() ?? syntax_node_id;
+        @state.adopt(id, target);
+        @state.expect(token_kind::punc_rparen) ?? void;
+        syntax_node_id operand = parse_primary(@state, depth + 1) ?? syntax_node_id;
+        @state.adopt(id, operand);
+        @state.complete(id);
+        return $id;
+    }
+
     fn parse_group(
         mut syntax_parser& state,
         usize depth
@@ -237,6 +249,9 @@ namespace frontend {
         }
         if (prefix_operator(current) || current == token_kind::punc_at) {
             return parse_prefix_value(@state, depth);
+        }
+        if (marker == 0 && current == token_kind::punc_lparen && state.cast_ahead()) {
+            return parse_cast(@state, depth);
         }
         syntax_node_id value = parse_atom(@state, current, depth) ?? syntax_node_id;
         while (true) {

@@ -76,9 +76,7 @@ export fn llvm_type(frontend::semantic_type type) -> std::string_view {
 }
 
 export fn llvm_signed(frontend::semantic_type type) -> bool {
-    return type == frontend::semantic_type::signed_8 || type == frontend::semantic_type::signed_16
-        || type == frontend::semantic_type::signed_32 || type == frontend::semantic_type::signed_64
-        || type == frontend::semantic_type::signed_128;
+    return frontend::signed_integer_type(type);
 }
 
 export fn llvm_binary(frontend::token_kind operation, frontend::semantic_type type) -> std::string_view {

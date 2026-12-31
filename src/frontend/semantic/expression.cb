@@ -342,10 +342,45 @@ namespace frontend {
         return check_binary_types(@state, id, operation, left, right);
     }
 
+    fn check_cast(mut semantic_checker& state, syntax_node_id id, usize depth) -> check_status {
+        syntax_node_id target = state.child(id, 0);
+        resolved_type declared = state.resolve_type(target, type_context::result, false) ?? resolved_type;
+        semantic_type type = declared.type;
+        if (!integer_type(type)) {
+            return state.omit(unsupported_semantics_kind::type_shape, target);
+        }
+        @state.record(target, type, semantic_role::type);
+        syntax_node_id operand = state.child(id, 1);
+        check_expression(@state, operand, depth + 1) ?? void;
+        if (state.info(operand).role == semantic_role::meta_integer) {
+            i128 value = state.info(operand).constant;
+            if (signed_integer_type(type)) {
+                if (!representable(type, value)) {
+                    return state.fail(semantic_error_kind::literal_out_of_range, operand, type);
+                }
+            } else {
+                // Explicit unsigned conversion of a mathematical integer
+                // is modulo the destination width. A negative stored i128
+                // for u128 describes the same full-width integer bits.
+                if (type == semantic_type::unsigned_8) { value = (i128)(u08)value; }
+                else if (type == semantic_type::unsigned_16) { value = (i128)(u16)value; }
+                else if (type == semantic_type::unsigned_32) { value = (i128)(u32)value; }
+                else if (type == semantic_type::unsigned_64) { value = (i128)(u64)value; }
+            }
+            @state.record(id, type, semantic_role::folded, value);
+            return;
+        }
+        if (!integer_type(state.info(operand).type)) {
+            return state.omit(unsupported_semantics_kind::expression_form, operand);
+        }
+        @state.record(id, type, semantic_role::value);
+    }
+
     export fn check_expression(mut semantic_checker& state, syntax_node_id id, usize depth) -> check_status {
         state.depth_check(id, depth) ?? void;
         syntax_kind kind = state.node(id).kind;
         if (kind == syntax_kind::literal) { return check_literal(@state, id); }
+        if (kind == syntax_kind::cast) { return check_cast(@state, id, depth); }
         if (kind == syntax_kind::qualified_name) { return check_name_value(@state, id); }
         if (kind == syntax_kind::call) { return check_call(@state, id, depth); }
         if (kind == syntax_kind::prefix) { return check_prefix(@state, id, depth); }

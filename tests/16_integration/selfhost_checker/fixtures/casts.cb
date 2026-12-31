@@ -1,0 +1,20 @@
+fn extend(i08 value) -> i128 { return (i128)value; }
+fn extend(u08 value) -> u128 { return (u128)value; }
+fn narrow(i128 value) -> i08 { return (i08)value; }
+
+fn main(i32 argc, char** argv) -> i32 {
+    i08 negative = -9;
+    u08 positive = 255;
+    if (extend(negative) != -9 || extend(positive) != 255) { return 1; }
+    i128 wide = 511;
+    if (narrow(wide) != -1) { return 2; }
+    i08 signed_byte = (i08)positive;
+    if (signed_byte != -1) { return 3; }
+    u08 wrapped = (u08)-1;
+    if (wrapped != 255) { return 4; }
+    u128 all_bits = (u128)-1;
+    if ((u08)all_bits != 255) { return 5; }
+    i32 number = 4;
+    if ((i32)number + 2 != 6 || (i32)(number + 2) != 6) { return 6; }
+    return 42;
+}
