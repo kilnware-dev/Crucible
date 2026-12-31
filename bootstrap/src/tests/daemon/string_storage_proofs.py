@@ -81,7 +81,47 @@ runtime = literal[:literal.index('    std::string text;')] + """    if (argc < 1
 """
 wide_runtime = runtime.replace('char[4] source','wchar[4] source').replace("source[0] = 'a';","source[0] = (wchar)97;").replace(
     'std::string text;','std::wstring text;')
+composed = literal[:literal.index('fn main')]+'import <std::error>;\n'+"""fn append_part(mut std::string& destination, std::string_view input) ! std::allocation_failure | std::overflow {
+    @destination.append(input.data(), input.size()) ?? {
+        case void: yield;
+        default failure: raise $failure;
+    };
+}
+fn make_message(std::string_view first, std::string_view last) -> std::string ! std::allocation_failure | std::overflow {
+    std::string result;
+    append_part(@result, first);
+    append_part(@result, " '");
+    append_part(@result, last);
+    append_part(@result, "': file is closed");
+    return $result;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    std::string result = make_message("Read", "path") ?? { case std::string value: yield $value; default: return 1; };
+    if (result.size() != 27 || result.data()[0] != 'R' || result.data()[26] != 'd') { return 2; }
+    return 0;
+}
+"""
+nested_members = literal[:literal.index('fn main')]+'import <std::error>;\n'+"""class message_pair {
+  public:
+    fn message_pair(std::string_view first, std::string_view second) ! std::allocation_failure | std::overflow {
+        mut std::string& left = this.left;
+        mut std::string& right = this.right;
+        @left.assign(first.data(),first.size()) ?? { case void: yield; default failure: raise $failure; };
+        @right.assign(second.data(),second.size()) ?? { case void: yield; default failure: raise $failure; };
+    }
+    fn total(this) -> usize { return this.left.size()+this.right.size(); }
+  private:
+    std::string left;
+    std::string right;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    message_pair result = message_pair("one","two") ?? { default: return 1; };
+    return (i32)result.total()-6;
+}
+"""
 cases = [
+    ('nested_sibling_owned_strings', nested_members, None),
+    ('composed_four_appends', composed, None),
     ('wide_runtime_count_append_resize_truncate', wide_runtime, None),
     ('prefix_alias_survives_growth_and_shrink', preserved, None),
     ('retired_suffix_reference', retired, ('invalidated lifetime',)),

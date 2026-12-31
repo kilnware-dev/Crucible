@@ -34,7 +34,8 @@ namespace intermediate::proof {
 void Engine::budget(SourceSpan span) {
     if (stop.stop_requested()) fail(span,"state verification cancelled");
     if (++steps > 200000 || paths > 4096 || call_stack.size() > 64)
-        fail(span,"state exploration budget exhausted; no proof was established");
+        fail(span,"state exploration budget exhausted after "+std::to_string(steps)+" steps, "+
+            std::to_string(paths)+" paths and "+std::to_string(call_stack.size())+" call frames; no proof was established");
     if (scalar_partition_probe_depth && (steps>8192 || paths>128))
         fail(span,"speculative scalar summary exceeded its exploration budget");
     if (recursive_budget_start && ((steps>=recursive_budget_start->first && steps-recursive_budget_start->first>16384) ||

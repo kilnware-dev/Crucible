@@ -135,7 +135,70 @@ wide_retired = wide_tail.replace('    wchar value = retained;', '    wchar& reti
     '    wchar retained_again = retained;', '    wchar retained_again = retired;')
 wide_composed = wide_tail.replace('    first[count] = (wchar)66;', """    mut wchar* suffix = first + count;
     suffix[0] = (wchar)66;""")
+checked_addition = source[:source.index('fn exercise')]+"""fn exercise(usize left, usize extra) -> i32 {
+    usize required = left + extra;
+    if (required < left || required > 1000 || left == 0 || extra == 0) { return 0; }
+    mut char* data = (mut char*)(std::malloc(required + 1,#alignof(char)) ?? { case mut void* value: yield value; default: return 0; });
+    construct(data,left);
+    construct(data + left,extra);
+    construct(data + required,1);
+    clib::memset(data,65,required+1);
+    char value = data[required];
+    destroy(data,required+1);
+    std::free(data);
+    return (i32)value - 65;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    if (argc < 1) { return 0; }
+    return exercise((usize)argc,(usize)argc);
+}
+"""
+wrapped_addition = checked_addition.replace('include <std>; import <std::memory>;', 'include <std>; import <std::memory>; import <std::limits>;').replace(
+    '    if (required < left || required > 1000 || left == 0 || extra == 0) { return 0; }',
+    '    if (required >= left) { return 0; }').replace(
+    'return exercise((usize)argc,(usize)argc);','return exercise(usize::max - 1,3);')
+caller_extent = source[:source.index('fn exercise')]+"""fn exercise(usize requested, usize actual) -> i32 {
+    if (requested == 0 || actual == 0 || requested > 1000 || actual > 1000) { return 0; }
+    mut char* data = (mut char*)(std::malloc(actual,#alignof(char)) ?? { case mut void* value: yield value; default: return 0; });
+    construct(data, requested);
+    destroy(data, requested);
+    std::free(data);
+    return 0;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    if (argc < 1) { return 0; }
+    return exercise((usize)argc,(usize)argc+1);
+}
+"""
+bad_caller_extent = caller_extent.replace('return exercise((usize)argc,(usize)argc+1);','return exercise(3,2);')
+same_pointee_fields = source[:source.index('fn exercise')]+"""class aliases {
+  public:
+    fn aliases(mut char* pointer) : this.first = pointer, this.second = pointer {}
+    mut char* first;
+    mut char* second;
+}
+fn exercise(usize count) -> i32 {
+    if (count < 1 || count > 1000) { return 0; }
+    mut char* storage = (mut char*)(std::malloc(count,#alignof(char)) ?? { case mut void* value: yield value; default: return 0; });
+    construct(storage,count);
+    clib::memset(storage,65,count);
+    aliases both(storage);
+    destroy(both.first,count);
+    char stale = both.second[0];
+    std::free(storage);
+    return (i32)stale;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    if (argc < 1) { return 0; }
+    return exercise((usize)argc+100);
+}
+"""
 cases = [
+    ('disjoint_field_storage_does_not_separate_pointees', same_pointee_fields, ('invalidated lifetime',)),
+    ('checked_unsigned_addition_grows_prefix', checked_addition, None),
+    ('wrapped_addition_does_not_prove_backing', wrapped_addition, ('backing byte range', 'typed prefix lifetime')),
+    ('inferred_extent_valid_caller', caller_extent, None),
+    ('inferred_extent_invalid_caller', bad_caller_extent, ('backing byte range',)),
     ('wide_scalar_tail_growth_and_shrink', wide_tail, None),
     ('wide_scalar_retired_suffix_alias', wide_retired, ('invalidated lifetime',)),
     ('wide_scalar_composed_offset', wide_composed, None),

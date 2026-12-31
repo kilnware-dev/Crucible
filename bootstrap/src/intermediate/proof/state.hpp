@@ -81,8 +81,8 @@ struct Value {
         Id left{}, right{};
     };
     std::optional<Condition> condition;
-    // Symbolic unsigned arithmetic identity. no_wrap certifies that the
-    // mathematical operation (including a nonzero modulo divisor) is valid.
+    // Symbolic integer identity. no_wrap certifies mathematical arithmetic
+    // (including nonzero modulo divisor); K::none is a value-preserving cast.
     struct NumericOrigin { K operation{K::none}; Id left{},right{}; bool no_wrap{}; };
     std::optional<NumericOrigin> numeric_origin;
 };
