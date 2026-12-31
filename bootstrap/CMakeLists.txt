@@ -417,6 +417,9 @@ if(BUILD_TESTING)
     add_test(NAME daemon_symbolic_range_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/symbolic_range_proofs.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_symbolic_range_proofs PROPERTIES LABELS integration TIMEOUT 120)
+    add_test(NAME daemon_refined_extent_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/refined_extent_proofs.py" $<TARGET_FILE:Crucible>)
+    set_tests_properties(daemon_refined_extent_proofs PROPERTIES LABELS integration TIMEOUT 120)
     add_test(NAME daemon_cbi_byte_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/cbi_byte_proofs.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_cbi_byte_proofs PROPERTIES LABELS integration TIMEOUT 120)
