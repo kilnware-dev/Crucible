@@ -11,8 +11,14 @@ import tempfile
 compiler = Path(sys.argv[1]).resolve()
 repo = Path(__file__).resolve().parents[4]
 manifest = """version: "2026.12"
+default_target: app
 defaults:
+  platform: host
   profile: checked
+platforms:
+  host:
+    triple: host
+    inherit-target-types: true
 profiles:
   checked:
     optimization: O0
