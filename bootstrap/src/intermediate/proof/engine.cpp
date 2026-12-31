@@ -2950,6 +2950,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
     // This is a candidate designation, not an ownership transfer: retain
     // the existing resource owner and the exact field carrying its base.
     std::map<Id,Id> field_prefix_owners;
+    std::map<Id,Id> field_prefix_transit_owners;
     const auto field_owner=[&](Id target,Type element)->std::optional<Id> {
         const auto& resource=state.regions.at(target);
         std::optional<Id> result;
@@ -2997,7 +2998,30 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                 !state.independent_library_globals &&
                 std::any_of(state.global_slots.begin(),state.global_slots.end(),[&](const auto& entry){return entry.second==child;});
             if (root.kind!=RegionKind::Stack && !global) return {};
-            if (resource.owner_frame!=frame.id && resource.owner_frame!=root.owner_frame) return {};
+            if (resource.owner_frame!=frame.id && resource.owner_frame!=root.owner_frame) {
+                // A constructor can still carry its actual allocation debt
+                // while storing the base in its caller's semantic field and
+                // invoking another helper. Do not equate the helper frame
+                // or the field's containing frame with that existing owner.
+                // Require a live exact owner-frame slot carrying the same
+                // resource; the checked loop must preserve both designations
+                // and the resource's original responsibility token.
+                if (!resource.owner_frame) return {};
+                std::optional<Id> bearer;
+                for (const auto& [candidate,region]:state.regions) {
+                    if (region.kind!=RegionKind::Stack || region.alive!=Liveness::Live ||
+                        region.owner_frame!=resource.owner_frame || region.storage_frame!=resource.owner_frame ||
+                        region.parent || region.backing || region.storage_ended || region.native_exposed ||
+                        region.discarded_range || region.has_objects() || region.occupant ||
+                        region.cells.size()!=1 || !region.cells.contains(0) || !region.symbolic_cells.empty()) continue;
+                    const auto& base=region.cells.at(0).value;
+                    if (base.type.pointer_depth==1 && base.address.kind==AddressKind::Region &&
+                        base.address.region==target && !base.address.sum_member && !base.address.offset_symbol &&
+                        base.address.offset.exact() && base.address.offset.low==0) {bearer=candidate;break;}
+                }
+                if (!bearer) return {};
+                field_prefix_transit_owners.emplace(target,*bearer);
+            }
             if (result) return {}; // no ambiguous second semantic owner field
             result=id;
         }
@@ -3622,6 +3646,16 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                     if (!state.regions.contains(id) && region.alive!=Liveness::Dead &&
                         !(region.kind==RegionKind::Parameter && region.quantified_read_origin &&
                           !region.owner_frame && !region.has_objects())) return false;
+            }
+            for (const auto& [target,bearer]:field_prefix_transit_owners) {
+                const auto& before=state.regions.at(bearer);
+                const auto& after=induction.regions.at(bearer);
+                if (after.alive!=Liveness::Live || !after.cells.contains(0) ||
+                    before.owner_frame!=after.owner_frame || before.storage_frame!=after.storage_frame ||
+                    induction.regions.at(target).owner_frame!=state.regions.at(target).owner_frame) return false;
+                const auto a=preservation_value(state,before.cells.at(0).value);
+                const auto b=preservation_value(induction,after.cells.at(0).value);
+                if (!a || !b || *a!=*b) return false;
             }
             for (const auto& [target,slot]:field_prefix_owners) {
                 const auto& before=state.regions.at(slot);
