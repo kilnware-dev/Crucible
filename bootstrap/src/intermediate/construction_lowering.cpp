@@ -548,9 +548,11 @@ core::Result<Value::ID> ast_lowerer::lower_placement_construction(FunctionBuild&
         if (actual.mutable_pointee()) {writable=true;break;}
         if (authority.index()<first_storage_value) break;
         const Function::Instruction* definition=nullptr;
-        for (auto block=build.function.blocks.rbegin();block!=build.function.blocks.rend() && !definition;++block)
-            for (auto ins=block->instructions.rbegin();ins!=block->instructions.rend();++ins)
+        for (usize index=build.function.blocks.size();index>0 && !definition;--index) {
+            const auto& block=build.function.blocks.at(index-1);
+            for (auto ins=block.instructions.rbegin();ins!=block.instructions.rend();++ins)
                 if (ins->result==authority) {definition=&*ins;break;}
+        }
         if (!definition || definition->arguments.empty()) break;
         using Kind=Function::Instruction::Kind;
         const auto previous=definition->arguments.front();
