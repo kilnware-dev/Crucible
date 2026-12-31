@@ -181,7 +181,7 @@ cases = [
     ('registered-aligned-crt-zero-size-rejected', registered_strlen.replace('BODY',
         'discard clib::_aligned_malloc(0,8); ' + release), 'proved nonzero byte count'),
     ('registered-aligned-crt-invalid-alignment-rejected', registered_strlen.replace('BODY',
-        'discard clib::_aligned_malloc(16,3); ' + release), 'positive power-of-two alignment'),
+        'discard clib::_aligned_malloc(16,3); ' + release), 'positive power of two'),
     ('registered-aligned-crt-double-release-rejected', registered_strlen.replace('BODY',
         'mut void* storage=clib::_aligned_malloc(16,8); if (storage!=nullptr) { clib::_aligned_free(storage); clib::_aligned_free(storage); } ' + release), 'live resource'),
     ('registered-aligned-crt-live-object-release-rejected', registered_strlen.replace('BODY',

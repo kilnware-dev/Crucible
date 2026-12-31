@@ -1331,8 +1331,9 @@ void Engine::require_default_aligned_crt_effect(State& state,const std::vector<V
         return;
     }
     const auto size=state.interval(args.at(0));
-    if (!size.low_known || size.low<=0 || !positive_power_of_two(state,args.at(1),K::kw_usize,program.target_layout.pointer_size))
-        fail(span,"aligned CRT acquisition requires a proved nonzero byte count and positive power-of-two alignment");
+    if (!size.low_known || size.low<=0) fail(span,"acquisition requires a proved nonzero byte count");
+    if (!positive_power_of_two(state,args.at(1),K::kw_usize,program.target_layout.pointer_size))
+        fail(span,"acquisition alignment must be proved a positive power of two");
 }
 
 std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::vector<Value>& args,
