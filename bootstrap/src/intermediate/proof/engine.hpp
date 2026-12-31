@@ -67,6 +67,8 @@ class Engine {
     const std::vector<HarnessBoundary>& harness_boundaries;
     const TestDiagnosticProjection& test_diagnostics;
     std::map<usize, Primitive> primitives;
+    struct RetryTrace { std::vector<Id> loads, waits; };
+    RetryTrace* retry_trace{}; // actual read-only retry observations, scoped to proof replay
     // Reusable, compiler-verified value transitions remain process-local.
     // Neither external contracts nor caller memory participate in these keys.
     using IntegerBits = std::array<u64,2>;
@@ -213,6 +215,7 @@ private:
     bool class_tail_contains(const State&,const Region&,i64 offset) const;
     Value materialize_class_tail(State&,Id backing,i64 offset,Type pointer_type,SourceSpan);
     bool summarize_scalar_loop(const Function&,State&,Frame&,Function::BasicBlock::ID&,std::vector<LoopExit>&,bool early=false,bool recursive_arithmetic=false);
+    bool summarize_readonly_retry_loop(const Function&,State&,Frame&,Function::BasicBlock::ID&,std::vector<Outcome>&);
     void instruction(const Function&, const I&, State&, Frame&);
     std::vector<Outcome> call(const Function&, State, const std::vector<Value>&, Id, SourceSpan);
     void leave_frame(State&, Id frame, Id caller, const Value& result, SourceSpan, bool terminated);

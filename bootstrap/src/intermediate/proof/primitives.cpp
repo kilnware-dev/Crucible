@@ -1809,6 +1809,11 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
                     fail(span,"registered mutex word only supports its checked exchange/acquire, load and release/store protocol");
             }
             access(state,pointer,type,operation!=Atomic::AtomicLoad,span,AccessMode::Atomic);
+            if (retry_trace && operation==Atomic::AtomicLoad) {
+                const auto& address=pointer.address;
+                retry_trace->loads.push_back(address.kind==AddressKind::Region && !address.sum_member &&
+                    !address.offset_symbol && address.offset.exact() && address.offset.low==0 ? address.region : 0);
+            }
             const auto& region=state.regions.at(pointer.address.region);
             const bool shared_child=state.child_first_id && pointer.address.region==state.child_context;
             const auto* shared_parent=state.child_first_id?nullptr:state.shared_context(pointer.address.region);

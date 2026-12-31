@@ -1618,6 +1618,401 @@ std::vector<Outcome> Engine::call(const Function& fn, State state, const std::ve
     }
 }
 
+// Read-only address waits have no finite ranking: they may wake spuriously
+// forever. Prove partial correctness over one exact integral cell, without
+// inferring a wake, lock capability, or eventual return. This first slice is
+// deliberately separate from finite scalar/range induction.
+bool Engine::summarize_readonly_retry_loop(const Function& fn,State& state,Frame& frame,
+    Function::BasicBlock::ID& block_id,std::vector<Outcome>& terminal_outcomes) {
+    using Block=Function::BasicBlock::ID;
+    if (retry_trace || fn.abstract_contract || recursive_functions.contains(fn.id.index()) ||
+        state.has_children() || state.child_first_id || !state.mutexes.empty() ||
+        !state.held_mutexes.empty() || !state.pending_mutex_acquires.empty() ||
+        !state.native_scalar_resources.empty() || !state.borrowed_native_regions.empty() ||
+        !state.pending_relinquish.empty() || !state.abstract_fields.empty() || !state.abstract_distinct.empty())
+        return false;
+    const auto header=block_id;
+    const auto& test=fn.blocks.at(header.index());
+    if (test.terminator.kind!=Term::Kind::ConditionalBranch ||
+        std::none_of(test.instructions.begin(),test.instructions.end(),[](const auto& ins) {return ins.kind==I::Kind::Call && ins.result;}))
+        return false;
+    const auto chain=[&](Block start)->std::optional<std::vector<Block>> {
+        std::vector<Block> result;
+        std::set<usize> visited;
+        while (start!=header) {
+            if (!start || start.index()>=fn.blocks.size() || result.size()>=16 ||
+                !visited.insert(start.index()).second) return {};
+            const auto& block=fn.blocks.at(start.index());
+            if (block.terminator.kind!=Term::Kind::Branch) return {};
+            result.push_back(start);start=block.terminator.target;
+        }
+        if (result.empty()) return {};
+        return result;
+    };
+    auto body=chain(test.terminator.target);
+    auto alternate=chain(test.terminator.alternate_target);
+    if (body.has_value()==alternate.has_value()) return false;
+    const bool body_if_true=body.has_value();
+    if (!body) body=std::move(alternate);
+    const auto exit=body_if_true?test.terminator.alternate_target:test.terminator.target;
+    std::set<usize> loop_blocks{header.index()},body_blocks;
+    for (auto block:*body) {loop_blocks.insert(block.index());body_blocks.insert(block.index());}
+    if (!exit || loop_blocks.contains(exit.index())) return false;
+    const auto in_loop=[&](Block block){return loop_blocks.contains(block.index());};
+
+    const auto integer=[&](Type type) {
+        return !type.pointer_depth && !type.reference_access && integer_width(builtin(type),program.target_layout.pointer_size);
+    };
+    const auto scalar_instruction=[&](const I& ins,const std::set<usize>& locals)->bool {
+        switch (ins.kind) {
+        case I::Kind::Parameter:case I::Kind::Integer:case I::Kind::Boolean:case I::Kind::ZeroInitialize:
+        case I::Kind::NullPointer:case I::Kind::SizeOf:case I::Kind::AlignOf:
+            return scalar(ins.type);
+        case I::Kind::Conversion:case I::Kind::Binary:
+            return scalar(ins.type) && scalar(ins.operand_type);
+        case I::Kind::Allocate:
+            return !ins.boolean && ins.result && scalar(ins.operand_type) && ins.type.pointer_depth;
+        case I::Kind::Load:
+            return scalar(ins.type) && ins.arguments.size()==1;
+        case I::Kind::Store:
+            return scalar(ins.type) && ins.arguments.size()==2 && locals.contains(ins.arguments.front().index());
+        default:return false;
+        }
+    };
+    // Prove the entire reachable helper graph lies in this read-only slice.
+    // The effect vocabulary is compiler atomic_load, the existing explicit
+    // AbstractWaitAddress provider contract, and an actual abnormal abort.
+    // No arbitrary scalar foreign calls or ordinary external stores qualify.
+    constexpr unsigned atomic_read=1,address_wait=2,abort_effect=4;
+    std::map<usize,unsigned> helper_cache;
+    std::set<usize> visiting;
+    const auto helper_effect=[&](auto&& self,const Function& helper)->std::optional<unsigned> {
+        if (auto found=helper_cache.find(helper.id.index());found!=helper_cache.end()) return found->second;
+        if (helper.function_abi==core::intrinsic_binding &&
+            core::find_intrinsic(identifiers.find(helper.name))==core::Intrinsic::AtomicLoad &&
+            helper.external && !helper.abstract_contract && helper.parameters.size()==2 && integer(helper.return_type))
+            return atomic_read;
+        if (!visiting.insert(helper.id.index()).second || helper_cache.size()+visiting.size()>32 ||
+            helper.inline_imported || helper.c_variadic || helper.meta_inline || helper.program_lifetime_helper ||
+            helper.blocks.empty() || !helper.lifetime_transitions.empty() ||
+            helper.return_type.pointer_depth || helper.return_type.reference_access ||
+            (!scalar(helper.return_type) && builtin(helper.return_type)!=K::kw_void))
+            return {};
+        struct Pop { std::set<usize>& set;usize id;~Pop(){set.erase(id);} } pop{visiting,helper.id.index()};
+        const bool native=helper.external && helper.abstract_contract;
+        if (helper.external!=helper.abstract_contract || (!native && !helper.function_abi.empty())) return {};
+        if (native && helper.function_abi!="\"system\"" && helper.function_abi!="\"C\"") return {};
+        for (const auto& parameter:helper.parameters)
+            if (!scalar(parameter.type) || parameter.type.reference_access>2) return {};
+        std::set<usize> locals;
+        for (const auto& block:helper.blocks) for (const auto& ins:block.instructions)
+            if (ins.kind==I::Kind::Allocate) locals.insert(ins.result.index());
+        for (const auto& event:helper.lifetime_ends)
+            if (!event.address || !locals.contains(event.address.index()) || event.member_index ||
+                (event.kind!=Function::LifetimeEnd::Kind::Scope && event.kind!=Function::LifetimeEnd::Kind::ConditionalScope))
+                return {};
+        unsigned effects=0,observations=0,markers=0;
+        usize instructions=0;
+        for (const auto& block:helper.blocks) {
+            const auto& term=block.terminator;
+            if (term.kind==Term::Kind::Branch || term.kind==Term::Kind::ConditionalBranch) {
+                if (!term.target || term.target.index()<=block.id.index()) return {};
+                if (term.kind==Term::Kind::ConditionalBranch &&
+                    (native || !term.alternate_target || term.alternate_target.index()<=block.id.index())) return {};
+            } else if (term.kind!=Term::Kind::Return && (native || term.kind!=Term::Kind::Terminate)) return {};
+            for (const auto& ins:block.instructions) {
+                if (++instructions>256) return {};
+                if (ins.kind!=I::Kind::Call) {
+                    if (!scalar_instruction(ins,locals)) return {};
+                    continue;
+                }
+                const auto* nested=program.find(ins.callee);
+                if (!nested) return {};
+                if (native) {
+                    if (nested->id==helper.id) {
+                        if (++observations!=1) return {};
+                        continue;
+                    }
+                    if (nested->function_abi!=core::intrinsic_binding || !ins.boolean || ++markers!=1) return {};
+                    const auto claim=core::find_intrinsic(identifiers.find(nested->name));
+                    if (claim==core::Intrinsic::AbstractWaitAddress && observations==0 && helper.function_abi=="\"system\"")
+                        effects=address_wait;
+                    else if (claim==core::Intrinsic::AbstractObserveTermination && observations==1)
+                        effects=abort_effect;
+                    else return {};
+                } else {
+                    auto nested_effect=self(self,*nested);
+                    if (!nested_effect) return {};
+                    effects|=*nested_effect;
+                }
+            }
+        }
+        if (native && (observations!=1 || markers!=1 || (effects!=address_wait && effects!=abort_effect))) return {};
+        helper_cache.emplace(helper.id.index(),effects);
+        return effects;
+    };
+
+    std::set<usize> loop_defs,body_defs,temporaries;
+    std::map<usize,const I*> definitions;
+    for (const auto& block:fn.blocks) if (in_loop(block.id)) for (const auto& ins:block.instructions) {
+        if (ins.result) {
+            loop_defs.insert(ins.result.index());definitions.emplace(ins.result.index(),&ins);
+            if (body_blocks.contains(block.id.index())) body_defs.insert(ins.result.index());
+        }
+        if (ins.kind==I::Kind::Allocate) temporaries.insert(ins.result.index());
+    }
+    const auto body_value=[&](intermediate::Value::ID value){return value && body_defs.contains(value.index());};
+    for (const auto& block:fn.blocks) if (!in_loop(block.id)) {
+        const auto& term=block.terminator;
+        if ((term.kind==Term::Kind::Branch || term.kind==Term::Kind::ConditionalBranch) &&
+            term.target && body_blocks.contains(term.target.index())) return false;
+        if (term.kind==Term::Kind::ConditionalBranch && term.alternate_target &&
+            body_blocks.contains(term.alternate_target.index())) return false;
+        if (body_value(term.value) || body_value(term.condition)) return false;
+        for (const auto& ins:block.instructions) for (auto arg:ins.arguments) if (body_value(arg)) return false;
+    }
+    for (const auto& event:fn.lifetime_transitions)
+        if (in_loop(event.block) || body_value(event.address) || body_value(event.count)) return false;
+    for (const auto& event:fn.lifetime_ends) {
+        if (!in_loop(event.block)) {
+            if (body_value(event.address)) return false;
+            continue;
+        }
+        if (!event.address || !temporaries.contains(event.address.index()) || event.member_index ||
+            (event.kind!=Function::LifetimeEnd::Kind::Scope && event.kind!=Function::LifetimeEnd::Kind::ConditionalScope))
+            return false;
+    }
+    const I* load_call=nullptr;
+    const I* wait_call=nullptr;
+    usize instructions=0;
+    for (const auto& block:fn.blocks) if (in_loop(block.id)) for (const auto& ins:block.instructions) {
+        if (++instructions>128) return false;
+        if (ins.kind!=I::Kind::Call) {
+            if (!scalar_instruction(ins,temporaries)) return false;
+            continue;
+        }
+        const auto* target=program.find(ins.callee);
+        if (!target || target->parameters.empty() || ins.arguments.empty()) return false;
+        const auto effect=helper_effect(helper_effect,*target);
+        if (!effect) return false;
+        if (block.id==header && !load_call && *effect==atomic_read && ins.result && integer(ins.type)) load_call=&ins;
+        else if (block.id!=header && !wait_call && (*effect==address_wait || *effect==(address_wait|abort_effect)) &&
+            !ins.result && builtin(ins.type)==K::kw_void) wait_call=&ins;
+        else return false;
+    }
+    if (!load_call || !wait_call || !test.terminator.condition) return false;
+    const auto condition=definitions.find(test.terminator.condition.index());
+    if (condition==definitions.end() || condition->second->kind!=I::Kind::Binary ||
+        (condition->second->operation!=K::punc_equalequal && condition->second->operation!=K::punc_exclamationequal) ||
+        (condition->second->operation==K::punc_equalequal)!=body_if_true ||
+        std::none_of(condition->second->arguments.begin(),condition->second->arguments.end(),
+            [&](auto arg){return arg==load_call->result;})) return false;
+
+    const auto exact_id=[](const Address& address)->Id {
+        return address.kind==AddressKind::Region && !address.sum_member && !address.offset_symbol &&
+            address.offset.exact() && address.offset.low==0 ? address.region : 0;
+    };
+    // Only straightforward scalar frames are admitted. A wider alias or
+    // ownership graph requires a separate region preservation proof.
+    const auto simple=[&](const Region& region) {
+        return (region.kind==RegionKind::Stack || region.kind==RegionKind::Parameter) &&
+            region.alive==Liveness::Live && scalar(region.object_type) && !region.parent && !region.backing &&
+            !region.placement_object && !region.occupant && !region.storage_ended && !region.declared_bytes &&
+            !region.discarded_range && !region.has_objects() && region.fields.empty() && region.object_regions.empty() &&
+            region.ended_objects.empty() && region.scalar_lifetimes.empty() && region.retired_prefixes.empty() &&
+            !region.retired_typed_prefix && !region.class_range_known && !region.terminated_string &&
+            !region.borrowed_value && !region.foreign_consumed && !region.initialization_forgotten &&
+            !region.failure_storage && !region.quantified_read_origin && !region.quantified_index &&
+            region.possible_releases.empty() && region.symbolic_cells.empty() && region.initialized_ranges.empty() &&
+            region.cells.size()<=1;
+    };
+    for (auto temporary:temporaries) {
+        auto old=frame.values.find(temporary);
+        if (old!=frame.values.end()) {
+            const auto id=exact_id(old->second.address);
+            if (!id || !state.regions.contains(id) || state.regions.at(id).alive!=Liveness::Dead ||
+                !state.regions.at(id).storage_ended) return false;
+        }
+    }
+
+    auto clear_loop_values=[&](Frame& values) {
+        for (auto id:loop_defs) values.values.erase(id);
+    };
+    const auto ends=[&](const Function::BasicBlock& block,usize index,State& current,Frame& values)->bool {
+        for (const auto& event:fn.lifetime_ends) if (event.block==block.id && event.before_instruction==index) {
+            if (event.kind==Function::LifetimeEnd::Kind::ConditionalScope && !values.values.contains(event.address.index())) continue;
+            const auto id=exact_id(lookup(values,event.address).address);
+            if (!id || !current.regions.contains(id)) return false;
+            auto& region=current.regions.at(id);
+            if (event.kind==Function::LifetimeEnd::Kind::ConditionalScope && region.alive==Liveness::Dead && region.storage_ended)
+                continue;
+            if (!simple(region) || region.kind!=RegionKind::Stack || region.owner_frame!=frame.id ||
+                region.storage_frame!=frame.id || current.pending_relinquish.contains(id)) return false;
+            region.storage_ended=true;end_stack(current,id,event.span);
+        }
+        return true;
+    };
+    const auto ready_context=[&](const State& current) {
+        return !current.has_children() && !current.child_first_id && current.mutexes.empty() &&
+            current.held_mutexes.empty() && current.pending_mutex_acquires.empty() &&
+            current.borrowed_native_regions.empty() && current.native_scalar_resources.empty() &&
+            current.pending_relinquish.empty() && current.abstract_fields.empty() && current.abstract_distinct.empty();
+    };
+    const auto old_points=record_points;
+    record_points=false;
+    struct RestorePoints { bool& current;bool old;~RestorePoints(){current=old;} } restore{record_points,old_points};
+    try {
+        // Discover the actual first reference argument without preserving
+        // any speculative pre-load values. Replay the header from the
+        // widened invariant, then trace the actual compiler atomic load.
+        auto probe=state;
+        auto probe_frame=frame;
+        clear_loop_values(probe_frame);
+        for (usize index=0;index<test.instructions.size();++index) {
+            if (!ends(test,index,probe,probe_frame)) return false;
+            const auto& ins=test.instructions[index];
+            if (&ins==load_call) break;
+            budget(fn.span);instruction(fn,ins,probe,probe_frame);
+        }
+        const auto* loader=program.find(load_call->callee);
+        auto type=loader->parameters.front().type;type.remove_pointers();type.reference_access=0;
+        if (!integer(type)) return false;
+        const auto pointer=resolve_designation(probe,lookup(probe_frame,load_call->arguments.front()),type);
+        const auto target=exact_id(pointer.address);
+        if (!target || !state.regions.contains(target)) return false;
+        const auto& target_region=state.regions.at(target);
+        const auto width=size(type),alignment=proved_alignment(state,target_region),native_align=native_alignment(type);
+        if (!simple(target_region) || target_region.nullness!=Nullness::NonNull || !target_region.readable ||
+            !same_object_type(target_region.object_type,type) || !width || (*width!=1 && *width!=2 && *width!=4 && *width!=8) ||
+            !alignment || !native_align || *alignment<*native_align || *alignment<*width ||
+            (native_borrows_available && !target_region.native_exposed) || target_region.cells.size()!=1 || !target_region.cells.contains(0) ||
+            !same_object_type(target_region.cells.at(0).type,type)) return false;
+        for (const auto& [id,region]:state.regions) if (region.alive!=Liveness::Dead) {
+            if (!simple(region)) return false;
+            if (id!=target && region.kind==RegionKind::Parameter &&
+                (target_region.kind==RegionKind::Parameter && !state.disjoint.contains(pair(id,target)))) return false;
+        }
+
+        auto invariant=state;
+        Value unknown;unknown.type=type;unknown.range=numeric_type_range(type);
+        invariant.regions.at(target).cells.at(0).value=invariant.remember(std::move(unknown));
+        auto induction=invariant;
+        auto iteration=frame;
+        clear_loop_values(iteration);
+        std::vector<Outcome> speculative_terminations;
+        const auto run_block=[&](const Function::BasicBlock& block,State& current,Frame& values)->bool {
+            for (usize index=0;index<=block.instructions.size();++index) {
+                budget(fn.span);
+                if (!ends(block,index,current,values)) return false;
+                if (index==block.instructions.size()) break;
+                const auto& ins=block.instructions[index];
+                if (ins.kind!=I::Kind::Call) {instruction(fn,ins,current,values);continue;}
+                const auto* callee=program.find(ins.callee);
+                std::vector<Value> args;
+                for (auto arg:ins.arguments) args.push_back(lookup(values,arg));
+                RetryTrace trace;
+                std::vector<Outcome> outcomes;
+                {
+                    if (retry_trace) return false;
+                    retry_trace=&trace;
+                    struct Reset { RetryTrace*& slot;~Reset(){slot=nullptr;} } reset{retry_trace};
+                    outcomes=call(*callee,std::move(current),args,frame.id,ins.span);
+                }
+                if (&ins==load_call) {
+                    if (trace.loads!=std::vector<Id>{target} || !trace.waits.empty()) return false;
+                } else if (&ins==wait_call) {
+                    if (!trace.loads.empty() || trace.waits!=std::vector<Id>{target}) return false;
+                } else return false;
+                std::optional<Outcome> normal;
+                for (auto& outcome:outcomes) {
+                    if (outcome.terminated) {
+                        if (&ins!=wait_call || outcome.state.normal_termination) return false;
+                        speculative_terminations.push_back(std::move(outcome));
+                    } else {
+                        if (normal || !ready_context(outcome.state)) return false;
+                        normal=std::move(outcome);
+                    }
+                }
+                if (!normal) return false;
+                current=std::move(normal->state);assign(values,ins.result,std::move(normal->result));
+            }
+            return true;
+        };
+        if (!run_block(test,induction,iteration)) return false;
+        const auto observed_condition=lookup(iteration,test.terminator.condition);
+        auto exiting=induction;
+        auto exit_frame=iteration;
+        // The normal continuation must be reachable through the actual
+        // header comparison of a fresh atomic load. A native wake NEVER
+        // establishes changed value or an acquisition permission.
+        if (!assume(exiting,observed_condition,!body_if_true,test.terminator.span) ||
+            !assume(induction,observed_condition,body_if_true,test.terminator.span)) return false;
+        for (auto block:*body) if (!run_block(fn.blocks.at(block.index()),induction,iteration)) return false;
+        if (!ready_context(induction)) return false;
+
+        const auto value_preserved=[&](const Value& before,const Value& after)->bool {
+            const auto a=preservation_value(invariant,before),b=preservation_value(induction,after);
+            if (!a || !b || *a!=*b) return false;
+            if (integer(before.type)) {
+                const auto k=builtin(before.type);
+                const auto x=mathematical_range(invariant,before,k,program.target_layout.pointer_size);
+                const auto y=mathematical_range(induction,after,k,program.target_layout.pointer_size);
+                if (y.low.slt(x.low) || y.high.sgt(x.high)) return false;
+            }
+            return true;
+        };
+        for (const auto& [id,before]:invariant.regions) {
+            const auto found=induction.regions.find(id);
+            if (found==induction.regions.end()) return false;
+            const auto& after=found->second;
+            if (after.alive!=before.alive) return false;
+            if (before.alive==Liveness::Dead) continue;
+            if (!simple(after) || before.kind!=after.kind || before.nullness!=after.nullness ||
+                before.owner_frame!=after.owner_frame || before.storage_frame!=after.storage_frame ||
+                before.extent!=after.extent || before.extent_symbol!=after.extent_symbol ||
+                before.alignment!=after.alignment || before.alignment_symbol!=after.alignment_symbol ||
+                before.alignment_by_extent!=after.alignment_by_extent || before.object_type!=after.object_type ||
+                before.parameter!=after.parameter || before.parameter_path!=after.parameter_path ||
+                before.parameter_typed_lifetime!=after.parameter_typed_lifetime ||
+                before.read_only!=after.read_only || before.readable!=after.readable ||
+                before.initialized_all!=after.initialized_all || before.native_exposed!=after.native_exposed ||
+                before.all_ones_address!=after.all_ones_address || before.family!=after.family ||
+                before.native_synchronous!=after.native_synchronous || before.native_inheritable!=after.native_inheritable ||
+                before.requires_explicit_backing!=after.requires_explicit_backing || before.cells.size()!=after.cells.size())
+                return false;
+            for (const auto& [offset,cell]:before.cells) {
+                const auto at=after.cells.find(offset);
+                if (at==after.cells.end() || at->second.type!=cell.type || !value_preserved(cell.value,at->second.value)) return false;
+            }
+        }
+        for (const auto& [id,region]:induction.regions)
+            if (!invariant.regions.contains(id) && (region.alive!=Liveness::Dead || !region.storage_ended)) return false;
+        for (const auto& [id,value]:frame.values)
+            if (!loop_defs.contains(id) && !value_preserved(value,value)) return false;
+        if (invariant.global_slots!=induction.global_slots || invariant.global_cleanup.size()!=induction.global_cleanup.size() ||
+            invariant.inferred_byte_effects.size()!=induction.inferred_byte_effects.size() ||
+            !std::includes(induction.disjoint.begin(),induction.disjoint.end(),invariant.disjoint.begin(),invariant.disjoint.end()) ||
+            !std::includes(induction.less_equal.begin(),induction.less_equal.end(),invariant.less_equal.begin(),invariant.less_equal.end()) ||
+            !std::includes(induction.strict_less.begin(),induction.strict_less.end(),invariant.strict_less.begin(),invariant.strict_less.end()))
+            return false;
+        // Check all finite paths through the widened iteration. Keep any
+        // checked abnormal-abort leaves, and propagate caller requirements
+        // from the retry path even when normal termination is impossible.
+        for (const auto& requirement:induction.requirements) exiting.require(requirement);
+        for (const auto& requirement:induction.requirement_origins) exiting.require(requirement.message,requirement.span);
+        for (const auto& outcome:speculative_terminations) {
+            for (const auto& requirement:outcome.state.requirements) exiting.require(requirement);
+            for (const auto& requirement:outcome.state.requirement_origins) exiting.require(requirement.message,requirement.span);
+        }
+        exiting.quantified_read_ok &= induction.quantified_read_ok;
+        exiting.effects.push_back("verified read-only address retry invariant; no termination or mutex acquisition guarantee");
+        for (auto id:body_defs) exit_frame.values.erase(id);
+        state=std::move(exiting);frame=std::move(exit_frame);block_id=exit;
+        terminal_outcomes=std::move(speculative_terminations);
+        return true;
+    } catch (const Failure&) {return false;}
+}
+
 // Prove a finite, single-entry loop by induction when explicit exploration
 // is exhausted. Carried cells are still integers; read-only accesses to
 // external storage use the ordinary lifetime, extent and initialization
@@ -2457,6 +2852,14 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     continue;
                 }
             }
+            if ((visits==4 || visits>64) && !retry_trace) {
+                std::vector<Outcome> retry_terminations;
+                if (summarize_readonly_retry_loop(fn,state,frame,block_id,retry_terminations)) {
+                    completed.insert(completed.end(),std::make_move_iterator(retry_terminations.begin()),
+                                     std::make_move_iterator(retry_terminations.end()));
+                    continue;
+                }
+            }
             if (early || recursive_arithmetic || visits>64) {
                 std::vector<LoopExit> loop_exits;
                 if (summarize_scalar_loop(fn,state,frame,block_id,loop_exits,early,recursive_arithmetic)) {
@@ -2890,6 +3293,8 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     if (!fn.abstract_contract || !ins.boolean)
                         fail(ins.span,"native address synchronization requires an abstract native contract");
                     abstract_address_sync(*callee,state,frame,args,ins.span);
+                    if (retry_trace && proof_operation==core::Intrinsic::AbstractWaitAddress)
+                        retry_trace->waits.push_back(args.front().address.region);
                     point(fn,state,frame,ins,true);
                     continue;
                 }
