@@ -140,6 +140,28 @@ with tempfile.TemporaryDirectory(prefix="deferred-source-lifetime-") as director
         assert code == expected and (not message or message in output), (name, code, output)
         print(name, "PASS", flush=True)
 
+    # Instantiation/type checking is not a call. Even a concrete
+    # ordinary source body with an unprovable operation is harmless if
+    # omitted, or reached only on an impossible branch of an entry root.
+    ordinary_bad = "fn never_called() { mut i32* p = nullptr; *p = 1; }\n"
+    generic_bad = "template<typename value_t> fn generic_bad(mut value_t* p) { *p = value_t(); }\n"
+    root_cases = [
+        ("ordinary_unused_not_proof_root", ordinary_bad, "return 0;", 0),
+        ("ordinary_impossible_call_not_proof_root", ordinary_bad, "if (false) { never_called(); } return 0;", 0),
+        ("ordinary_actual_bad_call_rejected", ordinary_bad, "never_called(); return 0;", 1),
+        ("instantiated_generic_no_actual_call", generic_bad, "if (false) { generic_bad<i32>(nullptr); } return 0;", 0),
+        ("instantiated_generic_actual_bad_call_rejected", generic_bad, "generic_bad<i32>(nullptr); return 0;", 1),
+        ("native_entry_remains_independent", 'export extern "C" '+ordinary_bad, "return 0;", 1),
+    ]
+    for name, declarations, body, expected in root_cases:
+        project = root / name
+        consumer(project, library, body)
+        program = project / "main.cb"
+        program.write_text(program.read_text(encoding="utf-8").replace("fn main(", declarations + "fn main("), encoding="utf-8")
+        code, output = run(project, "check", "app")
+        assert code == expected and (not expected or "CAT1010" in output), (name, code, output)
+        print(name, "PASS", flush=True)
+
     project = root / "legacy"
     consumer(project, library, "return 0;", proofs=False)
     code, output = run(project, "check", "app")

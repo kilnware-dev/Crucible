@@ -808,6 +808,28 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
                 for (const auto& block:owner.blocks) for (const auto& ins:block.instructions)
                     if (ins.callee && program->find(ins.callee))
                         program->functions.at(ins.callee.index()).source_defer_candidate=false;
+            // In a closed executable an ordinary source definition is
+            // never an independent entry merely because lowering produced
+            // it. Keep its implementation internal, prove actual calls from
+            // the retained entry graph, and omit disconnected code. Native
+            // bindings, ABI functions, main, callbacks with escaping address
+            // use, startup and test roots remain independent boundaries.
+            // Source-instantiated templates likewise have no concrete CBI
+            // native binding: a type instantiation is not a call.
+            for (auto& fn:program->functions) {
+                if (!fn.id || fn.blocks.empty() || fn.external || fn.native_extern || fn.abstract_contract ||
+                    fn.inline_imported || fn.meta_inline || fn.program_lifetime_helper || fn.anonymous_lambda ||
+                    !fn.function_abi.empty() || !fn.native_symbol.empty() || interner.find(fn.name)=="main" ||
+                    !sources.contains(fn.span.file)) continue;
+                const auto& file=sources.get(fn.span.file);
+                if (file.interface_only || file.foreign_source || file.private_generated_source) continue;
+                const bool executable_body=validation_target==backend::ArtifactKind::executable;
+                const bool template_body=validation_target==backend::ArtifactKind::static_library && fn.source_replayed_template &&
+                    (file.imported_library_source || (source_module && file.library_owner.empty()) || sources.is_source_library(file.library_owner));
+                if (!executable_body && !template_body) continue;
+                fn.source_defer_candidate=false;
+                fn.source_replayed_caller_requirements=true;
+            }
         }
     }
 
