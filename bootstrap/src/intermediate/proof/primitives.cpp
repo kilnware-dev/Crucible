@@ -2718,6 +2718,8 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
                 }
                 return bytes;
             };
+            std::optional<std::pair<i64,i64>> exact_destination_range;
+            std::vector<std::pair<i64,Cell>> exact_byte_snapshot;
             if (copy) {
                 checked(second,false);
                 auto& source=state.regions.at(second.address.region);
@@ -2798,11 +2800,49 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
                         state.disjoint.insert(pair(a,b));
                     }
                 }
+                // The range transition above has proved complete readable
+                // and writable lifetimes. Preserve actual byte values for
+                // a small exact copy between complete concrete roots. This
+                // is a snapshot (including memmove overlap), not a claim
+                // that an arbitrary symbolic/native source has known bytes.
+                const auto dst_begin=affine_normalize(state,dest_range->first);
+                const auto dst_end=affine_normalize(state,dest_range->second);
+                const auto src_begin=affine_normalize(state,source_range->first);
+                const auto concrete_root=[](const Region& region) {
+                    return !region.parent && !region.backing && !region.occupant && !region.class_tail &&
+                        (region.kind==RegionKind::Resource || region.kind==RegionKind::Stack || region.kind==RegionKind::Literal);
+                };
+                if (*stride==1 && byte_type(prefix.type) && concrete_root(destination) && concrete_root(source) &&
+                    dst_begin.terms.empty() && dst_end.terms.empty() && src_begin.terms.empty() &&
+                    dst_begin.constant>=0 && dst_end.constant>=dst_begin.constant && src_begin.constant>=0 &&
+                    dst_end.constant-dst_begin.constant<=4096) {
+                    exact_destination_range=std::pair{dst_begin.constant,dst_end.constant};
+                    const auto amount=dst_end.constant-dst_begin.constant;
+                    for (i64 index=0;index<amount;++index) {
+                        budget(span);
+                        const auto source_offset=add(src_begin.constant,index);
+                        if (!source_offset) fail(span,"typed byte snapshot offset overflows");
+                        const auto cell=source.cells.find(*source_offset);
+                        if (cell!=source.cells.end() && same_object_type(cell->second.type,prefix.type))
+                            exact_byte_snapshot.emplace_back(dst_begin.constant+index,cell->second);
+                    }
+                }
             }
             const auto start=elements(dest_range->first),end=elements(dest_range->second);
             if (start && end && affine_order(state,*start,prefix.initialized) &&
                 affine_order(state,prefix.initialized,*end)) prefix.initialized=*end;
-            destination.cells.clear();destination.symbolic_cells.clear();
+            if (exact_destination_range) {
+                const auto [low,high]=*exact_destination_range;
+                for (auto cell=destination.cells.begin();cell!=destination.cells.end();) {
+                    const auto width=size(cell->second.type);
+                    const auto last=width?add(cell->first,*width):std::optional<i64>{};
+                    if (!last || (*last>low && cell->first<high)) cell=destination.cells.erase(cell);
+                    else ++cell;
+                }
+                for (auto& [offset,cell]:exact_byte_snapshot) destination.cells.insert_or_assign(offset,std::move(cell));
+                state.effects.push_back("preserve exact initialized byte snapshot");
+            } else destination.cells.clear();
+            destination.symbolic_cells.clear();
             if (destination.kind==RegionKind::Parameter) for (auto& [id,other]:state.regions)
                 if (id!=first.address.region && other.kind==RegionKind::Parameter && !state.disjoint.contains(pair(id,first.address.region))) {
                     other.cells.clear();other.symbolic_cells.clear();
