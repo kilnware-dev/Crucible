@@ -194,23 +194,32 @@ struct Region {
     bool quantified_read_origin{};
 };
 
+enum class AccessMode { Ordinary, Binding, Atomic };
+
 struct State {
-    // Exactly one known child. Scalar stack context supports conflict-based
-    // borrowing; a heap graph is kept exclusively by the child until join.
+    // Outstanding known children share this machine's region identities.
+    // The verified slice allows disjoint scalar contexts and exclusive
+    // owned heap graphs. TLS is bound independently for each callback.
     struct ChildEffect {
         Id handle_symbol{}, handle_region{}, context{};
         std::string family;
-        bool reads{}, writes{};
+        bool reads{}, writes{}, atomic_reads{}, atomic_writes{};
         SourceSpan spawn_span{};
         Region after;
         std::set<Id> graph_roots;
         std::map<Id,Region> graph_after;
     };
-    std::shared_ptr<const ChildEffect> active_child;
+    std::vector<std::shared_ptr<const ChildEffect>> children;
+    bool has_children() const { return !children.empty(); }
+    const ChildEffect* shared_context(Id id) const {
+        if (!id) return nullptr;
+        for (const auto& child:children) if (child->context==id) return child.get();
+        return nullptr;
+    }
     Id child_first_id{}, child_context{};
     Function::ID child_entry; // exact callback role established by spawn
     std::set<Id> child_graph_roots, child_graph_regions;
-    bool child_reads{}, child_writes{};
+    bool child_reads{}, child_writes{}, child_atomic_reads{}, child_atomic_writes{};
     std::map<Id, Region> regions;
     std::set<Id> borrowed_native_regions; // active borrowed native region identities
     // Integral native handles retain generation identity through ordinary

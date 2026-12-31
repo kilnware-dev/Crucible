@@ -328,7 +328,7 @@ std::vector<Outcome> Engine::imported_scalar_call(const Function& fn,const Scala
         if (type.pointer_depth || type.reference_access || builtin(type)!=contract.parameters[index])
             fail(span,"inferred CBI scalar contract does not match the parameter type");
     }
-    if (state.child_first_id || state.active_child) fail(span,"imported transitions during concurrent execution are not yet modeled");
+    if (state.child_first_id || state.has_children()) fail(span,"imported transitions during concurrent execution are not yet modeled");
     std::vector<Outcome> outcomes;
     for (const auto& branch:contract.cases) {
         budget(span);
@@ -469,7 +469,7 @@ std::optional<ByteContract> Engine::infer_byte_contract(const Function& fn,const
 
 std::vector<Outcome> Engine::imported_byte_call(const Function& fn,const ByteContract& contract,State state,
     const std::vector<Value>& args,Id caller_frame,SourceSpan span) {
-    if (state.child_first_id || state.active_child) fail(span,"imported byte transition during concurrent execution requires interference proof");
+    if (state.child_first_id || state.has_children()) fail(span,"imported byte transition during concurrent execution requires interference proof");
     if (!valid_byte_contract(contract) || !fn.function_abi.empty() || fn.native_extern || fn.c_variadic || primitives.contains(fn.id.index()) ||
         fn.return_type.pointer_depth || fn.return_type.reference_access || builtin(fn.return_type)!=contract.result || args.size()!=contract.parameters.size() || fn.parameters.size()!=args.size())
         fail(span,"inferred CBI byte contract does not match the call signature");
@@ -533,7 +533,7 @@ void Engine::check_call_inputs(const Function& fn,State& state,const std::vector
         if (!fn.parameters[index].type.reference_access) continue;
         auto type = fn.parameters[index].type;
         type.remove_pointers(); type.reference_access = 0;
-        access(state,args[index],type,fn.parameters[index].type.reference_access == 2,call_span);
+        access(state,args[index],type,fn.parameters[index].type.reference_access == 2,call_span,AccessMode::Binding);
     }
 }
 
@@ -542,7 +542,7 @@ void Engine::check_call_result(const Function& fn,Outcome& outcome,Id frame_id) 
         auto type = fn.return_type;
         type.remove_pointers(); type.reference_access = 0;
         if (!outcome.terminated) {
-            access(outcome.state,outcome.result,type,fn.return_type.reference_access == 2,fn.span);
+            access(outcome.state,outcome.result,type,fn.return_type.reference_access == 2,fn.span,AccessMode::Binding);
             outcome.result=bind_scalar_lifetime(outcome.state,std::move(outcome.result),type);
         }
     } else if (!outcome.terminated && fn.return_type.pointer_depth &&
@@ -586,7 +586,7 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
                     return instruction.kind==I::Kind::AbstractMemoryAdd;
                 });
             });
-        if (state.active_child || (state.child_first_id && !child_release) || (state.independent_library_globals && opaque_model))
+        if ((!state.child_first_id && state.has_children()) || (state.child_first_id && !child_release) || (state.independent_library_globals && opaque_model))
             fail(call_span,"abstract foreign contract requires an exclusive calling context");
     }
     if (fn.external && !fn.abstract_contract) {
@@ -1407,7 +1407,7 @@ std::vector<Outcome> Engine::call(const Function& fn, State state, const std::ve
 bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,Function::BasicBlock::ID& block_id,std::vector<LoopExit>& side_exits,bool early,bool recursive_arithmetic) {
     if (!state.abstract_fields.empty() || !state.abstract_distinct.empty()) return false;
     using Block=Function::BasicBlock::ID;
-    if (state.active_child || state.child_first_id) return false;
+    if (state.has_children() || state.child_first_id) return false;
     const auto header=block_id;
     const auto& test=fn.blocks.at(header.index());
     if (test.terminator.kind!=Term::Kind::ConditionalBranch) return false;
@@ -2074,7 +2074,7 @@ void Engine::check_preservation(State& after, const PreservationSnapshot& before
             fail(span,"cannot prove the shared harness test restores its incoming observable state");
     }
     if (after.global_slots!=before.global_slots || after.global_cleanup.size()!=before.global_cleanup.size() ||
-        after.pending_relinquish!=before.pending_lifetimes || after.active_child)
+        after.pending_relinquish!=before.pending_lifetimes || after.has_children())
         fail(span,"shared harness test changes the incoming global or lifetime obligations");
     for (usize i=0;i<before.global_cleanup.size();++i)
         if (before.global_cleanup[i].slot!=after.global_cleanup[i].slot ||
@@ -2866,7 +2866,7 @@ std::vector<Outcome> Engine::run_program(const Function& entry,State state,const
         // does run the existing program cleanup sequence. Do not forgive
         // leaked backing storage just because the call was non-returning.
         result.terminated=false;
-        if (result.state.active_child) fail(exit,"normal program exit leaves an unjoined child thread");
+        if (result.state.has_children()) fail(exit,"normal program exit leaves an unjoined child thread");
         if (!result.state.global_cleanup.empty()) {
             const auto cleanup=result.state.global_cleanup.back();
             result.state.global_cleanup.pop_back();
@@ -3271,7 +3271,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
             for (const auto& start:starts) {
                 if (start.terminated) continue;
                 ++live_paths;
-                if (start.state.active_child) fail(startup_span,"library initialization leaves an unjoined child thread");
+                if (start.state.has_children()) fail(startup_span,"library initialization leaves an unjoined child thread");
                 // Cleanup of mutable globals after arbitrary independent
                 // calls is not justified by the initializer snapshot.
                 if (!start.state.global_cleanup.empty())
@@ -3495,7 +3495,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
             // Checked library startup precedes these fresh incoming
             // parameters. No representative from an earlier proof may
             // enter with them. Subsequent writes still disable inference.
-            if (state.infer_requirements && !state.active_child && !state.child_first_id &&
+            if (state.infer_requirements && !state.has_children() && !state.child_first_id &&
                 std::none_of(state.regions.begin(),state.regions.end(),[](const auto& region) {
                     return region.second.quantified_read_origin;
                 })) state.quantified_read_ok=true;
@@ -3504,7 +3504,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
             if (independent_global) for (const auto& result:results) {
                 if (result.terminated) continue;
                 if (mutable_scalar_entry) {
-                    if (result.state.active_child) fail(fn.span,"mutable global transition leaves an unjoined child thread");
+                    if (result.state.has_children()) fail(fn.span,"mutable global transition leaves an unjoined child thread");
                     for (auto slot:mutable_scalar_slots) {
                         const auto found=result.state.global_slots.find(slot);
                         if (found==result.state.global_slots.end()) fail(fn.span,"mutable global transition loses storage identity");

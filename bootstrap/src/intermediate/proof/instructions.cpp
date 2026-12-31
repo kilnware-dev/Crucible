@@ -444,7 +444,7 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
     case I::Kind::IndirectCall: case I::Kind::Call:
         fail(ins.span,"call must be evaluated by the state-transition engine");
     case I::Kind::RegisterDestruction: {
-        if (state.child_first_id || state.active_child) fail(ins.span,"concurrent cleanup registration is outside the thread proof slice");
+        if (state.child_first_id || state.has_children()) fail(ins.span,"concurrent cleanup registration is outside the thread proof slice");
         if (!state.running_program || state.independent_library_globals || ins.boolean || !state.global_slots.contains(ins.field_index) || !ins.callee)
             fail(ins.span,"program destruction needs its established object and supported process cleanup order");
         if (std::any_of(state.global_cleanup.begin(),state.global_cleanup.end(),

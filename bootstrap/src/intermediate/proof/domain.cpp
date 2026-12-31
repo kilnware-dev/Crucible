@@ -317,7 +317,7 @@ bool Engine::contextual(const Function& fn) const {
         return record(type);
     });
 }
-void Engine::thread_access(State& state,Id id,bool write,SourceSpan span,bool lifetime) {
+void Engine::thread_access(State& state,Id id,bool write,SourceSpan span,bool lifetime,AccessMode mode) {
     const auto access_kind=state.regions.at(id).kind;
     if ((write || lifetime) && (access_kind==RegionKind::Parameter || access_kind==RegionKind::Global || access_kind==RegionKind::External))
         state.quantified_read_ok=false;
@@ -331,7 +331,7 @@ void Engine::thread_access(State& state,Id id,bool write,SourceSpan span,bool li
         if (lifetime)
             fail(span,"independent library entry cannot end or replace a retained global lifetime");
     }
-    if (!state.child_first_id && !state.active_child) return;
+    if (!state.child_first_id && !state.has_children()) return;
     auto root=id;
     while (state.regions.at(root).backing || state.regions.at(root).parent) {
         const auto& region=state.regions.at(root);
@@ -344,21 +344,43 @@ void Engine::thread_access(State& state,Id id,bool write,SourceSpan span,bool li
         if (state.child_graph_roots.contains(root) && state.child_graph_regions.contains(id)) return;
         if (root!=state.child_context || id!=root || lifetime)
             fail(span,"child accessed storage outside its supported scalar context");
-        if (write) state.child_writes=true; else state.child_reads=true;
+        // Binding a reference proves it designates live storage, but does
+        // not itself read or write bytes. The called body must prove its
+        // actual access mode on each path.
+        if (mode==AccessMode::Binding) return;
+        if (mode==AccessMode::Atomic) {
+            if (state.child_reads || state.child_writes)
+                fail(span,"mixed atomic and ordinary accesses to shared thread context");
+            if (write) state.child_atomic_writes=true; else state.child_atomic_reads=true;
+        } else {
+            if (state.child_atomic_reads || state.child_atomic_writes)
+                fail(span,"mixed atomic and ordinary accesses to shared thread context");
+            if (write) state.child_writes=true; else state.child_reads=true;
+        }
         return;
     }
-    const auto& child=*state.active_child;
     const auto kind=state.regions.at(root).kind;
     if (kind==RegionKind::External || kind==RegionKind::Parameter)
         fail(span,"access with unresolved provenance while a child thread is active");
-    if (child.graph_roots.contains(root)) {
-        try {fail(span,"access conflicts with an outstanding child thread holding exclusive heap context; wait for successful join before this operation");}
-        catch (Failure& failure) {failure.error.add_label(child.spawn_span,"heap context handed to child here");throw;}
-    }
-    if (root==child.context && (child.reads || child.writes) && (write || lifetime || child.writes)) {
-        const std::string action=lifetime?"lifetime-ending":write?"write":"read";
-        try {fail(span,action+" access conflicts with an outstanding child thread that "+(child.writes?"writes":"reads")+" the same object; wait for successful join before this operation");}
-        catch (Failure& failure) {failure.error.add_label(child.spawn_span,"child started here");throw;}
+    for (const auto& current:state.children) {
+        const auto& child=*current;
+        if (child.graph_roots.contains(root)) {
+            try {fail(span,"access conflicts with an outstanding child thread holding exclusive heap context; wait for successful join before this operation");}
+            catch (Failure& failure) {failure.error.add_label(child.spawn_span,"heap context handed to child here");throw;}
+        }
+        if (root==child.context && mode==AccessMode::Binding && !lifetime) continue;
+        if (root==child.context) {
+            if (mode==AccessMode::Atomic && (child.reads || child.writes))
+                fail(span,"mixed atomic and ordinary accesses to shared thread context");
+            if (mode!=AccessMode::Atomic && (child.atomic_reads || child.atomic_writes))
+                fail(span,lifetime?"shared atomic context lifetime cannot end while child is outstanding":
+                    "mixed atomic and ordinary accesses to shared thread context");
+        }
+        if (root==child.context && (child.reads || child.writes) && (write || lifetime || child.writes)) {
+            const std::string action=lifetime?"lifetime-ending":write?"write":"read";
+            try {fail(span,action+" access conflicts with an outstanding child thread that "+(child.writes?"writes":"reads")+" the same object; wait for successful join before this operation");}
+            catch (Failure& failure) {failure.error.add_label(child.spawn_span,"child started here");throw;}
+        }
     }
 }
 void Engine::end_stack(State& state,Id id,SourceSpan span) {
@@ -427,11 +449,11 @@ std::string Engine::describe(const State& state, const Value& value) const {
         (interval.high_known ? std::to_string(interval.high) : std::string("?")) + "]";
 }
 
-void Engine::access(State& state, const Value& designation, Type type, bool write, SourceSpan span) {
+void Engine::access(State& state, const Value& designation, Type type, bool write, SourceSpan span, AccessMode mode) {
     check_scalar_lifetime(state,designation,span);
     const auto pointer=resolve_designation(state,designation,type);
     if (pointer.address.kind==AddressKind::Region) {
-        thread_access(state,pointer.address.region,write,span);
+        thread_access(state,pointer.address.region,write,span,false,mode);
         if (state.quantified_read_input(pointer.address.region) && (!state.quantified_read_ok || write))
             fail(span,"quantified input read requires unchanged incoming memory");
         // Field pointers do not outlive their complete object. Releases of
@@ -687,10 +709,10 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
     }
 }
 
-Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan span) {
-    if (pointer.address.kind==AddressKind::Region) thread_access(state,pointer.address.region,false,span);
+Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan span, AccessMode mode) {
+    if (pointer.address.kind==AddressKind::Region) thread_access(state,pointer.address.region,false,span,false,mode);
     if (pointer.address.sum_member) {
-        access(state,pointer,type,false,span);
+        access(state,pointer,type,false,span,mode);
         const auto& sum=state.regions.at(pointer.address.region).cells.at(0).value;
         if (*pointer.address.sum_member==0) {
             Value tag;tag.type=type;tag.range=Interval::constant(static_cast<i64>(*sum.alternative));
@@ -702,7 +724,7 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
     }
     const auto* cls=program.find(type.class_type);
     if (!type.pointer_depth && !type.reference_access && cls && cls->result_type) {
-        access(state,pointer,type,false,span);
+        access(state,pointer,type,false,span,mode);
         const auto& region=state.regions.at(pointer.address.region);
         if (!region.cells.contains(0) || !region.cells.at(0).value.alternative)
             fail(span,"tagged result has no live initialized alternative");
@@ -737,7 +759,7 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
         return state.remember(std::move(value));
     }
     if (record(type)) {
-        access(state,pointer,type,false,span);
+        access(state,pointer,type,false,span,mode);
         Value value;value.type=type;
         value.record_elements=std::make_shared<std::map<usize,Value>>();
         for (usize index=0;index<cls->fields.size();++index) {
@@ -768,7 +790,7 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
             value.array_elements->emplace(offset,cell.value);
         return state.remember(value);
     }
-    access(state, pointer, type, false, span);
+    access(state, pointer, type, false, span,mode);
     auto& region = state.regions.at(pointer.address.region);
     if (region.terminated_string) {
         const auto length=state.interval(state.symbols.at(region.terminated_string->length));
@@ -876,10 +898,10 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
     return state.remember(value);
 }
 
-void Engine::store(State& state, const Value& pointer, const Value& value, Type type, SourceSpan span) {
+void Engine::store(State& state, const Value& pointer, const Value& value, Type type, SourceSpan span, AccessMode mode) {
     if (pointer.address.kind==AddressKind::Region) {
-        thread_access(state,pointer.address.region,true,span);
-        if (state.active_child && !state.active_child->graph_roots.empty()) {
+        thread_access(state,pointer.address.region,true,span,false,mode);
+        for (const auto& child:state.children) if (!child->graph_roots.empty()) {
             const auto physical=[&](Id id) {
                 while (state.regions.at(id).backing || state.regions.at(id).parent) {
                     const auto& item=state.regions.at(id);id=item.backing?item.backing:item.parent;
@@ -891,7 +913,7 @@ void Engine::store(State& state, const Value& pointer, const Value& value, Type 
             // alias through arbitrary external/global storage during handoff.
             if (target.kind==RegionKind::Global || target.kind==RegionKind::External || target.kind==RegionKind::Parameter || !target.owner_frame) {
                 const auto aliases=[&](auto&& self,const Value& source)->bool {
-                    if (source.address.kind==AddressKind::Region && state.active_child->graph_roots.contains(physical(source.address.region))) return true;
+                    if (source.address.kind==AddressKind::Region && child->graph_roots.contains(physical(source.address.region))) return true;
                     if (source.payload && self(self,*source.payload)) return true;
                     if (source.record_elements) for (const auto& [slot,member]:*source.record_elements) if (self(self,member)) return true;
                     if (source.array_elements) for (const auto& [offset,element]:*source.array_elements) if (self(self,element)) return true;
@@ -917,7 +939,7 @@ void Engine::store(State& state, const Value& pointer, const Value& value, Type 
             if (pointer.address.kind!=AddressKind::Region) fail(span,"tag construction requires its exact union storage");
             auto& region=state.regions.at(pointer.address.region);
             auto parent=pointer;parent.address.sum_member.reset();
-            access(state,parent,region.object_type,true,span);
+            access(state,parent,region.object_type,true,span,mode);
             const auto* cls=program.find(region.object_type.class_type);
             const auto tag=state.interval(value);
             if (!cls || !cls->result_type || cls->failure_transport ||
@@ -930,7 +952,7 @@ void Engine::store(State& state, const Value& pointer, const Value& value, Type 
             region.cells.emplace(0,Cell{sum.type,state.remember(std::move(sum))});
             return;
         }
-        access(state,pointer,type,true,span);
+        access(state,pointer,type,true,span,mode);
         if (!same_object_type(value.type,type)) fail(span,"store requires the active tagged-union payload type");
         auto child=resolve_designation(state,pointer,type);
         if (!child.address.sum_member) { store(state,child,value,type,span);return; }
@@ -940,7 +962,7 @@ void Engine::store(State& state, const Value& pointer, const Value& value, Type 
     }
     const auto* sum_class=program.find(type.class_type);
     if (!type.pointer_depth && !type.reference_access && sum_class && sum_class->result_type) {
-        access(state,pointer,type,true,span);
+        access(state,pointer,type,true,span,mode);
         if (!same_object_type(value.type,type) || !value.alternative ||
             *value.alternative>=sum_class->result_alternatives.size())
             fail(span,"tagged result store requires an established alternative of its exact type");
@@ -976,7 +998,7 @@ void Engine::store(State& state, const Value& pointer, const Value& value, Type 
         return;
     }
     if (record(type)) {
-        access(state,pointer,type,true,span);
+        access(state,pointer,type,true,span,mode);
         const auto* cls=program.find(type.class_type);
         if (!same_object_type(value.type,type) || !value.record_elements ||
             value.record_elements->size()!=cls->fields.size()) fail(span,"record store requires an initialized value of its exact type");
@@ -1031,7 +1053,7 @@ void Engine::store(State& state, const Value& pointer, const Value& value, Type 
         // of untracked bytes never manufactures provenance.
         return;
     }
-    access(state, pointer, type, true, span);
+    access(state, pointer, type, true, span,mode);
     auto& region = state.regions.at(pointer.address.region);
     // Symbolic parameters may alias. An unknown write invalidates knowledge
     // of all other parameter cells, even when the names differ.

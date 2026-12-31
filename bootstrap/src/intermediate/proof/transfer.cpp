@@ -840,13 +840,15 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
         fail(ins.span,"pointer offset derives from an invalid region: its object lifetime has ended");
     const auto range = state.interval(index);
     if (pointer.address.kind==AddressKind::Region) {
-        // A heap context may already have been reclaimed by the running child.
-        if (state.active_child && !state.active_child->graph_roots.empty()) {
+        // A heap context may already have been reclaimed by the running
+        // child. Even deriving an interior address requires its lifetime.
+        if (state.has_children()) {
             auto root=pointer.address.region;
             while (state.regions.at(root).backing || state.regions.at(root).parent) {
                 const auto& item=state.regions.at(root);root=item.backing?item.backing:item.parent;
             }
-            if (state.active_child->graph_roots.contains(root)) thread_access(state,pointer.address.region,false,ins.span);
+            for (const auto& child:state.children)
+                if (child->graph_roots.contains(root)) thread_access(state,pointer.address.region,false,ins.span);
         }
         const auto& object=state.regions.at(pointer.address.region);
         if (object.quantified_index) {
