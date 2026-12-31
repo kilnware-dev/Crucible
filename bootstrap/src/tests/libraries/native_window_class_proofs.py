@@ -203,7 +203,7 @@ cases = [
     ('registered-counted-fill-out-of-bounds-rejected', registered_strlen.replace('BODY',
         'wchar[1] storage; clib::memset(&storage[0],0,4); ' + release), 'CAT1010'),
     ('registered-counted-fill-readonly-rejected', registered_strlen.replace('BODY',
-        'clib::memset((mut void*)L"abc",0,2); ' + release), 'CAT1010'),
+        'clib::memset((mut void*)L"abc",0,2); ' + release), 'pointer cast cannot remove readonly qualification'),
     ('registered-pure-thread-id-query', base.replace('BODY', 'discard win32::GetCurrentThreadId(); ' + release), None),
     ('registered-pure-last-error-query', base.replace('BODY', 'discard win32::GetLastError(); ' + release), None),
     ('old-unprefixed-window-intrinsic-rejected', old_intrinsic, 'unknown compiler intrinsic'),
