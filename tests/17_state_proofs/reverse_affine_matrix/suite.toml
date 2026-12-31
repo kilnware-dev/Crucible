@@ -1,0 +1,61 @@
+# Checked exact affine postconditions; a wrong/missing value reaches a real invalid access.
+
+[reverse_4_checked_values]
+source = "reverse_4_checked_values.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[reverse_8_checked_values]
+source = "reverse_8_checked_values.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[reverse_16_checked_values]
+source = "reverse_16_checked_values.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[reverse_32_checked_values]
+source = "reverse_32_checked_values.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[reverse_64_checked_values]
+source = "reverse_64_checked_values.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[reverse_128_checked_values]
+source = "reverse_128_checked_values.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[reverse_512_checked_values]
+source = "reverse_512_checked_values.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[reverse_4096_checked_values]
+source = "reverse_4096_checked_values.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[reverse_8192_checked_values]
+source = "reverse_8192_checked_values.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[reverse_stride_two_checked_values]
+source = "reverse_stride_two_checked_values.cb"
+basis = "implementation"
+state-proofs = true
+check = true

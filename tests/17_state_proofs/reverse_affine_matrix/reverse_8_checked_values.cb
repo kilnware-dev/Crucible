@@ -1,0 +1,13 @@
+fn main(i32 argc, char** argv)->i32 {
+    mut i32[8] values;
+    mut i32 i=0;
+    mut i32 j=7;
+    while(i<8) {
+        values[j]=i;
+        i+=1;
+        j-=1;
+    }
+    if(values[0]!=7 || values[7]!=0 || values[4] != 3) { i32* bad=nullptr; discard *bad; }
+    discard values[4];
+    return 0;
+}
