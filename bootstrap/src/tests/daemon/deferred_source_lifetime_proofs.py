@@ -240,9 +240,10 @@ with tempfile.TemporaryDirectory(prefix="deferred-source-lifetime-") as director
     original = "if (last) { discard $*item; }"
     defect = "mut i32* p=nullptr; *p=1;".ljust(len(original))
     assert len(defect) == len(original)
-    changed = data.replace(original, defect)
-    assert changed != data
-    modified.write_text(changed, encoding="utf-8")
+    raw_descriptor = descriptor.read_bytes()
+    changed = raw_descriptor.replace(original.encode("utf-8"), defect.encode("utf-8"))
+    assert changed != raw_descriptor
+    modified.write_bytes(changed)
     project = root / "tampered-consumer"
     consumer(project, tampered, acquire +
         "deferred_demo::end_if(storage, true); free(storage); return 0;")
