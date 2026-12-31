@@ -2,7 +2,7 @@ extern "C" fn puts(char* text) -> discard i32;
 
 extern "C" fn pthread_create(mut usize* thread, void* attributes,
     (extern "C" fn(mut void*) -> mut void*)* start, mut void* parameter) -> i32;
-extern "C" fn pthread_join(usize thread, void mut** result) -> i32;
+extern "C" fn pthread_join(usize thread, mut void mut** result) -> i32;
 
 class trace {
     char* label;
