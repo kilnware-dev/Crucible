@@ -165,23 +165,31 @@ void Engine::leave_frame(State& state, Id frame, Id caller, const Value& result,
         if (owner==frame) fail(span,"relinquished object has no completed lifetime transition");
     const Value* transferred = &result;
     while (transferred->payload) transferred = transferred->payload.get();
+    // Validate and transfer the returned failure object before inspecting any
+    // allocation debt reachable from it. Its backing allocations may have
+    // been created *before* failure transport storage, so numeric region-ID
+    // iteration cannot define ownership transfer order.
+    std::set<Id> returned_failure_regions;
+    if (!terminated) for (auto& [id,region]:state.regions) {
+        if (region.owner_frame!=frame || region.kind!=RegionKind::Stack || !region.failure_storage || region.failure_released) continue;
+        const auto* cls=program.find(result.type.class_type);
+        const bool transport=region.alive==Liveness::Live && cls && cls->failure_transport && result.alternative && *result.alternative!=0 &&
+            result.payload && result.payload->address.kind==AddressKind::Region && result.payload->address.region==id &&
+            result.payload->address.offset.exact() && result.payload->address.offset.low==0 && !result.payload->address.offset_symbol;
+        if (!transport) fail(span,"scope exit leaves owned failure payload unreleased");
+        const auto reown=[&](auto&& self,Id moved)->void {
+            if (!returned_failure_regions.insert(moved).second) return;
+            auto& item=state.regions.at(moved);item.owner_frame=caller;
+            // These are actual materialized subobjects of the validated
+            // returned failure. Raw pointer fields are not followed here.
+            for (const auto& [slot,child]:item.fields) self(self,child);
+        };
+        reown(reown,id);
+        state.effects.push_back("transfer failure payload ownership");
+    }
     for (auto& [id, region] : state.regions) {
         if (region.owner_frame != frame) continue;
         if (region.kind == RegionKind::Stack) {
-            if (!terminated && region.failure_storage && !region.failure_released) {
-                const auto* cls=program.find(result.type.class_type);
-                const bool transport=region.alive==Liveness::Live && cls && cls->failure_transport && result.alternative && *result.alternative!=0 &&
-                    result.payload && result.payload->address.kind==AddressKind::Region && result.payload->address.region==id &&
-                    result.payload->address.offset.exact() && result.payload->address.offset.low==0 && !result.payload->address.offset_symbol;
-                if (!transport) fail(span,"scope exit leaves owned failure payload unreleased");
-                const auto reown=[&](auto&& self,Id moved)->void {
-                    auto& item=state.regions.at(moved);item.owner_frame=caller;
-                    for (const auto& [slot,child]:item.fields) self(self,child);
-                };
-                reown(reown,id);
-                state.effects.push_back("transfer failure payload ownership");
-                continue;
-            }
             if (!terminated && ((region.placement_object && region.alive==Liveness::Live) || region.declared_bytes || region.has_objects()))
                 undestroyed(span,state,id,"scope exit leaves a placement-constructed object alive");
             if (region.storage_frame==frame) region.storage_ended=true;
@@ -214,8 +222,9 @@ void Engine::leave_frame(State& state, Id frame, Id caller, const Value& result,
                 // storage rather than treating an arbitrary pointer as owner.
                 const bool incoming=state.infer_requirements && other.kind==RegionKind::Parameter &&
                     other.parameter && !other.read_only && !other.discarded_range && !other.foreign_consumed;
-                if (!global && !incoming && (!caller || other.kind!=RegionKind::Stack || other.owner_frame==frame)) continue;
-                for (const auto& [offset,cell]:other.cells) if (denotes_base(cell.value)) {
+                const bool output_payload=returned_failure_regions.contains(other_id);
+                if (!output_payload && !global && !incoming && (!caller || other.kind!=RegionKind::Stack || other.owner_frame==frame)) continue;
+                for (const auto& [offset,cell]:other.cells) if (output_payload?returned_region(returned_region,cell.value):denotes_base(cell.value)) {
                     transfer=true;
                     global_transfer|=global;
                 }
@@ -245,7 +254,7 @@ void Engine::leave_frame(State& state, Id frame, Id caller, const Value& result,
         };
         bool transfer=contains(contains,result),global_transfer=false;
         for (const auto& [id,region]:state.regions) if (region.alive==Liveness::Live &&
-            (region.kind==RegionKind::Global || (caller && region.owner_frame!=frame && (region.kind==RegionKind::Stack || region.kind==RegionKind::Resource)))) {
+            (returned_failure_regions.contains(id) || region.kind==RegionKind::Global || (caller && region.owner_frame!=frame && (region.kind==RegionKind::Stack || region.kind==RegionKind::Resource)))) {
             for (const auto& [offset,cell]:region.cells) if (contains(contains,cell.value)) {
                 transfer=true;global_transfer|=region.kind==RegionKind::Global;
             }
