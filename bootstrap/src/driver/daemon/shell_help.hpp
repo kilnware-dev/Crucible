@@ -19,7 +19,7 @@ inline void print_usage(std::ostream& out) {
         "  crucible test-suite [--jobs N]           Compile and run the embedded compiler regression catalog (development builds).\n"
         "  crucible --enable-mcp <manifest>         Expose an MCP workspace endpoint.\n"
         "  crucible --mcp --workspace <identity>    Connect to an existing MCP workspace.\n"
-        "  crucible --version                       Show compiler, language and CBI versions.\n"
+        "  crucible --version, -v                   Show compiler version and exit.\n"
         "  crucible --help                          Show this help and exit.\n\n"
         "Examples:\n"
         "  crucible\n"
