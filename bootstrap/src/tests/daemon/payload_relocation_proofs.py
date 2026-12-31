@@ -6,6 +6,18 @@ import subprocess
 import sys
 import tempfile
 
+def artifact_digest(binary):
+    content=bytearray(binary.read_bytes())
+    if sys.platform=='win32':
+        # The Windows linker emits the wall-clock COFF TimeDateStamp.
+        # Ignore only those four validated PE header bytes; every section,
+        # data directory, relocation and other header byte remains exact.
+        assert len(content)>=64 and content[:2]==b'MZ', 'invalid native PE artifact'
+        pe=int.from_bytes(content[60:64],'little')
+        assert 64<=pe<=len(content)-24 and content[pe:pe+4]==b'PE\0\0', 'invalid native PE header'
+        content[pe+8:pe+12]=bytes(4)
+    return hashlib.sha256(content).digest()
+
 compiler=pathlib.Path(sys.argv[1]).resolve()
 providers=pathlib.Path(__file__).resolve().parents[4]/'libs'
 manifest='''version: "2026.12"
@@ -185,9 +197,9 @@ for name,source,diagnostic in cases:
         else:
             assert result.returncode==0,(name,result.stdout)
             assert subprocess.run([str(binary)],timeout=10).returncode==0
-            before=hashlib.sha256(binary.read_bytes()).digest()
+            before=artifact_digest(binary)
             config.write_text(manifest.replace('proofs: true','proofs: false'))
             result=subprocess.run(command,text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=60)
             assert result.returncode==0,(name,result.stdout)
-            assert hashlib.sha256(binary.read_bytes()).digest()==before,'proof metadata changed native output'
+            assert artifact_digest(binary)==before,'proof metadata changed native output'
         print(name,'PASS',flush=True)
