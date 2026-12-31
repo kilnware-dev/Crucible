@@ -3563,7 +3563,12 @@ std::optional<Id> Engine::infer_independent_record_overlay(State& state,const Va
         }) ||
         address.address.kind!=AddressKind::Region || address.address.sum_member ||
         address.address.offset_symbol || !address.address.offset.exact() || address.address.offset.low!=0 ||
-        address.type.pointer_depth!=1 || !address.type.mutable_pointee())
+        // Lowered *mut_pointer is a mutable reference designation; the
+        // lowerer transfers its mutability bit into reference_access=2.
+        // Neither a readonly reference nor an ordinary immutable pointer
+        // grants destruction authority.
+        address.type.pointer_depth!=1 ||
+        !(address.type.reference_access==2 || (!address.type.reference_access && address.type.mutable_pointee())))
         return {};
     const auto raw_id=address.address.region;
     auto& raw=state.regions.at(raw_id);
