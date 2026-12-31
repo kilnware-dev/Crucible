@@ -1,0 +1,19 @@
+include <clib>; import <clib>;
+fn main(i32 argc,char** argv)->i32 {
+    mut usize* old=(mut usize*)clib::malloc(2 * #sizeof(usize));
+    if (old==nullptr) { return 0; }
+    new usize(1) @ (old+0);
+new usize(1) @ (old+1);
+
+    old[0]=7;
+    old[1]=9;
+    mut usize& stale=old[0];
+    mut usize* dest=old;
+    for (usize i=0; i<2; ++i) { new usize($old[i]) @ (dest+i); }
+
+    if (dest[0] != 7 || dest[1] != 9) { i32* bad=nullptr; discard *bad; }
+    clib::free(old);
+    for (usize i=0; i<2; ++i) { discard $dest[i]; }
+    clib::free(dest);
+    return 0;
+}

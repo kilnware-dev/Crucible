@@ -1,0 +1,37 @@
+# Semantic-only regression sources; compiled by the embedded native conformance runner.
+
+[source_global_publication_only]
+source = "source_global_publication_only.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[native_observed_then_republished]
+source = "native_observed_then_republished.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "loop did not converge", line = 158 }
+
+[integer_smuggling_before_publication]
+source = "integer_smuggling_before_publication.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "loop did not converge", line = 158 }
+
+[integer_smuggling_after_publication]
+source = "integer_smuggling_after_publication.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "loop did not converge", line = 158 }
+
+[signed_integer_smuggling_before_publication]
+source = "signed_integer_smuggling_before_publication.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "loop did not converge", line = 158 }
+
+[ptrdiff_smuggling_after_publication]
+source = "ptrdiff_smuggling_after_publication.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "loop did not converge", line = 158 }
