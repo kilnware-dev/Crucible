@@ -932,12 +932,19 @@ void Engine::require_native_elements(State& state,const Value& pointer,const Val
         state.require("native element storage must be distinct from an invalidated identity",span);
         state.disjoint.insert(pair(address.region,killed));
     }
-    if (incoming && !region.typed_prefix && !region.has_objects() && !region.declared_bytes &&
-        !region.native_exposed && region.ended_objects.empty() && same_object_type(region.object_type,type)) {
-        // Independent root inference adds an obligation, checked again at
-        // concrete call sites. It cannot re-infer initialization after a write.
+    if (incoming && !address.offset_symbol && address.offset.exact() && address.offset.low==0 &&
+        !region.typed_prefix && !region.has_objects() && !region.declared_bytes &&
+        !region.native_exposed && !region.initialization_forgotten && !region.requires_explicit_backing &&
+        !region.occupant && !region.placement_object && region.fields.empty() && region.object_regions.empty() &&
+        region.scalar_lifetimes.empty() && region.ended_objects.empty() && region.retired_prefixes.empty() &&
+        same_object_type(region.object_type,type)) {
+        // The original typed argument is the only inferable designation:
+        // a cast or an interior pointer cannot manufacture element lifetimes.
+        // Record its actual count; source-body replay checks the entire
+        // live/initialized prefix against concrete caller storage.
         state.require(describe_region(state,address.region)+" requires live aligned "+
-            (write?"writable":"readable initialized")+" counted scalar elements",span);
+            (write?"writable":"readable initialized")+" counted scalar elements of its declared pointee type, count "+
+            (length.exact()?std::to_string(length.low):"symbol #"+std::to_string(count.symbol)),span);
         for (const auto& [other_id,other]:state.regions) if (other_id!=address.region &&
             other.kind==RegionKind::Parameter && (other.parent || other.has_objects() || record(other.object_type)) &&
             !state.disjoint.contains(pair(address.region,other_id))) {
