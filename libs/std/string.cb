@@ -2,6 +2,7 @@ import <std::limits>;
 import <std::error>;
 import <std::memory>;
 import <std::concepts>;
+import <std::bytes>;
 import <clib>;
 
 namespace std {
@@ -22,19 +23,30 @@ namespace std {
 
             mut char_t* storage = (mut char_t*)(std::malloc((capacity + 1) * #sizeof(char_t), #alignof(char_t)) ?? mut void*);
 
-            for (usize i = 0; i < this.length; ++i) {
-                new char_t($this.data[i]) @ (storage + i);
-            }
-            new char_t() @ (storage + this.length);
-
-            if (this.data != nullptr) {
-                discard $this.data[this.length];
-            }
+            @this.relocate_storage(storage);
             std::free(this.data);
             this.data = storage;
             this.capacity = capacity;
         }
 
+        requires same_as<char_t, char> || same_as<char_t, wchar> || same_as<char_t, dchar>
+        fn resize(mut this, usize length) -> void | allocation_failure | overflow {
+            if (length <= this.length) {
+                @this.truncate(length);
+                return;
+            }
+            @this.ensure_capacity(length) ?? void;
+            usize added = length - this.length;
+            usize occupied = this.length + 1;
+            mut char_t* tail = this.data + occupied;
+            for (usize i = 0; i < added; ++i) {
+                new char_t(void) @ (tail + i);
+            }
+            std::bytes::zero(tail, added * #sizeof(char_t));
+            this.length = length;
+        }
+
+        requires !same_as<char_t, char> && !same_as<char_t, wchar> && !same_as<char_t, dchar>
         fn resize(mut this, usize length) -> void | allocation_failure | overflow {
             if (length <= this.length) {
                 @this.truncate(length);
@@ -51,6 +63,48 @@ namespace std {
         }
 
         // The source may designate this string, including its terminating zero.
+        requires same_as<char_t, char> || same_as<char_t, wchar> || same_as<char_t, dchar>
+        fn append(mut this, char_t* data, usize length) -> void | allocation_failure | overflow {
+            if (length == 0) { return; }
+            usize previous = this.length;
+            usize required = previous + length;
+            if (required < previous || required > this.max_size()) { return overflow((i128)previous + (i128)length); }
+
+            if (required > this.capacity) {
+                // Both source ranges may refer to this allocation. Copy
+                // them while it is still live; no alias scan is needed.
+                usize grown = this.growth_capacity(required);
+                mut char_t* storage = (mut char_t*)(std::malloc((grown + 1) * #sizeof(char_t), #alignof(char_t)) ?? mut void*);
+                usize occupied = required + 1;
+                for (usize i = 0; i < occupied; ++i) {
+                    new char_t(void) @ (storage + i);
+                }
+                if (previous != 0) {
+                    std::bytes::copy(storage, this.data, previous * #sizeof(char_t));
+                }
+                std::bytes::copy(storage + previous, data, length * #sizeof(char_t));
+                storage[required] = char_t();
+                @this.release_storage();
+                this.data = storage;
+                this.capacity = grown;
+                this.length = required;
+                return;
+            }
+
+            // Preserve old live objects, including the previous terminator.
+            // New elements must have lifetimes before their representation
+            // can be written. Move handles overlapping caller source ranges.
+            usize occupied = previous + 1;
+            mut char_t* tail = this.data + occupied;
+            for (usize i = 0; i < length; ++i) {
+                new char_t(void) @ (tail + i);
+            }
+            std::bytes::move(this.data + previous, data, length * #sizeof(char_t));
+            this.data[required] = char_t();
+            this.length = required;
+        }
+
+        requires !same_as<char_t, char> && !same_as<char_t, wchar> && !same_as<char_t, dchar>
         fn append(mut this, char_t* data, usize length) -> void | allocation_failure | overflow {
             if (length == 0) { return; }
             if (length > this.max_size() - this.length) { return overflow((i128)this.length + (i128)length); }
@@ -91,6 +145,45 @@ namespace std {
             @this.append(source.data(), source.size()) ?? void;
         }
 
+        requires same_as<char_t, char> || same_as<char_t, wchar> || same_as<char_t, dchar>
+        fn assign(mut this, char_t* data, usize length) -> void | allocation_failure | overflow {
+            if (length <= this.capacity) {
+                if (length <= this.length) {
+                    std::bytes::move(this.data, data, length * #sizeof(char_t));
+                    @this.truncate(length);
+                    return;
+                }
+                usize added = length - this.length;
+                usize occupied = this.length + 1;
+                mut char_t* tail = this.data + occupied;
+                for (usize i = 0; i < added; ++i) {
+                    new char_t(void) @ (tail + i);
+                }
+                std::bytes::move(this.data, data, length * #sizeof(char_t));
+                this.data[length] = char_t();
+                this.length = length;
+                return;
+            }
+
+            if (length > this.max_size()) { return overflow((i128)length); }
+            // Prepare the replacement before releasing the old source,
+            // including when the caller supplied an aliased subrange.
+            usize capacity = length;
+            if (capacity < 2) { capacity = 2; }
+            mut char_t* storage = (mut char_t*)(std::malloc((capacity + 1) * #sizeof(char_t), #alignof(char_t)) ?? mut void*);
+            usize occupied = length + 1;
+            for (usize i = 0; i < occupied; ++i) {
+                new char_t(void) @ (storage + i);
+            }
+            std::bytes::copy(storage, data, length * #sizeof(char_t));
+            storage[length] = char_t();
+            @this.release_storage();
+            this.data = storage;
+            this.length = length;
+            this.capacity = capacity;
+        }
+
+        requires !same_as<char_t, char> && !same_as<char_t, wchar> && !same_as<char_t, dchar>
         fn assign(mut this, char_t* data, usize length) -> void | allocation_failure | overflow {
             if (length <= this.capacity) {
                 usize common = length;
@@ -219,14 +312,60 @@ namespace std {
             if (required <= this.capacity) { return; }
             usize limit = (usize::max / #sizeof(char_t)) - 1;
             if (required > limit) { return overflow((i128)required); }
+            @this.reserve(this.growth_capacity(required)) ?? void;
+        }
+
+        fn growth_capacity(this, usize required) -> usize {
+            usize limit = this.max_size();
             usize grown = this.capacity;
             if (grown == 0) { grown = 1; }
             if (grown <= limit / 2) { grown = grown * 2; }
             else { grown = limit; }
             if (grown < required) { grown = required; }
-            @this.reserve(grown) ?? void;
+            return grown;
         }
 
+        requires same_as<char_t, char> || same_as<char_t, wchar> || same_as<char_t, dchar>
+        fn relocate_storage(mut this, mut char_t* storage) {
+            if (this.data != nullptr) {
+                usize occupied = this.length + 1;
+                for (usize i = 0; i < occupied; ++i) {
+                    new char_t(void) @ (storage + i);
+                }
+                std::bytes::copy(storage, this.data, occupied * #sizeof(char_t));
+                for (usize i = 0; i < occupied; ++i) {
+                    discard $this.data[i];
+                }
+            } else {
+                new char_t() @ (storage);
+            }
+        }
+
+        requires !same_as<char_t, char> && !same_as<char_t, wchar> && !same_as<char_t, dchar>
+        fn relocate_storage(mut this, mut char_t* storage) {
+            for (usize i = 0; i < this.length; ++i) {
+                new char_t($this.data[i]) @ (storage + i);
+            }
+            new char_t() @ (storage + this.length);
+            if (this.data != nullptr) {
+                discard $this.data[this.length];
+            }
+        }
+
+        requires same_as<char_t, char> || same_as<char_t, wchar> || same_as<char_t, dchar>
+        fn truncate(mut this, usize length) {
+            if (length == this.length) { return; }
+            usize removed = this.length - length + 1;
+            mut char_t* storage = this.data;
+            mut char_t* suffix = storage + length;
+            for (usize i = 0; i < removed; ++i) {
+                discard $suffix[i];
+            }
+            new char_t() @ (storage + length);
+            this.length = length;
+        }
+
+        requires !same_as<char_t, char> && !same_as<char_t, wchar> && !same_as<char_t, dchar>
         fn truncate(mut this, usize length) {
             if (length == this.length) { return; }
             discard $this.data[this.length];
@@ -237,6 +376,21 @@ namespace std {
             new char_t() @ (this.data + length);
         }
 
+        requires same_as<char_t, char> || same_as<char_t, wchar> || same_as<char_t, dchar>
+        fn release_storage(mut this) {
+            if (this.data != nullptr) {
+                usize occupied = this.length + 1;
+                for (usize i = 0; i < occupied; ++i) {
+                    discard $this.data[i];
+                }
+            }
+            std::free(this.data);
+            this.data = nullptr;
+            this.capacity = 0;
+            this.length = 0;
+        }
+
+        requires !same_as<char_t, char> && !same_as<char_t, wchar> && !same_as<char_t, dchar>
         fn release_storage(mut this) {
             @this.truncate(0);
             if (this.data != nullptr) {

@@ -261,6 +261,19 @@ bool Engine::assume(State& state, const Value& condition, bool truth, SourceSpan
                 state.less_equal.emplace(a.symbol,b.symbol);
                 state.less_equal.emplace(b.symbol,a.symbol);
             }
+            // Unsigned addition has wrapped iff its actual machine result
+            // is less than either operand. A checked result comparison
+            // therefore certifies the original arithmetic expression on
+            // this path; no new arithmetic result is fabricated.
+            for (const auto id:{a.symbol,b.symbol}) {
+                auto found=state.symbols.find(id);
+                if (found==state.symbols.end() || !found->second.numeric_origin) continue;
+                auto& origin=*found->second.numeric_origin;
+                if (origin.operation!=K::punc_plus || origin.no_wrap ||
+                    !(state.proves_order(origin.left,id,false) || state.proves_order(origin.right,id,false))) continue;
+                origin.no_wrap=true;
+                state.less_equal.emplace(origin.left,id);state.less_equal.emplace(origin.right,id);
+            }
         }
         const auto ak=builtin(a.type),bk=builtin(b.type);
         const auto pointer_size=program.target_layout.pointer_size;
@@ -585,7 +598,9 @@ Value Engine::binary(State& state, const I& ins, const Value& a, const Value& b)
     if (ak==bk && (wide_integer(ak,pointer_size) || ak==K::kw_usize || ak==K::kw_u32) && builtin(ins.type)==ak) {
         const auto width=integer_width(ak,pointer_size);
         const auto domain=integer_domain(ak,width);
-        const auto x=mathematical_range(state,a,ak,pointer_size),y=mathematical_range(state,b,bk,pointer_size);
+        const bool bound_arithmetic=!signed_integer && (ins.operation==K::punc_plus || ins.operation==K::punc_star || ins.operation==K::punc_minus);
+        const auto x=bound_arithmetic?ordered_upper_range(state,a,ak,pointer_size):mathematical_range(state,a,ak,pointer_size);
+        const auto y=bound_arithmetic?ordered_upper_range(state,b,bk,pointer_size):mathematical_range(state,b,bk,pointer_size);
         const auto zero=math_integer(0),one=math_integer(1),minus_one=math_integer(-1);
         const auto includes=[](const MathRange& r,const llvm::APInt& n){return r.low.sle(n) && r.high.sge(n);};
         const auto extrema=[](const auto& a,const auto& b,const auto& c,const auto& d)->MathRange {
@@ -923,7 +938,48 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
     }
     // Preserve a symbolic byte index rather than requiring enumeration of
     // runtime values. The recorded strict comparison proves its bound.
-    if (width && *width == 1 && index.symbol && (!range.exact() || !state.loop_read_bounds.empty()) && range.low_known && range.low >= 0 &&
+    const auto symbolic_index=index.symbol?affine_value(state,index):std::optional<AffineBound>{};
+    const bool index_nonnegative=(range.low_known && range.low>=0) ||
+        (symbolic_index && affine_order(state,{},*symbolic_index));
+    // Preserve scaled or composed byte offsets as explicit mathematical
+    // bounds. No synthetic machine multiply/add is assumed to fit a type.
+    // This path is restricted to homogeneous scalar allocation backing;
+    // ordinary class/array designations retain their existing rules.
+    if (width && *width>0 && scalar(ins.operand_type) && !ins.operand_type.pointer_depth &&
+        symbolic_index && index_nonnegative && pointer.address.kind==AddressKind::Region &&
+        !pointer.address.sum_member && ((!range.exact() && *width>1) || pointer.address.offset_symbol ||
+            (pointer.address.offset.exact() && pointer.address.offset.low!=0 && !range.exact()))) {
+        const auto& region=state.regions.at(pointer.address.region);
+        const bool incoming=region.kind==RegionKind::Parameter && region.parameter && state.infer_requirements &&
+            !region.parent && !region.backing && !region.declared_bytes && !region.retired_typed_prefix;
+        const bool supported=(region.typed_prefix || incoming ||
+            (region.kind==RegionKind::Resource && region.extent_symbol && region.scalar_lifetimes.empty()));
+        if (supported) {
+            const auto base=affine_interval(state,pointer.address.offset,pointer.address.offset_symbol);
+            const auto delta=affine_scale(*symbolic_index,*width);
+            const auto bound=base && delta?affine_add(*base,*delta):std::optional<AffineBound>{};
+            if (bound && affine_order(state,{},*bound)) {
+                Address destination=pointer.address;
+                Interval offset;offset.low=0;offset.low_known=true;
+                if (pointer.address.offset.low_known && range.low_known) if (auto moved=multiply_nonnegative(range.low,*width))
+                    if (auto total=add(pointer.address.offset.low,*moved)) offset.low=*total;
+                if (pointer.address.offset.high_known && range.high_known) if (auto moved=multiply_nonnegative(range.high,*width))
+                    if (auto total=add(pointer.address.offset.high,*moved)) {offset.high=*total;offset.high_known=true;}
+                destination.offset=offset;destination.offset_symbol=state.remember_offset(*bound);
+                if (incoming && !region.typed_prefix) {
+                    state.require(describe_region(state,pointer.address.region)+" requires live storage at mathematical byte offset #"+
+                        std::to_string(destination.offset_symbol),ins.span);
+                } else if (region.alive!=Liveness::Live || !covered(state,region,destination,0))
+                    fail(ins.span,"pointer offset is outside the proven region");
+                // The old designation has already been checked. A newly
+                // derived live element bears its own generation witness.
+                destination.scalar_lifetime=0;destination.scalar_origin=0;destination.prefix_origin.reset();
+                auto value=pointer;value.type=ins.type;value.address=destination;
+                return state.remember(bind_scalar_lifetime(state,std::move(value),ins.operand_type));
+            }
+        }
+    }
+    if (width && *width == 1 && index.symbol && (!range.exact() || !state.loop_read_bounds.empty()) && index_nonnegative &&
         pointer.address.kind == AddressKind::Region && pointer.address.offset.exact() &&
         pointer.address.offset.low == 0 && !pointer.address.offset_symbol && !pointer.address.sum_member) {
         const auto& region = state.regions.at(pointer.address.region);

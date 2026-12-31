@@ -266,6 +266,31 @@ Value Engine::field_address(State& state,const Value& designation,Type parent_ty
         }
         state.regions.emplace(id,std::move(field));
         it=parent.fields.emplace(slot,id).first;
+        // Exact nonoverlapping fields of one established object do not
+        // alias merely because their containing object is a parameter.
+        // This is a layout proof, never a statement about pointees stored
+        // in two pointer-valued members or two unrelated receiver roots.
+        if (cls->id.index()<layouts.size() && layouts[cls->id.index()] &&
+            layouts[cls->id.index()]->field_offsets.size()==cls->fields.size()) {
+            const auto& offsets=layouts[cls->id.index()]->field_offsets;
+            const auto width=size(type);
+            const auto start=offsets[slot];
+            if (width && *width>0) for (const auto& [other_slot,other_id]:parent.fields) {
+                if (other_slot==slot || other_slot>=cls->fields.size()) continue;
+                const auto other_width=size(cls->fields[other_slot].type);
+                const auto other_start=offsets[other_slot];
+                if (!other_width || *other_width<=0) continue;
+                if ((start<=other_start && static_cast<u64>(*width)<=other_start-start) ||
+                    (other_start<=start && static_cast<u64>(*other_width)<=start-other_start))
+                    state.disjoint.insert(pair(id,other_id));
+            }
+        }
+        std::vector<Id> distinct;
+        for (const auto& [a,b]:state.disjoint) {
+            if (a==pointer.address.region) distinct.push_back(b);
+            else if (b==pointer.address.region) distinct.push_back(a);
+        }
+        for (auto other:distinct) state.disjoint.insert(pair(id,other));
     }
     Value out;out.type=type;++out.type.pointer_depth;
     out.address={AddressKind::Region,it->second,{0,0}};
@@ -542,7 +567,7 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
         if (region.alive!=Liveness::Live || region.nullness!=Nullness::NonNull ||
             !stride || !same_object_type(region.typed_prefix->type,type) ||
             !typed_prefix_covers(state,region,pointer.address,*width) ||
-            (*stride>1 && (!offset.exact() || pointer.address.offset_symbol || offset.low%*stride)))
+            (*stride>1 && !typed_prefix_index(state,pointer.address,*stride)))
             fail(span,"access requires a live element of the proved typed prefix");
         if (write?region.read_only:!region.readable) fail(span,"typed prefix access lacks the required storage permission");
         for (const auto killed:region.possible_releases) if (!state.disjoint.contains(pair(pointer.address.region,killed))) {
@@ -816,6 +841,8 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
         pointer.address.offset.low==0 && !pointer.address.offset_symbol &&
         (state.infer_requirements || (!state.loop_read_bounds.empty() && state.quantified_read_input(pointer.address.region)))) {
         auto value=symbolic_input(state,type,*region.parameter,region.parameter_path,span);
+        if (!type.pointer_depth && integer_width(builtin(type),program.target_layout.pointer_size))
+            state.parameter_member_symbols.insert(value.symbol);
         if (state.quantified_read_input(pointer.address.region)) {
             if (value.address.kind==AddressKind::Region) {
                 auto& pointee=state.regions.at(value.address.region);

@@ -47,7 +47,7 @@ struct Address {
     Interval offset{0, 0};
     std::optional<usize> sum_member; // semantic tag/payload slot, never a byte offset
     u64 sum_generation{};
-    Id offset_symbol{}; // single symbolic byte offset relative to the base
+    Id offset_symbol{}; // scalar or mathematical byte-offset identity relative to the base
     // A designation formed while a scalar object is live bears that
     // object's generation; a raw backing address carries no such witness.
     Id scalar_lifetime{};
@@ -245,6 +245,9 @@ struct State {
     // values too, but are not standalone argument indexes for CBI contracts.
     std::set<Id> parameter_member_symbols;
     std::set<std::pair<Id, Id>> strict_less; // directed symbolic comparisons
+    // A scaled or composed address offset is a mathematical expression,
+    // not a fabricated machine integer SSA result.
+    std::map<Id,AffineBound> pointer_offsets;
     Id next_id{1};
     // Function parameters owned by the top-level symbolic invocation. Its
     // callers may instantiate the resulting requirements; closed roots may not.
@@ -259,6 +262,10 @@ struct State {
     bool quantified_read_ok{true};
 
     Id fresh() { return next_id++; }
+    Id remember_offset(AffineBound bound) {
+        for (const auto& [id,existing]:pointer_offsets) if (existing==bound) return id;
+        const auto id=fresh();pointer_offsets.emplace(id,std::move(bound));return id;
+    }
     bool quantified_read_input(Id id) const {
         for (;id;id=regions.at(id).parent)
             if (regions.at(id).quantified_read_origin) return true;

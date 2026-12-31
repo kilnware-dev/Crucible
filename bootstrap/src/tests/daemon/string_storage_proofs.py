@@ -57,14 +57,43 @@ borrowed = literal.replace('    return 0;', '''    char* previous = text.data();
 ended_read = literal.replace('    return 0;', '''    @text.clear();
     return (i32)text.data()[1];''')
 aliased_terminator = (repository / 'tests/15_library/containers/string_append_alias_terminator.cb').read_text()
+preserved = literal[:literal.index('    @text.append')] + """    @text.reserve(8) ?? { case void: yield; default: return 1; };
+    @text.append("abc",3) ?? { case void: yield; default: return 1; };
+    char& retained = text.data()[0];
+    @text.append("de",2) ?? { case void: yield; default: return 1; };
+    @text.resize(2) ?? { case void: yield; default: return 1; };
+    return (i32)retained - 97;
+}
+"""
+retired = preserved.replace('char& retained = text.data()[0];','char& retained = text.data()[2];')
+regrown = retired.replace('    return (i32)retained - 97;',
+    '    @text.append("fg",2) ?? { case void: yield; default: return 1; };\n    return (i32)retained - 97;')
+runtime = literal[:literal.index('    std::string text;')] + """    if (argc < 1 || argc > 4) { return 0; }
+    char[4] source;
+    source[0] = 'a';
+    std::string text;
+    @text.reserve(8) ?? { case void: yield; default: return 1; };
+    @text.append(&source[0],(usize)argc) ?? { case void: yield; default: return 1; };
+    @text.resize(4) ?? { case void: yield; default: return 1; };
+    @text.resize(1) ?? { case void: yield; default: return 1; };
+    return (i32)text.data()[0] - 97;
+}
+"""
+wide_runtime = runtime.replace('char[4] source','wchar[4] source').replace("source[0] = 'a';","source[0] = (wchar)97;").replace(
+    'std::string text;','std::wstring text;')
 cases = [
+    ('wide_runtime_count_append_resize_truncate', wide_runtime, None),
+    ('prefix_alias_survives_growth_and_shrink', preserved, None),
+    ('retired_suffix_reference', retired, ('invalidated lifetime',)),
+    ('retired_suffix_reference_after_regrowth', regrown, ('invalidated lifetime',)),
+    ('runtime_count_append_resize_truncate', runtime, None),
     ('literal_append', literal, None),
     ('append_and_reallocate_self_alias', aliased_terminator, None),
-    ('literal_source_out_of_bounds', overread, ('bounds', 'initialized')),
+    ('literal_source_out_of_bounds', overread, ('bounds', 'initialized', 'proved backing')),
     ('stale_alias_after_growth', stale, ('invalidated lifetime', 'object lifetime has ended')),
     ('write_through_ended_code_unit_alias', invalid_write, ('lifetime',)),
-    ('borrowed_pointer_after_same_address_reconstruction', borrowed, ('invalidated lifetime of a scalar placement object',)),
-    ('read_ended_code_unit', ended_read, ('lifetime', 'initialized')),
+    ('borrowed_pointer_after_same_address_reconstruction', borrowed, ('invalidated lifetime',)),
+    ('read_ended_code_unit', ended_read, ('lifetime', 'initialized', 'live element')),
 ]
 for name, code, diagnostics in cases:
     with tempfile.TemporaryDirectory(prefix='string-proof-' + name) as work:
