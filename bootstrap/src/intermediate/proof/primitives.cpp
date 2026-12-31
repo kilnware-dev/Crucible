@@ -361,7 +361,7 @@ void Engine::observe_cstring_length(State& state,const Value& text,const Value& 
 void Engine::require_writable_bytes(State& state,const Value& pointer,const Value& amount,SourceSpan span) {
     const auto count=state.interval(amount);
     if (count.exact() && count.low==0) return;
-    if (builtin(amount.type)!=K::kw_usize) fail(span,"native writable byte extent requires a nonnegative size");
+    if (builtin(amount.type)!=K::kw_usize && builtin(amount.type)!=K::kw_u32) fail(span,"native writable byte extent requires a nonnegative size");
     check_scalar_lifetime(state,pointer,span);
     const auto& address=pointer.address;
     if (address.kind!=AddressKind::Region || address.sum_member)
@@ -463,6 +463,89 @@ void Engine::observe_byte_output(State& state,const Value& pointer,const Value& 
             if (other.typed_prefix) other.typed_prefix->initialized={};
         }
     state.effects.push_back(failed?"forget unspecified failed native byte output":"initialize actual observed native output prefix");
+}
+
+void Engine::require_output_count(State& state,const Value& pointer,SourceSpan span) {
+    auto type=pointer.type;type.remove_pointers();type.reference_access=0;
+    if (builtin(type)!=K::kw_u32) fail(span,"native transfer count requires a u32 output object");
+    access(state,pointer,type,true,span);
+    const auto resolved=resolve_designation(state,pointer,type);
+    if (resolved.address.kind!=AddressKind::Region || resolved.address.sum_member || resolved.address.offset_symbol ||
+        !resolved.address.offset.exact() || resolved.address.offset.low!=0)
+        fail(span,"native transfer count requires an exact complete output object");
+    const auto& region=state.regions.at(resolved.address.region);
+    // Match the existing observed-output transfer: a concrete complete
+    // writable stack scalar, not an arbitrary aliased pointer designation.
+    if (region.kind!=RegionKind::Stack || region.parent || region.backing || !same_object_type(region.object_type,type))
+        fail(span,"native transfer count requires a concrete live stack scalar");
+}
+
+void Engine::observe_transfer_count(State& state,const Value& buffer,const Value& requested,const Value& pointer,
+    bool writes_buffer,SourceSpan span) {
+    require_output_count(state,pointer,span);
+    const auto request=state.interval(requested);
+    if (!request.exact() || request.low!=0) {
+        if (buffer.address.kind!=AddressKind::Region || pointer.address.kind!=AddressKind::Region)
+            fail(span,"native transfer count requires designated buffer and output backing");
+        const auto physical=[&](Id id) {
+            while (state.regions.at(id).parent || state.regions.at(id).backing) {
+                const auto& item=state.regions.at(id);id=item.backing?item.backing:item.parent;
+            } return id;
+        };
+        const auto source=physical(buffer.address.region),output=physical(pointer.address.region);
+        const auto& left=state.regions.at(source);const auto& right=state.regions.at(output);
+        const auto concrete=[](const Region& r){return r.kind==RegionKind::Stack || r.kind==RegionKind::Resource || r.kind==RegionKind::Literal;};
+        if (source==output || (!state.disjoint.contains(pair(source,output)) && !(concrete(left)&&concrete(right)))) {
+            if (source==output || !state.infer_requirements || (left.kind!=RegionKind::Parameter && right.kind!=RegionKind::Parameter))
+                fail(span,"native transfer count must not overlap the transferred byte buffer");
+            state.require("native transfer count requires disjoint buffer and count storage",span);
+            state.disjoint.insert(pair(source,output));
+        }
+    }
+    // This is the post-observation value in the original checked native
+    // output slot. It is not a second native return or a guessed count.
+    observe_native_output(state,pointer,true,span);
+    auto type=pointer.type;type.remove_pointers();type.reference_access=0;
+    const auto actual=load(state,pointer,type,span);
+    if (!actual.symbol || builtin(actual.type)!=K::kw_u32) fail(span,"native transfer count has no observed scalar identity");
+    auto range=state.interval(actual);
+    if (request.high_known) {range.high=range.high_known?std::min(range.high,request.high):request.high;range.high_known=true;}
+    if (range.bounded() && range.low>range.high) fail(span,"native transfer count contradicts requested capacity");
+    state.intervals[actual.symbol]=range;
+    if (requested.symbol) state.less_equal.emplace(actual.symbol,requested.symbol);
+    if (writes_buffer) observe_byte_output(state,buffer,requested,actual,span);
+    state.effects.push_back("observe output count in checked original native argument and bound it by the request");
+}
+
+void Engine::native_synchronous_handle(State& state,Frame& frame,const Value& handle,bool establish,SourceSpan span) {
+    const auto& address=handle.address;
+    if (address.kind!=AddressKind::Region || address.sum_member || address.offset_symbol || !address.offset.exact() || address.offset.low!=0)
+        fail(span,"native synchronous I/O requires an exact handle identity");
+    auto& region=state.regions.at(address.region);
+    if (region.alive==Liveness::Dead || region.nullness==Nullness::Null || region.parent || region.backing || region.storage_ended)
+        fail(span,"native synchronous I/O requires a live handle identity");
+    const auto owned=region.kind==RegionKind::Resource && region.family=="native_handle";
+    if (establish) {
+        if (!frame.abstract_observation || frame.abstract_observation->type!=handle.type ||
+            frame.abstract_observation->address.kind!=AddressKind::Region || frame.abstract_observation->address.region!=address.region ||
+            region.nullness!=Nullness::NonNull || (!owned && (region.kind!=RegionKind::External || !region.requires_explicit_backing)))
+            fail(span,"synchronous handle guarantee must designate the actual successful native handle observation");
+        // Blocking I/O is a resource capability, not a byte extent or an
+        // ownership transfer. Borrowed native handles remain borrowed.
+        region.native_synchronous=true;region.alive=Liveness::Live;
+        state.effects.push_back("establish blocking native I/O capability on observed handle identity");
+        return;
+    }
+    if (frame.abstract_observation || !std::any_of(frame.abstract_native_arguments.begin(),frame.abstract_native_arguments.end(),[&](const auto& original){
+        return original.type==handle.type && original.symbol==handle.symbol;
+    })) fail(span,"synchronous handle requirement must designate an original native argument before observation");
+    if (region.kind==RegionKind::Parameter && region.parameter && state.infer_requirements && !region.native_exposed) {
+        state.require(describe_region(state,address.region)+" requires a live synchronous native I/O handle",span);
+        region.native_synchronous=true;region.alive=Liveness::Live;region.nullness=Nullness::NonNull;
+    }
+    if (!region.native_synchronous || region.alive!=Liveness::Live || region.nullness!=Nullness::NonNull ||
+        (!owned && region.kind!=RegionKind::External && region.kind!=RegionKind::Parameter))
+        fail(span,"native file I/O requires a proved synchronous handle; an arbitrary inherited or asynchronous handle is insufficient");
 }
 
 void Engine::native_scalar_resource(State& state,Frame& frame,const Function& operation,const std::vector<Value>& args,SourceSpan span) {

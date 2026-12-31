@@ -52,6 +52,7 @@ namespace win32 {
         template<typename element_t>
         fn abstract_observe_terminated_mutation(mut element_t* pointer);
         fn abstract_acquire_handle(HANDLE handle);
+        fn abstract_observe_synchronous_handle(HANDLE handle);
     }
 
     export extern "system" abstract fn CreateFileW(wchar* path, u32 access, u32 sharing, mut void* security, u32 creation, u32 attributes, HANDLE template_file) -> HANDLE {
@@ -62,6 +63,7 @@ namespace win32 {
         HANDLE handle = CreateFileW(path, access, sharing, security, creation, attributes, template_file);
         if (handle == (HANDLE)(ptrdiff)-1) { return handle; }
         abstract_acquire_handle(handle);
+        abstract_observe_synchronous_handle(handle);
         return handle;
     }
 

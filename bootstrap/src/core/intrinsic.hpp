@@ -33,6 +33,10 @@ enum class Intrinsic {
     AbstractAccessScalarResource,
     AbstractRequireWritableBytes,
     AbstractObserveByteOutput,
+    AbstractRequireOutputCount,
+    AbstractObserveTransferCount,
+    AbstractObserveSynchronousHandle,
+    AbstractRequireSynchronousHandle,
     AbstractObserveScalarRange,
     AbstractReadElements,
     AbstractRequireWritableElements,
@@ -85,6 +89,10 @@ inline constexpr Intrinsic find_intrinsic(std::string_view name) {
     if (name == "abstract_access_scalar_resource") return Intrinsic::AbstractAccessScalarResource;
     if (name == "abstract_require_writable_bytes") return Intrinsic::AbstractRequireWritableBytes;
     if (name == "abstract_observe_byte_output") return Intrinsic::AbstractObserveByteOutput;
+    if (name == "abstract_require_output_count") return Intrinsic::AbstractRequireOutputCount;
+    if (name == "abstract_observe_transfer_count") return Intrinsic::AbstractObserveTransferCount;
+    if (name == "abstract_observe_synchronous_handle") return Intrinsic::AbstractObserveSynchronousHandle;
+    if (name == "abstract_require_synchronous_handle") return Intrinsic::AbstractRequireSynchronousHandle;
     if (name == "abstract_observe_scalar_range") return Intrinsic::AbstractObserveScalarRange;
     if (name == "abstract_read_elements") return Intrinsic::AbstractReadElements;
     if (name == "abstract_require_writable_elements") return Intrinsic::AbstractRequireWritableElements;
@@ -125,6 +133,8 @@ inline constexpr bool abstract_proof_intrinsic(Intrinsic operation) {
         operation == Intrinsic::AbstractAcquireScalarResource || operation == Intrinsic::AbstractRequireScalarResource ||
         operation == Intrinsic::AbstractReleaseScalarResource || operation == Intrinsic::AbstractAccessScalarResource ||
         operation == Intrinsic::AbstractRequireWritableBytes || operation == Intrinsic::AbstractObserveByteOutput ||
+        operation == Intrinsic::AbstractRequireOutputCount || operation == Intrinsic::AbstractObserveTransferCount ||
+        operation == Intrinsic::AbstractObserveSynchronousHandle || operation == Intrinsic::AbstractRequireSynchronousHandle ||
         operation == Intrinsic::AbstractObserveScalarRange ||
         operation == Intrinsic::AbstractReadElements || operation == Intrinsic::AbstractRequireWritableElements ||
         operation == Intrinsic::AbstractObserveElementOutput ||
