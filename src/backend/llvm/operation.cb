@@ -62,23 +62,23 @@ export meta const usize llvm_output_limit = 16 * 1024 * 1024;
 
 export fn llvm_type(frontend::semantic_type type) -> std::string_view {
     if (frontend::opaque_pointer_type(type)) { return "ptr"; }
-    if (type == frontend::semantic_type::abstract_size) {
+    if (type == frontend::semantic_type(frontend::semantic_type_kind::abstract_size)) {
         if (#sizeof(usize) == 8) { return "i64"; }
         if (#sizeof(usize) == 4) { return "i32"; }
         return "";
     }
-    if (type == frontend::semantic_type::void_value) { return "void"; }
-    if (type == frontend::semantic_type::boolean) { return "i1"; }
-    if (type == frontend::semantic_type::signed_8) { return "i8"; }
-    if (type == frontend::semantic_type::unsigned_8) { return "i8"; }
-    if (type == frontend::semantic_type::signed_16) { return "i16"; }
-    if (type == frontend::semantic_type::unsigned_16) { return "i16"; }
-    if (type == frontend::semantic_type::signed_32) { return "i32"; }
-    if (type == frontend::semantic_type::unsigned_32) { return "i32"; }
-    if (type == frontend::semantic_type::signed_64) { return "i64"; }
-    if (type == frontend::semantic_type::unsigned_64) { return "i64"; }
-    if (type == frontend::semantic_type::signed_128 || type == frontend::semantic_type::unsigned_128) { return "i128"; }
-    if (type == frontend::semantic_type::argument_vector) { return "ptr"; }
+    if (type == frontend::semantic_type(frontend::semantic_type_kind::void_value)) { return "void"; }
+    if (type == frontend::semantic_type(frontend::semantic_type_kind::boolean)) { return "i1"; }
+    if (type == frontend::semantic_type(frontend::semantic_type_kind::signed_8)) { return "i8"; }
+    if (type == frontend::semantic_type(frontend::semantic_type_kind::unsigned_8)) { return "i8"; }
+    if (type == frontend::semantic_type(frontend::semantic_type_kind::signed_16)) { return "i16"; }
+    if (type == frontend::semantic_type(frontend::semantic_type_kind::unsigned_16)) { return "i16"; }
+    if (type == frontend::semantic_type(frontend::semantic_type_kind::signed_32)) { return "i32"; }
+    if (type == frontend::semantic_type(frontend::semantic_type_kind::unsigned_32)) { return "i32"; }
+    if (type == frontend::semantic_type(frontend::semantic_type_kind::signed_64)) { return "i64"; }
+    if (type == frontend::semantic_type(frontend::semantic_type_kind::unsigned_64)) { return "i64"; }
+    if (type == frontend::semantic_type(frontend::semantic_type_kind::signed_128) || type == frontend::semantic_type(frontend::semantic_type_kind::unsigned_128)) { return "i128"; }
+    if (type == frontend::semantic_type(frontend::semantic_type_kind::argument_vector)) { return "ptr"; }
     return "";
 }
 

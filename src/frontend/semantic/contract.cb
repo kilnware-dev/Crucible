@@ -17,12 +17,16 @@ namespace frontend {
         usize identity;
         bool predicate;
         token_kind operation;
+        usize other_identity;
+        syntax_node_id origin;
 
         fn proof_atom() {}
         fn proof_atom(i128 value) : this.exact = true, this.value = value {}
         fn proof_atom(usize identity, bool symbolic) : this.identity = identity {}
         fn proof_atom(usize identity, token_kind operation, i128 value)
             : this.identity = identity, this.operation = operation, this.value = value, this.predicate = true {}
+        fn proof_atom(usize identity, token_kind operation, usize other_identity, bool pair)
+            : this.identity = identity, this.operation = operation, this.other_identity = other_identity, this.predicate = true {}
 
         fn same(this, proof_atom other) -> bool {
             if (this.exact && other.exact) { return this.value == other.value; }
@@ -44,7 +48,10 @@ namespace frontend {
         usize exclusions;
         fn proof_interval() : this.low = (i128)i32::min, this.high = (i128)i32::max {}
         fn proof_interval(semantic_type type) : this.low = (i128)i32::min, this.high = (i128)i32::max {
-            if (opaque_pointer_type(type) || type == semantic_type::abstract_size) {
+            if (type == semantic_type(semantic_type_kind::boolean)) {
+                this.low = 0;
+                this.high = 1;
+            } else if (opaque_pointer_type(type) || type == semantic_type(semantic_type_kind::abstract_size)) {
                 this.low = 0;
                 this.high = (i128)usize::max;
             }
@@ -55,6 +62,25 @@ namespace frontend {
         i128 value;
         usize previous;
         fn proof_exclusion(i128 value, usize previous) : this.value = value, this.previous = previous {}
+    }
+
+    class abstract_field_event {
+        usize field;
+        usize identity;
+        proof_atom value;
+        syntax_node_id origin;
+        usize previous;
+        fn abstract_field_event(usize field, usize identity, proof_atom value, syntax_node_id origin, usize previous)
+            : this.field = field, this.identity = identity, this.value = value, this.origin = origin,
+              this.previous = previous {}
+    }
+
+    class opaque_inequality {
+        usize left;
+        usize right;
+        usize previous;
+        fn opaque_inequality(usize left, usize right, usize previous)
+            : this.left = left, this.right = right, this.previous = previous {}
     }
 
     class proof_branch {
@@ -74,6 +100,29 @@ namespace frontend {
         std::vector<proof_branch> branches;
         std::vector<proof_interval> values;
         std::vector<proof_exclusion> exclusions;
+        std::vector<abstract_field_event> field_events;
+        std::vector<opaque_inequality> inequalities;
+
+        fn add_field(mut this, abstract_field_event event) -> proof_index {
+            @this.field_events.push_back(event) ?? void;
+            return this.field_events.size();
+        }
+
+        fn add_inequality(mut this, opaque_inequality event) -> proof_index {
+            @this.inequalities.push_back(event) ?? void;
+            return this.inequalities.size();
+        }
+
+        fn distinct(this, usize head, usize left, usize right) -> bool {
+            while (head != 0) {
+                opaque_inequality& event = this.inequalities.data()[head - 1];
+                if ((event.left == left && event.right == right) || (event.left == right && event.right == left)) {
+                    return true;
+                }
+                head = event.previous;
+            }
+            return false;
+        }
 
         fn add_branch(mut this, proof_branch branch) -> proof_index {
             @this.branches.push_back(branch) ?? void;
@@ -128,6 +177,8 @@ namespace frontend {
         usize count;
         usize capacity;
         usize live_count;
+        usize field_head;
+        usize distinct_head;
         fn proof_machine() : this.capacity = 1 {}
 
         fn read(this, usize identity) -> proof_interval {
@@ -165,6 +216,7 @@ namespace frontend {
         usize step;
         usize observation;
         syntax_node_id call_site;
+        syntax_node_id field_origin;
         bool observed;
         bool returned;
         bool caller;
@@ -231,6 +283,8 @@ namespace frontend {
         copy.count = source.count;
         copy.capacity = source.capacity;
         copy.live_count = source.live_count;
+        copy.field_head = source.field_head;
+        copy.distinct_head = source.distinct_head;
     }
 
     fn clone_contract(contract_instance& source) -> contract_instance | std::allocation_failure | std::overflow {
@@ -241,6 +295,7 @@ namespace frontend {
         copy.observed = source.observed;
         copy.observation = source.observation;
         copy.call_site = source.call_site;
+        copy.field_origin = source.field_origin;
         copy.returned = source.returned;
         copy.result = source.result;
         for (usize index = 0; index < source.arguments.size(); ++index) {
@@ -278,6 +333,17 @@ namespace frontend {
     fn assume_condition(mut contract_instance& instance, proof_atom condition, bool truth)
         -> bool | std::allocation_failure | std::overflow {
         if (condition.exact) { return (condition.value != 0) == truth; }
+        if (condition.predicate && condition.other_identity != 0) {
+            token_kind operation = condition.operation;
+            if (!truth) { operation = negate_comparison(operation); }
+            bool distinct = instance.machine.arena->distinct(instance.machine.distinct_head, condition.identity, condition.other_identity);
+            if (operation == token_kind::punc_equalequal) { return !distinct; }
+            if (operation == token_kind::punc_exclamationequal && !distinct) {
+                instance.machine.distinct_head = @instance.machine.arena->add_inequality(
+                    opaque_inequality(condition.identity, condition.other_identity, instance.machine.distinct_head)) ?? usize;
+            }
+            return true;
+        }
         // Unrelated symbolic operands have no interval refinement. Both
         // alternatives remain feasible; never discard an unproved path.
         if (!condition.predicate || condition.identity == 0) { return true; }
@@ -326,6 +392,19 @@ namespace frontend {
         return @pending.push_back($alternative);
     }
 
+    fn opaque_identity(mut semantic_checker& checker, mut contract_instance& instance, syntax_node_id member,
+        usize depth) -> graph_result {
+        proof_atom receiver = evaluate_contract(@checker, @instance, checker.child(member, 0), depth + 1) ?? proof_atom;
+        if (receiver.exact || receiver.predicate || receiver.identity == 0 || receiver.identity > instance.machine.count) {
+            return checker.fail(semantic_error_kind::invalid_contract, member);
+        }
+        proof_interval symbol = instance.machine.read(receiver.identity);
+        if (symbol.space != 0 || (symbol.low <= 0 && !excluded_value(instance, receiver.identity, 0))) {
+            return checker.fail(semantic_error_kind::invalid_contract, member);
+        }
+        return receiver.identity;
+    }
+
     fn evaluate_contract(mut semantic_checker& checker, mut contract_instance& instance,
         syntax_node_id node, usize depth) -> proof_atom_result {
         checker.depth_check(node, depth) ?? void;
@@ -346,6 +425,27 @@ namespace frontend {
             }
             return value;
         }
+        if (kind == syntax_kind::member_access && checker.info(node).abstract_field != 0 && !instance.caller) {
+            usize identity = opaque_identity(@checker, @instance, node, depth + 1) ?? usize;
+            usize field = checker.info(node).abstract_field;
+            usize current = instance.machine.field_head;
+            while (current != 0) {
+                abstract_field_event& event = instance.machine.arena->field_events.data()[current - 1];
+                if (event.field == field) {
+                    if (event.identity == identity) {
+                        proof_atom value = event.value;
+                        value.origin = event.origin;
+                        return value;
+                    }
+                    // A more recent write through a possibly identical handle
+                    // makes the older observation insufficient for proof.
+                    if (!instance.machine.arena->distinct(instance.machine.distinct_head, identity, event.identity)) { break; }
+                }
+                current = event.previous;
+            }
+            usize unknown = @instance.machine.append(proof_interval(checker.info(node).type)) ?? usize;
+            return proof_atom(unknown, true);
+        }
         if (kind == syntax_kind::call) {
             if (instance.caller) { return checker.omit(unsupported_semantics_kind::abstract_contract, node); }
             if (checker.info(node).callee != instance.function || instance.observed) {
@@ -362,18 +462,20 @@ namespace frontend {
             if (argument.valid() || instance.observed) { return checker.fail(semantic_error_kind::invalid_contract, node); }
             instance.observed = true;
             semantic_type type = checker.program->function_data()[instance.function.value() - 1].result;
-            if (type == semantic_type::void_value) { return proof_atom(); }
+            if (type == semantic_type(semantic_type_kind::void_value)) { return proof_atom(); }
             instance.observation = @instance.machine.append(proof_interval(type)) ?? usize;
             return proof_atom(instance.observation, true);
         }
         if (kind == syntax_kind::prefix && checker.op(node) == token_kind::punc_exclamation) {
             proof_atom value = evaluate_contract(@checker, @instance, checker.child(node, 0), depth + 1) ?? proof_atom;
             if (value.exact) {
-                if (value.value == 0) { return proof_atom((i128)1); }
-                return proof_atom((i128)0);
+                if (value.value == 0) { value.value = 1; }
+                else { value.value = 0; }
+                return value;
             }
             if (value.predicate) {
-                return proof_atom(value.identity, negate_comparison(value.operation), value.value);
+                value.operation = negate_comparison(value.operation);
+                return value;
             }
             return checker.omit(unsupported_semantics_kind::abstract_contract, node);
         }
@@ -393,12 +495,21 @@ namespace frontend {
                 else if (operation == token_kind::punc_lchevron_equal) { result = left.value <= right.value; }
                 else { result = left.value >= right.value; }
             } else {
+                if (!left.exact && !right.exact && !left.predicate && !right.predicate
+                    && left.identity != 0 && right.identity != 0
+                    && opaque_pointer_type(checker.info(checker.child(node, 0)).type)
+                    && opaque_pointer_type(checker.info(checker.child(node, 1)).type)) {
+                    return proof_atom(left.identity, operation, right.identity, true);
+                }
                 if (!left.exact && !left.predicate && right.exact) { return proof_atom(left.identity, operation, right.value); }
                 if (left.exact && !right.exact && !right.predicate) { return proof_atom(right.identity, reverse_comparison(operation), left.value); }
                 return proof_atom(0, operation, 0);
             }
-            if (result) { return proof_atom((i128)1); }
-            return proof_atom((i128)0);
+            proof_atom answer((i128)0);
+            if (result) { answer.value = 1; }
+            answer.origin = left.origin;
+            if (!answer.origin.valid()) { answer.origin = right.origin; }
+            return answer;
         }
         return checker.omit(unsupported_semantics_kind::abstract_contract, node);
     }
@@ -437,7 +548,7 @@ namespace frontend {
             syntax_node_id origin = region.origin;
             if (region.invalidation.valid()) { origin = region.invalidation; }
             return checker.fail(semantic_error_kind::invalid_abstract_memory, effect.statement,
-                semantic_type::unknown, semantic_type::unknown, origin);
+                semantic_type(semantic_type_kind::unknown), semantic_type(semantic_type_kind::unknown), origin);
         }
         region.live = false;
         region.invalidation = instance.call_site;
@@ -449,8 +560,11 @@ namespace frontend {
         checker.depth_check(node, depth) ?? void;
         syntax_kind kind = checker.node(node).kind;
         if (kind == syntax_kind::raise_statement) {
+            syntax_node_id origin = instance.call_site;
+            if (instance.field_origin.valid()) { origin = instance.field_origin; }
             return checker.fail(semantic_error_kind::invalid_contract_context, node,
-                semantic_type::unknown, semantic_type::unknown, instance.call_site);
+                semantic_type(semantic_type_kind::unknown), semantic_type(semantic_type_kind::unknown), origin,
+                instance.field_origin.valid());
         }
         if (kind == syntax_kind::variable) {
             syntax_node_id initializer = checker.child(node, 2);
@@ -478,6 +592,15 @@ namespace frontend {
         }
         if (kind == syntax_kind::expression_statement || kind == syntax_kind::discard_statement) {
             syntax_node_id expression = checker.child(node, 0);
+            usize field = checker.info(expression).abstract_field;
+            if (field != 0 && checker.node(expression).kind == syntax_kind::binary) {
+                if (!instance.observed) { return checker.fail(semantic_error_kind::invalid_contract, expression); }
+                usize identity = opaque_identity(@checker, @instance, checker.child(expression, 0), depth + 1) ?? usize;
+                proof_atom value = evaluate_contract(@checker, @instance, checker.child(expression, 1), depth + 1) ?? proof_atom;
+                instance.machine.field_head = @instance.machine.arena->add_field(
+                    abstract_field_event(field, identity, value, instance.call_site, instance.machine.field_head)) ?? usize;
+                return;
+            }
             usize effect_index = checker.info(expression).abstract_effect;
             if (effect_index != 0) {
                 return memory_transition(@checker, @instance, checker.program->abstract_effect_data()[effect_index - 1]);
@@ -533,6 +656,7 @@ namespace frontend {
                 if (checker.node(step.node).kind == syntax_kind::conditional_statement) {
                     proof_atom condition = evaluate_contract(@checker, @path, checker.child(step.node, 0), 0) ?? proof_atom;
                     if (condition.exact) {
+                        if (condition.origin.valid()) { path.field_origin = condition.origin; }
                         path.step = step.alternate;
                         if (condition.value != 0) { path.step = step.next; }
                     } else {
@@ -547,7 +671,7 @@ namespace frontend {
                 }
             }
             if (feasible) {
-                if (!path.observed || (!path.returned && function.result != semantic_type::void_value)) {
+                if (!path.observed || (!path.returned && function.result != semantic_type(semantic_type_kind::void_value))) {
                     return checker.fail(semantic_error_kind::invalid_contract, call);
                 }
                 @completed.push_back(clone_contract(path) ?? contract_instance) ?? void;
@@ -652,19 +776,25 @@ namespace frontend {
 
     fn same_atom_representation(proof_atom left, proof_atom right) -> bool {
         return left.exact == right.exact && left.value == right.value && left.identity == right.identity
-            && left.predicate == right.predicate && left.operation == right.operation;
+            && left.predicate == right.predicate && left.operation == right.operation
+            && left.other_identity == right.other_identity && left.origin == right.origin;
     }
 
-    fn same_relevant_symbol(proof_machine& left, proof_machine& right, proof_atom atom) -> bool {
-        if (atom.exact || atom.identity == 0) { return true; }
-        if (atom.identity > left.count || atom.identity > right.count) { return false; }
-        proof_interval first = left.read(atom.identity);
-        proof_interval second = right.read(atom.identity);
+    fn same_symbol(proof_machine& left, proof_machine& right, usize identity) -> bool {
+        if (identity == 0) { return true; }
+        if (identity > left.count || identity > right.count) { return false; }
+        proof_interval first = left.read(identity);
+        proof_interval second = right.read(identity);
         return first.low == second.low && first.high == second.high
             && first.space == second.space && first.live == second.live
             && first.exclusions == second.exclusions && first.origin == second.origin
             && first.invalidation == second.invalidation
             && same_atom_representation(first.extent, second.extent);
+    }
+
+    fn same_relevant_symbol(proof_machine& left, proof_machine& right, proof_atom atom) -> bool {
+        if (atom.exact) { return true; }
+        return same_symbol(left, right, atom.identity) && same_symbol(left, right, atom.other_identity);
     }
 
     // The graph is acyclic and edges point to lower numbered steps. Only
@@ -676,6 +806,8 @@ namespace frontend {
         if (path.machine.live_count != 0) { return false; }
         for (usize index = 0; index < checkpoints.entries.size(); ++index) {
             caller_checkpoint& checkpoint = checkpoints.entries.data()[index];
+            if (checkpoint.machine.field_head != path.machine.field_head
+                || checkpoint.machine.distinct_head != path.machine.distinct_head) { continue; }
             usize retained = 0;
             bool same = true;
             for (usize binding = 0; binding < last_read.size(); ++binding) {
@@ -742,7 +874,7 @@ namespace frontend {
         @initial.bindings.resize(function.binding_count) ?? void;
         for (usize index = 0; index < function.binding_count; ++index) {
             binding_semantics& binding = checker.program->binding_data()[function.first_binding + index];
-            if (binding.parameter != 0 && binding.type == semantic_type::signed_32) {
+            if (binding.parameter != 0 && binding.type == semantic_type(semantic_type_kind::signed_32)) {
                 usize identity = @initial.machine.append(proof_interval()) ?? usize;
                 @initial.bindings.data()[index] = proof_atom(identity, true);
             }
@@ -802,7 +934,7 @@ namespace frontend {
                     proof_interval region = path.machine.read(index + 1);
                     if (region.live) {
                         return checker.fail(semantic_error_kind::leaked_abstract_memory, function.body,
-                            semantic_type::unknown, semantic_type::unknown, region.origin);
+                            semantic_type(semantic_type_kind::unknown), semantic_type(semantic_type_kind::unknown), region.origin);
                     }
                 }
             }
@@ -815,13 +947,13 @@ namespace frontend {
         verify_main_contracts(@state, @graphs) ?? {
             case void: return;
             case unsupported_semantics failure: {
-                if (state.program->abstract_space_count() != 0) { return failure; }
+                if (state.program->abstract_space_count() != 0 || state.program->abstract_class_count() != 0) { return failure; }
                 for (usize index = 0; index < state.program->function_count(); ++index) {
                     function_semantics& candidate = state.program->function_data()[index];
                     if (!candidate.abstract_contract) { continue; }
-                    if (candidate.result != semantic_type::signed_32 && candidate.result != semantic_type::void_value) { return failure; }
+                    if (candidate.result != semantic_type(semantic_type_kind::signed_32) && candidate.result != semantic_type(semantic_type_kind::void_value)) { return failure; }
                     for (usize parameter = 0; parameter < candidate.parameter_count; ++parameter) {
-                        if (state.program->parameter_data()[candidate.first_parameter + parameter].type != semantic_type::signed_32) {
+                        if (state.program->parameter_data()[candidate.first_parameter + parameter].type != semantic_type(semantic_type_kind::signed_32)) {
                             return failure;
                         }
                     }

@@ -94,6 +94,27 @@ with tempfile.TemporaryDirectory() as directory:
     run("--check", "bad-memory.cb", expected=1,
         stderr=diagnostic("bad-memory.cb", bad_memory, bad_memory.index(b"false"), 5,
                           "semantic error", b"type mismatch; expected usize, got bool"))
+    handle_source = (fixtures / "abstract_handle.cb").read_bytes()
+    write("abstract_handle.cb", handle_source)
+    run("--check", "abstract_handle.cb")
+    handle_prefix = handle_source[:handle_source.index(b"fn main")]
+    first = b"File file = tmpfile(); if (file == nullptr) { return 0; } "
+    close = b"i32 result = fclose(file); if (result != 0) { return 0; } "
+    second = b"File second = tmpfile(); if (second == nullptr) { return 0; } "
+    handle_cases = (
+        (handle_prefix, first + b"File alias = file; " + close + b"return fclose(alias);", 1, b"abstract field fact established here"),
+        (handle_prefix.replace(b"file.open = true;", b""), first + close + b"return 42;", 1, b"File is not open"),
+        (handle_prefix, first + second + close + b"return 42;", 1, b"File is not open"),
+        (handle_prefix, first + second + b"if (file == second) { return 0; } " + close + b"return fclose(second);", 0, b""),
+        (handle_prefix, first + b"if (file.open) { return 1; } return 0;", 3, b"verifier-only lowering"),
+        (handle_prefix + b"class Other_T; using Other = Other_T*; extern \"C\" abstract fn other() -> Other { return other(); } ",
+         b"Other file = other(); return fclose(file);", 1, b"type mismatch"),
+        (handle_prefix + b"using Other = File_T*; abstract class Other { bool open; } ", b"return 0;", 1, b"duplicate"),
+    )
+    for declarations, body, expected, message in handle_cases:
+        write("handle-case.cb", declarations + b"fn main(i32 argc, char** argv) -> i32 { " + body + b" }")
+        outcome = subprocess.run([executable, "--check", "handle-case.cb"], cwd=root, capture_output=True, timeout=30)
+        assert outcome.returncode == expected and message in outcome.stderr, (body, outcome)
     write("namespaces.cb", (fixtures / "namespaces.cb").read_bytes())
     run("--check", "namespaces.cb")
     write("overloads.cb", (fixtures / "overloads.cb").read_bytes())

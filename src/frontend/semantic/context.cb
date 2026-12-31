@@ -153,14 +153,15 @@ namespace frontend {
             this,
             semantic_error_kind reason,
             syntax_node_id id,
-            semantic_type expected = semantic_type::unknown,
-            semantic_type actual = semantic_type::unknown,
-            syntax_node_id related = syntax_node_id()
+            semantic_type expected = semantic_type(semantic_type_kind::unknown),
+            semantic_type actual = semantic_type(semantic_type_kind::unknown),
+            syntax_node_id related = syntax_node_id(),
+            bool related_is_state = false
         ) -> semantic_error {
             source_extent range = this.extent(id);
             source_extent related_range(0, 0, source_file_id());
             if (related.valid()) { related_range = this.extent(related); }
-            return semantic_error(reason, id, related, range.offset, range.length, expected, actual, range.file, related_range);
+            return semantic_error(reason, id, related, range.offset, range.length, expected, actual, range.file, related_range, related_is_state);
         }
 
         fn omit(this, unsupported_semantics_kind reason, syntax_node_id id) -> unsupported_semantics {
@@ -188,7 +189,7 @@ namespace frontend {
         }
 
         fn statement_record(mut this, syntax_node_id id, bool completes) {
-            @this.record(id, semantic_type::void_value, semantic_role::statement, 0, semantic_binding_id(), semantic_function_id(), completes);
+            @this.record(id, semantic_type(semantic_type_kind::void_value), semantic_role::statement, 0, semantic_binding_id(), semantic_function_id(), completes);
         }
 
         fn copy_info(mut this, syntax_node_id id, syntax_node_id source) {
@@ -229,6 +230,14 @@ namespace frontend {
                 return this.omit(unsupported_semantics_kind::type_shape, id);
             }
 
+            if (this.node(part).kind == syntax_kind::qualified_name && this.simple_name(part)
+                && !this.next(part).valid() && !explicit_mutable) {
+                usize index = this.program->lookup_opaque_type(this.symbol(this.child(part, 0)));
+                if (index != 0) {
+                    usize nominal = this.program->opaque_type_data()[index - 1].nominal;
+                    if (nominal != 0) { return resolved_type(semantic_type(semantic_type_kind::opaque_handle, nominal), readonly); }
+                }
+            }
             if (this.node(part).kind != syntax_kind::type_part) {
                 return this.omit(unsupported_semantics_kind::type_shape, part);
             }
@@ -238,17 +247,17 @@ namespace frontend {
                 && suffix.valid() && this.op(suffix) == token_kind::punc_star) {
                 syntax_node_id second = this.next(suffix);
                 if (second.valid() && this.op(second) == token_kind::punc_star && !this.next(second).valid()) {
-                    return resolved_type(semantic_type::argument_vector, false);
+                    return resolved_type(semantic_type(semantic_type_kind::argument_vector), false);
                 }
             }
             if (abstract_signature || this.in_abstract_contract() || this.program->abstract_space_count() != 0) {
                 if (atom == token_kind::kw_void && suffix.valid()
                     && this.op(suffix) == token_kind::punc_star && !this.next(suffix).valid() && !readonly) {
-                    if (explicit_mutable) { return resolved_type(semantic_type::abstract_mutable_void_pointer, false); }
-                    return resolved_type(semantic_type::abstract_void_pointer, false);
+                    if (explicit_mutable) { return resolved_type(semantic_type(semantic_type_kind::abstract_mutable_void_pointer), false); }
+                    return resolved_type(semantic_type(semantic_type_kind::abstract_void_pointer), false);
                 }
                 if (atom == token_kind::kw_usize && !suffix.valid() && !explicit_mutable) {
-                    return resolved_type(semantic_type::abstract_size, readonly);
+                    return resolved_type(semantic_type(semantic_type_kind::abstract_size), readonly);
                 }
             }
             if (suffix.valid()) {
@@ -259,10 +268,10 @@ namespace frontend {
                 return this.omit(unsupported_semantics_kind::qualifier, id);
             }
             semantic_type type = primitive_type(atom);
-            if (type == semantic_type::unknown) {
+            if (type == semantic_type(semantic_type_kind::unknown)) {
                 return this.omit(unsupported_semantics_kind::type_shape, part);
             }
-            if (type == semantic_type::void_value && context != type_context::result) {
+            if (type == semantic_type(semantic_type_kind::void_value) && context != type_context::result) {
                 return this.fail(semantic_error_kind::invalid_type, id);
             }
             return resolved_type(type, readonly);
@@ -393,16 +402,16 @@ namespace frontend {
             semantic_type actual = this.info(id).type;
             if (this.info(id).role == semantic_role::meta_integer) {
                 if (!integer_type(expected)) {
-                    return this.fail(mismatch, id, expected, semantic_type::unknown);
+                    return this.fail(mismatch, id, expected, semantic_type(semantic_type_kind::unknown));
                 }
                 i128 value = this.info(id).constant;
                 if (!representable(expected, value)) {
-                    return this.fail(semantic_error_kind::literal_out_of_range, id, expected, semantic_type::unknown);
+                    return this.fail(semantic_error_kind::literal_out_of_range, id, expected, semantic_type(semantic_type_kind::unknown));
                 }
                 @this.record(id, expected, semantic_role::folded, value);
                 return;
             }
-            if (actual == semantic_type::abstract_null_pointer && opaque_pointer_type(expected)) {
+            if (actual == semantic_type(semantic_type_kind::abstract_null_pointer) && opaque_pointer_type(expected)) {
                 @this.record(id, expected, semantic_role::folded, 0);
                 return;
             }

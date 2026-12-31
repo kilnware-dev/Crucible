@@ -29,7 +29,7 @@ namespace frontend {
         if (abstract_contract && main_function) { return state.fail(semantic_error_kind::invalid_entry, declaration); }
         syntax_node_id parameters = state.child(declaration, 1);
         syntax_node_id body = state.child(declaration, 2);
-        semantic_type result = semantic_type::void_value;
+        semantic_type result = semantic_type(semantic_type_kind::void_value);
         if (body.valid() && state.node(body).kind == syntax_kind::type) {
             resolved_type returned = state.resolve_type(body, type_context::result, false, abstract_contract) ?? resolved_type;
             result = returned.type;
@@ -76,7 +76,7 @@ namespace frontend {
             if (same) {
                 if (earlier.body.valid() && body.valid()) {
                     return state.fail(semantic_error_kind::duplicate_definition, declaration,
-                        semantic_type::unknown, semantic_type::unknown, earlier.declaration);
+                        semantic_type(semantic_type_kind::unknown), semantic_type(semantic_type_kind::unknown), earlier.declaration);
                 }
                 if (state.source_file(earlier.declaration) != state.source_file(declaration)) {
                     // Cross-file prototype/definition visibility needs a
@@ -99,7 +99,7 @@ namespace frontend {
             }
             if (main_function) {
                 return state.fail(semantic_error_kind::invalid_entry, declaration,
-                    semantic_type::unknown, semantic_type::unknown, earlier.declaration);
+                    semantic_type(semantic_type_kind::unknown), semantic_type(semantic_type_kind::unknown), earlier.declaration);
             }
             tail = previous;
             previous = earlier.next_overload;
@@ -118,9 +118,9 @@ namespace frontend {
             return state.fail(semantic_error_kind::invalid_entry, root);
         }
         function_semantics& main = state.program->function_data()[id.value() - 1];
-        if (!main.body.valid() || main.result != semantic_type::signed_32 || main.parameter_count != 2
-            || state.program->parameter_data()[main.first_parameter].type != semantic_type::signed_32
-            || state.program->parameter_data()[main.first_parameter + 1].type != semantic_type::argument_vector) {
+        if (!main.body.valid() || main.result != semantic_type(semantic_type_kind::signed_32) || main.parameter_count != 2
+            || state.program->parameter_data()[main.first_parameter].type != semantic_type(semantic_type_kind::signed_32)
+            || state.program->parameter_data()[main.first_parameter + 1].type != semantic_type(semantic_type_kind::argument_vector)) {
             return state.fail(semantic_error_kind::invalid_entry, main.declaration);
         }
     }

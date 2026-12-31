@@ -28,23 +28,24 @@ fn expected_token(frontend::token_kind value) -> std::string_view {
 }
 
 fn type_name(frontend::semantic_type value) -> std::string_view {
-    if (value == frontend::semantic_type::void_value) { return "void"; }
-    if (value == frontend::semantic_type::boolean) { return "bool"; }
-    if (value == frontend::semantic_type::signed_8) { return "i08"; }
-    if (value == frontend::semantic_type::signed_16) { return "i16"; }
-    if (value == frontend::semantic_type::signed_32) { return "i32"; }
-    if (value == frontend::semantic_type::signed_64) { return "i64"; }
-    if (value == frontend::semantic_type::signed_128) { return "i128"; }
-    if (value == frontend::semantic_type::unsigned_8) { return "u08"; }
-    if (value == frontend::semantic_type::unsigned_16) { return "u16"; }
-    if (value == frontend::semantic_type::unsigned_32) { return "u32"; }
-    if (value == frontend::semantic_type::unsigned_64) { return "u64"; }
-    if (value == frontend::semantic_type::unsigned_128) { return "u128"; }
-    if (value == frontend::semantic_type::argument_vector) { return "char**"; }
-    if (value == frontend::semantic_type::abstract_void_pointer) { return "void*"; }
-    if (value == frontend::semantic_type::abstract_mutable_void_pointer) { return "mut void*"; }
-    if (value == frontend::semantic_type::abstract_null_pointer) { return "nullptr"; }
-    if (value == frontend::semantic_type::abstract_size) { return "usize"; }
+    if (value.kind == frontend::semantic_type_kind::opaque_handle) { return "opaque handle"; }
+    if (value == frontend::semantic_type(frontend::semantic_type_kind::void_value)) { return "void"; }
+    if (value == frontend::semantic_type(frontend::semantic_type_kind::boolean)) { return "bool"; }
+    if (value == frontend::semantic_type(frontend::semantic_type_kind::signed_8)) { return "i08"; }
+    if (value == frontend::semantic_type(frontend::semantic_type_kind::signed_16)) { return "i16"; }
+    if (value == frontend::semantic_type(frontend::semantic_type_kind::signed_32)) { return "i32"; }
+    if (value == frontend::semantic_type(frontend::semantic_type_kind::signed_64)) { return "i64"; }
+    if (value == frontend::semantic_type(frontend::semantic_type_kind::signed_128)) { return "i128"; }
+    if (value == frontend::semantic_type(frontend::semantic_type_kind::unsigned_8)) { return "u08"; }
+    if (value == frontend::semantic_type(frontend::semantic_type_kind::unsigned_16)) { return "u16"; }
+    if (value == frontend::semantic_type(frontend::semantic_type_kind::unsigned_32)) { return "u32"; }
+    if (value == frontend::semantic_type(frontend::semantic_type_kind::unsigned_64)) { return "u64"; }
+    if (value == frontend::semantic_type(frontend::semantic_type_kind::unsigned_128)) { return "u128"; }
+    if (value == frontend::semantic_type(frontend::semantic_type_kind::argument_vector)) { return "char**"; }
+    if (value == frontend::semantic_type(frontend::semantic_type_kind::abstract_void_pointer)) { return "void*"; }
+    if (value == frontend::semantic_type(frontend::semantic_type_kind::abstract_mutable_void_pointer)) { return "mut void*"; }
+    if (value == frontend::semantic_type(frontend::semantic_type_kind::abstract_null_pointer)) { return "nullptr"; }
+    if (value == frontend::semantic_type(frontend::semantic_type_kind::abstract_size)) { return "usize"; }
     return "";
 }
 
@@ -157,12 +158,12 @@ fn report_semantic_failure(
     | std::out_of_range {
     report_source_prefix(path, source, failure.extent.offset, failure.extent.length, "semantic error") ?? void;
     std::print_text(std::err, semantic_message(failure.reason)) ?? void;
-    if (failure.expected != frontend::semantic_type::unknown) {
+    if (failure.expected != frontend::semantic_type(frontend::semantic_type_kind::unknown)) {
         std::print_text(std::err, "; expected ") ?? void;
         std::print_text(std::err, type_name(failure.expected)) ?? void;
     }
-    if (failure.actual != frontend::semantic_type::unknown) {
-        if (failure.expected == frontend::semantic_type::unknown) {
+    if (failure.actual != frontend::semantic_type(frontend::semantic_type_kind::unknown)) {
+        if (failure.expected == frontend::semantic_type(frontend::semantic_type_kind::unknown)) {
             std::print_text(std::err, "; got ") ?? void;
         } else {
             std::print_text(std::err, ", got ") ?? void;
@@ -181,7 +182,8 @@ fn report_semantic_failure(
             || failure.reason == frontend::semantic_error_kind::invalid_contract_context) {
             report_source_prefix(path, source, failure.related_extent.offset, failure.related_extent.length, "note") ?? void;
             if (failure.reason == frontend::semantic_error_kind::invalid_contract_context) {
-                std::println_text(std::err, "contract instantiated here") ?? void;
+                if (failure.related_is_state) { std::println_text(std::err, "abstract field fact established here") ?? void; }
+                else { std::println_text(std::err, "contract instantiated here") ?? void; }
             } else {
                 std::println_text(std::err, "abstract memory state established here") ?? void;
             }

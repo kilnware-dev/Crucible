@@ -123,7 +123,7 @@ namespace frontend {
             @state.complete(id);
             return $id;
         }
-        if (state.builtin_declaration() || (state.abstract_context && state.named_declaration())) {
+        if (state.builtin_declaration() || state.named_declaration()) {
             return parse_variable(@state, depth + 1);
         }
         if (state.named_declaration() || omitted_declaration(current) || current == token_kind::kw_auto

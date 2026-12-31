@@ -85,8 +85,52 @@ namespace frontend {
         if (state.node(parent).kind == syntax_kind::namespace_declaration) { current = state.next(current); }
         while (current.valid()) {
             syntax_kind kind = state.node(current).kind;
-            if (kind == syntax_kind::abstract_class) {
-                return state.omit(unsupported_semantics_kind::abstract_contract, current);
+            if (kind == syntax_kind::opaque_type_declaration || kind == syntax_kind::opaque_type_alias) {
+                if (scope.valid() || state.node(current).exported || state.program->syntax().file_count() != 1) {
+                    return state.omit(unsupported_semantics_kind::abstract_contract, current);
+                }
+                identifier<usize> name = state.symbol(state.child(current, 0));
+                if (state.program->lookup_opaque_type(name) != 0) {
+                    return state.fail(semantic_error_kind::duplicate_definition, current);
+                }
+                usize nominal = 0;
+                if (kind == syntax_kind::opaque_type_alias) {
+                    usize target = state.program->lookup_opaque_type(state.symbol(state.child(current, 1)));
+                    if (target == 0 || state.program->opaque_type_data()[target - 1].nominal != 0) {
+                        return state.omit(unsupported_semantics_kind::abstract_contract, current);
+                    }
+                    nominal = target;
+                }
+                @state.program->add_opaque_type(opaque_type_semantics(name, nominal, current)) ?? void;
+            } else if (kind == syntax_kind::abstract_class) {
+                if (scope.valid() || state.node(current).exported || state.program->syntax().file_count() != 1) {
+                    return state.omit(unsupported_semantics_kind::abstract_contract, current);
+                }
+                syntax_node_id name = state.child(current, 0);
+                if (!state.simple_name(name)) { return state.omit(unsupported_semantics_kind::abstract_contract, current); }
+                usize alias = state.program->lookup_opaque_type(state.symbol(state.child(name, 0)));
+                if (alias == 0) { return state.omit(unsupported_semantics_kind::abstract_contract, current); }
+                usize owner = state.program->opaque_type_data()[alias - 1].nominal;
+                if (owner == 0 || state.program->has_abstract_class(owner)) {
+                    return state.fail(semantic_error_kind::duplicate_definition, current);
+                }
+                @state.program->add_abstract_class(owner) ?? void;
+                syntax_node_id member = state.next(name);
+                while (member.valid()) {
+                    syntax_node_id type_node = state.child(member, 0);
+                    syntax_node_id field_name = state.child(member, 1);
+                    if (state.child(member, 2).valid()) { return state.omit(unsupported_semantics_kind::abstract_contract, member); }
+                    resolved_type resolved = state.resolve_type(type_node, type_context::variable, false, true) ?? resolved_type;
+                    if (!contract_abi_type(resolved.type) && resolved.type != semantic_type(semantic_type_kind::boolean)) {
+                        return state.omit(unsupported_semantics_kind::abstract_contract, member);
+                    }
+                    identifier<usize> symbol = state.symbol(field_name);
+                    if (state.program->lookup_abstract_field(owner, symbol) != 0) {
+                        return state.fail(semantic_error_kind::duplicate_definition, member);
+                    }
+                    @state.program->add_abstract_field(abstract_field_semantics(owner, symbol, resolved.type, member)) ?? void;
+                    member = state.next(member);
+                }
             } else if (kind == syntax_kind::abstract_global) {
                 if (state.node(current).exported || state.program->syntax().file_count() != 1) {
                     return state.omit(unsupported_semantics_kind::abstract_contract, current);
@@ -134,7 +178,7 @@ namespace frontend {
         for (usize index = 0; index < state.program->function_count(); ++index) {
             check_function(@state, semantic_function_id(index + 1)) ?? void;
         }
-        bool contains_contracts = state.program->abstract_space_count() != 0;
+        bool contains_contracts = state.program->abstract_space_count() != 0 || state.program->abstract_class_count() != 0;
         // Contracts have been type-checked but never become native bodies.
         // For each ordinary call, discharge the entry obligations and verify
         // preservation of the observed native result.
@@ -143,7 +187,7 @@ namespace frontend {
             if (function.abstract_contract) {
                 contains_contracts = true;
                 if (state.program->syntax().file_count() != 1 || function.scope.valid() || function.exported
-                    || (!contract_abi_type(function.result) && function.result != semantic_type::void_value)) {
+                    || (!contract_abi_type(function.result) && function.result != semantic_type(semantic_type_kind::void_value))) {
                     return state.omit(unsupported_semantics_kind::abstract_contract, function.declaration);
                 }
                 std::string_view spelling = state.program->syntax().spelling(function.name_symbol);
