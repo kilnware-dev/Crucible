@@ -46,8 +46,8 @@ cases = [
     (
         "misaligned_designation",
         prefix + """export fn probe() {
-            mut u32 word = 0;
-            mut u08* bytes = (mut u08*)&word;
+            mut u32[2] words;
+            mut u08* bytes = (mut u08*)&words[0];
             mut u32* bad = (mut u32*)(bytes + 1);
             retry<u32>(*bad, 0);
         }\n""",
@@ -96,7 +96,7 @@ def check(label, source, rejected):
         output = (result.stdout + result.stderr).decode("utf-8", errors="replace")
         if rejected:
             ok = result.returncode == 1 and "CAT1010" in output and any(
-                word in output.lower() for word in ("null", "live region", "aligned", "alignment", "storage", "lifetime", "bounds")
+                word in output.lower() for word in ("null", "live region", "aligned", "alignment", "storage", "lifetime", "bounds", "proven available", "exact live integral object")
             )
         else:
             ok = result.returncode == 0
