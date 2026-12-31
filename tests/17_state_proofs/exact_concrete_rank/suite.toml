@@ -22,4 +22,4 @@ reject = { code = "CAT1010", message = "rank is no longer exact and strictly dec
 source = "unknown_rank_not_approved.cb"
 basis = "implementation"
 state-proofs = true
-reject = { code = "CAT1010", message = "rank is no longer exact and strictly decreasing" }
+reject = { code = "CAT1010", message = "null has no such proof", line = 7 }
