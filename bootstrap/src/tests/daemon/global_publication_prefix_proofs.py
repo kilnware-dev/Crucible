@@ -77,8 +77,10 @@ fn main(i32 argc,char** argv)->i32 { mut i32 source=7; discard borrow_int(&sourc
 """
 cases = [
     ("source_global_publication_only", source, False),
-    ("native_observed_then_republished", source.replace(
-        "@this.allocate();", "@this.allocate(); clib::memset(this.storage,0,128 * #sizeof(usize)); this.storage=this.storage;"), True),
+    # The precise modeled memset writes its counted target but does not
+    # retain or dispatch a native observer, so publication stays valid.
+    ("modeled_nonretaining_fill_then_republished", source.replace(
+        "@this.allocate();", "@this.allocate(); clib::memset(this.storage,0,128 * #sizeof(usize)); this.storage=this.storage;"), False),
     ("integer_smuggling_before_publication", source.replace(
         "this.storage=scratch;", "observe_bits((usize)(scratch + 7)); this.storage=scratch;"), True),
     ("integer_smuggling_after_publication", source.replace(
