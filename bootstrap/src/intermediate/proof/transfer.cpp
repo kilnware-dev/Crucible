@@ -926,6 +926,9 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
             " requires a live region extending through offset " + std::to_string(*high),ins.span);
         region.alive=Liveness::Live;region.nullness=Nullness::NonNull;
     }
+    if (region.class_tail && *low==*high && same_object_type(region.class_tail->type,ins.operand_type) &&
+        class_tail_contains(state,region,*low))
+        return materialize_class_tail(state,pointer.address.region,*low,ins.type,ins.span);
     // Distinguish an exact nonzero element of a symbolic typed input
     // from the first object. It is an incoming lifetime/read obligation,
     // not proof of constructed storage. The concrete call still replays

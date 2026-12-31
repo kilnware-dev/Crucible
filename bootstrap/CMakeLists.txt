@@ -119,6 +119,7 @@ set(CRUCIBLE_COMPILER_SOURCES
     src/intermediate/program.cpp
     src/intermediate/proof/domain.cpp
     src/intermediate/proof/engine.cpp
+    src/intermediate/proof/class_ranges.cpp
     src/intermediate/proof/record_contract.cpp
     src/intermediate/proof/instructions.cpp
     src/intermediate/proof/primitives.cpp
@@ -408,6 +409,9 @@ if(BUILD_TESTING)
     add_test(NAME daemon_atomic_state_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/atomic_state_proofs.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_atomic_state_proofs PROPERTIES LABELS integration TIMEOUT 120)
+    add_test(NAME daemon_local_callback_summary_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/local_callback_summary_proofs.py" $<TARGET_FILE:Crucible>)
+    set_tests_properties(daemon_local_callback_summary_proofs PROPERTIES LABELS integration TIMEOUT 120)
     add_test(NAME daemon_thread_state_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/thread_state_proofs.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_thread_state_proofs PROPERTIES LABELS integration TIMEOUT 120)
@@ -426,6 +430,9 @@ if(BUILD_TESTING)
     add_test(NAME daemon_typed_prefix_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/typed_prefix_proofs.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_typed_prefix_proofs PROPERTIES LABELS integration TIMEOUT 120)
+    add_test(NAME daemon_class_range_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/class_range_proofs.py" $<TARGET_FILE:Crucible>)
+    set_tests_properties(daemon_class_range_proofs PROPERTIES LABELS integration TIMEOUT 120)
     add_test(NAME daemon_readonly_nested_loop_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/readonly_nested_loop_proofs.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_readonly_nested_loop_proofs PROPERTIES LABELS integration TIMEOUT 120)
@@ -436,6 +443,9 @@ if(BUILD_TESTING)
         add_test(NAME daemon_linux_utf8_path_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
             "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/linux_utf8_path_proofs.py" $<TARGET_FILE:Crucible>)
         set_tests_properties(daemon_linux_utf8_path_proofs PROPERTIES LABELS integration TIMEOUT 120)
+        add_test(NAME daemon_linux_process_backend_guards COMMAND "${Python3_EXECUTABLE}" -E -u
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/linux_process_backend_guards.py" $<TARGET_FILE:Crucible>)
+        set_tests_properties(daemon_linux_process_backend_guards PROPERTIES LABELS integration TIMEOUT 120)
     endif()
     add_test(NAME daemon_cbi_byte_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/cbi_byte_proofs.py" $<TARGET_FILE:Crucible>)
@@ -455,6 +465,9 @@ if(BUILD_TESTING)
     add_test(NAME daemon_record_input_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/record_input_proofs.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_record_input_proofs PROPERTIES LABELS integration TIMEOUT 120)
+    add_test(NAME daemon_abstract_trust_boundary_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/abstract_trust_boundary_proofs.py" $<TARGET_FILE:Crucible>)
+    set_tests_properties(daemon_abstract_trust_boundary_proofs PROPERTIES LABELS integration TIMEOUT 120)
     add_test(NAME daemon_compilation_timing COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/compilation_timing.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_compilation_timing PROPERTIES LABELS integration TIMEOUT 120)

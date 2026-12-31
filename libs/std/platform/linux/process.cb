@@ -11,8 +11,13 @@ namespace std {
         string_view executable,
         span<string_view> arguments
     ) -> process_result | process_failure | allocation_failure | overflow {
-        if (executable.data()[0] != '/') {
+        if (executable.empty() || executable.data()[0] != '/') {
             return process_failure(process_failure_kind::invalid_executable, 0);
+        }
+        // One slot for the executable and one for the terminating null.
+        // This backend is independently callable through its native symbol.
+        if (arguments.size() > usize::max - 2) {
+            return overflow((i128)arguments.size() + 2);
         }
 
         // All strings own their terminating zero, and their vector is sized

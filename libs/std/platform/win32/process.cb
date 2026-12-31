@@ -79,23 +79,30 @@ namespace win32 {
 }
 
 namespace std {
-    // CRT argv quoting: double backslashes before a quote or end delimiter.
+    // CRT argv quoting: duplicate the original backslash run before a
+    // literal quote or the closing delimiter. No doubled count arithmetic.
     fn append_process_argument(mut string& command, string_view argument) -> void | allocation_failure | overflow {
         @command.push_back('\x22') ?? void;
-        usize slashes = 0;
+        usize slash_begin = 0;
         for (usize index = 0; index < argument.size(); ++index) {
             char value = argument.data()[index];
-            if (value == '\\') {
-                ++slashes;
-                continue;
+            if (value == '\\') { continue; }
+            usize slash_count = index - slash_begin;
+            if (slash_count != 0) {
+                @command.append(argument.data() + slash_begin, slash_count) ?? void;
+                if (value == '\x22') {
+                    @command.append(argument.data() + slash_begin, slash_count) ?? void;
+                }
             }
-            usize count = slashes;
-            if (value == '\x22') { count = slashes * 2 + 1; }
-            for (usize slash = 0; slash < count; ++slash) { @command.push_back('\\') ?? void; }
-            slashes = 0;
+            if (value == '\x22') { @command.push_back('\\') ?? void; }
             @command.push_back(value) ?? void;
+            slash_begin = index + 1;
         }
-        for (usize slash = 0; slash < slashes * 2; ++slash) { @command.push_back('\\') ?? void; }
+        usize trailing = argument.size() - slash_begin;
+        if (trailing != 0) {
+            @command.append(argument.data() + slash_begin, trailing) ?? void;
+            @command.append(argument.data() + slash_begin, trailing) ?? void;
+        }
         @command.push_back('\x22') ?? void;
     }
 
@@ -114,12 +121,16 @@ namespace std {
 
     // Same native strict UTF-8 conversion operation used by filesystem paths.
     fn process_wide_text(string_view text) -> vector<wchar> | process_failure | allocation_failure | overflow {
-        i32 count = win32::MultiByteToWideChar(65001, 8, text.data(), (i32)text.size(), nullptr, 0);
+        // A negative native count denotes a different, terminated-string
+        // operation. A counted view must not narrow into that mode.
+        if (text.size() > (usize)i32::max) { return process_failure(process_failure_kind::argument_limit, 0); }
+        i32 length = (i32)text.size();
+        i32 count = win32::MultiByteToWideChar(65001, 8, text.data(), length, nullptr, 0);
         if (count == 0) { return process_failure(process_failure_kind::invalid_argument, (u32)win32::GetLastError()); }
         if (count >= 32767) { return process_failure(process_failure_kind::argument_limit, 0); }
         vector<wchar> result;
         @result.resize((usize)count + 1) ?? void;
-        i32 converted = win32::MultiByteToWideChar(65001, 8, text.data(), (i32)text.size(), @result.data(), count);
+        i32 converted = win32::MultiByteToWideChar(65001, 8, text.data(), length, @result.data(), count);
         if (converted != count) { return process_failure(process_failure_kind::invalid_argument, (u32)win32::GetLastError()); }
         return $result;
     }

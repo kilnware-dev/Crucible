@@ -571,10 +571,8 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
             return single_outcome({std::move(state),observed});
         }
     }
-    if (at == primitives.end()) {
-        state.quantified_read_ok=false;
-        return opaque_call(fn,std::move(state),args,caller_frame,span);
-    }
+    if (at == primitives.end())
+        fail(span,"foreign call has no trusted state-transition contract: "+std::string(identifiers.find(fn.name)));
     return apply_primitive(fn,at->second,std::move(state),args,caller_frame,span);
 }
 
@@ -660,7 +658,13 @@ std::vector<Outcome> Engine::report_test_diagnostic(const Function& fn, State st
 
 std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive& p,State state,const std::vector<Value>& args,
     Id caller_frame,SourceSpan span) {
-    for (const auto& arg:args) check_scalar_lifetime(state,arg,span);
+    for (const auto& arg:args) {
+        check_scalar_lifetime(state,arg,span);
+        if (arg.address.kind==AddressKind::Region && state.regions.at(arg.address.region).class_tail &&
+            (p.kind==Primitive::Kind::Copy || p.kind==Primitive::Kind::Fill || p.kind==Primitive::Kind::CompareBytes ||
+             p.kind==Primitive::Kind::ReadString || p.kind==Primitive::Kind::Output))
+            fail(span,"foreign raw-memory operation cannot bypass a summarized class lifetime range");
+    }
     if (p.kind!=Primitive::Kind::Scalar && p.kind!=Primitive::Kind::ReadString && p.kind!=Primitive::Kind::CompareBytes)
         state.quantified_read_ok=false;
     if (p.kind==Primitive::Kind::Terminate) {
@@ -894,7 +898,7 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
                         graph_regions.insert(member);
                         if (state.pending_relinquish.contains(member)) fail(span,"heap thread context contains a pending lifetime transfer");
                         if (region.alive!=Liveness::Live) continue;
-                        if (!region.symbolic_cells.empty() || region.typed_prefix || region.retired_typed_prefix || region.quantified_read_origin)
+                        if (!region.symbolic_cells.empty() || region.typed_prefix || region.retired_typed_prefix || region.class_tail || region.quantified_read_origin)
                             fail(span,"heap thread context contains unresolved symbolic cells or quantified lifetime ranges");
                         for (const auto& [offset,cell]:region.cells) inspect(inspect,cell.value);
                     }
@@ -979,6 +983,7 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
         for (auto slot:program.thread_local_slots) child_state.global_slots.erase(slot);
         child_state.child_first_id=state.next_id;
         child_state.child_context=context_id;
+        child_state.child_entry=entry->id;
         child_state.child_graph_roots=graph_roots;child_state.child_graph_regions=graph_regions;
         child_state.infer_requirements=false;
         auto children=call(*entry,std::move(child_state),{context},caller_frame,span);
