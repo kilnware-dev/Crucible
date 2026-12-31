@@ -37,7 +37,7 @@ namespace win32 {
     export extern "system" fn GetModuleFileNameA(HMODULE handle, mut char* filename, DWORD size) -> DWORD;
     export extern "system" fn GetModuleFileNameW(HMODULE handle, mut wchar* filename, DWORD size) -> DWORD;
 
-    export extern "system" fn GetStdHandle(u32 designation) -> HANDLE;
+
     extern "intrinsic" {
         template<typename element_t, typename count_t>
         fn abstract_read_elements(element_t* pointer, count_t count);
@@ -52,7 +52,23 @@ namespace win32 {
         template<typename element_t>
         fn abstract_observe_terminated_mutation(mut element_t* pointer);
         fn abstract_acquire_handle(HANDLE handle);
+        fn abstract_observe_borrowed_handle(HANDLE handle);
+        fn abstract_observe_pointer_representation(HANDLE handle, usize representation);
         fn abstract_observe_synchronous_handle(HANDLE handle);
+    }
+
+    export extern "system" abstract fn GetStdHandle(u32 designation) -> HANDLE {
+        HANDLE handle = GetStdHandle(designation);
+        if (handle == (HANDLE)(ptrdiff)-1) { return handle; }
+        if (handle == nullptr) { return handle; }
+        abstract_observe_borrowed_handle(handle);
+        return handle;
+    }
+
+    export extern "system" abstract fn GetCurrentProcess() -> HANDLE {
+        HANDLE handle = GetCurrentProcess();
+        abstract_observe_pointer_representation(handle, (usize)(ptrdiff)-1);
+        return handle;
     }
 
     export extern "system" abstract fn CreateFileW(wchar* path, u32 access, u32 sharing, mut void* security, u32 creation, u32 attributes, HANDLE template_file) -> HANDLE {

@@ -2740,6 +2740,29 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                         if (observed.low.sgt(observed.high)) fail(ins.span,"native scalar guarantee contradicts its observed outcome");
                         set_math_range(state.symbols.at(args[0].symbol),observed);state.intervals[args[0].symbol]=project_math(observed);
                         state.effects.push_back("constrain the actual observed native scalar result");
+                    } else if (proof_operation==core::Intrinsic::AbstractObserveBorrowedHandle ||
+                        proof_operation==core::Intrinsic::AbstractObservePointerRepresentation || proof_operation==core::Intrinsic::AbstractRequireHandleUse) {
+                        if (args.empty() || args.size()!=(proof_operation==core::Intrinsic::AbstractObserveBorrowedHandle?1:2))
+                            fail(ins.span,"invalid opaque native handle observation arguments");
+                        native_opaque_use(state,frame,args[0],args.size()==2?&args[1]:nullptr,proof_operation,ins.span);
+                    } else if (proof_operation==core::Intrinsic::AbstractRequireOwnedHandleOutput ||
+                        proof_operation==core::Intrinsic::AbstractObserveOwnedHandleOutput) {
+                        const bool observe=proof_operation==core::Intrinsic::AbstractObserveOwnedHandleOutput;
+                        if (args.empty() || args.size()!=(observe?2:1) || !args[0].symbol ||
+                            std::none_of(frame.abstract_native_arguments.begin(),frame.abstract_native_arguments.end(),[&](const auto& original){
+                                return original.type==args[0].type && original.symbol==args[0].symbol;
+                            })) fail(ins.span,"owned native handle output must designate an original native argument");
+                        if (observe) {
+                            if (!frame.abstract_observation || !frame.abstract_owned_handle_outputs.contains(args[0].symbol))
+                                fail(ins.span,"owned native handle output requires checked original storage and native observation");
+                            const auto success=state.interval(args[1]);
+                            if (!success.exact() || (success.low!=0 && success.low!=1)) fail(ins.span,"native handle output outcome must be established");
+                            native_handle_output(state,frame,args[0],success.low==1,ins.span);
+                        } else {
+                            if (frame.abstract_observation) fail(ins.span,"native handle output requirement must precede observation");
+                            native_handle_output(state,frame,args[0],std::nullopt,ins.span);
+                            frame.abstract_owned_handle_outputs.insert(args[0].symbol);
+                        }
                     } else if (proof_operation==core::Intrinsic::AbstractObserveSynchronousHandle ||
                         proof_operation==core::Intrinsic::AbstractRequireSynchronousHandle) {
                         if (args.size()!=1) fail(ins.span,"invalid native synchronous handle requirement");
@@ -2967,6 +2990,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     helper.abstract_byte_output_inputs=frame.abstract_byte_output_inputs;
                     helper.abstract_byte_read_inputs=frame.abstract_byte_read_inputs;
                     helper.abstract_count_outputs=frame.abstract_count_outputs;
+                    helper.abstract_owned_handle_outputs=frame.abstract_owned_handle_outputs;
                     helper.abstract_element_reads=frame.abstract_element_reads;
                     helper.abstract_element_writes=frame.abstract_element_writes;
                     helper.abstract_terminated_reads=frame.abstract_terminated_reads;
@@ -2989,6 +3013,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     caller.abstract_byte_output_inputs=std::move(context.byte_output_inputs);
                     caller.abstract_byte_read_inputs=std::move(context.byte_read_inputs);
                     caller.abstract_count_outputs=std::move(context.count_outputs);
+                    caller.abstract_owned_handle_outputs=std::move(context.owned_handle_outputs);
                     caller.abstract_element_reads=std::move(context.element_reads);
                     caller.abstract_element_writes=std::move(context.element_writes);
                     caller.abstract_terminated_reads=std::move(context.terminated_reads);
@@ -3033,7 +3058,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 if (term.value) fail(term.span,"abstract proof helper cannot return a value");
                 AbstractHelperContext context{std::move(frame.abstract_branch_origins),std::move(frame.abstract_string_inputs),
                     std::move(frame.abstract_resource_requirements),std::move(frame.abstract_byte_output_inputs),
-                    std::move(frame.abstract_byte_read_inputs),std::move(frame.abstract_count_outputs),
+                    std::move(frame.abstract_byte_read_inputs),std::move(frame.abstract_count_outputs),std::move(frame.abstract_owned_handle_outputs),
                     std::move(frame.abstract_element_reads),std::move(frame.abstract_element_writes),
                     std::move(frame.abstract_terminated_reads),std::move(frame.abstract_terminated_writes),
                     frame.abstract_thread_transition,frame.abstract_thread_guarded};

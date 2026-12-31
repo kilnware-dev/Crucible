@@ -517,6 +517,119 @@ void Engine::observe_transfer_count(State& state,const Value& buffer,const Value
     state.effects.push_back("observe output count in checked original native argument and bound it by the request");
 }
 
+void Engine::native_opaque_use(State& state,Frame& frame,const Value& handle,const Value* extra,core::Intrinsic operation,SourceSpan span) {
+    using IN=core::Intrinsic;
+    const auto& address=handle.address;
+    if (address.kind!=AddressKind::Region || address.sum_member || address.offset_symbol || !address.offset.exact() || address.offset.low!=0)
+        fail(span,"native opaque handle requires an exact observed identity");
+    auto& region=state.regions.at(address.region);
+    if (operation==IN::AbstractRequireHandleUse) {
+        if (frame.abstract_observation || !extra || std::none_of(frame.abstract_native_arguments.begin(),frame.abstract_native_arguments.end(),[&](const auto& original){
+            return original.type==handle.type && original.symbol==handle.symbol;
+        })) fail(span,"opaque handle use must designate an original native argument before observation");
+        const auto allow=state.interval(*extra);
+        if (!allow.exact() || (allow.low!=0 && allow.low!=1)) fail(span,"opaque borrowed handle permission must be established");
+        const bool inferred=region.kind==RegionKind::Parameter && region.parameter && state.infer_requirements &&
+            region.alive!=Liveness::Dead && region.nullness!=Nullness::Null && !region.all_ones_address.value_or(false) && !region.native_exposed;
+        if (inferred) {
+            state.require(describe_region(state,address.region)+" requires live "+(allow.low?"owned or borrowed":"owned")+" native handle identity",span);
+            region.alive=Liveness::Live;region.nullness=Nullness::NonNull;region.family="native_handle";
+        }
+        const bool owned=region.kind==RegionKind::Resource && region.family=="native_handle";
+        const bool borrowed=region.kind==RegionKind::External && region.family=="native_borrowed_handle";
+        if (region.alive!=Liveness::Live || region.nullness!=Nullness::NonNull || region.all_ones_address.value_or(false) ||
+            !(owned || (allow.low && borrowed) || inferred))
+            fail(span,"native operation requires a live owned or explicitly borrowed opaque handle identity");
+        return;
+    }
+    if (!frame.abstract_observation || frame.abstract_observation->type!=handle.type ||
+        frame.abstract_observation->address.kind!=AddressKind::Region || frame.abstract_observation->address.region!=address.region ||
+        region.kind!=RegionKind::External || region.alive!=Liveness::Unknown || !region.requires_explicit_backing)
+        fail(span,"native handle guarantee requires the actual fresh observed return identity");
+    if (operation==IN::AbstractObservePointerRepresentation) {
+        if (!extra) fail(span,"native pointer representation is missing");
+        const auto bits=exact_integer(*extra,state.interval(*extra),builtin(extra->type),program.target_layout.pointer_size);
+        if (!bits || (!bits->isZero() && !bits->isAllOnes())) fail(span,"native pointer representation currently supports exact null or all-ones bits");
+        const bool all_ones=bits->isAllOnes();
+        if ((region.all_ones_address && *region.all_ones_address!=all_ones) ||
+            (region.nullness!=Nullness::Unknown && (region.nullness==Nullness::Null)==all_ones))
+            fail(span,"native pointer representation contradicts its observed path");
+        region.all_ones_address=all_ones;region.nullness=all_ones?Nullness::NonNull:Nullness::Null;
+        state.effects.push_back("observe exact native pointer bit representation without backing or ownership");
+        return;
+    }
+    if (region.nullness!=Nullness::NonNull || region.all_ones_address.value_or(false))
+        fail(span,"borrowed native handle guarantee requires a successful observed non-sentinel identity");
+    // An OS-owned opaque identity is not a storage range and cannot be
+    // released by the caller. Only its explicit native use contract applies.
+    region.alive=Liveness::Live;region.family="native_borrowed_handle";region.owner_frame=0;
+    region.read_only=true;region.readable=false;region.extent=Interval::constant(0);region.object_type=handle.type;
+    state.effects.push_back("observe borrowed opaque native handle identity without ownership");
+}
+
+void Engine::native_handle_output(State& state,Frame& frame,const Value& destination,std::optional<bool> success,SourceSpan span) {
+    auto type=destination.type;type.remove_pointers();type.reference_access=0;
+    const auto supported=[&](auto&& self,Type t)->bool {
+        if (t.reference_access) return false;
+        if (t.pointer_depth) return t.pointer_depth==1;
+        if (scalar(t)) return size(t).has_value() && integer_width(builtin(t),program.target_layout.pointer_size) && builtin(t)!=K::kw_bool;
+        const auto* cls=program.find(t.class_type);
+        return cls && record(t) && !cls->result_type && !cls->array_element.class_type &&
+            std::all_of(cls->fields.begin(),cls->fields.end(),[&](const auto& field){return self(self,field.type);});
+    };
+    if (!supported(supported,type)) fail(span,"native owned handle output requires a complete scalar record or opaque pointer slot");
+    access(state,destination,type,true,span);
+    const auto resolved=resolve_designation(state,destination,type);
+    if (resolved.address.kind!=AddressKind::Region || resolved.address.sum_member || resolved.address.offset_symbol ||
+        !resolved.address.offset.exact() || resolved.address.offset.low!=0)
+        fail(span,"native owned handle output requires an exact complete object");
+    const auto& root=state.regions.at(resolved.address.region);
+    if (root.kind!=RegionKind::Stack || root.parent || root.backing || !same_object_type(root.object_type,type))
+        fail(span,"native owned handle output currently requires a complete live stack object");
+    const auto walk=[&](auto&& self,const Value& target,Type t)->void {
+        if (!scalar(t)) {
+            const auto* cls=program.find(t.class_type);
+            for (usize index=0;index<cls->fields.size();++index) {
+                budget(span);self(self,field_address(state,target,t,index,span),cls->fields[index].type);
+            }
+            return;
+        }
+        const auto at=resolve_designation(state,target,t);access(state,at,t,true,span);
+        auto& region=state.regions.at(at.address.region);
+        if (!at.address.offset.exact() || at.address.offset_symbol || at.address.sum_member)
+            fail(span,"native handle output must designate exact complete scalar fields");
+        if (t.pointer_depth) {
+            const auto old=region.cells.find(at.address.offset.low);
+            if (old!=region.cells.end()) {
+                const auto& value=old->second.value;
+                if (value.address.kind==AddressKind::Region) {
+                    const auto& previous=state.regions.at(value.address.region);
+                    if (previous.kind==RegionKind::Resource && previous.alive==Liveness::Live)
+                        fail(span,"native owned handle output would overwrite a live resource obligation");
+                } else if (value.address.kind==AddressKind::Unknown)
+                    fail(span,"native owned handle output would overwrite an unresolved pointer identity");
+            } else if (region.initialized_all)
+                fail(span,"native owned handle output would overwrite unspecified initialized pointer representation");
+        }
+        if (!success) return; // validate complete writable fields before native observation
+        region.cells.erase(at.address.offset.low);region.symbolic_cells.clear();region.initialized_all=false;
+        region.initialized_ranges.clear();region.literal_first_nul.reset();region.initialization_forgotten=true;
+        if (!*success) return; // failure output is unspecified, never fabricated null
+        Value actual;actual.type=t;actual.range=numeric_type_range(t);
+        if (t.pointer_depth) {
+            Region handle;handle.kind=RegionKind::Resource;handle.alive=Liveness::Live;handle.nullness=Nullness::NonNull;
+            handle.all_ones_address=false;handle.owner_frame=frame.id;handle.family="native_handle";
+            handle.object_type=t;handle.read_only=true;handle.readable=false;handle.extent=Interval::constant(0);
+            const auto identity=state.fresh();state.regions.emplace(identity,std::move(handle));
+            actual.address={AddressKind::Region,identity,{0,0}};
+        }
+        store(state,at,state.remember(std::move(actual)),t,span);
+    };
+    walk(walk,resolved,type);
+    if (success) state.effects.push_back(*success?"observe actual native output handles and transfer ownership to the checked output object":
+        "forget unspecified failed native handle output representation");
+}
+
 void Engine::native_synchronous_handle(State& state,Frame& frame,const Value& handle,bool establish,SourceSpan span) {
     const auto& address=handle.address;
     if (address.kind!=AddressKind::Region || address.sum_member || address.offset_symbol || !address.offset.exact() || address.offset.low!=0)

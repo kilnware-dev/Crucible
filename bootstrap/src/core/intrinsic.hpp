@@ -50,6 +50,11 @@ enum class Intrinsic {
     AbstractObserveTermination,
     AbstractAcquireHandle,
     AbstractReleaseHandle,
+    AbstractObserveBorrowedHandle,
+    AbstractObservePointerRepresentation,
+    AbstractRequireHandleUse,
+    AbstractRequireOwnedHandleOutput,
+    AbstractObserveOwnedHandleOutput,
     AbstractReadTerminatedElements,
     AbstractRequireWritableTerminatedElements,
     AbstractObserveTerminatedMutation,
@@ -106,6 +111,11 @@ inline constexpr Intrinsic find_intrinsic(std::string_view name) {
     if (name == "abstract_observe_termination") return Intrinsic::AbstractObserveTermination;
     if (name == "abstract_acquire_handle") return Intrinsic::AbstractAcquireHandle;
     if (name == "abstract_release_handle") return Intrinsic::AbstractReleaseHandle;
+    if (name == "abstract_observe_borrowed_handle") return Intrinsic::AbstractObserveBorrowedHandle;
+    if (name == "abstract_observe_pointer_representation") return Intrinsic::AbstractObservePointerRepresentation;
+    if (name == "abstract_require_handle_use") return Intrinsic::AbstractRequireHandleUse;
+    if (name == "abstract_require_owned_handle_output") return Intrinsic::AbstractRequireOwnedHandleOutput;
+    if (name == "abstract_observe_owned_handle_output") return Intrinsic::AbstractObserveOwnedHandleOutput;
     if (name == "abstract_read_terminated_elements") return Intrinsic::AbstractReadTerminatedElements;
     if (name == "abstract_require_writable_terminated_elements") return Intrinsic::AbstractRequireWritableTerminatedElements;
     if (name == "abstract_observe_terminated_mutation") return Intrinsic::AbstractObserveTerminatedMutation;
@@ -138,6 +148,9 @@ inline constexpr bool abstract_proof_intrinsic(Intrinsic operation) {
         operation == Intrinsic::AbstractObserveScalarRange ||
         operation == Intrinsic::AbstractReadElements || operation == Intrinsic::AbstractRequireWritableElements ||
         operation == Intrinsic::AbstractObserveElementOutput ||
+        operation == Intrinsic::AbstractObserveBorrowedHandle || operation == Intrinsic::AbstractObservePointerRepresentation ||
+        operation == Intrinsic::AbstractRequireHandleUse || operation == Intrinsic::AbstractRequireOwnedHandleOutput ||
+        operation == Intrinsic::AbstractObserveOwnedHandleOutput ||
         abstract_thread_intrinsic(operation) ||
         operation == Intrinsic::AbstractObserveCopy ||
         operation == Intrinsic::AbstractObserveFill || operation == Intrinsic::AbstractObserveCompare ||

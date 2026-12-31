@@ -388,6 +388,7 @@ struct Frame {
     std::set<std::pair<Id,Id>> abstract_byte_output_inputs;
     std::set<std::pair<Id,Id>> abstract_byte_read_inputs;
     std::set<Id> abstract_count_outputs;
+    std::set<Id> abstract_owned_handle_outputs;
     std::vector<std::pair<Value,Value>> abstract_element_reads,abstract_element_writes;
     bool abstract_thread_transition{};
     bool abstract_thread_guarded{}; // actual native result participates in a path guard
@@ -415,6 +416,7 @@ struct AbstractHelperContext {
     std::set<std::pair<Id,Id>> byte_output_inputs;
     std::set<std::pair<Id,Id>> byte_read_inputs;
     std::set<Id> count_outputs;
+    std::set<Id> owned_handle_outputs;
     std::vector<std::pair<Value,Value>> element_reads,element_writes;
     std::vector<std::pair<Value,std::optional<AffineBound>>> terminated_reads,terminated_writes;
     bool thread_transition{},thread_guarded{};
