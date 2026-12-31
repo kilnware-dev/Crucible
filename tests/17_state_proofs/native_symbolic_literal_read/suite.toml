@@ -21,3 +21,21 @@ source = "partial_write_retry.cb"
 basis = "implementation"
 state-proofs = true
 check = true
+
+[partial_write_dispatch_retry]
+source = "partial_write_dispatch_retry.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[scalar_dispatch_continue_raise]
+source = "scalar_dispatch_continue_raise.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[scalar_dispatch_continue_before_yield]
+source = "scalar_dispatch_continue_before_yield.cb"
+basis = "implementation"
+state-proofs = true
+check = true

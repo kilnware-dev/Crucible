@@ -188,10 +188,10 @@ record_api="""namespace record_demo {
       public:
         fn InitProbe(u32 value) : this.value=value {}
         fn ~InitProbe() {}
+        fn observe() -> u32 { return this.value; }
         u32 value;
     }
-    fn observe_probe(InitProbe& value) -> u32 { return value.value; }
-    const u32 producer_probe=observe_probe(InitProbe(17));
+    const u32 producer_probe=InitProbe((u32)17).observe();
 }
 """
 record_wrapper="""include <producer>; import <producer>;
@@ -205,10 +205,10 @@ class ConsumerInitProbe {
   public:
     fn ConsumerInitProbe(u32 value) : this.value=value {}
     fn ~ConsumerInitProbe() {}
+    fn observe() -> u32 { return this.value; }
     u32 value;
 }
-fn observe_consumer_probe(ConsumerInitProbe& value) -> u32 { return value.value; }
-const u32 consumer_probe=observe_consumer_probe(ConsumerInitProbe(19));
+const u32 consumer_probe=ConsumerInitProbe((u32)19).observe();
 fn main(i32 argc, char** argv) -> i32 {
     if (consumer_probe != 19 || record_demo::out.selector != 1 || record_demo::err.selector != 2 ||
         record_demo::address_of_out() != &record_demo::out ||

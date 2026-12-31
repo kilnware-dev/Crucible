@@ -577,6 +577,34 @@ core::Result<Value::ID> ast_lowerer::dispatch_result(FunctionBuild& build,
         ~TargetGuard() { build.dispatch_targets.resize(depth); }
     } target_guard {build, depth};
 
+    // A statically typed trivial join slot is private scratch storage for
+    // this full expression. Its allocation dominates every handler, including
+    // those that return or continue without yielding a value. Register it
+    // before handlers are lowered, so their nonlocal transfers end its
+    // lifetime, while ordinary yields preserve it until the continuation
+    // loads the value. No class or reference payload ownership is changed.
+    const auto expected_kind = builtin_kind(expected);
+    const bool registered_join_storage = program.state_proofs && !construction &&
+        expected != Type{} && !expected.reference_access &&
+        (expected.pointer_depth || (expected_kind != frontend::Token::Kind::none &&
+                                    expected_kind != frontend::Token::Kind::kw_void));
+    if (registered_join_storage) {
+        auto& target = build.dispatch_targets.back();
+        auto pointer = expected;
+        ++pointer.pointer_depth;
+        pointer.reference_access = 0;
+        target.storage = make_value(build, pointer, span);
+        Function::Instruction allocation{};
+        allocation.kind = Function::Instruction::Kind::Allocate;
+        allocation.result = target.storage;
+        allocation.type = pointer;
+        allocation.operand_type = expected;
+        allocation.span = span;
+        build.function.blocks.at(origin.index()).instructions.push_back(std::move(allocation));
+        build.expression_temporaries.push_back({expected, target.storage, {}, build.scopes.size(),
+            build.scopes.empty() ? usize{0} : build.scopes.back().size()});
+    }
+
     default_index = failure ? raised_default : ordinary_default;
     for (usize alternative_index = 0; alternative_index < alternatives.size(); ++alternative_index) {
         const bool ordinary_slot = failure && alternative_index == 0;
@@ -636,7 +664,7 @@ core::Result<Value::ID> ast_lowerer::dispatch_result(FunctionBuild& build,
                 // must end it before the site is evaluated again.
                 const auto& target=build.dispatch_targets.back();
                 const auto kind=builtin_kind(target.type);
-                if (program.state_proofs && target.storage &&
+                if (program.state_proofs && !registered_join_storage && target.storage &&
                     (target.type.pointer_depth || (kind!=frontend::Token::Kind::none && kind!=frontend::Token::Kind::kw_void)))
                     build.expression_temporaries.push_back({target.type, target.storage, {}, build.scopes.size(),
                         build.scopes.empty() ? usize{0} : build.scopes.back().size()});
@@ -807,7 +835,7 @@ core::Result<Value::ID> ast_lowerer::dispatch_result(FunctionBuild& build,
         build.construction_storage.emplace(value, construction->address);
         return value;
     }
-    if (target.storage) {
+    if (target.storage && reaches_continuation) {
         auto value = make_value(build, target.type, span);
         Function::Instruction load {};
         load.kind = Function::Instruction::Kind::Load;
