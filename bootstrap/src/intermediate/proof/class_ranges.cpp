@@ -798,9 +798,10 @@ bool Engine::summarize_class_relocation_loop(const Function& fn,State& state,Fra
         const auto dump=[&](const char* block,const std::vector<I>& instructions) {
             for (usize pos=0;pos<instructions.size();++pos) {
                 const auto& ins=instructions[pos];
-                std::fprintf(stderr,"PROOF_RELOCATION_TRACE ir=%s pos=%zu kind=%d op=%d type=%d ptr=%u result=%zu args=",block,pos,
+                std::fprintf(stderr, "PROOF_RELOCATION_TRACE ir=%s pos=%zu kind=%d op=%d type=%d ptr=%u conversion=%d mutable=%d result=%zu args=",block,pos,
                     static_cast<int>(ins.kind),static_cast<int>(ins.operation),static_cast<int>(builtin(ins.type)),
-                    static_cast<unsigned>(ins.type.pointer_depth),ins.result?ins.result.index():0);
+                    static_cast<unsigned>(ins.type.pointer_depth),static_cast<int>(ins.conversion),
+                    static_cast<int>(ins.type.mutable_pointee()),ins.result?ins.result.index():0);
                 for (auto arg:ins.arguments) std::fprintf(stderr,"%zu,",arg?arg.index():0);
                 std::fprintf(stderr,"\n");
             }
@@ -1095,7 +1096,10 @@ bool Engine::summarize_class_relocation_loop(const Function& fn,State& state,Fra
                         if (!witness.type.mutable_pointee()) return {};
                         return witness;
                     }
-                    if (conversion->arguments.size()!=1 || conversion->type!=witness.type ||
+                    // Explicit user casts are deliberate, unlike the
+                    // compiler-inserted NumericPromotion for placement.
+                    if (conversion->conversion==I::ConversionKind::Explicit ||
+                        conversion->arguments.size()!=1 || conversion->type!=witness.type ||
                         !same_object_type(conversion->operand_type,conversion->type) ||
                         !conversion->operand_type.permits_pointer_qualification(conversion->type))
                         return {};
