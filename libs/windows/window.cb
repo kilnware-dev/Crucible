@@ -48,8 +48,30 @@ namespace win32 {
     export extern "system" fn RegisterClassA(WNDCLASSA* windowClass) -> ATOM;
     export extern "system" fn UnregisterClassA(char* name, HINSTANCE instance) -> BOOL;
     export extern "system" fn DefWindowProcA(HWND window, WindowMessage message, WPARAM wParam, LPARAM lParam) -> LRESULT;
-    export extern "system" fn RegisterClassW(WNDCLASSW* windowClass) -> ATOM;
-    export extern "system" fn UnregisterClassW(LPCWSTR name, HINSTANCE instance) -> BOOL;
+    extern "intrinsic" {
+        fn abstract_require_window_class_registration(WNDCLASSW* description);
+        fn abstract_observe_window_class_registration(ATOM token);
+        fn abstract_require_window_class_use(LPCWSTR identifier, HINSTANCE instance);
+        fn abstract_observe_window_class_release(BOOL status);
+    }
+    // Win32 retains the exact WndProc function address on successful native
+    // registration. The ATOM is an opaque class identity, not memory. This
+    // alone does not establish a safe callback invocation or window state.
+    export extern "system" abstract fn RegisterClassW(WNDCLASSW* windowClass) -> ATOM {
+        abstract_require_window_class_registration(windowClass);
+        ATOM token = RegisterClassW(windowClass);
+        abstract_observe_window_class_registration(token);
+        return token;
+    }
+    // This modeled form uses the actual registered class atom encoded in a
+    // WCHAR* argument, not a dereferenceable class-name address. Failed
+    // unregistration leaves the callback association live.
+    export extern "system" abstract fn UnregisterClassW(LPCWSTR name, HINSTANCE instance) -> BOOL {
+        abstract_require_window_class_use(name, instance);
+        BOOL status = UnregisterClassW(name, instance);
+        abstract_observe_window_class_release(status);
+        return status;
+    }
     export extern "system" fn CreateWindowExW(ExtendedWindowStyle exStyle, LPCWSTR className, LPCWSTR title, WindowStyle style, i32 x, i32 y, i32 width, i32 height, HWND parent, HMENU menu, HINSTANCE instance, mut void* parameter) -> HWND;
     export extern "system" fn CreateWindowExA(ExtendedWindowStyle exStyle, char* className, char* title, WindowStyle style, i32 x, i32 y, i32 width, i32 height, HWND parent, HMENU menu, HINSTANCE instance, mut void* parameter) -> HWND;
     export extern "system" fn PeekMessageA(mut MSG* message, HWND window, UINT minimum, UINT maximum, u32 remove) -> BOOL;

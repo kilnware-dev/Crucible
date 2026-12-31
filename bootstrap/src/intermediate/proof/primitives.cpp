@@ -829,6 +829,122 @@ void Engine::native_handle_output(State& state,Frame& frame,const Value& destina
         "forget unspecified failed native handle output representation");
 }
 
+// A narrow Win32 class-registration boundary. It retains an exact function
+// identity, never an arbitrary native address or an assumed callable body.
+// This does not grant permission to dispatch the callback: that requires
+// a separate concrete window/owner context and replay of the actual body.
+std::vector<Outcome> Engine::native_window_class_operation(State state,Frame& frame,const Function& native,
+    core::Intrinsic operation,const std::vector<Value>& args,SourceSpan span) {
+    using IN=core::Intrinsic;
+    auto name=identifiers.find(native.name);
+    if (const auto sep=name.rfind("::");sep!=std::string_view::npos) name.remove_prefix(sep+2);
+    const bool registering=operation==IN::AbstractRequireWindowClassRegistration || operation==IN::AbstractObserveWindowClassRegistration;
+    const auto expected=registering?std::string_view("RegisterClassW"):std::string_view("UnregisterClassW");
+    if (!native.external || !native.abstract_contract || native.function_abi!="\"system\"" ||
+        name!=expected || (!native.native_symbol.empty() && native.native_symbol!=expected) ||
+        !state.running_program || state.infer_requirements || state.independent_library_globals || state.has_children() || state.child_first_id ||
+        scalar_partition_probe_depth || retry_trace || independent_object_inference_probe_depth)
+        fail(span,"window-class capability requires its exact exclusive native registration boundary in a concrete program");
+    const auto original=[&](usize index,const Value& value) {
+        return index<frame.abstract_native_arguments.size() && value.symbol &&
+            value.symbol==frame.abstract_native_arguments[index].symbol && value.type==frame.abstract_native_arguments[index].type;
+    };
+    if (operation==IN::AbstractRequireWindowClassRegistration) {
+        if (frame.abstract_observation || frame.abstract_window_registration || args.size()!=1 ||
+            frame.abstract_native_arguments.size()!=1 || !original(0,args[0]))
+            fail(span,"window-class registration needs its original input before native observation");
+        const auto input=args[0];auto type=input.type;type.remove_pointers();type.reference_access=0;
+        const auto* cls=program.find(type.class_type);
+        const auto pointer_size=program.target_layout.pointer_size;
+        const auto native_width=native_size(type);
+        const std::string_view fields[]={"style","lpfnWndProc","cbClsExtra","cbWndExtra","hInstance","hIcon","hCursor","hbrBackground","lpszMenuName","lpszClassName"};
+        if (!cls || !record(type) || cls->fields.size()!=10 || !native_width ||
+            (pointer_size!=4 && pointer_size!=8) || *native_width!=(pointer_size==8?72:40))
+            fail(span,"window-class registration requires the complete native WNDCLASSW layout");
+        std::vector<Value> members;
+        for (usize i=0;i<10;++i) {
+            const auto& field=cls->fields[i];
+            if (identifiers.find(field.name)!=fields[i] || field.base || field.type.reference_access || !scalar(field.type) ||
+                ((i==0 || i==2 || i==3)?(field.type.pointer_depth || size(field.type)!=4):field.type.pointer_depth!=1))
+                fail(span,"window-class registration requires the exact native WNDCLASSW field roles");
+            members.push_back(load(state,field_address(state,input,type,i,span),field.type,span));
+        }
+        const auto& callback=members[1];const auto* signature=program.find(callback.type.class_type);
+        const auto* entry=program.find(callback.function);
+        if (!callback.function || !signature || !signature->function_signature || signature->function_abi!="\"system\"" ||
+            signature->signature_types.size()!=5 || !entry || entry->external || entry->blocks.empty() ||
+            entry->function_abi!=signature->function_abi || entry->return_type!=signature->signature_types[0] ||
+            entry->parameters.size()!=4)
+            fail(span,"window-class registration requires an exact retained native-ABI callback function address");
+        for (usize i=0;i<4;++i) if (entry->parameters[i].type!=signature->signature_types[i+1])
+            fail(span,"window-class callback address does not match the actual native signature");
+        if (entry->return_type.pointer_depth || builtin(entry->return_type)!=K::kw_ptrdiff ||
+            entry->parameters[0].type.pointer_depth!=1 || entry->parameters[1].type.pointer_depth ||
+            builtin(entry->parameters[1].type)!=K::kw_u32 || entry->parameters[2].type.pointer_depth ||
+            builtin(entry->parameters[2].type)!=K::kw_usize || entry->parameters[3].type.pointer_depth ||
+            builtin(entry->parameters[3].type)!=K::kw_ptrdiff)
+            fail(span,"only the exact Win32 WNDPROC signature is modeled");
+        const auto& instance=members[4];auto class_name=members[9].type;class_name.remove_pointers();
+        if (!instance.symbol || instance.address.kind!=AddressKind::Region ||
+            !instance.address.offset.exact() || instance.address.offset.low!=0 || instance.address.offset_symbol ||
+            state.regions.at(instance.address.region).nullness!=Nullness::NonNull ||
+            !state.interval(members[2]).exact() || state.interval(members[2]).low!=0 ||
+            !state.interval(members[3]).exact() || state.interval(members[3]).low!=0 ||
+            kind(state,members[8].address)!=AddressKind::Null || builtin(class_name)!=K::kw_wchar || members[9].type.mutable_pointee())
+            fail(span,"window-class registration requires the original instance, zero extra storage and no retained menu pointer");
+        (void)require_terminated_elements(state,members[9],false,span);
+        frame.abstract_window_registration=State::NativeWindowClass{callback.function,instance.symbol,instance.type};
+        return single_outcome({std::move(state),{}});
+    }
+    if (operation==IN::AbstractRequireWindowClassUse) {
+        if (frame.abstract_observation || frame.abstract_window_class_token || args.size()!=2 ||
+            frame.abstract_native_arguments.size()!=2 || !original(0,args[0]) || !original(1,args[1]))
+            fail(span,"window-class retirement needs the original atom encoding and instance");
+        const auto encoded=state.native_window_class_encodings.find(args[0].symbol);
+        if (encoded==state.native_window_class_encodings.end() || args[0].address.kind!=AddressKind::Unknown)
+            fail(span,"window-class retirement requires an exact native class atom representation, not an arbitrary pointer");
+        const auto retained=state.native_window_classes.find(encoded->second);
+        if (retained==state.native_window_classes.end() || retained->second.instance_symbol!=args[1].symbol ||
+            retained->second.instance_type!=args[1].type)
+            fail(span,"window-class retirement requires the live original callback registration and instance");
+        frame.abstract_window_class_token=encoded->second;
+        return single_outcome({std::move(state),{}});
+    }
+    if (!frame.abstract_observation || frame.abstract_window_class_transition || args.size()!=1 ||
+        !args[0].symbol || args[0].symbol!=frame.abstract_observation->symbol || args[0].type!=frame.abstract_observation->type)
+        fail(span,"window-class transition requires the actual successful native observation");
+    const auto observed=state.interval(args[0]);
+    const auto abi=numeric_type_range(args[0].type);
+    if (!abi.bounded()) fail(span,"window-class status lacks its exact integral ABI domain");
+    const auto low=observed.low_known?std::max(observed.low,abi.low):abi.low;
+    const auto high=observed.high_known?std::min(observed.high,abi.high):abi.high;
+    if (low>high) fail(span,"window-class status contradicts the actual observation");
+    if (registering && (!frame.abstract_window_registration || abi.low!=0 || abi.high!=65535))
+        fail(span,"window-class registration requires checked callback identity and native ATOM result");
+    if (!registering && (!frame.abstract_window_class_token || !state.native_window_classes.contains(frame.abstract_window_class_token)))
+        fail(span,"window-class retirement requires its checked original live registration");
+    std::vector<Outcome> results;
+    const auto branch=[&](i64 lo,i64 hi,bool success) {
+        lo=std::max(lo,low);hi=std::min(hi,high);
+        if (lo>hi) return;
+        auto next=state;
+        next.intervals[args[0].symbol]={lo,hi};
+        if (success && registering) {
+            if (!next.native_window_classes.emplace(args[0].symbol,*frame.abstract_window_registration).second)
+                fail(span,"native atom observation must introduce one exact callback registration");
+            next.native_window_class_encodings.emplace(args[0].symbol,args[0].symbol);
+            next.effects.push_back("retain exact callback identity under actual native window class atom");
+        } else if (success) {
+            next.native_window_classes.erase(frame.abstract_window_class_token);
+            next.effects.push_back("retire actual native window class callback registration");
+        }
+        next.native_window_class_effect=true;
+        results.push_back({std::move(next),{}});
+    };
+    branch(abi.low,-1,true);branch(0,0,false);branch(1,abi.high,true);
+    frame.abstract_window_class_transition=true;
+    return results;
+}
 void Engine::native_opaque_object(State& state,Frame& frame,const Function& operation,const std::vector<Value>& args,SourceSpan span) {
     using IN=core::Intrinsic;
     const auto kind=core::find_intrinsic(identifiers.find(operation.name));

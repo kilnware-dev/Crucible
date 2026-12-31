@@ -298,6 +298,19 @@ struct State {
     // only the facts of its actual evaluation along this same proof path.
     std::map<std::array<u64,6>,Id> integer_expression_values;
     bool integer_expression_correlation_disabled{};
+    // Native class atoms retain exactly one observed callback identity. A
+    // token is not backing memory and does not prove a callback invocation.
+    struct NativeWindowClass {
+        Function::ID entry;
+        Id instance_symbol{};
+        Type instance_type;
+        bool operator==(const NativeWindowClass&) const = default;
+    };
+    std::map<Id,NativeWindowClass> native_window_classes;
+    bool native_window_class_effect{};
+    // Exact value-preserving casts of an observed atom, including the
+    // pointer-width integer representation passed to Win32 (no backing).
+    std::map<Id,Id> native_window_class_encodings;
     std::map<Id, Value> symbols;
     std::map<Id, Interval> intervals;
     std::vector<std::string> assumptions;
@@ -434,6 +447,7 @@ struct PreservationSnapshot {
     std::map<usize,Id> global_slots;
     std::vector<State::GlobalCleanup> global_cleanup;
     std::map<Id,Id> pending_lifetimes;
+    std::map<Id,State::NativeWindowClass> native_window_classes;
     Id excluded{}, diagnostic{};
 };
 struct Frame {
@@ -459,6 +473,9 @@ struct Frame {
     bool abstract_thread_guarded{}; // actual native result participates in a path guard
     bool abstract_module_isolated{}; // direct loader claim, rechecked at native observation
     bool abstract_module_transition{}; // one acquire/release transition per native observation
+    std::optional<State::NativeWindowClass> abstract_window_registration;
+    Id abstract_window_class_token{};
+    bool abstract_window_class_transition{};
     std::vector<std::pair<Value,std::optional<AffineBound>>> abstract_terminated_reads,abstract_terminated_writes;
     SourceSpan abstract_call_site{};
     std::vector<SourceSpan> abstract_branch_origins;

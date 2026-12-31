@@ -78,7 +78,11 @@ enum class Intrinsic {
     AbstractRequireModuleIsolation,
     AbstractAcquireModuleLease,
     AbstractRequireModuleLease,
-    AbstractObserveModuleRelease
+    AbstractObserveModuleRelease,
+    AbstractRequireWindowClassRegistration,
+    AbstractObserveWindowClassRegistration,
+    AbstractRequireWindowClassUse,
+    AbstractObserveWindowClassRelease
 };
 
 inline constexpr std::string_view intrinsic_binding = "\"intrinsic\"";
@@ -159,6 +163,10 @@ inline constexpr Intrinsic find_intrinsic(std::string_view name) {
     if (name == "abstract_acquire_module_lease") return Intrinsic::AbstractAcquireModuleLease;
     if (name == "abstract_require_module_lease") return Intrinsic::AbstractRequireModuleLease;
     if (name == "abstract_observe_module_release") return Intrinsic::AbstractObserveModuleRelease;
+    if (name == "abstract_require_window_class_registration") return Intrinsic::AbstractRequireWindowClassRegistration;
+    if (name == "abstract_observe_window_class_registration") return Intrinsic::AbstractObserveWindowClassRegistration;
+    if (name == "abstract_require_window_class_use") return Intrinsic::AbstractRequireWindowClassUse;
+    if (name == "abstract_observe_window_class_release") return Intrinsic::AbstractObserveWindowClassRelease;
     return Intrinsic::None;
 }
 
@@ -181,6 +189,10 @@ inline constexpr bool checked_proof_intrinsic(Intrinsic operation) {
 inline constexpr bool abstract_module_intrinsic(Intrinsic operation) {
     return operation == Intrinsic::AbstractRequireModuleIsolation || operation == Intrinsic::AbstractAcquireModuleLease ||
         operation == Intrinsic::AbstractRequireModuleLease || operation == Intrinsic::AbstractObserveModuleRelease;
+}
+inline constexpr bool abstract_window_class_intrinsic(Intrinsic operation) {
+    return operation == Intrinsic::AbstractRequireWindowClassRegistration || operation == Intrinsic::AbstractObserveWindowClassRegistration ||
+        operation == Intrinsic::AbstractRequireWindowClassUse || operation == Intrinsic::AbstractObserveWindowClassRelease;
 }
 inline constexpr bool abstract_proof_intrinsic(Intrinsic operation) {
     return operation == Intrinsic::AbstractReadBytes || operation == Intrinsic::AbstractObserveOutput ||
@@ -209,7 +221,7 @@ inline constexpr bool abstract_proof_intrinsic(Intrinsic operation) {
         operation == Intrinsic::AbstractObserveTermination ||
         operation == Intrinsic::AbstractReadTerminatedElements ||
         operation == Intrinsic::AbstractRequireWritableTerminatedElements || operation == Intrinsic::AbstractObserveTerminatedMutation ||
-        abstract_address_intrinsic(operation) || abstract_module_intrinsic(operation) ||
+        abstract_address_intrinsic(operation) || abstract_module_intrinsic(operation) || abstract_window_class_intrinsic(operation) ||
         operation == Intrinsic::AbstractCurrentThreadId || operation == Intrinsic::AbstractObserveNonalertableSleep;
 }
 

@@ -887,6 +887,21 @@ Value Engine::convert(State& state, const I& ins, const Value& source) {
             // identity, without granting the old resource-generation token
             // or changing the native return's actual bit representation.
             state.less_equal.emplace(source.symbol,result.symbol);state.less_equal.emplace(result.symbol,source.symbol);
+            if (const auto atom=state.native_window_class_encodings.find(source.symbol);
+                atom!=state.native_window_class_encodings.end() && state.native_window_classes.contains(atom->second))
+                state.native_window_class_encodings.emplace(result.symbol,atom->second);
+        }
+        // Only a live observed atom, preserved through its nonlossy integer
+        // casts, can become the encoded WCHAR* Win32 atom argument. This is
+        // not an address or a general integer-to-pointer memory capability.
+        if (result.type.pointer_depth==1 && !result.type.mutable_pointee() && !result.type.reference_access &&
+            builtin(Type{result.type.class_type})==K::kw_wchar && !source.type.pointer_depth && source.symbol &&
+            result.address.kind==AddressKind::Unknown) {
+            const auto atom=state.native_window_class_encodings.find(source.symbol);
+            const auto known=state.interval(source);
+            if (atom!=state.native_window_class_encodings.end() && state.native_window_classes.contains(atom->second) &&
+                known.bounded() && known.low>0 && known.high<=65535)
+                state.native_window_class_encodings.emplace(result.symbol,atom->second);
         }
         return result;
     };

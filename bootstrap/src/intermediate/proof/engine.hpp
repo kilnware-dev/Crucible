@@ -266,6 +266,7 @@ private:
     void native_opaque_use(State&,Frame&,const Value&,const Value*,core::Intrinsic,SourceSpan);
     void native_handle_output(State&,Frame&,const Value&,std::optional<bool>,bool,SourceSpan);
     void native_opaque_object(State&,Frame&,const Function&,const std::vector<Value>&,SourceSpan);
+    std::vector<Outcome> native_window_class_operation(State,Frame&,const Function&,core::Intrinsic,const std::vector<Value>&,SourceSpan);
     void native_retained_storage(State&,Id,bool,bool,SourceSpan,AccessMode);
     void observe_cstring_length(State&,const Value&,const Value&,SourceSpan);
     static bool equal_symbols(const State&,Id,Id);

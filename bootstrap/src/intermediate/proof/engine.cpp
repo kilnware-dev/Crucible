@@ -4543,6 +4543,7 @@ PreservationSnapshot Engine::capture_preservation(const State& state, Id exclude
     snapshot.global_slots=state.global_slots;
     snapshot.global_cleanup=state.global_cleanup;
     snapshot.pending_lifetimes=state.pending_relinquish;
+    snapshot.native_window_classes=state.native_window_classes;
     for (const auto& [symbol,resource]:state.native_scalar_resources) if (resource.live)
         snapshot.native_scalar_witnesses.emplace(symbol,Json::array({resource.domain.index(),resource.owner_frame,resource.readable,resource.writable}).dump());
     for (const auto& [key,fact] : state.abstract_fields) {
@@ -4560,6 +4561,8 @@ void Engine::check_preservation(State& after, const PreservationSnapshot& before
     std::map<Id,std::string> native_scalar_witnesses;
     for (const auto& [symbol,resource]:after.native_scalar_resources) if (resource.live)
         native_scalar_witnesses.emplace(symbol,Json::array({resource.domain.index(),resource.owner_frame,resource.readable,resource.writable}).dump());
+    if (after.native_window_classes!=before.native_window_classes)
+        fail(span,"shared harness test changes retained native window-class callback registrations");
     if (native_scalar_witnesses!=before.native_scalar_witnesses)
         fail(span,"shared harness test changes incoming native scalar resource ownership");
     if (after.abstract_fields.size() != before.abstract_witnesses.size())
@@ -5400,6 +5403,23 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     }
                     goto next_path;
                 }
+                if (core::abstract_window_class_intrinsic(proof_operation)) {
+                    if (!fn.abstract_contract || !fn.external || !ins.boolean)
+                        fail(ins.span,"window class effects require their direct abstract native contract");
+                    auto outcomes=native_window_class_operation(std::move(state),frame,fn,proof_operation,args,ins.span);
+                    if (outcomes.empty()) goto next_path;
+                    if (outcomes.size()==1 && !outcomes.front().terminated) {
+                        state=std::move(outcomes.front().state);
+                        assign(frame,ins.result,std::move(outcomes.front().result));
+                        point(fn,state,frame,ins,true);
+                        continue;
+                    }
+                    for (auto at=outcomes.rbegin();at!=outcomes.rend();++at) {
+                        if (at->terminated) pending.emplace_back(std::move(*at));
+                        else pending.emplace_back(Resume{std::move(at->state),frame,block_id,index+1,&ins,std::move(at->result)});
+                    }
+                    goto next_path;
+                }
                 if (core::abstract_proof_intrinsic(proof_operation)) {
                     if (!fn.abstract_contract || !ins.boolean || args.empty())
                         fail(ins.span,"abstract proof intrinsic requires an abstract contract");
@@ -5700,7 +5720,8 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     // The explicit loader isolation claim permits only
                     // checked nonretained terminated inputs and opaque module
                     // lease tokens. It cannot expose new Cinnabar storage.
-                    if (!spawn_model && !frame.abstract_module_isolated) expose_native_arguments(state,args);
+                    if (!spawn_model && !frame.abstract_module_isolated && !frame.abstract_window_registration &&
+                        !frame.abstract_window_class_token) expose_native_arguments(state,args);
                     Value observed;
                     observed.type=fn.return_type;
                     observed.range=numeric_type_range(fn.return_type);
@@ -5854,6 +5875,8 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
             if (fn.abstract_contract) {
                 if (!frame.abstract_observation)
                     fail(term.span,"abstract contract returned without observing its native call");
+                if ((frame.abstract_window_registration || frame.abstract_window_class_token) && !frame.abstract_window_class_transition)
+                    fail(term.span,"window-class native contract returned without correlating its actual observed status and retained callback transition");
                 if (term.value) {
                     auto returned=lookup(frame,term.value);
                     if (returned.type != frame.abstract_observation->type ||
@@ -6807,20 +6830,24 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
                     check(region.cells); check(region.symbolic_cells);
                 }
             }
+            const bool native_window_class_effect=std::any_of(results.begin(),results.end(),[](const auto& result) {
+                return result.state.native_window_class_effect;
+            });
             const bool inferred_object_end=std::any_of(results.begin(),results.end(),[](const auto& result) {
                 return !result.state.inferred_independent_object_ends.empty();
             });
             if (inferred_object_end || fn.source_replayed_caller_requirements)
                 entry["interfaceState"]="conditional complete-object lifetime requirements; exact source replay required, no callable CBI lifetime summary published";
             if (inferred_byte && !fn.source_replayed_caller_requirements) {
+                if (native_window_class_effect) fail(fn.span,"byte CBI cannot publish native window callback registration effects");
                 if (inferred_object_end) fail(fn.span,"byte CBI cannot publish an independent object lifetime requirement");
                 auto contract=infer_byte_contract(fn,arguments,results);
                 if (!contract) fail(fn.span,"cannot export a complete inferred byte-operation contract for this function");
                 output.byte_contracts.emplace(fn.id.index(),std::move(*contract));
             }
-            if (publish_standalone_contracts && !fn.source_replayed_caller_requirements && !inferred_object_end && !independent_global && !diagnostic_dependent.contains(fn.id.index()))
+            if (publish_standalone_contracts && !fn.source_replayed_caller_requirements && !native_window_class_effect && !inferred_object_end && !independent_global && !diagnostic_dependent.contains(fn.id.index()))
                 if (auto contract=infer_scalar_contract(fn,arguments,results)) output.scalar_contracts.emplace(fn.id.index(),std::move(*contract));
-            if (publish_standalone_contracts && !fn.source_replayed_caller_requirements && !inferred_object_end && static_contracts && !independent_global && !inferred_byte && !address_taken.contains(fn.id.index()) && !diagnostic_dependent.contains(fn.id.index()))
+            if (publish_standalone_contracts && !fn.source_replayed_caller_requirements && !native_window_class_effect && !inferred_object_end && static_contracts && !independent_global && !inferred_byte && !address_taken.contains(fn.id.index()) && !diagnostic_dependent.contains(fn.id.index()))
                 if (auto contract=infer_record_contract(fn)) {
                     output.record_contracts.emplace(fn.id.index(),std::move(*contract));
                     entry["interfaceState"]="ordered record transition inferred; requires standalone static CBI";
@@ -6829,7 +6856,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
             // model must first establish its own independent proof above.
             // Publish only a single exact forwarding operation; consumers
             // replay the same checked native source on their actual state.
-            if (publish_standalone_contracts && !fn.source_replayed_caller_requirements && !inferred_object_end && !independent_global && !inferred_byte && !address_taken.contains(fn.id.index()) &&
+            if (publish_standalone_contracts && !fn.source_replayed_caller_requirements && !native_window_class_effect && !inferred_object_end && !independent_global && !inferred_byte && !address_taken.contains(fn.id.index()) &&
                 !diagnostic_dependent.contains(fn.id.index()))
                 if (auto contract=infer_thread_contract(fn,true)) {
                     output.thread_contracts.emplace(fn.id.index(),std::move(*contract));
