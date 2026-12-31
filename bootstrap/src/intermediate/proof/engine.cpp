@@ -1439,9 +1439,120 @@ bool Engine::closed_scalar_function(const Function& fn) {
     return true;
 }
 
+// Compute an overapproximation of every parameter that can influence a
+// checked value-only transition. The local memory graph is a may-dependence
+// graph: a load depends on every stored value at that exact allocation site,
+// regardless of branch or iteration. Every branch, return, arithmetic,
+// conversion and call operand is an obligation sink even if its result is
+// discarded. Graph reachability, not execution or path unrolling, proves
+// that an unmarked parameter cannot change any of these observations.
+static u32 scalar_argument_relevance(const Function& fn,const Program& program,
+    const auto& plain_integer,bool recursive) {
+    const auto all=fn.parameters.size()<=16?
+        ((u32{1}<<fn.parameters.size())-1):std::numeric_limits<u32>::max();
+    if (program.find(fn.id)!=&fn || recursive || fn.abstract_contract ||
+        fn.parameters.size()>16 || fn.blocks.size()>128 ||
+        !plain_integer(fn.return_type)) return all;
+    for (const auto& parameter:fn.parameters) if (!plain_integer(parameter.type)) return all;
+    std::map<usize,Type> definitions,slots;
+    usize instructions=0;
+    for (const auto& block:fn.blocks) for (const auto& ins:block.instructions) {
+        if (++instructions>512) return all;
+        if (ins.result && !definitions.emplace(ins.result.index(),ins.type).second) return all;
+        if (ins.kind==I::Kind::Allocate) {
+            if (!ins.result || ins.boolean || !plain_integer(ins.operand_type) ||
+                ins.type.pointer_depth!=1 || ins.type.reference_access || !ins.arguments.empty())
+                return all;
+            slots.emplace(ins.result.index(),ins.operand_type);
+        } else if (ins.result && !plain_integer(ins.type)) return all;
+    }
+    const auto value=[&](intermediate::Value::ID id)->bool {
+        const auto at=id?definitions.find(id.index()):definitions.end();
+        return at!=definitions.end() && plain_integer(at->second);
+    };
+    std::map<usize,std::vector<usize>> dependencies;
+    std::map<usize,usize> parameters;
+    std::vector<usize> pending;
+    const auto sink=[&](intermediate::Value::ID id) {
+        if (!value(id)) return false;
+        pending.push_back(id.index());return true;
+    };
+    for (const auto& block:fn.blocks) {
+        const auto& term=block.terminator;
+        switch (term.kind) {
+        case Term::Kind::Return:if (!sink(term.value)) return all;break;
+        case Term::Kind::ConditionalBranch:if (!sink(term.condition)) return all;break;
+        case Term::Kind::Branch:break;
+        default:return all;
+        }
+        for (const auto& ins:block.instructions) {
+            switch (ins.kind) {
+            case I::Kind::Parameter:
+                if (!ins.result || !ins.arguments.empty() || ins.parameter_index>=fn.parameters.size() ||
+                    ins.type!=fn.parameters[ins.parameter_index].type) return all;
+                parameters.emplace(ins.result.index(),ins.parameter_index);break;
+            case I::Kind::Integer:case I::Kind::Boolean:case I::Kind::ZeroInitialize:
+            case I::Kind::SizeOf:case I::Kind::AlignOf:case I::Kind::Allocate:
+                if (!ins.result || !ins.arguments.empty()) return all;
+                break;
+            case I::Kind::Load:case I::Kind::Store: {
+                const bool write=ins.kind==I::Kind::Store;
+                if (ins.arguments.size()!=(write?2:1) || !ins.arguments.front()) return all;
+                const auto at=slots.find(ins.arguments.front().index());
+                if (at==slots.end() || !same_object_type(at->second,ins.type)) return all;
+                if (write) {
+                    const auto stored=ins.arguments[1];
+                    if (!value(stored) || !same_object_type(definitions.at(stored.index()),ins.type)) return all;
+                    dependencies[at->first].push_back(stored.index());
+                } else {
+                    if (!ins.result) return all;
+                    dependencies[ins.result.index()].push_back(at->first);
+                }
+                break;
+            }
+            case I::Kind::Binary:case I::Kind::Conversion:case I::Kind::Call:
+                if (!plain_integer(ins.type)) return all;
+                if (ins.kind==I::Kind::Call) {
+                    const auto* callee=program.find(ins.callee);
+                    if (!callee || !plain_integer(callee->return_type) ||
+                        std::any_of(callee->parameters.begin(),callee->parameters.end(),[&](const auto& p){return !plain_integer(p.type);}))
+                        return all;
+                } else if (!plain_integer(ins.operand_type)) return all;
+                // The operands themselves are observable obligations. In
+                // particular, a discarded divide, shift, conversion or
+                // nested call must not disappear from the relevance key.
+                for (auto arg:ins.arguments) {
+                    if (!sink(arg)) return all;
+                    if (ins.result) dependencies[ins.result.index()].push_back(arg.index());
+                }
+                break;
+            default:return all;
+            }
+        }
+    }
+    // Closed scalar validation already establishes that these slots hold
+    // no escaping memory or pointer values. A local load/store can fail
+    // for a lifetime/initialization reason, but that depends on the
+    // checked control path and allocation site, not the integer spelling
+    // placed in the slot. Every control path predicate is a sink above.
+    u32 relevant=0;
+    std::set<usize> visited;
+    while (!pending.empty()) {
+        const auto id=pending.back();pending.pop_back();
+        if (!visited.insert(id).second) continue;
+        if (const auto at=parameters.find(id);at!=parameters.end())
+            relevant|=u32{1}<<at->second;
+        if (const auto at=dependencies.find(id);at!=dependencies.end())
+            pending.insert(pending.end(),at->second.begin(),at->second.end());
+    }
+    return relevant;
+}
+
 std::optional<std::vector<Outcome>> Engine::reuse_scalar_summary(const Function& fn,State& state,
     const std::vector<Value>& args,SourceSpan span) {
-    if (args.size()!=fn.parameters.size() || !closed_scalar_function(fn)) return {};
+    // A replayed/synthetic Function can have a producer's numeric ID but
+    // different IR. It must not read or populate that source's exact keys.
+    if (program.find(fn.id)!=&fn || args.size()!=fn.parameters.size() || !closed_scalar_function(fn)) return {};
     for (usize index=0;index<args.size();++index) if (args[index].type!=fn.parameters[index].type) return {};
     auto& summary=local_scalar_summaries[fn.id.index()];
     const auto pointer_size=program.target_layout.pointer_size;
@@ -1458,12 +1569,32 @@ std::optional<std::vector<Outcome>> Engine::reuse_scalar_summary(const Function&
         for (unsigned index=0;index<bits.getNumWords();++index) result[index]=bits.getRawData()[index];
         return result;
     };
+    // Only the original immutable Program function can share relevance
+    // metadata. A synthetic replay using the same numeric function ID must
+    // never inherit a source graph projection.
+    const u32 all=(u32{1}<<args.size())-1;
+    const auto plain_integer=[&](Type type) {
+        if (type.pointer_depth || type.reference_access || !integer_width(builtin(type),pointer_size)) return false;
+        const auto* cls=program.find(type.class_type);
+        return cls && !cls->scoped_enum && !cls->unscoped_enum;
+    };
+    if (!summary.argument_relevance)
+        summary.argument_relevance=scalar_argument_relevance(fn,program,plain_integer,recursive_functions.contains(fn.id.index()));
+    const auto relevant=summary.argument_relevance.value_or(all);
     std::vector<IntegerBits> key;
-    bool exact=true;
-    for (const auto& argument:args) {
+    bool exact=true,projected_exact=true;
+    for (usize index=0;index<args.size();++index) {
+        const auto& argument=args[index];
         const auto bits=exact_integer(argument,state.interval(argument),builtin(argument.type),pointer_size);
-        if (!bits) {exact=false;break;}
-        key.push_back(pack(*bits));
+        exact &= bits.has_value();
+        if (!(relevant&(u32{1}<<index))) {
+            // Typed zero is an isolated representative only. It is not a
+            // claim about the caller's value or correlations; the source
+            // dependency graph proved that spelling cannot affect any
+            // checked observation.
+            key.emplace_back(IntegerBits{});
+        } else if (bits) key.push_back(pack(*bits));
+        else {projected_exact=false;key.emplace_back(IntegerBits{});}
     }
     // Abandon an imprecise speculative summary, never a proof obligation.
     // The existing contextual evaluator remains the fallback for every
@@ -1630,7 +1761,7 @@ std::optional<std::vector<Outcome>> Engine::reuse_scalar_summary(const Function&
             return outcomes;
         }
     }
-    if (!exact) return {};
+    if (!projected_exact) return {};
     if (auto found=summary.exact.find(key);found!=summary.exact.end()) {
         budget(span);++scalar_summary_exact_hits;contextual_calls.insert(fn.id.index());
         auto value=state.remember(bits_value(fn.return_type,found->second));

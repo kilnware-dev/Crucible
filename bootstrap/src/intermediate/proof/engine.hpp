@@ -99,6 +99,7 @@ class Engine {
     std::optional<std::pair<usize,usize>> recursive_budget_start;
     struct LocalScalarSummary {
         std::map<std::vector<IntegerBits>,IntegerBits> exact;
+        std::optional<u32> argument_relevance; // exact source graph, never a caller State key
         bool partition_attempted{};
         std::optional<ScalarContract> partition;
     };
