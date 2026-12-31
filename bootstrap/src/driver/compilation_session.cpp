@@ -665,6 +665,18 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             if (closed && fences==1) fn.source_replayed_atomic_fence=true;
         }
 
+        // Match frontend/library/build.cpp's standalone scalar, record and
+        // thread publication gate. Include the native inputs installed below
+        // this proof stage; on any ambiguity prefer exact caller source
+        // replay rather than promising a contract that cannot be published.
+        const auto dependency_names=sources.library_dependencies();
+        const bool standalone_source_contracts=validation_target==backend::ArtifactKind::static_library &&
+            !native_test_target && program->globals.empty() && program->startup_functions.empty() &&
+            sources.native_binding_names().empty() && std::none_of(dependency_names.begin(),dependency_names.end(),[&](const auto& dep) {
+                return (project->library_name.empty() || dep!=project->library_name) && !sources.is_private_generated_library(dep);
+            }) && program->native_objects.empty() && program->native_links.empty() && program->foreign_sources.empty() &&
+            project->native_objects.empty() && project->native_links.empty() && project->foreign_link.empty() && project->foreign_runtime.empty() &&
+            std::none_of(sources.all().begin(),sources.all().end(),[](const auto& file){return file->foreign_source;});
         // Source lowering/instantiation is not a native callable entry.
         // Own rich static CBI exports may attempt an independent inference
         // to retain their established native binding; failure merely means
@@ -675,6 +687,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         // have internal linkage, and omitted implementations have no body.
         for (auto& fn:program->functions) {
             fn.source_defer_candidate=false;
+            fn.source_standalone_contracts_allowed=false;
             fn.source_replayed_caller_requirements=false;
             if (!project->state_proofs || !fn.id || fn.blocks.empty() || fn.external ||
                 fn.native_extern || fn.abstract_contract || fn.inline_imported || fn.meta_inline ||
@@ -694,8 +707,13 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             if (!static_body || !source_module || !file.library_owner.empty()) continue;
             if (address_taken.contains(fn.id.index())) continue;
             const bool exposed=fn.exported || frontend::symbol_context(file,fn.span.offset);
-            if (exposed) fn.source_defer_candidate=true;
-            else fn.source_replayed_caller_requirements=true;
+            const bool byte_candidate=std::any_of(fn.parameters.begin(),fn.parameters.end(),[](const auto& parameter) {
+                return parameter.type.pointer_depth || parameter.type.reference_access;
+            });
+            if (exposed && (standalone_source_contracts || byte_candidate)) {
+                fn.source_defer_candidate=true;
+                fn.source_standalone_contracts_allowed=standalone_source_contracts;
+            } else fn.source_replayed_caller_requirements=true;
         }
     }
 

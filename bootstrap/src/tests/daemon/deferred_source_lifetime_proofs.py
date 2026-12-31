@@ -157,6 +157,8 @@ with tempfile.TemporaryDirectory(prefix="deferred-source-lifetime-") as director
         ("instantiated_generic_no_actual_call", generic_bad, "if (false) { generic_bad<i32>(nullptr); } return 0;", 0),
         ("instantiated_generic_actual_bad_call_rejected", generic_bad, "generic_bad<i32>(nullptr); return 0;", 1),
         ("native_entry_remains_independent", 'export extern "C" '+ordinary_bad, "return 0;", 1),
+        ("native_pointer_input_cannot_assume_precondition", 'extern "C" fn native_input(mut i32* p) { *p = 1; }\n', "return 0;", 1),
+        ("address_entry_cannot_assume_precondition", 'fn needs_input(mut i32* p) { *p = 1; }\nusing Callback = (fn(mut i32*))*;\n', "Callback callback = &needs_input; return 0;", 1),
     ]
     for name, declarations, body, expected in root_cases:
         project = root / name
@@ -172,6 +174,23 @@ with tempfile.TemporaryDirectory(prefix="deferred-source-lifetime-") as director
     code, output = run(project, "check", "app")
     assert code != 0 and "source replay requires enabled state verification" in output, output
     print("unchecked_consumer_rejected PASS", flush=True)
+
+    # A scalar function in a dependent/global archive cannot publish the
+    # standalone scalar CBI format. It must remain actual replayable source,
+    # rather than retaining a misleading native binding with no contract.
+    dependent = root / "dependent-scalar"
+    producer(dependent, api + "\nmut i32 archive_global = 1;\n")
+    code, output = run(dependent, "build", "producer")
+    assert code == 0, output
+    dep_cbi = list((dependent / ".build").rglob("producer.cbi"))
+    assert len(dep_cbi) == 1, dep_cbi
+    dep_data = dep_cbi[0].read_text(encoding="utf-8")
+    assert not re.search(r'^\d+ "[^\r\n]*verified_identity', dep_data, re.MULTILINE), dep_data
+    caller = root / "dependent_scalar_source_caller"
+    consumer(caller, dep_cbi[0].parent, "return deferred_demo::verified_identity(7);")
+    code, output = run(caller, "check", "app")
+    assert code == 0, output
+    print("nonstandalone_scalar_source_replay_accepts PASS", flush=True)
 
     # A deferred ordinary helper may be retained *internally* when an
     # actual native ABI entry proves its concrete call. It must not be

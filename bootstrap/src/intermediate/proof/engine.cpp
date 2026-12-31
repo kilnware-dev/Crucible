@@ -5501,6 +5501,10 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
         // call. Even a source body retained as an internal callee need not
         // establish an independent public native contract.
         const bool source_caller_probe=fn.source_defer_candidate && !address_taken.contains(fn.id.index());
+        const bool publish_standalone_contracts=!source_caller_probe || fn.source_standalone_contracts_allowed;
+        const bool closed_entry=fn.id==test_entry || fn.native_extern || !fn.native_symbol.empty() ||
+            !fn.function_abi.empty() || address_taken.contains(fn.id.index()) || fn.program_lifetime_helper ||
+            identifiers.find(fn.name)=="main";
         if (disconnected_providers.contains(fn.id.index()) && !source_caller_probe) {
             entry["status"]="deferred_unreachable_provider";
             entry["reason"]="outside all retained native, address-taken, setup, and test reference closures; native body omitted";
@@ -5543,7 +5547,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
         } optional_source_probe{optional_source_inference,source_caller_probe};
         ExecutionProfile::Root profile_root(profile,fn.id.index()+1,identifiers.find(fn.name),steps,paths);
         try {
-            if (!fn.source_replayed_caller_requirements &&
+            if (!closed_entry && publish_standalone_contracts && !fn.source_replayed_caller_requirements &&
                 !address_taken.contains(fn.id.index()) && !global_dependent.contains(fn.id.index()))
                 if (auto contract=infer_thread_contract(fn)) {
                     output.thread_contracts.emplace(fn.id.index(),std::move(*contract));
@@ -5586,7 +5590,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
             // The initializer proof is local to this library. Imported
             // CBI operations must not silently acquire a global dependency.
             const bool independent_global=fn.id != test_entry && library && global_dependent.contains(fn.id.index());
-            const bool inferred_byte=!independent_global && !diagnostic_dependent.contains(fn.id.index()) && byte_wrapper(fn);
+            const bool inferred_byte=!closed_entry && !independent_global && !diagnostic_dependent.contains(fn.id.index()) && byte_wrapper(fn);
             // Ordinary Cinnabar static-library record entry points may infer
             // requirements from their bodies just like source-local functions.
             // Proof-enabled consumers must then discharge an exported state
@@ -5595,12 +5599,16 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
             const bool has_pointer_input=std::any_of(fn.parameters.begin(),fn.parameters.end(),[](const auto& parameter) {
                 return parameter.type.pointer_depth || parameter.type.reference_access;
             });
-            const bool inferred_record=static_contracts && (contextual(fn) || has_pointer_input) && fn.exported &&
+            const bool inferred_record=!closed_entry && static_contracts && (contextual(fn) || has_pointer_input) && fn.exported &&
                 !fn.native_extern && fn.function_abi.empty() && !address_taken.contains(fn.id.index()) &&
                 !fn.program_lifetime_helper;
-            const bool inferred_native_resource=static_contracts && native_resource_dependent.contains(fn.id.index()) &&
+            const bool inferred_native_resource=!closed_entry && static_contracts && native_resource_dependent.contains(fn.id.index()) &&
                 fn.exported && !fn.native_extern && fn.function_abi.empty() && !address_taken.contains(fn.id.index()) && !fn.program_lifetime_helper;
-            state.infer_requirements = fn.id != test_entry && (inferred_byte || inferred_record || inferred_native_resource ||
+            // The input-domain fallback is only for source-local inference,
+            // not an arbitrary native or escaped-address entry. A verified
+            // spawn/contextual callback has already taken its actual path
+            // above and is not independently checked here.
+            state.infer_requirements = !closed_entry && (inferred_byte || inferred_record || inferred_native_resource ||
                 !(fn.exported || fn.native_extern || identifiers.find(fn.name) == "main" ||
                     fn.program_lifetime_helper || is_private_provider_abi_definition(program, identifiers, fn)));
             if (mutable_scalar_entry) {
@@ -5684,9 +5692,9 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
                 if (!contract) fail(fn.span,"cannot export a complete inferred byte-operation contract for this function");
                 output.byte_contracts.emplace(fn.id.index(),std::move(*contract));
             }
-            if (!fn.source_replayed_caller_requirements && !inferred_object_end && !independent_global && !diagnostic_dependent.contains(fn.id.index()))
+            if (publish_standalone_contracts && !fn.source_replayed_caller_requirements && !inferred_object_end && !independent_global && !diagnostic_dependent.contains(fn.id.index()))
                 if (auto contract=infer_scalar_contract(fn,arguments,results)) output.scalar_contracts.emplace(fn.id.index(),std::move(*contract));
-            if (!fn.source_replayed_caller_requirements && !inferred_object_end && static_contracts && !independent_global && !inferred_byte && !address_taken.contains(fn.id.index()) && !diagnostic_dependent.contains(fn.id.index()))
+            if (publish_standalone_contracts && !fn.source_replayed_caller_requirements && !inferred_object_end && static_contracts && !independent_global && !inferred_byte && !address_taken.contains(fn.id.index()) && !diagnostic_dependent.contains(fn.id.index()))
                 if (auto contract=infer_record_contract(fn)) {
                     output.record_contracts.emplace(fn.id.index(),std::move(*contract));
                     entry["interfaceState"]="ordered record transition inferred; requires standalone static CBI";
@@ -5695,7 +5703,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
             // model must first establish its own independent proof above.
             // Publish only a single exact forwarding operation; consumers
             // replay the same checked native source on their actual state.
-            if (!fn.source_replayed_caller_requirements && !inferred_object_end && !independent_global && !inferred_byte && !address_taken.contains(fn.id.index()) &&
+            if (publish_standalone_contracts && !fn.source_replayed_caller_requirements && !inferred_object_end && !independent_global && !inferred_byte && !address_taken.contains(fn.id.index()) &&
                 !diagnostic_dependent.contains(fn.id.index()))
                 if (auto contract=infer_thread_contract(fn,true)) {
                     output.thread_contracts.emplace(fn.id.index(),std::move(*contract));
