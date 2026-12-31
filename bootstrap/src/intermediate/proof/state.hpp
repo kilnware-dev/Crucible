@@ -496,6 +496,7 @@ struct Frame {
     std::optional<State::NativeWindowClass> abstract_window_registration;
     Id abstract_window_class_token{};
     bool abstract_window_class_transition{};
+    bool abstract_isolated_queue_seed_checked{},abstract_isolated_queue_seed_observed{};
     std::vector<std::pair<Value,std::optional<AffineBound>>> abstract_terminated_reads,abstract_terminated_writes;
     SourceSpan abstract_call_site{};
     std::vector<SourceSpan> abstract_branch_origins;

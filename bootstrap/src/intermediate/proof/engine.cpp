@@ -1145,8 +1145,34 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
     if (!state.native_window_classes.empty() && fn.external && fn.function_abi!=core::intrinsic_binding) {
         auto name=identifiers.find(fn.name);
         if (const auto sep=name.rfind("::");sep!=std::string_view::npos) name.remove_prefix(sep+2);
-        if (!fn.abstract_contract || fn.function_abi!="\"system\"" || name!="UnregisterClassW" ||
-            (!fn.native_symbol.empty() && fn.native_symbol!="UnregisterClassW"))
+        // These exact native queries cannot dispatch window callbacks or
+        // access caller storage. Check their concrete scalar ABI and lexical
+        // self observation, not merely a similarly named foreign declaration.
+        bool scalar_query=false;
+        if ((name=="GetCurrentThreadId" || name=="GetLastError") && fn.parameters.empty() &&
+            !fn.return_type.pointer_depth && !fn.return_type.reference_access && builtin(fn.return_type)==K::kw_u32) {
+            usize observations=0,thread_identity_claims=0;
+            bool safe=true;
+            for (const auto& block:fn.blocks) for (const auto& ins:block.instructions) {
+                if (ins.kind==I::Kind::Call) {
+                    if (ins.callee==fn.id) ++observations;
+                    else {
+                        const auto* helper=program.find(ins.callee);
+                        if (name=="GetCurrentThreadId" && helper && helper->function_abi==core::intrinsic_binding &&
+                            core::find_intrinsic(identifiers.find(helper->name))==core::Intrinsic::AbstractCurrentThreadId)
+                            ++thread_identity_claims;
+                        else safe=false;
+                    }
+                } else switch (ins.kind) {
+                    case I::Kind::Parameter: case I::Kind::Integer: case I::Kind::Boolean: case I::Kind::ZeroInitialize:
+                    case I::Kind::Conversion: case I::Kind::Allocate: case I::Kind::Load: case I::Kind::Store: break;
+                    default: safe=false;break;
+                }
+            }
+            scalar_query=safe && observations==1 && thread_identity_claims==(name=="GetCurrentThreadId"?1:0);
+        }
+        if (!fn.abstract_contract || fn.function_abi!="\"system\"" || !(name=="UnregisterClassW" || scalar_query) ||
+            (!fn.native_symbol.empty() && fn.native_symbol!=name))
             fail(call_span,"native operation while a window callback is retained requires a concrete callback interference contract");
     }
     if (fn.abstract_contract) {
@@ -5935,6 +5961,8 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
             if (fn.abstract_contract) {
                 if (!frame.abstract_observation)
                     fail(term.span,"abstract contract returned without observing its native call");
+                if (frame.abstract_isolated_queue_seed_checked && !frame.abstract_isolated_queue_seed_observed)
+                    fail(term.span,"isolated native queue seed returned without forgetting its actual native output representation");
                 if ((frame.abstract_window_registration || frame.abstract_window_class_token) && !frame.abstract_window_class_transition)
                     fail(term.span,"window-class native contract returned without correlating its actual observed status and retained callback transition");
                 if (term.value) {

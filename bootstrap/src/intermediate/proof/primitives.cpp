@@ -901,7 +901,8 @@ std::vector<Outcome> Engine::native_window_class_operation(State state,Frame& fr
     auto name=identifiers.find(native.name);
     if (const auto sep=name.rfind("::");sep!=std::string_view::npos) name.remove_prefix(sep+2);
     const bool registering=operation==IN::AbstractRequireWindowClassRegistration || operation==IN::AbstractObserveWindowClassRegistration;
-    const auto expected=registering?std::string_view("RegisterClassW"):std::string_view("UnregisterClassW");
+    const bool queue_seed=operation==IN::AbstractRequireIsolatedWindowQueueSeed || operation==IN::AbstractObserveIsolatedWindowQueueSeed;
+    const auto expected=queue_seed?std::string_view("PeekMessageW"):registering?std::string_view("RegisterClassW"):std::string_view("UnregisterClassW");
     if (!native.external || !native.abstract_contract || native.function_abi!="\"system\"" ||
         name!=expected || (!native.native_symbol.empty() && native.native_symbol!=expected) ||
         program.target_triple.find("windows")==std::string::npos ||
@@ -912,6 +913,111 @@ std::vector<Outcome> Engine::native_window_class_operation(State state,Frame& fr
         return index<frame.abstract_native_arguments.size() && value.symbol &&
             value.symbol==frame.abstract_native_arguments[index].symbol && value.type==frame.abstract_native_arguments[index].type;
     };
+    if (queue_seed) {
+        const bool reading=operation==IN::AbstractObserveIsolatedWindowQueueSeed;
+        if (!state.native_window_classes.empty() || frame.abstract_native_arguments.size()!=5 ||
+            args.size()!=(reading?2:1) || !original(0,args[0]) ||
+            state.observed_address_kind(frame.abstract_native_arguments[1].address)!=AddressKind::Null)
+            fail(span,"isolated native queue seed requires its exact original MSG, null HWND and no retained callback");
+        for (usize index=2;index<5;++index) {
+            const auto value=state.interval(frame.abstract_native_arguments[index]);
+            if (!value.exact() || value.low!=0) fail(span,"isolated native queue seed requires zero filters and PM_NOREMOVE");
+        }
+        if (!reading) {
+            // PeekMessage may run foreign hooks. A closed source program can
+            // use this seed only before a Cinnabar callback or writable
+            // storage has escaped and no other thread/resource can do so.
+            // Private source-owned initialized globals remain internal; they
+            // are not assumed that way solely from a missing window handle.
+            if (frame.abstract_observation || frame.abstract_isolated_queue_seed_checked ||
+                !state.mutexes.empty() || !state.held_mutexes.empty() || !state.pending_mutex_acquires.empty() ||
+                !state.pending_relinquish.empty() || !state.global_cleanup.empty() || !state.abstract_fields.empty() ||
+                !state.abstract_distinct.empty() || !state.borrowed_native_regions.empty() ||
+                std::any_of(state.native_scalar_resources.begin(),state.native_scalar_resources.end(),[](const auto& entry){return entry.second.live;}) ||
+                std::any_of(state.symbols.begin(),state.symbols.end(),[](const auto& entry){return bool(entry.second.function);}) ||
+                std::any_of(program.functions.begin(),program.functions.end(),[](const auto& fn) {
+                    return !fn.external && fn.exported && (fn.native_extern || !fn.function_abi.empty());
+                }))
+                fail(span,"native queue seed requires closed source with no possible escaped Cinnabar callback or native interference domain");
+            for (const auto& [slot,id]:state.global_slots) if (slot<program.named_storage.size()) {
+                const auto& named=program.named_storage[slot];
+                if (named.external || !named.native_symbol.empty() || !named.import_library.empty())
+                    fail(span,"native queue seed cannot assume externally named storage is inaccessible to foreign code");
+            }
+            for (const auto& [id,region]:state.regions) if (region.alive!=Liveness::Dead) {
+                if ((region.native_exposed && !region.read_only) || region.native_opaque || region.native_module_lease ||
+                    region.borrowed_value || region.terminated_string)
+                    fail(span,"native queue seed requires no previously exposed mutable Cinnabar storage or retained native graph");
+            }
+        } else if (!frame.abstract_isolated_queue_seed_checked || frame.abstract_isolated_queue_seed_observed ||
+            !frame.abstract_observation || args[1].symbol!=frame.abstract_observation->symbol || args[1].type!=frame.abstract_observation->type)
+            fail(span,"isolated native queue seed requires its pre-observation checked output and actual native response");
+        auto type=args[0].type;type.remove_pointers();type.reference_access=0;
+        const auto* cls=program.find(type.class_type);const auto pointer_size=program.target_layout.pointer_size;
+        const std::string_view fields[]={"hwnd","message","wParam","lParam","time","pt","lPrivate"};
+        const u64 offsets64[]={0,8,16,24,32,36,44}, offsets32[]={0,4,8,12,16,20,28};
+        if (!cls || !record(type) || cls->fields.size()!=7 || (pointer_size!=4 && pointer_size!=8) ||
+            native_size(type)!=(pointer_size==8?48:32) || native_alignment(type)!=static_cast<i64>(pointer_size) ||
+            cls->id.index()>=layouts.size() || !layouts[cls->id.index()] || layouts[cls->id.index()]->field_offsets.size()!=7)
+            fail(span,"isolated native queue seed requires the exact complete MSG ABI layout");
+        for (usize i=0;i<7;++i) {
+            const auto& field=cls->fields[i];
+            if (identifiers.find(field.name)!=fields[i] || field.base || field.type.reference_access ||
+                layouts[cls->id.index()]->field_offsets[i]!=(pointer_size==8?offsets64[i]:offsets32[i]))
+                fail(span,"isolated native queue seed requires exact MSG member identities");
+            if (i==0) {
+                const auto* handle=program.find(field.type.class_type);
+                if (field.type.pointer_depth!=1 || field.type.mutable_pointee() || !handle || !handle->incomplete)
+                    fail(span,"MSG HWND output must be an opaque native handle representation");
+            } else if (i==5) {
+                const auto* point=program.find(field.type.class_type);
+                if (!point || !record(field.type) || point->fields.size()!=2 || native_size(field.type)!=8 ||
+                    builtin(point->fields[0].type)!=K::kw_i32 || builtin(point->fields[1].type)!=K::kw_i32 ||
+                    point->fields[0].type.pointer_depth || point->fields[1].type.pointer_depth ||
+                    point->fields[0].type.reference_access || point->fields[1].type.reference_access ||
+                    identifiers.find(point->fields[0].name)!="x" || identifiers.find(point->fields[1].name)!="y" ||
+                    native_alignment(field.type)!=4 || point->id.index()>=layouts.size() || !layouts[point->id.index()] ||
+                    layouts[point->id.index()]->field_offsets.size()!=2 || layouts[point->id.index()]->field_offsets[0]!=0 ||
+                    layouts[point->id.index()]->field_offsets[1]!=4)
+                    fail(span,"MSG coordinates require the exact native POINT scalar layout");
+            } else {
+                const auto expected_kind=i==2?K::kw_usize:i==3?K::kw_ptrdiff:K::kw_u32;
+                if (field.type.pointer_depth || builtin(field.type)!=expected_kind)
+                    fail(span,"isolated native queue seed requires exact MSG scalar representations");
+            }
+        }
+        access(state,args[0],type,true,span);
+        const auto storage=resolve_designation(state,args[0],type);
+        if (storage.address.kind!=AddressKind::Region || storage.address.offset_symbol || storage.address.sum_member ||
+            !storage.address.offset.exact() || storage.address.offset.low!=0)
+            fail(span,"isolated native queue seed requires exact writable complete MSG storage");
+        const auto& root=state.regions.at(storage.address.region);
+        if (root.kind!=RegionKind::Stack || root.parent || root.backing || !same_object_type(root.object_type,type))
+            fail(span,"isolated native queue seed requires an actual live local MSG object");
+        const auto walk=[&](auto&& self,const Value& target,Type member)->void {
+            if (!scalar(member)) {
+                const auto* definition=program.find(member.class_type);
+                for (usize i=0;i<definition->fields.size();++i)
+                    self(self,field_address(state,target,member,i,span),definition->fields[i].type);
+                return;
+            }
+            access(state,target,member,true,span);
+            if (reading) {
+                // The caller discards MSG. Native output may contain
+                // arbitrary handle bits: forget every value and init fact,
+                // but preserve existing live writable typed field identities.
+                auto& region=state.regions.at(target.address.region);
+                region.cells.clear();region.symbolic_cells.clear();region.initialized_all=false;
+                region.initialized_ranges.clear();region.literal_first_nul.reset();
+            }
+        };
+        walk(walk,storage,type);
+        if (reading) {
+            frame.abstract_isolated_queue_seed_observed=true;
+            state.effects.push_back("observe isolated pre-registration queue seed with discarded MSG representation");
+        } else frame.abstract_isolated_queue_seed_checked=true;
+        return single_outcome({std::move(state),{}});
+    }
     if (operation==IN::AbstractRequireWindowClassRegistration) {
         if (frame.abstract_observation || frame.abstract_window_registration || args.size()!=1 ||
             frame.abstract_native_arguments.size()!=1 || !original(0,args[0]) || !state.native_window_classes.empty())

@@ -82,7 +82,27 @@ extern "C" abstract fn invalid_registration() -> u32 {
 }
 fn main(i32 argc, char** argv) -> i32 { discard invalid_registration(); return 0; }
 '''
+queue_seed = r'''include <windows>;
+import <windows>;
+fn main(i32 argc, char** argv) -> i32 {
+    win32::MSG message;
+    discard win32::PeekMessageW(&message, nullptr, (win32::UINT)0, (win32::UINT)0, 0);
+    return 0;
+}
+'''
+formed_callback = queue_seed.replace('fn main(', '''extern "system" fn procedure(win32::HWND window, win32::WindowMessage message,
+    win32::WPARAM w_param, win32::LPARAM l_param) -> win32::LRESULT { return 0; }
+fn main(''').replace('    win32::MSG message;', '    win32::WNDPROC address = &procedure;\n    win32::MSG message;').replace('return 0;', 'discard address; return 0;')
+exposed_output = queue_seed.replace('    win32::MSG message;',
+    '    win32::desktop_rect bounds; discard win32::GetClientRect(nullptr, &bounds);\n    win32::MSG message;')
 cases = [
+    ('isolated-queue-seed-before-registration', queue_seed, None),
+    ('isolated-queue-seed-forgets-output', queue_seed.replace('return 0;', 'return (i32)message.time;'), 'CAT1010'),
+    ('isolated-queue-seed-message-removal-rejected', queue_seed.replace('(win32::UINT)0, 0);', '(win32::UINT)0, 1);'), 'PM_NOREMOVE'),
+    ('isolated-queue-seed-rejects-formed-callback', formed_callback, 'no possible escaped Cinnabar callback'),
+    ('isolated-queue-seed-rejects-exposed-mutable-output', exposed_output, 'no previously exposed mutable Cinnabar storage'),
+    ('registered-pure-thread-id-query', base.replace('BODY', 'discard win32::GetCurrentThreadId(); ' + release), None),
+    ('registered-pure-last-error-query', base.replace('BODY', 'discard win32::GetLastError(); ' + release), None),
     ('old-unprefixed-window-intrinsic-rejected', old_intrinsic, 'unknown compiler intrinsic'),
     ('prefixed-window-intrinsic-remains-proof-only', ordinary_intrinsic, 'abstract proof intrinsic is only valid in an abstract contract'),
     ('prefixed-window-intrinsic-exact-ABI-required', wrong_signature, 'invalid compiler intrinsic signature'),

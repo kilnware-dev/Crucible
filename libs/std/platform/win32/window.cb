@@ -64,6 +64,14 @@ namespace std::desktop {
             return;
         }
 
+        // Force creation of the thread message queue before publishing a
+        // callback address or allowing another thread to post a wake. An
+        // initialization failure may leave only an unused native queue.
+        {
+            win32::MSG message;
+            discard win32::PeekMessageW(&message, nullptr, (win32::UINT)0, (win32::UINT)0, 0);
+        }
+        u32 owner_thread = win32::GetCurrentThreadId();
         win32::HINSTANCE handle = win32::GetModuleHandleW(nullptr);
         if (handle == nullptr) { return module_handle_failed((u32)win32::GetLastError()); }
 
@@ -83,14 +91,10 @@ namespace std::desktop {
             return class_registration_failed(code);
         }
 
-        // Force creation of the thread message queue before another thread
-        // is allowed to post a wake message.
-        win32::MSG message;
-        discard win32::PeekMessageW(&message, nullptr, (win32::UINT)0, (win32::UINT)0, 0);
         instance = handle;
         window_class = registered;
         previous_dpi_context = prior;
-        atomic::store<u32>(@desktop_thread, win32::GetCurrentThreadId(), atomic::order::release);
+        atomic::store<u32>(@desktop_thread, owner_thread, atomic::order::release);
     }
 
     // External event producers and window users must finish before shutdown.

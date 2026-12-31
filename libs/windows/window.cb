@@ -53,6 +53,8 @@ namespace win32 {
         fn __abstract_observe_window_class_registration(ATOM token);
         fn __abstract_require_window_class_use(LPCWSTR identifier, HINSTANCE instance);
         fn __abstract_observe_window_class_release(BOOL status);
+        fn __abstract_require_isolated_window_queue_seed(mut MSG* output);
+        fn __abstract_observe_isolated_window_queue_seed(mut MSG* output, BOOL status);
     }
     // Win32 retains the exact WndProc function address on successful native
     // registration. The ATOM is an opaque class identity, not memory. This
@@ -76,7 +78,16 @@ namespace win32 {
     export extern "system" fn CreateWindowExA(ExtendedWindowStyle exStyle, char* className, char* title, WindowStyle style, i32 x, i32 y, i32 width, i32 height, HWND parent, HMENU menu, HINSTANCE instance, mut void* parameter) -> HWND;
     export extern "system" fn PeekMessageA(mut MSG* message, HWND window, UINT minimum, UINT maximum, u32 remove) -> BOOL;
     export extern "system" fn DispatchMessageA(MSG* message) -> discard LRESULT;
-    export extern "system" fn PeekMessageW(mut MSG* message, HWND window, UINT minimum, UINT maximum, u32 remove) -> BOOL;
+    // Initial PM_NOREMOVE queue creation in a closed source context before
+    // any callback is registered or mutable Cinnabar storage can be reached
+    // by native code. PeekMessageW may run foreign hooks: only this isolated
+    // queue seed is modeled, and its MSG representation is not read back.
+    export extern "system" abstract fn PeekMessageW(mut MSG* message, HWND window, UINT minimum, UINT maximum, u32 remove) -> BOOL {
+        __abstract_require_isolated_window_queue_seed(message);
+        BOOL status = PeekMessageW(message, window, minimum, maximum, remove);
+        __abstract_observe_isolated_window_queue_seed(message, status);
+        return status;
+    }
     // A window can be destroyed or its handle reused after this query.
     // The result is only the actual scalar observation; no persistent
     // handle lifetime fact is established.

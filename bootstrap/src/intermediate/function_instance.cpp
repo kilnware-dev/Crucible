@@ -345,7 +345,12 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
                 }
             } else if (core::abstract_window_class_intrinsic(operation)) {
                 valid = result==builtin_type(K::kw_void) && !declaration.c_variadic && declaration.failure_types.empty();
-                if (operation==I::AbstractRequireWindowClassRegistration) {
+                if (operation==I::AbstractRequireIsolatedWindowQueueSeed || operation==I::AbstractObserveIsolatedWindowQueueSeed) {
+                    const bool observe=operation==I::AbstractObserveIsolatedWindowQueueSeed;
+                    valid &= parameters.size()==(observe?2:1) && parameters[0].type.pointer_depth==1 &&
+                        !parameters[0].type.reference_access && parameters[0].type.mutable_pointee() &&
+                        (!observe || (!parameters[1].type.pointer_depth && !parameters[1].type.reference_access && builtin_kind(parameters[1].type)==K::kw_i32));
+                } else if (operation==I::AbstractRequireWindowClassRegistration) {
                     valid &= parameters.size()==1 && parameters[0].type.pointer_depth==1 && !parameters[0].type.reference_access &&
                         !parameters[0].type.mutable_pointee();
                 } else if (operation==I::AbstractRequireWindowClassUse) {
