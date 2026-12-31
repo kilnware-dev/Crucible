@@ -78,6 +78,18 @@ with tempfile.TemporaryDirectory() as directory:
     write("retained-stale.cb", prefix + b"fn main(i32 argc, char** argv) -> i32 { " + stale + b" }")
     retained = subprocess.run([executable, "--check", "retained-stale.cb"], cwd=root, capture_output=True, timeout=30)
     assert retained.returncode == 1 and b"invalid abstract memory transition" in retained.stderr, retained
+    wrappers = b"fn acquire(usize size) -> mut void* { return malloc(size); } fn release(mut void* ptr) { free(ptr); } "
+    wrapped_pairs = b"".join(f"mut void* ptr{index} = acquire(1); release(ptr{index}); ".encode() for index in range(1000))
+    write("many-wrapped-memory-effects.cb", prefix + wrappers + b"fn main(i32 argc, char** argv) -> i32 { " + wrapped_pairs + b"return 42; }")
+    run("--check", "many-wrapped-memory-effects.cb")
+    for body, expected in (
+        (b"mut void* ptr; ptr = acquire(1); release(ptr); return 42;", 0),
+        (b"mut void* ptr = acquire(1); release(ptr); release(ptr); return 42;", 1),
+        (b"mut void* ptr = acquire(1); return 42;", 1),
+    ):
+        write("wrapped-memory.cb", prefix + wrappers + b"fn main(i32 argc, char** argv) -> i32 { " + body + b" }")
+        outcome = subprocess.run([executable, "--check", "wrapped-memory.cb"], cwd=root, capture_output=True, timeout=30)
+        assert outcome.returncode == expected, (body, outcome)
     renamed = memory_source.replace(b"malloc", b"acquire_backing").replace(b"free", b"release_backing")
     write("renamed-memory.cb", renamed)
     run("--check", "renamed-memory.cb")

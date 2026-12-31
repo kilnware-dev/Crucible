@@ -499,6 +499,12 @@ fn composed_caller_contracts() -> void ! assert_failure {
 }
 
 #[ "test" ]
+fn ordinary_contract_callers() -> void ! assert_failure {
+    exec assert(accepted("extern \"C\" abstract fn abs(i32 value) -> i32 { if (value < 0) { raise \"negative argument\"; } return abs(value); } fn wrap(i32 value) -> i32 { return abs(value); } fn main(i32 argc, char** argv) -> i32 { if (argc < 0) { return 0; } return wrap(argc); }"));
+    exec assert(rejected("extern \"C\" abstract fn abs(i32 value) -> i32 { if (value < 0) { raise \"negative argument\"; } return abs(value); } fn passthrough(i32 value) -> i32 { if (value < 0) { return value; } return value; } fn main(i32 argc, char** argv) -> i32 { i32 result = passthrough(argc); return abs(result); }", frontend::semantic_error_kind::invalid_contract_context));
+}
+
+#[ "test" ]
 fn reusable_contract_predicates() -> void ! assert_failure {
     exec assert(accepted("fn positive(i32 value) -> bool { return value > 0; } fn admissible(i32 value) -> bool { return positive(value) && value < 100; } extern \"C\" abstract fn abs(i32 value) -> i32 { if (!admissible(value)) { raise \"not admissible\"; } return abs(value); } fn main(i32 argc, char** argv) -> i32 { if (!admissible(argc)) { return 0; } return abs(argc); }"));
     exec assert(accepted("fn admissible(i32 value) -> bool { return value == 1 || value == 3; } extern \"C\" abstract fn abs(i32 value) -> i32 { if (!admissible(value)) { raise \"not admissible\"; } return abs(value); } fn main(i32 argc, char** argv) -> i32 { bool allowed = admissible(argc); if (!allowed) { return 0; } return abs(argc); }"));
