@@ -5317,6 +5317,58 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
         if (acyclic!=members.size()) return nullptr;
         memo->second=std::vector<usize>(members.begin(),members.end());return &*memo->second;
     };
+    // Visit limits apply to an activation, not to the total number of
+    // times a closed inner loop is called by its enclosing loop.  Only a
+    // single-entry, single-exit loop with acyclic body can retire its
+    // counters after the ordinary checker observes the actual false guard.
+    // No State, step/path budget, or enclosing loop counter is reset.
+    std::map<usize,std::optional<std::vector<usize>>> closed_loop_bodies;
+    const auto closed_loop_body=[&](usize header)->const std::vector<usize>* {
+        auto [memo,inserted]=closed_loop_bodies.try_emplace(header);
+        if (!inserted) return memo->second?&*memo->second:nullptr;
+        const auto count=fn.blocks.size();
+        const auto valid=[&](auto id){return id && id.index()<count;};
+        const auto& head=fn.blocks.at(header).terminator;
+        if (head.kind!=Term::Kind::ConditionalBranch || !valid(head.target) || !valid(head.alternate_target)) return nullptr;
+        const auto first=head.target.index(),outside=head.alternate_target.index();
+        if (first==header || outside==header || first==outside) return nullptr;
+        std::vector<std::vector<usize>> forward(count),reverse(count);
+        for (usize index=0;index<count;++index) {
+            const auto& term=fn.blocks[index].terminator;
+            const auto link=[&](auto target) {
+                if (!valid(target)) return false;
+                forward[index].push_back(target.index());reverse[target.index()].push_back(index);
+                return true;
+            };
+            if ((term.kind==Term::Kind::Branch || term.kind==Term::Kind::ConditionalBranch) && !link(term.target)) return nullptr;
+            if (term.kind==Term::Kind::ConditionalBranch && !link(term.alternate_target)) return nullptr;
+        }
+        std::set<usize> members{first};std::vector<usize> work{first};
+        while (!work.empty()) {
+            const auto next=work.back();work.pop_back();
+            // Every body path must return to the header. The false edge
+            // is the only exit (and must not be a body member).
+            if (next==outside || forward[next].empty()) return nullptr;
+            for (auto successor:forward[next]) if (successor!=header && members.insert(successor).second) work.push_back(successor);
+        }
+        std::map<usize,usize> indegree;
+        for (auto node:members) {
+            usize degree=0;
+            for (auto pred:reverse[node]) {
+                if (pred==header) continue;
+                if (!members.contains(pred)) return nullptr;
+                ++degree;
+            }
+            indegree.emplace(node,degree);if (!degree) work.push_back(node);
+        }
+        usize acyclic=0;
+        while (!work.empty()) {
+            const auto node=work.back();work.pop_back();++acyclic;
+            for (auto successor:forward[node]) if (members.contains(successor) && !--indegree.at(successor)) work.push_back(successor);
+        }
+        if (acyclic!=members.size()) return nullptr;
+        memo->second=std::vector<usize>(members.begin(),members.end());return &*memo->second;
+    };
     const auto exact_rank_context=[&](const State& path) {
         return !path.infer_requirements && !fn.abstract_contract && !receiver_trace && !retry_trace &&
             !scalar_partition_probe_depth && !optional_source_inference;
@@ -6648,6 +6700,16 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
             if (const auto known=state.interval(condition); known.exact()) {
                 if (fn.abstract_contract && condition.abstract_origin.file)
                     frame.abstract_branch_origins.push_back(condition.abstract_origin);
+                if (!known.low && visits>=2 && exact_rank_context(state)) {
+                    if (const auto* body=closed_loop_body(header)) {
+                        // This false edge is an actual checked exit, not a
+                        // speculative induction outcome. The next true
+                        // entry must execute every source instruction anew.
+                        frame.visits.erase(header);
+                        frame.exact_loop_rank.erase(header);
+                        for (auto node:*body) frame.visits.erase(node);
+                    }
+                }
                 block_id=known.low!=0 ? term.target : term.alternate_target;
                 begin=0;
                 break;

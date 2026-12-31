@@ -23,3 +23,21 @@ source = "unknown_rank_not_approved.cb"
 basis = "implementation"
 state-proofs = true
 reject = { code = "CAT1010", message = "null has no such proof", line = 7 }
+
+[nested_closed_activations]
+source = "nested_closed_activations.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[nested_late_invalid]
+source = "nested_late_invalid.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "null", line = 5 }
+
+[nested_no_exit]
+source = "nested_no_exit.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "loop did not converge" }
