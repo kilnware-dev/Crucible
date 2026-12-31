@@ -94,6 +94,22 @@ std::optional<bool> Engine::compare(const State& state, K op, const Value& a, co
             b.address.offset.exact() && b.address.offset.low==0 &&
             !a.function && !b.function)
             return op==K::punc_equalequal;
+        // Independently formed integer-to-pointer constants may denote the
+        // same native token (for example Win32 MAKEINTRESOURCE ordinals).
+        // Exact bits describe only the value's representation. Their use is
+        // restricted to base-less opaque addresses: never grant backing,
+        // construct an object, or infer equality against a region identity.
+        const auto opaque_bits = [&](const Value& value, AddressKind representation) {
+            const auto& address=value.address;
+            return value.type.pointer_depth && !value.type.reference_access &&
+                value.integer_bits && representation==AddressKind::Unknown &&
+                address.kind==AddressKind::Unknown && !address.region &&
+                !address.offset_symbol && !address.sum_member && !address.scalar_lifetime &&
+                !address.prefix_origin && address.offset.exact() && address.offset.low==0 &&
+                !value.function;
+        };
+        if (a.type==b.type && opaque_bits(a,x) && opaque_bits(b,y))
+            return op==K::punc_equalequal ? a.integer_bits==b.integer_bits : a.integer_bits!=b.integer_bits;
         // A retained concrete code address cannot be null. Distinct function
         // identities need not have distinct physical addresses (native/linker
         // aliases), so only equality of the same identity is exact.
@@ -876,6 +892,15 @@ Value Engine::convert(State& state, const I& ins, const Value& source) {
             const auto native=bits->zextOrTrunc(program.target_layout.pointer_size*8);
             if (native.isZero()) out.address.kind=AddressKind::Null;
             else if (native.isAllOnes()) out.address.kind=AddressKind::Sentinel;
+            else if (native.getBitWidth()<=128) {
+                // Keep the exact native representation on a provenance-less
+                // pointer. Do not populate a scalar interval: these are bits
+                // for opaque pointer equality, not a numeric or memory bound.
+                std::array<u64,2> representation{};
+                for (unsigned index=0;index<native.getNumWords();++index)
+                    representation[index]=native.getRawData()[index];
+                out.integer_bits=representation;
+            }
         }
     } else if (source.type.pointer_depth && target_kind==K::kw_usize) {
         const auto width=program.target_layout.pointer_size*8;
