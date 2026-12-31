@@ -43,12 +43,12 @@ export namespace win32 {
         "family": "native_handle",
         "entry": "entry",
         "context": "context",
+        "output": "thread_id",
         "failure": nullptr,
         "arguments": {
             "attributes": nullptr,
             "stack_size": 0,
-            "flags": 0,
-            "thread_id": nullptr
+            "flags": 0
         }
     }]
     extern "system" fn CreateThread(mut void* attributes, usize stack_size, (extern "system" fn(mut void*) -> u32)* entry, mut void* context, u32 flags, mut u32* thread_id) -> HANDLE;
