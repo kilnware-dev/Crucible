@@ -80,7 +80,7 @@ class Engine {
     // non-escaping and forwarded; actual external reads/writes are replayed
     // against the caller's current state with the same domain operations.
     struct LinearAction { const I* instruction{}; intermediate::Value::ID forwarded; };
-    struct LinearSummary { std::vector<LinearAction> actions; usize elided{}; };
+    struct LinearSummary { std::vector<LinearAction> actions; usize elided{}; bool writes_external{}; };
     std::map<usize,std::optional<LinearSummary>> linear_summaries;
     usize linear_summary_builds{}, linear_summary_uses{}, linear_summary_elided{};
 
@@ -166,6 +166,7 @@ private:
     Value offset(State&, const I&, const Value&, const Value&);
     std::optional<bool> compare(const State&, K, const Value&, const Value&) const;
     bool covered(const State&, const Region&, const Address&, i64 width) const;
+    std::optional<Id> inferred_loop_read_bound(const State&,const Region&,const Address&,i64 width) const;
     bool initialized_range(const State&,const Region&,const Address&,i64 width) const;
     void lifetime_transition(State&, Frame&, const Function::LifetimeTransition&);
     std::vector<Outcome> opaque_call(const Function&, State, const std::vector<Value>&, Id caller_frame, SourceSpan);

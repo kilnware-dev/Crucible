@@ -4,13 +4,25 @@ namespace intermediate::proof {
 
 bool Engine::covered(const State& state, const Region& region, const Address& address, i64 width) const {
     if (address.offset_symbol && width == 1 && region.extent_symbol && address.offset.low_known && address.offset.low>=0) {
-        if (state.strict_less.contains({address.offset_symbol,region.extent_symbol})) return true;
-        for (const auto& [index,bound]:state.strict_less) if (index==address.offset_symbol &&
-            (state.less_equal.contains({bound,region.extent_symbol}) || state.strict_less.contains({bound,region.extent_symbol}))) return true;
+        if (state.proves_order(address.offset_symbol,region.extent_symbol,true)) return true;
     }
     const auto end = add(address.offset.high,width);
     return address.offset.bounded() && address.offset.low >= 0 && end &&
         state.extent(region).low_known && *end <= state.extent(region).low;
+}
+
+std::optional<Id> Engine::inferred_loop_read_bound(const State& state,const Region& region,const Address& address,i64 width) const {
+    if (width!=1 || !address.offset_symbol || !address.offset.low_known || address.offset.low<0 ||
+        region.kind!=RegionKind::Parameter || !region.parameter || region.parent || region.declared_bytes ||
+        region.alive==Liveness::Dead || region.nullness==Nullness::Null || region.discarded_range || !region.readable)
+        return {};
+    for (auto killed:region.possible_releases) if (!state.disjoint.contains(pair(address.region,killed))) return {};
+    for (auto bound:state.loop_read_bounds) {
+        if (state.proves_order(address.offset_symbol,bound,true)) return bound;
+        if (const auto found=state.intervals.find(bound);found!=state.intervals.end() &&
+            address.offset.high_known && found->second.low_known && address.offset.high<found->second.low) return bound;
+    }
+    return {};
 }
 
 bool Engine::initialized_range(const State& state,const Region& region,const Address& address,i64 width) const {
@@ -20,7 +32,7 @@ bool Engine::initialized_range(const State& state,const Region& region,const Add
         if (range.count_symbol) if (auto at=state.intervals.find(range.count_symbol);at!=state.intervals.end()) count=at->second;
         if (!address.offset.low_known || address.offset.low<range.offset) continue;
         if (range.offset==0 && width==1 && address.offset_symbol && range.count_symbol &&
-            state.strict_less.contains({address.offset_symbol,range.count_symbol})) return true;
+            state.proves_order(address.offset_symbol,range.count_symbol,true)) return true;
         const auto end=count.low_known?add(range.offset,count.low):std::optional<i64>{};
         const auto accessed=address.offset.high_known?add(address.offset.high,width):std::optional<i64>{};
         if (end && accessed && *accessed<=*end) return true;

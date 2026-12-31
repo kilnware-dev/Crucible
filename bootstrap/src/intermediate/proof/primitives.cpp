@@ -834,8 +834,7 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
                     !(region.declared_bytes || region.kind==RegionKind::Resource || byte_type(type)))
                     fail(span,"symbolic byte-range operation requires byte storage without overlapping typed objects");
                 const bool relational=address.offset.low==0 && count_value.symbol && region.extent_symbol &&
-                    (count_value.symbol==region.extent_symbol || state.strict_less.contains({count_value.symbol,region.extent_symbol}) ||
-                     state.less_equal.contains({count_value.symbol,region.extent_symbol}));
+                    state.proves_order(count_value.symbol,region.extent_symbol,false);
                 const auto end=count.high_known?add(address.offset.low,count.high):std::optional<i64>{};
                 if (relational || (end && extent.low_known && *end<=extent.low)) return;
                 // Derive an actual caller precondition when a symbolic root
