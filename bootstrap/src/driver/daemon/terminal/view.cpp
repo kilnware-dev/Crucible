@@ -520,10 +520,13 @@ struct TerminalView::Impl {
                 case K::escape: case K::workspace: choose(Mode::workspace); break;
                 case K::help: choose(Mode::help, Focus::help); break;
                 case K::log: choose(mode, mode == Mode::help ? Focus::help : Focus::log); break;
-                case K::tab: case K::cycle_view:
-                    if (split_view && focus != Focus::help) {
+                case K::tab:
+                    if (split_view && focus != Focus::help)
                         choose(Mode::workspace,focus == Focus::log ? Focus::diagnostics : Focus::log);
-                    }
+                    break;
+                case K::cycle_view:
+                    if (mode == Mode::help) choose(Mode::workspace);
+                    else choose(Mode::help,Focus::help);
                     break;
                 case K::copy: case K::interrupt: copy_selection(); break;
                 case K::left: case K::right: case K::word_left: case K::word_right:
