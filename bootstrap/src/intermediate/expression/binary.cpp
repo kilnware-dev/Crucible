@@ -304,6 +304,30 @@ core::Result<Value::ID> ast_lowerer::lower_binary_expression(FunctionBuild& buil
                 return lower_member_call(build, call, expression.span, {}, {}, {}, false, *lvalue, true);
             }
         }
+        // The compiler-owned local binding's stable address is distinct
+        // from the actual old designation captured for this assignment.
+        // Evaluate the snapshot before the RHS, so nested replacement or
+        // relocation cannot silently renew an already evaluated alias.
+        Value::ID lexical_replacement_owner{};
+        if (program.state_proofs && binary.left.kind==context.expressions.kind<frontend::ast::expr::Reference>() &&
+            !lvalue->type.pointer_depth && builtin_kind(lvalue->type)==frontend::Token::Kind::none) {
+            const auto name=context.expressions.get<frontend::ast::expr::Reference>(binary.left).name;
+            const auto* binding=lookup_local(build.scopes,build.lookup_scope_floor,name,LocalLookupMode::addressable);
+            const auto* definition=program.find(lvalue->type.class_type);
+            if (binding && binding->address==lvalue->address && !binding->borrowed && !binding->parameter && !binding->readonly &&
+                !binding->relocated && !binding->owns_failure_storage && !binding->temporary_union_owner && binding->destruction_flag &&
+                definition && !definition->result_type && !definition->untagged_union && !definition->array_element.class_type && definition->virtual_slots.empty()) {
+                usize owners=0,allocations=0;
+                for (const auto& scope:build.scopes) for (const auto& candidate:scope)
+                    if (candidate.address==binding->address) ++owners;
+                for (const auto& block:build.function.blocks) for (const auto& ins:block.instructions)
+                    if (ins.result==binding->address && ins.kind==Function::Instruction::Kind::Allocate && !ins.boolean && ins.operand_type==binding->type) ++allocations;
+                if (owners==1 && allocations==1) {
+                    const auto snapshot=snapshot_owned_local_address(build,binding->address,expression.span);
+                    if (snapshot!=binding->address) {lexical_replacement_owner=binding->address;lvalue->address=snapshot;}
+                }
+            }
+        }
         auto value = lower_union_initializer(build, binary.right, lvalue->type);
         if (!value) {
             return std::unexpected(value.error());
@@ -320,7 +344,7 @@ core::Result<Value::ID> ast_lowerer::lower_binary_expression(FunctionBuild& buil
         if (object) {
             for (const auto& scope : build.scopes) {
                 for (const auto& binding : scope) {
-                    if (binding.address == lvalue->address && binding.relocated)
+                    if (binding.address == (lexical_replacement_owner?lexical_replacement_owner:lvalue->address) && binding.relocated)
                         return std::unexpected(core::Error {core::ErrorCode::SemanticError, expression.span,
                             "assignment source evaluation relocated the destination"});
                 }
@@ -348,7 +372,11 @@ core::Result<Value::ID> ast_lowerer::lower_binary_expression(FunctionBuild& buil
             const auto destroy_for_assignment=[&]()->core::Result<void> {
                 auto destroyed=destroy_object(build,lvalue->type,lvalue->address,expression.span);
                 if (!destroyed) return destroyed;
-                if (member_replacement) {
+                if (lexical_replacement_owner) {
+                    const auto point=build.function.blocks.at(build.current_block.index()).instructions.size();
+                    build.function.lifetime_ends.push_back({build.current_block,point,lexical_replacement_owner,expression.span,
+                        Function::LifetimeEnd::Kind::ReplaceLocal,0,lvalue->address});
+                } else if (member_replacement) {
                     const auto point=build.function.blocks.at(build.current_block.index()).instructions.size();
                     build.function.lifetime_ends.push_back({build.current_block,point,lvalue->address,expression.span,
                         Function::LifetimeEnd::Kind::ReplaceMember});

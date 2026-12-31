@@ -52,6 +52,14 @@ cases=[
     ('old-child-member-alias',entry('Holder h; i32* old=&h.member.n; Value parsed=Value(7); h.member=$parsed; return *old;'),'invalidated lifetime'),
     ('old-alias-after-second-replacement',entry(base+'Value* old=&h.member; Value again=Value(9); h.member=$again; return old->n;'),'invalidated lifetime'),
     ('actual-destructor-responsibility',custom,None),
+    ('fresh-direct-local',entry('Value local=Value(1); Value parsed=Value(7); local=$parsed; if(local.n!=7) { mut i32* bad=nullptr; *bad=1; } return 0;'),None),
+    ('repeated-local-replacement',entry('Value local=Value(1); Value first=Value(7); local=$first; Value second=Value(9); local=$second; if(local.n!=9) { mut i32* bad=nullptr; *bad=1; } return 0;'),None),
+    ('local-replacement-conditional',entry('Value local=Value(1); if(argc>1) { Value parsed=Value(7); local=$parsed; if(local.n!=7) { mut i32* bad=nullptr; *bad=1; } } else { if(local.n!=1) { mut i32* bad=nullptr; *bad=1; } } return 0;'),None),
+    ('old-complete-local-pointer',entry('Value local=Value(1); Value* old=&local; Value parsed=Value(7); local=$parsed; return old->n;'),'invalidated lifetime'),
+    ('old-local-child-pointer',entry('Value local=Value(1); i32* old=&local.n; Value parsed=Value(7); local=$parsed; return *old;'),'invalidated lifetime'),
+    ('old-complete-local-reference',entry('Value local=Value(1); Value& old=local; Value parsed=Value(7); local=$parsed; return old.n;'),'invalidated lifetime'),
+    ('local-replacement-owner-bits-escape',entry('Value local=Value(1); discard (usize)&local; Value parsed=Value(7); local=$parsed; return local.n;'),'actual live writable lexical owning slot'),
+    ('local-scope-retirement',entry('Value* old=nullptr; { Value local=Value(1); Value parsed=Value(7); local=$parsed; old=&local; } return old->n;'),'invalidated lifetime'),
 ]
 for name,source,diagnostic in cases:
     with tempfile.TemporaryDirectory(prefix='member-replacement-'+name) as tmp:

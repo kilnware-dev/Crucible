@@ -133,6 +133,7 @@ struct Region {
     Id occupant{}; // latest replacement lifetime in this original storage
     bool storage_ended{};
     bool placement_object{};
+    bool lexical_replacement_storage{}; // ordinary owning local generation in its original physical slot
     Id parent{}; // semantic field subregion; never an inferred byte layout
     std::map<usize,Id> fields;
     Interval extent{0, std::numeric_limits<i64>::max(), true, false};

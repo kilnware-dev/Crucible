@@ -500,6 +500,7 @@ private:
     core::Result<Value::ID> virtual_slot_address(FunctionBuild& build, Type type, Value::ID object, const std::vector<usize>& path, SourceSpan span);
     std::optional<std::vector<usize>> public_base_path(Class::ID source, Class::ID target) const;
     core::Result<Value::ID> qualify_reference(FunctionBuild& build, Value::ID value, Type target, SourceSpan span);
+    Value::ID snapshot_owned_local_address(FunctionBuild& build, Value::ID address, SourceSpan span);
     core::Result<Type> resolve_type(frontend::ast::Type::ID type, TypeSubstitution substitution, SourceSpan use_span);
     core::Result<std::vector<frontend::ast::Expression::ID>> expand_arguments(FunctionBuild& build,
         const std::vector<frontend::ast::Expression::ID>& arguments);

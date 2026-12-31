@@ -5228,7 +5228,7 @@ std::optional<Engine::Json> Engine::preservation_region(const State& state, cons
         region.all_ones_address.has_value()?(*region.all_ones_address?2:1):0,
         region.native_synchronous,region.native_inheritable,region.native_thread_dpi_context,region.native_entry_argv_count,region.native_entry_string_source,region.native_entry_argv_invalidated,
         region.owner_frame,region.storage_frame,region.backing,region.backing_offset,region.occupant,
-        region.storage_ended,region.placement_object,region.parent,region.sum_generation,
+        region.storage_ended,region.placement_object,region.lexical_replacement_storage,region.parent,region.sum_generation,
         region.object_type.class_type ? region.object_type.class_type.index()+1 : 0,
         region.object_type.pointer_depth,region.object_type.reference_access,region.object_type.mutable_pointers,
         region.family,region.read_only,region.readable,region.native_module_lease,region.native_exposed,
@@ -5792,7 +5792,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 if (receiver_trace && event.kind!=End::Scope && event.kind!=End::ConditionalScope)
                     fail(event.span,"receiver induction cannot change existing object lifetimes");
                 const auto span=event.span.file?event.span:fn.span;
-                if (!event.address || event.kind==End::Unsupported || (event.relocation_destination && event.kind!=End::SumPayloadEnd)) fail(span,
+                if (!event.address || event.kind==End::Unsupported || (event.relocation_destination && event.kind!=End::SumPayloadEnd && event.kind!=End::ReplaceLocal)) fail(span,
                     "physical relocation, explicit destruction or placement construction needs an object-lifetime transition proof");
                 if (event.kind==End::ConditionalScope) {
                     // This endpoint belongs to compiler-materialized trivial
@@ -6027,6 +6027,71 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     end_stack(state,member.address.region,span);
                     continue;
                 }
+                if (event.kind==End::ReplaceLocal) {
+                    // Only a compiler-owned lexical Allocate SSA can be
+                    // rebound. The assignment's separately captured old
+                    // designation must still name this exact live lifetime.
+                    // No pointer/reference value or caller-owned root may
+                    // renew itself by reaching the same numerical address.
+                    if (!event.relocation_destination || event.relocation_destination==event.address || region.parent || region.placement_object ||
+                        region.kind!=RegionKind::Stack || region.owner_frame!=frame.id || region.storage_frame!=frame.id ||
+                        region.alive!=Liveness::Live || region.nullness!=Nullness::NonNull || region.read_only || region.failure_storage ||
+                        region.storage_ended || region.discarded_range || region.foreign_consumed || region.native_exposed || region.native_global_publication_blocked ||
+                        region.declared_bytes || region.has_objects() || state.pending_relinquish.contains(id) || !region.possible_releases.empty() ||
+                        !generated_sum_payload_record(region.object_type))
+                        fail(span,"built-in local replacement requires its actual live writable lexical owning slot");
+                    usize owners=0,snapshots=0;
+                    for (const auto& candidate:fn.blocks) for (const auto& instruction:candidate.instructions) {
+                        if (instruction.result==event.address && instruction.kind==I::Kind::Allocate && !instruction.boolean &&
+                            instruction.operand_type==region.object_type) ++owners;
+                        if (instruction.result==event.relocation_destination && instruction.kind==I::Kind::Conversion &&
+                            instruction.arguments.size()==1 && instruction.arguments[0]==event.address && instruction.type==instruction.operand_type)
+                            ++snapshots;
+                    }
+                    const auto captured=lookup(frame,event.relocation_destination);
+                    if (owners!=1 || snapshots!=1 || captured.type!=address.type || captured.address.kind!=AddressKind::Region ||
+                        captured.address.region!=id || captured.address.sum_member || captured.address.offset_symbol ||
+                        !captured.address.offset.exact() || captured.address.offset.low!=0)
+                        fail(span,"local replacement requires its unique compiler-owned allocation and actual prior assignment designation");
+                    const auto* cls=program.find(region.object_type.class_type);
+                    const auto width=size(region.object_type),alignment=native_alignment(region.object_type);
+                    if (!cls || !width || !alignment || !region.extent.exact() || region.extent.low!=*width ||
+                        !region.alignment || region.alignment!=alignment || region.fields.size()!=cls->fields.size())
+                        fail(span,"local replacement requires its complete checked layout and actual destroyed fields");
+                    for (usize slot=0;slot<cls->fields.size();++slot) {
+                        const auto found=region.fields.find(slot);
+                        if (found==region.fields.end()) fail(span,"local replacement lacks an actual destroyed field");
+                        const auto& child=state.regions.at(found->second);
+                        if (child.parent!=id || child.alive!=Liveness::Dead || !same_object_type(child.object_type,cls->fields[slot].type) ||
+                            child.declared_bytes || child.has_objects() || state.pending_relinquish.contains(found->second))
+                            fail(span,"local replacement cannot revive an undestroyed field or retain an old object debt");
+                    }
+                    const auto backing=region.lexical_replacement_storage?region.backing:id;
+                    if (!backing || !state.regions.contains(backing) || (!region.lexical_replacement_storage && (region.backing || region.occupant)) ||
+                        (region.lexical_replacement_storage && (id==backing || region.backing_offset!=0)))
+                        fail(span,"local replacement requires its exact original lexical physical slot");
+                    auto& physical=state.regions.at(backing);
+                    if (physical.kind!=RegionKind::Stack || physical.storage_frame!=frame.id || physical.owner_frame!=frame.id ||
+                        physical.parent || physical.backing || physical.placement_object || physical.lexical_replacement_storage || physical.failure_storage ||
+                        physical.storage_ended || physical.read_only || physical.native_exposed || physical.native_global_publication_blocked ||
+                        physical.foreign_consumed || physical.discarded_range || physical.declared_bytes || physical.has_objects() ||
+                        physical.nullness!=Nullness::NonNull || physical.object_type!=region.object_type || !physical.extent.exact() || physical.extent.low!=*width ||
+                        physical.alignment!=alignment || !physical.possible_releases.empty() || state.pending_relinquish.contains(backing) ||
+                        (region.lexical_replacement_storage && (physical.alive!=Liveness::Dead || physical.occupant!=id)))
+                        fail(span,"local replacement requires its original exact unescaped lexical storage");
+                    const auto type=region.object_type;
+                    region.explicit_end_origin=span;end_stack(state,id,span);
+                    const auto fresh=state.fresh();Region object;
+                    object.kind=RegionKind::Stack;object.alive=Liveness::Live;object.nullness=Nullness::NonNull;
+                    object.owner_frame=frame.id;object.storage_frame=frame.id;object.backing=backing;
+                    object.lexical_replacement_storage=true;object.object_type=type;object.extent=Interval::constant(*width);object.alignment=alignment;
+                    state.regions.emplace(fresh,std::move(object));physical.occupant=fresh;
+                    address.address={AddressKind::Region,fresh,{0,0}};
+                    auto current=state.remember(address);
+                    assign(frame,event.address,current);assign(frame,event.relocation_destination,current);
+                    state.effects.push_back("replace owning lexical local with fresh object generation in its original storage");
+                    continue;
+                }
                 if (event.kind==End::ReplaceMember) {
                     // The compiler emitted this exact endpoint only after
                     // executing the old member's complete destructor and
@@ -6159,6 +6224,13 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     if (region.declared_bytes || region.has_objects() || (region.placement_object && region.alive==Liveness::Live) ||
                         (region.occupant && state.regions.at(region.occupant).alive==Liveness::Live))
                         undestroyed(span,state,id,"storage scope ends with a placement-constructed object still alive");
+                    if (region.lexical_replacement_storage) {
+                        const auto found=state.regions.find(region.backing);
+                        if (found==state.regions.end() || found->second.occupant!=id || found->second.storage_frame!=frame.id ||
+                            found->second.storage_ended || found->second.alive!=Liveness::Dead || found->second.object_type!=region.object_type)
+                            fail(span,"lexical replacement scope lost its original physical storage obligation");
+                        found->second.storage_ended=true;
+                    }
                     if (region.storage_frame==frame.id) region.storage_ended=true;
                     if (event.kind==End::ConditionalScope) region.explicit_end_origin=span;
                     end_stack(state,id,span);

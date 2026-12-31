@@ -132,10 +132,10 @@ struct Function {
         usize before_instruction{};
         Value::ID address;
         SourceSpan span{};
-        enum class Kind : u08 { Scope, Unsupported, DirectRelinquish, IndirectRelinquish, Discard, Abandon, MemberRelinquish, MemberEnd, CheckDestroy, DestroyMember, ConditionalScope, SumPayloadRelinquish, SumPayloadEnd, ReplaceMember };
+        enum class Kind : u08 { Scope, Unsupported, DirectRelinquish, IndirectRelinquish, Discard, Abandon, MemberRelinquish, MemberEnd, CheckDestroy, DestroyMember, ConditionalScope, SumPayloadRelinquish, SumPayloadEnd, ReplaceMember, ReplaceLocal };
         Kind kind{Kind::Scope};
         usize member_index{}; // semantic field/element slot for ordinary destruction
-        Value::ID relocation_destination{}; // actual generated sum-payload destination, not a new identity
+        Value::ID relocation_destination{}; // actual generated sum destination or assignment-only lexical replacement designation
     };
     std::vector<LifetimeEnd> lifetime_ends;
 

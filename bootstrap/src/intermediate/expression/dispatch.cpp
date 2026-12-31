@@ -467,9 +467,10 @@ core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, 
             load.result = result;
             load.type = binding->type;
             load.span = expression.span;
-            load.arguments.push_back(binding->address);
+            const auto designation=snapshot_owned_local_address(build,binding->address,expression.span);
+            load.arguments.push_back(designation);
             append_instruction(build, std::move(load));
-            build.designated_values.emplace(result, binding->address);
+            build.designated_values.emplace(result, designation);
             if (binding->readonly) build.readonly_designations.insert(result);
             const auto* def = program.find(binding->type.class_type);
             if (expected != Type{} && expected != binding->type && !binding->type.pointer_depth && def && def->unscoped_enum)
