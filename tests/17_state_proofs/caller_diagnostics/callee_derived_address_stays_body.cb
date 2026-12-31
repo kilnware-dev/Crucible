@@ -1,0 +1,9 @@
+
+fn at(i32* input, usize index) -> i32 {
+    i32* changed = input + 1;
+    return changed[index]; // expected primary
+}
+fn main(i32 argc, char** argv) -> i32 {
+    i32[2] source;
+    return at(&source[0], 2);
+}

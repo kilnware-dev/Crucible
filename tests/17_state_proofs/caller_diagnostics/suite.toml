@@ -65,3 +65,27 @@ source = "ambiguous_intermediary_stops_forwarding.cb"
 basis = "implementation"
 state-proofs = true
 reject = { code = "CAT1010", message = "call to read_value does not satisfy inferred requirement", line = 7, contains = ["requirement originates here:", "Establish before this call:"] }
+
+[nonzero_actual_index_requirement]
+source = "nonzero_actual_index_requirement.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "call to at does not satisfy inferred requirement", line = 7, contains = ["requirement originates here:", "Establish before this call:"] }
+
+[nonzero_valid_actual_index]
+source = "nonzero_valid_actual_index.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[callee_derived_address_stays_body]
+source = "callee_derived_address_stays_body.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "pointer offset is outside the proven region", line = 4, excludes = ["does not satisfy inferred requirement"] }
+
+[callee_derived_index_stays_body]
+source = "callee_derived_index_stays_body.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "pointer offset is outside the proven region", line = 3, excludes = ["does not satisfy inferred requirement"] }

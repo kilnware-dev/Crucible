@@ -215,9 +215,20 @@ struct ExecutionProfile {
 std::optional<Failure::InputWitness> Engine::input_witness(const State& state,const Value& value) {
     const auto& address=value.address;
     const auto origin=value.diagnostic_pointer_origin?value.diagnostic_pointer_origin:value.symbol;
-    if (!origin || value.diagnostic_pointer_origin_blocked || !value.type.pointer_depth || address.sum_member || address.offset_symbol ||
+    if (!origin || value.diagnostic_pointer_origin_blocked || !value.type.pointer_depth || address.sum_member ||
         address.scalar_lifetime || address.prefix_origin || !address.offset.exact() ||
         address.kind==AddressKind::Sentinel) return {};
+    if (address.offset_symbol) {
+        // A fixed array designation can carry an explicit affine offset ID
+        // even when its mathematical displacement is a constant. That is
+        // still the exact incoming address. Admit only its recorded constant
+        // expression, not a symbolic offset that happens to have a narrow
+        // current interval. Callee-local derivations retain their separate
+        // diagnostic origin and therefore still cannot blame the caller.
+        const auto bound=state.pointer_offsets.find(address.offset_symbol);
+        if (bound==state.pointer_offsets.end() || !bound->second.terms.empty() ||
+            bound->second.constant!=address.offset.low) return {};
+    }
     Failure::InputWitness result;
     result.symbol=origin;result.region=address.region;result.kind=address.kind;result.offset=address.offset;
     result.designation_type=value.type;

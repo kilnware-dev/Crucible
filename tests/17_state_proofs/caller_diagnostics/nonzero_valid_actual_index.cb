@@ -1,0 +1,8 @@
+
+fn at(i32* input, usize index) -> i32 {
+    return input[index];
+}
+fn main(i32 argc, char** argv) -> i32 {
+    i32[2] source;
+    return at(&source[1], 0);
+}
