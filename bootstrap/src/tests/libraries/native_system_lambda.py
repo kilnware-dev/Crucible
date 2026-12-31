@@ -68,9 +68,12 @@ fn main(i32 argc, char** argv) -> i32 {
 
 spawn = r'''
 include <windows>;
-include <clib>;
 import <windows>;
-import <clib>;
+
+// Existing checked abnormal process termination binding isolates the
+// spawn/callback proof from the separate abstract-clib abort gate.
+#["state": {"operation": "terminate"}]
+extern "C" fn abort();
 
 fn main(i32 argc, char** argv) -> i32 {
     u32 value = 5;
@@ -84,9 +87,9 @@ fn main(i32 argc, char** argv) -> i32 {
     if (handle == nullptr) { return 1; }
     // PARENT_ACCESS
     if (win32::WaitForSingleObject(handle, win32::INFINITE) != win32::WAIT_OBJECT_0) {
-        clib::abort();
+        abort();
     }
-    if (win32::CloseHandle(handle) == win32::BOOL::FALSE) { clib::abort(); }
+    if (win32::CloseHandle(handle) == win32::BOOL::FALSE) { abort(); }
     return (i32)value;
 }
 '''
