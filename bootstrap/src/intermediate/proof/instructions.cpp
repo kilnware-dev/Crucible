@@ -66,6 +66,13 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
         region.extent_symbol=extent_value.symbol;
         region.read_only=!pointer.type.mutable_pointee();
         region.alignment=1;
+        if (ins.arguments.size()==3) {
+            const auto requested=arg(2);
+            if (!positive_power_of_two(state,requested,builtin(requested.type),program.target_layout.pointer_size))
+                fail(ins.span,"abstract memory alignment must be proved a positive power of two");
+            region.alignment=lower_power_of_two_alignment(state.interval(requested));
+            region.alignment_symbol=requested.symbol;
+        }
         state.effects.push_back("add backing storage to "+family);
         return;
     }

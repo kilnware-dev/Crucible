@@ -737,12 +737,6 @@ core::Result<Program> ast_lowerer::lower(std::stop_token stop, const RootFilter&
     program.abstract_spaces.clear();
     std::set<u32> abstract_space_names;
     for (const auto& space : context.abstract_spaces) {
-        if (!program.state_proofs)
-            return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, space.span,
-                "abstract memory spaces require proofs enabled"});
-        if (space.exported && !program.library_name.empty())
-            return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, space.span,
-                "exporting an abstract memory space requires a serialized verified model"});
         if (!abstract_space_names.insert(space.name.index()).second)
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, space.span,
                 "duplicate abstract memory space"});
@@ -757,7 +751,7 @@ core::Result<Program> ast_lowerer::lower(std::stop_token stop, const RootFilter&
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, constant.span,
                 "constant conflicts with an abstract memory space"});
     // A native model must not disappear through ordinary declaration
-    // coalescing or a proof-disabled compilation.
+    // coalescing. With proofs explicitly disabled its ABI remains external.
     const auto& contract_declarations = context.declarations.pool<frontend::ast::decl::Function>();
     std::unordered_map<u32, usize> abstract_name_counts;
     for (const auto& declaration : contract_declarations)
@@ -766,15 +760,9 @@ core::Result<Program> ast_lowerer::lower(std::stop_token stop, const RootFilter&
         if (auto at = abstract_name_counts.find(declaration.name.index()); at != abstract_name_counts.end()) ++at->second;
     for (const auto& declaration : contract_declarations) {
         if (!declaration.abstract_contract) continue;
-        if (!program.state_proofs)
-            return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, declaration.span,
-                "abstract foreign contract requires verifier-only lowering with proofs enabled"});
         if (abstract_name_counts.at(declaration.name.index()) != 1)
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, declaration.span,
                 "abstract foreign contract must be the single declaration of its native callable"});
-        if (declaration.exported && !program.library_name.empty())
-            return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, declaration.span,
-                "exporting an abstract foreign contract requires a serialized verified model"});
     }
     if (auto indexed = index_class_identities(); !indexed) return std::unexpected(indexed.error());
     program.abstract_fields.clear();
@@ -783,8 +771,6 @@ core::Result<Program> ast_lowerer::lower(std::stop_token stop, const RootFilter&
         const auto invalid = [&](SourceSpan span, std::string message) {
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, std::move(message)});
         };
-        if (!program.state_proofs || (model.exported && !program.library_name.empty()))
-            return invalid(model.span, "abstract classes require proofs and a local verified model");
         auto target = resolve_type(model.target, {}, model.span);
         if (!target) return invalid(model.span, "abstract class must name an existing nominal opaque pointer type");
         const auto* definition = program.find(target->class_type);

@@ -47,6 +47,13 @@ release = "discard $*ptr; free(ptr); "
 valid = entry(acquire + initialize + "i32 result = (i32)*ptr; " + release + "return result;")
 cases = {
     "valid": (bindings + valid, None),
+    "aligned": (spaces + allocator.replace("memory += { ptr, size };", "memory += { ptr, size, 4 };")
+                + releaser + entry("mut i32* ptr = (mut i32*)malloc(4); if (ptr == nullptr) { return 0; } "
+                    "new i32(42) @ (ptr); i32 result = *ptr; discard $*ptr; free(ptr); return result;"), None),
+    "bad_alignment": (spaces + allocator.replace("memory += { ptr, size };", "memory += { ptr, size, 3 };")
+                       + releaser + entry("mut void* ptr = malloc(4); free(ptr); return 0;"), "positive power of two"),
+    "zero_alignment": (spaces + allocator.replace("memory += { ptr, size };", "memory += { ptr, size, 0 };")
+                        + releaser + entry("mut void* ptr = malloc(4); free(ptr); return 0;"), "positive power of two"),
     "zero": (bindings + entry("mut void* ptr = malloc(0); free(ptr); return 0;"), None),
     "double_free": (bindings + entry(acquire + "free(ptr); free(ptr); return 0;"), "release requires a live resource"),
     "wrong_space": (spaces + allocator + releaser.replace("memory -= ptr;", "other -= ptr;")

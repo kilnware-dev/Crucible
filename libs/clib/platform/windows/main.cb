@@ -1,19 +1,29 @@
-export extern "C" namespace clib {
-    #["state": {
-        "operation": "acquire",
-        "family": "aligned_heap",
-        "extent": "size",
-        "failure": nullptr,
-        "writable": true,
-        "alignment": "alignment",
-        "nonzero_extent": true
-    }]
-    fn _aligned_malloc(usize size, usize alignment) -> mut void*;
-    #["state": {
-        "operation": "release",
-        "family": "aligned_heap",
-        "address": "ptr",
-        "null_allowed": true
-    }]
-    fn _aligned_free(mut void* ptr);
+export namespace clib {
+    abstract #memory aligned_heap;
+
+    extern "C" abstract fn _aligned_malloc(usize size, usize alignment) -> mut void* {
+        if (size == 0) {
+            raise "acquisition requires a proved nonzero byte count";
+        }
+        if (alignment == 0 || (alignment & (alignment - 1)) != 0) {
+            raise "acquisition alignment must be proved a positive power of two";
+        }
+
+        mut void* ptr = _aligned_malloc(size, alignment);
+        if (ptr == nullptr) {
+            return ptr;
+        }
+
+        aligned_heap += { ptr, size, alignment };
+        return ptr;
+    }
+
+    extern "C" abstract fn _aligned_free(mut void* ptr) {
+        _aligned_free(ptr);
+        if (ptr == nullptr) {
+            return;
+        }
+
+        aligned_heap -= ptr;
+    }
 }
