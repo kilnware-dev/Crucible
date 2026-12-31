@@ -593,14 +593,25 @@ core::Result<void> ast_lowerer::lower_statement(FunctionBuild& build, frontend::
                 const auto member_kind = context.expressions.kind<frontend::ast::expr::MemberAccess>();
                 if (unary.operand.kind == member_kind) {
                     auto root = unary.operand;
+                    bool root_indirect=false;
                     while (root.kind == member_kind) {
-                        root = context.expressions.get<frontend::ast::expr::MemberAccess>(root).object;
+                        const auto& member=context.expressions.get<frontend::ast::expr::MemberAccess>(root);
+                        root_indirect=member.indirect;
+                        root=member.object;
                     }
                     auto info = inspect_argument(build, root);
                     if (!info) {
                         return std::unexpected(info.error());
                     }
-                    if (info->location.address && !info->location.type.pointer_depth) {
+                    // A real arrow member designation may originate in a
+                    // mutable pointer lvalue rather than a complete local.
+                    // Lower the actual field path and retain the same checked
+                    // MemberRelinquish/End transition; the proof must still
+                    // establish the current live subobject and its parent.
+                    const auto root_type=info->location.type;
+                    const bool member_root=(!root_indirect && !root_type.pointer_depth) ||
+                        (root_indirect && root_type.pointer_depth==1 && root_type.mutable_pointee());
+                    if (info->location.address && member_root) {
                         auto source = relocate_location(build, unary.operand, program.state_proofs);
                         if (!source) {
                             return std::unexpected(source.error());
