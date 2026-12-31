@@ -1303,7 +1303,7 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
     const bool native_argv_index=pointer.address.kind==AddressKind::Region && state.regions.contains(pointer.address.region) &&
         state.regions.at(pointer.address.region).native_entry_argv_count && state.regions.at(pointer.address.region).typed_prefix &&
         same_object_type(state.regions.at(pointer.address.region).typed_prefix->type,ins.operand_type);
-    if (width && *width>0 && scalar(ins.operand_type) && (!ins.operand_type.pointer_depth || native_argv_index) &&
+    if (width && *width>0 && scalar(ins.operand_type) && !ins.operand_type.pointer_depth &&
         symbolic_index && index_nonnegative && pointer.address.kind==AddressKind::Region &&
         !pointer.address.sum_member && !state.loop_read_bounds.empty()) {
         const auto& region=state.regions.at(pointer.address.region);
@@ -1325,7 +1325,7 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
     // bounds. No synthetic machine multiply/add is assumed to fit a type.
     // This path is restricted to homogeneous scalar allocation backing;
     // ordinary class/array designations retain their existing rules.
-    if (width && *width>0 && scalar(ins.operand_type) && !ins.operand_type.pointer_depth &&
+    if (width && *width>0 && scalar(ins.operand_type) && (!ins.operand_type.pointer_depth || native_argv_index) &&
         symbolic_index && index_nonnegative && pointer.address.kind==AddressKind::Region &&
         !pointer.address.sum_member && ((!range.exact() && *width>1) || pointer.address.offset_symbol ||
             (pointer.address.offset.exact() && pointer.address.offset.low!=0 && !range.exact()))) {
