@@ -383,7 +383,13 @@ core::Result<llvm::Value*> llvm_lowerer::lower_instruction(const intermediate::F
             // Negate at the target pointer index width, not at a narrow
             // source integer width. The proof checks representability and
             // the actual signed mathematical byte displacement first.
-            auto* index_type=module.getDataLayout().getIntPtrType(context);
+            const auto& layout=module.getDataLayout();
+            const auto address_space=pointer->second->getType()->getPointerAddressSpace();
+            if (layout.getIndexSizeInBits(address_space)!=program.target_layout.pointer_size*8 ||
+                layout.getPointerSizeInBits(address_space)!=program.target_layout.pointer_size*8)
+                return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature,instruction.span,
+                    "pointer retreat target index width differs from its verified pointer displacement width"});
+            auto* index_type=llvm::IntegerType::get(context,layout.getIndexSizeInBits(address_space));
             displacement=builder.CreateIntCast(displacement,index_type,instruction.boolean,"retreat.index");
             displacement=builder.CreateNeg(displacement,"retreat.displacement");
         }
