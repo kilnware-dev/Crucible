@@ -3,6 +3,8 @@ import <std::error>;
 import <std::memory>;
 import <std::string>;
 import <std::numbers>;
+import <std::concepts>;
+import <std::bytes>;
 
 namespace std {
     // Owns raw storage; exactly length elements are live.
@@ -18,6 +20,30 @@ namespace std {
             std::free(this.data);
         }
 
+        requires same_as<element_t, char> || same_as<element_t, wchar> || same_as<element_t, dchar>
+        fn reserve(mut this, usize capacity) -> void | allocation_failure | overflow {
+            if (capacity <= this.capacity) { return; }
+            if (capacity > this.max_size()) { return overflow((i128)capacity); }
+
+            mut element_t* storage = (mut element_t*)(std::malloc(capacity * #sizeof(element_t), #alignof(element_t)) ?? mut void*);
+            usize occupied = this.length;
+            if (occupied != 0) {
+                // Code units have no observable relocation or destruction.
+                // Establish the new objects before copying their values.
+                for (usize i = 0; i < occupied; ++i) {
+                    new element_t(void) @ (storage + i);
+                }
+                std::bytes::copy(storage, this.data, occupied * #sizeof(element_t));
+                for (usize i = 0; i < occupied; ++i) {
+                    discard $this.data[i];
+                }
+            }
+            std::free(this.data);
+            this.data = storage;
+            this.capacity = capacity;
+        }
+
+        requires !same_as<element_t, char> && !same_as<element_t, wchar> && !same_as<element_t, dchar>
         fn reserve(mut this, usize capacity) -> void | allocation_failure | overflow {
             if (capacity <= this.capacity) { return; }
             if (capacity > this.max_size()) { return overflow((i128)capacity); }
@@ -46,6 +72,25 @@ namespace std {
             this.length = this.length + 1;
         }
 
+        requires same_as<element_t, char> || same_as<element_t, wchar> || same_as<element_t, dchar>
+        fn resize(mut this, usize length) -> void | allocation_failure | overflow {
+            if (length <= this.length) {
+                @this.truncate(length);
+                return;
+            }
+            @this.ensure_capacity(length) ?? void;
+            usize added = length - this.length;
+            mut element_t* tail = this.data + this.length;
+            // A counted lifetime range has no native side effects; initialize
+            // its actual code units with their default zero representation.
+            for (usize i = 0; i < added; ++i) {
+                new element_t(void) @ (tail + i);
+            }
+            std::bytes::zero(tail, added * #sizeof(element_t));
+            this.length = length;
+        }
+
+        requires !same_as<element_t, char> && !same_as<element_t, wchar> && !same_as<element_t, dchar>
         fn resize(mut this, usize length) -> void | allocation_failure | overflow {
             if (length < this.length) {
                 @this.truncate(length);
@@ -100,6 +145,18 @@ namespace std {
         }
 
       private:
+        requires same_as<element_t, char> || same_as<element_t, wchar> || same_as<element_t, dchar>
+        fn truncate(mut this, usize length) {
+            if (length >= this.length) { return; }
+            usize removed = this.length - length;
+            mut element_t* suffix = this.data + length;
+            for (usize i = 0; i < removed; ++i) {
+                discard $suffix[i];
+            }
+            this.length = length;
+        }
+
+        requires !same_as<element_t, char> && !same_as<element_t, wchar> && !same_as<element_t, dchar>
         fn truncate(mut this, usize length) {
             while (this.length > length) {
                 this.length = this.length - 1;

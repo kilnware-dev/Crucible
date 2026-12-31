@@ -331,30 +331,31 @@ namespace std {
         callable_t callable;
     }
 
+    // One native entry per callable specialization. Its concrete address
+    // and typed payload survive until CreateThread; there is no second
+    // packet allocation containing an untyped indirect invocation.
+    template<typename callable_t>
+    extern "system" fn thread_entry(mut void* context) -> u32 {
+        mut thread_payload<callable_t>* data = (mut thread_payload<callable_t>*)context;
+        callable_t& action = data->callable;
+        stop_token token(data->token);
+        action($token);
+        discard $*data;
+        free(data);
+        return 0;
+    }
+
     template<typename callable_t>
     fn start_thread(mut stop_state* state, mut u32& id, callable_t$ callable) -> thread_handle ! allocation_failure | overflow | resource_exhausted | permission_denied | error | var {
         mut thread_payload<callable_t>* data = allocate_thread_storage<thread_payload<callable_t>>();
         unique<thread_payload<callable_t>, raw_thread_deleter<thread_payload<callable_t>>> raw(data);
         new thread_payload<callable_t>(state, $callable) @ (data);
         unique<thread_payload<callable_t>> data_owner(@raw.release());
-        mut thread_packet* packet = allocate_thread_storage<thread_packet>();
-        new thread_packet() @ (packet);
-        packet->data = data;
-        thread_action invoke = [](mut void* context) {
-            mut thread_payload<callable_t>* data = (mut thread_payload<callable_t>*)context;
-            callable_t& action = data->callable;
-            stop_token token(data->token);
-            action($token);
-            discard $*data;
-            free(data);
-        };
-        packet->invoke = invoke;
-        // The native entry may run immediately and consume both allocations.
+        // The entry can run immediately. Transfer the payload before
+        // spawning; if creation fails, the caller still owns it.
         discard @data_owner.release();
-        return start_native_thread(packet, @id) ?? {
+        return start_native_thread<thread_payload<callable_t>>(data, &thread_entry<callable_t>, @id) ?? {
             raise default failure: {
-                discard $*packet;
-                free(packet);
                 discard $*data;
                 free(data);
                 raise $failure;
