@@ -103,6 +103,10 @@ inline bool source_global_record_initializer(const Program& program,usize slot) 
             fn.return_type.pointer_depth || fn.return_type.reference_access || fn.parameters.empty() ||
             !own_receiver(fn.parameters[0].type) || fn.blocks.empty() || !fn.lifetime_transitions.empty() ||
             !std::all_of(fn.parameters.begin()+1,fn.parameters.end(),[&](const auto& p){return scalar(p.type);})) return reject(__LINE__);
+        // A relocation endpoint can carry an actual destination SSA
+        // operand even where no value-producing runtime instruction does.
+        // This pure constructor slice may not transfer such a lifetime.
+        for (const auto& event:fn.lifetime_ends) if (event.relocation_destination) return reject(__LINE__);
         std::map<usize,Type> values;
         std::set<usize> pointer_slots,seen;
         auto current=fn.blocks.front().id;
@@ -204,6 +208,14 @@ inline bool source_global_record_initializer(const Program& program,usize slot) 
         if (ins.result) values.emplace(ins.result.index(),ins.type);
     }
     if (designations!=1 || constructors!=1) return reject(__LINE__);
+    // Semantic relocation endpoints also consume actual destinations.
+    // Do not elide a declaration slice that establishes one of these
+    // operands, or that itself contains a relocation lifetime transition.
+    for (const auto& event:startup->lifetime_ends)
+        if (event.relocation_destination &&
+            (values.contains(event.relocation_destination.index()) ||
+             (event.block==range.block && event.before_instruction>=range.begin &&
+              event.before_instruction<=range.end))) return reject(__LINE__);
     // No result/address/local from this slice may survive in another
     // initializer, branch or runtime cleanup, even if its value is immutable.
     for (const auto& other:startup->blocks) {
