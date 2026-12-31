@@ -840,6 +840,16 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
 
     std::set<usize> omitted_private_functions;
     if (project->state_proofs) {
+        // Re-check the actual initializer materialized from retained CBI
+        // source. Archive absence is not evidence that an arbitrary
+        // initializer is nonobservable or safe to move to program startup.
+        for (auto slot:program->materialized_source_global_slots)
+            if (intermediate::source_global_record_candidate(*program,context,slot) &&
+                !intermediate::source_global_record_initializer(*program,slot)) {
+                diagnostics.errors.emplace_back(core::ErrorCode::StateProofFailed,context.globals.at(slot).declaration.span,
+                    "source-owned immutable record requires its exact nonobservable initializer and constructor");
+                return finish(CompilationStatus::diagnostics_error);
+            }
         auto immutable_storage = generated->bind_verified_storage(sources, context, *program, project->native_objects);
         if (!immutable_storage) {
             diagnostics.errors.push_back(immutable_storage.error());
@@ -927,6 +937,25 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             for (auto id:program->startup_functions) if (id) startup_ids.insert(id.index());
             for (usize slot=0;slot<context.globals.size();++slot) {
                 if (!intermediate::source_global_projection_eligible(*program,context,sources,slot,false)) continue;
+                if (intermediate::source_global_record_candidate(*program,context,slot)) {
+                    if (!intermediate::source_global_record_initializer(*program,slot)) continue;
+                    const auto& range=program->source_global_initializers.at(slot);
+                    bool valid=true;
+                    for (const auto& function:program->functions) {
+                        if (!function.id || omitted_private_functions.contains(function.id.index())) continue;
+                        for (const auto& block:function.blocks)
+                            for (usize index=0;index<block.instructions.size();++index) {
+                                const auto& ins=block.instructions[index];
+                                if (ins.field_index!=slot) continue;
+                                if (ins.kind==Kind::RegisterDestruction) valid=false;
+                                if (ins.kind==Kind::GlobalAddress &&
+                                    !(function.id==range.function && block.id==range.block &&
+                                      index>=range.begin && index<range.end)) valid=false;
+                            }
+                    }
+                    if (valid) program->omitted_source_global_slots.insert(slot);
+                    continue;
+                }
                 if (auto tls=program->thread_local_accessors.find(slot);tls!=program->thread_local_accessors.end()) {
                     const auto* accessor=program->find(tls->second);
                     if (!accessor || !accessor->source_private_tls_accessor) continue;
@@ -1130,11 +1159,26 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     if (!program->omitted_source_global_slots.empty()) for (auto id:program->startup_functions) {
         auto& startup=program->functions.at(id.index());
         using Kind=intermediate::Function::Instruction::Kind;
+        // Whole immutable-record declaration slices contain only local
+        // scalar evaluation and the checked nonobservable constructor.
+        // Remove in reverse index order; unrelated initializer order stays.
+        std::map<usize,std::vector<std::pair<usize,usize>>> omitted_records;
+        for (auto slot:program->omitted_source_global_slots) {
+            const auto found=program->source_global_initializers.find(slot);
+            if (found!=program->source_global_initializers.end() && found->second.function==id)
+                omitted_records[found->second.block.index()].emplace_back(found->second.begin,found->second.end);
+        }
+        for (auto& [block,ranges]:omitted_records) {
+            std::sort(ranges.rbegin(),ranges.rend());
+            auto& instructions=startup.blocks.at(block).instructions;
+            for (const auto& [begin,end]:ranges)
+                instructions.erase(instructions.begin()+begin,instructions.begin()+end);
+        }
         std::set<usize> omitted_addresses;
         for (const auto& block:startup.blocks) for (const auto& ins:block.instructions)
             if (ins.kind==Kind::GlobalAddress && program->omitted_source_global_slots.contains(ins.field_index))
                 omitted_addresses.insert(ins.result.index());
-        if (omitted_addresses.empty()) continue;
+        if (omitted_addresses.empty() && omitted_records.empty()) continue;
         for (auto& block:startup.blocks) std::erase_if(block.instructions,[&](const auto& ins) {
             return (ins.kind==Kind::GlobalAddress && ins.result && omitted_addresses.contains(ins.result.index())) ||
                 (ins.kind==Kind::Store && !ins.arguments.empty() && ins.arguments.front() && omitted_addresses.contains(ins.arguments.front().index()));

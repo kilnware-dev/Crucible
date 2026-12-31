@@ -990,7 +990,7 @@ core::Result<void> ast_lowerer::lower_global_variables() {
             if (!matched_source_globals.insert(source_identity).second ||
                 !source_global_projection_eligible(program,context,sources,index,true))
                 return std::unexpected(core::Error{core::ErrorCode::SemanticError,global.declaration.span,
-                    "source-owned global must designate one private explicitly typed default storage object"});
+                    "source-owned global must designate one eligible explicitly typed storage object"});
             if (program.materialize_source_globals) program.materialized_source_global_slots.insert(index);
         }
         if (!native_symbol.empty() && (program.globals[index] == Type{} || program.globals[index].reference_access))
@@ -1149,6 +1149,8 @@ core::Result<void> ast_lowerer::lower_global_variables() {
             program.functions.at(accessor->second.index()) = std::move(initialize.function);
             continue;
         }
+        const auto initializer_block=startup.current_block;
+        const auto initializer_begin=startup.function.blocks.at(initializer_block.index()).instructions.size();
         auto initialized = lower_statement(startup, global.initializer);
         if (!initialized) return initialized;
         if (startup.scopes.back().empty()) {
@@ -1162,6 +1164,10 @@ core::Result<void> ast_lowerer::lower_global_variables() {
         }
         auto promoted = promote_program_storage(startup, startup.scopes.back().back(), index, global.declaration.span);
         if (!promoted) return promoted;
+        if (startup.current_block==initializer_block &&
+            source_global_record_candidate(program,context,index))
+            program.source_global_initializers.emplace(index,Program::SourceGlobalInitializer{
+                {},initializer_block,initializer_begin,startup.function.blocks.at(initializer_block.index()).instructions.size()});
         startup.scopes.back().clear();
     }
     startup.function.name = sources.identifier_table().intern("$program_startup");
@@ -1169,6 +1175,8 @@ core::Result<void> ast_lowerer::lower_global_variables() {
         .kind = Function::BasicBlock::Terminator::Kind::Return};
     startup.function.id = Function::ID{static_cast<u32>(program.functions.size() + 1)};
     program.startup_functions.push_back(startup.function.id);
+    for (auto& [slot,initializer]:program.source_global_initializers)
+        if (!initializer.function) initializer.function=startup.function.id;
     program.functions.push_back(std::move(startup.function));
     return {};
 }

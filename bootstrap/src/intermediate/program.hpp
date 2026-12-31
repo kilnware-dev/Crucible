@@ -123,6 +123,14 @@ struct Program {
     bool materialize_source_globals{};
     std::set<std::pair<std::string,std::string>> source_global_declarations;
     std::set<usize> materialized_source_global_slots, omitted_source_global_slots;
+    // Exact compiler-lowered, straight-line declaration initializer slice.
+    // Only the ordinary immutable record projection consumes these ranges.
+    struct SourceGlobalInitializer {
+        Function::ID function;
+        Function::BasicBlock::ID block;
+        usize begin{}, end{};
+    };
+    std::map<usize,SourceGlobalInitializer> source_global_initializers;
     std::map<std::filesystem::path,std::shared_ptr<const std::string>> verified_source_global_archives;
     struct DebugSource {
         std::filesystem::path path;

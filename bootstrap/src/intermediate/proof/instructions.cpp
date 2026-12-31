@@ -731,6 +731,20 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
             state.regions.emplace(id,std::move(region));
             it=state.global_slots.emplace(slot,id).first;
         }
+        // A projected ordinary immutable record has a verified private
+        // constructor slice which cannot expose its address. Once a later
+        // designation becomes observable, freeze its actual completed
+        // lifetime and every already materialized scalar field. A cast
+        // must not turn its declaration's readonly storage writable.
+        if (!ins.boolean && program.materialized_source_global_slots.contains(slot) &&
+            program.source_global_initializers.contains(slot)) {
+            const auto freeze=[&](auto&& self,Id id)->void {
+                auto& region=state.regions.at(id);
+                region.read_only=true;
+                for (const auto& [field,child]:region.fields) self(self,child);
+            };
+            freeze(freeze,it->second);
+        }
         out.address={AddressKind::Region,it->second,{0,0}};
         put(state.remember(std::move(out)));return;
     }

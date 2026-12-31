@@ -168,3 +168,71 @@ fn main(i32 argc, char** argv) -> i32 {
     code,out=run(forged_tls,"check","app")
     assert code!=0 and "native archive contains a source-owned global storage symbol/reference" in out,(code,out)
     print("forged_source_tls_metadata_with_archived_accessor_rejected PASS",flush=True)
+
+# Ordinary exported immutable records use the same one-owner source identity
+# only when their actual construction is a nonobservable scalar transition.
+record_api="""namespace record_demo {
+    export class Writer {
+      public:
+        fn Writer(u32 input) : this.selector = input {}
+        u32 selector;
+    }
+    export meta const u32 standard_selector = 1;
+    export const Writer out(standard_selector);
+    export const Writer err((u32)2);
+    export fn address_of_out() -> Writer* { return &out; }
+}
+"""
+record_wrapper="""include <producer>; import <producer>;
+namespace record_wrapper {
+    export fn address_of_out() -> record_demo::Writer* { return record_demo::address_of_out(); }
+}
+"""
+record_main="""include <producer>; import <producer>;
+include <wrapper>; import <wrapper>;
+fn main(i32 argc, char** argv) -> i32 {
+    if (record_demo::out.selector != 1 || record_demo::err.selector != 2 ||
+        record_demo::address_of_out() != &record_demo::out ||
+        record_wrapper::address_of_out() != &record_demo::out ||
+        &record_demo::out == &record_demo::err) {
+        mut i32* bad=nullptr; *bad=1;
+    }
+    return 0;
+}
+"""
+with tempfile.TemporaryDirectory(prefix="source-record-projection-") as temp:
+    root=Path(temp);positive=root/"positive"
+    create(positive,record_main,record_api,record_wrapper)
+    code,out=run(positive,"build","app");assert code==0,(code,out)
+    descriptor=next((positive/".build").rglob("producer.cbi"))
+    archive=archive_for(descriptor).read_bytes()
+    assert b'STATE-SOURCE-GLOBALS-1 2' in descriptor.read_bytes()
+    for name in (b"out",b"err"):
+        assert b'"record_demo::'+name+b'"' in descriptor.read_bytes()
+        assert b"producer::storage::record_demo::"+name not in archive
+    prebuilt=root/"prebuilt";prebuilt_consumer(prebuilt,descriptor.parent,record_main)
+    code,out=run(prebuilt,"build","app");assert code==0,(code,out)
+    print("exported_immutable_record_one_identity PASS",flush=True)
+
+    for name,source in (
+        ("wrong_selector",record_main.replace("out.selector != 1","out.selector == 1")),
+        ("readonly_cast",record_main.replace("    return 0;","    mut record_demo::Writer* alias=(mut record_demo::Writer*)&record_demo::out; alias->selector=9; return 0;")),
+    ):
+        app=root/name;prebuilt_consumer(app,descriptor.parent,source)
+        code,out=run(app,"check","app");assert code!=0 and "CAT1010" in out,(name,code,out)
+        print(name,"PASS",flush=True)
+
+    # A constructor reading or changing unrelated source storage is not a
+    # movable initializer, even if its own final value is immutable.
+    impure=record_api.replace("    export class Writer","    mut u32 count;\n    export class Writer").replace(
+        "this.selector = input {}","this.selector = input { count = input; }")
+    native_use=record_api+'\nexport extern "C" fn native_read() -> u32 { return record_demo::out.selector; }'
+    for name,api in (("impure_record_constructor",impure),("retained_native_record_reference",native_use)):
+        project=root/name;create(project,record_main,api,record_wrapper)
+        code,out=run(project,"build","producer")
+        if code==0:
+            produced=next((project/".build").rglob("producer.cbi"))
+            assert b"producer::storage::record_demo::out" in archive_for(produced).read_bytes(),(name,out)
+            code,out=run(project,"check","app")
+        assert code!=0 and "CAT1010" in out,(name,code,out)
+        print(name,"PASS",flush=True)
