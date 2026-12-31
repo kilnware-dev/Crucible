@@ -220,7 +220,7 @@ private:
     Value offset(State&, const I&, const Value&, const Value&);
     std::optional<bool> compare(const State&, K, const Value&, const Value&) const;
     bool covered(const State&, const Region&, const Address&, i64 width) const;
-    std::optional<Id> inferred_loop_read_bound(const State&,const Region&,const Address&,i64 width) const;
+    std::optional<AffineBound> inferred_loop_read_bound(const State&,const Region&,const Address&,i64 width) const;
     bool initialized_range(const State&,const Region&,const Address&,i64 width) const;
     bool typed_prefix_covers(const State&, const Region&, const Address&, i64 width) const;
     std::optional<AffineBound> typed_prefix_index(const State&, const Address&, i64 stride) const;

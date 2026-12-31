@@ -1056,6 +1056,28 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
     const auto symbolic_index=index.symbol?affine_value(state,index):std::optional<AffineBound>{};
     const bool index_nonnegative=(range.low_known && range.low>=0) ||
         (symbolic_index && affine_order(state,{},*symbolic_index));
+    // In a read-only widened iteration, an incoming scalar array can
+    // establish its whole quantified range from stable affine bounds even
+    // when the representative byte multiplication has no finite i64
+    // projection. Actual closed calls still check concrete typed backing.
+    if (width && *width>0 && scalar(ins.operand_type) && !ins.operand_type.pointer_depth &&
+        symbolic_index && index_nonnegative && pointer.address.kind==AddressKind::Region &&
+        !pointer.address.sum_member && !state.loop_read_bounds.empty()) {
+        const auto& region=state.regions.at(pointer.address.region);
+        if (region.kind==RegionKind::Parameter && region.parameter) {
+            const auto base=affine_interval(state,pointer.address.offset,pointer.address.offset_symbol);
+            const auto delta=affine_scale(*symbolic_index,*width);
+            const auto bytes=base && delta?affine_add(*base,*delta):std::optional<AffineBound>{};
+            if (bytes && affine_order(state,{},*bytes)) {
+                Address indexed=pointer.address;indexed.offset={};indexed.offset.low=0;indexed.offset.low_known=true;
+                indexed.offset_symbol=state.remember_offset(*bytes);
+                if (inferred_loop_read_bound(state,region,indexed,*width)) {
+                    auto value=pointer;value.type=ins.type;value.address=indexed;
+                    return state.remember(std::move(value));
+                }
+            }
+        }
+    }
     // Preserve scaled or composed byte offsets as explicit mathematical
     // bounds. No synthetic machine multiply/add is assumed to fit a type.
     // This path is restricted to homogeneous scalar allocation backing;
@@ -1067,7 +1089,16 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
         const auto& region=state.regions.at(pointer.address.region);
         const bool incoming=region.kind==RegionKind::Parameter && region.parameter && state.infer_requirements &&
             !region.parent && !region.backing && !region.declared_bytes && !region.retired_typed_prefix;
-        const bool supported=(region.typed_prefix || incoming ||
+        // Actual homogeneous stack/global arrays and code-unit literals
+        // carry the same mathematical scaled-index alignment evidence as
+        // an independently constructed contiguous typed prefix.
+        const auto* cls=program.find(region.object_type.class_type);
+        const bool homogeneous=region.objects.empty() && region.ended_objects.empty() &&
+            region.object_regions.empty() && region.fields.empty() && !region.declared_bytes &&
+            ((region.kind==RegionKind::Literal && same_object_type(region.object_type,ins.operand_type)) ||
+             ((region.kind==RegionKind::Stack || region.kind==RegionKind::Global) && cls && cls->array_element.class_type &&
+              same_object_type(cls->array_element,ins.operand_type)));
+        const bool supported=(region.typed_prefix || incoming || homogeneous ||
             (region.kind==RegionKind::Resource && region.extent_symbol && region.scalar_lifetimes.empty()));
         if (supported) {
             const auto base=affine_interval(state,pointer.address.offset,pointer.address.offset_symbol);
