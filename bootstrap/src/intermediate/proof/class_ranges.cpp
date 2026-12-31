@@ -923,21 +923,36 @@ bool Engine::summarize_class_relocation_loop(const Function& fn,State& state,Fra
         };
         if (!rebase(source) || !rebase(destination) || source.address.region==destination.address.region) return reject(__LINE__);
         const auto src=source.address.region,dst=destination.address.region;
-        if (integral_move && bound_load) {
-            // The bound must not be a scalar cell relocated by the loop or
-            // the carried counter itself. Its actual designation is checked,
-            // not inferred from a source spelling.
-            const auto address=lookup(values,bound_load->arguments.front()).address;
-            if (address.kind!=AddressKind::Region || address.sum_member || address.offset_symbol ||
-                !address.offset.exact() || address.region==counter_id) return reject(__LINE__);
-            auto physical=address.region;
-            for (usize depth=0;depth<64;++depth) {
-                const auto& r=incoming.regions.at(physical);
-                if (!r.parent && !r.backing) break;
-                physical=r.parent?r.parent:r.backing;
-                if (depth==63) return reject(__LINE__);
-            }
-            if (physical==src || physical==dst) return reject(__LINE__);
+        if (integral_move) {
+            // Every header load contributing to the bound (including an
+            // address-producing pointer load) must read invariant storage.
+            // A literal/existing SSA value has no repeated memory dependency.
+            std::set<usize> visited;
+            const auto stable=[&](auto&& self,intermediate::Value::ID id,usize depth)->bool {
+                if (!id || depth>=64) return reject(__LINE__);
+                const auto found=std::find_if(head.instructions.begin(),head.instructions.end(),
+                    [&](const auto& ins){return ins.result==id;});
+                if (found==head.instructions.end()) return values.values.contains(id.index());
+                if (!visited.insert(id.index()).second) return true;
+                if (found->kind==I::Kind::Load) {
+                    if (found->arguments.size()!=1) return reject(__LINE__);
+                    const auto address=lookup(values,found->arguments.front()).address;
+                    if (address.kind!=AddressKind::Region || address.sum_member || address.offset_symbol ||
+                        !address.offset.exact()) return reject(__LINE__);
+                    auto physical=address.region;
+                    for (usize level=0;level<64;++level) {
+                        if (physical==src || physical==dst || physical==counter_id) return reject(__LINE__);
+                        const auto& r=incoming.regions.at(physical);
+                        if (!r.parent && !r.backing) break;
+                        physical=r.parent?r.parent:r.backing;
+                        if (level==63) return reject(__LINE__);
+                    }
+                } else if (found->kind!=I::Kind::FieldAddress && found->kind!=I::Kind::Integer)
+                    return reject(__LINE__);
+                for (auto arg:found->arguments) if (!self(self,arg,depth+1)) return reject(__LINE__);
+                return true;
+            };
+            if (!stable(stable,cmp.arguments[1],0)) return reject(__LINE__);
         }
         auto& old=incoming.regions.at(src);auto& fresh=incoming.regions.at(dst);
         const bool incoming_source=old.kind==RegionKind::Parameter && old.parameter && incoming.infer_requirements &&
