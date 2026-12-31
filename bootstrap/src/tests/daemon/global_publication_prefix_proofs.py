@@ -63,7 +63,7 @@ class owner {
     this.storage=scratch;
   }
   fn ~owner() {
-""" + "".join(f"    discard $this.storage[{i}];\n" for i in range(count)) + """
+    for (usize index=0; index<128; ++index) { discard $this.storage[index]; }
     clib::free(this.storage);
   }
   fn data(mut this)->mut usize* { return this.storage; }
