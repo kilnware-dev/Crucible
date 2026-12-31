@@ -50,6 +50,18 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
         const auto family="abstract memory "+std::string(identifiers.find(program.abstract_spaces[ins.field_index]));
         const auto pointer=arg(0);
         const auto& address=pointer.address;
+        if (frame.abstract_aligned_crt_checked) {
+            const bool releasing=ins.kind==I::Kind::AbstractMemoryRemove;
+            const auto& original=frame.abstract_native_arguments;
+            const auto same_value=[&](const Value& first,const Value& second) {
+                return first.type==second.type && compare(state,K::punc_equalequal,first,second).value_or(false);
+            };
+            if (frame.abstract_aligned_crt_transition || releasing!=frame.abstract_aligned_crt_release ||
+                family!="abstract memory runtime::aligned_heap" ||
+                (releasing && (original.size()!=1 || !same_value(pointer,original[0]))) ||
+                (!releasing && (original.size()!=2 || ins.arguments.size()!=3 || !same_value(arg(1),original[0]) || !same_value(arg(2),original[1]))))
+                fail(ins.span,"aligned CRT backing transition must use the exact original extent, alignment or released address once");
+        }
         if (ins.kind==I::Kind::AbstractMemoryRemove) {
             // Use the ordinary backing-lifetime release rule, scoped by
             // this abstract space's identity rather than a native API name.
@@ -99,6 +111,7 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
                 }
             }
             release(state,effect,{pointer},ins.span);
+            if (frame.abstract_aligned_crt_checked) frame.abstract_aligned_crt_transition=true;
             if (exact && caller_slot && state.regions.at(address.region).alive==Liveness::Dead)
                 state.regions.at(address.region).first_release_slot=caller_slot;
             return;
@@ -132,6 +145,7 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
             region.alignment=lower_power_of_two_alignment(state.interval(requested));
             region.alignment_symbol=requested.symbol;
         }
+        if (frame.abstract_aligned_crt_checked) frame.abstract_aligned_crt_transition=true;
         state.effects.push_back("add backing storage to "+family);
         return;
     }

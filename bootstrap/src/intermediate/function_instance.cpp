@@ -471,6 +471,14 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
                             (operation==I::AbstractReadElements?!pointer.mutable_pointee():pointer.mutable_pointee());
                         if (observe) valid &= parameters[2].type==count && parameters[3].type==builtin_type(K::kw_bool);
                     }
+                } else if (operation==I::AbstractRequireDefaultAlignedCrtAllocation || operation==I::AbstractRequireDefaultAlignedCrtRelease) {
+                    const bool allocation=operation==I::AbstractRequireDefaultAlignedCrtAllocation;
+                    valid &= parameters.size()==(allocation?2:1);
+                    if (valid && allocation) valid=parameters[0].type==builtin_type(K::kw_usize) && parameters[1].type==builtin_type(K::kw_usize);
+                    else if (valid) {
+                        const auto pointer=parameters[0].type;
+                        valid = pointer.pointer_depth==1 && !pointer.reference_access && pointer.mutable_pointee() && builtin_kind(pointer)==K::kw_void;
+                    }
                 } else if (operation==I::AbstractRequireNonretainingUtf8Conversion) {
                     valid &= parameters.size()==6;
                     if (valid) {

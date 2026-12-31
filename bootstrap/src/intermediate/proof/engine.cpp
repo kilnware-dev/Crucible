@@ -1251,8 +1251,93 @@ void Engine::require_nonretaining_utf8_conversion(State& state,const std::vector
     }
 }
 
+// The explicit effect is scoped to the default Microsoft CRT aligned heap,
+// not an arbitrary allocator sharing that spelling. Changing the native new
+// mode or hooks needs its own real transition; foreign implementations must
+// honor the provider's declared default-CRT environment.
+bool Engine::unsupported_crt_callback_configuration(const Function& fn) const {
+    if (!fn.external || fn.function_abi!="\"C\"" || program.target_triple.find("windows")==std::string::npos) return false;
+    auto matches=[](std::string_view name) {
+        return name=="_set_new_mode" || name=="_set_new_handler" || name=="_CrtSetAllocHook" ||
+            name=="_CrtSetReportHook" || name=="_CrtSetReportHook2" || name=="_CrtSetReportHookW2" ||
+            name=="_set_invalid_parameter_handler" || name=="_set_thread_local_invalid_parameter_handler";
+    };
+    auto name=identifiers.find(fn.name);
+    if (const auto sep=name.rfind("::");sep!=std::string_view::npos) name.remove_prefix(sep+2);
+    return matches(name) || matches(fn.native_symbol);
+}
+
+bool Engine::exact_default_aligned_crt_effect(const Function& fn,bool releasing) const {
+    auto name=identifiers.find(fn.name);
+    if (const auto sep=name.rfind("::");sep!=std::string_view::npos) name.remove_prefix(sep+2);
+    if (name!=(releasing?"_aligned_free":"_aligned_malloc") || !fn.external || !fn.abstract_contract ||
+        fn.function_abi!="\"C\"" || fn.c_variadic || fn.dynamic_import || program.target_triple.find("windows")==std::string::npos ||
+        (!fn.native_symbol.empty() && fn.native_symbol!=name) || fn.parameters.size()!=(releasing?1:2) || fn.blocks.empty()) return false;
+    const auto mutable_void_pointer=[&](Type type) {
+        if (type.pointer_depth!=1 || type.reference_access || !type.mutable_pointee()) return false;
+        type.remove_pointers(); return builtin(type)==K::kw_void;
+    };
+    if (releasing) {
+        if (!mutable_void_pointer(fn.parameters[0].type) || fn.return_type.pointer_depth || fn.return_type.reference_access || builtin(fn.return_type)!=K::kw_void) return false;
+    } else {
+        if (!mutable_void_pointer(fn.return_type)) return false;
+        for (const auto& parameter:fn.parameters)
+            if (parameter.type.pointer_depth || parameter.type.reference_access || builtin(parameter.type)!=K::kw_usize) return false;
+    }
+    usize requirements=0,native_observations=0,transitions=0;
+    for (const auto& block:fn.blocks) {
+        for (const auto& ins:block.instructions) {
+            if (ins.kind==I::Kind::Call) {
+                if (ins.callee==fn.id) {
+                    if (bool(ins.result)==releasing || ins.arguments.size()!=fn.parameters.size()) return false;
+                    ++native_observations;continue;
+                }
+                const auto* helper=program.find(ins.callee);
+                if (!helper || helper->function_abi!=core::intrinsic_binding || !ins.boolean || ins.result ||
+                    core::find_intrinsic(identifiers.find(helper->name))!=(releasing?core::Intrinsic::AbstractRequireDefaultAlignedCrtRelease:core::Intrinsic::AbstractRequireDefaultAlignedCrtAllocation) ||
+                    ins.arguments.size()!=fn.parameters.size()) return false;
+                ++requirements;
+            } else if (ins.kind==(releasing?I::Kind::AbstractMemoryRemove:I::Kind::AbstractMemoryAdd)) {
+                if (ins.field_index>=program.abstract_spaces.size() || identifiers.find(program.abstract_spaces[ins.field_index])!="runtime::aligned_heap" ||
+                    ins.arguments.size()!=(releasing?1:3)) return false;
+                ++transitions;
+            } else switch (ins.kind) {
+                case I::Kind::Parameter: case I::Kind::Allocate: case I::Kind::Load: case I::Kind::Store:
+                case I::Kind::Integer: case I::Kind::Boolean: case I::Kind::ZeroInitialize: case I::Kind::Conversion:
+                case I::Kind::Binary: case I::Kind::NullPointer: break;
+                default:return false;
+            }
+        }
+        switch (block.terminator.kind) {
+            case Term::Kind::Return: case Term::Kind::Branch: case Term::Kind::ConditionalBranch: break;
+            default:return false;
+        }
+    }
+    return requirements==1 && native_observations==1 && transitions==1;
+}
+
+void Engine::require_default_aligned_crt_effect(State& state,const std::vector<Value>& args,bool releasing,SourceSpan span) {
+    if (releasing) {
+        // Preflight the existing backing-release logic before a native call
+        // that is admitted solely as non-dispatching. This is a speculative
+        // check: the actual post-observation removal retains normal release
+        // provenance, diagnostics and invalidation on the original state.
+        if (!state.native_window_classes.empty()) {
+            State probe=state;
+            Primitive release_effect;release_effect.kind=Primitive::Kind::Release;
+            release_effect.family="abstract memory runtime::aligned_heap";release_effect.null_allowed=true;
+            release(probe,release_effect,args,span);
+        }
+        return;
+    }
+    const auto size=state.interval(args.at(0));
+    if (!size.low_known || size.low<=0 || !positive_power_of_two(state,args.at(1),K::kw_usize,program.target_layout.pointer_size))
+        fail(span,"aligned CRT acquisition requires a proved nonzero byte count and positive power-of-two alignment");
+}
+
 std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::vector<Value>& args,
     Id caller_frame, SourceSpan call_span) {
+    if (unsupported_crt_callback_configuration(fn)) fail(call_span,"native CRT allocator callback configuration requires a checked interference contract");
     ExecutionProfile::Invocation profiled(profile,fn.id,profile?identifiers.find(fn.name):std::string_view{},
         fn.external && !fn.abstract_contract);
     budget(call_span);
@@ -1290,6 +1375,7 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
             scalar_query=safe && observations==1 && thread_identity_claims==(name=="GetCurrentThreadId"?1:0);
         }
         if (!exact_nonretaining_strlen(fn) && !exact_nonretaining_utf8_conversion(fn) &&
+            !exact_default_aligned_crt_effect(fn,false) && !exact_default_aligned_crt_effect(fn,true) &&
             (!fn.abstract_contract || fn.function_abi!="\"system\"" || !(name=="UnregisterClassW" || scalar_query) ||
              (!fn.native_symbol.empty() && fn.native_symbol!=name)))
             fail(call_span,"native operation while a window callback is retained requires a concrete callback interference contract");
@@ -2450,6 +2536,7 @@ std::vector<Outcome> Engine::apply_linear_summary(const Function& fn,const Linea
 }
 
 std::vector<Outcome> Engine::call(const Function& fn, State state, const std::vector<Value>& args, Id caller, SourceSpan span) {
+    if (unsupported_crt_callback_configuration(fn)) fail(span,"native CRT allocator callback configuration requires a checked interference contract");
     if (receiver_trace && (fn.external || fn.native_extern || fn.abstract_contract ||
         !fn.function_abi.empty() || fn.inline_imported || fn.program_lifetime_helper ||
         primitives.contains(fn.id.index())))
@@ -5917,6 +6004,19 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                             }
                             (write?frame.abstract_terminated_writes:frame.abstract_terminated_reads).emplace_back(args[0],end);
                         }
+                    } else if (proof_operation==core::Intrinsic::AbstractRequireDefaultAlignedCrtAllocation ||
+                        proof_operation==core::Intrinsic::AbstractRequireDefaultAlignedCrtRelease) {
+                        const bool releasing=proof_operation==core::Intrinsic::AbstractRequireDefaultAlignedCrtRelease;
+                        if (!exact_default_aligned_crt_effect(fn,releasing) || frame.abstract_observation || frame.abstract_aligned_crt_checked ||
+                            args.size()!=frame.abstract_native_arguments.size())
+                            fail(ins.span,"aligned CRT effect requires its exact original native observation");
+                        for (usize index=0;index<args.size();++index) {
+                            const auto& original=frame.abstract_native_arguments[index];
+                            if (args[index].type!=original.type || !compare(state,K::punc_equalequal,args[index],original).value_or(false))
+                                fail(ins.span,"aligned CRT effect requires original allocation or release arguments");
+                        }
+                        if (!releasing) require_default_aligned_crt_effect(state,args,false,ins.span);
+                        frame.abstract_aligned_crt_checked=true;frame.abstract_aligned_crt_release=releasing;
                     } else if (proof_operation==core::Intrinsic::AbstractRequireNonretainingUtf8Conversion) {
                         if (!exact_nonretaining_utf8_conversion(fn) || frame.abstract_observation || frame.abstract_utf8_conversion_checked ||
                             args.size()!=frame.abstract_native_arguments.size())
@@ -6047,7 +6147,14 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                         if (!frame.abstract_utf8_conversion_checked) fail(ins.span,"native UTF-8 conversion requires its explicit checked effect before observation");
                         require_nonretaining_utf8_conversion(state,args,ins.span);
                     }
-                    if (!spawn_model && !frame.abstract_module_isolated && !nonretaining_strlen && !nonretaining_utf8) expose_native_arguments(state,args);
+                    const bool exact_aligned_alloc=exact_default_aligned_crt_effect(fn,false),exact_aligned_free=exact_default_aligned_crt_effect(fn,true);
+                    if (exact_aligned_alloc || exact_aligned_free) {
+                        if (!frame.abstract_aligned_crt_checked || frame.abstract_aligned_crt_release!=exact_aligned_free)
+                            fail(ins.span,"aligned CRT native operation requires its explicit checked effect before observation");
+                        require_default_aligned_crt_effect(state,args,frame.abstract_aligned_crt_release,ins.span);
+                    }
+                    const bool nonretaining_aligned_crt=(exact_aligned_alloc || exact_aligned_free) && !state.native_window_classes.empty();
+                    if (!spawn_model && !frame.abstract_module_isolated && !nonretaining_strlen && !nonretaining_utf8 && !nonretaining_aligned_crt) expose_native_arguments(state,args);
                     Value observed;
                     observed.type=fn.return_type;
                     observed.range=numeric_type_range(fn.return_type);
@@ -6201,6 +6308,12 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
             if (fn.abstract_contract) {
                 if (!frame.abstract_observation)
                     fail(term.span,"abstract contract returned without observing its native call");
+                if (frame.abstract_aligned_crt_checked) {
+                    const auto& pointer=frame.abstract_aligned_crt_release?frame.abstract_native_arguments[0]:*frame.abstract_observation;
+                    const bool null=state.observed_address_kind(pointer.address)==AddressKind::Null;
+                    if (frame.abstract_aligned_crt_transition==null)
+                        fail(term.span,"aligned CRT operation must correlate its actual nonnull observation with exactly one backing transition");
+                }
                 if (frame.abstract_utf8_conversion_checked && !frame.abstract_utf8_conversion_observed)
                     fail(term.span,"native UTF-8 conversion returned without observing its actual output representation");
                 if (frame.abstract_isolated_queue_seed_checked && !frame.abstract_isolated_queue_seed_observed)

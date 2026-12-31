@@ -303,6 +303,9 @@ private:
     std::vector<Outcome> imported_scalar_call(const Function&, const ScalarContract&, State, const std::vector<Value>&, SourceSpan);
     bool exact_nonretaining_strlen(const Function&) const;
     bool exact_nonretaining_utf8_conversion(const Function&) const;
+    bool exact_default_aligned_crt_effect(const Function&,bool release) const;
+    bool unsupported_crt_callback_configuration(const Function&) const;
+    void require_default_aligned_crt_effect(State&,const std::vector<Value>&,bool release,SourceSpan);
     void require_nonretaining_utf8_conversion(State&,const std::vector<Value>&,SourceSpan);
     std::vector<Outcome> invoke(const Function&, State, const std::vector<Value>& args,
         Id caller_frame, SourceSpan call_span);

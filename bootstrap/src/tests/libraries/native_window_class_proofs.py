@@ -174,6 +174,27 @@ cases = [
         'wchar[1] output; discard win32::MultiByteToWideChar(65001,8,"abc",3,&output[0],3); ' + release), 'CAT1010'),
     ('registered-counted-utf8-overlapping-destination-rejected', base.replace('BODY',
         'wchar[3] output; output[0]=(wchar)65; discard win32::MultiByteToWideChar(65001,8,(char*)&output[0],1,&output[0],3); ' + release), 'CAT1010'),
+    ('registered-default-aligned-crt-allocation-release', registered_strlen.replace('BODY',
+        'mut void* storage=clib::_aligned_malloc(16,8); if (storage!=nullptr) { clib::_aligned_free(storage); } ' + release), None),
+    ('registered-default-aligned-crt-free-null', registered_strlen.replace('BODY',
+        'clib::_aligned_free(nullptr); ' + release), None),
+    ('registered-aligned-crt-zero-size-rejected', registered_strlen.replace('BODY',
+        'discard clib::_aligned_malloc(0,8); ' + release), 'proved nonzero byte count'),
+    ('registered-aligned-crt-invalid-alignment-rejected', registered_strlen.replace('BODY',
+        'discard clib::_aligned_malloc(16,3); ' + release), 'positive power-of-two alignment'),
+    ('registered-aligned-crt-double-release-rejected', registered_strlen.replace('BODY',
+        'mut void* storage=clib::_aligned_malloc(16,8); if (storage!=nullptr) { clib::_aligned_free(storage); clib::_aligned_free(storage); } ' + release), 'live resource'),
+    ('registered-aligned-crt-live-object-release-rejected', registered_strlen.replace('BODY',
+        'mut void* storage=clib::_aligned_malloc(16,8); if (storage!=nullptr) { new char() @ ((mut char*)storage); clib::_aligned_free(storage); } ' + release), 'placement-constructed objects'),
+    ('registered-aligned-crt-wrong-family-rejected', registered_strlen.replace('    win32::HINSTANCE instance',
+        '    mut void* wrong=clib::malloc(16); if (wrong==nullptr) { return 0; }\n    win32::HINSTANCE instance')
+        .replace('if (instance == nullptr) { return 0; }', 'if (instance == nullptr) { clib::free(wrong); return 0; }')
+        .replace('if ((u16)atom == 0) { return 0; }', 'if ((u16)atom == 0) { clib::free(wrong); return 0; }')
+        .replace('BODY', 'clib::_aligned_free(wrong); ' + release), 'aligned_heap provenance'),
+    ('registered-crt-handler-configuration-rejected', registered_strlen.replace('fn main(',
+        'extern "C" abstract fn _set_new_mode(i32 mode) -> i32 { return _set_new_mode(mode); }\nfn main(')
+        .replace('    win32::HINSTANCE instance', '    discard _set_new_mode(1);\n    win32::HINSTANCE instance')
+        .replace('BODY', release), 'CRT allocator callback configuration requires a checked interference contract'),
     ('registered-pure-thread-id-query', base.replace('BODY', 'discard win32::GetCurrentThreadId(); ' + release), None),
     ('registered-pure-last-error-query', base.replace('BODY', 'discard win32::GetLastError(); ' + release), None),
     ('old-unprefixed-window-intrinsic-rejected', old_intrinsic, 'unknown compiler intrinsic'),
@@ -215,6 +236,22 @@ with tempfile.TemporaryDirectory(prefix='crucible-window-class-') as directory:
         assert (result.returncode == 0 if diagnostic is None else
                 result.returncode != 0 and diagnostic in output), (name, output)
 
+
+    # Existing aligned-heap allocation/removal claims by themselves do not
+    # establish non-dispatch. Removing the explicit trusted default-CRT
+    # effect leaves the identical native symbols ineligible while retained.
+    aligned_provider=root/'libs'/'clib'/'platform'/'windows'/'main.cb'
+    original=aligned_provider.read_text(encoding='utf-8')
+    replacement=original.replace('__abstract_require_default_aligned_crt_allocation(size, alignment);','').replace('__abstract_require_default_aligned_crt_release(ptr);','')
+    assert replacement!=original
+    aligned_provider.write_text(replacement, encoding='utf-8')
+    (root/'app.cb').write_text(registered_strlen.replace('BODY',
+        'mut void* storage=clib::_aligned_malloc(16,8); if (storage!=nullptr) { clib::_aligned_free(storage); } ' + release), encoding='utf-8')
+    result=subprocess.run([compiler,'--batch','check','cinnabar.yaml','app'],cwd=root,capture_output=True,text=True,timeout=60)
+    output=result.stdout+result.stderr
+    print('registered-same-native-aligned-crt-without-effect-rejected','exit',result.returncode,flush=True)
+    assert result.returncode!=0 and 'native operation while a window callback is retained' in output,output
+    aligned_provider.write_text(original,encoding='utf-8')
 
     # The same exact conversion symbol and ordinary counted read/write
     # guarantees without its explicit native effect remain disallowed.

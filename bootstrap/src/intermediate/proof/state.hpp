@@ -490,6 +490,7 @@ struct Frame {
     std::map<std::pair<Id,Id>,std::pair<Id,std::set<Id>>> abstract_handle_array_inputs;
     std::vector<std::pair<Value,Value>> abstract_element_reads,abstract_element_writes;
     bool abstract_utf8_conversion_checked{},abstract_utf8_conversion_observed{};
+    bool abstract_aligned_crt_checked{},abstract_aligned_crt_release{},abstract_aligned_crt_transition{};
     bool abstract_thread_transition{};
     bool abstract_thread_guarded{}; // actual native result participates in a path guard
     bool abstract_module_isolated{}; // direct loader claim, rechecked at native observation

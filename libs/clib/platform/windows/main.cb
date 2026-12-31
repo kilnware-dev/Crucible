@@ -4,13 +4,17 @@ export namespace runtime {
 
 export namespace clib {
 
+    extern "intrinsic" {
+        // Trusted native environment: the CRT retains its default allocation
+        // failure mode, with no external allocator/reporting hooks or custom
+        // re-entrant handlers. Valid arguments exclude invalid-parameter
+        // dispatch. The observed aligned allocation/release is non-dispatching.
+        fn __abstract_require_default_aligned_crt_allocation(usize size, usize alignment);
+        fn __abstract_require_default_aligned_crt_release(mut void* ptr);
+    }
+
     extern "C" abstract fn _aligned_malloc(usize size, usize alignment) -> mut void* {
-        if (size == 0) {
-            raise "acquisition requires a proved nonzero byte count";
-        }
-        if (alignment == 0 || (alignment & (alignment - 1)) != 0) {
-            raise "acquisition alignment must be proved a positive power of two";
-        }
+        __abstract_require_default_aligned_crt_allocation(size, alignment);
 
         mut void* ptr = _aligned_malloc(size, alignment);
         if (ptr == nullptr) {
@@ -22,6 +26,7 @@ export namespace clib {
     }
 
     extern "C" abstract fn _aligned_free(mut void* ptr) {
+        __abstract_require_default_aligned_crt_release(ptr);
         _aligned_free(ptr);
         if (ptr == nullptr) {
             return;
