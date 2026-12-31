@@ -111,7 +111,14 @@ Value Engine::symbolic_input(State& state,Type type,usize index,std::string path
         // that any live storage or initialized member actually exists.
         if (type.pointer_depth==1) {
             auto designated=type;designated.remove_pointers();designated.reference_access=0;
-            if (record(designated)) region.object_type=designated;
+            // Retain the original integral pointee type for caller-checked
+            // counted native contracts as well. This does not establish
+            // storage, alignment, initialization or a single live element.
+            // A later pointer cast cannot replace this input designation.
+            const auto kind=builtin(designated);
+            if (record(designated) || (scalar(designated) && kind!=K::kw_bool &&
+                integer_width(kind,program.target_layout.pointer_size)))
+                region.object_type=designated;
         }
         region.read_only=type.reference_access==1;
         state.regions.emplace(id,std::move(region));

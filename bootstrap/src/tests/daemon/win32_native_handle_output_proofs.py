@@ -14,8 +14,8 @@ targets:
     type: executable
     entry: main.cb
 '''
-source=(repo/'libs/std/platform/win32/process.cb').read_text()
-bindings=source[source.index('namespace win32 {'):source.index('\nnamespace std {')]
+source=(repo/'libs/windows/process.cb').read_text()
+bindings=source[source.index('namespace win32 {'):]
 base='''include "types.cb"; import "types.cb";
 include "concurrency.cb"; import "concurrency.cb";
 #["state": {"operation": "terminate"}] extern "C" fn abort();

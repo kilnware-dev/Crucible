@@ -68,6 +68,9 @@ namespace std::desktop {
         }
 
         fn button(mut this, std::math::pos2 position, i32 button, bool pressed, i32 modifiers) {
+            // The mask has 32 bits. Ignore invalid button identifiers before
+            // conversion and shifting; all representable buttons are unchanged.
+            if (button < 0 || button >= 32) { return; }
             this.last_pointer = position;
             if (pressed) { this.buttons = this.buttons | ((u32)1 << (u32)button); }
             else { this.buttons = this.buttons & ~((u32)1 << (u32)button); }

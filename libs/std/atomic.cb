@@ -90,15 +90,15 @@ namespace std::atomic {
     export template<typename value_t>
     fn wait(value_t& object, value_t old, order ordering = order::seq_cst) {
         while (load<value_t>(object, ordering) == old) {
-            std::wait_address(&object, &old, #sizeof(value_t));
+            std::wait_address<value_t>(object, old);
         }
     }
     export template<typename value_t>
     fn notify_one(value_t& object) {
-        std::notify_address_one(&object);
+        std::notify_address_one<value_t>(object);
     }
     export template<typename value_t>
     fn notify_all(value_t& object) {
-        std::notify_address_all(&object);
+        std::notify_address_all<value_t>(object);
     }
 }

@@ -2,17 +2,22 @@ import <windows>;
 import <clib>;
 
 namespace std {
-    export fn wait_address(void* address, void* expected, usize size) {
-        if (win32::WaitOnAddress(address, expected, size, win32::INFINITE) == win32::BOOL::FALSE) {
+    // Keep the actual integral object type and width in the Cinnabar call.
+    // Raw ABI pointers only cross the checked Win32 provider boundary here.
+    export template<typename value_t>
+    fn wait_address(value_t& object, value_t& expected) {
+        if (win32::WaitOnAddress(&object, &expected, #sizeof(value_t), win32::INFINITE) == win32::BOOL::FALSE) {
             clib::abort();
         }
     }
 
-    export fn notify_address_one(void* address) {
-        win32::WakeByAddressSingle(address);
+    export template<typename value_t>
+    fn notify_address_one(value_t& object) {
+        win32::WakeByAddressSingle(&object);
     }
 
-    export fn notify_address_all(void* address) {
-        win32::WakeByAddressAll(address);
+    export template<typename value_t>
+    fn notify_address_all(value_t& object) {
+        win32::WakeByAddressAll(&object);
     }
 }

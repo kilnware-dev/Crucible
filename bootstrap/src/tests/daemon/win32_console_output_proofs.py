@@ -25,7 +25,8 @@ targets:
       - "{(repo/'libs').as_posix()}"
 '''
 source=(repo/'libs/std/platform/win32/io/file.cb').read_text()
-bindings=source[source.index('namespace win32 {'):source.index('\nnamespace std {')]
+native_source=(repo/'libs/windows/io.cb').read_text()
+bindings=native_source[native_source.index('namespace win32 {'):]
 # Include the actual shipped caller, with only its enclosing namespace
 # changed to avoid colliding with the host platform's standard library.
 constants='\n'.join(line for line in source.splitlines() if 'meta const u32 native_error_' in line)

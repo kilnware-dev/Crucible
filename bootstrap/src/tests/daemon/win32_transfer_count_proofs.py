@@ -26,8 +26,8 @@ targets:
 '''
 # Actual shipped declarations, not fake Win32 implementations or native ABI
 # stubs. The check target intentionally does not link any Windows symbols.
-source=(repo/'libs/std/platform/win32/io/file.cb').read_text()
-bindings=source[source.index('namespace win32 {'):source.index('\nnamespace std {')]
+source=(repo/'libs/windows/io.cb').read_text()
+bindings=source[source.index('namespace win32 {'):]
 base='''include <std>; import <std::memory>;
 include "types.cb"; import "types.cb";
 extern "intrinsic" { fn abstract_observe_synchronous_handle(mut void* handle); }
