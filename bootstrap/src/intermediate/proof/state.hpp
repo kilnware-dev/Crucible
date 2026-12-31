@@ -56,6 +56,7 @@ struct Address {
     // lifetime epoch at formation; later suffix retirements, not growth,
     // invalidate this designation if they can overlap that origin.
     std::shared_ptr<const AffineBound> prefix_origin;
+    bool operator==(const Address&) const = default;
 };
 
 struct Value {
@@ -91,12 +92,16 @@ struct Value {
     struct Condition {
         K operation{K::none};
         Id left{}, right{};
+        bool operator==(const Condition&) const = default;
     };
     std::optional<Condition> condition;
     // Symbolic integer identity. no_wrap certifies mathematical arithmetic
     // (including nonzero modulo divisor); K::none is a value-preserving cast.
-    struct NumericOrigin { K operation{K::none}; Id left{},right{}; bool no_wrap{}; };
+    struct NumericOrigin { K operation{K::none}; Id left{},right{}; bool no_wrap{}; bool operator==(const NumericOrigin&) const = default; };
     std::optional<NumericOrigin> numeric_origin;
+    // Strict preservation witness only: immutable aggregate snapshots must
+    // retain shared identity; newly rebuilt but equal snapshots may decline.
+    bool operator==(const Value&) const = default;
 };
 
 enum class RegionKind { Parameter, Stack, Resource, Global, Literal, External };
@@ -105,6 +110,7 @@ enum class Nullness { Unknown, Null, NonNull };
 struct Cell {
     Type type;
     Value value;
+    bool operator==(const Cell&) const = default;
 };
 struct Region {
     RegionKind kind{};
@@ -140,7 +146,7 @@ struct Region {
     bool readable{true};
     bool initialized_all{};
     bool initialization_forgotten{}; // native output replaced unknown prior byte representation
-    struct InitializedRange { i64 offset{}; Interval count; Id count_symbol{}; };
+    struct InitializedRange { i64 offset{}; Interval count; Id count_symbol{}; bool operator==(const InitializedRange&) const = default; };
     std::vector<InitializedRange> initialized_ranges;
     std::optional<i64> literal_first_nul;
     // Trusted borrowed foreign character representation, distinct from
@@ -151,8 +157,9 @@ struct Region {
         // Each observed strlen result is a first terminator relative to its
         // exact source offset. A later observation may share the same base
         // first terminator, or find an earlier zero than a mere upper bound.
-        struct Suffix { Id length{}, terminator{}; };
+        struct Suffix { Id length{}, terminator{}; bool operator==(const Suffix&) const = default; };
         std::map<i64,Suffix> suffixes;
+        bool operator==(const TerminatedString&) const = default;
     };
     std::optional<TerminatedString> terminated_string;
     bool borrowed_value{}; // read-only native scalar, lifetime bounded by native observations
@@ -197,10 +204,12 @@ struct Region {
         AffineBound count;
         AffineBound initialized;
         Id generation{}; // current lifetime epoch
+        bool operator==(const TypedPrefix&) const = default;
     };
     struct RetiredPrefix {
         AffineBound first,last;
         Id generation{};
+        bool operator==(const RetiredPrefix&) const = default;
     };
     std::optional<TypedPrefix> typed_prefix;
     std::vector<RetiredPrefix> retired_prefixes;
@@ -216,6 +225,7 @@ struct Region {
         Id end_symbol{};
         Value prototype;
         bool opaque_input{};
+        bool operator==(const ClassTail&) const = default;
     };
     std::optional<ClassTail> class_tail;
     bool class_range_known{}; // an ended range cannot be inferred live again
@@ -224,6 +234,7 @@ struct Region {
         Id generation{};
         std::set<Id> retained_storage,retained_handles;
         bool handles_installed{};
+        bool operator==(const NativeOpaqueObject&) const = default;
     };
     std::optional<NativeOpaqueObject> native_opaque;
     bool has_objects() const { return !objects.empty() || typed_prefix.has_value() || class_tail.has_value() || native_opaque.has_value(); }
@@ -235,6 +246,7 @@ struct Region {
     // is not known and must never be treated as an exact byte address.
     Id quantified_index{};
     bool quantified_read_origin{};
+    bool operator==(const Region&) const = default;
 };
 
 enum class AccessMode { Ordinary, Binding, Atomic, NativeOpaque };

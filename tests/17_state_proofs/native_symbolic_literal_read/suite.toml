@@ -39,3 +39,15 @@ source = "scalar_dispatch_continue_before_yield.cb"
 basis = "implementation"
 state-proofs = true
 check = true
+
+[long_partial_write_dispatch_retry]
+source = "long_partial_write_dispatch_retry.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[partial_write_changed_carried_state]
+source = "partial_write_changed_carried_state.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "null" }

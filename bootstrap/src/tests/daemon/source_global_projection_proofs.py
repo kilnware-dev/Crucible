@@ -188,7 +188,7 @@ record_api="""namespace record_demo {
       public:
         fn InitProbe(u32 value) : this.value=value {}
         fn ~InitProbe() {}
-        fn observe() -> u32 { return this.value; }
+        fn observe(this) -> u32 { return this.value; }
         u32 value;
     }
     const u32 producer_probe=InitProbe((u32)17).observe();
@@ -205,7 +205,7 @@ class ConsumerInitProbe {
   public:
     fn ConsumerInitProbe(u32 value) : this.value=value {}
     fn ~ConsumerInitProbe() {}
-    fn observe() -> u32 { return this.value; }
+    fn observe(this) -> u32 { return this.value; }
     u32 value;
 }
 const u32 consumer_probe=ConsumerInitProbe((u32)19).observe();

@@ -320,8 +320,11 @@ private:
     std::vector<Outcome> invoke(const Function&, State, const std::vector<Value>& args,
         Id caller_frame, SourceSpan call_span);
     std::vector<Outcome> run_program(const Function&, State, const std::vector<Value>& args);
-    std::vector<Outcome> execute(const Function&, State, Frame, Function::BasicBlock::ID, usize);
     struct LoopExit { State state; Frame frame; Function::BasicBlock::ID block; };
+    struct ProgressProbe { Function::BasicBlock::ID header; bool entered{}; std::vector<LoopExit> backedges; };
+    usize progress_probe_depth{};
+    std::vector<Outcome> execute(const Function&, State, Frame, Function::BasicBlock::ID, usize, ProgressProbe* = nullptr);
+    bool summarize_actual_progress_loop(const Function&,const State&,const Frame&,Function::BasicBlock::ID,std::vector<Outcome>&);
     bool valid_integral_array_run(Type,const Value::IntegralArrayRun&) const;
     std::optional<i64> integral_array_run_value(Type,const Value::IntegralArrayRun&,i64) const;
     bool compact_integral_array_storage(const State&,const Region&) const;
