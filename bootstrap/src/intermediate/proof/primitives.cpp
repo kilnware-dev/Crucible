@@ -256,13 +256,23 @@ void Engine::expose_native_arguments(State& state,const std::vector<Value>& args
     }
     // A compact array value is just a complete typed cell, but
     // exposure is a separate invalidation boundary from ordinary writes.
-    const auto block_compact=[&](Region& reached) {
+    const auto compact_array_shape=[&](const Region& reached) {
         const auto* cls=program.find(reached.object_type.class_type);
-        if (reached.kind==RegionKind::Stack && !reached.parent && !reached.backing &&
+        return reached.kind==RegionKind::Stack && !reached.parent && !reached.backing &&
             !reached.object_type.pointer_depth && cls && cls->array_element.class_type &&
-            !cls->array_element.pointer_depth &&
-            integer_width(builtin(cls->array_element),program.target_layout.pointer_size))
-            reached.compact_array_blocked=true;
+            !cls->array_element.pointer_depth && !cls->array_element.reference_access &&
+            integer_width(builtin(cls->array_element),program.target_layout.pointer_size);
+    };
+    // A native-held mutable nonarray slot/aggregate may later receive a
+    // pointer or encoded address to an otherwise unescaped array. A noarg
+    // observer can then reach it without another exposure traversal.
+    // Conservatively deny future compact facts process-wide on such paths.
+    const auto compact_observer=[&](const Region& reached) {
+        return reached.kind==RegionKind::Parameter || reached.kind==RegionKind::External ||
+            (!reached.read_only && !compact_array_shape(reached));
+    };
+    const auto block_compact=[&](Region& reached) {
+        if (compact_array_shape(reached)) reached.compact_array_blocked=true;
         if (const auto marker=reached.cells.find(0);marker!=reached.cells.end() &&
             marker->second.value.integral_array_run) reached.cells.erase(marker);
     };
@@ -276,7 +286,7 @@ void Engine::expose_native_arguments(State& state,const std::vector<Value>& args
         const auto region=[&](auto&& self,Id id)->void {
             if (!id || !seen.insert(id).second || !state.regions.contains(id)) return;
             auto& reached=state.regions.at(id);
-            unknown|=reached.kind==RegionKind::Parameter || reached.kind==RegionKind::External;
+            unknown|=compact_observer(reached);
             self(self,reached.parent);self(self,reached.backing);
             for (const auto& [slot,field]:reached.fields) self(self,field);
             for (const auto& [offset,object]:reached.object_regions) self(self,object);
@@ -306,7 +316,7 @@ void Engine::expose_native_arguments(State& state,const std::vector<Value>& args
     const auto expose_region=[&](auto&& self,Id id)->void {
         if (!id || !visited.insert(id).second) return;
         auto& region=state.regions.at(id);
-        compact_ambiguous|=region.kind==RegionKind::Parameter || region.kind==RegionKind::External;
+        compact_ambiguous|=compact_observer(region);
         if (!source_global_publication) {
             region.native_global_publication=0;
             region.native_global_publication_blocked=true;

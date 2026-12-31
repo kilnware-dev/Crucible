@@ -1494,6 +1494,14 @@ void Engine::store(State& state, const Value& pointer, const Value& value, Type 
         region.initialized_all = true;
         region.cells.clear();region.symbolic_cells.clear();
         bool installed_compact=false;
+        // A compact snapshot is independent as a value, but an escaped
+        // destination may be modified by a later native observer without
+        // receiving a new pointer argument. Do not recover exact run cells
+        // or overrides by falling back to the ordinary representation.
+        const bool blocked_compact_copy=value.integral_array_run &&
+            (region.compact_array_blocked || state.compact_array_unknown_observer ||
+             region.native_exposed || region.native_global_publication_blocked);
+        if (blocked_compact_copy) return; // initialized coverage established above
         if (value.integral_array_run && value.array_initialized &&
             valid_integral_array_run(type,*value.integral_array_run)) {
             if (compact_integral_array_storage(state,region)) {

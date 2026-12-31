@@ -1,0 +1,12 @@
+extern "C" abstract fn retain_slot(mut void* slot) { retain_slot(slot); }
+extern "C" abstract fn observe_retained() { observe_retained(); }
+fn main(i32 argc,char** argv)->i32 {
+    mut i32[512] values;
+    values[256]=73;
+    mut i32* slot=nullptr;
+    retain_slot(&slot);
+    slot=&values[0];
+    observe_retained();
+    if(values[256]!=73 || values[0]!=0) { i32* bad=nullptr; discard *bad; }
+    return 0;
+}

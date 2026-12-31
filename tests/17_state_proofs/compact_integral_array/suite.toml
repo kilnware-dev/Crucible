@@ -55,3 +55,21 @@ source = "preescaped_reverse_no_compact_induction.cb"
 basis = "implementation"
 state-proofs = true
 reject = { code = "CAT1010", message = "loop did not converge", line = 9 }
+
+[preescaped_small_copy_override_no_exact_cells]
+source = "preescaped_small_copy_override_no_exact_cells.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "null has no such proof", line = 14, excludes = ["loop did not converge", "coverage exceeds proof budget"] }
+
+[retained_pointer_slot_later_array_publication]
+source = "retained_pointer_slot_later_array_publication.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "null has no such proof", line = 10, excludes = ["loop did not converge", "coverage exceeds proof budget"] }
+
+[unescaped_small_copy_override_snapshot]
+source = "unescaped_small_copy_override_snapshot.cb"
+basis = "implementation"
+state-proofs = true
+check = true
