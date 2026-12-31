@@ -369,7 +369,15 @@ bool Engine::summarize_integral_suffix_loop(const Function& fn,State& state,Fram
             owner=member.parent;
         }
         const auto& owner_region=incoming.regions.at(owner);
-        if (owner_region.kind!=RegionKind::Stack && !internal_source_global(incoming,owner)) return reject(__LINE__);
+        const bool source_global=internal_source_global(incoming,owner);
+        if (owner_region.kind!=RegionKind::Stack && (!source_global || incoming.native_unknown_global_observer))
+            return reject(__LINE__);
+        for (auto id:owner_path) {
+            const auto& r=incoming.regions.at(id);
+            if (r.native_global_publication_blocked || (r.native_exposed &&
+                (r.native_global_publication!=owner || !source_global || incoming.native_unknown_global_observer)))
+                return reject(__LINE__);
+        }
 
         // Execute the actual first decrement, counter store and element
         // designation in a detached state. The original loop has no value
@@ -435,9 +443,9 @@ bool Engine::summarize_integral_suffix_loop(const Function& fn,State& state,Fram
             root.foreign_consumed || root.borrowed_value || root.native_opaque || root.native_module_lease ||
             root.class_tail || root.retired_typed_prefix || !root.object_regions.empty() || !root.fields.empty() ||
             !root.possible_releases.empty()) return reject(__LINE__);
-        if (root.native_exposed && (root.owner_frame || root.native_global_publication_blocked ||
-            incoming.native_unknown_global_observer || root.native_global_publication!=owner ||
-            !internal_source_global(incoming,owner))) return reject(__LINE__);
+        if (root.native_global_publication_blocked || (root.native_exposed &&
+            (root.owner_frame || incoming.native_unknown_global_observer || root.native_global_publication!=owner ||
+                !source_global))) return reject(__LINE__);
         const auto known_alignment=proved_alignment(incoming,root);
         if (!known_alignment || *known_alignment<*alignment || !counted_extent_fits(incoming,root,*current,*stride))
             return reject(__LINE__);
@@ -477,15 +485,25 @@ bool Engine::summarize_integral_suffix_loop(const Function& fn,State& state,Fram
         const auto stable_address=[&](const Address& address) {
             if (!exact_base(address)) return false;
             std::set<Id> seen;
+            Id physical{};
             for (auto region=address.region;region;) {
                 if (region==backing || region==counter_id || !seen.insert(region).second || seen.size()>64 ||
                     !incoming.regions.contains(region)) return false;
                 const auto& r=incoming.regions.at(region);
-                if ((r.kind==RegionKind::Parameter || r.kind==RegionKind::External) &&
-                    (!incoming.disjoint.contains(pair(region,backing)) ||
-                        !incoming.disjoint.contains(pair(region,counter_id)))) return false;
-                region=r.parent?r.parent:r.backing;
+                if (r.native_global_publication_blocked ||
+                    ((r.kind==RegionKind::Parameter || r.kind==RegionKind::External) &&
+                        (!incoming.disjoint.contains(pair(region,backing)) ||
+                            !incoming.disjoint.contains(pair(region,counter_id))))) return false;
+                physical=region;region=r.parent?r.parent:r.backing;
             }
+            const bool exact_global=internal_source_global(incoming,physical) && !incoming.native_unknown_global_observer;
+            for (auto id:seen) {
+                const auto& r=incoming.regions.at(id);
+                if (r.native_exposed && (!exact_global || r.native_global_publication!=physical)) return false;
+            }
+            // An unknown native observer can reenter a source global even
+            // when a particular bound field was not passed as an argument.
+            if (incoming.regions.at(physical).kind==RegionKind::Global && !exact_global) return false;
             return true;
         };
         std::set<usize> visited;

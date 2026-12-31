@@ -1,0 +1,61 @@
+# Semantic-only descending trivial scalar lifetime retirement cases.
+
+[compact_initialized_suffix_retire]
+source = "compact_initialized_suffix_retire.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[compact_partly_uninitialized_suffix_retire]
+source = "compact_partly_uninitialized_suffix_retire.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[exact_independent_suffix_retire]
+source = "exact_independent_suffix_retire.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[dynamic_suffix_target]
+source = "dynamic_suffix_target.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[no_body_preserves_retained_lifetime]
+source = "no_body_preserves_retained_lifetime.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[nested_global_publication_suffix_retire]
+source = "nested_global_publication_suffix_retire.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[retired_suffix_alias_rejected]
+source = "retired_suffix_alias_rejected.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", excludes = ["loop did not converge"], message = "invalidated lifetime", line = 32 }
+
+[dynamic_retired_suffix_alias_rejected]
+source = "dynamic_retired_suffix_alias_rejected.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", excludes = ["loop did not converge"], message = "invalidated lifetime", line = 32 }
+
+[nonunit_retirement_cannot_end_whole_prefix]
+source = "nonunit_retirement_cannot_end_whole_prefix.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", excludes = ["loop did not converge"] }
+
+[wrong_element_cannot_retire_suffix]
+source = "wrong_element_cannot_retire_suffix.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", excludes = ["loop did not converge"] }
