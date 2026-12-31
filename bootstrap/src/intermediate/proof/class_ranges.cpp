@@ -1,5 +1,7 @@
 #include "intermediate/proof/engine.hpp"
 #include "intermediate/proof/numeric.hpp"
+#include <cstdio>
+#include <cstdlib>
 
 namespace intermediate::proof {
 
@@ -712,18 +714,26 @@ bool Engine::summarize_class_lifetime_loop(const Function& fn,State& state,Frame
 // move constructors and observable loop effects are not generalized.
 bool Engine::summarize_class_relocation_loop(const Function& fn,State& state,Frame& frame,
     Function::BasicBlock::ID& block_id,std::vector<LoopExit>& alternatives) {
-    if (state.has_children() || state.child_first_id || !state.pending_relinquish.empty()) return false;
     using End=Function::LifetimeEnd::Kind;
     const auto header=block_id;
+    const auto* filter=std::getenv("CRUCIBLE_PROOF_RELOCATION_TRACE");
+    const auto trace_name=identifiers.find(fn.name);
+    const bool trace=filter && *filter && trace_name.find(filter)!=std::string_view::npos;
+    const auto reject=[&](int line) {
+        if (trace) std::fprintf(stderr,"PROOF_RELOCATION_TRACE function=%.*s header=%zu line=%d\n",
+            static_cast<int>(trace_name.size()),trace_name.data(),header.index(),line);
+        return false;
+    };
+    if (state.has_children() || state.child_first_id || !state.pending_relinquish.empty()) return reject(__LINE__);
     const auto& head=fn.blocks.at(header.index());
-    if (head.terminator.kind!=Term::Kind::ConditionalBranch || head.instructions.empty()) return false;
+    if (head.terminator.kind!=Term::Kind::ConditionalBranch || head.instructions.empty()) return reject(__LINE__);
     const auto& cmp=head.instructions.back();
     if (cmp.kind!=I::Kind::Binary || cmp.operation!=K::punc_lchevron ||
-        cmp.result!=head.terminator.condition || cmp.arguments.size()!=2) return false;
+        cmp.result!=head.terminator.condition || cmp.arguments.size()!=2) return reject(__LINE__);
     const auto body_id=head.terminator.target,exit=head.terminator.alternate_target;
-    if (!body_id || body_id==header || !exit || exit==header || body_id==exit) return false;
+    if (!body_id || body_id==header || !exit || exit==header || body_id==exit) return reject(__LINE__);
     const auto& main_body=fn.blocks.at(body_id.index());
-    if (main_body.terminator.kind!=Term::Kind::Branch) return false;
+    if (main_body.terminator.kind!=Term::Kind::Branch) return reject(__LINE__);
     // A native for-loop can place its increment in a separate straight
     // latch block. Treat that exact linear sequence as one iteration.
     auto body=main_body;
@@ -731,9 +741,9 @@ bool Engine::summarize_class_relocation_loop(const Function& fn,State& state,Fra
     const auto latch_start=body.instructions.size();
     if (main_body.terminator.target!=header) {
         latch=main_body.terminator.target;
-        if (!latch || latch==body_id || latch==exit) return false;
+        if (!latch || latch==body_id || latch==exit) return reject(__LINE__);
         const auto& increment=fn.blocks.at(latch.index());
-        if (increment.terminator.kind!=Term::Kind::Branch || increment.terminator.target!=header) return false;
+        if (increment.terminator.kind!=Term::Kind::Branch || increment.terminator.target!=header) return reject(__LINE__);
         body.instructions.insert(body.instructions.end(),increment.instructions.begin(),increment.instructions.end());
         body.terminator=increment.terminator;
     }
@@ -749,38 +759,54 @@ bool Engine::summarize_class_relocation_loop(const Function& fn,State& state,Fra
     const auto body_value=[&](intermediate::Value::ID id) {return id && defs.contains(id.index());};
     for (const auto& block:fn.blocks) if (!in_loop(block.id)) {
         if (block.id!=header && ((block.terminator.kind==Term::Kind::Branch || block.terminator.kind==Term::Kind::ConditionalBranch) &&
-            (in_loop(block.terminator.target) || in_loop(block.terminator.alternate_target)))) return false;
-        if (body_value(block.terminator.condition)||body_value(block.terminator.value)) return false;
-        for (const auto& ins:block.instructions) for (auto arg:ins.arguments) if (body_value(arg)) return false;
+            (in_loop(block.terminator.target) || in_loop(block.terminator.alternate_target)))) return reject(__LINE__);
+        if (body_value(block.terminator.condition)||body_value(block.terminator.value)) return reject(__LINE__);
+        for (const auto& ins:block.instructions) for (auto arg:ins.arguments) if (body_value(arg)) return reject(__LINE__);
     }
     std::optional<Function::LifetimeTransition> placement_value;
     std::optional<Function::LifetimeEnd> relinquish_value,discard_value;
     for (auto event:fn.lifetime_transitions) {
-        if (event.block==header || (!in_loop(event.block) && (body_value(event.address)||body_value(event.count)))) return false;
+        if (event.block==header || (!in_loop(event.block) && (body_value(event.address)||body_value(event.count)))) return reject(__LINE__);
         if (!in_loop(event.block)) continue;
         if (latch && event.block==latch) event.before_instruction+=latch_start;
         const bool integral=!event.type.pointer_depth && !event.type.reference_access &&
             integer_width(builtin(event.type),program.target_layout.pointer_size) &&
             builtin(event.type)!=K::kw_u08 && builtin(event.type)!=K::kw_bool;
         if (placement_value || !event.begin || event.count || (!record(event.type) && !event.type.pointer_depth && !integral) ||
-            event.before_instruction>body.instructions.size()) return false;
+            event.before_instruction>body.instructions.size()) return reject(__LINE__);
         placement_value=event;
     }
     for (auto event:fn.lifetime_ends) {
-        if (event.block==header || (!in_loop(event.block) && body_value(event.address))) return false;
+        if (event.block==header || (!in_loop(event.block) && body_value(event.address))) return reject(__LINE__);
         if (!in_loop(event.block)) continue;
         if (latch && event.block==latch) event.before_instruction+=latch_start;
-        if (event.before_instruction>body.instructions.size()) return false;
+        if (event.before_instruction>body.instructions.size()) return reject(__LINE__);
         if (event.kind==End::IndirectRelinquish && !relinquish_value && !discard_value) relinquish_value=event;
         else if (event.kind==End::Discard && relinquish_value && !discard_value && event.address==relinquish_value->address) discard_value=event;
-        else return false;
+        else return reject(__LINE__);
     }
     const auto* placement=placement_value?&*placement_value:nullptr;
     const auto* relinquish=relinquish_value?&*relinquish_value:nullptr;
     const auto* discard=discard_value?&*discard_value:nullptr;
     if (!placement || !relinquish || !discard || placement->address==relinquish->address ||
-        discard->before_instruction<=relinquish->before_instruction) return false;
+        discard->before_instruction<=relinquish->before_instruction) return reject(__LINE__);
     const auto type=placement->type;
+    if (trace) {
+        std::fprintf(stderr,"PROOF_RELOCATION_TRACE shape builtin=%d pointer_depth=%u place=%zu relinquish=%zu discard=%zu\n",
+            static_cast<int>(builtin(type)),static_cast<unsigned>(type.pointer_depth),
+            placement->before_instruction,relinquish->before_instruction,discard->before_instruction);
+        const auto dump=[&](const char* block,const std::vector<I>& instructions) {
+            for (usize pos=0;pos<instructions.size();++pos) {
+                const auto& ins=instructions[pos];
+                std::fprintf(stderr,"PROOF_RELOCATION_TRACE ir=%s pos=%zu kind=%d op=%d type=%d ptr=%u result=%zu args=",block,pos,
+                    static_cast<int>(ins.kind),static_cast<int>(ins.operation),static_cast<int>(builtin(ins.type)),
+                    static_cast<unsigned>(ins.type.pointer_depth),ins.result?ins.result.index():0);
+                for (auto arg:ins.arguments) std::fprintf(stderr,"%zu,",arg?arg.index():0);
+                std::fprintf(stderr,"\n");
+            }
+        };
+        dump("header",head.instructions);dump("body",body.instructions);
+    }
     const bool integral_move=!type.pointer_depth && !type.reference_access &&
         integer_width(builtin(type),program.target_layout.pointer_size) &&
         builtin(type)!=K::kw_u08 && builtin(type)!=K::kw_bool;
@@ -788,7 +814,7 @@ bool Engine::summarize_class_relocation_loop(const Function& fn,State& state,Fra
     const auto stride=size(type),alignment=native_alignment(type);
     if (!cls || !stride || *stride<=0 || !alignment || *alignment<=0 || *stride%*alignment ||
         (!type.pointer_depth && std::any_of(cls->fields.begin(),cls->fields.end(),[&](const auto& field){return !scalar(field.type); })))
-        return false;
+        return reject(__LINE__);
     std::set<usize> accounted;
     const auto mark=[&](auto&& self,intermediate::Value::ID id)->void {
         const auto* ins=defined(id);
@@ -813,86 +839,106 @@ bool Engine::summarize_class_relocation_loop(const Function& fn,State& state,Fra
         dst_offset->arguments.size()!=2 || src_offset->arguments.size()!=2 ||
         !same_object_type(dst_offset->operand_type,type) || !same_object_type(src_offset->operand_type,type) ||
         defs.at(dst_id.index())>=placement->before_instruction || defs.at(src_id.index())>=relinquish->before_instruction)
-        return false;
+        return reject(__LINE__);
     mark(mark,placement->address);mark(mark,relinquish->address);
     const I* counter_load{};const I* bound_load{};
     for (const auto& ins:head.instructions) {
-        if (ins.kind==I::Kind::Binary && &ins!=&cmp) return false;
+        if (ins.kind==I::Kind::Binary && &ins!=&cmp) return reject(__LINE__);
         if (ins.result==cmp.arguments[0] && ins.kind==I::Kind::Load) counter_load=&ins;
         if (ins.result==cmp.arguments[1] && ins.kind==I::Kind::Load) bound_load=&ins;
     }
-    if (!counter_load || !bound_load || counter_load->arguments.size()!=1 || bound_load->arguments.size()!=1) return false;
+    if (!counter_load || counter_load->arguments.size()!=1 ||
+        (!integral_move && !bound_load) || (bound_load && bound_load->arguments.size()!=1)) return reject(__LINE__);
+    // The integral loop can compare to a literal or an invariant existing
+    // SSA scalar, not just a field/local load. The actual run_head below
+    // still evaluates and checks the comparison and its exact bound.
     try {
         State incoming=state;Frame values=frame;
         const auto run_head=[&](State& path,Frame& environment) {
             for (const auto& ins:head.instructions) {
                 if (ins.kind!=I::Kind::FieldAddress && ins.kind!=I::Kind::Load && ins.kind!=I::Kind::Integer &&
-                    ins.kind!=I::Kind::Binary) return false;
+                    ins.kind!=I::Kind::Binary) return reject(__LINE__);
                 instruction(fn,ins,path,environment);
             }
             return true;
         };
-        if (!run_head(incoming,values)) return false;
+        if (!run_head(incoming,values)) return reject(__LINE__);
         const auto condition=lookup(values,head.terminator.condition);
         auto no_body=incoming;
         const bool can_exit=assume(no_body,condition,false,head.terminator.span);
-        if (!assume(incoming,condition,true,head.terminator.span)) return false;
+        if (!assume(incoming,condition,true,head.terminator.span)) return reject(__LINE__);
         const auto counter=lookup(values,cmp.arguments[0]),bound=lookup(values,cmp.arguments[1]);
         const auto current=affine_value(incoming,counter),count=affine_value(incoming,bound);
         if (!current || !count || !affine_equal(incoming,*current,{}) ||
             !affine_order(incoming,{},*count,true) || !integer_width(builtin(counter.type),program.target_layout.pointer_size) ||
-            signed_integer_kind(builtin(counter.type)) || !same_object_type(counter.type,bound.type)) return false;
+            signed_integer_kind(builtin(counter.type)) || !same_object_type(counter.type,bound.type)) return reject(__LINE__);
         const auto counter_address=lookup(values,counter_load->arguments.front());
         if (counter_address.address.kind!=AddressKind::Region || counter_address.address.offset_symbol ||
             !counter_address.address.offset.exact() || counter_address.address.offset.low!=0 || counter_address.address.sum_member)
-            return false;
+            return reject(__LINE__);
         const auto counter_id=counter_address.address.region;
         const auto& cell=incoming.regions.at(counter_id);
         if (cell.kind!=RegionKind::Stack || cell.alive!=Liveness::Live || cell.read_only ||
-            !cell.cells.contains(0) || cell.cells.at(0).value.symbol!=counter.symbol) return false;
+            !cell.cells.contains(0) || cell.cells.at(0).value.symbol!=counter.symbol) return reject(__LINE__);
         // Evaluate only actual invariant operands and the counter load
         // chain. The generated element field operations are validated
         // structurally below, not executed on a fabricated representative.
         std::set<usize> active,evaluated;
         const auto evaluate=[&](auto&& self,intermediate::Value::ID id)->bool {
-            if (!id) return false;
+            if (!id) return reject(__LINE__);
             const auto* ins=defined(id);
             if (!ins) return values.values.contains(id.index());
             if (evaluated.contains(id.index())) return true;
             if (!active.insert(id.index()).second ||
                 (ins->kind!=I::Kind::FieldAddress && ins->kind!=I::Kind::Load &&
-                 ins->kind!=I::Kind::Conversion && ins->kind!=I::Kind::Integer)) return false;
-            for (auto arg:ins->arguments) if (!self(self,arg)) return false;
+                 ins->kind!=I::Kind::Conversion && ins->kind!=I::Kind::Integer)) return reject(__LINE__);
+            for (auto arg:ins->arguments) if (!self(self,arg)) return reject(__LINE__);
             instruction(fn,*ins,incoming,values);
             active.erase(id.index());evaluated.insert(id.index());return true;
         };
         for (const auto* offset:{src_offset,dst_offset}) {
-            if (!evaluate(evaluate,offset->arguments[0]) || !evaluate(evaluate,offset->arguments[1])) return false;
+            if (!evaluate(evaluate,offset->arguments[0]) || !evaluate(evaluate,offset->arguments[1])) return reject(__LINE__);
             const auto index=lookup(values,offset->arguments[1]);
-            if (index.symbol!=counter.symbol) return false;
+            if (index.symbol!=counter.symbol) return reject(__LINE__);
         }
         auto source=lookup(values,src_offset->arguments[0]),destination=lookup(values,dst_offset->arguments[0]);
         const auto rebase=[&](Value& pointer) {
             const auto& a=pointer.address;
             if (a.kind!=AddressKind::Region || a.offset_symbol || !a.offset.exact() || a.offset.low!=0 || a.sum_member)
-                return false;
+                return reject(__LINE__);
             const auto& r=incoming.regions.at(a.region);
             // Integral family relocation needs the actual allocation-base
             // designation, not an already-bound element alias. In
             // particular, a stale element generation cannot be stripped to
             // raw backing by the family recognizer.
-            if (integral_move && (r.placement_object || r.backing || a.scalar_lifetime || a.prefix_origin)) return false;
+            if (integral_move && (r.placement_object || r.backing || a.scalar_lifetime || a.prefix_origin)) return reject(__LINE__);
             if (r.placement_object && r.backing && !r.parent) {
                 const auto& backing=incoming.regions.at(r.backing);
                 const auto live=backing.object_regions.find(0);
                 if (r.alive!=Liveness::Live || r.backing_offset!=0 || !same_object_type(r.object_type,type) ||
-                    live==backing.object_regions.end() || live->second!=a.region) return false;
+                    live==backing.object_regions.end() || live->second!=a.region) return reject(__LINE__);
                 pointer.address={AddressKind::Region,r.backing,{0,0}};
             }
             return true;
         };
-        if (!rebase(source) || !rebase(destination) || source.address.region==destination.address.region) return false;
+        if (!rebase(source) || !rebase(destination) || source.address.region==destination.address.region) return reject(__LINE__);
         const auto src=source.address.region,dst=destination.address.region;
+        if (integral_move && bound_load) {
+            // The bound must not be a scalar cell relocated by the loop or
+            // the carried counter itself. Its actual designation is checked,
+            // not inferred from a source spelling.
+            const auto address=lookup(values,bound_load->arguments.front()).address;
+            if (address.kind!=AddressKind::Region || address.sum_member || address.offset_symbol ||
+                !address.offset.exact() || address.region==counter_id) return reject(__LINE__);
+            auto physical=address.region;
+            for (usize depth=0;depth<64;++depth) {
+                const auto& r=incoming.regions.at(physical);
+                if (!r.parent && !r.backing) break;
+                physical=r.parent?r.parent:r.backing;
+                if (depth==63) return reject(__LINE__);
+            }
+            if (physical==src || physical==dst) return reject(__LINE__);
+        }
         auto& old=incoming.regions.at(src);auto& fresh=incoming.regions.at(dst);
         const bool incoming_source=old.kind==RegionKind::Parameter && old.parameter && incoming.infer_requirements &&
             !old.parent && !old.backing && (!old.object_type.class_type || same_object_type(old.object_type,type));
@@ -904,9 +950,9 @@ bool Engine::summarize_class_relocation_loop(const Function& fn,State& state,Fra
         if (!valid(old) || !valid(fresh) ||
             (!incoming_source && (old.kind!=RegionKind::Resource || old.alive!=Liveness::Live || old.nullness!=Nullness::NonNull)) ||
             fresh.kind!=RegionKind::Resource || fresh.alive!=Liveness::Live || fresh.nullness!=Nullness::NonNull ||
-            fresh.has_objects() || !fresh.ended_objects.empty() || !fresh.symbolic_cells.empty()) return false;
+            fresh.has_objects() || !fresh.ended_objects.empty() || !fresh.symbolic_cells.empty()) return reject(__LINE__);
         const auto aligned=proved_alignment(incoming,fresh);
-        if (!aligned || *aligned<*alignment) return false;
+        if (!aligned || *aligned<*alignment) return reject(__LINE__);
         if (!counted_extent_fits(incoming,fresh,*count,*stride)) {
             bool inferred=false;
             // The actual allocation may have been sized as capacity * stride.
@@ -927,7 +973,7 @@ bool Engine::summarize_class_relocation_loop(const Function& fn,State& state,Fra
                         enough(product.numeric_origin->right,product.numeric_origin->left)) {inferred=true;break;}
                 }
             }
-            if (!inferred) return false;
+            if (!inferred) return reject(__LINE__);
         }
         // Verify all scalar field transfers and the actual counter increment.
         std::set<usize> moved;
@@ -937,20 +983,20 @@ bool Engine::summarize_class_relocation_loop(const Function& fn,State& state,Fra
             if (ins.kind==I::Kind::Binary) {
                 if (increase || ins.operation!=K::punc_plus || ins.arguments.size()!=2 || pos<discard->before_instruction ||
                     !same_object_type(ins.type,counter.type) ||
-                    !evaluate(evaluate,ins.arguments[0]) || !evaluate(evaluate,ins.arguments[1])) return false;
+                    !evaluate(evaluate,ins.arguments[0]) || !evaluate(evaluate,ins.arguments[1])) return reject(__LINE__);
                 if (lookup(values,ins.arguments[0]).symbol!=counter.symbol ||
                     !incoming.interval(lookup(values,ins.arguments[1])).exact() ||
-                    incoming.interval(lookup(values,ins.arguments[1])).low!=1) return false;
+                    incoming.interval(lookup(values,ins.arguments[1])).low!=1) return reject(__LINE__);
                 increase=&ins;accounted.insert(pos);mark(mark,ins.arguments[0]);mark(mark,ins.arguments[1]);continue;
             }
             if (ins.kind!=I::Kind::Store) continue;
-            if (ins.arguments.size()!=2) return false;
+            if (ins.arguments.size()!=2) return reject(__LINE__);
             if (increase && ins.arguments[1]==increase->result) {
-                if (counter_store || !evaluate(evaluate,ins.arguments[0])) return false;
+                if (counter_store || !evaluate(evaluate,ins.arguments[0])) return reject(__LINE__);
                 const auto address=lookup(values,ins.arguments[0]);
                 if (address.address.kind!=AddressKind::Region || address.address.region!=counter_id ||
                     address.address.offset_symbol || !address.address.offset.exact() || address.address.offset.low!=0)
-                    return false;
+                    return reject(__LINE__);
                 counter_store=&ins;accounted.insert(pos);mark(mark,ins.arguments[0]);continue;
             }
             if (type.pointer_depth || integral_move) {
@@ -960,13 +1006,13 @@ bool Engine::summarize_class_relocation_loop(const Function& fn,State& state,Fra
                     pos<placement->before_instruction || pos>=discard->before_instruction ||
                     defs.at(read->result.index())<relinquish->before_instruction ||
                     !same_object_type(ins.type,type) || !same_object_type(read->type,type) ||
-                    !moved.insert(0).second) return false;
+                    !moved.insert(0).second) return reject(__LINE__);
                 accounted.insert(pos);mark(mark,ins.arguments[0]);mark(mark,ins.arguments[1]);continue;
             }
             const auto* target=defined(ins.arguments[0]);const auto* read=defined(ins.arguments[1]);
             if (!target || !read || target->kind!=I::Kind::FieldAddress || read->kind!=I::Kind::Load ||
                 target->arguments.size()!=1 || read->arguments.size()!=1 || strip(target->arguments[0])!=dst_id ||
-                pos<placement->before_instruction || pos>=discard->before_instruction) return false;
+                pos<placement->before_instruction || pos>=discard->before_instruction) return reject(__LINE__);
             const auto* origin=defined(read->arguments[0]);
             if (!origin || origin->kind!=I::Kind::FieldAddress || origin->arguments.size()!=1 ||
                 strip(origin->arguments[0])!=src_id || origin->field_index!=target->field_index ||
@@ -974,11 +1020,11 @@ bool Engine::summarize_class_relocation_loop(const Function& fn,State& state,Fra
                 defs.at(target->result.index())<placement->before_instruction ||
                 !same_object_type(ins.type,cls->fields[origin->field_index].type) ||
                 !same_object_type(read->type,cls->fields[origin->field_index].type) ||
-                !moved.insert(origin->field_index).second) return false;
+                !moved.insert(origin->field_index).second) return reject(__LINE__);
             accounted.insert(pos);mark(mark,ins.arguments[0]);mark(mark,ins.arguments[1]);
         }
         if (!increase || !counter_store || moved.size()!=((type.pointer_depth || integral_move)?1:cls->fields.size()) ||
-            accounted.size()!=body.instructions.size()) return false;
+            accounted.size()!=body.instructions.size()) return reject(__LINE__);
         if (integral_move) {
             // Generated non-failing integral relocation, not a byte copy:
             // actual placement, exact same-index source load/destination
@@ -993,7 +1039,7 @@ bool Engine::summarize_class_relocation_loop(const Function& fn,State& state,Fra
                 incoming.child_context || !incoming.mutexes.empty() || !incoming.held_mutexes.empty() ||
                 !incoming.pending_mutex_acquires.empty() || !incoming.borrowed_native_regions.empty() ||
                 !incoming.native_scalar_resources.empty() || !incoming.native_thread_observations.empty() ||
-                !incoming.abstract_fields.empty() || !incoming.abstract_distinct.empty()) return false;
+                !incoming.abstract_fields.empty() || !incoming.abstract_distinct.empty()) return reject(__LINE__);
             const auto closed_backing=[&](const Region& r) {
                 return r.kind==RegionKind::Resource && r.alive==Liveness::Live && r.nullness==Nullness::NonNull &&
                     r.readable && !r.read_only && !r.parameter && !r.family.empty() && !r.storage_ended &&
@@ -1008,21 +1054,21 @@ bool Engine::summarize_class_relocation_loop(const Function& fn,State& state,Fra
                 fresh.typed_prefix || !fresh.objects.empty() || !fresh.scalar_lifetimes.empty() ||
                 !fresh.cells.empty() || !fresh.symbolic_cells.empty() || fresh.initialized_all ||
                 !fresh.initialized_ranges.empty() || !source.type.mutable_pointee() ||
-                !destination.type.mutable_pointee()) return false;
+                !destination.type.mutable_pointee()) return reject(__LINE__);
             if (old.native_exposed &&
                 (old.owner_frame || old.native_global_publication_blocked || incoming.native_unknown_global_observer ||
-                    !internal_source_global(incoming,old.native_global_publication))) return false;
+                    !internal_source_global(incoming,old.native_global_publication))) return reject(__LINE__);
             const auto old_alignment=proved_alignment(incoming,old);
             if (!old_alignment || *old_alignment<*alignment ||
                 !counted_extent_fits(incoming,old,*count,*stride) ||
-                !counted_extent_fits(incoming,fresh,*count,*stride)) return false;
+                !counted_extent_fits(incoming,fresh,*count,*stride)) return reject(__LINE__);
             for (const auto& [id,region]:incoming.regions) if (id!=src && id!=dst) {
-                if (region.parent==src || region.backing==src || region.parent==dst || region.backing==dst) return false;
+                if (region.parent==src || region.backing==src || region.parent==dst || region.backing==dst) return reject(__LINE__);
                 if (region.alive!=Liveness::Dead &&
                     (region.kind==RegionKind::Parameter || region.kind==RegionKind::External) &&
                     (!region.cells.empty() || !region.symbolic_cells.empty() || region.has_objects() ||
                         region.initialized_all || !region.initialized_ranges.empty()) &&
-                    (!incoming.disjoint.contains(pair(id,src)) || !incoming.disjoint.contains(pair(id,dst)))) return false;
+                    (!incoming.disjoint.contains(pair(id,src)) || !incoming.disjoint.contains(pair(id,dst)))) return reject(__LINE__);
             }
             // Admit either already-counted lifetimes or a complete exact
             // initialized independent scalar representation. Existing
@@ -1031,16 +1077,16 @@ bool Engine::summarize_class_relocation_loop(const Function& fn,State& state,Fra
             if (old.typed_prefix) {
                 if (!same_object_type(old.typed_prefix->type,type) ||
                     !affine_equal(incoming,old.typed_prefix->count,*count) ||
-                    !affine_equal(incoming,old.typed_prefix->initialized,*count)) return false;
-                if (old.objects.size()!=old.scalar_lifetimes.size()) return false;
+                    !affine_equal(incoming,old.typed_prefix->initialized,*count)) return reject(__LINE__);
+                if (old.objects.size()!=old.scalar_lifetimes.size()) return reject(__LINE__);
                 for (const auto& [offset,object]:old.objects)
                     if (offset<0 || offset%*stride || !same_object_type(object,type) ||
                         !old.scalar_lifetimes.contains(offset) || !old.scalar_lifetimes.at(offset) ||
-                        !affine_order(incoming,AffineBound{{},offset / *stride},*count,true)) return false;
+                        !affine_order(incoming,AffineBound{{},offset / *stride},*count,true)) return reject(__LINE__);
             } else {
                 if (old.objects.empty() || old.objects.size()!=old.scalar_lifetimes.size() ||
                     old.objects.size()>4096 || !affine_equal(incoming,AffineBound{{},static_cast<i64>(old.objects.size())},*count))
-                    return false;
+                    return reject(__LINE__);
                 i64 i=0;
                 for (const auto& [offset,object]:old.objects) {
                     const auto position=multiply_nonnegative(i++,*stride);
@@ -1048,7 +1094,7 @@ bool Engine::summarize_class_relocation_loop(const Function& fn,State& state,Fra
                     if (!position || offset!=*position || !same_object_type(object,type) ||
                         !old.scalar_lifetimes.contains(offset) || !old.scalar_lifetimes.at(offset) ||
                         (!old.initialized_all && (cell==old.cells.end() || !same_object_type(cell->second.type,type))))
-                        return false;
+                        return reject(__LINE__);
                 }
             }
             // Run the actual first checked address operations and ordinary
@@ -1062,7 +1108,7 @@ bool Engine::summarize_class_relocation_loop(const Function& fn,State& state,Fra
                 actual_source.address.offset_symbol || !actual_source.address.offset.exact() ||
                 actual_source.address.offset.low!=0 || actual_destination.address.kind!=AddressKind::Region ||
                 actual_destination.address.region!=dst || actual_destination.address.offset_symbol ||
-                !actual_destination.address.offset.exact() || actual_destination.address.offset.low!=0) return false;
+                !actual_destination.address.offset.exact() || actual_destination.address.offset.low!=0) return reject(__LINE__);
             (void)load(incoming,actual_source,type,head.terminator.span);
             // The exact generated store is the source scalar load's value;
             // retain only already-proved exact integral cells at matching
@@ -1074,7 +1120,7 @@ bool Engine::summarize_class_relocation_loop(const Function& fn,State& state,Fra
                     !same_object_type(cell.value.type,type) ||
                     !affine_order(incoming,AffineBound{{},offset / *stride},*count,true) ||
                     cell.value.address.kind!=AddressKind::Unknown || cell.value.function ||
-                    cell.value.payload || cell.value.record_elements || cell.value.array_elements) return false;
+                    cell.value.payload || cell.value.record_elements || cell.value.array_elements) return reject(__LINE__);
                 copied.emplace(offset,cell);
             }
             // The actual condition is strict i<n and the accounted
@@ -1090,26 +1136,26 @@ bool Engine::summarize_class_relocation_loop(const Function& fn,State& state,Fra
             // invalidated by the full checked retirement.
             count_value.integer_bits.reset();
             typed_prefix_transition(incoming,destination,count_value,type,true,placement->span,true);
-            if (!fresh.typed_prefix || !affine_equal(incoming,fresh.typed_prefix->count,*count)) return false;
+            if (!fresh.typed_prefix || !affine_equal(incoming,fresh.typed_prefix->count,*count)) return reject(__LINE__);
             fresh.typed_prefix->initialized=*count;
             fresh.cells=std::move(copied);
             typed_prefix_transition(incoming,source,bound,type,false,discard->span,true);
-            if (old.has_objects() || !old.scalar_lifetimes.empty()) return false;
+            if (old.has_objects() || !old.scalar_lifetimes.empty()) return reject(__LINE__);
             store(incoming,counter_address,bound,counter.type,head.terminator.span);
             incoming.effects.push_back("relocate live initialized integral prefix by actual same-index move and retire source lifetimes");
             for (const auto& [id,position]:defs) values.values.erase(id);
             if (!run_head(incoming,values) || !assume(incoming,lookup(values,head.terminator.condition),false,head.terminator.span))
-                return false;
+                return reject(__LINE__);
             if (can_exit) {
                 alternatives.push_back({std::move(no_body),frame,header});
                 auto& alternative=alternatives.back();
-                if (!run_head(alternative.state,alternative.frame)) return false;
+                if (!run_head(alternative.state,alternative.frame)) return reject(__LINE__);
                 alternative.block=exit;
             }
             state=std::move(incoming);frame=std::move(values);block_id=exit;return true;
         }
         if (!old.class_tail) {
-            if (!incoming_source || old.class_range_known || old.has_objects() || !old.object_regions.empty()) return false;
+            if (!incoming_source || old.class_range_known || old.has_objects() || !old.object_regions.empty()) return reject(__LINE__);
             incoming.require(describe_region(incoming,src)+" requires actual live independent class elements through the relocation count",head.terminator.span);
             old.alive=Liveness::Live;old.nullness=Nullness::NonNull;
             old.class_tail=Region::ClassTail{type,0,incoming.interval(bound),bound.symbol,{},true};
@@ -1118,7 +1164,7 @@ bool Engine::summarize_class_relocation_loop(const Function& fn,State& state,Fra
         const auto tail=*old.class_tail;
         const auto end=affine_interval(incoming,tail.end,tail.end_symbol);
         if (!same_object_type(tail.type,type) || !end || !affine_equal(incoming,*count,*end) ||
-            (tail.opaque_input && !incoming.infer_requirements)) return false;
+            (tail.opaque_input && !incoming.infer_requirements)) return reject(__LINE__);
         if (incoming_source) {
             incoming.require("relocation transfers each source element's actual initialized scalar member values and destruction authority",head.terminator.span);
             incoming.disjoint.insert(pair(src,dst));
@@ -1126,21 +1172,21 @@ bool Engine::summarize_class_relocation_loop(const Function& fn,State& state,Fra
                 (other.parent || record(other.object_type))) incoming.disjoint.insert(pair(src,id));
         }
         // The exact earlier prefix, if any, must contain every element.
-        if (tail.first<0 || tail.first>4096) return false;
+        if (tail.first<0 || tail.first>4096) return reject(__LINE__);
         for (i64 index=0;index<tail.first;++index) {
             const auto offset=multiply_nonnegative(index,*stride);
-            if (!offset || !old.object_regions.contains(*offset) || !old.objects.contains(*offset)) return false;
+            if (!offset || !old.object_regions.contains(*offset) || !old.objects.contains(*offset)) return reject(__LINE__);
         }
         auto objects=old.object_regions;
-        if (objects.size()!=old.objects.size()) return false;
+        if (objects.size()!=old.objects.size()) return reject(__LINE__);
         for (const auto& [offset,id]:objects) {
             if (offset<0 || offset%*stride || !affine_order(incoming,AffineBound{{},offset / *stride},*count,true))
-                return false;
+                return reject(__LINE__);
             auto& element=incoming.regions.at(id);
             if (element.alive!=Liveness::Live || !element.placement_object || element.backing!=src ||
                 element.backing_offset!=offset || element.parent || !same_object_type(element.object_type,type) ||
                 element.has_objects() || element.declared_bytes || incoming.pending_relinquish.contains(id))
-                return false;
+                return reject(__LINE__);
             Value from;from.type=type;++from.type.pointer_depth;from.address={AddressKind::Region,id,{0,0}};
             const auto record_value=load(incoming,from,type,head.terminator.span);
             Region object;object.kind=RegionKind::Stack;object.alive=Liveness::Live;object.nullness=Nullness::NonNull;
@@ -1162,15 +1208,18 @@ bool Engine::summarize_class_relocation_loop(const Function& fn,State& state,Fra
         incoming.effects.push_back("relocate live class range by its actual generated scalar member move; retire old identities");
         for (const auto& [id,position]:defs) values.values.erase(id);
         if (!run_head(incoming,values) || !assume(incoming,lookup(values,head.terminator.condition),false,head.terminator.span))
-            return false;
+            return reject(__LINE__);
         if (can_exit) {
             alternatives.push_back({std::move(no_body),frame,header});
             auto& alternative=alternatives.back();
-            if (!run_head(alternative.state,alternative.frame)) return false;
+            if (!run_head(alternative.state,alternative.frame)) return reject(__LINE__);
             alternative.block=exit;
         }
         state=std::move(incoming);frame=std::move(values);block_id=exit;return true;
-    } catch (const Failure&) {return false;}
+    } catch (const Failure& failure) {
+        if (trace) std::fprintf(stderr,"PROOF_RELOCATION_TRACE checked_failure=%s\n",failure.error.message().c_str());
+        return reject(__LINE__);
+    }
 }
 
 } // namespace intermediate::proof
