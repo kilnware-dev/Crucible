@@ -118,15 +118,17 @@ core::Result<Value::ID> ast_lowerer::lower_binary_expression(FunctionBuild& buil
                 const bool addition = binary.operation == K::punc_plusequal;
                 frontend::ast::Expression::ID address_expression = binary.right;
                 frontend::ast::Expression::ID extent_expression{};
+                frontend::ast::Expression::ID alignment_expression{};
                 if (addition) {
                     if (binary.right.kind != context.expressions.kind<frontend::ast::expr::InitializerList>())
                         return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
-                            "abstract memory addition requires { pointer, size }"});
+                            "abstract memory addition requires { pointer, size } or { pointer, size, alignment }"});
                     const auto& elements = context.expressions.get<frontend::ast::expr::InitializerList>(binary.right).elements;
-                    if (elements.size() != 2)
+                    if (elements.size() != 2 && elements.size() != 3)
                         return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
-                            "abstract memory addition requires { pointer, size }"});
+                            "abstract memory addition requires { pointer, size } or { pointer, size, alignment }"});
                     address_expression = elements[0]; extent_expression = elements[1];
+                    if (elements.size() == 3) alignment_expression = elements[2];
                 }
                 auto address = lower_expression(build,address_expression);
                 if (!address) return address;
@@ -148,6 +150,14 @@ core::Result<Value::ID> ast_lowerer::lower_binary_expression(FunctionBuild& buil
                         return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
                             "abstract memory extent requires usize"});
                     effect.arguments.push_back(*extent);
+                    if (alignment_expression.kind) {
+                        auto alignment = lower_expression(build,alignment_expression,length_type);
+                        if (!alignment) return alignment;
+                        if (!*alignment || build.value_types.at(*alignment) != length_type)
+                            return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
+                                "abstract memory alignment requires usize"});
+                        effect.arguments.push_back(*alignment);
+                    }
                 }
                 append_instruction(build,std::move(effect));
                 return Value::ID{};

@@ -24,11 +24,12 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
 
     const frontend::ast::decl::Function::ID declaration_id{static_cast<u32>(queued.key.declaration.index.index() + 1)};
     const frontend::ast::decl::Function& declaration = function(declaration_id);
-    const bool analysis_body = !declaration.external || declaration.abstract_contract;
-    if (declaration.abstract_contract && (!declaration.external || !program.state_proofs || declaration.c_variadic ||
+    const bool analyze_contract = declaration.abstract_contract && program.state_proofs;
+    const bool analysis_body = !declaration.external || analyze_contract;
+    if (declaration.abstract_contract && (!declaration.external || declaration.c_variadic ||
         declaration.has_receiver || declaration.infer_results || declaration.infer_failures || !declaration.failure_types.empty()))
         return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, declaration.span,
-            "abstract foreign contract requires a fixed native signature and proof-enabled lowering"});
+            "abstract foreign contract requires a fixed native signature"});
     if (declaration.execution_phase == frontend::Token::Kind::kw_meta)
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, declaration.span, "meta function has no runtime callable instance"});
     if (declaration.deleted) return std::unexpected(core::Error{core::ErrorCode::SemanticError, declaration.span, "selected function is deleted"});
@@ -67,7 +68,7 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
     build.function.span = declaration.span;
     build.function.exported = declaration.exported;
     build.function.external = declaration.external;
-    build.function.abstract_contract = declaration.abstract_contract;
+    build.function.abstract_contract = analyze_contract;
     build.function.meta_inline = declaration.meta_inline;
     build.function.inline_imported = declaration.inline_imported;
     build.function.function_abi = declaration.function_abi;
@@ -264,7 +265,7 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
         }
     }
 
-    if (declaration.external && !declaration.abstract_contract) {
+    if (declaration.external && !analyze_contract) {
         if (declaration.function_abi == core::intrinsic_binding) {
             const auto operation = core::find_intrinsic(sources.identifier_table().find(declaration.name));
             const auto result = build.function.return_type;
@@ -485,7 +486,7 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
                 break;
             case I::Kind::AbstractMemoryAdd: case I::Kind::AbstractMemoryRemove:
                 if (ins.field_index >= program.abstract_spaces.size() ||
-                    ins.arguments.size() != (ins.kind == I::Kind::AbstractMemoryAdd ? 2 : 1))
+                    (ins.kind == I::Kind::AbstractMemoryAdd ? (ins.arguments.size() != 2 && ins.arguments.size() != 3) : ins.arguments.size() != 1))
                     return unsupported_model(ins.span);
                 break;
             case I::Kind::AbstractFieldRead: case I::Kind::AbstractFieldWrite:

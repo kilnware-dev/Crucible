@@ -81,7 +81,7 @@ with tempfile.TemporaryDirectory() as directory:
     (root / "main.cb").write_text(model + entry("return native_call(42);"), encoding="utf-8")
     outcome = subprocess.run([compiler, "--batch", "check", "cinnabar.yaml", "app"], cwd=root,
                              capture_output=True, text=True, timeout=30)
-    assert outcome.returncode != 0 and "proofs enabled" in outcome.stdout + outcome.stderr, outcome
+    assert outcome.returncode == 0, outcome
 
     # An actual system C symbol demonstrates that the model never replaces
     # or creates a native function body, and that recursion is not emitted.

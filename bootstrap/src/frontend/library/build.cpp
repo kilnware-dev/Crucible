@@ -89,6 +89,20 @@ core::Result<Interface> build(std::string name, backend::ArtifactKind kind, cons
             }
         }
     }
+    // Abstract declarations are source contracts, not serialized assertions
+    // about the behavior of ordinary compiled functions. Replay their source
+    // at the consumer, preserving the original native ABI and model identity.
+    const bool own_abstract_model =
+        std::any_of(context.abstract_spaces.begin(), context.abstract_spaces.end(), [&](const auto& model) {
+            return own_source(sources.get(model.span.file));
+        }) || std::any_of(context.abstract_classes.begin(), context.abstract_classes.end(), [&](const auto& model) {
+            return own_source(sources.get(model.span.file));
+        }) || std::any_of(declarations.begin(), declarations.end(), [&](const auto& declaration) {
+            return declaration.abstract_contract && own_source(sources.get(declaration.span.file));
+        });
+    if (own_abstract_model && !has_module)
+        return fail("abstract contracts require a source-backed module interface");
+    if (own_abstract_model) rich = true;
     if (is_library(kind) && !has_module) {
         if (!program.exported_byte_contracts.empty()) return fail("inferred byte contracts require a public Cinnabar interface");
         return value;
