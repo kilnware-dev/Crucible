@@ -139,9 +139,12 @@ void Engine::check_scalar_lifetime(const State& state,const Value& pointer,Sourc
     if (address.kind!=AddressKind::Region) fail(span,"scalar object designation has no backing provenance");
     const auto& region=state.regions.at(address.region);
     if (address.prefix_origin) {
-        if (region.alive!=Liveness::Live || !region.typed_prefix ||
-            !affine_order(state,*address.prefix_origin,region.typed_prefix->count,true))
+        if (region.alive!=Liveness::Live || !region.typed_prefix)
             fail(span,"memory access uses an invalidated lifetime of a scalar prefix element");
+        // Formation proved this origin live. Growth preserves all existing
+        // origins, and every shrink records its exact retired interval.
+        // Rechecking a numerically widened live-count bound would reject a
+        // preserved alias despite its unchanged lifetime witness.
         for (const auto& retired:region.retired_prefixes) if (retired.generation>address.scalar_lifetime &&
             !affine_order(state,*address.prefix_origin,retired.first,true) &&
             !affine_order(state,retired.last,*address.prefix_origin))
@@ -281,8 +284,17 @@ Value Engine::field_address(State& state,const Value& designation,Type parent_ty
                 const auto other_start=offsets[other_slot];
                 if (!other_width || *other_width<=0) continue;
                 if ((start<=other_start && static_cast<u64>(*width)<=other_start-start) ||
-                    (other_start<=start && static_cast<u64>(*other_width)<=start-other_start))
-                    state.disjoint.insert(pair(id,other_id));
+                    (other_start<=start && static_cast<u64>(*other_width)<=start-other_start)) {
+                    // Materialization order must not matter: a previously
+                    // established sibling may already have nested fields.
+                    // Every actual semantic descendant is inside that
+                    // disjoint member range (not a pointee stored there).
+                    const auto separate=[&](auto&& self,Id sibling)->void {
+                        state.disjoint.insert(pair(id,sibling));
+                        for (const auto& [slot,child]:state.regions.at(sibling).fields) self(self,child);
+                    };
+                    separate(separate,other_id);
+                }
             }
         }
         std::vector<Id> distinct;

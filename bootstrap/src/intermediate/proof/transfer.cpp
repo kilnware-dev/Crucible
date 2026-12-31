@@ -43,6 +43,27 @@ K reverse(K op) {
     default: return op;
     }
 }
+void record_integer_order(State& state,K op,Id a,Id b) {
+    if (!a || !b) return;
+    if (op==K::punc_lchevron) state.strict_less.emplace(a,b);
+    if (op==K::punc_rchevron) state.strict_less.emplace(b,a);
+    if (op==K::punc_lchevron_equal) state.less_equal.emplace(a,b);
+    if (op==K::punc_rchevron_equal) state.less_equal.emplace(b,a);
+    if (op==K::punc_equalequal) {
+        state.less_equal.emplace(a,b);state.less_equal.emplace(b,a);
+    }
+    // Unsigned addition has wrapped iff its actual machine result is less
+    // than either operand. A checked comparison certifies that expression.
+    for (const auto id:{a,b}) {
+        auto found=state.symbols.find(id);
+        if (found==state.symbols.end() || !found->second.numeric_origin) continue;
+        auto& origin=*found->second.numeric_origin;
+        if (origin.operation!=K::punc_plus || origin.no_wrap ||
+            !(state.proves_order(origin.left,id,false) || state.proves_order(origin.right,id,false))) continue;
+        origin.no_wrap=true;
+        state.less_equal.emplace(origin.left,id);state.less_equal.emplace(origin.right,id);
+    }
+}
 AddressKind kind(const State& state, const Address& address) {
     if (address.kind == AddressKind::Region &&
         state.regions.at(address.region).nullness == Nullness::Null) return AddressKind::Null;
@@ -130,10 +151,37 @@ std::optional<bool> Engine::compare(const State& state, K op, const Value& a, co
         if (op == K::punc_lchevron || op == K::punc_lchevron_equal || op == K::punc_exclamationequal) return true;
         if (op == K::punc_rchevron || op == K::punc_rchevron_equal || op == K::punc_equalequal) return false;
     }
+    if (a.symbol && b.symbol && state.proves_order(b.symbol,a.symbol,true)) {
+        if (op == K::punc_rchevron || op == K::punc_rchevron_equal || op == K::punc_exclamationequal) return true;
+        if (op == K::punc_lchevron || op == K::punc_lchevron_equal || op == K::punc_equalequal) return false;
+    }
+    if (a.symbol && b.symbol && state.proves_order(a.symbol,b.symbol,false) &&
+        state.proves_order(b.symbol,a.symbol,false)) {
+        if (op==K::punc_equalequal || op==K::punc_lchevron_equal || op==K::punc_rchevron_equal) return true;
+        if (op==K::punc_exclamationequal || op==K::punc_lchevron || op==K::punc_rchevron) return false;
+    }
     const auto ak=builtin(a.type),bk=builtin(b.type);
     const auto pointer_size=program.target_layout.pointer_size;
+    // Recomputing the same non-wrapping expression must not introduce a
+    // fresh branch: x+1 and x+1 have identical mathematical values.
+    if (ak==bk && integer_width(ak,pointer_size) && a.symbol && b.symbol &&
+        (a.numeric_origin || b.numeric_origin)) {
+        const auto lhs=affine_symbol(state,a.symbol),rhs=affine_symbol(state,b.symbol);
+        if (lhs && rhs) if (const auto difference=affine_add(*lhs,*rhs,-1);
+            difference && difference->terms.empty()) {
+            switch(op) {
+            case K::punc_equalequal:return difference->constant==0;
+            case K::punc_exclamationequal:return difference->constant!=0;
+            case K::punc_lchevron:return difference->constant<0;
+            case K::punc_lchevron_equal:return difference->constant<=0;
+            case K::punc_rchevron:return difference->constant>0;
+            case K::punc_rchevron_equal:return difference->constant>=0;
+            default:break;
+            }
+        }
+    }
     if (ak==bk && wide_integer(ak,pointer_size)) {
-        const auto left=mathematical_range(state,a,ak,pointer_size),right=mathematical_range(state,b,bk,pointer_size);
+        const auto left=affine_refined_range(state,a,ak,pointer_size),right=affine_refined_range(state,b,bk,pointer_size);
         switch (op) {
         case K::punc_equalequal:case K::punc_exclamationequal:
             if ((a.symbol && a.symbol==b.symbol) || (left.exact() && right.exact() && left.low==right.low))
@@ -150,6 +198,22 @@ std::optional<bool> Engine::compare(const State& state, K op, const Value& a, co
             break;
         case K::punc_rchevron:case K::punc_rchevron_equal:return compare(state,reverse(op),b,a);
         default:break;
+        }
+        if (a.symbol && b.symbol && (a.numeric_origin || b.numeric_origin)) {
+            const auto lhs=affine_symbol(state,a.symbol),rhs=affine_symbol(state,b.symbol);
+            if (lhs && rhs) {
+                if (op==K::punc_lchevron) {
+                    if (affine_order(state,*lhs,*rhs,true)) return true;
+                    if (affine_order(state,*rhs,*lhs)) return false;
+                } else if (op==K::punc_lchevron_equal) {
+                    if (affine_order(state,*lhs,*rhs)) return true;
+                    if (affine_order(state,*rhs,*lhs,true)) return false;
+                } else if (op==K::punc_equalequal || op==K::punc_exclamationequal) {
+                    if (affine_equal(state,*lhs,*rhs)) return op==K::punc_equalequal;
+                    if (affine_order(state,*lhs,*rhs,true) || affine_order(state,*rhs,*lhs,true))
+                        return op==K::punc_exclamationequal;
+                }
+            }
         }
         return {};
     }
@@ -183,7 +247,12 @@ bool Engine::assume(State& state, const Value& condition, bool truth, SourceSpan
     if (!truth) op = invert(op);
     auto a = state.symbols.at(condition.condition->left);
     auto b = state.symbols.at(condition.condition->right);
-    if (auto actual = compare(state, op, a, b)) return *actual;
+    if (auto actual = compare(state, op, a, b)) {
+        if (*actual && !a.type.pointer_depth && !b.type.pointer_depth && same_object_type(a.type,b.type) &&
+            integer_width(builtin(a.type),program.target_layout.pointer_size))
+            record_integer_order(state,op,a.symbol,b.symbol);
+        return *actual;
+    }
     // A refinement can contradict an earlier order constraint even when
     // both comparisons were individually feasible. Such a branch has no
     // execution (e.g. count <= capacity, capacity < 16, count > 16).
@@ -252,29 +321,8 @@ bool Engine::assume(State& state, const Value& condition, bool truth, SourceSpan
             return true;
         }
     } else {
-        if (a.symbol && b.symbol) {
-            if (op == K::punc_lchevron) state.strict_less.emplace(a.symbol,b.symbol);
-            if (op == K::punc_rchevron) state.strict_less.emplace(b.symbol,a.symbol);
-            if (op == K::punc_lchevron_equal) state.less_equal.emplace(a.symbol,b.symbol);
-            if (op == K::punc_rchevron_equal) state.less_equal.emplace(b.symbol,a.symbol);
-            if (op == K::punc_equalequal) {
-                state.less_equal.emplace(a.symbol,b.symbol);
-                state.less_equal.emplace(b.symbol,a.symbol);
-            }
-            // Unsigned addition has wrapped iff its actual machine result
-            // is less than either operand. A checked result comparison
-            // therefore certifies the original arithmetic expression on
-            // this path; no new arithmetic result is fabricated.
-            for (const auto id:{a.symbol,b.symbol}) {
-                auto found=state.symbols.find(id);
-                if (found==state.symbols.end() || !found->second.numeric_origin) continue;
-                auto& origin=*found->second.numeric_origin;
-                if (origin.operation!=K::punc_plus || origin.no_wrap ||
-                    !(state.proves_order(origin.left,id,false) || state.proves_order(origin.right,id,false))) continue;
-                origin.no_wrap=true;
-                state.less_equal.emplace(origin.left,id);state.less_equal.emplace(origin.right,id);
-            }
-        }
+        if (same_object_type(a.type,b.type) && integer_width(builtin(a.type),program.target_layout.pointer_size))
+            record_integer_order(state,op,a.symbol,b.symbol);
         const auto ak=builtin(a.type),bk=builtin(b.type);
         const auto pointer_size=program.target_layout.pointer_size;
         if (ak==bk && wide_integer(ak,pointer_size)) {
@@ -497,6 +545,7 @@ Value Engine::binary(State& state, const I& ins, const Value& a, const Value& b)
             case K::punc_rchevron_equal:value.range=Interval::constant(!less);break;
             default:break;
             }
+            if (value.range.exact()) record_integer_order(state,value.range.low?ins.operation:invert(ins.operation),a.symbol,b.symbol);
             return state.remember(value);
         }
         llvm::APInt bits=x;bool overflow=false,handled=true;
@@ -533,8 +582,13 @@ Value Engine::binary(State& state, const I& ins, const Value& a, const Value& b)
         }
     }
     if (relation(ins.operation)) {
-        if (auto known = compare(state, ins.operation, a, b)) value.range = Interval::constant(*known);
-        else if (a.symbol && b.symbol)
+        if (auto known = compare(state, ins.operation, a, b)) {
+            value.range = Interval::constant(*known);
+            // A proved comparison is still useful as an immutable order
+            // witness, even if its exact boolean never forks a path.
+            if (!a.type.pointer_depth && !b.type.pointer_depth && ak==bk && integer_width(ak,pointer_size))
+                record_integer_order(state,*known?ins.operation:invert(ins.operation),a.symbol,b.symbol);
+        } else if (a.symbol && b.symbol)
             value.condition = Value::Condition{ins.operation,a.symbol,b.symbol};
         return state.remember(value);
     }
@@ -599,8 +653,8 @@ Value Engine::binary(State& state, const I& ins, const Value& a, const Value& b)
         const auto width=integer_width(ak,pointer_size);
         const auto domain=integer_domain(ak,width);
         const bool bound_arithmetic=!signed_integer && (ins.operation==K::punc_plus || ins.operation==K::punc_star || ins.operation==K::punc_minus);
-        const auto x=bound_arithmetic?ordered_upper_range(state,a,ak,pointer_size):mathematical_range(state,a,ak,pointer_size);
-        const auto y=bound_arithmetic?ordered_upper_range(state,b,bk,pointer_size):mathematical_range(state,b,bk,pointer_size);
+        const auto x=bound_arithmetic?affine_refined_range(state,a,ak,pointer_size):mathematical_range(state,a,ak,pointer_size);
+        const auto y=bound_arithmetic?affine_refined_range(state,b,bk,pointer_size):mathematical_range(state,b,bk,pointer_size);
         const auto zero=math_integer(0),one=math_integer(1),minus_one=math_integer(-1);
         const auto includes=[](const MathRange& r,const llvm::APInt& n){return r.low.sle(n) && r.high.sge(n);};
         const auto extrema=[](const auto& a,const auto& b,const auto& c,const auto& d)->MathRange {
@@ -749,10 +803,16 @@ Value Engine::convert(State& state, const I& ins, const Value& source) {
         } else if (within_math(input,domain)) {
             if (wide_integer(target_kind,program.target_layout.pointer_size)) set_math_range(out,input);
             else out.range=project_math(input);
+            if (source.symbol) out.numeric_origin=Value::NumericOrigin{K::none,source.symbol,0,true};
         }
     } else if (!source.type.pointer_depth && range.bounded() &&
         (!out.range.low_known || range.low >= out.range.low) &&
-        (!out.range.high_known || range.high <= out.range.high)) out.range = range;
+        (!out.range.high_known || range.high <= out.range.high)) {
+        out.range=range;
+        if (source.symbol && target_kind!=K::kw_bool && integer_width(source_kind,program.target_layout.pointer_size) &&
+            integer_width(target_kind,program.target_layout.pointer_size))
+            out.numeric_origin=Value::NumericOrigin{K::none,source.symbol,0,true};
+    }
     return state.remember(out);
 }
 

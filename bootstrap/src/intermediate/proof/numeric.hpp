@@ -149,7 +149,8 @@ inline bool proven_integer_at_least(const State& state,Id root,i64 required,bool
         if (!active.emplace(symbol,minimum).second) return false;
         const auto conclude=[&](bool result) {active.erase({symbol,minimum});return result;};
         if (const auto& origin=value->second.numeric_origin;origin && origin->no_wrap) {
-            if (minimum<=0) return conclude(true); // certified unsigned operation
+            if (origin->operation==K::none && self(self,origin->left,minimum,depth+1)) return conclude(true);
+            if (origin->operation!=K::none && minimum<=0) return conclude(true); // certified unsigned operation
             const auto left=state.symbols.find(origin->left),right=state.symbols.find(origin->right);
             if (left!=state.symbols.end() && right!=state.symbols.end()) {
                 const auto a=state.interval(left->second),b=state.interval(right->second);
@@ -235,6 +236,7 @@ inline std::optional<AffineBound> affine_symbol(const State& state,Id symbol,usi
     // `length = previous - 1`, not replace the expression by a constant.
     const auto& origin=found->second.numeric_origin;
     if (depth<12 && origin && origin->no_wrap) {
+        if (origin->operation==K::none) if (auto cast=affine_symbol(state,origin->left,depth+1)) return cast;
         const auto left=affine_symbol(state,origin->left,depth+1),right=affine_symbol(state,origin->right,depth+1);
         if (left && right) {
             if (origin->operation==K::punc_plus || origin->operation==K::punc_minus) {
@@ -278,7 +280,53 @@ inline std::optional<AffineBound> affine_interval(const State& state,Interval in
     if (interval.exact()) return AffineBound{{},interval.low};
     return {};
 }
-inline bool affine_order(const State& state,const AffineBound& left,const AffineBound& right,bool strict=false) {
+inline AffineBound affine_normalize(const State& state,const AffineBound& bound) {
+    AffineBound result{{},bound.constant};
+    for (const auto& [id,coefficient]:bound.terms) {
+        const auto term=affine_symbol(state,id);
+        const auto combined=term?affine_add(result,*term,coefficient):std::optional<AffineBound>{};
+        if (!combined) return bound; // the original expression remains exact
+        result=*combined;
+    }
+    return result;
+}
+inline std::optional<llvm::APInt> affine_endpoint(const State& state,Id symbol,bool upper) {
+    std::optional<llvm::APInt> endpoint;
+    if (const auto found=state.intervals.find(symbol);found!=state.intervals.end() &&
+        (upper?found->second.high_known:found->second.low_known))
+        endpoint=math_integer(upper?found->second.high:found->second.low);
+    if (const auto value=state.symbols.find(symbol);value!=state.symbols.end()) {
+        if (value->second.wide_range) {
+            const auto& words=upper?value->second.wide_range->high:value->second.wide_range->low;
+            const auto wide=llvm::APInt(stored_width,llvm::ArrayRef<u64>(words.data(),words.size())).sext(math_width);
+            endpoint=endpoint?std::optional<llvm::APInt>{upper?math_min(*endpoint,wide):math_max(*endpoint,wide)}:wide;
+        } else if (value->second.integer_bits && value->second.range.low_known && value->second.range.low>=0) {
+            // Exact integer bits with a nonnegative mathematical domain.
+            const auto& words=*value->second.integer_bits;
+            endpoint=llvm::APInt(128,llvm::ArrayRef<u64>(words.data(),words.size())).zext(math_width);
+        }
+    }
+    return endpoint;
+}
+inline MathRange affine_refined_range(const State& state,const Value& value,K kind,unsigned pointer_size) {
+    auto range=ordered_upper_range(state,value,kind,pointer_size);
+    const auto bound=affine_value(state,value);
+    if (!bound || range.exact()) return range;
+    const auto refine=[&](bool upper)->std::optional<llvm::APInt> {
+        auto result=math_integer(bound->constant);
+        for (const auto& [id,coefficient]:bound->terms) {
+            const auto endpoint=affine_endpoint(state,id,coefficient>0?upper:!upper);
+            if (!endpoint) return {};
+            result+=math_integer(coefficient) * *endpoint;
+        }
+        return result;
+    };
+    if (const auto lower=refine(false);lower && lower->sle(range.high)) range.low=math_max(range.low,*lower);
+    if (const auto upper=refine(true);upper && upper->sge(range.low)) range.high=math_min(range.high,*upper);
+    return range;
+}
+inline bool affine_order(const State& state,const AffineBound& raw_left,const AffineBound& raw_right,bool strict=false) {
+    const auto left=affine_normalize(state,raw_left),right=affine_normalize(state,raw_right);
     auto difference=affine_add(right,left,-1);
     if (!difference) return false;
     if (difference->terms.empty()) return difference->constant >= (strict?1:0);
@@ -323,20 +371,54 @@ inline bool affine_order(const State& state,const AffineBound& left,const Affine
             positive->second-=quantity;negative->second+=quantity;
         }
     }
+    bool bounded=true;
     for (const auto& [symbol,coefficient]:difference->terms) {
         if (!coefficient) continue;
-        const auto found=state.intervals.find(symbol);
-        std::optional<llvm::APInt> endpoint;
-        if (found!=state.intervals.end() && (coefficient>0?found->second.low_known:found->second.high_known))
-            endpoint=math_integer(coefficient>0?found->second.low:found->second.high);
-        else if (const auto value=state.symbols.find(symbol);value!=state.symbols.end() && value->second.wide_range) {
-            const auto& words=coefficient>0?value->second.wide_range->low:value->second.wide_range->high;
-            endpoint=llvm::APInt(stored_width,llvm::ArrayRef<u64>(words.data(),words.size())).sext(math_width);
-        }
-        if (!endpoint) return false;
+        const auto endpoint=affine_endpoint(state,symbol,coefficient<0);
+        if (!endpoint) {bounded=false;break;}
         lower+=math_integer(coefficient) * *endpoint;
     }
-    return lower.sge(math_integer(strict?1:0));
+    if (bounded && lower.sge(math_integer(strict?1:0))) return true;
+
+    // Normalization exposes arithmetic structure, but an actual computed
+    // expression also retains its own tighter branch range and transitive
+    // order facts. Recover these facts without assuming independence of
+    // its normalized terms. The fallback is bounded and may lose precision,
+    // never manufacture a relation.
+    std::vector<std::pair<Id,llvm::APInt>> left_ids,right_ids;
+    std::optional<llvm::APInt> upper=left.terms.empty()?std::optional<llvm::APInt>{math_integer(left.constant)}:std::nullopt;
+    std::optional<llvm::APInt> minimum=right.terms.empty()?std::optional<llvm::APInt>{math_integer(right.constant)}:std::nullopt;
+    usize examined=0;
+    for (auto it=state.symbols.rbegin();it!=state.symbols.rend() && examined++<2048;++it) {
+        if (it->second.type.pointer_depth) continue;
+        const auto candidate=affine_symbol(state,it->first);
+        if (!candidate) continue;
+        // A measured expression may differ only by a mathematical
+        // constant, e.g. a prefix bound is (required+1) while the actual
+        // machine value `required` was subsequently refined by a branch.
+        if (!left.terms.empty() && candidate->terms==left.terms) {
+            const auto displacement=math_integer(left.constant)-math_integer(candidate->constant);
+            if (left_ids.size()<64) left_ids.emplace_back(it->first,displacement);
+            if (auto endpoint=affine_endpoint(state,it->first,true)) {
+                const auto shifted=*endpoint+displacement;
+                upper=upper?math_min(*upper,shifted):shifted;
+            }
+        }
+        if (!right.terms.empty() && candidate->terms==right.terms) {
+            const auto displacement=math_integer(right.constant)-math_integer(candidate->constant);
+            if (right_ids.size()<64) right_ids.emplace_back(it->first,displacement);
+            if (auto endpoint=affine_endpoint(state,it->first,false)) {
+                const auto shifted=*endpoint+displacement;
+                minimum=minimum?math_max(*minimum,shifted):shifted;
+            }
+        }
+    }
+    if (upper && minimum && (strict?upper->slt(*minimum):upper->sle(*minimum))) return true;
+    for (const auto& [lhs,left_delta]:left_ids) for(const auto& [rhs,right_delta]:right_ids) {
+        if (left_delta.sgt(right_delta)) continue;
+        if (state.proves_order(lhs,rhs,strict && left_delta==right_delta)) return true;
+    }
+    return false;
 }
 inline bool affine_equal(const State& state,const AffineBound& left,const AffineBound& right) {
     return affine_order(state,left,right) && affine_order(state,right,left);
@@ -345,7 +427,8 @@ inline bool affine_equal(const State& state,const AffineBound& left,const Affine
 // A failed bound can become an inferred caller requirement only when its
 // terms have immutable input origins, and both sides are actual numerical
 // values already computed by the function. Closed execution never infers.
-inline bool infer_affine_at_most(State& state,const AffineBound& left,const AffineBound& right,Type type,SourceSpan span) {
+inline bool infer_affine_at_most(State& state,const AffineBound& raw_left,const AffineBound& raw_right,Type type,SourceSpan span) {
+    const auto left=affine_normalize(state,raw_left),right=affine_normalize(state,raw_right);
     if (!state.infer_requirements || affine_order(state,right,left,true)) return false;
     bool input=false;
     const auto derived=[&](auto&& self,Id symbol,usize depth)->bool {
@@ -353,9 +436,11 @@ inline bool infer_affine_at_most(State& state,const AffineBound& left,const Affi
         if (state.parameter_symbols.contains(symbol) || state.parameter_member_symbols.contains(symbol)) {input=true;return true;}
         const auto found=state.symbols.find(symbol);
         if (found==state.symbols.end() || found->second.type.pointer_depth) return false;
-        if (state.interval(found->second).exact()) return true;
+        if (state.interval(found->second).exact() || found->second.integer_bits ||
+            (found->second.wide_range && found->second.wide_range->low==found->second.wide_range->high)) return true;
         const auto& origin=found->second.numeric_origin;
-        return origin && self(self,origin->left,depth+1) && self(self,origin->right,depth+1);
+        return origin && self(self,origin->left,depth+1) &&
+            (origin->operation==K::none || self(self,origin->right,depth+1));
     };
     for (const auto* bound:{&left,&right}) for (const auto& [symbol,coefficient]:bound->terms)
         if (!derived(derived,symbol,0)) return false;
