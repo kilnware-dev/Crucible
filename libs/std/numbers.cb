@@ -144,6 +144,18 @@ namespace std {
         return $result;
     }
 
+    // Match format()'s native-width path: the owned conversion only
+    // needs a 128-bit decimal division for an actual 128-bit input.
+    fn signed_to_string(i64 value) -> string | allocation_failure | overflow {
+        decimal_text text(value);
+        return decimal_to_owned(text) ?? string;
+    }
+
+    fn unsigned_to_string(u64 value) -> string | allocation_failure | overflow {
+        decimal_text text(value);
+        return decimal_to_owned(text) ?? string;
+    }
+
     fn signed_to_string(i128 value) -> string | allocation_failure | overflow {
         decimal_text text(value);
         return decimal_to_owned(text) ?? string;
@@ -155,40 +167,40 @@ namespace std {
     }
 
     export fn to_string(i08 value) -> string | allocation_failure | overflow {
-        return signed_to_string((i128)value) ?? std::string;
+        return signed_to_string((i64)value) ?? std::string;
     }
     export fn to_string(i16 value) -> string | allocation_failure | overflow {
-        return signed_to_string((i128)value) ?? std::string;
+        return signed_to_string((i64)value) ?? std::string;
     }
     export fn to_string(i32 value) -> string | allocation_failure | overflow {
-        return signed_to_string((i128)value) ?? std::string;
+        return signed_to_string((i64)value) ?? std::string;
     }
     export fn to_string(i64 value) -> string | allocation_failure | overflow {
-        return signed_to_string((i128)value) ?? std::string;
+        return signed_to_string((i64)value) ?? std::string;
     }
     export fn to_string(i128 value) -> string | allocation_failure | overflow {
         return signed_to_string((i128)value) ?? std::string;
     }
     export fn to_string(ptrdiff value) -> string | allocation_failure | overflow {
-        return signed_to_string((i128)value) ?? std::string;
+        return signed_to_string((i64)value) ?? std::string;
     }
     export fn to_string(u08 value) -> string | allocation_failure | overflow {
-        return unsigned_to_string((u128)value) ?? std::string;
+        return unsigned_to_string((u64)value) ?? std::string;
     }
     export fn to_string(u16 value) -> string | allocation_failure | overflow {
-        return unsigned_to_string((u128)value) ?? std::string;
+        return unsigned_to_string((u64)value) ?? std::string;
     }
     export fn to_string(u32 value) -> string | allocation_failure | overflow {
-        return unsigned_to_string((u128)value) ?? std::string;
+        return unsigned_to_string((u64)value) ?? std::string;
     }
     export fn to_string(u64 value) -> string | allocation_failure | overflow {
-        return unsigned_to_string((u128)value) ?? std::string;
+        return unsigned_to_string((u64)value) ?? std::string;
     }
     export fn to_string(u128 value) -> string | allocation_failure | overflow {
         return unsigned_to_string((u128)value) ?? std::string;
     }
     export fn to_string(usize value) -> string | allocation_failure | overflow {
-        return unsigned_to_string((u128)value) ?? std::string;
+        return unsigned_to_string((u64)value) ?? std::string;
     }
     export fn to_string(bool value) -> string | allocation_failure | overflow {
         std::string result;
