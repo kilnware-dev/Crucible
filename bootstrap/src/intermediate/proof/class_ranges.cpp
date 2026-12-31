@@ -877,6 +877,11 @@ bool Engine::summarize_class_relocation_loop(const Function& fn,State& state,Fra
             if (a.kind!=AddressKind::Region || a.offset_symbol || !a.offset.exact() || a.offset.low!=0 || a.sum_member)
                 return false;
             const auto& r=incoming.regions.at(a.region);
+            // Integral family relocation needs the actual allocation-base
+            // designation, not an already-bound element alias. In
+            // particular, a stale element generation cannot be stripped to
+            // raw backing by the family recognizer.
+            if (integral_move && (r.placement_object || r.backing || a.scalar_lifetime || a.prefix_origin)) return false;
             if (r.placement_object && r.backing && !r.parent) {
                 const auto& backing=incoming.regions.at(r.backing);
                 const auto live=backing.object_regions.find(0);
@@ -1046,6 +1051,19 @@ bool Engine::summarize_class_relocation_loop(const Function& fn,State& state,Fra
                         return false;
                 }
             }
+            // Run the actual first checked address operations and ordinary
+            // source read as a concrete base witness, in addition to the
+            // universal aligned/initialized extent proof above.
+            check_scalar_lifetime(incoming,source,head.terminator.span);
+            check_scalar_lifetime(incoming,destination,head.terminator.span);
+            const auto actual_source=offset(incoming,*src_offset,source,counter);
+            const auto actual_destination=offset(incoming,*dst_offset,destination,counter);
+            if (actual_source.address.kind!=AddressKind::Region || actual_source.address.region!=src ||
+                actual_source.address.offset_symbol || !actual_source.address.offset.exact() ||
+                actual_source.address.offset.low!=0 || actual_destination.address.kind!=AddressKind::Region ||
+                actual_destination.address.region!=dst || actual_destination.address.offset_symbol ||
+                !actual_destination.address.offset.exact() || actual_destination.address.offset.low!=0) return false;
+            (void)load(incoming,actual_source,type,head.terminator.span);
             // The exact generated store is the source scalar load's value;
             // retain only already-proved exact integral cells at matching
             // offsets. Unknown initialized elements remain unknown values,
