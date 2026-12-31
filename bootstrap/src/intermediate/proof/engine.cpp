@@ -4668,7 +4668,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                     if (before.alive!=Liveness::Live || before.nullness!=Nullness::NonNull ||
                         before.read_only || before.native_exposed!=original.native_exposed ||
                         before.native_global_publication!=original.native_global_publication ||
-                        before.native_global_publication_blocked!=original.native_global_publication_blocked || before.compact_array_blocked!=original.compact_array_blocked ||
+                        before.native_global_publication_blocked!=original.native_global_publication_blocked || before.compact_array_blocked!=original.compact_array_blocked || before.native_entry_argv_invalidated!=original.native_entry_argv_invalidated || before.native_entry_argv_count!=original.native_entry_argv_count || before.native_entry_string_source!=original.native_entry_string_source ||
                         (before.native_exposed && (!field_prefix_owners.contains(at->second) ||
                             !internal_source_global(current,before.native_global_publication))) || !before.typed_prefix ||
                         !same_object_type(before.typed_prefix->type,ins.type) ||
@@ -4698,7 +4698,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                         after.alignment!=original.alignment || after.alignment_symbol!=original.alignment_symbol ||
                         after.native_exposed!=original.native_exposed ||
                         after.native_global_publication!=original.native_global_publication ||
-                        after.native_global_publication_blocked!=original.native_global_publication_blocked || after.compact_array_blocked!=original.compact_array_blocked ||
+                        after.native_global_publication_blocked!=original.native_global_publication_blocked || after.compact_array_blocked!=original.compact_array_blocked || after.native_entry_argv_invalidated!=original.native_entry_argv_invalidated || after.native_entry_argv_count!=original.native_entry_argv_count || after.native_entry_string_source!=original.native_entry_string_source ||
                         after.read_only || !after.readable ||
                         !current.borrowed_native_regions.empty() ||
                         after.typed_prefix->generation!=invariant_prefixes.at(at->second).generation ||
@@ -5035,7 +5035,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                     if (preserved.alive!=Liveness::Live || original.object_type!=preserved.object_type ||
                         original.fields!=preserved.fields || original.read_only!=preserved.read_only ||
                         original.nullness!=preserved.nullness || original.native_exposed!=preserved.native_exposed || original.native_global_publication!=preserved.native_global_publication ||
-                        original.native_global_publication_blocked!=preserved.native_global_publication_blocked || original.compact_array_blocked!=preserved.compact_array_blocked ||
+                        original.native_global_publication_blocked!=preserved.native_global_publication_blocked || original.compact_array_blocked!=preserved.compact_array_blocked || original.native_entry_argv_invalidated!=preserved.native_entry_argv_invalidated || original.native_entry_argv_count!=preserved.native_entry_argv_count || original.native_entry_string_source!=preserved.native_entry_string_source ||
                         original.symbolic_cells.size()!=preserved.symbolic_cells.size() ||
                         original.cells.size()!=preserved.cells.size()) return (prefix_note("inductive_step",__LINE__),false);
                 }
@@ -5117,7 +5117,9 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                 const auto backedge=induction.regions.find(id), normal=exiting.regions.find(id);
                 if (backedge==induction.regions.end() || normal==exiting.regions.end() ||
                     backedge->second.native_global_publication!=normal->second.native_global_publication ||
-                    backedge->second.native_global_publication_blocked!=normal->second.native_global_publication_blocked || backedge->second.compact_array_blocked!=normal->second.compact_array_blocked)
+                    backedge->second.native_global_publication_blocked!=normal->second.native_global_publication_blocked || backedge->second.compact_array_blocked!=normal->second.compact_array_blocked ||
+                    backedge->second.native_entry_argv_invalidated!=normal->second.native_entry_argv_invalidated ||
+                    backedge->second.native_entry_argv_count!=normal->second.native_entry_argv_count || backedge->second.native_entry_string_source!=normal->second.native_entry_string_source)
                     return false;
             }
             exiting.infer_requirements=state.infer_requirements;

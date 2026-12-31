@@ -304,7 +304,8 @@ bool Engine::summarize_affine_indexed_array_loop(const Function& fn,State& state
             r.owner_frame==frame.id && r.storage_frame==frame.id && !r.parent && !r.backing &&
             !r.placement_object && !r.occupant && !r.storage_ended && !r.read_only &&
             !r.declared_bytes && !r.discarded_range && !r.foreign_consumed && !r.native_exposed &&
-            !r.native_global_publication_blocked && !r.compact_array_blocked && !r.native_opaque && !r.native_module_lease &&
+            !r.native_global_publication_blocked && !r.compact_array_blocked && !r.native_entry_argv_invalidated && !r.native_entry_argv_count &&
+            !r.native_entry_string_source && !r.native_opaque && !r.native_module_lease &&
             !r.borrowed_value && !r.parameter && !r.has_objects() && r.fields.empty() &&
             r.object_regions.empty() && r.ended_objects.empty() && r.scalar_lifetimes.empty() &&
             !r.typed_prefix && !r.retired_typed_prefix && r.retired_prefixes.empty() &&

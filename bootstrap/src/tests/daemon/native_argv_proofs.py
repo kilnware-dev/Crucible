@@ -32,6 +32,7 @@ cases=[
     ('escaped-vector-invalidates-reread', 'extern "C" abstract fn expose(char** args) { expose(args); } fn main(i32 argc,char** argv)->i32 { if(argc>1) { expose(argv); discard argv[1][0]; } return 0; }', False, False),
     ('vector-address-bits-invalidates-reread', 'fn main(i32 argc,char** argv)->i32 { if(argc>1) { discard (usize)argv; discard argv[1][0]; } return 0; }', False, False),
     ('string-address-bits-invalidates-reread', 'fn main(i32 argc,char** argv)->i32 { if(argc>1) { discard (usize)argv[1]; discard argv[1][0]; } return 0; }', False, False),
+    ('loop-address-bits-invalidates-after-summary', 'fn main(i32 argc,char** argv)->i32 { if(argc>1) { char* saved=argv[1]; for(i32 i=0;i<1000;++i) { discard (usize)saved; } discard argv[1][0]; } return 0; }', False, False),
     ('past-sentinel', 'fn main(i32 argc, char** argv) -> i32 { discard argv[(usize)argc+1]; return 0; }', False, False),
     ('ordinary-native-helper-not-startup', 'extern "C" fn helper(i32 argc, char** argv) -> i32 { if(argc>1) { discard argv[1][0]; } return 0; } fn main(i32 argc,char** argv)->i32 { return 0; }', False, False),
     ('static-library-main-not-startup', 'fn main(i32 argc, char** argv) -> i32 { if(argc>1) { discard argv[1][0]; } return 0; }', False, True),
