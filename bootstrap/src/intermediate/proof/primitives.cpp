@@ -556,15 +556,28 @@ void Engine::require_module_loader_arguments(const State& state,const Frame& fra
     // checked terminated read-only strings. No scalar argument is accepted:
     // arbitrary integer bits may carry a pointer or a resource identity.
     // In contrast to arbitrary foreign calls, strings are read, not retained.
+    bool lease=false, text=false;
     for (const auto& argument:args) {
         if (argument.type.pointer_depth!=1 || argument.type.reference_access || argument.function)
             fail(span,"native module loader has an unsupported externally reachable argument");
-        if (argument.address.kind==AddressKind::Region &&
-            state.regions.at(argument.address.region).native_module_lease && argument.symbol &&
-            frame.abstract_resource_requirements.contains(argument.symbol)) continue;
-        if (!argument.type.mutable_pointee() && argument.symbol &&
+        const auto& address=argument.address;
+        if (address.kind==AddressKind::Region) {
+            const auto& region=state.regions.at(address.region);
+            if (region.native_module_lease) {
+                // A pointer cast can retain the original value symbol. It
+                // must not turn a module lease into a second text argument.
+                if (lease || region.object_type!=argument.type || address.sum_member || address.offset_symbol ||
+                    !address.offset.exact() || address.offset.low!=0 || !argument.symbol ||
+                    !frame.abstract_resource_requirements.contains(argument.symbol))
+                    fail(span,"native module loader requires the exact original checked lease role");
+                lease=true;continue;
+            }
+        }
+        if (!text && !argument.type.mutable_pointee() && argument.symbol &&
             std::any_of(frame.abstract_terminated_reads.begin(),frame.abstract_terminated_reads.end(),
-                [&](const auto& read){return read.first.type==argument.type && read.first.symbol==argument.symbol;})) continue;
+                [&](const auto& read){return read.first.type==argument.type && read.first.symbol==argument.symbol;})) {
+            text=true;continue;
+        }
         fail(span,"native module loader pointer must be a checked lease or nonretained terminated input");
     }
 }

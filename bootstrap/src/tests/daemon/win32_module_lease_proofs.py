@@ -80,6 +80,17 @@ cases = {
         win32::FARPROC proc = win32::GetProcAddress(handle, "symbol");
         if (proc != nullptr) { discard proc(); }
     ''' + close), "indirect call has no proven state-transition contract"),
+    "loader_rejects_lease_cast_as_text": (entry(load + '''
+        discard loader_fake_text(handle, (char*)handle);
+    ''' + close, '''
+        extern "intrinsic" fn abstract_require_module_isolation();
+        extern "intrinsic" fn abstract_require_module_lease(win32::HMODULE handle);
+        extern "C" abstract fn loader_fake_text(win32::HMODULE handle, char* fake_text) -> i32 {
+            abstract_require_module_isolation();
+            abstract_require_module_lease(handle);
+            return loader_fake_text(handle, fake_text);
+        }
+    '''), "native module loader requires the exact original checked lease role"),
     "loader_rejects_scalar_pointer_bits": (entry('''
         i32 value = 7;
         discard loader_with_scalar((usize)&value);
