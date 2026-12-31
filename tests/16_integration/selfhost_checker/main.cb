@@ -290,3 +290,13 @@ fn prototype_identity() -> void ! assert_failure {
     exec assert(rejected("fn f(i32 x) -> i32; fn f(i32 x) -> i32 { return x; } fn f(i32 x) -> i32 { return 0; } fn main(i32 argc, char** argv) -> i32 { return 0; }", frontend::semantic_error_kind::duplicate_definition));
     exec assert(rejected("fn main(i32 argc, char** argv) -> i32;", frontend::semantic_error_kind::invalid_entry));
 }
+
+#[ "test" ]
+fn integer_widths_and_shifts() -> void ! assert_failure {
+    exec assert(accepted("fn main(i32 argc, char** argv) -> i32 { i128 wide = -9223372036854775808; wide >>= 63; u128 other = 1; other <<= 127; return 0; }")
+        && accepted("fn main(i32 argc, char** argv) -> i32 { u08 narrow = 1; u16 count = 2; u08 value = narrow << count; return 0; }")
+        && rejected("fn main(i32 argc, char** argv) -> i32 { u08 narrow = 1; u16 count = 2; narrow <<= count; return 0; }", frontend::semantic_error_kind::type_mismatch)
+        && rejected("fn main(i32 argc, char** argv) -> i32 { u128 value = -1; return 0; }", frontend::semantic_error_kind::literal_out_of_range)
+        && rejected("fn main(i32 argc, char** argv) -> i32 { i128 value = 1; u128 other = value; return 0; }", frontend::semantic_error_kind::type_mismatch)
+        && omitted("fn main(i32 argc, char** argv) -> i32 { u128 value = 18446744073709551616; return 0; }", frontend::unsupported_semantics_kind::meta_range));
+}

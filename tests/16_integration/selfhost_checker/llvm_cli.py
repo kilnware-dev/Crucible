@@ -91,6 +91,24 @@ with tempfile.TemporaryDirectory() as directory:
     outcome = subprocess.run([root / "division"], cwd=root, capture_output=True, timeout=10)
     assert (outcome.returncode, outcome.stdout, outcome.stderr) == (42, b"", b""), outcome
 
+    for name, opcodes in (
+        ("wide_integer", (b"mul nsw i128", b"mul i128", b"sdiv i128", b"udiv i128", b"srem i128", b"urem i128")),
+        ("shifts", (b"shl i8", b"ashr i32", b"shl i128", b"lshr i128", b"lshr i8")),
+    ):
+        (root / f"{name}.cb").write_bytes((fixtures / f"{name}.cb").read_bytes())
+        result = invoke(f"{name}.cb", "--emit-llvm", cwd=root)
+        assert result.returncode == 0 and not result.stderr, result
+        for opcode in opcodes:
+            assert opcode in result.stdout, (opcode, result.stdout)
+        (root / f"{name}.ll").write_bytes(result.stdout)
+        subprocess.run(["llvm-as", f"{name}.ll", "-o", f"{name}.bc"], cwd=root, check=True, timeout=30)
+        subprocess.run(["opt", "-passes=verify", "-disable-output", f"{name}.bc"], cwd=root, check=True, timeout=30)
+        subprocess.run(["llc", "-filetype=obj", "-relocation-model=pic", f"{name}.bc", "-o", f"{name}.o"],
+                       cwd=root, check=True, timeout=30)
+        subprocess.run([os.environ.get("CC", "cc"), f"{name}.o", "-o", name], cwd=root, check=True, timeout=30)
+        outcome = subprocess.run([root / name], cwd=root, capture_output=True, timeout=10)
+        assert (outcome.returncode, outcome.stdout, outcome.stderr) == (42, b"", b""), outcome
+
     # Frontend failure must not emit anything to stdout; preserve the exact
     # diagnostic from --check instead of passing malformed text to LLVM.
     (root / "mismatch.cb").write_bytes((fixtures / "type_mismatch.cb").read_bytes())
@@ -101,6 +119,11 @@ with tempfile.TemporaryDirectory() as directory:
 
     prefix = b"fn main(i32 argc, char** argv) -> i32 { "
     cases = (
+        (b"return argc << argc; }", "outside native LLVM subset: this runtime operation"),
+        (b"return argc << 32; }", "outside native LLVM subset: this runtime operation"),
+        (b"return argc >> -1; }", "outside native LLVM subset: this runtime operation"),
+        (b"u128 wide = 1; wide <<= 128; return 0; }", "outside native LLVM subset: this runtime operation"),
+        (b"u08 narrow = 0; narrow >>= 8; return 0; }", "outside native LLVM subset: this runtime operation"),
         (b"return argc / argc; }", "outside native LLVM subset: this runtime operation"),
         (b"return argc / 0; }", "outside native LLVM subset: this runtime operation"),
         (b"return argc / -1; }", "outside native LLVM subset: this runtime operation"),

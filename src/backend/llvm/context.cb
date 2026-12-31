@@ -2,6 +2,7 @@ import <std>;
 import "frontend/shared/token.cb";
 import "frontend/parser/syntax.cb";
 import "frontend/semantic/program.cb";
+import "frontend/semantic/types.cb";
 
 import "backend/llvm/operation.cb";
 export class llvm_emitter {
@@ -78,6 +79,9 @@ export class llvm_emitter {
                 if (llvm_division(op) && !llvm_divisor_safe(type, this.info(this.child(id, 1)).role, this.info(this.child(id, 1)).constant)) {
                     return this.problem(llvm_emission_error_kind::unsupported_operation, id);
                 }
+                if (frontend::shift(op) && !llvm_shift_safe(type, this.info(this.child(id, 1)).role, this.info(this.child(id, 1)).constant)) {
+                    return this.problem(llvm_emission_error_kind::unsupported_operation, id);
+                }
                 if (instruction.empty() && !llvm_logical(op)) {
                     return this.problem(llvm_emission_error_kind::unsupported_operation, id);
                 }
@@ -86,6 +90,9 @@ export class llvm_emitter {
                 frontend::token_kind op = this.operation(id);
                 frontend::token_kind binary = llvm_compound(op);
                 if (llvm_division(binary) && !llvm_divisor_safe(this.info(this.child(id, 0)).type, this.info(this.child(id, 1)).role, this.info(this.child(id, 1)).constant)) {
+                    return this.problem(llvm_emission_error_kind::unsupported_operation, id);
+                }
+                if (frontend::shift(binary) && !llvm_shift_safe(this.info(this.child(id, 0)).type, this.info(this.child(id, 1)).role, this.info(this.child(id, 1)).constant)) {
                     return this.problem(llvm_emission_error_kind::unsupported_operation, id);
                 }
                 if (op != frontend::token_kind::punc_equal && binary == frontend::token_kind::end_of_file) {

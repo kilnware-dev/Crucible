@@ -34,10 +34,12 @@ fn type_name(frontend::semantic_type value) -> std::string_view {
     if (value == frontend::semantic_type::signed_16) { return "i16"; }
     if (value == frontend::semantic_type::signed_32) { return "i32"; }
     if (value == frontend::semantic_type::signed_64) { return "i64"; }
+    if (value == frontend::semantic_type::signed_128) { return "i128"; }
     if (value == frontend::semantic_type::unsigned_8) { return "u08"; }
     if (value == frontend::semantic_type::unsigned_16) { return "u16"; }
     if (value == frontend::semantic_type::unsigned_32) { return "u32"; }
     if (value == frontend::semantic_type::unsigned_64) { return "u64"; }
+    if (value == frontend::semantic_type::unsigned_128) { return "u128"; }
     if (value == frontend::semantic_type::argument_vector) { return "char**"; }
     return "";
 }

@@ -2,6 +2,7 @@ import <std>;
 import "frontend/shared/token.cb";
 import "frontend/parser/syntax.cb";
 import "frontend/semantic/program.cb";
+import "frontend/semantic/types.cb";
 
 // This emitter consumes the checked executable slice. It deliberately does
 // not introduce a second type system or compute runtime results itself.
@@ -69,13 +70,15 @@ export fn llvm_type(frontend::semantic_type type) -> std::string_view {
     if (type == frontend::semantic_type::unsigned_32) { return "i32"; }
     if (type == frontend::semantic_type::signed_64) { return "i64"; }
     if (type == frontend::semantic_type::unsigned_64) { return "i64"; }
+    if (type == frontend::semantic_type::signed_128 || type == frontend::semantic_type::unsigned_128) { return "i128"; }
     if (type == frontend::semantic_type::argument_vector) { return "ptr"; }
     return "";
 }
 
 export fn llvm_signed(frontend::semantic_type type) -> bool {
     return type == frontend::semantic_type::signed_8 || type == frontend::semantic_type::signed_16
-        || type == frontend::semantic_type::signed_32 || type == frontend::semantic_type::signed_64;
+        || type == frontend::semantic_type::signed_32 || type == frontend::semantic_type::signed_64
+        || type == frontend::semantic_type::signed_128;
 }
 
 export fn llvm_binary(frontend::token_kind operation, frontend::semantic_type type) -> std::string_view {
@@ -99,6 +102,11 @@ export fn llvm_binary(frontend::token_kind operation, frontend::semantic_type ty
     if (operation == frontend::token_kind::punc_percent) {
         if (signed_integer) { return "srem"; }
         return "urem";
+    }
+    if (operation == frontend::token_kind::punc_lchevron_lchevron) { return "shl"; }
+    if (operation == frontend::token_kind::punc_rchevron_rchevron) {
+        if (signed_integer) { return "ashr"; }
+        return "lshr";
     }
     if (operation == frontend::token_kind::punc_ampersand) { return "and"; }
     if (operation == frontend::token_kind::punc_pipe) { return "or"; }
@@ -133,6 +141,8 @@ export fn llvm_compound(frontend::token_kind operation) -> frontend::token_kind 
     if (operation == frontend::token_kind::punc_ampersandequal) { return frontend::token_kind::punc_ampersand; }
     if (operation == frontend::token_kind::punc_pipeequal) { return frontend::token_kind::punc_pipe; }
     if (operation == frontend::token_kind::punc_caretequal) { return frontend::token_kind::punc_caret; }
+    if (operation == frontend::token_kind::punc_lchevron_lchevron_equal) { return frontend::token_kind::punc_lchevron_lchevron; }
+    if (operation == frontend::token_kind::punc_rchevron_rchevron_equal) { return frontend::token_kind::punc_rchevron_rchevron; }
     return frontend::token_kind::end_of_file;
 }
 
@@ -147,6 +157,13 @@ export fn llvm_division(frontend::token_kind operation) -> bool {
 export fn llvm_divisor_safe(frontend::semantic_type type, frontend::semantic_role role, i128 value) -> bool {
     return role == frontend::semantic_role::folded && value != 0
         && (!llvm_signed(type) || value != -1);
+}
+
+// LLVM requires an in-range shift count. A folded typed count may be
+// re-encoded in the left operand's width only after proving this bound.
+export fn llvm_shift_safe(frontend::semantic_type type, frontend::semantic_role role, i128 value) -> bool {
+    return role == frontend::semantic_role::folded && value >= 0
+        && value < (i128)frontend::integer_width(type);
 }
 
 export fn llvm_logical(frontend::token_kind operation) -> bool {

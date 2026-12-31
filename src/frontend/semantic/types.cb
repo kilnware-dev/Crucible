@@ -38,18 +38,26 @@ namespace frontend {
         if (kind == token_kind::kw_i16) { return semantic_type::signed_16; }
         if (kind == token_kind::kw_i32) { return semantic_type::signed_32; }
         if (kind == token_kind::kw_i64) { return semantic_type::signed_64; }
+        if (kind == token_kind::kw_i128) { return semantic_type::signed_128; }
         if (kind == token_kind::kw_u08) { return semantic_type::unsigned_8; }
         if (kind == token_kind::kw_u16) { return semantic_type::unsigned_16; }
         if (kind == token_kind::kw_u32) { return semantic_type::unsigned_32; }
         if (kind == token_kind::kw_u64) { return semantic_type::unsigned_64; }
+        if (kind == token_kind::kw_u128) { return semantic_type::unsigned_128; }
         return semantic_type::unknown;
     }
 
+    export fn integer_width(semantic_type type) -> usize {
+        if (type == semantic_type::signed_8 || type == semantic_type::unsigned_8) { return 8; }
+        if (type == semantic_type::signed_16 || type == semantic_type::unsigned_16) { return 16; }
+        if (type == semantic_type::signed_32 || type == semantic_type::unsigned_32) { return 32; }
+        if (type == semantic_type::signed_64 || type == semantic_type::unsigned_64) { return 64; }
+        if (type == semantic_type::signed_128 || type == semantic_type::unsigned_128) { return 128; }
+        return 0;
+    }
+
     export fn integer_type(semantic_type type) -> bool {
-        return type == semantic_type::signed_8 || type == semantic_type::signed_16
-            || type == semantic_type::signed_32 || type == semantic_type::signed_64
-            || type == semantic_type::unsigned_8 || type == semantic_type::unsigned_16
-            || type == semantic_type::unsigned_32 || type == semantic_type::unsigned_64;
+        return integer_width(type) != 0;
     }
 
     export fn representable(semantic_type type, i128 value) -> bool {
@@ -57,10 +65,12 @@ namespace frontend {
         if (type == semantic_type::signed_16) { return value >= (i128)i16::min && value <= (i128)i16::max; }
         if (type == semantic_type::signed_32) { return value >= (i128)i32::min && value <= (i128)i32::max; }
         if (type == semantic_type::signed_64) { return value >= (i128)i64::min && value <= (i128)i64::max; }
+        if (type == semantic_type::signed_128) { return true; }
         if (type == semantic_type::unsigned_8) { return value >= 0 && value <= (i128)u08::max; }
         if (type == semantic_type::unsigned_16) { return value >= 0 && value <= (i128)u16::max; }
         if (type == semantic_type::unsigned_32) { return value >= 0 && value <= (i128)u32::max; }
         if (type == semantic_type::unsigned_64) { return value >= 0 && value <= (i128)u64::max; }
+        if (type == semantic_type::unsigned_128) { return value >= 0; }
         return false;
     }
 
