@@ -60,6 +60,7 @@ class Engine {
     bool record_points{};
     bool static_contracts{};
     bool executable_target{};
+    bool native_borrows_available{};
     Function::ID test_entry;
     const std::set<usize>& preserving_tests;
     const std::vector<HarnessBoundary>& harness_boundaries;
@@ -151,6 +152,16 @@ private:
     PreservationSnapshot capture_preservation(const State&, Id excluded = 0) const;
     void check_preservation(State&, const PreservationSnapshot&, SourceSpan);
     std::vector<Outcome> primitive_call(const Function&, State, const std::vector<Value>&, Id, SourceSpan);
+    void require_read_bytes(State&,const Value&,const Value&,SourceSpan);
+    void observe_cstring(State&,const Value&,const std::vector<Value>&,SourceSpan);
+    void observe_borrowed_value(State&,const Value&,SourceSpan);
+    void observe_cstring_length(State&,const Value&,const Value&,SourceSpan);
+    static bool equal_symbols(const State&,Id,Id);
+    std::optional<Id> cstring_relative_terminator(const State&,const Region&,i64,const Value&) const;
+    void expire_native_borrows(State&,Id preserve_frame,Id preserve_region,SourceSpan);
+    void expose_native_arguments(State&,const std::vector<Value>&);
+    void invalidate_native_borrow_aliases(State&,Id,SourceSpan);
+    void observe_native_output(State&,const Value&,bool,SourceSpan);
     std::vector<Outcome> apply_primitive(const Function&, const Primitive&, State, const std::vector<Value>&, Id, SourceSpan);
     bool byte_wrapper(const Function&) const;
     std::optional<ByteContract> infer_byte_contract(const Function&,const std::vector<Value>&,const std::vector<Outcome>&) const;

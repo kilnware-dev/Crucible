@@ -15,12 +15,41 @@ export namespace clib {
     extern "C" {
         fn open(char* path, i32 flags, ...) -> i32;
         fn read(i32 fd, mut void* buffer, usize count) -> i64;
-        fn write(i32 fd, void* buffer, usize count) -> i64;
         fn lseek(i32 fd, i64 offset, i32 origin) -> i64;
         fn close(i32 fd) -> discard i32;
-        fn __errno_location() -> mut i32*;
-        fn clock_gettime(i32 clock, mut timespec* result) -> i32;
     }
+    extern "intrinsic" {
+        fn abstract_read_bytes(void* source, usize size);
+        template<typename value_t>
+        fn abstract_observe_output(mut value_t* destination, bool initialized);
+        template<typename value_t>
+        fn abstract_observe_borrowed_value(mut value_t* pointer);
+    }
+
+    extern "C" abstract fn write(i32 fd, void* buffer, usize count) -> i64 {
+        abstract_read_bytes(buffer, count);
+        return write(fd, buffer, count);
+    }
+
+    extern "C" abstract fn clock_gettime(i32 clock, mut timespec* result) -> i32 {
+        i32 status = clock_gettime(clock, result);
+        if (status != 0) {
+            abstract_observe_output<timespec>(result, false);
+            return status;
+        }
+        abstract_observe_output<timespec>(result, true);
+        return status;
+    }
+
+    extern "C" abstract fn __errno_location() -> mut i32* {
+        mut i32* location = __errno_location();
+        // Linux's C ABI returns the current thread's initialized errno
+        // object. Observe it, without acquiring ownership or fabricating
+        // its value. This proof slice permits reads until the next native call.
+        abstract_observe_borrowed_value<i32>(location);
+        return location;
+    }
+
     extern "C" abstract fn aligned_alloc(usize alignment, usize size) -> mut void* {
         if (alignment == 0 || (alignment & (alignment - 1)) != 0) {
             raise "acquisition alignment must be proved a positive power of two";

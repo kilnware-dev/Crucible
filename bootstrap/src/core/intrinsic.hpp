@@ -20,7 +20,13 @@ enum class Intrinsic {
     SourceLocationFile,
     SourceLocationLine,
     SourceLocationColumn,
-    SourceLocationFunction
+    SourceLocationFunction,
+    AbstractReadBytes,
+    AbstractObserveOutput,
+    AbstractObserveCString,
+    AbstractReadCString,
+    AbstractObserveCStringLength,
+    AbstractObserveBorrowedValue
 };
 
 inline constexpr std::string_view intrinsic_binding = "\"intrinsic\"";
@@ -43,12 +49,24 @@ inline constexpr Intrinsic find_intrinsic(std::string_view name) {
     if (name == "source_location_line") return Intrinsic::SourceLocationLine;
     if (name == "source_location_column") return Intrinsic::SourceLocationColumn;
     if (name == "source_location_function") return Intrinsic::SourceLocationFunction;
+    if (name == "abstract_read_bytes") return Intrinsic::AbstractReadBytes;
+    if (name == "abstract_observe_output") return Intrinsic::AbstractObserveOutput;
+    if (name == "abstract_observe_cstring") return Intrinsic::AbstractObserveCString;
+    if (name == "abstract_read_cstring") return Intrinsic::AbstractReadCString;
+    if (name == "abstract_observe_cstring_length") return Intrinsic::AbstractObserveCStringLength;
+    if (name == "abstract_observe_borrowed_value") return Intrinsic::AbstractObserveBorrowedValue;
     return Intrinsic::None;
 }
 
 inline constexpr bool source_location_intrinsic(Intrinsic operation) {
     return operation == Intrinsic::SourceLocationFile || operation == Intrinsic::SourceLocationLine ||
         operation == Intrinsic::SourceLocationColumn || operation == Intrinsic::SourceLocationFunction;
+}
+
+inline constexpr bool abstract_proof_intrinsic(Intrinsic operation) {
+    return operation == Intrinsic::AbstractReadBytes || operation == Intrinsic::AbstractObserveOutput ||
+        operation == Intrinsic::AbstractObserveCString || operation == Intrinsic::AbstractReadCString ||
+        operation == Intrinsic::AbstractObserveCStringLength || operation == Intrinsic::AbstractObserveBorrowedValue;
 }
 
 inline constexpr bool source_location_text(Intrinsic operation) {

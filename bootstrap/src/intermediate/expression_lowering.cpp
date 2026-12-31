@@ -668,8 +668,11 @@ core::Result<Value::ID> ast_lowerer::lower_function_address(FunctionBuild& build
     if (!match) return std::unexpected(match.error());
     const auto [selected, selected_type] = *match;
     const auto& declaration=context.declarations.get<frontend::ast::decl::Function>(selected);
-    if (declaration.function_abi == core::intrinsic_binding &&
-        core::source_location_intrinsic(core::find_intrinsic(sources.identifier_table().find(declaration.name))))
+    const auto intrinsic=core::find_intrinsic(sources.identifier_table().find(declaration.name));
+    if (declaration.function_abi == core::intrinsic_binding && core::abstract_proof_intrinsic(intrinsic))
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError,span,
+            "an abstract proof intrinsic has no callable address"});
+    if (declaration.function_abi == core::intrinsic_binding && core::source_location_intrinsic(intrinsic))
         return std::unexpected(core::Error{core::ErrorCode::SemanticError,span,
             "a source-location intrinsic has no callable address"});
     sources.mark(span, name, core::SemanticKind::function, false, sources.declaration_name(declaration.span, name, core::SemanticKind::function));

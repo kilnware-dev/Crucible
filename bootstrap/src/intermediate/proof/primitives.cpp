@@ -3,11 +3,366 @@
 #include "intermediate/proof/numeric.hpp"
 
 #include <charconv>
+#include <functional>
 #include "core/intrinsic.hpp"
 
 namespace intermediate::proof {
 
+// These transfers are selected only by the validated proof-only call path.
+// A read is an obligation, not a way to turn raw storage into live bytes.
+void Engine::require_read_bytes(State& state,const Value& pointer,const Value& amount,SourceSpan span) {
+    const auto count=state.interval(amount);
+    if ((!count.low_known || count.low<0) && builtin(amount.type)!=K::kw_usize)
+        fail(span,"native byte count is not proved nonnegative");
+    if (count.exact() && count.low==0) return;
+    check_scalar_lifetime(state,pointer,span);
+    const auto& address=pointer.address;
+    if (address.kind!=AddressKind::Region || address.sum_member)
+        fail(span,"native read requires proved byte-range provenance");
+    thread_access(state,address.region,false,span);
+    auto& region=state.regions.at(address.region);
+    // A subobject's bytes cannot outlive its enclosing object or backing.
+    std::set<Id> visited;
+    const auto enclosing=[&](auto&& self,Id id)->void {
+        if (!id || !visited.insert(id).second) return;
+        const auto& owner=state.regions.at(id);
+        if (owner.alive!=Liveness::Live || owner.discarded_range || owner.storage_ended || !owner.readable)
+            fail(span,"native read requires a live readable enclosing lifetime");
+        thread_access(state,id,false,span);
+        self(self,owner.parent);self(self,owner.backing);
+    };
+    enclosing(enclosing,region.parent);enclosing(enclosing,region.backing);
+    if (region.retired_typed_prefix || region.class_tail || state.quantified_read_input(address.region))
+        fail(span,"native read requires a supported live representation range");
+    if (region.typed_prefix) {
+        const auto& prefix=*region.typed_prefix;
+        const auto width=size(prefix.type), native_width=native_size(prefix.type);
+        const auto start=affine_interval(state,address.offset,address.offset_symbol);
+        const auto bytes=affine_value(state,amount);
+        const auto finish=start && bytes?affine_add(*start,*bytes):std::optional<AffineBound>{};
+        const auto initialized=width?affine_scale(prefix.initialized,*width):std::optional<AffineBound>{};
+        if (region.alive!=Liveness::Live || region.nullness!=Nullness::NonNull || !region.readable ||
+            !region.possible_releases.empty() || !width || *width<=0 || native_width!=width || prefix.type.pointer_depth ||
+            !integer_width(builtin(prefix.type),program.target_layout.pointer_size) || builtin(prefix.type)==K::kw_bool ||
+            !start || !bytes || !finish || !initialized || !affine_order(state,{},*start) ||
+            !affine_order(state,{},*bytes) || !affine_order(state,*finish,*initialized))
+            fail(span,"native read exceeds the initialized live typed prefix");
+        return;
+    }
+    if (address.offset_symbol || !address.offset.exact() || address.offset.low<0)
+        fail(span,"native read requires proved byte-range provenance");
+    if (region.kind==RegionKind::Parameter && state.infer_requirements && region.parameter) {
+        if (region.alive==Liveness::Dead || region.nullness==Nullness::Null || region.discarded_range || region.storage_ended || region.foreign_consumed || !region.readable)
+            fail(span,"native read designates invalidated storage");
+        for (auto killed:region.possible_releases) if (!state.disjoint.contains(pair(address.region,killed))) {
+            state.require("distinct allocation identities: "+describe_region(state,killed)+" and "+describe_region(state,address.region),span);
+            state.disjoint.insert(pair(address.region,killed));
+        }
+        state.require(describe_region(state,address.region)+" requires readable initialized byte representation from offset "+
+            std::to_string(address.offset.low)+" for "+(count.exact()?std::to_string(count.low):"symbol #"+std::to_string(amount.symbol))+" bytes",span);
+        region.alive=Liveness::Live;region.nullness=Nullness::NonNull;
+        return;
+    }
+    if (region.terminated_string) {
+        const auto n=state.interval(state.symbols.at(region.terminated_string->length));
+        const auto end=count.high_known?add(address.offset.low,count.high):std::optional<i64>{};
+        bool through_terminator=cstring_relative_terminator(state,region,address.offset.low,amount).has_value();
+        Id relative_length=address.offset.low==0?region.terminated_string->length:0;
+        if (auto at=region.terminated_string->suffixes.find(address.offset.low);at!=region.terminated_string->suffixes.end()) relative_length=at->second.length;
+        if (relative_length && amount.symbol && state.proves_order(amount.symbol,relative_length,false)) through_terminator=true;
+        if (amount.numeric_origin && amount.numeric_origin->operation==K::punc_plus && amount.numeric_origin->no_wrap) {
+            const auto origin=*amount.numeric_origin;
+            for (auto [one,length]:{std::pair{origin.left,origin.right},std::pair{origin.right,origin.left}}) {
+                const auto v=state.interval(state.symbols.at(one));
+                if (!v.exact() || v.low!=1) continue;
+                Value relative=state.symbols.at(length);
+                if (cstring_relative_terminator(state,region,address.offset.low,relative)) through_terminator=true;
+            }
+        }
+        if (region.alive!=Liveness::Live || (!through_terminator && (!end || *end<=0 || !n.low_known || *end-1>n.low)))
+            fail(span,"native read exceeds the borrowed string representation");
+        return;
+    }
+    const auto extent=state.extent(region);
+    if (region.alive!=Liveness::Live || region.nullness!=Nullness::NonNull || region.discarded_range || region.storage_ended || region.foreign_consumed || !region.readable)
+        fail(span,"native read requires live readable storage");
+    const auto end=count.high_known?add(address.offset.low,count.high):std::optional<i64>{};
+    const bool relational=address.offset.low==0 && amount.symbol && region.extent_symbol &&
+        state.proves_order(amount.symbol,region.extent_symbol,false);
+    if (!relational && (!end || !extent.low_known || *end>extent.low))
+        fail(span,"native read byte count exceeds the proved storage range");
+    Type byte=region.object_type;
+    // Native scalar representations have no aggregate padding. Read a
+    // bounded prefix of an existing complete initialized integer object,
+    // using the typed load rather than granting byte lifetimes by casting.
+    const auto scalar_width=native_size(byte),semantic_width=size(byte);
+    if (!byte.pointer_depth && !byte.reference_access && !byte_type(byte) && integer_width(builtin(byte),program.target_layout.pointer_size) &&
+        scalar_width && semantic_width==scalar_width && region.objects.empty() && region.object_regions.empty() && region.fields.empty() &&
+        region.ended_objects.empty() && (region.kind==RegionKind::Stack || region.kind==RegionKind::Global || region.borrowed_value) && end && *end<=*scalar_width) {
+        auto base=pointer;base.address.offset={0,0};
+        (void)load(state,base,byte,span);
+        return;
+    }
+    if (const auto* cls=program.find(byte.class_type);cls && cls->array_element.class_type) byte=cls->array_element;
+    // Do not infer initialized padding or read overlapping independent object lifetimes.
+    if (!region.objects.empty() || !region.object_regions.empty() || !region.fields.empty() || !region.ended_objects.empty() ||
+        !(region.declared_bytes || region.kind==RegionKind::Resource || byte_type(byte)))
+        fail(span,"native read requires a supported byte representation");
+    if (region.initialized_all) return;
+    for (const auto& range:region.initialized_ranges)
+        if (range.offset==address.offset.low && amount.symbol && range.count_symbol==amount.symbol) return;
+    if (count.high_known && initialized_range(state,region,address,count.high)) return;
+    if (!count.high_known || count.high>4096) fail(span,"cannot prove native read range initialized");
+    if (!byte_type(byte)) for (const auto& cls:program.classes) if (cls.builtin_type==K::kw_u08) {byte={cls.id};break;}
+    for (i64 index=0;index<count.high;++index) {
+        budget(span);auto at=pointer;at.address.offset=Interval::constant(address.offset.low+index);
+        (void)load(state,at,byte,span);
+    }
+}
+
+// A native output only changes the value facts of a pre-existing, writable
+// object. This initial slice deliberately fails closed on abstract parameter
+// roots rather than synthesizing an incoming initialization after failure.
+void Engine::observe_native_output(State& state,const Value& destination,bool initialized,SourceSpan span) {
+    auto type=destination.type;type.remove_pointers();
+    const auto supported=[&](auto&& self,Type t)->bool {
+        if (t.pointer_depth || t.reference_access) return false;
+        if (scalar(t)) return size(t).has_value();
+        const auto* cls=program.find(t.class_type);
+        return cls && record(t) && !cls->result_type && !cls->array_element.class_type &&
+            std::all_of(cls->fields.begin(),cls->fields.end(),[&](const auto& field){return self(self,field.type);});
+    };
+    if (!supported(supported,type)) fail(span,"native output requires a complete scalar record without pointer lifetimes");
+    access(state,destination,type,true,span);
+    auto resolved=resolve_designation(state,destination,type);
+    if (resolved.address.kind!=AddressKind::Region || resolved.address.sum_member || resolved.address.offset_symbol ||
+        !resolved.address.offset.exact()) fail(span,"native output requires an exact typed designation");
+    auto root=resolved.address.region;
+    while (state.regions.at(root).parent || state.regions.at(root).backing) {
+        const auto& item=state.regions.at(root);root=item.parent?item.parent:item.backing;
+    }
+    if (state.regions.at(root).kind!=RegionKind::Stack || resolved.address.region!=root ||
+        resolved.address.offset.low!=0 || !same_object_type(state.regions.at(root).object_type,type))
+        fail(span,"native output currently requires a concrete live stack object; abstract aliases are not modeled");
+    const auto update=[&](auto&& self,const Value& target,Type t)->void {
+        if (!scalar(t)) {
+            const auto* cls=program.find(t.class_type);
+            for (usize index=0;index<cls->fields.size();++index) {
+                budget(span);self(self,field_address(state,target,t,index,span),cls->fields[index].type);
+            }
+            return;
+        }
+        const auto at=resolve_designation(state,target,t);
+        access(state,at,t,true,span);
+        auto& region=state.regions.at(at.address.region);
+        // Clear all possibly overlapping byte and numeric facts. The live
+        // typed designation and its lifetime identities remain unchanged.
+        region.cells.clear();region.symbolic_cells.clear();region.initialized_all=false;
+        region.initialized_ranges.clear();region.literal_first_nul.reset();
+        if (initialized) {
+            Value value;value.type=t;value.range=numeric_type_range(t);value=state.remember(std::move(value));
+            store(state,at,value,t,span);
+        }
+    };
+    update(update,resolved,type);
+    state.effects.push_back(initialized?"observe initialization of existing native output":"forget unspecified native output initialization");
+}
+
+void Engine::expire_native_borrows(State& state,Id preserve_frame,Id preserve_region,SourceSpan span) {
+    if (!native_borrows_available) return;
+    for (auto it=state.borrowed_native_regions.begin();it!=state.borrowed_native_regions.end();) {
+        const auto id=*it;auto& region=state.regions.at(id);
+        if (region.terminated_string && region.alive==Liveness::Live &&
+            (id==preserve_region || (preserve_frame && region.terminated_string->preserve_frame==preserve_frame))) {++it;continue;}
+        // This is a conservative borrowed lifetime boundary, not a free or
+        // ownership transfer. A later fresh address cannot revive the alias.
+        region.terminated_string.reset();region.borrowed_value=false;region.alive=Liveness::Dead;region.invalidating_call=span;
+        region.initialized_all=false;region.initialized_ranges.clear();region.cells.clear();region.symbolic_cells.clear();
+        it=state.borrowed_native_regions.erase(it);
+    }
+}
+
+void Engine::expose_native_arguments(State& state,const std::vector<Value>& args) {
+    if (!native_borrows_available) return;
+    std::set<Id> visited;
+    std::function<void(const Value&)> expose_value;
+    const auto expose_region=[&](auto&& self,Id id)->void {
+        if (!id || !visited.insert(id).second) return;
+        auto& region=state.regions.at(id);region.native_exposed=true;
+        self(self,region.parent);self(self,region.backing);
+        for (const auto& [slot,field]:region.fields) self(self,field);
+        for (const auto& [offset,object]:region.object_regions) self(self,object);
+        for (const auto& [offset,cell]:region.cells) expose_value(cell.value);
+        for (const auto& [offset,cell]:region.symbolic_cells) expose_value(cell.value);
+    };
+    expose_value=[&](const Value& value) {
+        if (value.address.kind==AddressKind::Region) expose_region(expose_region,value.address.region);
+        if (value.payload) expose_value(*value.payload);
+        if (value.record_elements) for (const auto& [slot,field]:*value.record_elements) expose_value(field);
+        if (value.array_elements) for (const auto& [slot,element]:*value.array_elements) expose_value(element);
+    };
+    for (const auto& arg:args) expose_value(arg);
+}
+
+void Engine::invalidate_native_borrow_aliases(State& state,Id written,SourceSpan span) {
+    if (!native_borrows_available || state.borrowed_native_regions.empty()) return;
+    auto root=written;
+    while (state.regions.at(root).parent || state.regions.at(root).backing) {
+        const auto& region=state.regions.at(root);root=region.parent?region.parent:region.backing;
+    }
+    const auto& object=state.regions.at(root);
+    // Unexposed automatic storage cannot be reached by native callers.
+    // Other existing storage may alias the newly observed opaque address;
+    // never infer disjointness merely from different region IDs.
+    if (object.kind==RegionKind::Stack && !object.native_exposed) return;
+    for (auto it=state.borrowed_native_regions.begin();it!=state.borrowed_native_regions.end();) {
+        const auto id=*it;auto& region=state.regions.at(id);
+        if (id==root || state.disjoint.contains(pair(root,id))) {++it;continue;}
+        region.terminated_string.reset();region.borrowed_value=false;region.alive=Liveness::Dead;region.invalidating_call=span;
+        region.initialized_all=false;region.initialized_ranges.clear();region.cells.clear();region.symbolic_cells.clear();
+        it=state.borrowed_native_regions.erase(it);
+    }
+}
+
+void Engine::observe_cstring(State& state,const Value& pointer,const std::vector<Value>& args,SourceSpan span) {
+    auto& region=state.regions.at(pointer.address.region);
+    if (region.kind!=RegionKind::External || region.alive!=Liveness::Unknown || region.nullness!=Nullness::NonNull ||
+        !region.requires_explicit_backing || region.terminated_string || region.declared_bytes)
+        fail(span,"string guarantee requires a fresh non-null borrowed native address");
+    Value length;bool first=true;
+    if (args.size()==3) {
+        length=args[1];const auto exact=state.interval(args[2]);
+        if (!exact.exact() || (exact.low!=0 && exact.low!=1)) fail(span,"first terminator guarantee must be known");
+        first=exact.low!=0;
+    } else {
+        // An existential witness is internal, not an invented runtime result.
+        for (const auto& cls:program.classes) if (cls.builtin_type==K::kw_usize) {length.type={cls.id};break;}
+        if (!length.type.class_type) fail(span,"string length proof type is unavailable");
+        // The initialized representation includes its zero byte, so N+1
+        // must be representable by the target size type without wrapping.
+        auto domain=integer_domain(K::kw_usize,program.target_layout.pointer_size*8);
+        domain.high=domain.high-math_integer(1);
+        set_math_range(length,domain);length=state.remember(std::move(length));
+    }
+    const auto domain=integer_domain(K::kw_usize,program.target_layout.pointer_size*8);
+    const auto actual=mathematical_range(state,length,K::kw_usize,program.target_layout.pointer_size);
+    if (actual.high.sge(domain.high)) fail(span,"string terminator plus its zero byte may exceed the size type");
+    const auto extent=state.interval(length);
+    if (!length.symbol || !extent.low_known || extent.low<0 || extent.low==std::numeric_limits<i64>::max())
+        fail(span,"string guarantee requires a representable nonnegative terminator offset");
+    region.terminated_string=Region::TerminatedString{length.symbol,first};
+    state.borrowed_native_regions.insert(pointer.address.region);
+    region.alive=Liveness::Live;region.read_only=true;region.readable=true;region.alignment=1;
+    region.object_type=pointer.type;region.object_type.remove_pointers();
+    // Through the existential zero byte, not the entire native allocation.
+    region.extent={extent.low+1,std::numeric_limits<i64>::max(),true,false};
+    state.effects.push_back("observe borrowed initialized null-terminated character representation");
+}
+
+void Engine::observe_borrowed_value(State& state,const Value& pointer,SourceSpan span) {
+    auto& region=state.regions.at(pointer.address.region);
+    auto type=pointer.type;type.remove_pointers();
+    const auto width=native_size(type),alignment=native_alignment(type);
+    if (region.kind!=RegionKind::External || region.alive!=Liveness::Unknown || region.nullness==Nullness::Null ||
+        !region.requires_explicit_backing || region.terminated_string || region.borrowed_value || region.declared_bytes ||
+        type.pointer_depth || type.reference_access || !integer_width(builtin(type),program.target_layout.pointer_size) ||
+        !width || *width<=0 || size(type)!=width || !alignment)
+        fail(span,"borrowed scalar guarantee requires a fresh native address and complete integer type");
+    // The native API explicitly guarantees a non-null address of an
+    // initialized object. It is not a new successful result or owned storage.
+    region.alive=Liveness::Live;region.nullness=Nullness::NonNull;region.read_only=true;region.readable=true;
+    region.object_type=type;region.extent=Interval::constant(*width);region.alignment=*alignment;region.borrowed_value=true;
+    Value value;value.type=type;value.range=numeric_type_range(type);value=state.remember(std::move(value));
+    region.cells.emplace(0,Cell{type,value});state.borrowed_native_regions.insert(pointer.address.region);
+    state.effects.push_back("observe borrowed initialized native scalar value");
+}
+
+bool Engine::equal_symbols(const State& state,Id a,Id b) {
+    if (!a || !b) return false;
+    if (state.proves_order(a,b,false) && state.proves_order(b,a,false)) return true;
+    const auto x=state.interval(state.symbols.at(a)),y=state.interval(state.symbols.at(b));
+    return x.exact() && y.exact() && x.low==y.low;
+}
+
+std::optional<Id> Engine::cstring_relative_terminator(const State& state,const Region& region,i64 start,const Value& index) const {
+    if (!region.terminated_string) return {};
+    const auto& fact=*region.terminated_string;
+    if (start==0 && equal_symbols(state,index.symbol,fact.length)) return fact.length;
+    if (auto found=fact.suffixes.find(start);found!=fact.suffixes.end() && equal_symbols(state,index.symbol,found->second.length))
+        return found->second.terminator;
+    // Recognize an explicit base[offset + strlen(base+offset)] without
+    // rewriting the observed native result or assuming modular arithmetic.
+    if (start==0 && index.numeric_origin && index.numeric_origin->operation==K::punc_plus && index.numeric_origin->no_wrap) {
+        const auto origin=*index.numeric_origin;
+        for (auto [off,length]:{std::pair{origin.left,origin.right},std::pair{origin.right,origin.left}}) {
+            const auto o=state.interval(state.symbols.at(off));
+            if (!o.exact() || o.low<0) continue;
+            if (auto at=fact.suffixes.find(o.low);at!=fact.suffixes.end() && equal_symbols(state,length,at->second.length)) return at->second.terminator;
+        }
+    }
+    return {};
+}
+
+void Engine::observe_cstring_length(State& state,const Value& text,const Value& observed,SourceSpan span) {
+    if (builtin(observed.type)!=K::kw_usize || observed.type.pointer_depth || !observed.symbol)
+        fail(span,"string length guarantee requires a native size result");
+    const auto validated=read_string(state,text,span);
+    const auto width=program.target_layout.pointer_size;
+    auto bound=mathematical_range(state,observed,K::kw_usize,width);
+    const auto domain=integer_domain(K::kw_usize,width*8);
+    bound.high=math_min(bound.high,domain.high-math_integer(1));
+    if (validated.low_known) bound.low=math_max(bound.low,math_integer(validated.low));
+    if (validated.high_known) bound.high=math_min(bound.high,math_integer(validated.high));
+    const auto& address=text.address;
+    auto& region=state.regions.at(address.region);
+    auto* fact=region.terminated_string?&*region.terminated_string:nullptr;
+    const bool exact_source=!address.offset_symbol && address.offset.exact();
+    if (fact && exact_source) {
+        const auto n=mathematical_range(state,state.symbols.at(fact->length),K::kw_usize,width);
+        const auto start=math_integer(address.offset.low);
+        bound.high=math_min(bound.high,n.high-start);
+        if (fact->first) bound.low=math_max(bound.low,n.low-start);
+        if (auto prior=fact->suffixes.find(address.offset.low);prior!=fact->suffixes.end()) {
+            const auto old=mathematical_range(state,state.symbols.at(prior->second.length),K::kw_usize,width);
+            bound.low=math_max(bound.low,old.low);bound.high=math_min(bound.high,old.high);
+            state.less_equal.emplace(prior->second.length,observed.symbol);
+            state.less_equal.emplace(observed.symbol,prior->second.length);
+        }
+    }
+    if (bound.low.sgt(bound.high)) fail(span,"native string length contradicts the proved readable representation");
+    set_math_range(state.symbols.at(observed.symbol),bound);state.intervals[observed.symbol]=project_math(bound);
+    if (fact && exact_source) {
+        Id terminator=fact->length;
+        if (fact->first && address.offset.low==0) {
+            state.less_equal.emplace(fact->length,observed.symbol);state.less_equal.emplace(observed.symbol,fact->length);
+            // Every previously returned length remains equal by the proof
+            // relation. Keep the actual result as the primary witness so
+            // its later branch refinements directly refine backing extent.
+            fact->length=observed.symbol;terminator=observed.symbol;
+        } else if (!fact->first) {
+            // A mere known zero at N is not necessarily the first. The
+            // real native result identifies a first zero of this suffix,
+            // which may be earlier than N. Do not equate it with N.
+            terminator=observed.symbol;
+            if (address.offset.low) {
+                Value absolute;absolute.type=observed.type;
+                const auto start=math_integer(address.offset.low);
+                set_math_range(absolute,{bound.low+start,bound.high+start});
+                terminator=state.remember(std::move(absolute)).symbol;
+            }
+            state.less_equal.emplace(terminator,fact->length);
+        }
+        fact->suffixes.insert_or_assign(address.offset.low,Region::TerminatedString::Suffix{observed.symbol,terminator});
+    }
+    state.effects.push_back("relate actual native string length to the proved first terminator");
+}
+
 void Engine::register_primitives() {
+    native_borrows_available=std::any_of(program.functions.begin(),program.functions.end(),[&](const auto& fn) {
+        if (fn.function_abi!=core::intrinsic_binding) return false;
+        const auto operation=core::find_intrinsic(identifiers.find(fn.name));
+        return operation==core::Intrinsic::AbstractObserveCString || operation==core::Intrinsic::AbstractObserveBorrowedValue;
+    });
     if (!test_diagnostics.reporters.empty()) {
         // IDs and the private slot originate from the same generator that
         // rewrites the native bindings. Check the projection's structure as
@@ -579,9 +934,19 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
 Interval Engine::read_string(State& state, const Value& text, SourceSpan span) {
     check_scalar_lifetime(state,text,span);
     const auto& address=text.address;
-    if (address.kind!=AddressKind::Region || address.sum_member || address.offset_symbol || !address.offset.exact() || address.offset.low<0)
+    if (address.kind!=AddressKind::Region || address.sum_member)
         fail(span,"string read requires proved readable null-terminated character storage");
     auto& region=state.regions.at(address.region);
+    if (address.offset_symbol) {
+        if (region.terminated_string && region.alive==Liveness::Live && region.nullness==Nullness::NonNull) {
+            bool zero=equal_symbols(state,address.offset_symbol,region.terminated_string->length);
+            for (const auto& [start,suffix]:region.terminated_string->suffixes) zero|=equal_symbols(state,address.offset_symbol,suffix.terminator);
+            if (zero) {thread_access(state,address.region,false,span);return Interval::constant(0);}
+        }
+        fail(span,"string read requires a bounded suffix offset or a proved zero position");
+    }
+    if (!address.offset.exact() || address.offset.low<0)
+        fail(span,"string read requires proved readable null-terminated character storage");
     if (region.kind==RegionKind::Parameter && region.parameter && state.infer_requirements && !region.typed_prefix &&
         !region.retired_typed_prefix && !region.has_objects() && address.offset.low==0 &&
         region.alive!=Liveness::Dead && region.nullness!=Nullness::Null && !region.discarded_range) {
@@ -592,6 +957,16 @@ Interval Engine::read_string(State& state, const Value& text, SourceSpan span) {
         state.require(describe_region(state,address.region)+" requires readable initialized null-terminated character storage",span);
         region.alive=Liveness::Live;region.nullness=Nullness::NonNull;
         return {};
+    }
+    if (region.terminated_string) {
+        if (region.alive!=Liveness::Live || region.nullness!=Nullness::NonNull || region.discarded_range || !region.readable)
+            fail(span,"string read requires a live borrowed string representation");
+        thread_access(state,address.region,false,span);
+        const auto n=state.interval(state.symbols.at(region.terminated_string->length));
+        if (!n.low_known || address.offset.low>n.low)
+            fail(span,"string read offset may exceed the guaranteed terminator");
+        return {region.terminated_string->first?n.low-address.offset.low:0,
+            n.high_known?n.high-address.offset.low:std::numeric_limits<i64>::max(),true,n.high_known};
     }
     const auto extent=state.extent(region);
     if (region.alive!=Liveness::Live || region.nullness!=Nullness::NonNull || region.discarded_range || !region.readable ||
@@ -898,7 +1273,7 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
                         graph_regions.insert(member);
                         if (state.pending_relinquish.contains(member)) fail(span,"heap thread context contains a pending lifetime transfer");
                         if (region.alive!=Liveness::Live) continue;
-                        if (!region.symbolic_cells.empty() || region.typed_prefix || region.retired_typed_prefix || region.class_tail || region.quantified_read_origin)
+                        if (!region.symbolic_cells.empty() || region.typed_prefix || region.retired_typed_prefix || region.class_tail || region.quantified_read_origin || region.native_exposed)
                             fail(span,"heap thread context contains unresolved symbolic cells or quantified lifetime ranges");
                         for (const auto& [offset,cell]:region.cells) inspect(inspect,cell.value);
                     }
@@ -1089,6 +1464,7 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
         Value result;result.type=fn.return_type;result.range=numeric_type_range(result.type);
         if (p.length_result && length.bounded()) result.range=length;
         result=state.remember(result);
+        if (p.length_result && builtin(result.type)==K::kw_usize) observe_cstring_length(state,args.at(p.address_parameter),result,span);
         return single_outcome({std::move(state),std::move(result)});
     }
     if (p.kind==Primitive::Kind::Fill || p.kind==Primitive::Kind::CompareBytes || p.kind==Primitive::Kind::Copy) {

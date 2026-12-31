@@ -71,7 +71,9 @@ std::optional<bool> Engine::compare(const State& state, K op, const Value& a, co
             const auto& right = state.regions.at(b.address.region);
             const auto left_backing=left.backing?left.backing:a.address.region;
             const auto right_backing=right.backing?right.backing:b.address.region;
-            if (left_backing == right_backing && !a.address.sum_member && !b.address.sum_member &&
+            if (a.address.region==b.address.region && !a.address.sum_member && !b.address.sum_member &&
+                a.address.offset_symbol && b.address.offset_symbol && equal_symbols(state,a.address.offset_symbol,b.address.offset_symbol)) equal=true;
+            else if (left_backing == right_backing && !a.address.sum_member && !b.address.sum_member &&
                 !a.address.offset_symbol && !b.address.offset_symbol &&
                 a.address.offset.exact() && b.address.offset.exact()) {
                 if (left.quantified_index || right.quantified_index) {
@@ -876,6 +878,45 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
                     state.regions.emplace(element,std::move(representative));
                 }
                 auto value=pointer;value.type=ins.type;value.address={AddressKind::Region,element,{0,0}};
+                return state.remember(std::move(value));
+            }
+        }
+    }
+    // Pointer arithmetic on a borrowed terminated representation can use
+    // its actual observed strlen witness even when no finite integer bound
+    // is available. Keep the existing provenance and exact zero identity.
+    if (width && *width==1 && pointer.address.kind==AddressKind::Region && !pointer.address.sum_member &&
+        !pointer.address.offset_symbol && pointer.address.offset.exact() && pointer.address.offset.low>=0) {
+        const auto& region=state.regions.at(pointer.address.region);
+        const auto index_kind=builtin(index.type);
+        const bool nonnegative=(range.low_known && range.low>=0) ||
+            (integer_width(index_kind,program.target_layout.pointer_size) && !signed_integer_kind(index_kind));
+        if (region.terminated_string && region.alive==Liveness::Live && nonnegative) {
+            const auto start=pointer.address.offset.low;
+            if (auto end=cstring_relative_terminator(state,region,start,index)) {
+                auto value=pointer;value.type=ins.type;
+                value.address.offset=state.interval(state.symbols.at(*end));value.address.offset_symbol=*end;
+                return state.remember(std::move(value));
+            }
+            const auto& fact=*region.terminated_string;
+            Id relative_length=start==0?fact.length:0;
+            if (auto at=fact.suffixes.find(start);at!=fact.suffixes.end()) relative_length=at->second.length;
+            if (index.symbol && relative_length && state.proves_order(index.symbol,relative_length,false)) {
+                auto value=pointer;value.type=ins.type;
+                if (!start) {
+                    value.address.offset=range;value.address.offset_symbol=index.symbol;
+                } else {
+                    Value absolute;absolute.type=state.symbols.at(fact.length).type;
+                    const auto n=mathematical_range(state,state.symbols.at(fact.length),K::kw_usize,program.target_layout.pointer_size);
+                    const auto i=mathematical_range(state,index,builtin(index.type),program.target_layout.pointer_size);
+                    const auto offset=math_integer(start);
+                    const auto hi=math_min(n.high,i.high+offset);
+                    if ((i.low+offset).sgt(hi)) fail(ins.span,"string offset contradicts the proved terminator relation");
+                    set_math_range(absolute,{i.low+offset,hi});absolute=state.remember(std::move(absolute));
+                    state.less_equal.emplace(absolute.symbol,fact.length);
+                    if (state.proves_order(index.symbol,relative_length,true)) state.strict_less.emplace(absolute.symbol,fact.length);
+                    value.address.offset=state.interval(absolute);value.address.offset_symbol=absolute.symbol;
+                }
                 return state.remember(std::move(value));
             }
         }
