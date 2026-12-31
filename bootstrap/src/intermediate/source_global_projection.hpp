@@ -17,8 +17,8 @@ inline bool source_global_projection_eligible(const Program& program,const front
     if (global.exported || global.external || global.owner || !global.foreign_abi.empty() ||
         file.interface_only || file.foreign_source || file.private_generated_source || file.library_dynamic ||
         frontend::symbol_context(file,global.declaration.span.offset) || file.imported_library_source!=imported ||
-        file.library_owner.empty()==imported || !variable.type || variable.initializer ||
-        variable.has_constructor_initializer || !variable.constructor_arguments.empty() || variable.constructor_dispatch ||
+        file.library_owner.empty()==imported || !variable.type || variable.initializer.kind ||
+        variable.has_constructor_initializer || !variable.constructor_arguments.empty() || variable.constructor_dispatch.kind ||
         variable.shared || variable.thread_local_storage) return false;
     const auto type=program.globals[slot];const auto* cls=program.find(type.class_type);
     if (!cls || type.reference_access) return false;
