@@ -352,7 +352,7 @@ bool Engine::summarize_integral_suffix_loop(const Function& fn,State& state,Fram
         while (true) {
             const auto& member=incoming.regions.at(owner);
             if (!owner_path.insert(owner).second || owner_path.size()>64 || member.alive!=Liveness::Live ||
-                member.read_only || member.storage_ended || member.backing || member.placement_object ||
+                member.storage_ended || member.backing || member.placement_object ||
                 member.discarded_range || member.native_opaque || member.native_module_lease) return reject(__LINE__);
             if (!member.parent) break;
             const auto& parent=incoming.regions.at(member.parent);
@@ -493,7 +493,13 @@ bool Engine::summarize_integral_suffix_loop(const Function& fn,State& state,Fram
             if (!id || depth>=64) return false;
             const auto& defs=in_body?body_defs:head_defs;
             const auto found=defs.find(id.index());
-            if (found==defs.end()) return (in_body?step_frame:values).values.contains(id.index());
+            if (found==defs.end()) {
+                // A body operand captured from this repeated header is not
+                // an invariant outside-loop SSA value. Check its actual load
+                // chain just as a direct body definition.
+                if (in_body && head_defs.contains(id.index())) return self(self,id,false,depth+1);
+                return (in_body?step_frame:values).values.contains(id.index());
+            }
             if (!visited.insert(id.index()).second) return true;
             const auto& ins=*found->second;
             if (ins.kind==I::Kind::Load) {
