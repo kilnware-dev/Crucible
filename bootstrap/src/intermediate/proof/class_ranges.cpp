@@ -126,7 +126,7 @@ std::optional<Value> Engine::uniform_class_probe(const Function* method,Type typ
         probe=std::move(outcomes.front().state);
     }
     if (!probe.pending_relinquish.empty() || probe.has_children() || probe.child_first_id ||
-        !probe.abstract_fields.empty() || !probe.global_slots.empty() || (probe.native_unknown_global_observer || probe.native_abort_observer)) return {};
+        !probe.abstract_fields.empty() || !probe.global_slots.empty() || (probe.native_unknown_global_observer || probe.compact_array_unknown_observer || probe.native_abort_observer)) return {};
     for (const auto& [region_id,region]:probe.regions) {
         if (region.kind==RegionKind::Resource || region.kind==RegionKind::External ||
             region.kind==RegionKind::Parameter || region.kind==RegionKind::Global ||
@@ -195,7 +195,7 @@ bool Engine::input_class_destructor_probe(const Function* method,Type type,Sourc
         if (outcome.terminated || path.has_children() || path.child_first_id ||
             !path.pending_relinquish.empty() || !path.global_slots.empty() || !path.abstract_fields.empty() ||
             !path.native_scalar_resources.empty() || !path.borrowed_native_regions.empty() ||
-            (path.native_unknown_global_observer || path.native_abort_observer))
+            (path.native_unknown_global_observer || path.compact_array_unknown_observer || path.native_abort_observer))
             return false;
         const auto receiver_member=[&](Id id) {
             for (usize depth=0;id && depth<64;++depth) {
@@ -240,7 +240,7 @@ bool Engine::summarize_affine_indexed_array_loop(const Function& fn,State& state
             static_cast<int>(name.size()),name.data(),header.index(),line);
         return false;
     };
-    if (state.infer_requirements || state.has_children() || state.child_first_id || state.child_context ||
+    if (state.infer_requirements || state.compact_array_unknown_observer || state.has_children() || state.child_first_id || state.child_context ||
         receiver_trace || retry_trace || fn.abstract_contract || !state.pending_relinquish.empty() ||
         !state.mutexes.empty() || !state.held_mutexes.empty() || !state.pending_mutex_acquires.empty() ||
         !state.borrowed_native_regions.empty() || !state.native_scalar_resources.empty() ||
@@ -304,7 +304,7 @@ bool Engine::summarize_affine_indexed_array_loop(const Function& fn,State& state
             r.owner_frame==frame.id && r.storage_frame==frame.id && !r.parent && !r.backing &&
             !r.placement_object && !r.occupant && !r.storage_ended && !r.read_only &&
             !r.declared_bytes && !r.discarded_range && !r.foreign_consumed && !r.native_exposed &&
-            !r.native_global_publication_blocked && !r.native_opaque && !r.native_module_lease &&
+            !r.native_global_publication_blocked && !r.compact_array_blocked && !r.native_opaque && !r.native_module_lease &&
             !r.borrowed_value && !r.parameter && !r.has_objects() && r.fields.empty() &&
             r.object_regions.empty() && r.ended_objects.empty() && r.scalar_lifetimes.empty() &&
             !r.typed_prefix && !r.retired_typed_prefix && r.retired_prefixes.empty() &&
@@ -523,7 +523,7 @@ bool Engine::summarize_affine_indexed_array_loop(const Function& fn,State& state
                 region.initialized_all || !region.initialized_ranges.empty())) return reject(__LINE__);
     }
     for (const auto& [offset,cell]:destination.cells) {
-        if (offset==0 && cell.value.integral_array_run && compact_integral_array(destination)) continue;
+        if (offset==0 && cell.value.integral_array_run && compact_integral_array(incoming,destination)) continue;
         if (offset<0 || offset%stride || offset/stride>=array_count || !same_object_type(cell.type,element_type))
             return reject(__LINE__);
     }
@@ -613,7 +613,7 @@ bool Engine::summarize_affine_indexed_array_loop(const Function& fn,State& state
         else result.initialized_ranges.push_back({*start,Interval::constant(*bytes),0});
     }
     const Value::IntegralArrayRun relation{reverse_start.low,reverse_step,count,rank_start.low,1};
-    if (result.initialized_all && compact_integral_array_storage(result) && result.cells.empty() &&
+    if (result.initialized_all && compact_integral_array_storage(incoming,result) && result.cells.empty() &&
         valid_integral_array_run(result.object_type,relation)) {
         Value compact;compact.type=result.object_type;compact.array_initialized=true;
         compact.integral_array_run=relation;

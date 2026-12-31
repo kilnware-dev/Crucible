@@ -41,3 +41,17 @@ source = "stale_array_lifetime_rejected.cb"
 basis = "implementation"
 state-proofs = true
 reject = { code = "CAT1010", message = "lifetime", line = 7, excludes = ["loop did not converge", "coverage exceeds proof budget"] }
+
+# Admission safety witness: the escaped destination cannot reacquire an exact compact snapshot.
+[preescaped_destination_no_reinstalled_snapshot]
+source = "preescaped_destination_no_reinstalled_snapshot.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "null has no such proof", line = 13, excludes = ["loop did not converge", "coverage exceeds proof budget"] }
+
+# Conservative admission gate, not a claim that the source itself is necessarily invalid.
+[preescaped_reverse_no_compact_induction]
+source = "preescaped_reverse_no_compact_induction.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "loop did not converge", line = 9 }

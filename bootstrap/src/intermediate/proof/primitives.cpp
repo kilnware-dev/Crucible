@@ -256,6 +256,16 @@ void Engine::expose_native_arguments(State& state,const std::vector<Value>& args
     }
     // A compact array value is just a complete typed cell, but
     // exposure is a separate invalidation boundary from ordinary writes.
+    const auto block_compact=[&](Region& reached) {
+        const auto* cls=program.find(reached.object_type.class_type);
+        if (reached.kind==RegionKind::Stack && !reached.parent && !reached.backing &&
+            !reached.object_type.pointer_depth && cls && cls->array_element.class_type &&
+            !cls->array_element.pointer_depth &&
+            integer_width(builtin(cls->array_element),program.target_layout.pointer_size))
+            reached.compact_array_blocked=true;
+        if (const auto marker=reached.cells.find(0);marker!=reached.cells.end() &&
+            marker->second.value.integral_array_run) reached.cells.erase(marker);
+    };
     // Do this even when the optional native-borrow domain is unavailable.
     // Preserve no exact compact values reachable through an actual
     // pointer/callback observation, including lost pointer bits.
@@ -266,14 +276,14 @@ void Engine::expose_native_arguments(State& state,const std::vector<Value>& args
         const auto region=[&](auto&& self,Id id)->void {
             if (!id || !seen.insert(id).second || !state.regions.contains(id)) return;
             auto& reached=state.regions.at(id);
+            unknown|=reached.kind==RegionKind::Parameter || reached.kind==RegionKind::External;
             self(self,reached.parent);self(self,reached.backing);
             for (const auto& [slot,field]:reached.fields) self(self,field);
             for (const auto& [offset,object]:reached.object_regions) self(self,object);
             for (const auto& [offset,cell]:reached.cells)
                 if (!cell.value.integral_array_run) value(cell.value);
             for (const auto& [offset,cell]:reached.symbolic_cells) value(cell.value);
-            if (const auto marker=reached.cells.find(0);marker!=reached.cells.end() &&
-                marker->second.value.integral_array_run) reached.cells.erase(marker);
+            block_compact(reached);
         };
         value=[&](const Value& actual) {
             if (actual.type.pointer_depth && (actual.address.kind==AddressKind::Unknown || actual.function))
@@ -284,17 +294,19 @@ void Engine::expose_native_arguments(State& state,const std::vector<Value>& args
             if (actual.array_elements) for (const auto& [slot,member]:*actual.array_elements) value(member);
         };
         for (const auto& actual:args) value(actual);
-        if (unknown) for (auto& [id,reached]:state.regions)
-            if (const auto marker=reached.cells.find(0);marker!=reached.cells.end() &&
-                marker->second.value.integral_array_run) reached.cells.erase(marker);
+        if (unknown) {
+            state.compact_array_unknown_observer=true;
+            for (auto& [id,reached]:state.regions) block_compact(reached);
+        }
         return;
     }
     std::set<Id> visited,ambiguous;
-    bool unknown_address=false,callback=false;
+    bool unknown_address=false,callback=false,compact_ambiguous=false;
     std::function<void(const Value&)> expose_value;
     const auto expose_region=[&](auto&& self,Id id)->void {
         if (!id || !visited.insert(id).second) return;
         auto& region=state.regions.at(id);
+        compact_ambiguous|=region.kind==RegionKind::Parameter || region.kind==RegionKind::External;
         if (!source_global_publication) {
             region.native_global_publication=0;
             region.native_global_publication_blocked=true;
@@ -314,8 +326,7 @@ void Engine::expose_native_arguments(State& state,const std::vector<Value>& args
         for (const auto& [offset,cell]:region.cells)
             if (!cell.value.integral_array_run) expose_value(cell.value);
         for (const auto& [offset,cell]:region.symbolic_cells) expose_value(cell.value);
-        if (const auto marker=region.cells.find(0);marker!=region.cells.end() &&
-            marker->second.value.integral_array_run) region.cells.erase(marker);
+        block_compact(region);
     };
     expose_value=[&](const Value& value) {
         if (!source_global_publication && value.type.pointer_depth) {
@@ -329,9 +340,10 @@ void Engine::expose_native_arguments(State& state,const std::vector<Value>& args
         if (value.array_elements) for (const auto& [slot,element]:*value.array_elements) expose_value(element);
     };
     for (const auto& arg:args) expose_value(arg);
-    if (unknown_address || callback || !ambiguous.empty()) for (auto& [id,region]:state.regions)
-        if (const auto marker=region.cells.find(0);marker!=region.cells.end() &&
-            marker->second.value.integral_array_run) region.cells.erase(marker);
+    if (unknown_address || callback || compact_ambiguous || !ambiguous.empty()) {
+        state.compact_array_unknown_observer=true;
+        for (auto& [id,region]:state.regions) block_compact(region);
+    }
     if (!source_global_publication && (unknown_address || callback || !ambiguous.empty())) {
         // Unresolved native address/callable observations can persist
         // beyond the immediate call; new global identities must not inherit
@@ -3215,6 +3227,10 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
                     }
                     cell.value=state.remember(std::move(cell.value));
                 }
+                after.compact_array_blocked|=state.regions.at(child->context).compact_array_blocked;
+                if (state.compact_array_unknown_observer || after.compact_array_blocked)
+                    if (const auto marker=after.cells.find(0);marker!=after.cells.end() &&
+                        marker->second.value.integral_array_run) after.cells.erase(marker);
                 state.regions.at(child->context)=std::move(after);
             }
             if (!child->graph_after.empty()) {
@@ -3236,6 +3252,10 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
                 for (const auto& [id,snapshot]:child->graph_after) {
                     auto after=snapshot;
                     for (auto& [offset,cell]:after.cells) cell.value=rebind(rebind,std::move(cell.value));
+                    after.compact_array_blocked|=state.regions.at(id).compact_array_blocked;
+                    if (state.compact_array_unknown_observer || after.compact_array_blocked)
+                        if (const auto marker=after.cells.find(0);marker!=after.cells.end() &&
+                            marker->second.value.integral_array_run) after.cells.erase(marker);
                     state.regions.at(id)=std::move(after);
                 }
             }
@@ -3476,6 +3496,14 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
             // Retain that possibility in this parent path immediately, not
             // merely after a successful join.
             parent.native_abort_observer|=child.state.native_abort_observer;
+            parent.compact_array_unknown_observer|=child.state.compact_array_unknown_observer;
+            for (auto& [id,region]:parent.regions) {
+                if (const auto newer=child.state.regions.find(id);newer!=child.state.regions.end())
+                    region.compact_array_blocked|=newer->second.compact_array_blocked;
+                if (parent.compact_array_unknown_observer || region.compact_array_blocked)
+                    if (const auto marker=region.cells.find(0);marker!=region.cells.end() &&
+                        marker->second.value.integral_array_run) region.cells.erase(marker);
+            }
             parent.next_id=child.state.next_id;
             parent.lock_order.insert(child.state.lock_order.begin(),child.state.lock_order.end());
             auto effect=std::make_shared<State::ChildEffect>();

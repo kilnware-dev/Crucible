@@ -161,6 +161,8 @@ struct Region {
     // irreversibly clears the witness while leaving native_exposed true.
     Id native_global_publication{};
     bool native_global_publication_blocked{}; // actual/ambiguous observation is monotone
+    bool compact_array_blocked{}; // exact scalar array storage escaped; never reinstall compact facts
+
     bool failure_storage{}; // compiler-owned heap storage for a raised payload
     bool failure_released{}; // backing release is separate from logical lifetime end
     u64 sum_generation{};
@@ -304,6 +306,7 @@ struct State {
     // A native call receiving a callable address may retain a way to re-enter
     // source globals. Do not invent later publication-only provenance.
     bool native_unknown_global_observer{};
+    bool compact_array_unknown_observer{}; // unresolved native observation defeats future compact array facts
     // Monotone process-wide evidence of a native observer potentially
     // reaching Cinnabar state before abnormal process termination.
     bool native_abort_observer{};
@@ -477,6 +480,7 @@ struct PreservationSnapshot {
     std::map<std::pair<Id,usize>,std::optional<std::string>> abstract_witnesses;
     std::map<usize,Id> global_slots;
     bool native_unknown_global_observer{};
+    bool compact_array_unknown_observer{}; // unresolved native observation defeats future compact array facts
     // Monotone process-wide evidence of a native observer potentially
     // reaching Cinnabar state before abnormal process termination.
     bool native_abort_observer{};

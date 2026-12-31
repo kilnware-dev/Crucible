@@ -320,8 +320,8 @@ private:
     struct LoopExit { State state; Frame frame; Function::BasicBlock::ID block; };
     bool valid_integral_array_run(Type,const Value::IntegralArrayRun&) const;
     std::optional<i64> integral_array_run_value(Type,const Value::IntegralArrayRun&,i64) const;
-    bool compact_integral_array_storage(const Region&) const;
-    const Value* compact_integral_array(const Region&) const;
+    bool compact_integral_array_storage(const State&,const Region&) const;
+    const Value* compact_integral_array(const State&,const Region&) const;
     bool summarize_affine_indexed_array_loop(const Function&,State&,Frame&,Function::BasicBlock::ID&);
     bool summarize_integral_suffix_loop(const Function&,State&,Frame&,Function::BasicBlock::ID&,std::vector<LoopExit>&);
     bool summarize_class_lifetime_loop(const Function&,State&,Frame&,Function::BasicBlock::ID&,std::vector<LoopExit>&);

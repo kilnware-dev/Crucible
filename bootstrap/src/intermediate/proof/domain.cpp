@@ -465,13 +465,14 @@ std::optional<i64> Engine::integral_array_run_value(Type array,const Value::Inte
     return change?add(run.first_value,*change):std::optional<i64>{};
 }
 
-bool Engine::compact_integral_array_storage(const Region& region) const {
+bool Engine::compact_integral_array_storage(const State& state,const Region& region) const {
     const auto* cls=program.find(region.object_type.class_type);
     const auto width=size(region.object_type),alignment=native_alignment(region.object_type);
     // Initial version: exact complete frame-local scalar arrays only.
     // No parent/backing/placement/native observer can reinterpret the
     // marker as a different object or mutate it through hidden authority.
-    return region.kind==RegionKind::Stack && region.alive==Liveness::Live &&
+    return !state.compact_array_unknown_observer && !region.compact_array_blocked &&
+        region.kind==RegionKind::Stack && region.alive==Liveness::Live &&
         region.nullness==Nullness::NonNull && region.storage_frame && region.owner_frame==region.storage_frame &&
         !region.parent && !region.backing && !region.occupant && !region.placement_object && !region.storage_ended &&
         !region.discarded_range && !region.foreign_consumed && !region.declared_bytes && !region.has_objects() &&
@@ -487,9 +488,9 @@ bool Engine::compact_integral_array_storage(const Region& region) const {
         region.alignment && *region.alignment>=*alignment;
 }
 
-const Value* Engine::compact_integral_array(const Region& region) const {
+const Value* Engine::compact_integral_array(const State& state,const Region& region) const {
     if (!region.initialized_all || region.cells.size()!=1 || !region.symbolic_cells.empty() ||
-        !compact_integral_array_storage(region)) return nullptr;
+        !compact_integral_array_storage(state,region)) return nullptr;
     const auto marker=region.cells.find(0);
     if (marker==region.cells.end() || marker->second.type!=region.object_type ||
         marker->second.value.type!=region.object_type || !marker->second.value.array_initialized ||
@@ -1082,7 +1083,7 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
             }
         }
         Value value;value.type=type;value.array_initialized=true;
-        if (const auto* compact=compact_integral_array(storage)) {
+        if (const auto* compact=compact_integral_array(state,storage)) {
             value.integral_array_run=compact->integral_array_run;
             value.array_elements=compact->array_elements; // immutable until copy-on-write update
         } else {
@@ -1169,7 +1170,7 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
         const auto width=size(type);
         if (cls && same_object_type(cls->array_element,type) && width && *width>0 &&
             pointer.address.offset.low>=0 && pointer.address.offset.low%*width==0)
-            if (const auto* compact=compact_integral_array(region)) {
+            if (const auto* compact=compact_integral_array(state,region)) {
                 if (compact->array_elements)
                     if (const auto found=compact->array_elements->find(pointer.address.offset.low);
                         found!=compact->array_elements->end()) return found->second;
@@ -1283,7 +1284,7 @@ void Engine::store(State& state, const Value& pointer, const Value& value, Type 
         !pointer.address.scalar_lifetime && !pointer.address.prefix_origin && !type.pointer_depth &&
         !type.reference_access && state.regions.contains(pointer.address.region)) {
         const auto& storage=state.regions.at(pointer.address.region);
-        if (const auto* compact=compact_integral_array(storage)) {
+        if (const auto* compact=compact_integral_array(state,storage)) {
             const auto* cls=program.find(storage.object_type.class_type);
             const auto width=size(type);
             const auto offset=pointer.address.offset.low;
@@ -1495,12 +1496,12 @@ void Engine::store(State& state, const Value& pointer, const Value& value, Type 
         bool installed_compact=false;
         if (value.integral_array_run && value.array_initialized &&
             valid_integral_array_run(type,*value.integral_array_run)) {
-            if (compact_integral_array_storage(region)) {
+            if (compact_integral_array_storage(state,region)) {
                 Value snapshot;snapshot.type=type;snapshot.array_initialized=true;
                 snapshot.integral_array_run=value.integral_array_run;
                 snapshot.array_elements=value.array_elements;
                 region.cells.emplace(0,Cell{type,state.remember(std::move(snapshot))});
-                installed_compact=compact_integral_array(region)!=nullptr;
+                installed_compact=compact_integral_array(state,region)!=nullptr;
                 if (!installed_compact) region.cells.clear();
             }
             if (!installed_compact && value.integral_array_run->count<=4096) {
@@ -1554,7 +1555,7 @@ void Engine::store(State& state, const Value& pointer, const Value& value, Type 
         region.symbolic_cells.insert_or_assign(pointer.address.offset_symbol, Cell{type,value});
     else if (pointer.address.offset.exact())
         region.cells.insert_or_assign(pointer.address.offset.low, Cell{type, value});
-    if (compact_before && region.initialized_all && compact_integral_array_storage(region) &&
+    if (compact_before && region.initialized_all && compact_integral_array_storage(state,region) &&
         region.cells.size()==1 && region.symbolic_cells.empty()) {
         const auto offset=pointer.address.offset.low;
         const auto updated=region.cells.find(offset);
@@ -1570,7 +1571,7 @@ void Engine::store(State& state, const Value& pointer, const Value& value, Type 
             if (snapshot.array_elements->size()<=Value::IntegralArrayRun::override_limit) {
                 region.cells.clear();
                 region.cells.emplace(0,Cell{snapshot.type,state.remember(std::move(snapshot))});
-                if (!compact_integral_array(region)) {
+                if (!compact_integral_array(state,region)) {
                     region.cells.clear();region.cells.emplace(offset,new_cell);
                 }
             } else {
