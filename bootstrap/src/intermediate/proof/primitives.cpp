@@ -1847,27 +1847,49 @@ void Engine::validate_mutex_exit(const State& state,SourceSpan span) {
 
 void Engine::checked_mutex_operation(const Function& helper,State& state,const std::vector<Value>& args,SourceSpan span) {
     const auto operation=core::find_intrinsic(identifiers.find(helper.name));
-    const auto exact_stack=[&](const Value& pointer)->Id {
+    const auto exact_region=[&](const Value& pointer)->Id {
         const auto& address=pointer.address;
         if (address.kind!=AddressKind::Region || address.sum_member || address.offset_symbol ||
             !address.offset.exact() || address.offset.low!=0)
             fail(span,"mutex association or permission requires an exact complete storage identity");
         const auto& region=state.regions.at(address.region);
         const auto type=region.object_type;
-        if (region.kind!=RegionKind::Stack || region.alive!=Liveness::Live || region.parent || region.backing ||
-            region.storage_ended || region.placement_object || !region.owner_frame || !region.storage_frame ||
-            region.read_only || region.native_exposed || type.pointer_depth || type.reference_access || !scalar(type) ||
-            !integer_width(builtin(type),program.target_layout.pointer_size) || region.declared_bytes)
-            fail(span,"initial mutex proof requires a complete live integral stack object");
+        const bool stack=region.kind==RegionKind::Stack && region.owner_frame && region.storage_frame;
+        bool global=false;
+        if (region.kind==RegionKind::Global && executable_target && !static_contracts && program.library_name.empty() &&
+            state.running_program && !state.independent_library_globals) {
+            for (const auto& [slot,id]:state.global_slots) if (id==address.region &&
+                slot<program.named_storage.size() && !program.thread_local_slots.contains(slot)) {
+                const auto& named=program.named_storage[slot];
+                if (named.external || !named.native_symbol.empty() || !named.import_library.empty()) continue;
+                // The startup IR, not spelling or a cast qualifier,
+                // identifies an actually declared immutable global.
+                const bool immutable=std::any_of(program.startup_functions.begin(),program.startup_functions.end(),[&](auto function) {
+                    const auto* startup=program.find(function);
+                    return startup && std::any_of(startup->blocks.begin(),startup->blocks.end(),[&](const auto& block) {
+                        return std::any_of(block.instructions.begin(),block.instructions.end(),[&](const auto& ins) {
+                            return ins.kind==I::Kind::GlobalAddress && ins.boolean && ins.field_index==slot && ins.operation==K::kw_const;
+                        });
+                    });
+                });
+                if (!immutable) global=true;
+            }
+        }
+        if ((!stack && !global) || region.alive!=Liveness::Live || region.parent || region.backing ||
+            region.storage_ended || region.placement_object || region.read_only || region.native_exposed || type.pointer_depth || type.reference_access ||
+            !scalar(type) || !integer_width(builtin(type),program.target_layout.pointer_size) || region.declared_bytes)
+            fail(span,"initial mutex proof requires a complete live integral stack or closed-program global object");
         return address.region;
     };
-    const auto guard=exact_stack(args.at(0));
+    const auto guard=exact_region(args.at(0));
     if (builtin(state.regions.at(guard).object_type)!=K::kw_u32)
         fail(span,"checked mutex protocol requires a u32 lock word");
     if (operation==core::Intrinsic::AssociateMutex) {
         if (state.child_first_id || state.has_children() || state.held_mutexes.contains(guard))
             fail(span,"mutex association requires an exclusive pre-sharing context");
-        const auto protected_id=exact_stack(args.at(1));
+        const auto protected_id=exact_region(args.at(1));
+        if (state.regions.at(guard).kind!=state.regions.at(protected_id).kind)
+            fail(span,"initial mutex association requires a common stack or closed-program global lifetime domain");
         const auto extent=state.interval(args.at(2));
         if (!extent.exact() || size(state.regions.at(protected_id).object_type)!=extent.low)
             fail(span,"mutex association requires the full exact protected scalar extent");
@@ -2351,10 +2373,16 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
                         const auto& region=state.regions.at(linked);
                         if (region.kind==RegionKind::Literal && region.read_only) return;
                         if (state.mutexes.contains(linked) || state.protected_by.contains(linked)) {
-                            if (region.kind!=RegionKind::Stack || region.alive!=Liveness::Live || region.native_exposed ||
+                            if ((region.kind!=RegionKind::Stack && region.kind!=RegionKind::Global) || region.alive!=Liveness::Live || region.native_exposed ||
                                 value.address.region!=linked || value.address.offset.low!=0 || value.address.sum_member)
                                 fail(span,"child needs the exact live mutex-associated scalar identity");
                             shared_mutex_regions.insert(linked);
+                            if (region.kind==RegionKind::Global) {
+                                const auto guard=state.protected_by.contains(linked)?state.protected_by.at(linked):linked;
+                                shared_mutex_regions.insert(guard);
+                                const auto& group=state.mutexes.at(guard).protected_regions;
+                                shared_mutex_regions.insert(group.begin(),group.end());
+                            }
                             return;
                         }
                         if (region.kind!=RegionKind::Resource || region.owner_frame!=owner || region.alive!=Liveness::Live ||
@@ -2529,7 +2557,7 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
             effect->handle_symbol=handle.symbol;effect->handle_region=handle_region;effect->context=context_id;effect->family=p.family;effect->spawn_span=span;
             effect->reads=child.state.child_reads;effect->writes=child.state.child_writes;
             effect->atomic_reads=child.state.child_atomic_reads;effect->atomic_writes=child.state.child_atomic_writes;
-            effect->shared_mutex_regions=shared_mutex_regions;
+            effect->shared_mutex_regions=child.state.child_shared_mutex_regions;
             if (context_id) {
                 effect->after=child.state.regions.at(context_id);
                 // No pointer-valued or aggregate escape from the child. New
@@ -2556,7 +2584,7 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
                         const auto found=parent.regions.find(value.address.region);
                         const bool literal=found!=parent.regions.end() && found->second.kind==RegionKind::Literal && found->second.read_only;
                         if (!graph_regions.contains(value.address.region) &&
-                            !shared_mutex_regions.contains(value.address.region) && !literal)
+                            !effect->shared_mutex_regions.contains(value.address.region) && !literal)
                             fail(span,"child heap context contains unsupported escaping provenance");
                     }
                     value.range=child.state.interval(value);value.symbol=0;value.condition.reset();value.numeric_origin.reset();

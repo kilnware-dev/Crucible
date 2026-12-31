@@ -117,8 +117,45 @@ cases={
     "join_while_held":(bindings+program.replace("        unlock(@flag);","        if (pthread_join(thread, nullptr) != 0) { abort(); }\n        unlock(@flag);"),"holding a mutex it may acquire"),
     "cyclic_lock_order":(main("u32 first = 0; u32 second = 0; i32 a = 1; i32 b = 2; associate_mutex(&first, &a, 4); associate_mutex(&second, &b, 4); if (try_lock(@first)) { if (try_lock(@second)) { unlock(@second); } unlock(@first); } if (try_lock(@second)) { if (try_lock(@first)) { unlock(@first); } unlock(@second); } return 0;"),"cyclic lock order"),
 }
+# Separate source-defined globals, not a global permission table by name:
+# explicit binding is established in the checked program before spawning.
+global_program=r'''mut u32 gate = 0;
+mut i32 protected_value = 2;
+mut i32 unrelated = 5;
+extern "C" fn worker(mut void* context) -> mut void* {
+    if (!try_lock(@gate)) { return nullptr; }
+    protected_value = 7;
+    unlock(@gate);
+    return nullptr;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    associate_mutex(&gate, &protected_value, #sizeof(i32));
+    usize first; usize second;
+    if (pthread_create(&first, nullptr, &worker, nullptr) != 0) { return 0; }
+    if (pthread_create(&second, nullptr, &worker, nullptr) != 0) {
+        if (pthread_join(first, nullptr) != 0) { abort(); }
+        return 0;
+    }
+    unrelated = 11;
+    if (try_lock(@gate)) {
+        protected_value = 9;
+        unlock(@gate);
+    }
+    if (pthread_join(first, nullptr) != 0) { abort(); }
+    if (pthread_join(second, nullptr) != 0) { abort(); }
+    return unrelated - 11;
+}
+'''
+cases.update({
+    "global_shared_two_children":(bindings+global_program,None),
+    "global_unbound_child_access":(bindings+global_program.replace("    protected_value = 7;","    unrelated = 7;"),"child global access is outside the initial thread proof slice"),
+    "global_unlocked_read":(bindings+global_program.replace("    unrelated = 11;","    discard protected_value;\n    unrelated = 11;"),"exclusive mutex permission"),
+    "global_duplicate_association":(bindings+global_program.replace("mut u32 gate = 0;","mut u32 gate = 0; mut u32 another = 0;").replace("    usize first;","    associate_mutex(&another, &protected_value, #sizeof(i32));\n    usize first;"),"overlapping or duplicate exclusive mutex association"),
+    "global_tls_not_shared":(bindings+global_program.replace("mut u32 gate = 0;","thread_local mut u32 gate = 0;"),"complete live integral stack or closed-program global object"),
+    "global_mixed_lifetime_domain":(bindings+global_program.replace("    associate_mutex(&gate, &protected_value, #sizeof(i32));","    i32 local = 1; associate_mutex(&gate, &local, #sizeof(i32));"),"common stack or closed-program global lifetime domain"),
+})
 for name,(source,diag) in cases.items():
-    if len(sys.argv)>2 and name!=sys.argv[2]: continue
+    if len(sys.argv)>2 and not name.startswith(sys.argv[2]): continue
     with tempfile.TemporaryDirectory(prefix="mutex-permissions-") as directory:
         root=Path(directory);(root/"main.cb").write_text(source);(root/"cinnabar.yaml").write_text(manifest)
         result=subprocess.run([compiler,"--batch","build","cinnabar.yaml","app"],cwd=root,text=True,capture_output=True,timeout=60)
@@ -135,3 +172,17 @@ for name,(source,diag) in cases.items():
             assert unchecked.returncode==0,unchecked.stdout+unchecked.stderr
             assert hashlib.sha256(artifact.read_bytes()).digest()==before
         print(name,"PASS")
+
+# A separately compiled library is not a closed native-interference proof.
+if len(sys.argv)==2 or "global_independent_library".startswith(sys.argv[2]):
+    with tempfile.TemporaryDirectory(prefix="mutex-independent-library-") as directory:
+        root=Path(directory)
+        code=bindings+'''mut u32 gate = 0; mut i32 protected_value = 2;
+export fn bind_global() { associate_mutex(&gate, &protected_value, #sizeof(i32)); }
+'''
+        (root/"main.cb").write_text(code)
+        (root/"cinnabar.yaml").write_text(manifest.replace("type: executable","type: static"))
+        result=subprocess.run([compiler,"--batch","check","cinnabar.yaml","app"],cwd=root,text=True,capture_output=True,timeout=60)
+        output=result.stdout+result.stderr
+        assert result.returncode!=0 and ("closed-program global" in output or "independent" in output),(output)
+        print("global_independent_library","PASS")

@@ -409,15 +409,41 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
                 }
         }
         if (state.child_first_id) {
-            // A child has a separate instance of each thread-local scalar,
-            // initialized by the existing native accessor/guard graph. It
-            // must never use the parent's TLS identity or arbitrary shared
-            // globals, nor acquire unmodeled destruction obligations.
-            if (slot>=program.globals.size() || !program.thread_local_slots.contains(slot))
-                fail(ins.span,"child global access is outside the initial thread proof slice");
-            const auto type=program.globals[slot];
-            if (!scalar(type) || type.pointer_depth || type.reference_access || !integer_width(builtin(type),program.target_layout.pointer_size))
-                fail(ins.span,"child thread-local access requires a scalar integral object without cleanup obligations");
+            // Explicitly bound source-defined global identities can be
+            // reached by the actual callback, without giving it any
+            // permission for unrelated named globals. Include the whole
+            // deliberately associated group before the first actual access.
+            bool associated=false;
+            if (!ins.boolean && executable_target && state.running_program && !state.independent_library_globals &&
+                !program.thread_local_slots.contains(slot)) {
+                const auto found=state.global_slots.find(slot);
+                if (found!=state.global_slots.end()) {
+                    const auto id=found->second;
+                    if (state.mutexes.contains(id) || state.protected_by.contains(id)) {
+                        const auto guard=state.protected_by.contains(id)?state.protected_by.at(id):id;
+                        const auto& group=state.mutexes.at(guard).protected_regions;
+                        if (state.regions.at(guard).kind!=RegionKind::Global || state.regions.at(guard).alive!=Liveness::Live ||
+                            std::any_of(group.begin(),group.end(),[&](Id object) {
+                                const auto& region=state.regions.at(object);
+                                return region.kind!=RegionKind::Global || region.alive!=Liveness::Live;
+                            }))
+                            fail(ins.span,"shared global mutex group lacks established live global identities");
+                        state.child_shared_mutex_regions.insert(guard);
+                        state.child_shared_mutex_regions.insert(group.begin(),group.end());
+                        associated=true;
+                    }
+                }
+            }
+            if (!associated) {
+                // A child has a separate instance of each thread-local
+                // scalar, initialized by the native accessor/guard graph.
+                // Never use the parent's TLS or arbitrary shared globals.
+                if (slot>=program.globals.size() || !program.thread_local_slots.contains(slot))
+                    fail(ins.span,"child global access is outside the initial thread proof slice");
+                const auto type=program.globals[slot];
+                if (!scalar(type) || type.pointer_depth || type.reference_access || !integer_width(builtin(type),program.target_layout.pointer_size))
+                    fail(ins.span,"child thread-local access requires a scalar integral object without cleanup obligations");
+            }
         }
         if (!state.running_program || slot>=program.globals.size())
             fail(ins.span,"global access requires a checked program initialization context");
