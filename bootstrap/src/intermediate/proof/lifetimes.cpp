@@ -200,6 +200,40 @@ bool Engine::counted_extent_fits(const State& state,const Region& region,const A
     return false;
 }
 
+// A retired scalar tombstone forbids access only to the vacant bytes
+// that have not yet been reconstructed. A fresh placement may cover a
+// strict subrange: keep the residual bytes as one-byte tombstones, never
+// as live objects. Aliases retain their original scalar generation, which
+// was already erased by the actual lifetime end and cannot be revived.
+void Engine::reuse_retired_scalar_bytes(Region& region,i64 start,i64 finish,SourceSpan span) {
+    std::vector<std::pair<i64,Type>> residual;
+    std::optional<Type> byte_type;
+    for (auto retired=region.ended_objects.begin();retired!=region.ended_objects.end();) {
+        const auto width=size(retired->second);
+        const auto end=width?add(retired->first,*width):std::optional<i64>{};
+        if (!width || *width<=0 || !end) fail(span,"retired object has no checked layout");
+        if (retired->first>=finish || *end<=start) {++retired;continue;}
+        if (retired->first<start || *end>finish) {
+            // Only native bounded scalar layouts are split here. A retired
+            // complete class lifetime requires its own range proof.
+            if (!scalar(retired->second) || retired->second.reference_access || *width>16)
+                fail(span,"placement partially overlaps a retired nonscalar object range");
+            if (!byte_type) for (const auto& cls:program.classes)
+                if (cls.builtin_type==K::kw_u08 && !cls.scoped_enum && !cls.unscoped_enum &&
+                    !cls.array_element.class_type) {byte_type=Type{cls.id,0};break;}
+            if (!byte_type || size(*byte_type)!=1)
+                fail(span,"retired scalar fragment has no checked one-byte layout");
+            for (i64 offset=retired->first;offset<std::min(start,*end);++offset)
+                residual.emplace_back(offset,*byte_type);
+            for (i64 offset=std::max(finish,retired->first);offset<*end;++offset)
+                residual.emplace_back(offset,*byte_type);
+        }
+        retired=region.ended_objects.erase(retired);
+    }
+    for (const auto& [offset,fragment]:residual)
+        region.ended_objects.insert_or_assign(offset,fragment);
+}
+
 void Engine::typed_prefix_transition(State& state,const Value& pointer,const Value& count,Type type,bool begin,SourceSpan span,bool counted) {
     const auto& address=pointer.address;
     auto& region=state.regions.at(address.region);
@@ -301,15 +335,7 @@ void Engine::typed_prefix_transition(State& state,const Value& pointer,const Val
                 if (!total) fail(span,"typed prefix extent overflows");
                 for (i64 index=0;index<length.low;++index) {
                     const auto offset=index**stride;
-                    for (auto retired=region.ended_objects.begin();retired!=region.ended_objects.end();) {
-                        const auto end=add(retired->first,size(retired->second).value_or(0));
-                        if (!end) fail(span,"retired scalar layout is not established");
-                        if (retired->first<offset+*stride && *end>offset) {
-                            if (retired->first<offset || *end>offset+*stride)
-                                fail(span,"counted scalar placement partially overlaps a retired object");
-                            retired=region.ended_objects.erase(retired);
-                        } else ++retired;
-                    }
+                    reuse_retired_scalar_bytes(region,offset,offset+*stride,span);
                     region.objects.emplace(offset,type);
                     region.scalar_lifetimes.emplace(offset,state.fresh());
                 }
@@ -574,17 +600,7 @@ void Engine::lifetime_transition(State& state, Frame& frame, const Function::Lif
             if (!end || (start < *last && *end > offset))
                 fail(event.span,"placement overlaps an existing live typed object");
         }
-        for (auto retired=region.ended_objects.begin();retired!=region.ended_objects.end();) {
-            const auto end=add(retired->first,size(retired->second).value_or(0));
-            if (!end) fail(event.span,"retired object has no checked layout");
-            if (retired->first < *last && *end > offset) {
-                if (retired->first<offset || *end>*last)
-                    fail(event.span,"placement partially overlaps a retired object range");
-                // All aliases bearing the old immutable generation remain
-                // invalid, even if a fresh object has the same byte address.
-                retired=region.ended_objects.erase(retired);
-            } else ++retired;
-        }
+        reuse_retired_scalar_bytes(region,offset,*last,event.span);
         // A single explicitly constructed u08 is a real lifetime too.
         // A one-byte backing uses the same range model as counted placement;
         // a partial placement records just its exact object, not the rest of
