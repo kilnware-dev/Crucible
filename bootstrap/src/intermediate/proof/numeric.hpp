@@ -77,6 +77,31 @@ inline MathRange mathematical_range(const State& state,const Value& value,K kind
     if (narrow.high_known) result.high=math_min(result.high,math_integer(narrow.high));
     return result;
 }
+// A later bound on a known upper operand also constrains every
+// predecessor in the directed order graph. Preserve mathematical wide
+// endpoints, especially usize::max-1 and other bounds above i64::max.
+inline MathRange ordered_upper_range(const State& state,const Value& value,K kind,unsigned pointer_size) {
+    auto range=mathematical_range(state,value,kind,pointer_size);
+    if (!value.symbol || range.exact()) return range;
+    std::vector<std::pair<Id,bool>> pending{{value.symbol,false}};
+    std::set<std::pair<Id,bool>> visited;
+    for (usize index=0;index<pending.size() && visited.size()<1024;++index) {
+        const auto [id,strict]=pending[index];
+        if (!visited.emplace(id,strict).second) continue;
+        const auto found=state.symbols.find(id);
+        if (found==state.symbols.end() || !same_object_type(found->second.type,value.type)) continue;
+        const auto bound=mathematical_range(state,found->second,kind,pointer_size).high-math_integer(strict?1:0);
+        // Existing infeasible paths are handled by branch refinement;
+        // never turn an inconsistent relation into a fictitious interval.
+        if (bound.sge(range.low)) range.high=math_min(range.high,bound);
+        const auto extend=[&](const auto& edges,bool edge_strict) {
+            for (auto it=edges.lower_bound({id,Id{0}});it!=edges.end() && it->first==id;++it)
+                if (pending.size()<2048) pending.emplace_back(it->second,strict||edge_strict);
+        };
+        extend(state.less_equal,false);extend(state.strict_less,true);
+    }
+    return range;
+}
 inline Interval project_math(const MathRange& r) {
     Interval result;
     if (r.low.isSignedIntN(64)) {result.low=r.low.getSExtValue();result.low_known=true;}
@@ -222,6 +247,21 @@ inline std::optional<AffineBound> affine_symbol(const State& state,Id symbol,usi
     }
     const auto interval=state.interval(found->second);
     if (interval.exact()) return AffineBound{{},interval.low};
+    // A mathematical constant above i64::max cannot be represented in
+    // the narrow interval or affine constant field. Canonicalize identical
+    // exact wide values without truncation (e.g. repeated usize::max).
+    if (found->second.integer_bits || (found->second.wide_range &&
+        found->second.wide_range->low==found->second.wide_range->high)) {
+        for (auto it=state.symbols.begin();it!=found;++it) {
+            if (!same_object_type(it->second.type,found->second.type)) continue;
+            const bool exact_bits=found->second.integer_bits && it->second.integer_bits==found->second.integer_bits;
+            const bool exact_math=found->second.wide_range && it->second.wide_range &&
+                found->second.wide_range->low==found->second.wide_range->high &&
+                it->second.wide_range->low==it->second.wide_range->high &&
+                found->second.wide_range->low==it->second.wide_range->low;
+            if (exact_bits || exact_math) return AffineBound{{{it->first,1}},0};
+        }
+    }
     return AffineBound{{{symbol,1}},0};
 }
 inline std::optional<AffineBound> affine_value(const State& state,const Value& value) {
@@ -231,7 +271,10 @@ inline std::optional<AffineBound> affine_value(const State& state,const Value& v
     return {};
 }
 inline std::optional<AffineBound> affine_interval(const State& state,Interval interval,Id symbol) {
-    if (symbol) if (auto bound=affine_symbol(state,symbol)) return bound;
+    if (symbol) {
+        if (const auto found=state.pointer_offsets.find(symbol);found!=state.pointer_offsets.end()) return found->second;
+        if (auto bound=affine_symbol(state,symbol)) return bound;
+    }
     if (interval.exact()) return AffineBound{{},interval.low};
     return {};
 }
@@ -283,13 +326,57 @@ inline bool affine_order(const State& state,const AffineBound& left,const Affine
     for (const auto& [symbol,coefficient]:difference->terms) {
         if (!coefficient) continue;
         const auto found=state.intervals.find(symbol);
-        if (found==state.intervals.end() || (coefficient>0?!found->second.low_known:!found->second.high_known)) return false;
-        lower+=math_integer(coefficient)*math_integer(coefficient>0?found->second.low:found->second.high);
+        std::optional<llvm::APInt> endpoint;
+        if (found!=state.intervals.end() && (coefficient>0?found->second.low_known:found->second.high_known))
+            endpoint=math_integer(coefficient>0?found->second.low:found->second.high);
+        else if (const auto value=state.symbols.find(symbol);value!=state.symbols.end() && value->second.wide_range) {
+            const auto& words=coefficient>0?value->second.wide_range->low:value->second.wide_range->high;
+            endpoint=llvm::APInt(stored_width,llvm::ArrayRef<u64>(words.data(),words.size())).sext(math_width);
+        }
+        if (!endpoint) return false;
+        lower+=math_integer(coefficient) * *endpoint;
     }
     return lower.sge(math_integer(strict?1:0));
 }
 inline bool affine_equal(const State& state,const AffineBound& left,const AffineBound& right) {
     return affine_order(state,left,right) && affine_order(state,right,left);
+}
+
+// A failed bound can become an inferred caller requirement only when its
+// terms have immutable input origins, and both sides are actual numerical
+// values already computed by the function. Closed execution never infers.
+inline bool infer_affine_at_most(State& state,const AffineBound& left,const AffineBound& right,Type type,SourceSpan span) {
+    if (!state.infer_requirements || affine_order(state,right,left,true)) return false;
+    bool input=false;
+    const auto derived=[&](auto&& self,Id symbol,usize depth)->bool {
+        if (depth>16) return false;
+        if (state.parameter_symbols.contains(symbol) || state.parameter_member_symbols.contains(symbol)) {input=true;return true;}
+        const auto found=state.symbols.find(symbol);
+        if (found==state.symbols.end() || found->second.type.pointer_depth) return false;
+        if (state.interval(found->second).exact()) return true;
+        const auto& origin=found->second.numeric_origin;
+        return origin && self(self,origin->left,depth+1) && self(self,origin->right,depth+1);
+    };
+    for (const auto* bound:{&left,&right}) for (const auto& [symbol,coefficient]:bound->terms)
+        if (!derived(derived,symbol,0)) return false;
+    if (!input) return false;
+    const auto actual=[&](const AffineBound& bound)->Id {
+        for (const auto& [id,value]:state.symbols) if (same_object_type(value.type,type)) {
+            const auto candidate=affine_symbol(state,id);
+            if (candidate && *candidate==bound) return id;
+        }
+        if (bound.terms.empty() && bound.constant>=0) {
+            Value constant;constant.type=type;constant.range=Interval::constant(bound.constant);
+            return state.remember(std::move(constant)).symbol;
+        }
+        return 0;
+    };
+    const auto lower=actual(left),upper=actual(right);
+    if (!lower || !upper) return false;
+    state.require("caller must prove mathematical byte extent order #"+std::to_string(lower)+
+        " <= #"+std::to_string(upper),span);
+    state.less_equal.emplace(lower,upper);
+    return affine_order(state,left,right);
 }
 
 inline const Value* symbol_value(const State& state,Id id) {

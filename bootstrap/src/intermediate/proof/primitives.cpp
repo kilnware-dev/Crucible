@@ -1471,6 +1471,31 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
         const bool fill=p.kind==Primitive::Kind::Fill, copy=p.kind==Primitive::Kind::Copy;
         const auto first=args.at(p.address_parameter), second=args.at(p.source_parameter);
         const auto count_value=args.at(*p.extent_parameter);
+        // A small exact placement can be promoted when a representation
+        // operation needs a contiguous integral object range. Every live
+        // scalar and every generation witness is checked before promotion.
+        if ((fill || copy) && first.address.kind==AddressKind::Region) {
+            auto& target=state.regions.at(first.address.region);
+            if (!target.typed_prefix && !target.declared_bytes && target.kind==RegionKind::Resource &&
+                !target.objects.empty() && target.object_regions.empty()) {
+                const auto type=target.objects.begin()->second;
+                const auto stride=size(type);const auto kind=builtin(type);
+                bool homogeneous=stride && *stride>0 && !type.pointer_depth && kind!=K::kw_bool && kind!=K::kw_u08 &&
+                    integer_width(kind,program.target_layout.pointer_size);
+                i64 elements=0,initialized=0;
+                if (homogeneous) for (const auto& [offset,object]:target.objects) {
+                    const auto byte=multiply_nonnegative(elements,*stride);
+                    if (!byte || offset!=*byte || !same_object_type(object,type) || !target.scalar_lifetimes.contains(offset)) {
+                        homogeneous=false;break;
+                    }
+                    if (initialized==elements && (target.initialized_all ||
+                        (target.cells.contains(offset) && same_object_type(target.cells.at(offset).type,type)))) ++initialized;
+                    ++elements;
+                }
+                if (homogeneous) target.typed_prefix=Region::TypedPrefix{type,AffineBound{{},elements},
+                    AffineBound{{},initialized},state.fresh()};
+            }
+        }
         // A homogeneous live scalar prefix permits representation writes
         // over any proved range of its live integral members. Initialization
         // is contiguous and advances only when all intervening bytes are
@@ -1509,8 +1534,10 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
             const auto dest_range=extent(first);
             const auto dest_bytes=stride?affine_scale(prefix.count,*stride):std::optional<AffineBound>{};
             if (!stride || !dest_range || !dest_bytes || kind==K::kw_bool ||
-                !integer_width(kind,program.target_layout.pointer_size) ||
-                !affine_order(state,dest_range->second,*dest_bytes))
+                !integer_width(kind,program.target_layout.pointer_size))
+                fail(span,"typed prefix representation operation requires a live accessible scalar range");
+            if (!affine_order(state,dest_range->second,*dest_bytes) &&
+                !infer_affine_at_most(state,dest_range->second,*dest_bytes,count_value.type,span))
                 fail(span,"typed prefix representation operation requires a live accessible scalar range");
             const auto elements=[&](AffineBound bytes)->std::optional<AffineBound> {
                 if (bytes.constant%*stride) return {};
@@ -1536,11 +1563,14 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
                         fail(span,"typed prefix copy requires initialized scalar source lifetimes");
                 } else {
                     const bool input=source.kind==RegionKind::Parameter && source.parameter && state.infer_requirements &&
-                        !source.parent && !source.backing && !source.declared_bytes && !source.has_objects() &&
-                        source.ended_objects.empty();
+                        !source.declared_bytes && !source.has_objects() && source.ended_objects.empty();
                     const auto backing=source.extent_symbol?affine_symbol(state,source.extent_symbol):
                         (source.extent.low_known?std::optional<AffineBound>{AffineBound{{},source.extent.low}}:std::nullopt);
                     if (input) {
+                        if ((source.parent || source.backing) && (!backing ||
+                            (!affine_order(state,source_range->second,*backing) &&
+                             !infer_affine_at_most(state,source_range->second,*backing,count_value.type,span))))
+                            fail(span,"typed prefix copy source exceeds its proved backing");
                         state.require(describe_region(state,second.address.region)+" requires complete live initialized source representation",span);
                         source.alive=Liveness::Live;source.nullness=Nullness::NonNull;
                     } else {
@@ -1579,11 +1609,20 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
                     if (!state.infer_requirements || (destination.kind!=RegionKind::Parameter && source.kind!=RegionKind::Parameter)) {
                         // Different complete live native allocation/stack/
                         // literal roots are independently identified.
-                        const auto independent=[](const Region& region) {
-                            return !region.parent && !region.backing && (region.kind==RegionKind::Resource ||
-                                region.kind==RegionKind::Stack || region.kind==RegionKind::Literal);
+                        const auto root=[&](Id id) {
+                            while (state.regions.at(id).parent || state.regions.at(id).backing) {
+                                const auto& region=state.regions.at(id);
+                                id=region.backing?region.backing:region.parent;
+                            }
+                            return id;
                         };
-                        if (!(independent(destination)&&independent(source))) fail(span,"cannot prove disjoint typed prefix backing");
+                        const auto independent=[&](Id id) {
+                            const auto& region=state.regions.at(id);
+                            return region.kind==RegionKind::Resource || region.kind==RegionKind::Stack ||
+                                region.kind==RegionKind::Literal || region.kind==RegionKind::Global;
+                        };
+                        const auto d=root(a),s=root(b);
+                        if (d==s || !independent(d) || !independent(s)) fail(span,"cannot prove disjoint typed prefix backing");
                     } else {
                         state.require("copy arguments require disjoint typed prefix backing",span);
                         state.disjoint.insert(pair(a,b));

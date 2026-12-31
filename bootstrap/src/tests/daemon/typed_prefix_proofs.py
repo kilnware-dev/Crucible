@@ -127,7 +127,18 @@ exact_promoted = exact.replace('std::malloc(2,','std::malloc(3,').replace(
 exact_retired = exact_promoted.replace('    char& retained = data[0];','    char& retained = data[1];').replace(
     '    destroy(data + 2, 1);', '    destroy(data + 1, 2);').replace(
     '    destroy(data,2);','    destroy(data,1);')
+wide_tail = tail.replace('char', 'wchar').replace('wchar** argv','char** argv').replace(
+    'std::malloc(count + 1, #alignof(wchar))', 'std::malloc((count + 1) * #sizeof(wchar), #alignof(wchar))').replace(
+    'clib::memset(first, 65, count);','clib::memset(first, 0, count * #sizeof(wchar));').replace(
+    "first[count] = 'B';","first[count] = (wchar)66;").replace('return (i32)value - 65;', 'return (i32)value;')
+wide_retired = wide_tail.replace('    wchar value = retained;', '    wchar& retired = first[count];\n    wchar value = retained;').replace(
+    '    wchar retained_again = retained;', '    wchar retained_again = retired;')
+wide_composed = wide_tail.replace('    first[count] = (wchar)66;', """    mut wchar* suffix = first + count;
+    suffix[0] = (wchar)66;""")
 cases = [
+    ('wide_scalar_tail_growth_and_shrink', wide_tail, None),
+    ('wide_scalar_retired_suffix_alias', wide_retired, ('invalidated lifetime',)),
+    ('wide_scalar_composed_offset', wide_composed, None),
     ('mixed_scalar_partial_copy', mixed_copy, None),
     ('partial_overlapping_allocation_move', partial_move, None),
     ('promoted_exact_alias_survives', exact_promoted, None),

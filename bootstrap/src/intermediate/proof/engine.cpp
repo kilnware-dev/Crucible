@@ -206,7 +206,13 @@ void Engine::leave_frame(State& state, Id frame, Id caller, const Value& result,
             for (const auto& [other_id,other]:state.regions) {
                 if (other.alive!=Liveness::Live) continue;
                 const bool global=other.kind==RegionKind::Global;
-                if (!global && (!caller || other.kind!=RegionKind::Stack || other.owner_frame==frame)) continue;
+                // The independently checked operation can transfer an
+                // allocation to a live writable caller-supplied output slot.
+                // Closed execution must establish its actual surviving
+                // storage rather than treating an arbitrary pointer as owner.
+                const bool incoming=state.infer_requirements && other.kind==RegionKind::Parameter &&
+                    other.parameter && !other.read_only && !other.discarded_range && !other.foreign_consumed;
+                if (!global && !incoming && (!caller || other.kind!=RegionKind::Stack || other.owner_frame==frame)) continue;
                 for (const auto& [offset,cell]:other.cells) if (denotes_base(cell.value)) {
                     transfer=true;
                     global_transfer|=global;

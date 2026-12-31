@@ -208,7 +208,7 @@ private:
     std::optional<AffineBound> typed_prefix_index(const State&, const Address&, i64 stride) const;
     bool typed_prefix_initialized(const State&, const Region&, const Address&, i64 width) const;
     bool counted_extent_fits(const State&, const Region&, const AffineBound& count, i64 stride) const;
-    void typed_prefix_transition(State&, const Value&, const Value& count, Type, bool begin, SourceSpan);
+    void typed_prefix_transition(State&, const Value&, const Value& count, Type, bool begin, SourceSpan, bool counted=true);
     void lifetime_transition(State&, Frame&, const Function::LifetimeTransition&);
     void invalidate(State&, Id, SourceSpan);
     void release(State&, const Primitive&, const std::vector<Value>&, SourceSpan);
