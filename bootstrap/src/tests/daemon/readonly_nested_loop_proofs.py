@@ -45,7 +45,42 @@ fn main(i32 argc, char** argv) -> i32 {
     return 0;
 }
 """
+shifted='''fn shifted_equal(char* text, char* needle, usize position, usize length) -> bool {
+    for (usize index = 0; index < length; ++index) {
+        if (text[position + index] != needle[index]) { return false; }
+    }
+    return true;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    if (argc < 0 || argc > 150) { return 0; }
+    usize count = (usize)argc + 96;
+    usize position = (usize)argc % 8;
+    char* text = "'''+('a'*256)+'''";
+    char* needle = "'''+('a'*256)+'''";
+    if (!shifted_equal(text, needle, position, count)) { return 1; }
+    return 0;
+}
+'''
+scaled='''fn wide_equal(u32* text, u32* needle, usize position, usize length) -> bool {
+    for (usize index = 0; index < length; ++index) {
+        if (text[position + index] != needle[index]) { return false; }
+    }
+    return true;
+}
+fn main(i32 argc, char** argv) -> i32 {
+    u32[128] left;
+    u32[128] right;
+    if (!wide_equal(&left[0], &right[0], 1, 96)) {return 1;}
+    return 0;
+}
+'''
 cases = [
+    ('shifted_range', shifted, None),
+    ('shifted_overrun', shifted.replace('position, count)', 'position + 200, count)'),
+        ('loop did not converge', 'outside the proven region', 'bounds', 'bytes are proven available')),
+    ('scaled_range', scaled, None),
+    ('scaled_overrun', scaled.replace('1, 96)', '40, 96)'),
+        ('loop did not converge', 'outside the proven region', 'bounds', 'bytes are proven available')),
     ('read_only_nested_scans', source, None),
     ('inner_overrun', source.replace('contains_z(text, 96)','contains_z(text, 98)'),
         ('loop did not converge', 'outside the proven region', 'bounds')),

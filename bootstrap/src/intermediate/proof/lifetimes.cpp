@@ -9,9 +9,10 @@ bool Engine::covered(const State& state, const Region& region, const Address& ad
     if (typed_prefix_covers(state,region,address,width)) return true;
     if (address.offset_symbol && region.extent_symbol && address.offset.low_known && address.offset.low>=0 &&
         (width==0 || width==1) && state.proves_order(address.offset_symbol,region.extent_symbol,width==1)) return true;
-    if (address.offset_symbol && region.extent_symbol && width>=0) {
+    if (address.offset_symbol && width>=0) {
         const auto offset=affine_interval(state,address.offset,address.offset_symbol);
-        const auto extent=affine_symbol(state,region.extent_symbol);
+        const auto extent=region.extent_symbol?affine_symbol(state,region.extent_symbol):
+            (region.extent.low_known?std::optional<AffineBound>{AffineBound{{},region.extent.low}}:std::nullopt);
         if (offset && extent) if (const auto end=affine_add(*offset,AffineBound{{},width}))
             if (affine_order(state,{},*offset) && affine_order(state,*end,*extent)) return true;
     }
@@ -20,18 +21,79 @@ bool Engine::covered(const State& state, const Region& region, const Address& ad
         proven_extent_at_least(state,region,*end);
 }
 
-std::optional<Id> Engine::inferred_loop_read_bound(const State& state,const Region& region,const Address& address,i64 width) const {
-    if (width!=1 || !address.offset_symbol || !address.offset.low_known || address.offset.low<0 ||
-        region.kind!=RegionKind::Parameter || !region.parameter || region.parent || region.declared_bytes || region.initialization_forgotten ||
+// Bound every actual byte designation of the widened iteration by an
+// affine expression of stable incoming values. In particular, unsigned
+// modular addition/multiplication never exceeds its nonnegative mathematical
+// result, even if a no-wrap certificate is unavailable. This is an upper
+// bound only, never an assertion that machine arithmetic did not wrap.
+std::optional<AffineBound> Engine::inferred_loop_read_bound(const State& state,const Region& region,const Address& address,i64 width) const {
+    if (width<=0 || state.loop_read_bounds.empty() || !address.offset_symbol || !address.offset.low_known || address.offset.low<0 ||
+        region.kind!=RegionKind::Parameter || !region.parameter || region.parent || region.backing || region.declared_bytes ||
+        region.has_objects() || region.retired_typed_prefix || region.initialization_forgotten || region.storage_ended ||
         region.alive==Liveness::Dead || region.nullness==Nullness::Null || region.discarded_range || !region.readable)
         return {};
     for (auto killed:region.possible_releases) if (!state.disjoint.contains(pair(address.region,killed))) return {};
-    for (auto bound:state.loop_read_bounds) {
-        if (state.proves_order(address.offset_symbol,bound,true)) return bound;
-        if (const auto found=state.intervals.find(bound);found!=state.intervals.end() &&
-            address.offset.high_known && found->second.low_known && address.offset.high<found->second.low) return bound;
+    const auto offset=affine_interval(state,address.offset,address.offset_symbol);
+    if (!offset) return {};
+    usize budget=128;std::set<Id> active;
+    const auto upper=[&](auto&& self,Id symbol,usize depth)->std::optional<AffineBound> {
+        if (!budget || depth>12 || !symbol) return {};
+        --budget;
+        const auto found=state.symbols.find(symbol);
+        if (found==state.symbols.end() || found->second.type.pointer_depth) return {};
+        const auto kind=builtin(found->second.type);
+        if (!integer_width(kind,program.target_layout.pointer_size)) return {};
+        const auto range=state.interval(found->second);
+        if (!range.low_known || range.low<0) return {};
+        if (range.exact()) return AffineBound{{},range.low};
+        // A stable value is itself a legitimate incoming bound. Strict
+        // order against another stable count captures the arbitrary loop
+        // induction variable, not a particular representative iteration.
+        if (state.loop_read_bounds.contains(symbol)) return AffineBound{{{symbol,1}},0};
+        for (auto bound:state.loop_read_bounds) {
+            if (state.proves_order(symbol,bound,true)) return AffineBound{{{bound,1}},-1};
+            if (state.proves_order(symbol,bound,false)) return AffineBound{{{bound,1}},0};
+            if (const auto at=state.intervals.find(bound);at!=state.intervals.end() &&
+                range.high_known && at->second.low_known && range.high<at->second.low)
+                return AffineBound{{{bound,1}},-1};
+        }
+        if (!active.insert(symbol).second) return {};
+        const auto finish=[&](std::optional<AffineBound> result){active.erase(symbol);return result;};
+        const auto& origin=found->second.numeric_origin;
+        if (!origin) return finish({});
+        if (origin->operation==K::none && origin->no_wrap) return finish(self(self,origin->left,depth+1));
+        // Nonnegative mathematical upper bounds are valid for unsigned
+        // modular arithmetic. Do not use this for signed arithmetic or
+        // subtraction, which need a separate proved monotonicity rule.
+        if (signed_integer_kind(kind)) return finish({});
+        const auto left=state.symbols.find(origin->left),right=state.symbols.find(origin->right);
+        if (left==state.symbols.end() || right==state.symbols.end() || !same_object_type(left->second.type,found->second.type) ||
+            !same_object_type(right->second.type,found->second.type)) return finish({});
+        if (origin->operation==K::punc_plus) {
+            const auto a=self(self,origin->left,depth+1),b=self(self,origin->right,depth+1);
+            return finish(a && b?affine_add(*a,*b):std::optional<AffineBound>{});
+        }
+        if (origin->operation==K::punc_star) {
+            for (auto [factor,term]:{std::pair{origin->left,origin->right},std::pair{origin->right,origin->left}}) {
+                const auto n=state.interval(state.symbols.at(factor));
+                if (!n.exact() || n.low<0) continue;
+                const auto limit=self(self,term,depth+1);
+                return finish(limit?affine_scale(*limit,n.low):std::optional<AffineBound>{});
+            }
+        }
+        return finish({});
+    };
+    auto end=affine_add(AffineBound{{},offset->constant},AffineBound{{},width});
+    if (!end) return {};
+    for (const auto& [symbol,coefficient]:offset->terms) {
+        if (coefficient<0) return {};
+        const auto limit=upper(upper,symbol,0);
+        const auto scaled=limit?affine_scale(*limit,coefficient):std::optional<AffineBound>{};
+        if (!scaled) return {};
+        end=affine_add(*end,*scaled);
+        if (!end) return {};
     }
-    return {};
+    return end;
 }
 
 bool Engine::initialized_range(const State& state,const Region& region,const Address& address,i64 width) const {

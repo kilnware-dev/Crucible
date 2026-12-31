@@ -619,9 +619,10 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
     const bool terminated_bound=region.terminated_string && pointer.address.offset_symbol &&
         offset_nonnegative && *width==1 &&
         state.proves_order(pointer.address.offset_symbol,region.terminated_string->length,false);
-    const auto loop_bound=!write?inferred_loop_read_bound(state,region,pointer.address,*width):std::optional<Id>{};
-    const bool infer_symbolic = region.kind==RegionKind::Parameter && !region.declared_bytes &&
-        state.infer_requirements && pointer.address.offset_symbol && *width==1 && offset.low_known && offset.low>=0;
+    const auto loop_bound=!write && !type.pointer_depth?inferred_loop_read_bound(state,region,pointer.address,*width):std::optional<AffineBound>{};
+    const bool infer_symbolic = region.kind==RegionKind::Parameter && region.parameter && !region.parent && !region.backing && !region.declared_bytes &&
+        state.infer_requirements && pointer.address.offset_symbol && !type.pointer_depth && offset.low_known && offset.low>=0 &&
+        (*width==1 || typed_prefix_index(state,pointer.address,*width).has_value());
     if ((!offset.bounded() || offset.low < 0 || !end) && !infer_symbolic && !loop_bound && !terminated_bound && !covered(state,region,pointer.address,*width))
         fail(span, "memory access range is not proven to be in bounds");
     if (region.alive == Liveness::Dead || region.discarded_range) {
@@ -663,8 +664,10 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
             // This is a quantified incoming-state obligation, not a
             // fabricated allocation. Concrete call contexts have no
             // inference flag and must establish the same read normally.
-            state.require(describe_region(state,pointer.address.region)+" requires live readable initialized bytes [0, symbol #"+
-                std::to_string(*loop_bound)+")",span);
+            std::string end=std::to_string(loop_bound->constant);
+            for (const auto& [symbol,coefficient]:loop_bound->terms)
+                end+=" + "+std::to_string(coefficient)+" * symbol #"+std::to_string(symbol);
+            state.require(describe_region(state,pointer.address.region)+" requires live readable initialized typed elements of the actual access type throughout byte range [0, "+end+")",span);
             region.alive=Liveness::Live;region.nullness=Nullness::NonNull;
             return;
         }
@@ -690,7 +693,7 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
                 describe_region(state, pointer.address.region),span);
             state.disjoint.insert(pair(killed, pointer.address.region));
         }
-        auto range_description=infer_symbolic ? " byte at symbolic offset #" + std::to_string(pointer.address.offset_symbol) :
+        auto range_description=infer_symbolic ? " typed element of "+std::to_string(*width)+" bytes at symbolic offset #" + std::to_string(pointer.address.offset_symbol) :
             " bytes [" + std::to_string(offset.low) + ", " + std::to_string(*end) + ")";
         state.require(describe_region(state, pointer.address.region) +
             " requires live " + (write ? "writable" : "readable and initialized") + range_description,span);
@@ -733,7 +736,8 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
         if (!placed && !(region.declared_bytes && builtin(type) == K::kw_u08 && !type.pointer_depth))
             fail(span,"access has no live placement-constructed object of the requested type");
     } else if (region.kind==RegionKind::Literal && !byte_type(type) && !placed) {
-        if (!same_object_type(region.object_type,type) || !offset.exact() || offset.low%*width!=0)
+        const bool aligned=offset.exact()?offset.low%*width==0:typed_prefix_index(state,pointer.address,*width).has_value();
+        if (!same_object_type(region.object_type,type) || !aligned)
             fail(span,"literal access requires its actual code-unit type and alignment");
     } else if (region.kind == RegionKind::Resource && !byte_type(type) && !placed)
         fail(span, "allocated bytes do not establish a typed object lifetime; only byte access is supported in this proof slice");
@@ -742,7 +746,8 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
         const auto* cls = program.find(object.class_type);
         if (!object.pointer_depth && cls && cls->array_element.class_type) object = cls->array_element;
         if (!same_object_type(object, type)) fail(span, "memory access lacks a live object of the requested type");
-        if (*width > 0 && (offset.low % *width != 0 || (offset.exact() == false && *width != 1)))
+        if (*width > 1 && !(offset.exact()?offset.low%*width==0:
+            typed_prefix_index(state,pointer.address,*width).has_value()))
             fail(span, "memory access alignment is not proven");
     }
 }
@@ -846,10 +851,34 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
             value.range.low=1;
         return state.remember(std::move(value));
     }
+    // A scaled symbolic index into a complete homogeneous scalar array
+    // denotes a set of aligned cells, not every intervening byte. Check
+    // initialization of each possible actual element; an unknown index
+    // never initializes or fabricates the whole array.
+    const auto initialized_array=[&] {
+        if (!pointer.address.offset_symbol || type.pointer_depth || !scalar(type) ||
+            (region.kind!=RegionKind::Stack && region.kind!=RegionKind::Global) ||
+            !region.objects.empty() || !region.ended_objects.empty() || !region.object_regions.empty()) return false;
+        const auto* cls=program.find(region.object_type.class_type);
+        const auto width=size(type);
+        if (!cls || !cls->array_element.class_type || !same_object_type(cls->array_element,type) ||
+            !width || *width<=0 || !typed_prefix_index(state,pointer.address,*width) || cls->array_count>4096) return false;
+        const auto range=pointer.address.offset;
+        for (usize index=0;index<cls->array_count;++index) {
+            const auto offset=multiply_nonnegative(static_cast<i64>(index),*width);
+            if (!offset) return false;
+            if ((range.low_known && *offset<range.low) || (range.high_known && *offset>range.high)) continue;
+            budget(span);
+            const auto found=region.cells.find(*offset);
+            if (found==region.cells.end() || !same_object_type(found->second.type,type)) return false;
+        }
+        return true;
+    };
     const bool initialized=region.initialized_all || (region.typed_prefix && same_object_type(region.typed_prefix->type,type) &&
         typed_prefix_initialized(state,region,pointer.address,*size(type))) ||
         (!type.pointer_depth && integer_width(builtin(type),program.target_layout.pointer_size) && builtin(type)!=K::kw_bool &&
-            size(type) && native_size(type)==size(type) && initialized_range(state,region,pointer.address,*size(type)));
+            size(type) && native_size(type)==size(type) && initialized_range(state,region,pointer.address,*size(type))) ||
+        initialized_array();
     if (pointer.address.offset_symbol) {
         if (auto at=region.symbolic_cells.find(pointer.address.offset_symbol);
             at!=region.symbolic_cells.end() && same_object_type(at->second.type,type)) {
