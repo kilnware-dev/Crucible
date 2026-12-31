@@ -1,0 +1,18 @@
+[actual_suffix]
+source = "actual_suffix.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[actual_overlong_suffix]
+source = "actual_overlong_suffix.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010" }
+
+[uncorrelated_count]
+source = "uncorrelated_count.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010" }
+

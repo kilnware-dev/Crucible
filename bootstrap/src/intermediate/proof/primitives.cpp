@@ -3,6 +3,8 @@
 #include "intermediate/proof/numeric.hpp"
 
 #include <charconv>
+#include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include "core/intrinsic.hpp"
 
@@ -17,6 +19,14 @@ void Engine::require_read_bytes(State& state,const Value& pointer,const Value& a
     if (count.exact() && count.low==0) return;
     check_scalar_lifetime(state,pointer,span);
     const auto& address=pointer.address;
+    const auto* trace_value=std::getenv("CRUCIBLE_NATIVE_READ_TRACE");
+    const bool trace=trace_value && *trace_value;
+    if (trace) std::fprintf(stderr,
+        "NATIVE_READ_TRACE kind=%u region=%llu offset=[%lld,%lld] bounded=%d shift=%llu count=[%lld,%lld] bounded=%d symbol=%llu\n",
+        static_cast<unsigned>(address.kind),static_cast<unsigned long long>(address.region),
+        static_cast<long long>(address.offset.low),static_cast<long long>(address.offset.high),address.offset.bounded(),
+        static_cast<unsigned long long>(address.offset_symbol),static_cast<long long>(count.low),static_cast<long long>(count.high),
+        count.bounded(),static_cast<unsigned long long>(amount.symbol));
     if (address.kind!=AddressKind::Region || address.sum_member)
         fail(span,"native read requires proved byte-range provenance");
     thread_access(state,address.region,false,span);
@@ -48,6 +58,29 @@ void Engine::require_read_bytes(State& state,const Value& pointer,const Value& a
             !affine_order(state,{},*bytes) || !affine_order(state,*finish,*initialized))
             fail(span,"native read exceeds the initialized live typed prefix");
         return;
+    }
+    // A fully initialized narrow string literal has immutable, exact
+    // byte storage. A varying suffix is a representation read, not a
+    // new object or initialization claim. Establish the entire actual
+    // affine half-open range, preserving the original literal identity.
+    if ((address.offset_symbol || !address.offset.exact()) && region.kind==RegionKind::Literal &&
+        region.alive==Liveness::Live && region.nullness==Nullness::NonNull && region.readable && region.read_only &&
+        region.initialized_all && !region.storage_ended && !region.discarded_range && !region.foreign_consumed &&
+        !region.initialization_forgotten && !region.parent && !region.backing && !region.placement_object &&
+        !region.occupant && !region.declared_bytes && !region.has_objects() && region.fields.empty() &&
+        region.object_regions.empty() && region.ended_objects.empty() && region.scalar_lifetimes.empty() &&
+        region.retired_prefixes.empty() && region.possible_releases.empty() && !address.scalar_lifetime &&
+        !address.prefix_origin && !region.object_type.pointer_depth && !region.object_type.reference_access &&
+        builtin(region.object_type)==K::kw_char && native_size(region.object_type)==std::optional<i64>{1}) {
+        const auto start=affine_interval(state,address.offset,address.offset_symbol);
+        const auto bytes=affine_value(state,amount);
+        const auto finish=start && bytes?affine_add(*start,*bytes):std::optional<AffineBound>{};
+        const auto extent=state.extent(region);
+        if (start && bytes && finish && extent.exact() && extent.low>=0 &&
+            affine_order(state,{},*start) && affine_order(state,{},*bytes) &&
+            affine_order(state,*finish,AffineBound{{},extent.low})) return;
+        if (trace) std::fprintf(stderr,"NATIVE_READ_TRACE literal affine bounds rejected extent=%lld start=%d bytes=%d finish=%d\n",
+            static_cast<long long>(extent.low),bool(start),bool(bytes),bool(finish));
     }
     if (address.offset_symbol || !address.offset.exact() || address.offset.low<0)
         fail(span,"native read requires proved byte-range provenance");
