@@ -126,7 +126,7 @@ std::optional<Value> Engine::uniform_class_probe(const Function* method,Type typ
         probe=std::move(outcomes.front().state);
     }
     if (!probe.pending_relinquish.empty() || probe.has_children() || probe.child_first_id ||
-        !probe.abstract_fields.empty() || !probe.global_slots.empty() || probe.native_unknown_global_observer) return {};
+        !probe.abstract_fields.empty() || !probe.global_slots.empty() || (probe.native_unknown_global_observer || probe.native_abort_observer)) return {};
     for (const auto& [region_id,region]:probe.regions) {
         if (region.kind==RegionKind::Resource || region.kind==RegionKind::External ||
             region.kind==RegionKind::Parameter || region.kind==RegionKind::Global ||
@@ -195,7 +195,7 @@ bool Engine::input_class_destructor_probe(const Function* method,Type type,Sourc
         if (outcome.terminated || path.has_children() || path.child_first_id ||
             !path.pending_relinquish.empty() || !path.global_slots.empty() || !path.abstract_fields.empty() ||
             !path.native_scalar_resources.empty() || !path.borrowed_native_regions.empty() ||
-            path.native_unknown_global_observer)
+            (path.native_unknown_global_observer || path.native_abort_observer))
             return false;
         const auto receiver_member=[&](Id id) {
             for (usize depth=0;id && depth<64;++depth) {

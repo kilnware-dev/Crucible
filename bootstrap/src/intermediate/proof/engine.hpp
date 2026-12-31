@@ -126,6 +126,9 @@ class Engine {
     bool executable_target{};
     const ImmutableNativeStorage* verified_native_storage{}; // exact archive receipts, borrowed only during run()
     bool native_borrows_available{};
+    // Closed-process abnormal termination also depends on observer
+    // exposure, even when no borrowed native storage is modeled.
+    bool native_abort_isolation_available{};
     Function::ID test_entry;
     const std::set<usize>& preserving_tests;
     const std::vector<HarnessBoundary>& harness_boundaries;

@@ -1,7 +1,7 @@
 # Adversarial proof cases, manually reasoned and individually checked against 05d2585.
 # Draft cases preserve the mathematically correct outcome while a specific completeness gap is outstanding.
 # Vector partial-fill cases currently stop at loop induction (line 123), before checking the later stale reference.
-# Native valid case currently stops at abort on failed-join path; direct original example reproduces this unrelated gate.
+# Native valid helper is active with the exact abort termination correction; both original and helper are focused gates.
 
 [saved_sum_survives_operand_mutation]
 source = "saved_sum_survives_operand_mutation.cb"
@@ -65,7 +65,7 @@ reject = { code = "CAT1010", message = "invalidated lifetime" }
 
 [native_join_status_through_helper]
 source = "native_join_status_through_helper.cb"
-basis = "draft"
+basis = "implementation"
 state-proofs = true
 platforms = ["win32"]
 check = true

@@ -1443,42 +1443,126 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
                     return closed_scalar_function(*helper);
                 });
             });
-        // Abnormal process termination cannot return to Cinnabar or leave
-        // a child outstanding. Admit precisely the no-argument native
-        // observation followed unconditionally by the literal false cleanup
-        // claim. Do not waive the gate for conditional termination, normal
-        // cleanup, a child callback, or any other observable body action.
+        // An actual C abort does not return. Its explicit termination(false)
+        // claim may discard the outstanding child effects only in a closed
+        // process context with no possible previously installed Cinnabar
+        // signal handler/observer. Do not waive exclusivity for an arbitrary
+        // foreign function that merely has a termination-shaped proof body.
         const bool parent_abnormal_termination=[&] {
+            auto name=identifiers.find(fn.name);
+            if (const auto sep=name.rfind("::");sep!=std::string_view::npos) name.remove_prefix(sep+2);
             if (state.child_first_id || !state.has_children() || opaque_model || !fn.external ||
+                name!="abort" || fn.function_abi!="\"C\"" || fn.c_variadic || fn.dynamic_import ||
+                (!fn.native_symbol.empty() && fn.native_symbol!=name) ||
                 !fn.parameters.empty() || !args.empty() || fn.return_type.pointer_depth ||
                 fn.return_type.reference_access || builtin(fn.return_type)!=K::kw_void ||
-                fn.blocks.empty() || !fn.lifetime_ends.empty() || !fn.lifetime_transitions.empty())
+                fn.blocks.empty() || !fn.lifetime_transitions.empty())
                 return false;
             std::set<usize> seen;
             auto current=fn.blocks.front().id;
-            bool observed=false;
-            intermediate::Value::ID cleanup_false;
+            bool observed=false,temporary_initialized=false;
+            intermediate::Value::ID cleanup_false,temporary,loaded_false;
+            SourceSpan false_span{};
+            const auto bool_type=[&](Type type) {
+                return !type.pointer_depth && !type.reference_access && builtin(type)==K::kw_bool;
+            };
+            const auto same_span=[](SourceSpan a,SourceSpan b) {
+                return a.file==b.file && a.offset==b.offset && a.length==b.length;
+            };
             while (current && current.index()<fn.blocks.size() && seen.insert(current.index()).second) {
                 const auto& block=fn.blocks.at(current.index());
-                for (const auto& ins:block.instructions) {
+                for (usize index=0;index<block.instructions.size();++index) {
+                    const auto& ins=block.instructions[index];
                     if (ins.kind==I::Kind::Boolean && !ins.boolean && ins.result && !cleanup_false &&
-                        !ins.type.pointer_depth && !ins.type.reference_access && builtin(ins.type)==K::kw_bool) {
-                        cleanup_false=ins.result;
+                        bool_type(ins.type) && ins.arguments.empty()) {
+                        cleanup_false=ins.result;false_span=ins.span;
+                        continue;
+                    }
+                    // Ordinary argument lowering materializes a Boolean
+                    // rvalue for potential reference binding, even though
+                    // this selected intrinsic takes it by value. Support
+                    // exactly that single false-literal full-expression
+                    // temporary; it has no external or surviving identity.
+                    if (ins.kind==I::Kind::Allocate && cleanup_false && !temporary && !ins.boolean &&
+                        ins.result && ins.arguments.empty() && bool_type(ins.operand_type) &&
+                        ins.type.pointer_depth==1 && !ins.type.reference_access &&
+                        ins.type.class_type==ins.operand_type.class_type && same_span(ins.span,false_span)) {
+                        temporary=ins.result;
+                        continue;
+                    }
+                    if (ins.kind==I::Kind::Store && temporary && !temporary_initialized && !ins.result &&
+                        ins.arguments.size()==2 && ins.arguments[0]==temporary && ins.arguments[1]==cleanup_false &&
+                        bool_type(ins.type) && same_span(ins.span,false_span)) {
+                        temporary_initialized=true;
+                        continue;
+                    }
+                    if (ins.kind==I::Kind::Load && temporary_initialized && !loaded_false && ins.result &&
+                        ins.arguments.size()==1 && ins.arguments[0]==temporary && bool_type(ins.type) &&
+                        same_span(ins.span,false_span)) {
+                        loaded_false=ins.result;
                         continue;
                     }
                     if (ins.kind==I::Kind::Call && ins.callee==fn.id && !observed &&
-                        ins.arguments.empty() && !ins.result) {
+                        ins.arguments.empty() && !ins.result && !ins.boolean && ins.type==fn.return_type) {
                         observed=true;
                         continue;
                     }
                     if (ins.kind==I::Kind::Call && observed && ins.boolean && !ins.result &&
-                        cleanup_false && ins.arguments.size()==1 && ins.arguments[0]==cleanup_false) {
+                        cleanup_false && ins.arguments.size()==1 &&
+                        (ins.arguments[0]==cleanup_false || (loaded_false && ins.arguments[0]==loaded_false))) {
                         const auto* operation=program.find(ins.callee);
-                        // The executor treats this checked operation as an
-                        // immediately terminating outcome, so no later IR
-                        // instruction or normal return is reachable.
-                        return operation && operation->function_abi==core::intrinsic_binding &&
-                            core::find_intrinsic(identifiers.find(operation->name))==core::Intrinsic::AbstractObserveTermination;
+                        if (!operation || operation->function_abi!=core::intrinsic_binding ||
+                            core::find_intrinsic(identifiers.find(operation->name))!=core::Intrinsic::AbstractObserveTermination)
+                            return false;
+                        // The executor treats the checked termination claim
+                        // as immediately terminal. A generated scope endpoint
+                        // of the trivial argument is after that operation;
+                        // no other lifetime action may be hidden in this body.
+                        if (temporary) {
+                            if (!temporary_initialized || fn.lifetime_ends.size()!=1) return false;
+                            const auto& end=fn.lifetime_ends.front();
+                            if (end.address!=temporary || end.block!=current || end.before_instruction<=index ||
+                                end.before_instruction>block.instructions.size() || end.member_index ||
+                                (end.kind!=Function::LifetimeEnd::Kind::Scope &&
+                                 end.kind!=Function::LifetimeEnd::Kind::ConditionalScope))
+                                return false;
+                        } else if (!fn.lifetime_ends.empty()) return false;
+                        // The C library abort contract may invoke the
+                        // process signal handler before termination. The
+                        // default closed source process has no installed
+                        // Cinnabar handler or accessible unmodeled storage.
+                        // A known spawned thread's opaque handle is not an
+                        // accessible memory region merely because it was
+                        // passed to WaitForSingleObject.
+                        if (!native_abort_isolation_available || !state.running_program || state.infer_requirements || state.independent_library_globals ||
+                            state.native_unknown_global_observer || state.native_abort_observer || !state.native_window_classes.empty() ||
+                            !state.borrowed_native_regions.empty() ||
+                            std::any_of(state.native_scalar_resources.begin(),state.native_scalar_resources.end(),
+                                [](const auto& entry){return entry.second.live;}) ||
+                            std::any_of(program.functions.begin(),program.functions.end(),[](const auto& entry) {
+                                return !entry.external && entry.exported && (entry.native_extern || !entry.function_abi.empty());
+                            }))
+                            fail(call_span,"abnormal process termination with an outstanding child requires a closed source process with no possible native callback or signal-handler observer");
+                        for (const auto& [slot,id]:state.global_slots) if (slot<program.named_storage.size()) {
+                            const auto& named=program.named_storage[slot];
+                            if (named.external || !named.native_symbol.empty() || !named.import_library.empty())
+                                fail(call_span,"abnormal process termination cannot assume externally named storage is inaccessible to a native signal handler");
+                        }
+                        for (const auto& [id,region]:state.regions) if (region.alive!=Liveness::Dead) {
+                            const auto bytes=state.extent(region);
+                            const bool child_handle=region.kind==RegionKind::Resource && region.family=="native_handle" &&
+                                region.read_only && !region.readable && bytes.exact() && bytes.low==0 &&
+                                !region.parent && !region.backing && !region.placement_object && region.fields.empty() &&
+                                region.cells.empty() && region.symbolic_cells.empty() &&
+                                std::any_of(state.children.begin(),state.children.end(),[&](const auto& child) {
+                                    return child->handle_region==id;
+                                });
+                            if (!child_handle && (region.native_global_publication_blocked ||
+                                (region.native_exposed && !region.read_only) || region.native_opaque ||
+                                region.native_module_lease || region.borrowed_value || region.terminated_string))
+                                fail(call_span,"abnormal process termination requires no previously exposed mutable Cinnabar storage or retained native graph");
+                        }
+                        return true;
                     }
                     return false;
                 }
@@ -2995,7 +3079,7 @@ bool Engine::summarize_readonly_retry_loop(const Function& fn,State& state,Frame
             if (!invariant.regions.contains(id) && (region.alive!=Liveness::Dead || !region.storage_ended)) return false;
         for (const auto& [id,value]:frame.values)
             if (!loop_defs.contains(id) && !value_preserved(value,value)) return false;
-        if (invariant.global_slots!=induction.global_slots || invariant.native_unknown_global_observer!=induction.native_unknown_global_observer ||
+        if (invariant.global_slots!=induction.global_slots || invariant.native_unknown_global_observer!=induction.native_unknown_global_observer || invariant.native_abort_observer!=induction.native_abort_observer ||
             invariant.global_cleanup.size()!=induction.global_cleanup.size() ||
             invariant.inferred_byte_effects.size()!=induction.inferred_byte_effects.size() ||
             !std::includes(induction.disjoint.begin(),induction.disjoint.end(),invariant.disjoint.begin(),invariant.disjoint.end()) ||
@@ -4332,7 +4416,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                     !induction.borrowed_native_regions.empty() || !induction.native_scalar_resources.empty() ||
                     induction.has_children() || induction.child_first_id ||
                     induction.global_slots!=state.global_slots ||
-                    induction.native_unknown_global_observer!=state.native_unknown_global_observer ||
+                    induction.native_unknown_global_observer!=state.native_unknown_global_observer || induction.native_abort_observer!=state.native_abort_observer ||
                     induction.global_cleanup.size()!=state.global_cleanup.size()) return (prefix_note("inductive_step",__LINE__),false);
                 for (const auto& [id,before]:state.regions) {
                     const auto found=induction.regions.find(id);
@@ -4420,7 +4504,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                 // is not an allowed effect of this step.
                 if (induction.pending_relinquish!=state.pending_relinquish ||
                     induction.global_slots!=state.global_slots ||
-                    induction.native_unknown_global_observer!=state.native_unknown_global_observer ||
+                    induction.native_unknown_global_observer!=state.native_unknown_global_observer || induction.native_abort_observer!=state.native_abort_observer ||
                     induction.global_cleanup.size()!=state.global_cleanup.size() ||
                     !induction.borrowed_native_regions.empty() || !induction.native_scalar_resources.empty() ||
                     induction.has_children() || induction.child_first_id || !induction.mutexes.empty() ||
@@ -4678,7 +4762,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
             // A scalar loop summary discards speculative body facts. Never
             // discard the monotone loss of publication provenance caused by
             // a body pointer-to-integer conversion or native observer.
-            if (induction.native_unknown_global_observer!=exiting.native_unknown_global_observer) return false;
+            if (induction.native_unknown_global_observer!=exiting.native_unknown_global_observer || induction.native_abort_observer!=exiting.native_abort_observer) return false;
             for (const auto& [id,original]:state.regions) {
                 const auto backedge=induction.regions.find(id), normal=exiting.regions.find(id);
                 if (backedge==induction.regions.end() || normal==exiting.regions.end() ||
@@ -4833,6 +4917,7 @@ PreservationSnapshot Engine::capture_preservation(const State& state, Id exclude
             snapshot.diagnostic=found->second;
     snapshot.global_slots=state.global_slots;
     snapshot.native_unknown_global_observer=state.native_unknown_global_observer;
+    snapshot.native_abort_observer=state.native_abort_observer;
     snapshot.global_cleanup=state.global_cleanup;
     snapshot.pending_lifetimes=state.pending_relinquish;
     snapshot.native_window_classes=state.native_window_classes;
@@ -4878,7 +4963,7 @@ void Engine::check_preservation(State& after, const PreservationSnapshot& before
         if (!witness || !ending || ending->dump()!=*witness)
             fail(span,"cannot prove the shared harness test restores its incoming observable state");
     }
-    if (after.global_slots!=before.global_slots || after.native_unknown_global_observer!=before.native_unknown_global_observer ||
+    if (after.global_slots!=before.global_slots || after.native_unknown_global_observer!=before.native_unknown_global_observer || after.native_abort_observer!=before.native_abort_observer ||
         after.global_cleanup.size()!=before.global_cleanup.size() ||
         after.pending_relinquish!=before.pending_lifetimes || after.has_children() || !after.mutexes.empty() || !after.held_mutexes.empty() ||
         !after.pending_mutex_acquires.empty())

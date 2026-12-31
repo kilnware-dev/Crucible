@@ -295,6 +295,9 @@ struct State {
     // A native call receiving a callable address may retain a way to re-enter
     // source globals. Do not invent later publication-only provenance.
     bool native_unknown_global_observer{};
+    // Monotone process-wide evidence of a native observer potentially
+    // reaching Cinnabar state before abnormal process termination.
+    bool native_abort_observer{};
     struct GlobalCleanup { Function::ID function; usize slot{}; SourceSpan span; };
     std::vector<GlobalCleanup> global_cleanup;
     bool running_program{};
@@ -465,6 +468,9 @@ struct PreservationSnapshot {
     std::map<std::pair<Id,usize>,std::optional<std::string>> abstract_witnesses;
     std::map<usize,Id> global_slots;
     bool native_unknown_global_observer{};
+    // Monotone process-wide evidence of a native observer potentially
+    // reaching Cinnabar state before abnormal process termination.
+    bool native_abort_observer{};
     std::vector<State::GlobalCleanup> global_cleanup;
     std::map<Id,Id> pending_lifetimes;
     std::map<Id,State::NativeWindowClass> native_window_classes;

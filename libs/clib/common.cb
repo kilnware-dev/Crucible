@@ -27,6 +27,11 @@ export namespace clib {
         fn abstract_observe_termination(bool cleanup);
     }
 
+    // Native abnormal process termination: no normal continuation or
+    // ordinary program cleanup. C abort may invoke a signal handler first;
+    // verification of abort with outstanding children additionally requires
+    // a closed source context without an escaped Cinnabar handler/observer
+    // or mutable storage reachable by unmodeled native code.
     extern "C" abstract fn abort() {
         abort();
         abstract_observe_termination(false);

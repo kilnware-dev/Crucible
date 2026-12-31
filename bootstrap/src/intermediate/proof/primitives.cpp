@@ -186,6 +186,41 @@ void Engine::expire_native_borrows(State& state,Id preserve_frame,Id preserve_re
 
 void Engine::expose_native_arguments(State& state,const std::vector<Value>& args,Id source_global_publication,
     bool block_publication_only) {
+    // Abort isolation needs a separate monotone observer record even if
+    // borrowed-native-value tracking was not instantiated. Its conservative
+    // bit does not manufacture ordinary borrow/publication exposure facts.
+    if (native_abort_isolation_available && !source_global_publication && !state.native_abort_observer) {
+        const auto observes=[&](auto&& self,const Value& value)->bool {
+            if (value.type.pointer_depth) {
+                if (value.function || value.address.kind==AddressKind::Unknown) return true;
+                if (value.address.kind==AddressKind::Region) {
+                    const auto& region=state.regions.at(value.address.region);
+                    const auto bytes=state.extent(region);
+                    // An opaque native handle cannot designate accessible
+                    // Cinnabar storage. Wait observations of a known child
+                    // handle therefore do not create an observer.
+                    const bool handle=region.kind==RegionKind::Resource && region.family=="native_handle" &&
+                        region.read_only && !region.readable && bytes.exact() && bytes.low==0 &&
+                        !region.parent && !region.backing && !region.placement_object && region.fields.empty() &&
+                        region.cells.empty() && region.symbolic_cells.empty() &&
+                        !value.address.offset_symbol && !value.address.sum_member &&
+                        value.address.offset.exact() && value.address.offset.low==0;
+                    if (!handle && (block_publication_only || region.kind!=RegionKind::Literal || !region.read_only ||
+                        region.parent || region.backing || !region.fields.empty() || !region.object_regions.empty()))
+                        return true;
+                }
+            }
+            if (value.payload && self(self,*value.payload)) return true;
+            if (value.record_elements) for (const auto& [slot,field]:*value.record_elements)
+                if (self(self,field)) return true;
+            if (value.array_elements) for (const auto& [slot,element]:*value.array_elements)
+                if (self(self,element)) return true;
+            return false;
+        };
+        state.native_abort_observer=std::any_of(args.begin(),args.end(),[&](const auto& value) {
+            return observes(observes,value);
+        });
+    }
     if (!native_borrows_available) return;
     std::set<Id> visited,ambiguous;
     bool unknown_address=false,callback=false;
@@ -1828,6 +1863,13 @@ void Engine::register_primitives() {
         return operation==core::Intrinsic::AbstractObserveCString || operation==core::Intrinsic::AbstractObserveBorrowedValue ||
             operation==core::Intrinsic::AbstractRequireModuleIsolation;
     });
+    native_abort_isolation_available=std::any_of(program.functions.begin(),program.functions.end(),[&](const auto& fn) {
+        auto name=identifiers.find(fn.name);
+        if (const auto sep=name.rfind("::");sep!=std::string_view::npos) name.remove_prefix(sep+2);
+        return fn.external && fn.abstract_contract && fn.function_abi=="\"C\"" && name=="abort" &&
+            fn.parameters.empty() && !fn.c_variadic && !fn.dynamic_import &&
+            (fn.native_symbol.empty() || fn.native_symbol==name);
+    });
     if (!test_diagnostics.reporters.empty()) {
         // IDs and the private slot originate from the same generator that
         // rewrites the native bindings. Check the projection's structure as
@@ -3357,6 +3399,10 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
                 fail(span,"initial thread proof requires a normally returning callback with supported result");
             validate_mutex_exit(child.state,span);
             auto parent=state;
+            // A child may make an observer reachable before it completes.
+            // Retain that possibility in this parent path immediately, not
+            // merely after a successful join.
+            parent.native_abort_observer|=child.state.native_abort_observer;
             parent.next_id=child.state.next_id;
             parent.lock_order.insert(child.state.lock_order.begin(),child.state.lock_order.end());
             auto effect=std::make_shared<State::ChildEffect>();
