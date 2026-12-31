@@ -381,6 +381,9 @@ if(BUILD_TESTING)
     add_test(NAME daemon_local_scalar_summary_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/local_scalar_summary_proofs.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_local_scalar_summary_proofs PROPERTIES LABELS integration TIMEOUT 180)
+    add_test(NAME daemon_local_linear_summary_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/local_linear_summary_proofs.py" $<TARGET_FILE:Crucible>)
+    set_tests_properties(daemon_local_linear_summary_proofs PROPERTIES LABELS integration TIMEOUT 180)
     add_test(NAME daemon_wide_range_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/wide_range_proofs.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_wide_range_proofs PROPERTIES LABELS integration TIMEOUT 120)
