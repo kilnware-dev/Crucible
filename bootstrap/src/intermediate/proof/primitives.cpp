@@ -1010,6 +1010,30 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
     using Atomic = core::Intrinsic;
     const auto intrinsic=fn.function_abi==core::intrinsic_binding?core::find_intrinsic(identifiers.find(fn.name)):core::Intrinsic::None;
     const bool atomic_intrinsic=intrinsic>=Atomic::AtomicLoad && intrinsic<=Atomic::AtomicFetchXor;
+    if (atomic_intrinsic || intrinsic==Atomic::AtomicFence) {
+        const auto valid_order=[&](i64 order) {
+            if (order<0 || order>4) return false;
+            if (intrinsic==Atomic::AtomicLoad) return order==0 || order==1 || order==4;
+            if (intrinsic==Atomic::AtomicStore) return order==0 || order==2 || order==4;
+            if (intrinsic==Atomic::AtomicFence) return order!=0;
+            return true;
+        };
+        const bool compare_exchange=intrinsic==Atomic::AtomicCompareExchange;
+        const auto success=state.interval(args.at(compare_exchange?3:args.size()-1));
+        if (!success.bounded() || success.low<0 || success.high>4)
+            fail(span,"atomic operation requires a proved valid memory order");
+        for (i64 order=success.low;order<=success.high;++order)
+            if (!valid_order(order)) fail(span,"atomic operation requires a proved valid memory order");
+        if (compare_exchange) {
+            const auto failure=state.interval(args.at(4));
+            if (!failure.bounded() || failure.low<0 || failure.high>4)
+                fail(span,"compare-exchange requires valid success and failure memory orders");
+            for (i64 a=success.low;a<=success.high;++a)
+                for (i64 b=failure.low;b<=failure.high;++b)
+                    if (!(b==0 || (b==1 && (a==1 || a==3 || a==4)) || (b==4 && a==4)))
+                        fail(span,"compare-exchange requires valid success and failure memory orders");
+        }
+    }
     if (state.child_first_id && !atomic_intrinsic && (at==primitives.end() || at->second.kind!=Primitive::Kind::Release ||
         args.at(at->second.address_parameter).address.kind!=AddressKind::Region ||
         !state.child_graph_roots.contains(args.at(at->second.address_parameter).address.region) ||
@@ -1061,8 +1085,9 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
                 state.require(describe_region(state,pointer.address.region)+" requires atomic alignment "+std::to_string(*width),span);
             } else fail(span,"atomic access requires a proved aligned object address");
 
-            // Unsupported memory orderings trap in the intrinsic lowering.
-            // The proof makes no ordering claims; an unknown observation
+            // Validity of memory orders was proved above; no runtime
+            // trap is relied on. We do not infer synchronization here.
+            // An unknown observation
             // represents arbitrary interleavings. A later successful join
             // ends the interference but does not restore stale values.
             if (operation==Atomic::AtomicStore) {
