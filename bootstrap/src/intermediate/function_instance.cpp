@@ -285,6 +285,9 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
             if (core::source_location_intrinsic(operation)) {
                 valid = parameters.empty() && !declaration.c_variadic &&
                     result == (core::source_location_text(operation) ? builtin_type(K::kw_char,1) : builtin_type(K::kw_usize));
+            } else if (operation==I::AbstractCurrentThreadId) {
+                valid = result==builtin_type(K::kw_void) && !declaration.c_variadic && declaration.failure_types.empty() &&
+                    parameters.size()==1 && parameters[0].type==builtin_type(K::kw_u32);
             } else if (core::checked_proof_intrinsic(operation)) {
                 const bool associate=operation==I::AssociateMutex;
                 valid = result==builtin_type(K::kw_void) && !declaration.c_variadic && declaration.failure_types.empty() &&
@@ -323,7 +326,7 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
                 } else {
                     valid &= parameters.size()==1 && (parameters[0].type.pointer_depth==1 ||
                         (!parameters[0].type.pointer_depth && is_integer_type(parameters[0].type)));
-                    if (operation==I::AbstractAcquireHandle || operation==I::AbstractReleaseHandle)
+                    if (operation==I::AbstractAcquireHandle || operation==I::AbstractReleaseHandle || operation==I::AbstractWaitHandle)
                         valid &= parameters[0].type.pointer_depth==1;
                 }
             } else if (core::abstract_proof_intrinsic(operation)) {

@@ -23,39 +23,64 @@ export namespace win32 {
         abstract_notify_address(address);
         WakeByAddressAll(address);
     }
-    #["state": {"operation": "output", "destination": "result", "failure": BOOL::FALSE}]
-    extern "system" fn QueryPerformanceCounter(mut i64* result) -> BOOL;
-    #["state": {"operation": "output", "destination": "result", "failure": BOOL::FALSE}]
-    extern "system" fn QueryPerformanceFrequency(mut i64* result) -> BOOL;
-    #["state": {"operation": "output", "destination": "result"}]
-    extern "system" fn GetSystemTimePreciseAsFileTime(mut FILETIME* result);
+    extern "intrinsic" {
+        fn abstract_observe_output(mut i64* output, bool initialized);
+        fn abstract_observe_output(mut FILETIME* output, bool initialized);
+    }
+    extern "system" abstract fn QueryPerformanceCounter(mut i64* output) -> BOOL {
+        BOOL result = QueryPerformanceCounter(output);
+        if (result == BOOL::FALSE) { abstract_observe_output(output, false); return result; }
+        abstract_observe_output(output, true);
+        return result;
+    }
+    extern "system" abstract fn QueryPerformanceFrequency(mut i64* output) -> BOOL {
+        BOOL result = QueryPerformanceFrequency(output);
+        if (result == BOOL::FALSE) { abstract_observe_output(output, false); return result; }
+        abstract_observe_output(output, true);
+        return result;
+    }
+    extern "system" abstract fn GetSystemTimePreciseAsFileTime(mut FILETIME* output) {
+        GetSystemTimePreciseAsFileTime(output);
+        abstract_observe_output(output, true);
+    }
     extern "intrinsic" {
         fn abstract_thread_spawn(HANDLE handle, (extern "system" fn(mut void*) -> u32)* entry, mut void* context, mut u32* thread_id);
-        fn abstract_thread_join(HANDLE handle);
+        fn abstract_wait_handle(HANDLE handle);
+        fn abstract_require_handle_use(HANDLE handle, bool allow_borrowed);
+        fn abstract_current_thread_id(u32 result);
         fn abstract_release_handle(HANDLE handle);
         fn abstract_observe_output(mut u32* output, bool initialized);
     }
     extern "system" abstract fn CloseHandle(HANDLE handle) -> BOOL {
+        abstract_require_handle_use(handle, false);
         BOOL result = CloseHandle(handle);
         if (result == BOOL::FALSE) { return result; }
         abstract_release_handle(handle);
         return result;
     }
     extern "system" abstract fn WaitForSingleObject(HANDLE handle, u32 milliseconds) -> u32 {
-        if (milliseconds != INFINITE) { raise "thread join requires an infinite wait"; }
+        abstract_require_handle_use(handle, true);
         u32 result = WaitForSingleObject(handle, milliseconds);
         if (result != WAIT_OBJECT_0) { return result; }
-        abstract_thread_join(handle);
+        abstract_wait_handle(handle);
         return result;
     }
-    #["state": {"operation": "scalar"}]
-    extern "system" fn GetCurrentThreadId() -> u32;
-    #["state": {"operation": "scalar"}]
-    extern "system" fn Sleep(u32 milliseconds);
-    #["state": {"operation": "scalar"}]
-    extern "system" fn GetActiveProcessorCount(u16 group) -> u32;
-    #["state": {"operation": "scalar"}]
-    extern "system" fn SwitchToThread() -> BOOL;
+    extern "system" abstract fn GetCurrentThreadId() -> u32 {
+        u32 result = GetCurrentThreadId();
+        abstract_current_thread_id(result);
+        return result;
+    }
+    extern "system" abstract fn Sleep(u32 milliseconds) {
+        Sleep(milliseconds);
+    }
+    extern "system" abstract fn GetActiveProcessorCount(u16 group) -> u32 {
+        u32 result = GetActiveProcessorCount(group);
+        return result;
+    }
+    extern "system" abstract fn SwitchToThread() -> BOOL {
+        BOOL result = SwitchToThread();
+        return result;
+    }
     extern "system" abstract fn CreateThread(mut void* attributes, usize stack_size, (extern "system" fn(mut void*) -> u32)* entry, mut void* context, u32 flags, mut u32* thread_id) -> HANDLE {
         if (attributes != nullptr || stack_size != 0 || flags != 0) { raise "unsupported native thread creation options"; }
         HANDLE handle = CreateThread(attributes, stack_size, entry, context, flags, thread_id);

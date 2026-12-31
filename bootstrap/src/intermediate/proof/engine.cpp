@@ -644,8 +644,30 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
         };
         const bool address_model=contains_operation(core::abstract_address_intrinsic) && !opaque_model;
         const bool thread_model=contains_operation(core::abstract_thread_intrinsic);
-        if ((!state.child_first_id && state.has_children() && !thread_model && !address_model) ||
-            (state.child_first_id && !child_release && !address_model) || (state.independent_library_globals && opaque_model))
+        // An explicitly observed native scalar-only contract, or one
+        // synchronous typed output, has no unmodeled pointer/global effects
+        // in its proof body. The API specification is trusted, but actual
+        // output accesses still pass the ordinary thread permission gate.
+        const auto pointers=std::count_if(fn.parameters.begin(),fn.parameters.end(),[](const auto& parameter) {
+            return parameter.type.pointer_depth || parameter.type.reference_access;
+        });
+        const bool synchronous_model=!opaque_model && !fn.return_type.pointer_depth &&
+            (pointers==0 || (pointers==1 && contains_operation([](auto op){return op==core::Intrinsic::AbstractObserveOutput;}))) &&
+            std::all_of(fn.blocks.begin(),fn.blocks.end(),[&](const auto& block) {
+                return std::all_of(block.instructions.begin(),block.instructions.end(),[&](const auto& ins) {
+                    if (ins.kind==I::Kind::AbstractMemoryAdd || ins.kind==I::Kind::AbstractMemoryRemove) return false;
+                    if (ins.kind!=I::Kind::Call || ins.callee==fn.id) return true;
+                    const auto* helper=program.find(ins.callee);
+                    if (!helper) return false;
+                    if (helper->function_abi==core::intrinsic_binding) {
+                        auto op=core::find_intrinsic(identifiers.find(helper->name));
+                        return op==core::Intrinsic::AbstractCurrentThreadId || op==core::Intrinsic::AbstractObserveOutput;
+                    }
+                    return closed_scalar_function(*helper);
+                });
+            });
+        if ((!state.child_first_id && state.has_children() && !thread_model && !address_model && !synchronous_model) ||
+            (state.child_first_id && !child_release && !address_model && !synchronous_model) || (state.independent_library_globals && opaque_model))
             fail(call_span,"abstract foreign contract requires an exclusive calling context");
     }
     if (fn.external && !fn.abstract_contract) {
@@ -2652,6 +2674,16 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 for (usize i=first;i<ins.arguments.size();++i) args.push_back(lookup(frame,ins.arguments[i]));
                 const auto proof_operation=callee->function_abi==core::intrinsic_binding
                     ? core::find_intrinsic(identifiers.find(callee->name)) : core::Intrinsic::None;
+                if (proof_operation==core::Intrinsic::AbstractCurrentThreadId) {
+                    if (!fn.abstract_contract || !ins.boolean || !frame.abstract_observation || args.size()!=1 ||
+                        args[0].type!=frame.abstract_observation->type || args[0].symbol!=frame.abstract_observation->symbol ||
+                        builtin(args[0].type)!=K::kw_u32 || !args[0].symbol)
+                        fail(ins.span,"current-thread identity requires the actual observed native u32 result");
+                    state.native_thread_observations.insert_or_assign(args[0].symbol,state.current_thread_identity);
+                    state.effects.push_back("observe current logical thread's stable native identifier");
+                    point(fn,state,frame,ins,true);
+                    continue;
+                }
                 if (core::abstract_address_intrinsic(proof_operation)) {
                     if (!fn.abstract_contract || !ins.boolean)
                         fail(ins.span,"native address synchronization requires an abstract native contract");
