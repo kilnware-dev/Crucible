@@ -1514,7 +1514,7 @@ std::vector<Outcome> Engine::call(const Function& fn, State state, const std::ve
 bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,Function::BasicBlock::ID& block_id,std::vector<LoopExit>& side_exits,bool early,bool recursive_arithmetic) {
     if (!state.abstract_fields.empty() || !state.abstract_distinct.empty()) return false;
     using Block=Function::BasicBlock::ID;
-    if (state.has_children() || state.child_first_id) return false;
+    if (state.has_children() || state.child_first_id || !state.mutexes.empty()) return false;
     const auto header=block_id;
     const auto& test=fn.blocks.at(header.index());
     if (test.terminator.kind!=Term::Kind::ConditionalBranch) return false;
@@ -2183,7 +2183,8 @@ void Engine::check_preservation(State& after, const PreservationSnapshot& before
             fail(span,"cannot prove the shared harness test restores its incoming observable state");
     }
     if (after.global_slots!=before.global_slots || after.global_cleanup.size()!=before.global_cleanup.size() ||
-        after.pending_relinquish!=before.pending_lifetimes || after.has_children())
+        after.pending_relinquish!=before.pending_lifetimes || after.has_children() || !after.mutexes.empty() || !after.held_mutexes.empty() ||
+        !after.pending_mutex_acquires.empty())
         fail(span,"shared harness test changes the incoming global or lifetime obligations");
     for (usize i=0;i<before.global_cleanup.size();++i)
         if (before.global_cleanup[i].slot!=after.global_cleanup[i].slot ||
@@ -3221,6 +3222,7 @@ std::vector<Outcome> Engine::run_program(const Function& entry,State state,const
         // leaked backing storage just because the call was non-returning.
         result.terminated=false;
         if (result.state.has_children()) fail(exit,"normal program exit leaves an unjoined child thread");
+        validate_mutex_exit(result.state,exit);
         if (!result.state.global_cleanup.empty()) {
             const auto cleanup=result.state.global_cleanup.back();
             result.state.global_cleanup.pop_back();
@@ -3417,7 +3419,16 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
             std::any_of(program.thread_local_accessors.begin(),program.thread_local_accessors.end(),[&](const auto& entry) {
                 return entry.second==fn.id;
             });
-        const bool local_contextual=private_tls_accessor || ((executable || private_provider_method) && !fn.native_extern && fn.function_abi.empty() &&
+        const bool private_mutex_helper=executable && !fn.external && !fn.exported && !fn.native_extern &&
+            fn.function_abi.empty() && fn.native_symbol.empty() &&
+            std::any_of(fn.blocks.begin(),fn.blocks.end(),[&](const auto& block) {
+                return std::any_of(block.instructions.begin(),block.instructions.end(),[&](const auto& ins) {
+                    const auto* operation=ins.kind==I::Kind::Call && ins.callee?program.find(ins.callee):nullptr;
+                    return operation && operation->function_abi==core::intrinsic_binding &&
+                        core::checked_proof_intrinsic(core::find_intrinsic(identifiers.find(operation->name)));
+                });
+            });
+        const bool local_contextual=private_tls_accessor || private_mutex_helper || ((executable || private_provider_method) && !fn.native_extern && fn.function_abi.empty() &&
             fn.native_symbol.empty() && (contextual(fn) ||
                                          (!fn.exported && global_dependent.contains(fn.id.index()))));
         return fn.id != test_entry && (test_contextual || local_contextual) &&

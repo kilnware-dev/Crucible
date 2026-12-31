@@ -252,7 +252,7 @@ core::Result<void> llvm_lowerer::declare_functions() {
             const auto operation = core::find_intrinsic(identifiers.find(function.name));
             const auto symbol = "$intrinsic." + intermediate::NativeMangler(program, identifiers).function(function);
             auto* implementation = module.getFunction(symbol);
-            if (core::source_location_intrinsic(operation) || core::abstract_proof_intrinsic(operation)) {
+            if (core::source_location_intrinsic(operation) || core::abstract_proof_intrinsic(operation) || core::checked_proof_intrinsic(operation)) {
                 // A library may retain the compiler-intrinsic declaration in
                 // its interface even though every actual call is lowered in
                 // the consumer. It has no native implementation or address.

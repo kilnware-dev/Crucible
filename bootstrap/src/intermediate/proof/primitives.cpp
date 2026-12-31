@@ -1526,6 +1526,10 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
     using Atomic = core::Intrinsic;
     const auto intrinsic=fn.function_abi==core::intrinsic_binding?core::find_intrinsic(identifiers.find(fn.name)):core::Intrinsic::None;
     const bool atomic_intrinsic=intrinsic>=Atomic::AtomicLoad && intrinsic<=Atomic::AtomicFetchXor;
+    if (core::checked_proof_intrinsic(intrinsic)) {
+        checked_mutex_operation(fn,state,args,span);
+        return single_outcome({std::move(state),{}});
+    }
     if (atomic_intrinsic || intrinsic==Atomic::AtomicFence) {
         const auto valid_order=[&](i64 order) {
             if (order<0 || order>4) return false;
@@ -1580,6 +1584,32 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
             type.remove_pointers();type.reference_access=0;
             const auto pointer=resolve_designation(state,args.at(0),type);
             const auto width=native_alignment(type);
+            const auto guard=pointer.address.kind==AddressKind::Region &&
+                state.mutexes.contains(pointer.address.region)?pointer.address.region:0;
+            if (guard) {
+                if (pointer.address.sum_member || pointer.address.offset_symbol || !pointer.address.offset.exact() ||
+                    pointer.address.offset.low!=0 || builtin(type)!=K::kw_u32)
+                    fail(span,"registered mutex operation requires its exact u32 guard identity");
+                if (operation==Atomic::AtomicExchange) {
+                    const auto desired=state.interval(args.at(1)),order=state.interval(args.back());
+                    if (!desired.exact() || desired.low!=1 || !order.exact() ||
+                        (order.low!=1 && order.low!=3 && order.low!=4) || state.held_mutexes.contains(guard))
+                        fail(span,"mutex acquisition requires exchange of one with acquire ordering and no held permission");
+                    for (auto at=state.pending_mutex_acquires.begin();at!=state.pending_mutex_acquires.end();) {
+                        if (at->second!=guard) {++at;continue;}
+                        auto prior=state.interval(state.symbols.at(at->first));
+                        if (!prior.low_known || prior.low<=0)
+                            fail(span,"a previous possible successful mutex acquisition remains unclaimed");
+                        at=state.pending_mutex_acquires.erase(at);
+                    }
+                } else if (operation==Atomic::AtomicStore) {
+                    const auto desired=state.interval(args.at(1)),order=state.interval(args.back());
+                    if (!desired.exact() || desired.low!=0 || !order.exact() ||
+                        (order.low!=2 && order.low!=4) || !state.held_mutexes.contains(guard))
+                        fail(span,"mutex unlock requires this thread's held permission and a release store of zero");
+                } else if (operation!=Atomic::AtomicLoad)
+                    fail(span,"registered mutex word only supports its checked exchange/acquire, load and release/store protocol");
+            }
             access(state,pointer,type,operation!=Atomic::AtomicLoad,span,AccessMode::Atomic);
             const auto& region=state.regions.at(pointer.address.region);
             const bool shared_child=state.child_first_id && pointer.address.region==state.child_context;
@@ -1607,11 +1637,33 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
             // represents arbitrary interleavings. A later successful join
             // ends the interference but does not restore stale values.
             if (operation==Atomic::AtomicStore) {
+                if (guard) {
+                    for (auto object:state.mutexes.at(guard).protected_regions) {
+                        auto& protected_region=state.regions.at(object);
+                        if (protected_region.alive!=Liveness::Live || !protected_region.cells.contains(0) ||
+                            protected_region.cells.size()!=1 ||
+                            !same_object_type(protected_region.object_type,protected_region.cells.at(0).type))
+                            fail(span,"mutex unlock must preserve the protected live initialized scalar invariant");
+                    }
+                }
                 store(state,pointer,args.at(1),type,span,AccessMode::Atomic);
+                if (guard) {
+                    state.held_mutexes.erase(guard);
+                    if (state.shared_mutex_region(guard))
+                        for (auto object:state.mutexes.at(guard).protected_regions) widen_mutex_region(state,object,span);
+                    state.effects.push_back("release exclusive protected-region permission through actual atomic release");
+                }
                 return single_outcome({std::move(state),{}});
             }
             auto observed=load(state,pointer,type,span,AccessMode::Atomic);
-            if (shared_child || (shared_parent && shared_parent->atomic_writes)) {
+            if (guard && (operation==Atomic::AtomicExchange || state.shared_mutex_region(guard))) {
+                // A fresh symbol proves this exact RMW observation, not an
+                // earlier equal-valued load. Shared guard states are 0 or 1
+                // by the checked protocol, independently of interleaving.
+                const auto range=state.shared_mutex_region(guard)?Interval{0,1}:state.interval(observed);
+                observed={};observed.type=type;observed.range=range;
+                observed=state.remember(std::move(observed));
+            } else if (shared_child || (shared_parent && shared_parent->atomic_writes)) {
                 // In the child the parent may write at any point, including
                 // between two atomic reads. In the parent, only a potential
                 // child write introduces this uncertainty.
@@ -1622,6 +1674,7 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
                 return single_outcome({std::move(state),observed});
             if (operation==Atomic::AtomicExchange) {
                 store(state,pointer,args.at(1),type,span,AccessMode::Atomic);
+                if (guard) state.pending_mutex_acquires.emplace(observed.symbol,guard);
                 return single_outcome({std::move(state),observed});
             }
             if (operation==Atomic::AtomicCompareExchange) {
@@ -1768,6 +1821,118 @@ std::vector<Outcome> Engine::report_test_diagnostic(const Function& fn, State st
     state.effects.push_back("compiler-owned test diagnostic report (user storage unchanged)");
     Value result;result.type=fn.return_type;
     return single_outcome({std::move(state),std::move(result)});
+}
+
+void Engine::widen_mutex_region(State& state,Id id,SourceSpan span) {
+    auto& region=state.regions.at(id);
+    const auto cell=region.cells.find(0);
+    if (region.alive!=Liveness::Live || cell==region.cells.end() || region.cells.size()!=1 ||
+        !same_object_type(region.object_type,cell->second.type))
+        fail(span,"protected scalar invariant requires its complete live initialized object");
+    Value unknown;unknown.type=cell->second.type;unknown.range=numeric_type_range(unknown.type);
+    cell->second.value=state.remember(std::move(unknown));
+}
+
+void Engine::validate_mutex_exit(const State& state,SourceSpan span) {
+    if (!state.held_mutexes.empty())
+        fail(span,"thread exits with an outstanding exclusive mutex permission");
+    for (const auto& [symbol,guard]:state.pending_mutex_acquires) {
+        const auto value=state.symbols.at(symbol);
+        const auto range=state.interval(value);
+        Value zero;zero.type=value.type;zero.range=Interval::constant(0);
+        if ((!range.low_known || range.low<=0) && !compare(state,K::punc_exclamationequal,value,zero).value_or(false))
+            fail(span,"thread exits with an unclaimed possible successful mutex acquisition (observed "+describe(state,value)+")");
+    }
+}
+
+void Engine::checked_mutex_operation(const Function& helper,State& state,const std::vector<Value>& args,SourceSpan span) {
+    const auto operation=core::find_intrinsic(identifiers.find(helper.name));
+    const auto exact_stack=[&](const Value& pointer)->Id {
+        const auto& address=pointer.address;
+        if (address.kind!=AddressKind::Region || address.sum_member || address.offset_symbol ||
+            !address.offset.exact() || address.offset.low!=0)
+            fail(span,"mutex association or permission requires an exact complete storage identity");
+        const auto& region=state.regions.at(address.region);
+        const auto type=region.object_type;
+        if (region.kind!=RegionKind::Stack || region.alive!=Liveness::Live || region.parent || region.backing ||
+            region.storage_ended || region.placement_object || !region.owner_frame || !region.storage_frame ||
+            region.read_only || region.native_exposed || type.pointer_depth || type.reference_access || !scalar(type) ||
+            !integer_width(builtin(type),program.target_layout.pointer_size) || region.declared_bytes)
+            fail(span,"initial mutex proof requires a complete live integral stack object");
+        return address.region;
+    };
+    const auto guard=exact_stack(args.at(0));
+    if (builtin(state.regions.at(guard).object_type)!=K::kw_u32)
+        fail(span,"checked mutex protocol requires a u32 lock word");
+    if (operation==core::Intrinsic::AssociateMutex) {
+        if (state.child_first_id || state.has_children() || state.held_mutexes.contains(guard))
+            fail(span,"mutex association requires an exclusive pre-sharing context");
+        const auto protected_id=exact_stack(args.at(1));
+        const auto extent=state.interval(args.at(2));
+        if (!extent.exact() || size(state.regions.at(protected_id).object_type)!=extent.low)
+            fail(span,"mutex association requires the full exact protected scalar extent");
+        if (guard==protected_id || state.protected_by.contains(guard) || state.protected_by.contains(protected_id) ||
+            state.mutexes.contains(protected_id))
+            fail(span,"overlapping or duplicate exclusive mutex association is not permitted");
+        // A registered word must start unlocked, and every protected
+        // scalar has an inductive live, initialized full-value invariant.
+        if (!state.mutexes.contains(guard)) {
+            const auto type=state.regions.at(guard).object_type;
+            auto pointer=args.at(0);
+            const auto word=state.interval(load(state,pointer,type,span));
+            if (!word.exact() || word.low!=0) fail(span,"mutex association requires an initialized unlocked word equal to zero");
+        }
+        auto pointer=args.at(1);const auto type=state.regions.at(protected_id).object_type;
+        pointer.type=type;++pointer.type.pointer_depth;
+        (void)load(state,pointer,type,span);
+        const auto aliases=[&](auto&& self,const Value& value)->bool {
+            if (value.address.kind==AddressKind::Region &&
+                (value.address.region==guard || value.address.region==protected_id)) return true;
+            if (value.payload && self(self,*value.payload)) return true;
+            if (value.record_elements) for (const auto& [slot,member]:*value.record_elements) if (self(self,member)) return true;
+            if (value.array_elements) for (const auto& [offset,element]:*value.array_elements) if (self(self,element)) return true;
+            return false;
+        };
+        for (const auto& [id,region]:state.regions) {
+            if (region.alive!=Liveness::Live || (region.owner_frame && region.kind!=RegionKind::Global &&
+                region.kind!=RegionKind::External && region.kind!=RegionKind::Parameter)) continue;
+            for (const auto& [offset,cell]:region.cells) if (aliases(aliases,cell.value))
+                fail(span,"mutex association has an externally reachable alias");
+            for (const auto& [offset,cell]:region.symbolic_cells) if (aliases(aliases,cell.value))
+                fail(span,"mutex association has an externally reachable alias");
+        }
+        for (const auto& [key,fact]:state.abstract_fields) if (aliases(aliases,fact.value))
+            fail(span,"mutex association has an externally reachable abstract alias");
+        state.mutexes[guard].protected_regions.insert(protected_id);
+        state.protected_by.emplace(protected_id,guard);
+        state.effects.push_back("associate exact allocation identity with one mutex");
+        return;
+    }
+    const auto& observed=args.at(1);
+    const auto witness=state.pending_mutex_acquires.find(observed.symbol);
+    const auto value=state.interval(observed);
+    if (!state.mutexes.contains(guard) || witness==state.pending_mutex_acquires.end() || witness->second!=guard ||
+        !value.exact() || value.low!=0 || state.held_mutexes.contains(guard))
+        fail(span,"exclusive mutex permission requires this guard's actual successful atomic acquisition");
+    if (state.child_first_id && !state.child_shared_mutex_regions.contains(guard))
+        fail(span,"child cannot acquire permission for an unshared mutex identity");
+    // All acquisition edges are actual held-lock identities, including
+    // earlier verified sibling effects. Reject an order cycle, not a
+    // hypothetical lockset guess.
+    for (auto held:state.held_mutexes) {
+        std::vector<Id> pending{guard};std::set<Id> visited;
+        for (usize index=0;index<pending.size();++index) {
+            const auto id=pending[index];if (!visited.insert(id).second) continue;
+            if (id==held) fail(span,"mutex acquisition forms a cyclic lock order");
+            for (const auto& [from,to]:state.lock_order) if (from==id) pending.push_back(to);
+        }
+        state.lock_order.emplace(held,guard);
+    }
+    state.pending_mutex_acquires.erase(witness);
+    state.held_mutexes.insert(guard);
+    if (state.shared_mutex_region(guard))
+        for (auto object:state.mutexes.at(guard).protected_regions) widen_mutex_region(state,object,span);
+    state.effects.push_back("acquire exclusive protected-region permission through actual atomic success");
 }
 
 void Engine::abstract_address_sync(const Function& helper,State& state,Frame& frame,
@@ -1930,6 +2095,7 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
             // does not unwind automatic objects in the active call stack.
             if (state.normal_termination) fail(span,"program cleanup cannot recursively request normal termination");
             if (state.has_children()) fail(span,"normal process exit leaves an unjoined child thread");
+            validate_mutex_exit(state,span);
             if (!state.pending_relinquish.empty()) fail(span,"normal process exit leaves an incomplete lifetime transfer");
             for (const auto& [id,region]:state.regions) if (region.owner_frame && region.alive==Liveness::Live &&
                 ((region.kind==RegionKind::Stack && (region.placement_object ||
@@ -2049,6 +2215,8 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
             if (at==state.children.end())
                 fail(span,"join requires the outstanding thread's original handle identity");
             const auto child=*at;
+            for (auto held:state.held_mutexes) if (child->shared_mutex_regions.contains(held))
+                fail(span,"cannot join a child while holding a mutex it may acquire");
             if (p.thread_pointer_handle) {
                 const auto& handle=args.at(p.address_parameter);
                 if (!child->handle_region || handle.address.kind!=AddressKind::Region || handle.address.region!=child->handle_region ||
@@ -2062,6 +2230,18 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
                 if (!observed) statuses(outcomes,state,false);
             }
             state.children.erase(at);
+            // Shared guarded storage was not transferred exclusively.
+            // Any participating thread may have changed it while holding
+            // permission; never copy a child's hypothetical snapshot.
+            for (auto id:child->shared_mutex_regions) {
+                if (state.protected_by.contains(id)) widen_mutex_region(state,id,span);
+                else if (state.mutexes.contains(id)) {
+                    auto& region=state.regions.at(id);
+                    Value word;word.type=region.object_type;
+                    word.range=state.shared_mutex_region(id)?Interval{0,1}:Interval::constant(0);
+                    region.cells.at(0).value=state.remember(std::move(word));
+                }
+            }
             if (child->writes || child->atomic_writes) {
                 auto after=child->after;
                 for (auto& [offset,cell]:after.cells) {
@@ -2124,7 +2304,7 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
             return id;
         };
         Id context_id{};
-        std::set<Id> graph_roots,graph_regions;
+        std::set<Id> graph_roots,graph_regions,shared_mutex_regions;
         if (context.address.kind!=AddressKind::Null) {
             const auto& a=context.address;
             const auto root=a.kind==AddressKind::Region?physical(a.region):0;
@@ -2149,6 +2329,13 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
                         const auto linked=physical(value.address.region);
                         const auto& region=state.regions.at(linked);
                         if (region.kind==RegionKind::Literal && region.read_only) return;
+                        if (state.mutexes.contains(linked) || state.protected_by.contains(linked)) {
+                            if (region.kind!=RegionKind::Stack || region.alive!=Liveness::Live || region.native_exposed ||
+                                value.address.region!=linked || value.address.offset.low!=0 || value.address.sum_member)
+                                fail(span,"child needs the exact live mutex-associated scalar identity");
+                            shared_mutex_regions.insert(linked);
+                            return;
+                        }
                         if (region.kind!=RegionKind::Resource || region.owner_frame!=owner || region.alive!=Liveness::Live ||
                             region.nullness!=Nullness::NonNull)
                             fail(span,"heap thread context references storage outside its owned graph");
@@ -2180,10 +2367,23 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
                         for (const auto& [offset,cell]:region.cells) inspect(inspect,cell.value);
                     }
                 }
+                // A shared protected set is deliberate and complete:
+                // each member and its one guard are reachable by this
+                // child. Distinct guards never duplicate a capability.
+                for (auto id:shared_mutex_regions) {
+                    const auto guard=state.protected_by.contains(id)?state.protected_by.at(id):id;
+                    if (!shared_mutex_regions.contains(guard))
+                        fail(span,"shared protected region requires its actual mutex identity in the callback context");
+                    for (auto protected_id:state.mutexes.at(guard).protected_regions)
+                        if (!shared_mutex_regions.contains(protected_id))
+                            fail(span,"initial shared mutex proof requires its complete protected scalar set");
+                }
                 // A global or opaque alias can be accessed by an unobserved
                 // native caller; do not infer exclusivity from a local handle.
                 const auto aliases=[&](auto&& self,const Value& value)->bool {
-                    if (value.address.kind==AddressKind::Region && graph_roots.contains(physical(value.address.region))) return true;
+                    if (value.address.kind==AddressKind::Region &&
+                        (graph_roots.contains(physical(value.address.region)) ||
+                         shared_mutex_regions.contains(physical(value.address.region)))) return true;
                     if (value.payload && self(self,*value.payload)) return true;
                     if (value.record_elements) for (const auto& [slot,member]:*value.record_elements) if (self(self,member)) return true;
                     if (value.array_elements) for (const auto& [offset,element]:*value.array_elements) if (self(self,element)) return true;
@@ -2200,11 +2400,17 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
                     for (const auto& [offset,cell]:region.symbolic_cells) if (aliases(aliases,cell.value))
                         fail(span,"heap thread context has an externally reachable alias");
                 }
-            } else context_id=complete_stack(context);
+            } else {
+                context_id=complete_stack(context);
+                if (state.mutexes.contains(context_id) || state.protected_by.contains(context_id))
+                    fail(span,"mutex-associated callback context requires its complete shared guard and protected set");
+            }
         }
         if (state.shared_context(context_id))
             fail(span,"thread spawn context overlaps an outstanding child's scalar context");
         if (handle_id && context_id==handle_id) fail(span,"thread handle storage must be distinct from child context");
+        if (handle_id && (state.mutexes.contains(handle_id) || state.protected_by.contains(handle_id)))
+            fail(span,"native thread handle output cannot replace a mutex-associated scalar");
         if (handle_id) access(state,handle_address,handle_type,true,span);
         Value output_address;Type output_type;Id output_id{};
         if (p.thread_output_parameter) {
@@ -2217,6 +2423,8 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
                 output_id=complete_stack(output_address);
                 if (output_id==context_id || output_id==handle_id)
                     fail(span,"thread output storage must be distinct from child context and handle storage");
+                if (state.mutexes.contains(output_id) || state.protected_by.contains(output_id))
+                    fail(span,"native thread output cannot replace a mutex-associated scalar");
                 access(state,output_address,output_type,true,span);
             }
         }
@@ -2278,6 +2486,10 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
         child_state.child_context=context_id;
         child_state.child_entry=entry->id;
         child_state.child_graph_roots=graph_roots;child_state.child_graph_regions=graph_regions;
+        child_state.child_shared_mutex_regions=shared_mutex_regions;
+        // A newly started thread has its own permission set. It cannot
+        // inherit a lock held by the creating thread.
+        child_state.held_mutexes.clear();child_state.pending_mutex_acquires.clear();
         child_state.infer_requirements=false;
         auto children=call(*entry,std::move(child_state),{context},caller_frame,span);
         if (children.empty()) fail(span,"child has no established returning path");
@@ -2285,12 +2497,15 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
             if (child.terminated || (entry->return_type.pointer_depth && child.result.address.kind!=AddressKind::Null) ||
                 (!entry->return_type.pointer_depth && !scalar(entry->return_type) && builtin(entry->return_type)!=K::kw_void))
                 fail(span,"initial thread proof requires a normally returning callback with supported result");
+            validate_mutex_exit(child.state,span);
             auto parent=state;
             parent.next_id=child.state.next_id;
+            parent.lock_order.insert(child.state.lock_order.begin(),child.state.lock_order.end());
             auto effect=std::make_shared<State::ChildEffect>();
             effect->handle_symbol=handle.symbol;effect->handle_region=handle_region;effect->context=context_id;effect->family=p.family;effect->spawn_span=span;
             effect->reads=child.state.child_reads;effect->writes=child.state.child_writes;
             effect->atomic_reads=child.state.child_atomic_reads;effect->atomic_writes=child.state.child_atomic_writes;
+            effect->shared_mutex_regions=shared_mutex_regions;
             if (context_id) {
                 effect->after=child.state.regions.at(context_id);
                 // No pointer-valued or aggregate escape from the child. New
@@ -2316,7 +2531,8 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
                             fail(span,"child heap context contains unsupported escaping provenance");
                         const auto found=parent.regions.find(value.address.region);
                         const bool literal=found!=parent.regions.end() && found->second.kind==RegionKind::Literal && found->second.read_only;
-                        if (!graph_regions.contains(value.address.region) && !literal)
+                        if (!graph_regions.contains(value.address.region) &&
+                            !shared_mutex_regions.contains(value.address.region) && !literal)
                             fail(span,"child heap context contains unsupported escaping provenance");
                     }
                     value.range=child.state.interval(value);value.symbol=0;value.condition.reset();value.numeric_origin.reset();

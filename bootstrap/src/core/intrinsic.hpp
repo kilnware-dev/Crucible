@@ -59,7 +59,9 @@ enum class Intrinsic {
     AbstractRequireWritableTerminatedElements,
     AbstractObserveTerminatedMutation,
     AbstractWaitAddress,
-    AbstractNotifyAddress
+    AbstractNotifyAddress,
+    AssociateMutex,
+    AcquirePermission
 };
 
 inline constexpr std::string_view intrinsic_binding = "\"intrinsic\"";
@@ -121,6 +123,8 @@ inline constexpr Intrinsic find_intrinsic(std::string_view name) {
     if (name == "abstract_observe_terminated_mutation") return Intrinsic::AbstractObserveTerminatedMutation;
     if (name == "abstract_wait_address") return Intrinsic::AbstractWaitAddress;
     if (name == "abstract_notify_address") return Intrinsic::AbstractNotifyAddress;
+    if (name == "associate_mutex") return Intrinsic::AssociateMutex;
+    if (name == "acquire_permission") return Intrinsic::AcquirePermission;
     return Intrinsic::None;
 }
 
@@ -135,6 +139,9 @@ inline constexpr bool abstract_thread_intrinsic(Intrinsic operation) {
 }
 inline constexpr bool abstract_address_intrinsic(Intrinsic operation) {
     return operation == Intrinsic::AbstractWaitAddress || operation == Intrinsic::AbstractNotifyAddress;
+}
+inline constexpr bool checked_proof_intrinsic(Intrinsic operation) {
+    return operation == Intrinsic::AssociateMutex || operation == Intrinsic::AcquirePermission;
 }
 inline constexpr bool abstract_proof_intrinsic(Intrinsic operation) {
     return operation == Intrinsic::AbstractReadBytes || operation == Intrinsic::AbstractObserveOutput ||

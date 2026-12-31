@@ -285,6 +285,16 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
             if (core::source_location_intrinsic(operation)) {
                 valid = parameters.empty() && !declaration.c_variadic &&
                     result == (core::source_location_text(operation) ? builtin_type(K::kw_char,1) : builtin_type(K::kw_usize));
+            } else if (core::checked_proof_intrinsic(operation)) {
+                const bool associate=operation==I::AssociateMutex;
+                valid = result==builtin_type(K::kw_void) && !declaration.c_variadic && declaration.failure_types.empty() &&
+                    parameters.size()==(associate?3:2) && parameters[0].type.pointer_depth==1 &&
+                    !parameters[0].type.reference_access && parameters[0].type.mutable_pointee() &&
+                    builtin_kind(parameters[0].type)==K::kw_u32;
+                if (valid && associate) valid = parameters[1].type.pointer_depth==1 && !parameters[1].type.reference_access &&
+                    parameters[1].type.mutable_pointee() && builtin_kind(parameters[1].type)==K::kw_void &&
+                    parameters[2].type==builtin_type(K::kw_usize);
+                if (valid && !associate) valid=parameters[1].type==builtin_type(K::kw_u32);
             } else if (core::abstract_address_intrinsic(operation)) {
                 const bool wait=operation==I::AbstractWaitAddress;
                 valid = result==builtin_type(K::kw_void) && !declaration.c_variadic && declaration.failure_types.empty() &&
