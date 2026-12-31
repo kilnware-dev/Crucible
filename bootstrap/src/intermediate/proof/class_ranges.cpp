@@ -124,11 +124,11 @@ std::optional<Value> Engine::uniform_class_probe(const Function* method,Type typ
         probe=std::move(outcomes.front().state);
     }
     if (!probe.pending_relinquish.empty() || probe.has_children() || probe.child_first_id ||
-        !probe.abstract_fields.empty() || !probe.global_slots.empty()) return {};
+        !probe.abstract_fields.empty() || !probe.global_slots.empty() || probe.native_unknown_global_observer) return {};
     for (const auto& [region_id,region]:probe.regions) {
         if (region.kind==RegionKind::Resource || region.kind==RegionKind::External ||
             region.kind==RegionKind::Parameter || region.kind==RegionKind::Global ||
-            region.declared_bytes || region.has_objects()) return {};
+            region.declared_bytes || region.has_objects() || region.native_global_publication_blocked) return {};
         if (region.kind==RegionKind::Stack && region.alive==Liveness::Live && region_id!=id && region.parent!=id)
             return {};
     }
@@ -192,7 +192,8 @@ bool Engine::input_class_destructor_probe(const Function* method,Type type,Sourc
         const auto& path=outcome.state;
         if (outcome.terminated || path.has_children() || path.child_first_id ||
             !path.pending_relinquish.empty() || !path.global_slots.empty() || !path.abstract_fields.empty() ||
-            !path.native_scalar_resources.empty() || !path.borrowed_native_regions.empty())
+            !path.native_scalar_resources.empty() || !path.borrowed_native_regions.empty() ||
+            path.native_unknown_global_observer)
             return false;
         const auto receiver_member=[&](Id id) {
             for (usize depth=0;id && depth<64;++depth) {
@@ -202,7 +203,8 @@ bool Engine::input_class_destructor_probe(const Function* method,Type type,Sourc
             return false;
         };
         for (const auto& [id,region]:path.regions) {
-            if (region.kind==RegionKind::Global || region.kind==RegionKind::External) return false;
+            if (region.kind==RegionKind::Global || region.kind==RegionKind::External ||
+                region.native_global_publication_blocked) return false;
             if (region.kind==RegionKind::Resource && region.alive==Liveness::Live) return false;
             if (region.kind==RegionKind::Parameter && !receiver_member(id)) {
                 if (region.alive==Liveness::Dead) {

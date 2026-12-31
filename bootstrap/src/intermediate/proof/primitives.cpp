@@ -225,7 +225,10 @@ void Engine::expose_native_arguments(State& state,const std::vector<Value>& args
     };
     for (const auto& arg:args) expose_value(arg);
     if (!source_global_publication && (unknown_address || callback || !ambiguous.empty())) {
-        state.native_unknown_global_observer |= callback || (block_publication_only && (unknown_address || !ambiguous.empty()));
+        // Unresolved native address/callable observations can persist
+        // beyond the immediate call; new global identities must not inherit
+        // a publication-only proof after such an observer.
+        state.native_unknown_global_observer |= callback || unknown_address || !ambiguous.empty();
         std::set<Id> roots;
         for (const auto& [slot,id]:state.global_slots)
             if (internal_source_global(state,id)) roots.insert(id);

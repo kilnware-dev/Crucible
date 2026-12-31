@@ -4442,6 +4442,17 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                 if (within_math(next,integer_domain(kind,width))) {progresses=true;break;}
             }
             if (!progresses) return false;
+            // A scalar loop summary discards speculative body facts. Never
+            // discard the monotone loss of publication provenance caused by
+            // a body pointer-to-integer conversion or native observer.
+            if (induction.native_unknown_global_observer!=exiting.native_unknown_global_observer) return false;
+            for (const auto& [id,original]:state.regions) {
+                const auto backedge=induction.regions.find(id), normal=exiting.regions.find(id);
+                if (backedge==induction.regions.end() || normal==exiting.regions.end() ||
+                    backedge->second.native_global_publication!=normal->second.native_global_publication ||
+                    backedge->second.native_global_publication_blocked!=normal->second.native_global_publication_blocked)
+                    return false;
+            }
             exiting.infer_requirements=state.infer_requirements;
             exiting.loop_read_bounds=state.loop_read_bounds;
             // The quantified read obligation is part of the function's

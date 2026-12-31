@@ -876,6 +876,12 @@ Value Engine::binary(State& state, const I& ins, const Value& a, const Value& b)
 
 Value Engine::convert(State& state, const I& ins, const Value& source) {
     const auto target_kind=builtin(ins.type),source_kind=builtin(source.type);
+    // All pointer-to-integral bit representations, including truncated
+    // fragments, lose address identity. A bool truth result is not address
+    // bits. Revoke the additional witness before any numeric conversion.
+    if (source.type.pointer_depth && !ins.type.pointer_depth && target_kind!=K::kw_bool &&
+        integer_width(target_kind,program.target_layout.pointer_size))
+        expose_native_arguments(state,{source},0,true);
     const auto remember_integer_conversion=[&](Value converted) {
         auto result=state.remember(std::move(converted));
         const auto pointer_size=program.target_layout.pointer_size;
@@ -988,11 +994,6 @@ Value Engine::convert(State& state, const I& ins, const Value& source) {
             }
         }
     } else if (source.type.pointer_depth && target_kind==K::kw_usize) {
-        // The resulting integer intentionally loses its address identity.
-        // Before that happens, revoke publication-only provenance reachable
-        // through the original pointer. Later scalar operations/native ABIs
-        // can no longer accidentally preserve that stronger capability.
-        expose_native_arguments(state,{source},0,true);
         const auto width=program.target_layout.pointer_size*8;
         const auto representation=kind(state,source.address);
         if (representation==AddressKind::Null || representation==AddressKind::Sentinel)
