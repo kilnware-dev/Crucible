@@ -100,8 +100,9 @@ nested_owner='''include <clib>;
 import <clib>;
 class stateless_policy {}
 class policy {
-    i32 code = 7;
+    i32 code;
     stateless_policy empty;
+    fn policy() : this.code = 7 {}
 }
 class owner {
     mut i32* ptr;
@@ -136,7 +137,6 @@ fn main(i32 argc, char** argv) -> i32 {
 stale_nested=nested_owner.replace('case owner value: yield $value;',
     'case owner value: i32* stale=&value.metadata.code; owner forwarded=$value; discard *stale; yield $forwarded;')
 custom_nested=nested_owner.replace('    stateless_policy empty;', '''    stateless_policy empty;
-    fn policy() {}
     fn policy(policy$ source) { this.code = source.code + 1; abandon $source; }''')
 
 stale_same_address='''include <clib>;

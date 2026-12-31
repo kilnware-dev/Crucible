@@ -187,15 +187,18 @@ core::Result<LValue> ast_lowerer::relocate_location(FunctionBuild& build, fronte
                         const auto generated=[&](auto&& self,Type type,usize depth)->core::Result<bool> {
                             if (++nodes>64 || depth>16 || type.reference_access) return false;
                             if (trivial(type)) return true;
-                            auto complete=complete_class(type,operand.span);
-                            if (!complete) return std::unexpected(complete.error());
+                            // This is an optional proof classification, not a
+                            // source-level request to make a hidden field type
+                            // visible. The enclosing completed layout already
+                            // validated its by-value fields. If the class does
+                            // not have a known layout, leave the event unsupported.
                             const auto* cls=program.find(type.class_type);
                             if (!cls || !cls->layout_complete || cls->incomplete || cls->untagged_union || cls->result_type ||
                                 cls->array_element.class_type || cls->function_signature || !cls->virtual_slots.empty() ||
                                 cls->builtin_type!=frontend::Token::Kind::none) return false;
                             const auto fields=cls->fields; // move resolution can instantiate additional classes
                             auto selected=move_constructor(type,operand.span);
-                            if (!selected) return std::unexpected(selected.error());
+                            if (!selected) return false;
                             if (*selected && !function(*selected).defaulted) return false;
                             for (const auto& field:fields) {
                                 auto supported=self(self,field.type,depth+1);
