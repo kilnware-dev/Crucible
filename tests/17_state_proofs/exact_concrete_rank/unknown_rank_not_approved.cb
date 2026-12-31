@@ -1,0 +1,9 @@
+fn main(i32 argc, char** argv)->i32 {
+    if(argc<0 || argc>=128) { return 0; }
+    mut usize index=0;
+    while(index<128) {
+        if(index==70) { index=(usize)argc; }
+        else { index=index+1; }
+    }
+    return 0;
+}

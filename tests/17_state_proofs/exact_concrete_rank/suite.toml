@@ -1,0 +1,25 @@
+# Exact finite concrete traversal only; all ordinary body effects checked.
+
+[distinct_initializer_values]
+source = "distinct_initializer_values.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[late_distinct_entry_invalid]
+source = "late_distinct_entry_invalid.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "nonnull" }
+
+[nondecreasing_rank_not_approved]
+source = "nondecreasing_rank_not_approved.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "rank is no longer exact and strictly decreasing" }
+
+[unknown_rank_not_approved]
+source = "unknown_rank_not_approved.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "rank is no longer exact and strictly decreasing" }

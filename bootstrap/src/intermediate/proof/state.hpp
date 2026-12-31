@@ -503,6 +503,10 @@ struct Frame {
     std::vector<SourceSpan> abstract_branch_origins;
     std::map<usize, Value> values;
     std::map<usize, usize> visits;
+    // Path-local witness for an exact finite concrete traversal only.
+    // nullopt permanently disables the fallback on this path/header.
+    std::map<usize,std::optional<i64>> exact_loop_rank;
+
     std::map<usize,std::shared_ptr<const PreservationSnapshot>> harness_snapshots;
 };
 
