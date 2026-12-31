@@ -920,10 +920,6 @@ std::vector<Outcome> Engine::apply_byte_replay(const Function& fn,const ByteRepl
     struct Resume { State state;Frame frame;usize block{},action{};bool resumed_call{}; };
     std::vector<std::variant<Resume,Outcome>> pending;
     std::vector<Outcome> completed;
-    const auto* state_trace_filter=std::getenv("CRUCIBLE_PROOF_STATE_TRACE");
-    const auto state_trace_name=identifiers.find(fn.name);
-    const bool state_trace=state_trace_filter && *state_trace_filter &&
-        (std::string_view(state_trace_filter)=="1" || state_trace_name.find(state_trace_filter)!=std::string_view::npos);
     pending.emplace_back(Resume{std::move(state),std::move(frame)});
     ++byte_replay_uses;
     while (!pending.empty()) {
@@ -5706,6 +5702,10 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
     };
     std::vector<std::variant<Resume,Outcome>> pending;
     std::vector<Outcome> completed;
+    const auto* state_trace_filter=std::getenv("CRUCIBLE_PROOF_STATE_TRACE");
+    const auto state_trace_name=identifiers.find(fn.name);
+    const bool state_trace=state_trace_filter && *state_trace_filter &&
+        (std::string_view(state_trace_filter)=="1" || state_trace_name.find(state_trace_filter)!=std::string_view::npos);
     const LifetimeEventIndex lifetime_ends(fn.lifetime_ends);
     const LifetimeEventIndex lifetime_transitions(fn.lifetime_transitions);
     // Exact bounded traversal is needed when individual concrete values
