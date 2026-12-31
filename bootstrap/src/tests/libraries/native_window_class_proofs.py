@@ -140,7 +140,14 @@ fn main(i32 argc, char** argv) -> i32 {
     return 0;
 }
 '''
+seed_before_name = ('{ win32::MSG message; discard win32::PeekMessageW(&message, nullptr, (win32::UINT)0, (win32::UINT)0, 0); } ')
+queue_then_dpi_name = base.replace('win32::HINSTANCE instance =', seed_before_name + 'win32::HINSTANCE instance =').replace('wchar[2] name;', 'win32::desktop_dpi_context prior = win32::SetThreadDpiAwarenessContext((win32::desktop_dpi_context)(ptrdiff)-4); if (prior == nullptr) { return 0; } wchar[2] name;').replace('name[1] = (wchar)0;','').replace('description.hInstance = instance;', 'description.hInstance = instance; description.hCursor = win32::LoadCursorW(nullptr, (wchar*)(usize)32512);').replace('BODY',release)
 cases = [
+    ('isolated-queue-dpi-arrow-preserve-compact-name', queue_then_dpi_name, None),
+    ('unmodeled-msg-output-does-not-preserve-compact-name', base.replace('fn main(', '''extern "C" abstract fn retain_output(mut win32::MSG* output) { retain_output(output); }
+fn main(''').replace('win32::HINSTANCE instance =', '{ win32::MSG message; retain_output(&message); } win32::HINSTANCE instance =').replace('name[1] = (wchar)0;','').replace('BODY',release), 'proved reachable zero'),
+    ('queue-seed-rejects-prior-unknown-output-observer', queue_seed.replace('fn main(', '''extern "C" abstract fn retain_output(mut win32::MSG* output) { retain_output(output); }
+fn main(''').replace('win32::MSG message;', '{ win32::MSG prior; retain_output(&prior); } win32::MSG message;'), 'native queue seed requires'),
     ('dpi-context-restores-observed-token', dpi_query, None),
     ('dpi-context-rejects-forged-token', dpi_query.replace('SetThreadDpiAwarenessContext(prior)', 'SetThreadDpiAwarenessContext((win32::desktop_dpi_context)(ptrdiff)-6)'), 'actual observed nonnull previous context token'),
     ('dpi-context-rejects-caller-storage', dpi_query.replace('discard win32::SetThreadDpiAwarenessContext(prior);', 'i32 local; discard win32::SetThreadDpiAwarenessContext((win32::desktop_dpi_context)&local);'), 'actual observed nonnull previous context token'),

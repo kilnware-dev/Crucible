@@ -6517,7 +6517,29 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     if (system_arrow) require_system_arrow_query(state,args,ins.span);
                     const bool dpi_context=frame.abstract_thread_dpi_context_checked && exact_thread_dpi_context(fn);
                     if (dpi_context) require_thread_dpi_context(state,args,ins.span);
-                    if (!spawn_model && !frame.abstract_module_isolated && !nonretaining_strlen && !nonretaining_utf8 && !nonretaining_aligned_crt && !nonretaining_fill && !system_arrow && !dpi_context) expose_native_arguments(state,args);
+                    // The isolated queue seed is an explicit scoped native
+                    // output contract. Recheck its exact preflight at the
+                    // actual self observation; nothing about a preceding
+                    // claim alone can excuse newly escaped callbacks or
+                    // storage. The matching post claim forgets all native
+                    // MSG output values. Foreign hooks must obey the
+                    // scoped output contract, not retain this stack slot.
+                    const bool isolated_queue_seed=frame.abstract_isolated_queue_seed_checked;
+                    if (isolated_queue_seed) {
+                        if (args.size()!=5 || !args[0].symbol || frame.abstract_native_arguments.size()!=5 ||
+                            args[0].symbol!=frame.abstract_native_arguments[0].symbol || args[0].type!=frame.abstract_native_arguments[0].type ||
+                            args[0].address.kind!=AddressKind::Region || args[0].address.sum_member || args[0].address.offset_symbol ||
+                            !args[0].address.offset.exact() || args[0].address.offset.low!=0 ||
+                            args[0].address.region!=frame.abstract_native_arguments[0].address.region)
+                            fail(ins.span,"isolated queue seed requires its exact original stack MSG at native observation");
+                        frame.abstract_isolated_queue_seed_checked=false;
+                        auto outcomes=native_window_class_operation(std::move(state),frame,fn,
+                            core::Intrinsic::AbstractRequireIsolatedWindowQueueSeed,std::vector<Value>{args[0]},ins.span);
+                        if (outcomes.size()!=1 || outcomes.front().terminated || !frame.abstract_isolated_queue_seed_checked)
+                            fail(ins.span,"isolated queue seed did not preserve its checked scoped output preflight");
+                        state=std::move(outcomes.front().state);
+                    }
+                    if (!spawn_model && !frame.abstract_module_isolated && !nonretaining_strlen && !nonretaining_utf8 && !nonretaining_aligned_crt && !nonretaining_fill && !system_arrow && !dpi_context && !isolated_queue_seed) expose_native_arguments(state,args);
                     Value observed;
                     observed.type=fn.return_type;
                     observed.range=numeric_type_range(fn.return_type);

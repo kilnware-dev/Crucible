@@ -82,6 +82,10 @@ namespace win32 {
     // any callback is registered or mutable Cinnabar storage can be reached
     // by native code. PeekMessageW may run foreign hooks: only this isolated
     // queue seed is modeled, and its MSG representation is not read back.
+    // Trusted foreign hooks must treat this MSG as scoped output: they
+    // must not retain its stack address or access other Cinnabar storage.
+    // This is a provider effect claim, not a guarantee that Windows never
+    // dispatches hooks during PeekMessageW.
     export extern "system" abstract fn PeekMessageW(mut MSG* message, HWND window, UINT minimum, UINT maximum, u32 remove) -> BOOL {
         __abstract_require_isolated_window_queue_seed(message);
         BOOL status = PeekMessageW(message, window, minimum, maximum, remove);

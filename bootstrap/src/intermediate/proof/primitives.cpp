@@ -1048,7 +1048,7 @@ std::vector<Outcome> Engine::native_window_class_operation(State state,Frame& fr
         const auto scalar_abi=[&](Type type,K kind) {
             return !type.pointer_depth && !type.reference_access && builtin(type)==kind;
         };
-        if (native.parameters.size()!=5 || !scalar_abi(native.return_type,K::kw_i32) ||
+        if (native.dynamic_import || native.parameters.size()!=5 || !scalar_abi(native.return_type,K::kw_i32) ||
             native.parameters[0].type.pointer_depth!=1 || !native.parameters[0].type.mutable_pointee() ||
             native.parameters[0].type.reference_access || native.parameters[1].type.pointer_depth!=1 ||
             native.parameters[1].type.mutable_pointee() || native.parameters[1].type.reference_access ||
@@ -1075,7 +1075,7 @@ std::vector<Outcome> Engine::native_window_class_operation(State state,Frame& fr
             // storage has escaped and no other thread/resource can do so.
             // Private source-owned initialized globals remain internal; they
             // are not assumed that way solely from a missing window handle.
-            if (frame.abstract_observation || frame.abstract_isolated_queue_seed_checked || state.native_unknown_global_observer ||
+            if (frame.abstract_observation || frame.abstract_isolated_queue_seed_checked || state.native_unknown_global_observer || state.compact_array_unknown_observer ||
                 !state.mutexes.empty() || !state.held_mutexes.empty() || !state.pending_mutex_acquires.empty() ||
                 !state.pending_relinquish.empty() || !state.global_cleanup.empty() || !state.abstract_fields.empty() ||
                 !state.abstract_distinct.empty() || !state.borrowed_native_regions.empty() ||
