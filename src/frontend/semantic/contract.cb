@@ -45,16 +45,24 @@ namespace frontend {
         fn proof_exclusion(usize identity, i128 value) : this.identity = identity, this.value = value {}
     }
 
+    class proof_machine {
+        std::vector<proof_interval> ranges;
+        std::vector<proof_exclusion> excluded;
+        fn proof_machine() {}
+    }
+
     class contract_instance {
         semantic_function_id function;
         std::vector<proof_atom> arguments;
         std::vector<proof_atom> bindings;
-        std::vector<proof_interval> ranges;
-        std::vector<proof_exclusion> excluded;
+        proof_machine machine;
+        proof_atom result;
         usize first_binding;
         usize step;
+        usize observation;
         bool observed;
         bool returned;
+        bool caller;
 
         fn contract_instance(semantic_function_id function) : this.function = function {}
     }
@@ -111,24 +119,33 @@ namespace frontend {
         return graph.steps.size();
     }
 
-    fn clone_contract(contract_instance& source) -> contract_instance | std::allocation_failure | std::overflow {
-        contract_instance copy(source.function);
-        copy.first_binding = source.first_binding;
-        copy.step = source.step;
-        copy.observed = source.observed;
-        copy.returned = source.returned;
-        for (usize index = 0; index < source.arguments.size(); ++index) {
-            @copy.arguments.push_back(source.arguments.data()[index]) ?? void;
-        }
-        for (usize index = 0; index < source.bindings.size(); ++index) {
-            @copy.bindings.push_back(source.bindings.data()[index]) ?? void;
-        }
+    fn copy_machine(mut proof_machine& copy, proof_machine& source) -> void | std::allocation_failure | std::overflow {
+        @copy.ranges.clear();
+        @copy.excluded.clear();
         for (usize index = 0; index < source.ranges.size(); ++index) {
             @copy.ranges.push_back(source.ranges.data()[index]) ?? void;
         }
         for (usize index = 0; index < source.excluded.size(); ++index) {
             @copy.excluded.push_back(source.excluded.data()[index]) ?? void;
         }
+    }
+
+    fn clone_contract(contract_instance& source) -> contract_instance | std::allocation_failure | std::overflow {
+        contract_instance copy(source.function);
+        copy.first_binding = source.first_binding;
+        copy.step = source.step;
+        copy.caller = source.caller;
+        copy.observed = source.observed;
+        copy.observation = source.observation;
+        copy.returned = source.returned;
+        copy.result = source.result;
+        for (usize index = 0; index < source.arguments.size(); ++index) {
+            @copy.arguments.push_back(source.arguments.data()[index]) ?? void;
+        }
+        for (usize index = 0; index < source.bindings.size(); ++index) {
+            @copy.bindings.push_back(source.bindings.data()[index]) ?? void;
+        }
+        copy_machine(@copy.machine, source.machine) ?? void;
         return $copy;
     }
 
@@ -150,8 +167,8 @@ namespace frontend {
     }
 
     fn excluded_value(contract_instance& instance, usize identity, i128 value) -> bool {
-        for (usize index = 0; index < instance.excluded.size(); ++index) {
-            proof_exclusion& exclusion = instance.excluded.data()[index];
+        for (usize index = 0; index < instance.machine.excluded.size(); ++index) {
+            proof_exclusion& exclusion = instance.machine.excluded.data()[index];
             if (exclusion.identity == identity && exclusion.value == value) { return true; }
         }
         return false;
@@ -163,8 +180,8 @@ namespace frontend {
         // Unrelated symbolic operands have no interval refinement. Both
         // alternatives remain feasible; never discard an unproved path.
         if (!condition.predicate || condition.identity == 0) { return true; }
-        if (condition.identity > instance.ranges.size()) { return true; }
-        mut proof_interval& range = @instance.ranges.data()[condition.identity - 1];
+        if (condition.identity > instance.machine.ranges.size()) { return true; }
+        mut proof_interval& range = @instance.machine.ranges.data()[condition.identity - 1];
         token_kind operation = condition.operation;
         if (!truth) { operation = negate_comparison(operation); }
         i128 value = condition.value;
@@ -177,7 +194,7 @@ namespace frontend {
             if (value == range.low) { range.low = value + 1; }
             else if (value == range.high) { range.high = value - 1; }
             else if (value > range.low && value < range.high) {
-                @instance.excluded.push_back(proof_exclusion(condition.identity, value)) ?? void;
+                @instance.machine.excluded.push_back(proof_exclusion(condition.identity, value)) ?? void;
             }
         } else if (operation == token_kind::punc_lchevron || operation == token_kind::punc_lchevron_equal) {
             i128 highest = value;
@@ -222,6 +239,7 @@ namespace frontend {
             return value;
         }
         if (kind == syntax_kind::call) {
+            if (instance.caller) { return checker.omit(unsupported_semantics_kind::abstract_contract, node); }
             if (checker.info(node).callee != instance.function || instance.observed) {
                 return checker.fail(semantic_error_kind::invalid_contract, node);
             }
@@ -235,7 +253,9 @@ namespace frontend {
             }
             if (argument.valid() || instance.observed) { return checker.fail(semantic_error_kind::invalid_contract, node); }
             instance.observed = true;
-            return proof_atom(1, true);
+            @instance.machine.ranges.push_back(proof_interval()) ?? void;
+            instance.observation = instance.machine.ranges.size();
+            return proof_atom(instance.observation, true);
         }
         if (kind == syntax_kind::prefix && checker.op(node) == token_kind::punc_exclamation) {
             proof_atom value = evaluate_contract(@checker, @instance, checker.child(node, 0), depth + 1) ?? proof_atom;
@@ -296,9 +316,10 @@ namespace frontend {
             syntax_node_id expression = checker.child(node, 0);
             if (expression.valid()) {
                 proof_atom value = evaluate_contract(@checker, @instance, expression, depth + 1) ?? proof_atom;
-                if (value.exact || value.identity != 1) {
+                if (value.exact || value.predicate || value.identity != instance.observation) {
                     return checker.fail(semantic_error_kind::invalid_contract, expression);
                 }
+                instance.result = value;
             }
             if (!instance.observed) { return checker.fail(semantic_error_kind::invalid_contract, node); }
             instance.returned = true;
@@ -313,30 +334,17 @@ namespace frontend {
         }
     }
 
-    fn verify_contract_call(mut semantic_checker& checker, mut contract_graph& graph, syntax_node_id call) -> check_status {
-        semantic_function_id target = checker.info(call).callee;
+    using contract_outcomes = std::vector<contract_instance> | semantic_error | unsupported_semantics | std::allocation_failure | std::overflow;
+
+    fn instantiate_contract(mut semantic_checker& checker, mut contract_graph& graph, semantic_function_id target,
+        syntax_node_id call, proof_machine& machine, std::vector<proof_atom>& arguments) -> contract_outcomes {
         function_semantics& function = checker.program->function_data()[target.value() - 1];
-        // The native ABI slice is deliberately explicit. Pointer and memory
-        // contracts remain checked by the bootstrap until their proof port.
-        if (function.scope.valid() || function.exported ||
-            (function.result != semantic_type::signed_32 && function.result != semantic_type::void_value)) {
-            return checker.omit(unsupported_semantics_kind::abstract_contract, call);
-        }
         contract_instance instance(target);
         instance.first_binding = function.first_binding;
         @instance.bindings.resize(function.binding_count) ?? void;
-        @instance.ranges.resize(function.parameter_count + 1) ?? void;
-        syntax_node_id argument = checker.child(call, 1);
-        for (usize index = 0; index < function.parameter_count; ++index) {
-            if (checker.program->parameter_data()[function.first_parameter + index].type != semantic_type::signed_32) {
-                return checker.omit(unsupported_semantics_kind::abstract_contract, call);
-            }
-            proof_atom value(index + 2, true);
-            if (checker.info(argument).role == semantic_role::folded) {
-                value = proof_atom(checker.info(argument).constant);
-            }
-            @instance.arguments.push_back(value) ?? void;
-            argument = checker.next(argument);
+        copy_machine(@instance.machine, machine) ?? void;
+        for (usize index = 0; index < arguments.size(); ++index) {
+            @instance.arguments.push_back(arguments.data()[index]) ?? void;
         }
         for (usize index = 0; index < function.binding_count; ++index) {
             binding_semantics& binding = checker.program->binding_data()[function.first_binding + index];
@@ -353,7 +361,7 @@ namespace frontend {
         std::vector<contract_instance> pending;
         @pending.push_back($instance) ?? void;
         usize explored = 0;
-        usize completed = 0;
+        std::vector<contract_instance> completed;
         while (!pending.empty()) {
             contract_instance path = clone_contract(pending.data()[pending.size() - 1]) ?? contract_instance;
             @pending.pop_back();
@@ -382,15 +390,160 @@ namespace frontend {
                 if (!path.observed || (!path.returned && function.result != semantic_type::void_value)) {
                     return checker.fail(semantic_error_kind::invalid_contract, call);
                 }
-                ++completed;
+                @completed.push_back(clone_contract(path) ?? contract_instance) ?? void;
             }
         }
-        if (completed == 0) { return checker.fail(semantic_error_kind::invalid_contract, call); }
+        if (completed.empty()) { return checker.fail(semantic_error_kind::invalid_contract, call); }
+        return $completed;
+    }
+
+    fn verify_contract_call(mut semantic_checker& checker, mut contract_graph& graph, syntax_node_id call) -> check_status {
+        semantic_function_id target = checker.info(call).callee;
+        function_semantics& function = checker.program->function_data()[target.value() - 1];
+        proof_machine machine;
+        std::vector<proof_atom> arguments;
+        syntax_node_id argument = checker.child(call, 1);
+        for (usize index = 0; index < function.parameter_count; ++index) {
+            proof_atom value;
+            if (checker.info(argument).role == semantic_role::folded) {
+                value = proof_atom(checker.info(argument).constant);
+            } else {
+                @machine.ranges.push_back(proof_interval()) ?? void;
+                value = proof_atom(machine.ranges.size(), true);
+            }
+            @arguments.push_back(value) ?? void;
+            argument = checker.next(argument);
+        }
+        discard instantiate_contract(@checker, @graph, target, call, machine, arguments) ?? std::vector<contract_instance>;
+    }
+
+    fn bind_caller_result(mut semantic_checker& checker, mut contract_instance& path, syntax_node_id statement,
+        proof_atom value) -> check_status {
+        syntax_kind kind = checker.node(statement).kind;
+        if (kind == syntax_kind::variable) {
+            usize binding = checker.info(statement).binding.value();
+            if (binding <= path.first_binding || binding - path.first_binding > path.bindings.size()) {
+                return checker.omit(unsupported_semantics_kind::abstract_contract, statement);
+            }
+            @path.bindings.data()[binding - path.first_binding - 1] = value;
+        } else if (kind == syntax_kind::return_statement) {
+            path.result = value;
+            path.returned = true;
+        }
+    }
+
+    fn apply_model_at_call(mut semantic_checker& checker, mut std::vector<contract_graph>& graphs,
+        mut std::vector<contract_instance>& pending, mut contract_instance& path, syntax_node_id statement,
+        syntax_node_id call, usize next) -> check_status {
+        semantic_function_id target = checker.info(call).callee;
+        if (!target.valid() || !checker.program->function_data()[target.value() - 1].abstract_contract) {
+            return checker.omit(unsupported_semantics_kind::abstract_contract, call);
+        }
+        std::vector<proof_atom> arguments;
+        syntax_node_id argument = checker.child(call, 1);
+        while (argument.valid()) {
+            proof_atom value = evaluate_contract(@checker, @path, argument, 0) ?? proof_atom;
+            @arguments.push_back(value) ?? void;
+            argument = checker.next(argument);
+        }
+        mut contract_graph& graph = @graphs.data()[target.value() - 1];
+        std::vector<contract_instance> outcomes = instantiate_contract(@checker, @graph, target, call,
+            path.machine, arguments) ?? std::vector<contract_instance>;
+        for (usize index = 0; index < outcomes.size(); ++index) {
+            contract_instance continuation = clone_contract(path) ?? contract_instance;
+            contract_instance& outcome = outcomes.data()[index];
+            copy_machine(@continuation.machine, outcome.machine) ?? void;
+            bind_caller_result(@checker, @continuation, statement, outcome.result) ?? void;
+            continuation.step = next;
+            @pending.push_back($continuation) ?? void;
+        }
+    }
+
+    fn verify_main_contracts(mut semantic_checker& checker, mut std::vector<contract_graph>& graphs) -> check_status {
+        semantic_function_id target = checker.program->entry();
+        function_semantics& function = checker.program->function_data()[target.value() - 1];
+        // The closed caller slice has no unmodelled internal calls. Broader
+        // scalar programs retain the conservative per-call proof fallback.
+        for (usize index = 0; index < checker.program->function_count(); ++index) {
+            if (index + 1 != target.value() && !checker.program->function_data()[index].abstract_contract) {
+                return checker.omit(unsupported_semantics_kind::abstract_contract, function.declaration);
+            }
+        }
+        contract_graph caller_graph;
+        caller_graph.entry = compile_contract(checker, @caller_graph, function.body, 0, 0) ?? usize;
+        contract_instance initial(target);
+        initial.caller = true;
+        initial.first_binding = function.first_binding;
+        initial.step = caller_graph.entry;
+        @initial.bindings.resize(function.binding_count) ?? void;
+        for (usize index = 0; index < function.binding_count; ++index) {
+            binding_semantics& binding = checker.program->binding_data()[function.first_binding + index];
+            if (binding.parameter != 0 && binding.type == semantic_type::signed_32) {
+                @initial.machine.ranges.push_back(proof_interval()) ?? void;
+                @initial.bindings.data()[index] = proof_atom(initial.machine.ranges.size(), true);
+            }
+        }
+        std::vector<contract_instance> pending;
+        @pending.push_back($initial) ?? void;
+        usize explored = 0;
+        while (!pending.empty()) {
+            contract_instance path = clone_contract(pending.data()[pending.size() - 1]) ?? contract_instance;
+            @pending.pop_back();
+            bool transferred = false;
+            while (path.step != 0 && !path.returned) {
+                ++explored;
+                if (explored > 65536) { return checker.omit(unsupported_semantics_kind::abstract_contract, function.declaration); }
+                contract_step& step = caller_graph.steps.data()[path.step - 1];
+                syntax_kind kind = checker.node(step.node).kind;
+                if (kind == syntax_kind::conditional_statement) {
+                    proof_atom condition = evaluate_contract(@checker, @path, checker.child(step.node, 0), 0) ?? proof_atom;
+                    if (condition.exact) {
+                        path.step = step.alternate;
+                        if (condition.value != 0) { path.step = step.next; }
+                    } else {
+                        queue_alternative(@pending, path, condition, step.alternate) ?? void;
+                        bool yes = assume_condition(@path, condition, true) ?? bool;
+                        if (!yes) { transferred = true; break; }
+                        path.step = step.next;
+                    }
+                    continue;
+                }
+                syntax_node_id expression;
+                if (kind == syntax_kind::variable) { expression = checker.child(step.node, 2); }
+                else if (kind == syntax_kind::return_statement || kind == syntax_kind::expression_statement
+                    || kind == syntax_kind::discard_statement) { expression = checker.child(step.node, 0); }
+                else if (kind == syntax_kind::empty_statement) { path.step = step.next; continue; }
+                else { return checker.omit(unsupported_semantics_kind::abstract_contract, step.node); }
+                if (!expression.valid()) { return checker.omit(unsupported_semantics_kind::abstract_contract, step.node); }
+                while (checker.node(expression).kind == syntax_kind::group) {
+                    expression = checker.child(expression, 0);
+                }
+                if (checker.node(expression).kind == syntax_kind::call) {
+                    apply_model_at_call(@checker, @graphs, @pending, @path, step.node, expression, step.next) ?? void;
+                    transferred = true;
+                    break;
+                }
+                proof_atom value = evaluate_contract(@checker, @path, expression, 0) ?? proof_atom;
+                bind_caller_result(@checker, @path, step.node, value) ?? void;
+                path.step = step.next;
+            }
+            if (!transferred && !path.returned) {
+                return checker.omit(unsupported_semantics_kind::abstract_contract, function.declaration);
+            }
+        }
     }
 
     export fn verify_contract_calls(mut semantic_checker& state) -> check_status {
         std::vector<contract_graph> graphs;
         @graphs.resize(state.program->function_count()) ?? void;
+        verify_main_contracts(@state, @graphs) ?? {
+            case void: return;
+            case unsupported_semantics failure: {
+                if (state.program->abstract_space_count() != 0) { return failure; }
+                yield;
+            }
+            default failure: return $failure;
+        };
         for (usize index = 1; index <= state.program->syntax().size(); ++index) {
             syntax_node_id node(index);
             if (state.node(node).kind != syntax_kind::call || !state.info(node).callee.valid()) { continue; }

@@ -492,6 +492,13 @@ fn correlated_abstract_outcomes() -> void ! assert_failure {
 }
 
 #[ "test" ]
+fn composed_caller_contracts() -> void ! assert_failure {
+    exec assert(accepted("extern \"C\" abstract fn f(i32 value) -> i32 { if (value < 0) { raise \"negative argument\"; } return f(value); } fn main(i32 argc, char** argv) -> i32 { if (argc < 0) { return 0; } return f(argc); }"));
+    exec assert(accepted("extern \"C\" abstract fn f(i32 value) -> i32 { if (value < 0) { raise \"negative argument\"; } return f(value); } extern \"C\" abstract fn g(i32 value) -> i32 { return g(value); } fn main(i32 argc, char** argv) -> i32 { i32 result = g(argc); if (result < 0) { return 0; } return f(result); }"));
+    exec assert(rejected("extern \"C\" abstract fn f(i32 value) -> i32 { if (value < 0) { raise \"negative argument\"; } return f(value); } extern \"C\" abstract fn g(i32 value) -> i32 { return g(value); } fn main(i32 argc, char** argv) -> i32 { i32 result = g(argc); return f(result); }", frontend::semantic_error_kind::invalid_contract_context));
+}
+
+#[ "test" ]
 fn abstract_memory_initializer_syntax() -> void ! assert_failure {
     std::string source = read_source("fixtures/abstract_memory.cb") ?? {
         case std::string value: yield $value;
