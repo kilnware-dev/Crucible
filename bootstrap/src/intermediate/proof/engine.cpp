@@ -6037,7 +6037,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     if (!next || !next->begin || next->count || next->address!=event.address ||
                         !same_object_type(next->type,region.object_type) || !region.parent ||
                         region.alive!=Liveness::Live || region.nullness!=Nullness::NonNull || region.read_only ||
-                        region.discarded_range || region.storage_ended || region.foreign_consumed || region.native_exposed ||
+                        region.discarded_range || region.storage_ended || region.foreign_consumed || region.native_exposed || region.native_global_publication_blocked ||
                         region.declared_bytes || region.has_objects() || state.pending_relinquish.contains(id) ||
                         (region.kind!=RegionKind::Stack && region.kind!=RegionKind::Global) || !generated_sum_payload_record(region.object_type))
                         fail(span,"built-in member replacement requires a destroyed ordinary record in its exact current writable slot");
