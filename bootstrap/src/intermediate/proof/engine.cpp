@@ -2296,7 +2296,14 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     }
                     continue;
                 }
-                if (visits>64) fail(fn.span,"loop did not converge within bounded exploration; an inductive invariant is required");
+                if (visits>64) {
+                    // Report the repeated control-flow edge, not the enclosing
+                    // function declaration. A function may contain many loops
+                    // with different invariants and side-effect requirements.
+                    const auto loop_span=candidate_header.terminator.span.file?
+                        candidate_header.terminator.span:fn.span;
+                    fail(loop_span,"loop did not converge within bounded exploration; an inductive invariant is required");
+                }
             }
         }
         const auto& block = fn.blocks.at(block_id.index());

@@ -135,12 +135,13 @@ namespace std {
         -> native_file_handle !
         invalid_path | not_found | permission_denied | interrupted | resource_exhausted | error | allocation_failure | overflow {
         if (!valid_native_utf8_path(path)) { raise invalid_path(path, "invalid UTF-8"); }
-        mut i32 flags = native_file_readonly;
-        if (readable && writable) { flags = native_file_readwrite; }
-        else if (writable) { flags = native_file_writeonly; }
-        if (create) { flags = flags | native_file_create; }
-        if (truncate) { flags = flags | native_file_truncate; }
-        flags = flags | native_file_close_on_exec;
+        // These independent booleans select bits, not separate native
+        // control-flow paths. Preserve the same three access modes while
+        // avoiding repeated proof of the identical open/error transition.
+        i32 access_flags = native_file_readonly + (i32)writable *
+            (native_file_writeonly + (i32)readable * (native_file_readwrite - native_file_writeonly));
+        i32 flags = access_flags | ((i32)create * native_file_create) |
+            ((i32)truncate * native_file_truncate) | native_file_close_on_exec;
 
         // POSIX mode 0666, filtered by the process umask when O_CREAT is set.
         u32 permissions = 0x1b6;
