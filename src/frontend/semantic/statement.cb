@@ -143,8 +143,8 @@ namespace frontend {
                     if (type != semantic_type::abstract_void_pointer && type != semantic_type::abstract_mutable_void_pointer) {
                         return state.fail(semantic_error_kind::type_mismatch, pointer);
                     }
-                    @state.program->add_abstract_effect(abstract_memory_effect(space, id, pointer, extent)) ?? void;
                     @state.record(id, semantic_type::void_value, semantic_role::discarded_effect);
+                    @state.program->add_abstract_effect(abstract_memory_effect(space, id, pointer, extent)) ?? void;
                     return;
                 }
             }
