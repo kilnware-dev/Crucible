@@ -588,7 +588,7 @@ core::Result<Value::ID> ast_lowerer::lower_placement_construction(FunctionBuild&
             build.function.lifetime_transitions.push_back({build.current_block,
                 build.function.blocks.at(build.current_block.index()).instructions.size(), *storage, {}, *type, span, true});
     };
-    if (program.state_proofs && !scalar_placement) {
+    if (program.state_proofs && (!scalar_placement || storage->index()<first_storage_value)) {
         // A fresh SSA designation lets the verifier bind the new lifetime
         // without changing any existing alias to the old object. Native
         // conversion of the same pointer type is an identity operation.
@@ -599,7 +599,7 @@ core::Result<Value::ID> ast_lowerer::lower_placement_construction(FunctionBuild&
         identity.arguments={*storage};identity.span=span;
         append_instruction(build,std::move(identity));
         storage=fresh;
-        begin_lifetime();
+        if (!scalar_placement) begin_lifetime();
     }
     // Explicit no-initialization begins the lifetime without evaluating a
     // void value, performing a store, or materializing a default value.

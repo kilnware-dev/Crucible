@@ -1,0 +1,29 @@
+[saved_member_storage]
+source = "saved_member_storage.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[fresh_member_storage]
+source = "fresh_member_storage.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[stale_alias_after_reconstruction]
+source = "stale_alias_after_reconstruction.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "invalidated lifetime", line = 9 }
+
+[live_member_overlap]
+source = "live_member_overlap.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "exact vacant writable storage slot", line = 8 }
+
+[ended_parent_storage]
+source = "ended_parent_storage.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "live writable enclosing storage", line = 8 }

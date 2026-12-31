@@ -1,0 +1,10 @@
+class Pair { public: i32 left; i32 right; fn Pair(i32 l,i32 r): this.left=l,this.right=r {} }
+fn main(i32 argc,char** argv)->i32 {
+    mut Pair pair(10,20);
+    i32* stale=&pair.left;
+    i32* sibling=&pair.right;
+    mut i32* slot=&pair.left;
+    discard $pair.left;
+    new i32(77) @ (&pair.left);
+    return pair.left + *sibling;
+}

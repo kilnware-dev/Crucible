@@ -516,6 +516,67 @@ void Engine::lifetime_transition(State& state, Frame& frame, const Function::Lif
     }
     const auto width = size(event.type);
     if (!width || !scalar(event.type)) fail(event.span,"placement lifetime needs a supported scalar type");
+    // The retired value and the storage slot have distinct identities.
+    // Ordinary scalar members do not use the raw allocation object map;
+    // reconstruct only their exact vacated slot in a still-live parent.
+    // Replacing the parent's current member region creates a fresh lifetime,
+    // while aliases to every previous occupant remain permanently dead.
+    if (event.begin && !event.count && region.parent) {
+        const auto backing=region.backing?region.backing:id;
+        auto& root=state.regions.at(backing);
+        const auto parent=root.parent;
+        if (!parent || region.parent!=parent || region.alive!=Liveness::Dead ||
+            !pointer.address.offset.exact() || pointer.address.offset.low!=0 || pointer.address.offset_symbol ||
+            region.object_type!=event.type || root.object_type!=event.type ||
+            root.alive!=Liveness::Dead || root.storage_ended || root.discarded_range || root.foreign_consumed ||
+            root.read_only || root.failure_storage || root.has_objects() || root.declared_bytes ||
+            root.typed_prefix || root.retired_typed_prefix || region.storage_ended || region.foreign_consumed ||
+            region.read_only || !root.extent.exact() || root.extent.low!=*width ||
+            !root.alignment || root.alignment!=native_alignment(event.type))
+            fail(event.span,"scalar member placement requires its exact vacant writable storage slot");
+        const auto& enclosing=state.regions.at(parent);
+        const auto* cls=program.find(enclosing.object_type.class_type);
+        const auto occupant=root.occupant?root.occupant:backing;
+        const auto& previous=state.regions.at(occupant);
+        std::optional<usize> slot;
+        for (const auto& [index,member]:enclosing.fields) if (member==occupant) {slot=index;break;}
+        if (!slot || !cls || !record(enclosing.object_type) || cls->result_type || cls->untagged_union ||
+            *slot>=cls->fields.size() || cls->fields[*slot].type!=event.type ||
+            previous.parent!=parent || previous.object_type!=event.type || previous.alive!=Liveness::Dead ||
+            previous.storage_ended || previous.foreign_consumed || previous.read_only ||
+            state.pending_relinquish.contains(occupant))
+            fail(event.span,"scalar member placement requires its exact vacant writable storage slot");
+        // Every enclosing object/backing must still be live; a dead ancestor
+        // cannot be revived by using an old field address.
+        for (auto ancestor=parent;ancestor;) {
+            const auto& owner=state.regions.at(ancestor);
+            if (owner.alive!=Liveness::Live || owner.nullness!=Nullness::NonNull || owner.storage_ended ||
+                owner.discarded_range || owner.foreign_consumed || owner.read_only || owner.kind==RegionKind::Parameter ||
+                owner.kind==RegionKind::External)
+                fail(event.span,"scalar member placement requires live writable enclosing storage");
+            if (owner.backing && !owner.parent) {
+                const auto& physical=state.regions.at(owner.backing);
+                if (physical.kind==RegionKind::Resource) {
+                    if (physical.alive!=Liveness::Live || physical.nullness!=Nullness::NonNull ||
+                        physical.foreign_consumed || physical.discarded_range || physical.read_only)
+                        fail(event.span,"scalar member placement requires live writable allocation backing");
+                } else if (physical.storage_ended || physical.foreign_consumed || physical.read_only ||
+                    physical.occupant!=ancestor) fail(event.span,"scalar member placement requires live writable enclosing storage");
+            }
+            ancestor=owner.parent;
+        }
+        const auto fresh=state.fresh();
+        Region object;object.kind=root.kind;object.alive=Liveness::Live;object.nullness=Nullness::NonNull;
+        object.owner_frame=enclosing.owner_frame;object.backing=backing;object.parent=parent;
+        object.object_type=event.type;object.extent=Interval::constant(*width);object.alignment=native_alignment(event.type);
+        state.regions.emplace(fresh,std::move(object));
+        root.occupant=fresh;
+        state.regions.at(parent).fields.insert_or_assign(*slot,fresh);
+        pointer.address={AddressKind::Region,fresh,{0,0}};
+        assign(frame,event.address,state.remember(std::move(pointer)));
+        state.effects.push_back("construct fresh scalar member lifetime in its existing storage slot");
+        return;
+    }
     const bool is_byte = builtin(event.type) == K::kw_u08 && !event.type.pointer_depth;
     const auto base = pointer.address.offset.exact() && pointer.address.offset.low == 0 && !pointer.address.offset_symbol;
     const auto end_range = [&] {
