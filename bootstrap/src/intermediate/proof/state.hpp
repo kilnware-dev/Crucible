@@ -408,6 +408,7 @@ struct Frame {
     // The lexical helper sees only its own arguments. Validation of proof
     // effects still names the containing native model's original arguments.
     std::vector<Value> abstract_native_arguments;
+    std::set<Id> abstract_native_field_addresses, abstract_native_field_values;
     // The true native result is observed once per modeled path.
     std::optional<Value> abstract_observation;
     std::vector<usize> abstract_string_inputs;
@@ -440,6 +441,7 @@ inline void assign(Frame& frame, intermediate::Value::ID id, Value value) {
 
 struct AbstractHelperContext {
     std::vector<SourceSpan> branch_origins;
+    std::set<Id> native_field_values;
     std::vector<usize> string_inputs;
     std::set<Id> resource_requirements;
     std::set<std::pair<Id,Id>> byte_output_inputs;

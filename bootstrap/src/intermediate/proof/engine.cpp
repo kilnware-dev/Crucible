@@ -2780,6 +2780,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                         native_opaque_use(state,frame,args[0],args.size()==2?&args[1]:nullptr,proof_operation,ins.span);
                     } else if (proof_operation==core::Intrinsic::AbstractRequireOpaqueStorage ||
                         proof_operation==core::Intrinsic::AbstractObserveOpaqueStorage || proof_operation==core::Intrinsic::AbstractRequireOpaqueLifetime ||
+                        proof_operation==core::Intrinsic::AbstractRequireOpaqueRetainedHandle || proof_operation==core::Intrinsic::AbstractRequireNativeRecord ||
                         proof_operation==core::Intrinsic::AbstractObserveOpaqueEnd || proof_operation==core::Intrinsic::AbstractRequireHandleArray ||
                         proof_operation==core::Intrinsic::AbstractObserveOpaqueHandleArray) {
                         native_opaque_object(state,frame,*callee,args,ins.span);
@@ -3026,6 +3027,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     // second native call. Local SSA bindings stay separate.
                     helper.id=frame.id;helper.arguments=args;
                     helper.abstract_native_arguments=frame.abstract_native_arguments;
+                    helper.abstract_native_field_values=frame.abstract_native_field_values;
                     helper.abstract_observation=frame.abstract_observation;
                     helper.abstract_call_site=frame.abstract_call_site;
                     helper.abstract_branch_origins=frame.abstract_branch_origins;
@@ -3055,6 +3057,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     if (outcome.terminated || !outcome.abstract_helper_context) fail(ins.span,"abstract proof helper cannot terminate or lose its lexical context");
                     auto context=std::move(*outcome.abstract_helper_context);
                     caller.abstract_branch_origins=std::move(context.branch_origins);
+                    caller.abstract_native_field_values=std::move(context.native_field_values);
                     caller.abstract_string_inputs=std::move(context.string_inputs);
                     caller.abstract_resource_requirements=std::move(context.resource_requirements);
                     caller.abstract_byte_output_inputs=std::move(context.byte_output_inputs);
@@ -3106,7 +3109,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
         case Term::Kind::Return: {
             if (fn.abstract_contract && !fn.external) {
                 if (term.value) fail(term.span,"abstract proof helper cannot return a value");
-                AbstractHelperContext context{std::move(frame.abstract_branch_origins),std::move(frame.abstract_string_inputs),
+                AbstractHelperContext context{std::move(frame.abstract_branch_origins),std::move(frame.abstract_native_field_values),std::move(frame.abstract_string_inputs),
                     std::move(frame.abstract_resource_requirements),std::move(frame.abstract_byte_output_inputs),
                     std::move(frame.abstract_byte_read_inputs),std::move(frame.abstract_count_outputs),std::move(frame.abstract_owned_handle_outputs),
                     std::move(frame.abstract_opaque_storage_inputs),std::move(frame.abstract_opaque_lifetime_inputs),std::move(frame.abstract_handle_array_inputs),

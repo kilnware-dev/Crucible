@@ -200,14 +200,29 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
         out.address={AddressKind::Region,id,{0,0}};
         put(state.remember(out)); return;
     }
-    case I::Kind::Load:
-        put(load(state,arg(0),ins.type,ins.span)); return;
+    case I::Kind::Load: {
+        const auto pointer=arg(0);
+        auto value=load(state,pointer,ins.type,ins.span);
+        if (fn.abstract_contract && frame.abstract_native_field_addresses.contains(pointer.symbol)) {
+            if (frame.abstract_observation) fail(ins.span,"native record field inspection must precede observation");
+            frame.abstract_native_field_values.insert(value.symbol);
+        }
+        put(std::move(value)); return;
+    }
     case I::Kind::Store:
         store(state,arg(0),arg(1),ins.type,ins.span); return;
     case I::Kind::Binary: put(binary(state,ins,arg(0),arg(1))); return;
     case I::Kind::Conversion: put(convert(state,ins,arg(0))); return;
     case I::Kind::PointerOffset: put(offset(state,ins,arg(0),arg(1))); return;
     case I::Kind::FieldAddress: {
+        if (fn.abstract_contract) {
+            const auto base=arg(0);
+            const bool original=std::any_of(frame.abstract_native_arguments.begin(),frame.abstract_native_arguments.end(),
+                [&](const auto& value){return value.symbol==base.symbol && value.type==base.type;});
+            if (frame.abstract_observation || !record(ins.operand_type) || !native_size(ins.operand_type) ||
+                (!original && !frame.abstract_native_field_addresses.contains(base.symbol)))
+                fail(ins.span,"native record field inspection requires a checked original record argument before observation");
+        }
         const auto* cls=program.find(ins.operand_type.class_type);
         if (cls && cls->result_type) {
             auto pointer=resolve_designation(state,arg(0),ins.operand_type);
@@ -259,6 +274,7 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
         if (record(ins.operand_type)) {
             auto pointer=field_address(state,arg(0),ins.operand_type,ins.field_index,ins.span);
             pointer.type=ins.type;
+            if (fn.abstract_contract) frame.abstract_native_field_addresses.insert(pointer.symbol);
             put(std::move(pointer)); return;
         }
         fail(ins.span,"general field addresses require a proved parent object lifetime and layout");

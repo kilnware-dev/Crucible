@@ -639,6 +639,29 @@ void Engine::native_opaque_object(State& state,Frame& frame,const Function& oper
             return value.type==argument.type && value.symbol==argument.symbol;
         });
     };
+    const auto checked_input=[&](const Value& value) {
+        return original(value) || (!frame.abstract_observation && frame.abstract_native_field_values.contains(value.symbol));
+    };
+    if (kind==IN::AbstractRequireNativeRecord) {
+        if (frame.abstract_observation || args.size()!=1 || !original(args[0]))
+            fail(span,"native record inspection requires an original argument before observation");
+        auto type=args[0].type;type.remove_pointers();type.reference_access=0;
+        if (!record(type) || !native_size(type)) fail(span,"native input requires a complete native record");
+        const auto walk=[&](auto&& self,const Value& target,Type t)->void {
+            if (scalar(t)) {
+                if (!native_size(t) || t.reference_access) fail(span,"unsupported native input record scalar");
+                (void)load(state,target,t,span);return;
+            }
+            const auto* cls=program.find(t.class_type);
+            if (!cls || !record(t) || !native_size(t) || cls->result_type || cls->array_element.class_type)
+                fail(span,"native input record requires complete scalar fields");
+            for (usize index=0;index<cls->fields.size();++index) {
+                budget(span);self(self,field_address(state,target,t,index,span),cls->fields[index].type);
+            }
+        };
+        walk(walk,args[0],type);
+        return;
+    }
     if (kind==IN::AbstractRequireHandleArray) {
         if (frame.abstract_observation || args.size()!=2 || !original(args[0]) || !original(args[1]))
             fail(span,"retained native handle array must designate original arguments before observation");
@@ -672,7 +695,7 @@ void Engine::native_opaque_object(State& state,Frame& frame,const Function& oper
         frame.abstract_handle_array_inputs.insert_or_assign({args[0].symbol,args[1].symbol},std::pair{address.region,std::move(handles)});
         return;
     }
-    if (args.empty() || !original(args[0]) || operation.template_arguments.size()!=1 ||
+    if (args.empty() || (!(kind==IN::AbstractRequireOpaqueLifetime || kind==IN::AbstractRequireOpaqueRetainedHandle) ? !original(args[0]) : !checked_input(args[0])) || operation.template_arguments.size()!=1 ||
         operation.template_arguments[0].kind!=instantiation::TemplateArgument::Kind::Type)
         fail(span,"native opaque object requires its original backing and nominal domain");
     const auto domain=operation.template_arguments[0].type.class_type;
@@ -711,6 +734,19 @@ void Engine::native_opaque_object(State& state,Frame& frame,const Function& oper
     }
     if (!region.native_opaque || region.native_opaque->domain!=domain)
         fail(span,"native opaque operation requires a live object of its established domain");
+    if (kind==IN::AbstractRequireOpaqueRetainedHandle) {
+        if (frame.abstract_observation || args.size()!=2 || !checked_input(args[1]) || !region.native_opaque->handles_installed ||
+            args[1].address.kind!=AddressKind::Region || args[1].address.sum_member || args[1].address.offset_symbol ||
+            !args[1].address.offset.exact() || args[1].address.offset.low!=0 ||
+            !region.native_opaque->retained_handles.contains(args[1].address.region))
+            fail(span,"native inherited handle must be a member of its retained live handle array");
+        const auto& handle=state.regions.at(args[1].address.region);
+        if (handle.kind!=RegionKind::Resource || handle.family!="native_handle" || handle.alive!=Liveness::Live ||
+            !handle.native_inheritable || !same_object_type(handle.object_type,args[1].type))
+            fail(span,"native inherited handle must be a live inheritable ownership identity");
+        thread_access(state,address.region,false,span,false,AccessMode::NativeOpaque);
+        return;
+    }
     if (kind==IN::AbstractRequireOpaqueLifetime) {
         if (frame.abstract_observation || args.size()!=2) fail(span,"native opaque lifetime requirement must precede observation");
         const auto installed=state.interval(args[1]);

@@ -42,30 +42,28 @@ namespace win32 {
         u32 thread_id;
     }
 
-    extern "system" fn CreateProcessW(
-        wchar* executable,
-        mut wchar* command,
-        mut void* process_security,
-        mut void* thread_security,
-        BOOL inherit_handles,
-        u32 flags,
-        mut void* environment,
-        wchar* directory,
-        mut process_startup_info* startup,
-        mut process_information* information
-    ) -> BOOL;
     // Nominal abstract-machine domain of a native attribute-list lifetime,
     // separate from the caller's backing allocation and retained handles.
     class process_attribute_domain {};
 
     extern "intrinsic" {
         fn abstract_require_handle_use(HANDLE handle, bool allow_borrowed);
+        template<typename element_t>
+        fn abstract_read_terminated_elements(element_t* pointer);
+        template<typename element_t>
+        fn abstract_require_writable_terminated_elements(mut element_t* pointer);
+        template<typename element_t>
+        fn abstract_observe_terminated_mutation(mut element_t* pointer);
         template<typename value_t>
         fn abstract_require_owned_handle_output(mut value_t* output);
         template<typename value_t>
         fn abstract_observe_owned_handle_output(mut value_t* output, bool success);
         template<typename value_t>
         fn abstract_observe_owned_handle_output(mut value_t* output, bool success, bool inheritable);
+        template<typename record_t>
+        fn abstract_require_native_record(mut record_t* input);
+        template<typename domain_t>
+        fn abstract_require_opaque_retained_handle(mut void* list, HANDLE handle);
         template<typename domain_t>
         fn abstract_require_opaque_storage(mut void* storage, mut usize* bytes, usize alignment);
         template<typename domain_t>
@@ -79,6 +77,57 @@ namespace win32 {
         fn abstract_observe_opaque_handle_array(mut void* storage, void* value, usize bytes, bool installed);
         template<typename value_t>
         fn abstract_observe_output(mut value_t* output, bool initialized);
+    }
+
+    extern "system" abstract fn CreateProcessW(
+        wchar* executable,
+        mut wchar* command,
+        mut void* process_security,
+        mut void* thread_security,
+        BOOL inherit_handles,
+        u32 flags,
+        mut void* environment,
+        wchar* directory,
+        mut process_startup_info_ex* startup,
+        mut process_information* information
+    ) -> BOOL {
+
+        if (process_security != nullptr || thread_security != nullptr || environment != nullptr || directory != nullptr) {
+            raise "only default security and inherited environment/directory are modeled";
+        }
+        abstract_read_terminated_elements<wchar>(executable);
+        abstract_require_writable_terminated_elements<wchar>(command);
+        abstract_require_native_record<process_startup_info_ex>(startup);
+        if (startup->startup.reserved != nullptr || startup->startup.desktop != nullptr ||
+            startup->startup.title != nullptr || startup->startup.reserved_bytes != nullptr ||
+            startup->startup.reserved_count != 0) {
+            raise "optional startup records require a separate native contract";
+        }
+        if (inherit_handles == BOOL::FALSE) {
+            if (flags != 0 || startup->startup.cb != (u32)#sizeof(process_startup_info) ||
+                startup->startup.flags != 0 || startup->attributes != nullptr) {
+                raise "normal startup requires its exact size and no inherited handles";
+            }
+        } else {
+            if (flags != 0x00080000 || startup->startup.cb != (u32)#sizeof(process_startup_info_ex) ||
+                startup->startup.flags != 0x100) {
+                raise "extended startup requires its exact size and inherited standard handles";
+            }
+            abstract_require_opaque_lifetime<process_attribute_domain>(startup->attributes, true);
+            abstract_require_opaque_retained_handle<process_attribute_domain>(startup->attributes, startup->startup.input);
+            abstract_require_opaque_retained_handle<process_attribute_domain>(startup->attributes, startup->startup.output);
+            abstract_require_opaque_retained_handle<process_attribute_domain>(startup->attributes, startup->startup.error);
+        }
+        abstract_require_owned_handle_output<process_information>(information);
+        BOOL status = CreateProcessW(executable, command, process_security, thread_security, inherit_handles,
+            flags, environment, directory, startup, information);
+        abstract_observe_terminated_mutation<wchar>(command);
+        if (status == BOOL::FALSE) {
+            abstract_observe_owned_handle_output<process_information>(information, false);
+            return status;
+        }
+        abstract_observe_owned_handle_output<process_information>(information, true);
+        return status;
     }
 
     extern "system" abstract fn DuplicateHandle(
@@ -326,7 +375,7 @@ namespace std {
         }
         win32::process_information child;
         if (win32::CreateProcessW(application.data(), @arguments_wide.data(), nullptr, nullptr, inherit_flag,
-            flags, nullptr, nullptr, &info.startup, &child) == win32::BOOL::FALSE) {
+            flags, nullptr, nullptr, &info, &child) == win32::BOOL::FALSE) {
             return process_failure(process_failure_kind::launch, (u32)win32::GetLastError());
         }
         // Transfer only successful native handle outputs into teardown state.

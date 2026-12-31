@@ -350,12 +350,19 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
                     const bool borrowed=operation==I::AbstractObserveBorrowedHandle;
                     valid &= parameters.size()==(borrowed?1:2) && parameters[0].type.pointer_depth==1 && !parameters[0].type.reference_access;
                     if (!borrowed && valid) valid=parameters[1].type==builtin_type(operation==I::AbstractObservePointerRepresentation?K::kw_usize:K::kw_bool);
+                } else if (operation==I::AbstractRequireNativeRecord) {
+                    valid &= parameters.size()==1 && parameters[0].type.pointer_depth==1 && !parameters[0].type.reference_access &&
+                        build.function.template_arguments.size()==1 &&
+                        build.function.template_arguments[0].kind==instantiation::TemplateArgument::Kind::Type &&
+                        build.function.template_arguments[0].type.class_type==parameters[0].type.class_type &&
+                        !build.function.template_arguments[0].type.pointer_depth && !build.function.template_arguments[0].type.reference_access;
                 } else if (operation==I::AbstractRequireOpaqueStorage || operation==I::AbstractObserveOpaqueStorage ||
-                    operation==I::AbstractRequireOpaqueLifetime || operation==I::AbstractObserveOpaqueEnd || operation==I::AbstractObserveOpaqueHandleArray) {
+                    operation==I::AbstractRequireOpaqueLifetime || operation==I::AbstractRequireOpaqueRetainedHandle || operation==I::AbstractObserveOpaqueEnd || operation==I::AbstractObserveOpaqueHandleArray) {
                     const bool require_storage=operation==I::AbstractRequireOpaqueStorage;
                     const bool require_lifetime=operation==I::AbstractRequireOpaqueLifetime;
+                    const bool retained=operation==I::AbstractRequireOpaqueRetainedHandle;
                     const bool attach=operation==I::AbstractObserveOpaqueHandleArray;
-                    valid &= parameters.size()==(require_storage?3:attach?4:require_lifetime?2:1) &&
+                    valid &= parameters.size()==(require_storage?3:attach?4:(require_lifetime || retained)?2:1) &&
                         parameters[0].type.pointer_depth==1 && !parameters[0].type.reference_access && parameters[0].type.mutable_pointee() &&
                         builtin_kind(parameters[0].type)==K::kw_void && build.function.template_arguments.size()==1 &&
                         build.function.template_arguments[0].kind==instantiation::TemplateArgument::Kind::Type &&
@@ -364,6 +371,7 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
                     if (valid && require_storage) valid=parameters[1].type.pointer_depth==1 && !parameters[1].type.reference_access &&
                         parameters[1].type.mutable_pointee() && builtin_kind(parameters[1].type)==K::kw_usize && parameters[2].type==builtin_type(K::kw_usize);
                     if (valid && require_lifetime) valid=parameters[1].type==builtin_type(K::kw_bool);
+                    if (valid && retained) valid=parameters[1].type.pointer_depth==1 && !parameters[1].type.reference_access;
                     if (valid && attach) valid=parameters[1].type==builtin_type(K::kw_void,1) && parameters[2].type==builtin_type(K::kw_usize) &&
                         parameters[3].type==builtin_type(K::kw_bool);
                 } else if (operation==I::AbstractRequireHandleArray) {
@@ -618,13 +626,15 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
         if (ready.size() != incoming.size())
             return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, declaration.span,
                 "abstract contract currently requires finite acyclic control flow"});
-        std::set<usize> locals;
+        std::set<usize> locals, native_fields;
         for (const auto& block : build.function.blocks) for (const auto& ins : block.instructions)
             if (ins.kind == I::Kind::Allocate) {
                 if (ins.boolean || !ins.result || !abstract_value(ins.operand_type) || ins.type.pointer_depth != ins.operand_type.pointer_depth + 1)
                     return unsupported_model(ins.span);
                 locals.insert(ins.result.index());
             }
+        for (const auto& block : build.function.blocks) for (const auto& ins : block.instructions)
+            if (ins.kind==I::Kind::FieldAddress && ins.result) native_fields.insert(ins.result.index());
         if (!build.function.lifetime_transitions.empty()) return unsupported_model(declaration.span);
         for (const auto& event : build.function.lifetime_ends)
             if (!event.address || !locals.contains(event.address.index()) ||
@@ -637,8 +647,12 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
             case I::Kind::SizeOf: case I::Kind::AlignOf:
                 if (!abstract_value(ins.type)) return unsupported_model(ins.span);
                 break;
+            case I::Kind::FieldAddress:
+                if (!ins.result || ins.arguments.size()!=1) return unsupported_model(ins.span);
+                break;
             case I::Kind::Load: case I::Kind::Store:
-                if (!abstract_value(ins.type) || ins.arguments.empty() || !locals.contains(ins.arguments.front().index()))
+                if (!abstract_value(ins.type) || ins.arguments.empty() || (!locals.contains(ins.arguments.front().index()) &&
+                    !(ins.kind==I::Kind::Load && native_fields.contains(ins.arguments.front().index()))))
                     return unsupported_model(ins.span);
                 break;
             case I::Kind::Binary:
