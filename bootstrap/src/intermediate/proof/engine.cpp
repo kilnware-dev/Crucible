@@ -2060,8 +2060,10 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 if (!callee) fail(ins.span,"call has no state transition graph");
                 std::vector<Value> args;
                 for (usize i=first;i<ins.arguments.size();++i) args.push_back(lookup(frame,ins.arguments[i]));
-                if (fn.abstract_contract) {
-                    if (target != fn.id || frame.abstract_observation || args.size() != frame.arguments.size())
+                if (fn.abstract_contract && target!=fn.id && !closed_scalar_function(*callee))
+                    fail(ins.span,"abstract contract helper is outside the initial proof model: requires a closed scalar function");
+                if (fn.abstract_contract && target==fn.id) {
+                    if (frame.abstract_observation || args.size() != frame.arguments.size())
                         fail(ins.span,"abstract contract requires exactly one observation of its own native call");
                     for (usize argument=0;argument<args.size();++argument)
                         if (args[argument].type != frame.arguments[argument].type ||

@@ -51,6 +51,14 @@ cases = {
     "other_native": ('extern "C" fn unrelated(i32 value) -> i32;\n'
                      + model.replace("i32 result = native_call(value);", "i32 result = unrelated(value);")
                      + entry("return native_call(42);"), "outside the initial proof model"),
+    "composed_requirements": ("fn positive(i32 value) -> bool { return value > 0; }\n"
+                            "fn admissible(i32 value) -> bool { return positive(value) && value < 100; }\n"
+                            + model.replace("value < 0", "!admissible(value)") + entry("return native_call(42);"), None),
+    "composed_rejection": ("fn positive(i32 value) -> bool { return value > 0; }\n"
+                         + model.replace("value < 0", "!positive(value)") + entry("return native_call(0);"), "negative argument"),
+    "transitive_native_helper": ("extern \"C\" fn other(i32 value) -> i32;\n"
+                                "fn helper(i32 value) -> i32 { return other(value); }\n"
+                                + model.replace("value < 0", "helper(value) < 0") + entry("return native_call(42);"), "closed scalar function"),
     "infinite_model": (model.replace("i32 result = native_call(value);", "while (true) {} i32 result = native_call(value);")
                        + entry("return native_call(42);"), "finite acyclic control flow"),
     "memory_declaration": ("abstract #memory memory;\nabstract #memory vulkan;\n" + entry("return 0;"),

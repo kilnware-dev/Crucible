@@ -490,7 +490,11 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
                 break;
             case I::Kind::Allocate: break;
             case I::Kind::Call:
-                if (ins.callee != function_id) return unsupported_model(ins.span);
+                // The observation is special; other calls may only compute
+                // scalar facts. Their closed call graph is verified after
+                // all requested instances have been lowered.
+                if (ins.callee != function_id && (!abstract_value(ins.type) || ins.type.pointer_depth))
+                    return unsupported_model(ins.span);
                 break;
             default: return unsupported_model(ins.span);
             }
