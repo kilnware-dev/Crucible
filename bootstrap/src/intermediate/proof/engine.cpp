@@ -700,7 +700,7 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
         const auto modeled=primitives.find(fn.id.index());
         const auto verified_thread=program.imported_thread_contracts.find(fn.native_symbol);
         if ((modeled==primitives.end() || modeled->second.kind!=Primitive::Kind::Spawn) &&
-            (verified_thread==program.imported_thread_contracts.end() || !verified_thread->second.spawn))
+            (verified_thread==program.imported_thread_contracts.end() || (!verified_thread->second.spawn && !verified_thread->second.abstract_wait)))
             expose_native_arguments(state,args);
         // An external call without a complete abstract-state model has no
         // preservation guarantee for opaque native objects.
@@ -1144,8 +1144,56 @@ std::optional<std::vector<Outcome>> Engine::reuse_scalar_summary(const Function&
     return single_outcome({std::move(state),std::move(value),false,span});
 }
 
-const Engine::LinearSummary* Engine::linear_summary(const Function& fn,bool native_callback) {
-    auto& summaries=native_callback?callback_summaries:linear_summaries;
+// Restricted single native opaque-handle wait model. The checked body,
+// including native observation and guarded effect, must remain available
+// from the producer's exact source-backed CBI. Never recognize an API
+// by its spelling alone or infer its effects from a C function type.
+bool Engine::native_wait_forwarding_target(const Function& fn) const {
+    if (!fn.external || !fn.abstract_contract || fn.inline_imported || fn.c_variadic ||
+        (fn.function_abi!="\"C\"" && fn.function_abi!="\"system\"") ||
+        fn.parameters.size()!=2 || fn.blocks.empty() || fn.blocks.size()>16 ||
+        !fn.template_arguments.empty() || !fn.owner_arguments.empty() || !fn.lifetime_transitions.empty()) return false;
+    const auto handle=fn.parameters[0].type, timeout=fn.parameters[1].type, result=fn.return_type;
+    auto pointee=handle;pointee.remove_pointers();pointee.reference_access=0;
+    if (handle.pointer_depth!=1 || handle.reference_access || builtin(pointee)!=K::kw_void ||
+        !handle.mutable_pointee() || timeout.pointer_depth || timeout.reference_access || builtin(timeout)!=K::kw_u32 ||
+        result.pointer_depth || result.reference_access || builtin(result)!=K::kw_u32) return false;
+    usize observations=0,requirements=0,waits=0,instructions=0;
+    std::set<usize> slots;
+    for (const auto& block:fn.blocks) for (const auto& ins:block.instructions) {
+        if (++instructions>128) return false;
+        switch (ins.kind) {
+        case I::Kind::Parameter: case I::Kind::Integer: case I::Kind::Boolean:
+        case I::Kind::NullPointer: case I::Kind::ZeroInitialize:
+        case I::Kind::Binary: case I::Kind::Conversion:
+            break;
+        case I::Kind::Allocate:
+            if (ins.boolean || !ins.result || !scalar(ins.operand_type)) return false;
+            slots.insert(ins.result.index());break;
+        case I::Kind::Load: case I::Kind::Store:
+            if (ins.arguments.empty() || !ins.arguments.front() || !slots.contains(ins.arguments.front().index())) return false;
+            break;
+        case I::Kind::Call: {
+            if (!ins.callee) return false;
+            if (ins.callee==fn.id) {++observations;break;}
+            const auto* called=program.find(ins.callee);
+            if (!called || called->function_abi!=core::intrinsic_binding) return false;
+            const auto op=core::find_intrinsic(identifiers.find(called->name));
+            if (op==core::Intrinsic::AbstractRequireHandleUse) ++requirements;
+            else if (op==core::Intrinsic::AbstractWaitHandle) ++waits;
+            else return false;
+            break;
+        }
+        default: return false;
+        }
+    }
+    for (const auto& event:fn.lifetime_ends) if (!event.address || !slots.contains(event.address.index()) ||
+        event.member_index || (event.kind!=Function::LifetimeEnd::Kind::Scope && event.kind!=Function::LifetimeEnd::Kind::ConditionalScope)) return false;
+    return observations==1 && requirements==1 && waits==1;
+}
+
+const Engine::LinearSummary* Engine::linear_summary(const Function& fn,bool native_callback,bool wait_forwarding) {
+    auto& summaries=wait_forwarding?native_wait_forwarding_summaries:(native_callback?callback_summaries:linear_summaries);
     if (auto found=summaries.find(fn.id.index());found!=summaries.end())
         return found->second?&*found->second:nullptr;
     auto [slot,inserted]=summaries.emplace(fn.id.index(),std::nullopt);
@@ -1245,7 +1293,10 @@ const Engine::LinearSummary* Engine::linear_summary(const Function& fn,bool nati
             if (native_callback || !ins.callee) return nullptr;
             const auto operation=primitives.find(ins.callee.index());
             const auto* callee=program.find(ins.callee);
-            if (!callee || operation==primitives.end() || ins.arguments.size()!=callee->parameters.size() ||
+            if (!callee || ins.arguments.size()!=callee->parameters.size()) return nullptr;
+            if (wait_forwarding) {
+                if (!native_wait_forwarding_target(*callee)) return nullptr;
+            } else if (operation==primitives.end() ||
                 (operation->second.kind!=Primitive::Kind::Spawn && operation->second.kind!=Primitive::Kind::Join &&
                  operation->second.kind!=Primitive::Kind::Release)) return nullptr;
             for (usize i=0;i<ins.arguments.size();++i)
@@ -1286,8 +1337,14 @@ const Engine::LinearSummary* Engine::linear_summary(const Function& fn,bool nati
             }
             const Primitive* primitive=nullptr;
             if (ins.kind==I::Kind::Call) {
-                primitive=&primitives.at(ins.callee.index());
-                spawn_or_join|=primitive->kind==Primitive::Kind::Spawn || primitive->kind==Primitive::Kind::Join;
+                if (wait_forwarding) {
+                    const auto* callee=program.find(ins.callee);
+                    if (!callee || !native_wait_forwarding_target(*callee)) return nullptr;
+                    spawn_or_join=true;
+                } else {
+                    primitive=&primitives.at(ins.callee.index());
+                    spawn_or_join|=primitive->kind==Primitive::Kind::Spawn || primitive->kind==Primitive::Kind::Join;
+                }
             }
             for (usize i=0;i<ins.arguments.size();++i) if (auto at=callback_origins.find(ins.arguments[i].index());at!=callback_origins.end()) {
                 if (primitive && primitive->kind==Primitive::Kind::Spawn && i==primitive->source_parameter)
@@ -1309,13 +1366,13 @@ const Engine::LinearSummary* Engine::linear_summary(const Function& fn,bool nati
     return &*slot->second;
 }
 
-std::optional<ThreadContract> Engine::infer_thread_contract(const Function& fn) {
+std::optional<ThreadContract> Engine::infer_thread_contract(const Function& fn,bool wait_forwarding) {
     if (!static_contracts || !fn.exported || fn.external || fn.inline_imported || fn.native_extern ||
         !fn.function_abi.empty() || !fn.declaration.index || !fn.template_arguments.empty() || !fn.owner_arguments.empty() ||
         fn.meta_inline || fn.c_variadic || fn.program_lifetime_helper || !program.globals.empty() || !program.startup_functions.empty() ||
         !program.native_links.empty() || !program.native_objects.empty() || !program.foreign_sources.empty() || !sources.library_dependencies().empty() ||
         !sources.contains(fn.span.file) || sources.get(fn.span.file).imported_library_source || !sources.get(fn.span.file).library_owner.empty()) return {};
-    const auto* plan=linear_summary(fn);
+    const auto* plan=linear_summary(fn,false,wait_forwarding);
     if (!plan || !plan->thread_transition) return {};
     using Role=ThreadContract::Argument;
     using Kind=ThreadContract::ArgumentKind;
@@ -1358,12 +1415,16 @@ std::optional<ThreadContract> Engine::infer_thread_contract(const Function& fn) 
         if (ins.kind!=I::Kind::Call || contract || !ins.result) return {};
         const auto operation=primitives.find(ins.callee.index());
         const auto* callee=program.find(ins.callee);
-        if (operation==primitives.end() || !callee || !callee->external || callee->abstract_contract ||
-            (operation->second.kind!=Primitive::Kind::Spawn && operation->second.kind!=Primitive::Kind::Join) ||
-            fn.return_type!=callee->return_type) return {};
+        if (!callee || !callee->external || fn.return_type!=callee->return_type) return {};
+        if (wait_forwarding) {
+            if (!native_wait_forwarding_target(*callee) || !sources.contains(callee->span.file) ||
+                sources.get(callee->span.file).imported_library_source || !sources.get(callee->span.file).library_owner.empty()) return {};
+        } else if (operation==primitives.end() || callee->abstract_contract ||
+            (operation->second.kind!=Primitive::Kind::Spawn && operation->second.kind!=Primitive::Kind::Join)) return {};
         ThreadContract candidate;
         candidate.wrapper_signature=mangler.function(fn);candidate.callee_signature=mangler.function(*callee);
-        candidate.callee_abi=callee->function_abi;candidate.spawn=operation->second.kind==Primitive::Kind::Spawn;
+        candidate.callee_abi=callee->function_abi;candidate.abstract_wait=wait_forwarding;
+        candidate.spawn=!wait_forwarding && operation->second.kind==Primitive::Kind::Spawn;
         for (usize index=0;index<ins.arguments.size();++index) {
             const auto at=roles.find(ins.arguments[index].index());if (at==roles.end()) return {};
             const auto& role=at->second;const auto type=callee->parameters[index].type;
@@ -1395,16 +1456,30 @@ std::vector<Outcome> Engine::imported_thread_call(const Function& fn,const Threa
         args.size()!=fn.parameters.size() || mangler.function(fn)!=contract.wrapper_signature)
         fail(span,"producer-verified thread contract does not match the caller signature");
     const Function* callee=nullptr;
-    for (const auto& candidate:program.functions) if (candidate.id && primitives.contains(candidate.id.index()) &&
+    for (const auto& candidate:program.functions) if (candidate.id &&
+        (contract.abstract_wait?native_wait_forwarding_target(candidate):primitives.contains(candidate.id.index())) &&
         candidate.function_abi==contract.callee_abi && mangler.function(candidate)==contract.callee_signature) {
         if (callee) fail(span,"producer-verified thread contract has an ambiguous native binding");
         callee=&candidate;
     }
     if (!callee || callee->return_type!=fn.return_type || callee->parameters.size()!=contract.arguments.size())
         fail(span,"producer-verified thread contract has no matching native binding");
-    const auto& primitive=primitives.at(callee->id.index());
-    if (primitive.kind!=(contract.spawn?Primitive::Kind::Spawn:Primitive::Kind::Join))
-        fail(span,"producer-verified thread contract has different native effects");
+    if (contract.abstract_wait) {
+        // Both declarations must be from the same exact producer CBI source.
+        // An unrelated local native model with equal ABI/name is not evidence.
+        if (contract.spawn || contract.callback_parameter || !sources.contains(fn.span.file) ||
+            !sources.contains(callee->span.file))
+            fail(span,"producer-verified native wait lacks its source-backed binding");
+        const auto& wrapper=sources.get(fn.span.file);
+        const auto& native=sources.get(callee->span.file);
+        if (!wrapper.imported_library_source || !native.imported_library_source ||
+            wrapper.library_owner.empty() || wrapper.library_owner!=native.library_owner)
+            fail(span,"producer-verified native wait requires its original imported abstract binding");
+    } else {
+        const auto& primitive=primitives.at(callee->id.index());
+        if (primitive.kind!=(contract.spawn?Primitive::Kind::Spawn:Primitive::Kind::Join))
+            fail(span,"producer-verified thread contract has different native effects");
+    }
     check_call_inputs(fn,state,args,span);
     std::vector<Value> actual;
     for (usize index=0;index<contract.arguments.size();++index) {
@@ -1425,7 +1500,7 @@ std::vector<Outcome> Engine::imported_thread_call(const Function& fn,const Threa
         }
         actual.push_back(std::move(value));
     }
-    state.effects.push_back("apply producer-verified native thread forwarding transition");
+    state.effects.push_back(contract.abstract_wait?"apply producer-verified native wait forwarding transition":"apply producer-verified native thread forwarding transition");
     return call(*callee,std::move(state),actual,caller_frame,span);
 }
 
@@ -4164,6 +4239,16 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
                 if (auto contract=infer_record_contract(fn)) {
                     output.record_contracts.emplace(fn.id.index(),std::move(*contract));
                     entry["interfaceState"]="ordered record transition inferred; requires standalone static CBI";
+                }
+            // Unlike primitive-only forwarding, the abstract native wait
+            // model must first establish its own independent proof above.
+            // Publish only a single exact forwarding operation; consumers
+            // replay the same checked native source on their actual state.
+            if (!independent_global && !inferred_byte && !address_taken.contains(fn.id.index()) &&
+                !diagnostic_dependent.contains(fn.id.index()))
+                if (auto contract=infer_thread_contract(fn,true)) {
+                    output.thread_contracts.emplace(fn.id.index(),std::move(*contract));
+                    entry["interfaceState"]="ordered native wait forwarding; caller capability checked by source replay";
                 }
             entry["paths"]=Json::array();
             for (const auto& result : results) {

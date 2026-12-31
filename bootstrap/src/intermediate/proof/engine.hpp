@@ -102,6 +102,8 @@ class Engine {
     // Native callback summaries are compiled from the actual retained
     // implementation, never imported as a statement of its effects.
     std::map<usize,std::optional<LinearSummary>> callback_summaries;
+    // Extraction-only plans: never substitute these for ordinary source calls.
+    std::map<usize,std::optional<LinearSummary>> native_wait_forwarding_summaries;
     usize linear_summary_builds{}, linear_summary_uses{}, linear_summary_elided{};
     usize callback_summary_builds{},callback_summary_uses{},callback_summary_elided{};
     usize thread_summary_builds{},thread_summary_uses{},thread_summary_elided{};
@@ -191,8 +193,9 @@ private:
     std::optional<ScalarContract> project_scalar_contract(const Function&,const std::vector<Value>&,const std::vector<Outcome>&) const;
     bool closed_scalar_function(const Function&);
     std::optional<std::vector<Outcome>> reuse_scalar_summary(const Function&,State&,const std::vector<Value>&,SourceSpan);
-    const LinearSummary* linear_summary(const Function&,bool native_callback=false);
-    std::optional<ThreadContract> infer_thread_contract(const Function&);
+    bool native_wait_forwarding_target(const Function&) const;
+    const LinearSummary* linear_summary(const Function&,bool native_callback=false,bool wait_forwarding=false);
+    std::optional<ThreadContract> infer_thread_contract(const Function&,bool wait_forwarding=false);
     std::vector<Outcome> imported_thread_call(const Function&,const ThreadContract&,State,const std::vector<Value>&,Id,SourceSpan);
     std::vector<Outcome> apply_linear_summary(const Function&,const LinearSummary&,State,const std::vector<Value>&,SourceSpan,bool native_callback,Id caller_frame);
     void check_call_inputs(const Function&,State&,const std::vector<Value>&,SourceSpan);
