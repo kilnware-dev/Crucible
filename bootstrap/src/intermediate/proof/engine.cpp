@@ -8032,7 +8032,8 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
                 return cls && !cls->declaration.index && cls->builtin_type==kind && type.pointer_depth==depth &&
                     !type.reference_access && !type.mutable_pointers;
             };
-            if (executable && identifiers.find(fn.name)=="main" && !fn.external && fn.id!=test_entry &&
+            if (executable && identifiers.find(fn.name)=="main" && !fn.external && !fn.dynamic_import && fn.id!=test_entry &&
+                (fn.native_symbol.empty() || fn.native_symbol=="main") && (fn.function_abi.empty() || fn.function_abi=="\"C\"") &&
                 fn.span.file && !sources.get(fn.span.file).imported_library_source && arguments.size()==2 &&
                 startup_type(fn.return_type,K::kw_i32,0) && startup_type(fn.parameters[0].type,K::kw_i32,0) &&
                 startup_type(fn.parameters[1].type,K::kw_char,2) &&
@@ -8054,6 +8055,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
                     region.extent={stride,(max_argc+1)*stride};region.alignment=stride;region.requires_explicit_backing=true;
                     region.native_entry_argv_count=count;
                     auto element=fn.parameters[1].type;--element.pointer_depth;
+                    region.object_type=element;
                     AffineBound slots;slots.constant=1;slots.terms.emplace(count,1);
                     region.typed_prefix=Region::TypedPrefix{element,slots,slots,state.fresh()};
                     state.effects.push_back("establish actual native executable argc/argv borrowed input contract");
