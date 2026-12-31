@@ -45,6 +45,10 @@ api="""namespace global_demo {
     using opaque_token = class opaque_token_t*;
     mut u32 count;
     mut opaque_token token;
+    export class Box { public: i32 value; }
+    thread_local mut Box* pending;
+    export fn set_pending(mut Box* item) { pending = item; }
+    export fn read_pending() -> mut Box* { return pending; }
     export fn read_count() -> u32 { return atomic_load<u32>(count, (u08)1); }
     export fn set_count(u32 next) { atomic_store<u32>(@count, next, (u08)2); }
     export fn token_is_null() -> bool { return token == nullptr; }
@@ -55,12 +59,22 @@ wrapper="""include <producer>; import <producer>;
 namespace global_wrapper {
     export fn read() -> u32 { return global_demo::read_count(); }
     export fn address() -> mut u32* { return global_demo::address_of_count(); }
+    export fn pending() -> mut global_demo::Box* { return global_demo::read_pending(); }
 }
 """
 valid="""include <producer>; import <producer>;
 include <wrapper>; import <wrapper>;
 fn main(i32 argc, char** argv) -> i32 {
-    if (global_demo::read_count() != 0 || !global_demo::token_is_null()) { mut i32* bad = nullptr; *bad = 1; }
+    if (global_demo::read_count() != 0 || !global_demo::token_is_null() || global_wrapper::pending() != nullptr) {
+        mut i32* bad = nullptr; *bad = 1;
+    }
+    mut global_demo::Box local;
+    local.value = 9;
+    global_demo::set_pending(&local);
+    mut global_demo::Box* actual = global_wrapper::pending();
+    if (actual != &local || actual->value != 9) { mut i32* bad = nullptr; *bad = 1; }
+    global_demo::set_pending(nullptr);
+    if (global_wrapper::pending() != nullptr) { mut i32* bad = nullptr; *bad = 1; }
     global_demo::set_count(7);
     if (global_wrapper::read() != 7 || global_wrapper::address() != global_demo::address_of_count()) {
         mut i32* bad = nullptr; *bad = 1;
@@ -99,8 +113,10 @@ with tempfile.TemporaryDirectory(prefix="source-global-projection-") as temp:
     assert code==0,(code,out)
     descriptors=list((positive/".build").rglob("producer.cbi"));assert len(descriptors)==1,descriptors
     descriptor=descriptors[0];data=descriptor.read_bytes();archive=archive_for(descriptor).read_bytes()
-    assert b"STATE-SOURCE-GLOBALS-1 2" in data and b'"global_demo::count"' in data and b'"global_demo::token"' in data,data
-    assert b"producer::storage::global_demo::count" not in archive and b"producer::storage::global_demo::token" not in archive
+    assert b"STATE-SOURCE-GLOBALS-1 3" in data and all(name in data for name in (
+        b'"global_demo::count"',b'"global_demo::token"',b'"global_demo::pending"')),data
+    assert all(symbol not in archive for symbol in (b"producer::storage::global_demo::count",
+        b"producer::storage::global_demo::token",b"producer::tls::global_demo::pending"))
     print("actual_source_global_shared_identity_and_atomic_mutation PASS",flush=True)
 
     # New process: source initializers are re-lowered and checked, not
@@ -113,6 +129,13 @@ with tempfile.TemporaryDirectory(prefix="source-global-projection-") as temp:
         ("actual_mutation_observed", valid.replace("global_wrapper::read() != 7","global_wrapper::read() == 7"),api,wrapper,"CAT1010"),
         ("retained_native_producer_reference_rejected",valid,api+'\nexport extern "C" fn native_entry() -> u32 { return global_demo::read_count(); }',wrapper,"CAT1010"),
         ("retained_native_intermediate_reference_rejected",valid,api,wrapper+'\nexport extern "C" fn native_entry() -> u32 { return global_demo::read_count(); }',"CAT1010"),
+        ("retained_native_tls_reference_rejected",valid,api+'\nexport extern "C" fn native_tls() -> i32 { if (global_demo::read_pending() == nullptr) { return 0; } return 1; }',wrapper,"CAT1010"),
+        ("stale_tls_pointer_actual_caller_rejected", """include <producer>; import <producer>;
+fn main(i32 argc, char** argv) -> i32 {
+    { mut global_demo::Box local; local.value = 9; global_demo::set_pending(&local); }
+    return global_demo::read_pending()->value;
+}
+""",api,wrapper,"CAT1010"),
     ]:
         project=root/name;create(project,source,producer_source,wrapper_source)
         code,out=run(project,"build","app");assert code!=0 and message in out,(name,code,out)
@@ -131,3 +154,10 @@ with tempfile.TemporaryDirectory(prefix="source-global-projection-") as temp:
     code,out=run(forged,"check","app")
     assert code!=0 and "native archive contains a source-owned global storage symbol/reference" in out,(code,out)
     print("forged_source_global_metadata_with_archived_symbol_rejected PASS",flush=True)
+    assert b"producer::tls::global_demo::pending" in legacy_archive
+    legacy_desc.write_bytes(legacy_bytes+b'\nSTATE-SOURCE-GLOBALS-1 1\n"global_demo::pending"\nSTATE-SOURCE-REPLAY-1 1\n')
+    forged_tls=root/"forged_tls";prebuilt_consumer(forged_tls,legacy_desc.parent,
+        'include <producer>; import <producer>; fn main(i32 argc, char** argv) -> i32 { if (global_demo::read_pending() == nullptr) { return 0; } return 1; }')
+    code,out=run(forged_tls,"check","app")
+    assert code!=0 and "native archive contains a source-owned global storage symbol/reference" in out,(code,out)
+    print("forged_source_tls_metadata_with_archived_accessor_rejected PASS",flush=True)
