@@ -232,6 +232,8 @@ for (;;) {
             scope.inside_namespace, scope.inside_module, 0, exported_declaration, abi});
         continue;
     }
+    if (declaration_rule == syntax_kind::abstract_class || declaration_rule == syntax_kind::abstract_global)
+        return unsupported(declaration_node, "abstract state declarations require the abstract-state verifier");
     if (declaration_rule == syntax_kind::expression_statement) continue;
     if (declaration_rule == syntax_kind::namespace_declaration ||
         declaration_rule == syntax_kind::module_declaration) {

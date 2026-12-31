@@ -154,7 +154,7 @@ namespace frontend {
         dependency, namespace_scope, qualified_name, prototype, overload_set,
         type_shape, qualifier, pointer_use, expression_form, meta_numeric_form,
         meta_range, meta_fractional, ambiguous_binding, assignment_value,
-        nesting_limit
+        nesting_limit, abstract_contract
     }
 
     export class semantic_error {

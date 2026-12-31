@@ -1,0 +1,22 @@
+abstract #memory memory;
+abstract #memory vulkan;
+
+abstract class VkCommandBuffer {
+    VkCommandPool pool;
+    bool recording;
+    bool executable;
+}
+
+extern "C" abstract fn vkBeginCommandBuffer(VkCommandBuffer buffer, VkCommandBufferBeginInfo* info) -> VkResult {
+    if (buffer.recording) {
+        raise "Command buffer is already recording";
+    }
+    VkResult result = vkBeginCommandBuffer(buffer, info);
+    if (result == VK_SUCCESS) {
+        buffer.recording = true;
+        buffer.executable = false;
+    }
+    return result;
+}
+
+fn main(i32 argc, char** argv) -> i32 { return 0; }

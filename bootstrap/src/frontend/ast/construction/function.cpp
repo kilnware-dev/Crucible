@@ -124,15 +124,20 @@ core::Result<planned_function> ast_builder::build_state::parse_function(syntax_n
         plan.kind = decl::Function::Kind::Operator;
     }
 
+    const bool abstract_contract = external && function.size() == 10 &&
+        function.at(2).value.terminal == Token::Kind::kw_abstract;
+    plan.abstract_contract = abstract_contract;
     const bool native_extern = external && function.size() == 8;
     if (external && !native_extern) {
         const usize abi_index = tree.position(function.at(1).begin()).token_index;
         plan.function_abi = sources.identifier_table().find(tokens[abi_index].text);
         if (plan.function_abi != "\"C\"" && plan.function_abi != "\"system\"" && plan.function_abi != core::intrinsic_binding)
             return unsupported(function_node, "unknown foreign-function ABI");
-        plan.external = function.back().is_token();
+        plan.external = abstract_contract || function.back().is_token();
     }
 
+    if (abstract_contract && plan.function_abi != "\"C\"")
+        return unsupported(function_node, "abstract contracts currently require C linkage");
     plan.native_extern = native_extern;
     if (native_extern) plan.external = function.back().is_token();
     const usize abi_shift = native_extern ? 1 : 0;
@@ -183,7 +188,7 @@ core::Result<planned_function> ast_builder::build_state::parse_function(syntax_n
     const bool increment_operator = operator_token == Token::Kind::punc_plusplus || operator_token == Token::Kind::punc_minusminus;
 
 
-    const usize name_capture = external ? 3 - abi_shift : (destructor ? 2 : 1) + shift;
+    const usize name_capture = external ? 3 - abi_shift + (abstract_contract ? 1 : 0) : (destructor ? 2 : 1) + shift;
     syntax_node::ID parameters_node, result_node, failure_node, initializer_node;
     for (auto child : function) {
         if (child.value.kind == syntax_kind::parameters) parameters_node = child.id;
@@ -517,7 +522,7 @@ core::Result<planned_function> ast_builder::build_state::parse_function(syntax_n
         if (plan.parameters.empty() || plan.parameters.front().type.reference_kind == Token::Kind::punc_dollar)
             plan.infer_failures = true;
         plan.body_span = plan.span;
-    } else if (!plan.external && !plan.deleted) {
+    } else if ((!plan.external || plan.abstract_contract) && !plan.deleted) {
         const syntax_node::ID block_node = function.back().id;
         plan.body_span = span_of(block_node);
         auto block = plan_block(block_node);

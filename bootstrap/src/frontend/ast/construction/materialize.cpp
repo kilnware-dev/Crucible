@@ -210,6 +210,7 @@ for (const planned_function& function : functions) {
     payload.receiver_deduced = function.receiver_deduced;
     payload.exported = function.exported;
     payload.external = function.external;
+    payload.abstract_contract = function.abstract_contract;
     payload.function_abi = function.function_abi;
     payload.native_extern = function.native_extern;
     payload.c_variadic = function.c_variadic;

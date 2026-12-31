@@ -135,6 +135,7 @@ struct planned_function {
     std::vector<planned_type> function_specialization_arguments;
     bool exported{};
     bool external{};
+    bool abstract_contract{};
     bool implicit_constructor{};
     bool qualified_conversion{};
     bool qualified_member{};

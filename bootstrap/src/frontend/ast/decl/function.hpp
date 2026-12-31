@@ -132,6 +132,8 @@ struct Function {
     bool receiver_deduced{};
     bool exported{};
     bool external{};
+    // A native declaration with a verifier-only body, never a second callable.
+    bool abstract_contract{};
     std::string function_abi;
     bool discardable{};
     std::string native_symbol;

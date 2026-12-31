@@ -139,6 +139,8 @@ enum class syntax_kind : u08 {
     attribute_table_entry,
     phase_function,
     phase_call,
+    abstract_class,
+    abstract_global,
 };
 
 struct syntax_node {

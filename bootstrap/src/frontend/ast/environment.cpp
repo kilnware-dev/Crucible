@@ -145,7 +145,7 @@ namespace frontend::ast {
                 auto name = spelling(name_node);
                 entry.name = name.find("::") == std::string::npos ? prefix + name : name;
             } else {
-                usize capture = rule == R::scoped_enum ? (parsed.at(1).value.terminal == Token::Kind::kw_class ? 2 : 1) : rule == R::foreign_function ? parsed.size() == 8 ? 2 : 3 :
+                usize capture = rule == R::scoped_enum ? (parsed.at(1).value.terminal == Token::Kind::kw_class ? 2 : 1) : rule == R::foreign_function ? parsed.size() == 8 ? 2 : parsed.size() == 10 ? 4 : 3 :
                     rule == R::class_declaration && !parsed.front().is_token() ? 2 : 1;
                 if (rule == R::type_alias && parsed.size() == 7) capture = 2;
                 entry.name = prefix + token_name_at(capture);

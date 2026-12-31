@@ -727,6 +727,12 @@ core::Result<Program> ast_lowerer::lower(std::stop_token stop, const RootFilter&
         return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, {}, "compilation cancelled"});
     };
     if (stop.stop_requested()) return cancelled();
+    // Do not allow an unimplemented contract to disappear through ordinary
+    // declaration coalescing, including in a proof-disabled build.
+    for (const auto& declaration : context.declarations.pool<frontend::ast::decl::Function>())
+        if (declaration.abstract_contract)
+            return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, declaration.span,
+                "abstract foreign contract requires verifier-only lowering"});
     if (auto indexed = index_class_identities(); !indexed) return std::unexpected(indexed.error());
     // Check names even when no specialization is requested.
     const auto validate_type = [&](auto && self, frontend::ast::Type::ID id, SourceSpan span) -> core::Result<void> {

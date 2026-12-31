@@ -435,3 +435,31 @@ fn source_registration_and_visibility() -> void ! assert_failure {
     exec assert(check_graph("include \"second.cb\"; fn f(i32 value) -> i32; fn main(i32 argc, char** argv) -> i32 { return f(1); }",
         "export fn f(i32 value) -> i32 { return 42; }", "") == source_graph_result::unsupported_prototype);
 }
+
+#[ "test" ]
+fn abstract_contract_syntax() -> void ! assert_failure {
+    std::string source = read_source("fixtures/abstract_contract.cb") ?? {
+        case std::string value: yield $value;
+        default: raise assert_failure();
+    };
+    frontend::parsed_source tree = frontend::parse(source) ?? {
+        case frontend::parsed_source value: yield $value;
+        default: raise assert_failure();
+    };
+    frontend::syntax_node_id node = tree.data()[tree.root().value() - 1].first_child;
+    exec assert(tree.data()[node.value() - 1].kind == frontend::syntax_kind::abstract_global);
+    node = tree.data()[node.value() - 1].next_sibling;
+    exec assert(tree.data()[node.value() - 1].kind == frontend::syntax_kind::abstract_global);
+    node = tree.data()[node.value() - 1].next_sibling;
+    exec assert(tree.data()[node.value() - 1].kind == frontend::syntax_kind::abstract_class);
+    node = tree.data()[node.value() - 1].next_sibling;
+    exec assert(tree.data()[node.value() - 1].kind == frontend::syntax_kind::abstract_function);
+    usize raises = 0;
+    for (usize index = 0; index < tree.size(); ++index) {
+        if (tree.data()[index].kind == frontend::syntax_kind::raise_statement) { ++raises; }
+    }
+    exec assert(raises == 1
+        && omitted(source, frontend::unsupported_semantics_kind::abstract_contract)
+        && omitted("extern \"C\" abstract fn native_call(i32 value) -> i32 { return native_call(value); } fn main(i32 argc, char** argv) -> i32 { return native_call(argc); }",
+            frontend::unsupported_semantics_kind::abstract_contract));
+}
