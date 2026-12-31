@@ -68,6 +68,7 @@ struct Value {
     std::optional<u64> float_bits; // exact IEEE representation, otherwise unknown
     Id symbol{}; // preserves identity through loads/copies for branch refinement
     Id diagnostic_pointer_slot{}; // actual local pointer load provenance, diagnostics only
+    Id diagnostic_pointer_origin{}; // identity across pointer copies/reborrows, never proof provenance
     SourceSpan abstract_origin{}; // where a proof-only field fact was established
     Function::ID function; // statically known indirect-call target
     std::optional<usize> alternative;
@@ -358,6 +359,7 @@ struct State {
     }
     Value remember(Value v) {
         v.symbol = fresh();
+        if (v.type.pointer_depth && !v.diagnostic_pointer_origin) v.diagnostic_pointer_origin=v.symbol;
         symbols.emplace(v.symbol, v);
         if (!v.type.pointer_depth) intervals.emplace(v.symbol, v.range);
         return v;

@@ -27,9 +27,21 @@ public:
         std::optional<i64> alignment;
         bool storage_ended{}, discarded{}, foreign_consumed{}, exposed{}, initialized_all{}, initialization_forgotten{}, readable{}, read_only{}, declared_bytes{};
         std::vector<std::pair<i64,Type>> cells; // exact initialized cell shape, bounded by input_witness
+        // A pointer dereference normally lowers through a reference
+        // designation; that is the same input, not a local reinterpret cast.
+        // Match only the same actual pointee and do not widen authority.
+        static bool same_designation(Type incoming,Type current) {
+            if (incoming==current) return true;
+            if (incoming.class_type!=current.class_type || incoming.pointer_depth!=1 || current.pointer_depth!=1 ||
+                incoming.reference_access==3 || current.reference_access==3) return false;
+            const auto writable=[](Type type) {
+                return type.reference_access==2 || (!type.reference_access && type.mutable_pointee());
+            };
+            return !writable(current) || writable(incoming);
+        }
         bool same_input(const InputWitness& current) const {
             return symbol==current.symbol && region==current.region && kind==current.kind && offset==current.offset &&
-                designation_type==current.designation_type &&
+                same_designation(designation_type,current.designation_type) &&
                 (nullness==Nullness::Unknown || nullness==current.nullness) &&
                 alive==current.alive && region_kind==current.region_kind && object_type==current.object_type &&
                 owner==current.owner && storage==current.storage && extent_symbol==current.extent_symbol &&

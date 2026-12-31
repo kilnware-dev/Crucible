@@ -214,11 +214,12 @@ struct ExecutionProfile {
 
 std::optional<Failure::InputWitness> Engine::input_witness(const State& state,const Value& value) {
     const auto& address=value.address;
-    if (!value.symbol || !value.type.pointer_depth || address.sum_member || address.offset_symbol ||
+    const auto origin=value.diagnostic_pointer_origin?value.diagnostic_pointer_origin:value.symbol;
+    if (!origin || !value.type.pointer_depth || address.sum_member || address.offset_symbol ||
         address.scalar_lifetime || address.prefix_origin || !address.offset.exact() ||
         address.kind==AddressKind::Sentinel) return {};
     Failure::InputWitness result;
-    result.symbol=value.symbol;result.region=address.region;result.kind=address.kind;result.offset=address.offset;
+    result.symbol=origin;result.region=address.region;result.kind=address.kind;result.offset=address.offset;
     result.designation_type=value.type;
     if (address.kind!=AddressKind::Region) return result;
     const auto at=state.regions.find(address.region);
