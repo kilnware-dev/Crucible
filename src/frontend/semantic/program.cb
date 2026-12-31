@@ -225,10 +225,11 @@ namespace frontend {
         identifier<usize> name;
         semantic_namespace_id scope;
         syntax_node_id declaration;
+        bool external;
 
         fn abstract_space(identifier<usize> name, semantic_namespace_id scope,
-            syntax_node_id declaration)
-            : this.name = name, this.scope = scope, this.declaration = declaration {}
+            syntax_node_id declaration, bool external)
+            : this.name = name, this.scope = scope, this.declaration = declaration, this.external = external {}
     }
 
     export class abstract_memory_effect {
@@ -236,11 +237,12 @@ namespace frontend {
         syntax_node_id statement;
         syntax_node_id pointer;
         syntax_node_id extent;
+        syntax_node_id alignment;
 
         fn abstract_memory_effect(usize space, syntax_node_id statement,
-            syntax_node_id pointer, syntax_node_id extent)
+            syntax_node_id pointer, syntax_node_id extent, syntax_node_id alignment)
             : this.space = space, this.statement = statement,
-              this.pointer = pointer, this.extent = extent {}
+              this.pointer = pointer, this.extent = extent, this.alignment = alignment {}
     }
 
     export class opaque_type_semantics {
@@ -322,6 +324,11 @@ namespace frontend {
 
         fn abstract_space_count(this) -> usize { return this.abstract_spaces.size(); }
         fn abstract_space_data(this) -> abstract_space* { return this.abstract_spaces.data(); }
+        fn define_abstract_space(mut this, usize index, syntax_node_id declaration) {
+            mut abstract_space& space = @this.abstract_spaces.data()[index - 1];
+            space.external = false;
+            space.declaration = declaration;
+        }
 
         fn add_abstract_effect(mut this, abstract_memory_effect effect) -> void | std::allocation_failure | std::overflow {
             syntax_node_id statement = effect.statement;

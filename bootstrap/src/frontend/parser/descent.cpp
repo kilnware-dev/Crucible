@@ -1417,7 +1417,14 @@ class descent {
                     item.push_back(alias_declaration(templ));
                     break;
                 }
-                case K::kw_extern: item.push_back(external_declaration()); break;
+                case K::kw_extern:
+                    if (ahead() == K::kw_abstract) {
+                        auto linkage = take(K::kw_extern);
+                        auto qualifier = take(K::kw_abstract);
+                        item.push_back(make(L::abstract_global, {linkage, qualifier, take(K::kw_memory),
+                            take(K::identifier), take(K::punc_semicolon)}));
+                    } else item.push_back(external_declaration());
+                    break;
                 case K::kw_namespace: item.push_back(namespace_declaration()); break;
                 case K::kw_thread_local: {
                     auto association = take(K::kw_thread_local);

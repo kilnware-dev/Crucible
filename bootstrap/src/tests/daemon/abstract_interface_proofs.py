@@ -16,7 +16,7 @@ profiles:
 targets:
 """
 model = """export namespace bindings {
-    abstract #memory memory;
+    extern abstract #memory memory;
     extern "C" abstract fn malloc(usize size) -> mut void* {
         mut void* ptr = malloc(size);
         if (ptr == nullptr) { return ptr; }
@@ -50,7 +50,8 @@ with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
     producer = root / "producer"
     producer.mkdir()
-    (producer / "main.cb").write_text('include "model.cb"; module bindings { import "model.cb"; }')
+    (producer / "main.cb").write_text('include "runtime.cb"; include "model.cb"; module bindings { import "model.cb"; }')
+    (producer / "runtime.cb").write_text('namespace bindings { abstract #memory memory; }')
     (producer / "model.cb").write_text(model)
     (producer / "cinnabar.yaml").write_text(manifest + "  bindings:\n    type: interface\n    entry: main.cb\n")
     result = run(producer, "build", "bindings")

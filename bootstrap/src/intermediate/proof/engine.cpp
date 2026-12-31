@@ -533,7 +533,15 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
     if (fn.abstract_contract) {
         if (!fn.external || primitives.contains(fn.id.index()) || fn.blocks.empty())
             fail(call_span,"abstract foreign contract has a conflicting or incomplete model");
-        if (state.active_child || state.child_first_id || state.independent_library_globals)
+        // Pure scalar guards and explicitly modeled resource-local memory
+        // transitions do not access the library's named global storage.
+        // Opaque object fields still require an exclusive state context.
+        const bool opaque_model=std::any_of(fn.blocks.begin(),fn.blocks.end(),[](const auto& block) {
+            return std::any_of(block.instructions.begin(),block.instructions.end(),[](const auto& instruction) {
+                return instruction.kind==I::Kind::AbstractFieldRead || instruction.kind==I::Kind::AbstractFieldWrite;
+            });
+        });
+        if (state.active_child || state.child_first_id || (state.independent_library_globals && opaque_model))
             fail(call_span,"abstract foreign contract requires an exclusive calling context");
     }
     if (fn.external && !fn.abstract_contract) {
@@ -2742,8 +2750,12 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
             // Proof-enabled consumers must then discharge an exported state
             // summary; until that summary exists, an imported call is rejected.
             // Native ABI and address-taken boundaries remain closed roots.
-            const bool inferred_record=static_contracts && contextual(fn) && fn.exported && !fn.native_extern &&
-                fn.function_abi.empty() && !address_taken.contains(fn.id.index()) && !fn.program_lifetime_helper;
+            const bool has_pointer_input=std::any_of(fn.parameters.begin(),fn.parameters.end(),[](const auto& parameter) {
+                return parameter.type.pointer_depth || parameter.type.reference_access;
+            });
+            const bool inferred_record=static_contracts && (contextual(fn) || has_pointer_input) && fn.exported &&
+                !fn.native_extern && fn.function_abi.empty() && !address_taken.contains(fn.id.index()) &&
+                !fn.program_lifetime_helper;
             state.infer_requirements = fn.id != test_entry && (inferred_byte || inferred_record ||
                 !(fn.exported || fn.native_extern || identifiers.find(fn.name) == "main" ||
                     fn.program_lifetime_helper || is_private_provider_abi_definition(program, identifiers, fn)));

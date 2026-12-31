@@ -79,6 +79,7 @@ struct ast_context {
         IdentifierTable::Symbol name;
         SourceSpan span;
         bool exported{};
+        bool external{};
     };
     std::vector<AbstractSpace> abstract_spaces;
     struct AbstractClass {

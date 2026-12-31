@@ -58,7 +58,7 @@ cases = {
         'std::bytes::zero(nullptr, 0); std::bytes::fill(first, 7, count);'), None),
     'uninitialized_source': (body.replace('std::bytes::fill(first, 7, count);',''), 'initialized'),
     'too_large': (body.replace('std::bytes::copy(second, first, count);',
-        'std::bytes::copy(second, first, count + 16);'), 'fits within this storage range'),
+        'std::bytes::copy(second, first, count + 16);'), ('fits within this storage range', 'copy range is not proven live, in bounds and accessible')),
     'overlap': (body.replace('std::bytes::copy(second, first, count);',
         'std::bytes::copy(first, first, count);'), 'overlap'),
     'move_overlap': (body.replace('std::bytes::copy(second, first, count);',
@@ -81,7 +81,7 @@ with tempfile.TemporaryDirectory(prefix='cbi-byte-proofs-') as tmp:
         result=build(path,'app')
         binary=path/'.build/proof'/('app.exe' if sys.platform=='win32' else 'app')
         if diagnostic:
-            assert result.returncode!=0 and diagnostic in result.stdout,(name,result.stdout)
+            assert result.returncode!=0 and any(message in result.stdout for message in (diagnostic if isinstance(diagnostic, tuple) else (diagnostic,))),(name,result.stdout)
             assert not binary.exists()
         else:
             assert result.returncode==0,(name,result.stdout)

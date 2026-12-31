@@ -1,5 +1,6 @@
 include "process.cb";
 export import "process.cb";
+import "../../common.cb";
 
 export namespace clib {
     // x86_64 Linux GNU ABI: time_t and long are signed 64-bit values.
@@ -18,16 +19,22 @@ export namespace clib {
         fn lseek(i32 fd, i64 offset, i32 origin) -> i64;
         fn close(i32 fd) -> discard i32;
         fn __errno_location() -> mut i32*;
-        #["state": {
-            "operation": "acquire",
-            "family": "heap",
-            "extent": "size",
-            "failure": nullptr,
-            "writable": true,
-            "alignment": "alignment",
-            "extent_multiple_of_alignment": true
-        }]
-        fn aligned_alloc(usize alignment, usize size) -> mut void*;
         fn clock_gettime(i32 clock, mut timespec* result) -> i32;
+    }
+    extern "C" abstract fn aligned_alloc(usize alignment, usize size) -> mut void* {
+        if (alignment == 0 || (alignment & (alignment - 1)) != 0) {
+            raise "acquisition alignment must be proved a positive power of two";
+        }
+        if (size % alignment != 0) {
+            raise "acquisition byte count must be proved an exact multiple of its alignment";
+        }
+
+        mut void* ptr = aligned_alloc(alignment, size);
+        if (ptr == nullptr) {
+            return ptr;
+        }
+
+        runtime::heap += { ptr, size, alignment };
+        return ptr;
     }
 }

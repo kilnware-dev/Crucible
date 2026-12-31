@@ -101,9 +101,9 @@ namespace frontend {
         @state.complete(id);
         return $id;
     }
-    fn parse_abstract_declaration(mut syntax_parser& state, usize begin, bool exported, usize depth) -> node_result {
+    fn parse_abstract_declaration(mut syntax_parser& state, usize begin, bool exported, usize depth, bool external) -> node_result {
         @state.expect(token_kind::kw_abstract) ?? void;
-        if (state.peek() == token_kind::kw_class) {
+        if (!external && state.peek() == token_kind::kw_class) {
             syntax_node_id id = @state.start(syntax_kind::abstract_class, begin, state.cursor + 1, exported) ?? syntax_node_id;
             @state.advance();
             syntax_node_id name = @state.name(false) ?? syntax_node_id;
@@ -121,7 +121,9 @@ namespace frontend {
             return $id;
         }
         if (state.peek() == token_kind::punc_hash) {
-            syntax_node_id id = @state.start(syntax_kind::abstract_global, begin, state.cursor + 1, exported) ?? syntax_node_id;
+            syntax_kind kind = syntax_kind::abstract_global;
+            if (external) { kind = syntax_kind::abstract_external_global; }
+            syntax_node_id id = @state.start(kind, begin, state.cursor + 1, exported) ?? syntax_node_id;
             @state.advance();
             if (state.peek() != token_kind::identifier) { return state.fail(token_kind::identifier, true); }
             token& intrinsic = state.tree->token_data()[state.cursor];
@@ -164,7 +166,11 @@ namespace frontend {
             return parse_directive(@state, begin, exported);
         }
         if (current == token_kind::kw_abstract) {
-            return parse_abstract_declaration(@state, begin, exported, depth + 1);
+            return parse_abstract_declaration(@state, begin, exported, depth + 1, false);
+        }
+        if (current == token_kind::kw_extern && state.at(state.cursor + 1) == token_kind::kw_abstract) {
+            @state.advance();
+            return parse_abstract_declaration(@state, begin, exported, depth + 1, true);
         }
         if (current == token_kind::kw_extern && state.at(state.cursor + 1) == token_kind::string_literal
             && state.at(state.cursor + 2) == token_kind::kw_abstract) {

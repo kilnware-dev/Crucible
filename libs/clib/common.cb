@@ -44,23 +44,6 @@ export extern "C" namespace clib {
     fn fread(mut void* buffer, usize size, usize count, mut void* stream) -> usize;
     fn ferror(mut void* stream) -> i32;
     fn feof(mut void* stream) -> i32;
-    #["state": {
-        "operation": "acquire",
-        "family": "heap",
-        "extent": "size",
-        "failure": nullptr,
-        "writable": true,
-        "alignment": 16,
-        "alignment_by_extent": true
-    }]
-    fn malloc(usize size) -> mut void*;
-    #["state": {
-        "operation": "release",
-        "family": "heap",
-        "address": "ptr",
-        "null_allowed": true
-    }]
-    fn free(mut void* ptr);
     fn getchar() -> i32;
     fn putchar(i32 character) -> discard i32;
     #["state": {
@@ -69,4 +52,41 @@ export extern "C" namespace clib {
         "result": "length"
     }]
     fn strlen(char* str) -> usize;
+}
+
+export namespace runtime {
+    extern abstract #memory heap;
+}
+
+export namespace clib {
+
+    extern "C" abstract fn malloc(usize size) -> mut void* {
+        mut void* ptr = malloc(size);
+        if (ptr == nullptr) {
+            return ptr;
+        }
+
+        // Preserve the fundamental alignment guaranteed for the requested extent.
+        if (size >= 16) {
+            runtime::heap += { ptr, size, 16 };
+        } else if (size >= 8) {
+            runtime::heap += { ptr, size, 8 };
+        } else if (size >= 4) {
+            runtime::heap += { ptr, size, 4 };
+        } else if (size >= 2) {
+            runtime::heap += { ptr, size, 2 };
+        } else {
+            runtime::heap += { ptr, size };
+        }
+        return ptr;
+    }
+
+    extern "C" abstract fn free(mut void* ptr) {
+        free(ptr);
+        if (ptr == nullptr) {
+            return;
+        }
+
+        runtime::heap -= ptr;
+    }
 }
