@@ -67,6 +67,15 @@ class Engine {
     // Reusable, compiler-verified value transitions remain process-local.
     // Neither external contracts nor caller memory participate in these keys.
     using IntegerBits = std::array<u64,2>;
+    struct ActiveInvocation {
+        Function::ID function;
+        std::vector<std::optional<IntegerBits>> exact_arguments;
+        std::optional<usize> ranking_parameter;
+        int ranking_direction{};
+    };
+    std::vector<ActiveInvocation> active_invocations;
+    std::set<usize> recursive_functions;
+    std::optional<std::pair<usize,usize>> recursive_budget_start;
     struct LocalScalarSummary {
         std::map<std::vector<IntegerBits>,IntegerBits> exact;
         bool partition_attempted{};
@@ -142,7 +151,7 @@ private:
     std::vector<Outcome> imported_record_call(const Function&,const std::string&,State,const std::vector<Value>&,Id,SourceSpan);
     std::optional<ScalarContract> infer_scalar_contract(const Function&, const std::vector<Value>&, const std::vector<Outcome>&) const;
     std::optional<ScalarContract> project_scalar_contract(const Function&,const std::vector<Value>&,const std::vector<Outcome>&) const;
-    bool closed_scalar_function(const Function&,usize depth=0);
+    bool closed_scalar_function(const Function&);
     std::optional<std::vector<Outcome>> reuse_scalar_summary(const Function&,State&,const std::vector<Value>&,SourceSpan);
     const LinearSummary* linear_summary(const Function&);
     std::vector<Outcome> apply_linear_summary(const Function&,const LinearSummary&,State,const std::vector<Value>&,SourceSpan);
@@ -154,7 +163,7 @@ private:
     std::vector<Outcome> run_program(const Function&, State, const std::vector<Value>& args);
     std::vector<Outcome> execute(const Function&, State, Frame, Function::BasicBlock::ID, usize);
     struct LoopExit { State state; Frame frame; Function::BasicBlock::ID block; };
-    bool summarize_scalar_loop(const Function&,State&,Frame&,Function::BasicBlock::ID&,std::vector<LoopExit>&,bool early=false);
+    bool summarize_scalar_loop(const Function&,State&,Frame&,Function::BasicBlock::ID&,std::vector<LoopExit>&,bool early=false,bool recursive_arithmetic=false);
     void instruction(const Function&, const I&, State&, Frame&);
     std::vector<Outcome> call(const Function&, State, const std::vector<Value>&, Id, SourceSpan);
     void leave_frame(State&, Id frame, Id caller, const Value& result, SourceSpan, bool terminated);

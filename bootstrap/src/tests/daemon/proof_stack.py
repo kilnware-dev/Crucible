@@ -42,3 +42,23 @@ with tempfile.TemporaryDirectory(prefix="proof-stack-") as temp:
         else:
             assert "Check succeeded" in output, output
         print(name, "PASS", flush=True)
+    recursive = '''fn countdown(u32 count) -> u32 {
+        if (count == 0) { return 0; }
+        return countdown(count - 1) + 1;
+    }
+    fn main(i32 argc, char** argv) -> i32 { return (i32)countdown(40) - 40; }
+    '''
+    for name, text, expected in (
+        ("bounded_recursive_valid", recursive, 0),
+        ("recursive_budget_rejection", recursive.replace("countdown(40)", "countdown(1000)"), 1),
+    ):
+        source.write_text(text)
+        result = subprocess.run([str(compiler), "--batch", "check", str(manifest), "app"],
+                                cwd=project, capture_output=True, text=True, timeout=90, **options)
+        output = result.stdout + result.stderr
+        assert result.returncode == expected, (name, result.returncode, output)
+        if expected:
+            assert "CAT1010" in output and "budget exhausted" in output, output
+        else:
+            assert "Check succeeded" in output, output
+        print(name, "PASS", flush=True)
