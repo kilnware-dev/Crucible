@@ -326,6 +326,7 @@ Interface decode(std::string_view bytes) {
                 require(static_cast<bool>(in>>std::quoted(name)) && valid_native_symbol(name) &&
                     value.source_owned_globals.insert(name).second,"invalid source-owned global identity");
             }
+            in>>std::ws;continue;
         } else if (extension=="STATE-RECORD-1") {
             require(!value.sources.empty() && value.dependencies.empty() && value.native_packages.empty(),
                 "record contract requires a standalone source-backed static archive");
