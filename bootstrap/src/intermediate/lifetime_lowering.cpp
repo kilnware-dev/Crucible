@@ -3,6 +3,7 @@
 #include "frontend/ast/decl/function.hpp"
 #include "frontend/ast/expr/reference.hpp"
 #include "frontend/ast/expr/unary.hpp"
+#include "frontend/numeric_literal.hpp"
 #include "intermediate/ast_lowerer.hpp"
 #include "intermediate/native_symbol.hpp"
 #include <limits>
