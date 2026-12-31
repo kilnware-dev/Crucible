@@ -3416,7 +3416,7 @@ bool Engine::summarize_readonly_retry_loop(const Function& fn,State& state,Frame
                 before.initialized_all!=after.initialized_all || before.native_exposed!=after.native_exposed || before.native_global_publication!=after.native_global_publication ||
                         before.native_global_publication_blocked!=after.native_global_publication_blocked || before.compact_array_blocked!=after.compact_array_blocked ||
                 before.all_ones_address!=after.all_ones_address || before.family!=after.family ||
-                before.native_synchronous!=after.native_synchronous || before.native_inheritable!=after.native_inheritable || before.native_thread_dpi_context!=after.native_thread_dpi_context ||
+                before.native_synchronous!=after.native_synchronous || before.native_inheritable!=after.native_inheritable || before.native_thread_dpi_context!=after.native_thread_dpi_context || before.native_entry_argv_count!=after.native_entry_argv_count || before.native_entry_string_source!=after.native_entry_string_source ||
                 before.requires_explicit_backing!=after.requires_explicit_backing || before.cells.size()!=after.cells.size())
                 return false;
             for (const auto& [offset,cell]:before.cells) {
@@ -4783,7 +4783,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                         before.native_global_publication_blocked!=after.native_global_publication_blocked || before.compact_array_blocked!=after.compact_array_blocked || before.borrowed_value!=after.borrowed_value ||
                         before.foreign_consumed!=after.foreign_consumed || before.failure_storage!=after.failure_storage ||
                         before.failure_released!=after.failure_released || before.native_synchronous!=after.native_synchronous ||
-                        before.native_inheritable!=after.native_inheritable || before.native_thread_dpi_context!=after.native_thread_dpi_context || before.possible_releases!=after.possible_releases ||
+                        before.native_inheritable!=after.native_inheritable || before.native_thread_dpi_context!=after.native_thread_dpi_context || before.native_entry_argv_count!=after.native_entry_argv_count || before.native_entry_string_source!=after.native_entry_string_source || before.possible_releases!=after.possible_releases ||
                         before.objects!=after.objects || before.object_regions!=after.object_regions ||
                         before.ended_objects!=after.ended_objects || before.scalar_lifetimes!=after.scalar_lifetimes ||
                         before.retired_typed_prefix!=after.retired_typed_prefix ||
@@ -4925,7 +4925,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                         before.declared_bytes!=after.declared_bytes || before.native_exposed!=after.native_exposed || before.native_global_publication!=after.native_global_publication ||
                         before.native_global_publication_blocked!=after.native_global_publication_blocked || before.compact_array_blocked!=after.compact_array_blocked ||
                         before.native_module_lease!=after.native_module_lease ||
-                        before.native_synchronous!=after.native_synchronous || before.native_inheritable!=after.native_inheritable || before.native_thread_dpi_context!=after.native_thread_dpi_context ||
+                        before.native_synchronous!=after.native_synchronous || before.native_inheritable!=after.native_inheritable || before.native_thread_dpi_context!=after.native_thread_dpi_context || before.native_entry_argv_count!=after.native_entry_argv_count || before.native_entry_string_source!=after.native_entry_string_source ||
                         before.read_only!=after.read_only || before.readable!=after.readable ||
                         before.parameter_typed_lifetime!=after.parameter_typed_lifetime ||
                         before.borrowed_value!=after.borrowed_value || before.initialization_forgotten!=after.initialization_forgotten ||
@@ -5224,7 +5224,7 @@ std::optional<Engine::Json> Engine::preservation_region(const State& state, cons
         !region.symbolic_cells.empty() || !region.initialized_ranges.empty()) return {};
     Json result = Json::array({static_cast<int>(region.kind),static_cast<int>(region.nullness),
         region.all_ones_address.has_value()?(*region.all_ones_address?2:1):0,
-        region.native_synchronous,region.native_inheritable,region.native_thread_dpi_context,
+        region.native_synchronous,region.native_inheritable,region.native_thread_dpi_context,region.native_entry_argv_count,region.native_entry_string_source,
         region.owner_frame,region.storage_frame,region.backing,region.backing_offset,region.occupant,
         region.storage_ended,region.placement_object,region.parent,region.sum_generation,
         region.object_type.class_type ? region.object_type.class_type.index()+1 : 0,
@@ -7174,7 +7174,10 @@ std::vector<Outcome> Engine::run_program(const Function& entry,State state,const
             continue;
         }
         for (const auto& [id,region]:result.state.regions) {
-            if (region.declared_bytes || region.has_objects() || (region.placement_object && region.alive==Liveness::Live))
+            const bool borrowed_startup_prefix=region.native_entry_argv_count && region.kind==RegionKind::External && region.read_only &&
+                region.typed_prefix && region.objects.empty() && region.object_regions.empty() && !region.class_tail && !region.native_opaque &&
+                !region.placement_object && !region.declared_bytes && !region.backing && !region.parent;
+            if (region.declared_bytes || (region.has_objects() && !borrowed_startup_prefix) || (region.placement_object && region.alive==Liveness::Live))
                 undestroyed(exit,result.state,id,"normal program boundary leaves a construction obligation outstanding");
             if (region.kind==RegionKind::Resource && region.alive==Liveness::Live)
                 overwritten_resource(exit,result.state,id,"normal program boundary leaves an owned resource unreleased");
@@ -8018,6 +8021,43 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
                 if (i==0 && fn.readonly_receiver && identifiers.find(fn.parameters[i].name)=="this" &&
                     arguments.back().address.kind==AddressKind::Region)
                     state.regions.at(arguments.back().address.region).read_only=true;
+            }
+            // Only the actual native executable root has the CRT startup
+            // contract. A source helper named main in a library or a
+            // function with a similar parameter signature remains an
+            // ordinary caller-checked function. The driver validates this
+            // same exact global native-entry signature before emission.
+            const auto startup_type=[&](Type type,K kind,usize depth) {
+                const auto* cls=program.find(type.class_type);
+                return cls && !cls->declaration.index && cls->builtin_type==kind && type.pointer_depth==depth &&
+                    !type.reference_access && !type.mutable_pointers;
+            };
+            if (executable && identifiers.find(fn.name)=="main" && !fn.external && fn.id!=test_entry &&
+                fn.span.file && !sources.get(fn.span.file).imported_library_source && arguments.size()==2 &&
+                startup_type(fn.return_type,K::kw_i32,0) && startup_type(fn.parameters[0].type,K::kw_i32,0) &&
+                startup_type(fn.parameters[1].type,K::kw_char,2) &&
+                std::count_if(program.functions.begin(),program.functions.end(),[&](const auto& candidate) {
+                    return candidate.id && !candidate.external && identifiers.find(candidate.name)=="main" &&
+                        candidate.span.file && !sources.get(candidate.span.file).imported_library_source;
+                })==1) {
+                const auto stride=static_cast<i64>(program.target_layout.pointer_size);
+                if (stride==4 || stride==8) {
+                    // argc may be zero. The actual runtime guarantees argc
+                    // initialized string pointers plus one null sentinel.
+                    // Their entire native representation must fit size_t.
+                    const i64 max_argc=stride==4?static_cast<i64>(0xffffffffULL/4-1):std::numeric_limits<i32>::max();
+                    const auto count=arguments[0].symbol;
+                    state.intervals[count]={0,max_argc};
+                    auto& region=state.regions.at(arguments[1].address.region);
+                    region.kind=RegionKind::External;region.parameter.reset();region.parameter_path.clear();
+                    region.alive=Liveness::Live;region.nullness=Nullness::NonNull;region.read_only=true;region.readable=true;
+                    region.extent={stride,(max_argc+1)*stride};region.alignment=stride;region.requires_explicit_backing=true;
+                    region.native_entry_argv_count=count;
+                    auto element=fn.parameters[1].type;--element.pointer_depth;
+                    AffineBound slots;slots.constant=1;slots.terms.emplace(count,1);
+                    region.typed_prefix=Region::TypedPrefix{element,slots,slots,state.fresh()};
+                    state.effects.push_back("establish actual native executable argc/argv borrowed input contract");
+                }
             }
             // An unannotated externally callable root cannot silently acquire
             // a new precondition. Native consumers cannot be checked here.

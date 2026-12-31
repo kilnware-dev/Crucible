@@ -417,6 +417,18 @@ bool Engine::contextual(const Function& fn) const {
     });
 }
 void Engine::native_retained_storage(State& state,Id id,bool write,bool lifetime,SourceSpan span,AccessMode mode) {
+    const auto& startup=state.regions.at(id);
+    if (startup.native_entry_argv_count || startup.native_entry_string_source) {
+        if (write || lifetime) fail(span,"native executable argument storage is borrowed readonly startup input, not owned mutable storage");
+        if (startup.native_exposed || startup.native_global_publication_blocked)
+            fail(span,"native executable argument storage escaped its readonly startup contract");
+        if (startup.native_entry_string_source) {
+            const auto vector=state.regions.find(startup.native_entry_string_source);
+            if (vector==state.regions.end() || !vector->second.native_entry_argv_count || vector->second.native_exposed ||
+                vector->second.native_global_publication_blocked)
+                fail(span,"native executable argument string lost its original readonly argv contract");
+        }
+    }
     if (state.regions.at(id).native_opaque && mode!=AccessMode::NativeOpaque)
         fail(span,"ordinary memory access cannot bypass a live native opaque object lifetime");
     if (!write && !lifetime) return;
@@ -1142,6 +1154,35 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
     }
     access(state, pointer, type, false, span,mode);
     auto& region = state.regions.at(pointer.address.region);
+    if (region.native_entry_argv_count) {
+        if (!region.typed_prefix || region.native_exposed || region.native_global_publication_blocked ||
+            !same_object_type(region.typed_prefix->type,type) || type.pointer_depth!=1 || type.reference_access || type.mutable_pointee() ||
+            builtin(Type{type.class_type})!=K::kw_char)
+            fail(span,"native executable argument vector no longer has its exact borrowed readonly pointer representation");
+        const auto stride=size(type);
+        const auto index=stride?typed_prefix_index(state,pointer.address,*stride):std::optional<AffineBound>{};
+        const auto argc=affine_symbol(state,region.native_entry_argv_count);
+        if (!index || !argc || !affine_order(state,{},*index) || !affine_order(state,*index,*argc))
+            fail(span,"native executable argument index is not proved within argc and its null sentinel");
+        Value value;value.type=type;
+        if (affine_order(state,*argc,*index) && affine_order(state,*index,*argc)) {
+            value.address.kind=AddressKind::Null;return state.remember(std::move(value));
+        }
+        const auto following=affine_add(*index,AffineBound{{},1});
+        if (!following || !affine_order(state,*following,*argc))
+            return state.remember(std::move(value)); // nullable pointer; do not invent string backing
+        const auto id=state.fresh();Region text;text.kind=RegionKind::External;text.nullness=Nullness::NonNull;
+        text.requires_explicit_backing=true;text.native_entry_string_source=pointer.address.region;
+        state.regions.emplace(id,std::move(text));value.address={AddressKind::Region,id,{0,0}};
+        value=state.remember(std::move(value));
+        // The CRT supplies a nonnull NUL-terminated character sequence for
+        // every index strictly below argc, valid through this program.
+        // Use the ordinary checked borrowed string representation, not a
+        // fabricated constant length or allocation ownership.
+        observe_cstring(state,value,{value},span);
+        state.borrowed_native_regions.erase(id); // runtime startup lifetime, not a transient API borrow
+        return value;
+    }
     if (region.terminated_string) {
         const auto length=state.interval(state.symbols.at(region.terminated_string->length));
         Value value;value.type=type;value.range=numeric_type_range(type);

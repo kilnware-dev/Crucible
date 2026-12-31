@@ -212,6 +212,12 @@ struct Region {
         bool operator==(const RetiredPrefix&) const = default;
     };
     std::optional<TypedPrefix> typed_prefix;
+    // Native executable main receives this borrowed CRT argument vector.
+    // The count is the actual argc symbol, not an independently inferred
+    // pointer extent or owned construction debt. Its elements are immutable
+    // for the supported readonly main signature.
+    Id native_entry_argv_count{};
+    Id native_entry_string_source{}; // actual argv vector identity
     std::vector<RetiredPrefix> retired_prefixes;
     bool retired_typed_prefix{};
     // Contiguous live class range [first,end). Materialized elements
