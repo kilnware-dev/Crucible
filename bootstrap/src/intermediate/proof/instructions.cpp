@@ -41,6 +41,19 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
             effect.kind=Primitive::Kind::Release;
             effect.family=family;
             effect.address_parameter=0;
+            // If an already-invalid second release is the consequence of an
+            // earlier exact pointer overwrite, report the actionable source
+            // first while retaining the actual failing caller location.
+            if (address.kind==AddressKind::Region && !address.sum_member && !address.offset_symbol && address.offset.exact() && address.offset.low==0 &&
+                state.regions.at(address.region).alive==Liveness::Dead) {
+                for (const auto& [id,resource]:state.regions)
+                    if (resource.kind==RegionKind::Resource && resource.alive==Liveness::Live &&
+                        resource.owner_overwrite_origin.file && resource.owner_overwrite_replacement==address.region)
+                        overwritten_resource(frame.abstract_call_site.file?frame.abstract_call_site:ins.span,state,id,
+                            "release attempts to free the replacement address again");
+                if (frame.abstract_call_site.file)
+                    fail(frame.abstract_call_site,"release requires a live resource, not a null or dangling address");
+            }
             release(state,effect,{pointer},ins.span);
             return;
         }
@@ -209,8 +222,127 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
         }
         put(std::move(value)); return;
     }
-    case I::Kind::Store:
-        store(state,arg(0),arg(1),ins.type,ins.span); return;
+    case I::Kind::Store: {
+        const auto target=arg(0),replacement=arg(1);
+        // Only a direct exact local pointer slot at an independent root is
+        // eligible. Caller SSA aliases are not visible in this frame, and
+        // uncertainty must never create a new rejection.
+        const auto base=[](const Value& value) {
+            const auto& a=value.address;
+            return a.kind==AddressKind::Region && !a.sum_member && !a.offset_symbol && a.offset.exact() && a.offset.low==0;
+        };
+        Id old{};
+        if (!fn.abstract_contract && call_stack.size()==1 && ins.type.pointer_depth && base(target) &&
+            (replacement.address.kind==AddressKind::Null || base(replacement)) &&
+            !state.has_children() && state.pending_relinquish.empty() && state.abstract_fields.empty()) {
+            const auto& slot=state.regions.at(target.address.region);
+            if (slot.kind==RegionKind::Stack && slot.owner_frame==frame.id && slot.storage_frame==frame.id &&
+                slot.alive==Liveness::Live && !slot.parent && !slot.backing && !slot.native_exposed &&
+                slot.cells.size()==1 && slot.cells.contains(0) && slot.symbolic_cells.empty() &&
+                same_object_type(slot.cells.at(0).type,ins.type) && base(slot.cells.at(0).value)) {
+                const auto id=slot.cells.at(0).value.address.region;
+                const auto& resource=state.regions.at(id);
+                if (resource.kind==RegionKind::Resource && resource.owner_frame==frame.id && !resource.parameter &&
+                    resource.alive==Liveness::Live && resource.nullness==Nullness::NonNull &&
+                    !resource.native_exposed && !resource.parent && !resource.backing && !resource.native_opaque &&
+                    !resource.has_objects() && !resource.declared_bytes && !resource.native_module_lease &&
+                    (replacement.address.kind==AddressKind::Null || replacement.address.region!=id))
+                    old=id;
+            }
+        }
+        // No diagnostic can be recorded for an invalid store.
+        store(state,target,replacement,ins.type,ins.span);
+        // A later recovered exact address invalidates any earlier witness.
+        if (base(replacement)) {
+            auto& resource=state.regions.at(replacement.address.region);
+            if (resource.owner_overwrite_origin.file) {
+                resource.owner_overwrite_origin={};
+                resource.owner_overwrite_replacement={};
+            }
+        }
+        if (!old || !ins.span.file) return;
+        usize scan_budget=4096;
+        const auto aliases=[&](auto&& self,const Value& value)->bool {
+            if (!scan_budget) return true;
+            --scan_budget;
+            if (value.address.kind==AddressKind::Region) {
+                auto id=value.address.region;
+                for (usize nesting=0;id && nesting<32;++nesting) {
+                    if (id==old) return true;
+                    const auto found=state.regions.find(id);
+                    if (found==state.regions.end()) return true;
+                    id=found->second.parent?found->second.parent:found->second.backing;
+                }
+                if (id) return true;
+            }
+            if (value.payload && self(self,*value.payload)) return true;
+            if (value.record_elements) for (const auto& [slot,field]:*value.record_elements)
+                if (self(self,field)) return true;
+            if (value.array_elements) for (const auto& [index,item]:*value.array_elements)
+                if (self(self,item)) return true;
+            return false;
+        };
+        // Any visible live alias defeats the witness, including interior
+        // addresses and aliases stored in an aggregate or native record.
+        for (const auto& [id,region]:state.regions) if (region.alive!=Liveness::Dead) {
+            if (!scan_budget || region.native_opaque || region.class_tail) return;
+            --scan_budget;
+            for (const auto& [offset,cell]:region.cells) if (aliases(aliases,cell.value)) return;
+            for (const auto& [offset,cell]:region.symbolic_cells) if (aliases(aliases,cell.value)) return;
+        }
+        std::set<usize> alias_values;
+        for (const auto& [id,value]:frame.values) {
+            if (!scan_budget) return;
+            if (aliases(aliases,value)) alias_values.insert(id);
+        }
+        if (!scan_budget) return;
+        // A frame retains all previous SSA results, including the stale
+        // malloc result which initialized the overwritten slot. Ignore only
+        // results with no syntactically reachable future use. Backedges are
+        // conservative: a repeated definition/use may suppress this witness.
+        using Block=Function::BasicBlock::ID;
+        std::vector<std::pair<Block,usize>> pending;
+        for (const auto& block:fn.blocks) for (usize index=0;index<block.instructions.size();++index) {
+            if (!scan_budget) return;
+            --scan_budget;
+            if (&block.instructions[index]==&ins) pending.emplace_back(block.id,index+1);
+        }
+        if (pending.size()!=1) return;
+        std::set<std::pair<usize,usize>> visited;
+        const auto uses=[&](intermediate::Value::ID id){return id && alias_values.contains(id.index());};
+        while (!pending.empty()) {
+            if (!scan_budget) return;
+            --scan_budget;
+            const auto [block_id,first]=pending.back();pending.pop_back();
+            if (!block_id || !visited.emplace(block_id.index(),first).second) continue;
+            const auto& block=fn.blocks.at(block_id.index());
+            for (usize index=first;index<block.instructions.size();++index) {
+                if (!scan_budget) return;
+                --scan_budget;
+                for (auto argument:block.instructions[index].arguments) if (uses(argument)) return;
+            }
+            const auto& term=block.terminator;
+            if (uses(term.value) || uses(term.condition)) return;
+            // Lifetime events in the same block may have executed before
+            // this store; treating them as live uses is conservative.
+            for (const auto& event:fn.lifetime_transitions) {
+                if (!scan_budget) return;
+                --scan_budget;
+                if (event.block==block_id && (uses(event.address) || uses(event.count))) return;
+            }
+            for (const auto& event:fn.lifetime_ends) {
+                if (!scan_budget) return;
+                --scan_budget;
+                if (event.block==block_id && uses(event.address)) return;
+            }
+            if (term.kind==Term::Kind::Branch || term.kind==Term::Kind::ConditionalBranch) pending.emplace_back(term.target,0);
+            if (term.kind==Term::Kind::ConditionalBranch) pending.emplace_back(term.alternate_target,0);
+        }
+        auto& resource=state.regions.at(old);
+        resource.owner_overwrite_origin=ins.span;
+        resource.owner_overwrite_replacement=base(replacement)?replacement.address.region:Id{};
+        return;
+    }
     case I::Kind::Binary: put(binary(state,ins,arg(0),arg(1))); return;
     case I::Kind::Conversion: put(convert(state,ins,arg(0))); return;
     case I::Kind::PointerOffset: put(offset(state,ins,arg(0),arg(1))); return;

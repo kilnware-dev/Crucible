@@ -154,6 +154,9 @@ struct Region {
     bool discarded_range{};
     SourceSpan invalidating_call{};
     SourceSpan explicit_end_origin{};
+    // Diagnostic-only witness; never grants ownership or changes acceptance.
+    SourceSpan owner_overwrite_origin{};
+    Id owner_overwrite_replacement{};
     SourceSpan abandonment_origin{};
     SourceSpan construction_origin{}; // first explicit byte-lifetime obligation
     bool foreign_consumed{};

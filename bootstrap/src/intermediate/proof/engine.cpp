@@ -143,6 +143,19 @@ void Engine::guard_native_stack(SourceSpan span) const {
 #endif
 }
 
+[[noreturn]] void Engine::overwritten_resource(SourceSpan later,const State& state,Id id,std::string message) const {
+    const auto& region=state.regions.at(id);
+    if (!region.owner_overwrite_origin.file) fail(later,std::move(message));
+    core::Error error{core::ErrorCode::StateProofFailed,region.owner_overwrite_origin,
+        "assignment overwrites the last tracked address of an owned resource"};
+    if (later.file) error.add_label(later,std::move(message));
+    error.add_note("outstanding ownership: " + describe_region(state,id));
+    for (auto it=call_stack.rbegin();it!=call_stack.rend();++it)
+        if (const auto* fn=program.find(*it)) error.add_note("while establishing state contract of " + std::string(identifiers.find(fn->name)));
+    error.add_help("Preserve another address, release the old allocation before replacing it, or transfer ownership.");
+    throw Failure(std::move(error));
+}
+
 void Engine::budget(SourceSpan span) {
     if (profile) profile->sample(reinterpret_cast<std::uintptr_t>(&span),call_stack.size(),steps,paths,
         call_stack.empty()?0:call_stack.back().index()+1);
@@ -362,7 +375,7 @@ void Engine::leave_frame(State& state, Id frame, Id caller, const Value& result,
                 if (region.declared_bytes) state.effects.push_back("transfer constructed byte lifetime obligation of " + describe_region(state,id));
             } else if (region.declared_bytes || region.has_objects())
                 undestroyed(span,state,id,"scope exit leaves constructed byte lifetimes undiscarded");
-            else if (region.kind==RegionKind::Resource) fail(span,"scope exit leaves an owned resource unreleased: " + describe_region(state,id));
+            else if (region.kind==RegionKind::Resource) overwritten_resource(span,state,id,"scope exit leaves an owned resource unreleased: " + describe_region(state,id));
         }
     }
     if (!terminated) for (auto& [symbol,resource]:state.native_scalar_resources) {
@@ -4360,7 +4373,7 @@ std::vector<Outcome> Engine::run_program(const Function& entry,State state,const
             if (region.declared_bytes || region.has_objects() || (region.placement_object && region.alive==Liveness::Live))
                 undestroyed(exit,result.state,id,"normal program boundary leaves a construction obligation outstanding");
             if (region.kind==RegionKind::Resource && region.alive==Liveness::Live)
-                fail(exit,"normal program boundary leaves an owned resource unreleased");
+                overwritten_resource(exit,result.state,id,"normal program boundary leaves an owned resource unreleased");
         }
         completed.push_back(std::move(result));
     }

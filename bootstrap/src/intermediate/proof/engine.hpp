@@ -127,6 +127,8 @@ public:
 private:
     [[noreturn]] void fail(SourceSpan span, std::string message) const;
     [[noreturn]] void undestroyed(SourceSpan exit, const State&, Id region, std::string message) const;
+    [[noreturn]] void overwritten_resource(SourceSpan later, const State&, Id region, std::string message) const;
+
     void guard_native_stack(SourceSpan span) const;
     void budget(SourceSpan span);
     K builtin(Type type) const;
