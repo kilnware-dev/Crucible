@@ -83,3 +83,21 @@ source = "raw_pointer_slot_write_laundering_rejected.cb"
 basis = "implementation"
 state-proofs = true
 reject = { code = "CAT1010" }
+
+[dependent_mutable_pointer_reference]
+source = "dependent_mutable_pointer_reference.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[dependent_readonly_pointer_reference]
+source = "dependent_readonly_pointer_reference.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[dependent_readonly_pointer_reference_rejects_mutation]
+source = "dependent_readonly_pointer_reference_rejects_mutation.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1006" }

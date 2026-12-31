@@ -441,13 +441,15 @@ core::Result<std::optional<bool>> ast_lowerer::global_mutability(IdentifierTable
                 const auto& variable = context.declarations.get<frontend::ast::decl::Variable>(global.declaration);
                 if (variable.readonly_inferred) return std::optional<bool>{false};
                 const auto* syntax = type_syntax(variable.type);
-                if (syntax && syntax->qualifier == K::kw_auto &&
+                if (syntax && syntax->immediate_qualifier() == K::kw_auto &&
                     !(syntax->pointer_depth && syntax->reference_kind == K::none)) {
                     visited.push_back(selected);
                     return self(self, syntax->qualifier_source, global.name, global.declaration.span);
                 }
                 return std::optional<bool>{!syntax || (syntax->pointer_depth && syntax->reference_kind == K::none) ||
-                    (syntax->qualifier != K::kw_const && (syntax->reference_kind != K::punc_ampersand || syntax->immediate_qualifier() == K::kw_mut))};
+                    (syntax->reference_kind == K::punc_ampersand
+                        ? syntax->immediate_qualifier() == K::kw_mut
+                        : syntax->qualifier != K::kw_const)};
             }
             if (scope.empty()) break;
             scope.resize(scope.size() - 2);

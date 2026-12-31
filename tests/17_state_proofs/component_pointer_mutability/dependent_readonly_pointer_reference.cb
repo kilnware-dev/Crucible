@@ -1,0 +1,1 @@
+fn read(mut i32*& p, auto(p) i32& out)->i32 { return out; } fn main(i32 argc,char** argv)->i32 { i32 a=1; mut i32* p=&a; i32 out=2; return read(p,out); }

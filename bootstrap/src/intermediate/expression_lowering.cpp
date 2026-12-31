@@ -211,8 +211,9 @@ core::Result<std::vector<std::pair<IdentifierTable::Symbol, bool>>> ast_lowerer:
         const auto* syntax = type_syntax(params.types[i]);
         if (syntax && syntax->immediate_qualifier() == K::kw_auto) continue;
         const bool pointer = syntax && syntax->pointer_depth && syntax->reference_kind == K::none;
-        const bool mut = pointer || !syntax || (syntax->qualifier != K::kw_const &&
-            (syntax->reference_kind != K::punc_ampersand || syntax->immediate_qualifier() == K::kw_mut));
+        const bool mut = pointer || !syntax || (syntax->reference_kind == K::punc_ampersand
+            ? syntax->immediate_qualifier() == K::kw_mut
+            : syntax->qualifier != K::kw_const);
         set(params.names[i], mut);
         if (pointer)
             set(sources.identifier_table().intern("*" + std::string(sources.identifier_table().find(params.names[i]))),
