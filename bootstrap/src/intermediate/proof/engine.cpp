@@ -920,6 +920,10 @@ std::vector<Outcome> Engine::apply_byte_replay(const Function& fn,const ByteRepl
     struct Resume { State state;Frame frame;usize block{},action{};bool resumed_call{}; };
     std::vector<std::variant<Resume,Outcome>> pending;
     std::vector<Outcome> completed;
+    const auto* state_trace_filter=std::getenv("CRUCIBLE_PROOF_STATE_TRACE");
+    const auto state_trace_name=identifiers.find(fn.name);
+    const bool state_trace=state_trace_filter && *state_trace_filter &&
+        (std::string_view(state_trace_filter)=="1" || state_trace_name.find(state_trace_filter)!=std::string_view::npos);
     pending.emplace_back(Resume{std::move(state),std::move(frame)});
     ++byte_replay_uses;
     while (!pending.empty()) {
@@ -5672,6 +5676,21 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
         budget(fn.span);
         if (!block_id || block_id.index() >= fn.blocks.size()) fail(fn.span,"invalid state transition target");
         if (begin == 0) {
+            if (state_trace && (steps>=state_trace_next_step || (steps<1024 && state_trace_next_step>steps+1024))) {
+                state_trace_next_step=steps+1024;
+                usize dead=0,live=0,cells=0,fields=0;
+                for (const auto& [id,region]:state.regions) {
+                    dead+=region.alive==Liveness::Dead;live+=region.alive==Liveness::Live;
+                    cells+=region.cells.size()+region.symbolic_cells.size();fields+=region.fields.size();
+                }
+                const auto estimate=state.regions.size()*sizeof(Region)+state.symbols.size()*sizeof(Value)+
+                    cells*sizeof(Cell)+state.intervals.size()*sizeof(Interval);
+                std::fprintf(stderr,"PROOF_STATE_TRACE function=%.*s block=%zu steps=%zu paths=%zu depth=%zu regions=%zu live=%zu dead=%zu cells=%zu fields=%zu symbols=%zu intervals=%zu order=%zu disjoint=%zu offsets=%zu expressions=%zu frame_values=%zu pending=%zu completed=%zu lower_bytes=%zu\n",
+                    static_cast<int>(state_trace_name.size()),state_trace_name.data(),block_id.index(),steps,paths,call_stack.size(),
+                    state.regions.size(),live,dead,cells,fields,state.symbols.size(),state.intervals.size(),
+                    state.less_equal.size()+state.strict_less.size(),state.disjoint.size(),state.pointer_offsets.size(),
+                    state.integer_expression_values.size(),frame.values.size(),pending.size(),completed.size(),estimate);
+            }
             if (progress_probe && block_id==progress_probe->header) {
                 if (progress_probe->entered) {
                     progress_probe->backedges.push_back({std::move(state),std::move(frame),block_id});
