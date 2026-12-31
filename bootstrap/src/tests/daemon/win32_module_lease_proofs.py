@@ -80,6 +80,10 @@ cases = {
         win32::FARPROC proc = win32::GetProcAddress(handle, "symbol");
         if (proc != nullptr) { discard proc(); }
     ''' + close), "indirect call has no proven state-transition contract"),
+    "loader_rejects_borrowed_handle": (entry('''
+        win32::HMODULE borrowed = win32::GetModuleHandleW(nullptr);
+        if (borrowed == nullptr) { return 0; }
+    ''' + load + close), "native module loader cannot preserve escaped, borrowed or global Cinnabar state"),
     "loader_rejects_escaped_storage": (entry('''
         i32 value = 7;
         expose(&value);
@@ -91,7 +95,7 @@ cases = {
             expose(value);
             abstract_observe_output(value, true);
         }
-    '''), "native module loader cannot preserve escaped or global Cinnabar state"),
+    '''), "native module loader cannot preserve escaped, borrowed or global Cinnabar state"),
 }
 
 with tempfile.TemporaryDirectory(prefix="win32-module-lease-proof-") as directory:

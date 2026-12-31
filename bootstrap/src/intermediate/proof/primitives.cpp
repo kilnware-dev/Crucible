@@ -543,8 +543,9 @@ void Engine::require_module_loader_isolation(const State& state,SourceSpan span)
             !region.declared_bytes && (region.kind==RegionKind::Resource ||
             (region.kind==RegionKind::Parameter && state.infer_requirements))) continue;
         if (region.kind==RegionKind::Literal && region.read_only) continue;
-        if (region.native_exposed || region.kind==RegionKind::Global || region.native_opaque)
-            fail(span,"native module loader cannot preserve escaped or global Cinnabar state");
+        if (region.native_exposed || region.kind==RegionKind::Global || region.native_opaque ||
+            (region.kind==RegionKind::External && region.alive==Liveness::Live))
+            fail(span,"native module loader cannot preserve escaped, borrowed or global Cinnabar state");
     }
 }
 
