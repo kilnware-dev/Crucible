@@ -46,6 +46,7 @@ namespace win32 {
         template<typename value_t> fn abstract_observe_output(mut value_t* output, bool initialized);
         template<typename record_t> fn abstract_require_native_record(mut record_t* input);
         fn abstract_observe_borrowed_handle(HCURSOR cursor);
+        fn __abstract_require_system_arrow_query(HINSTANCE instance, LPCWSTR ordinal);
     }
 
     // Copy an untrusted message address through the OS, rather than
@@ -131,6 +132,10 @@ namespace win32 {
         if (instance != nullptr || name != (LPCWSTR)(ptrdiff)32512) {
             raise "only the predefined system arrow cursor is modeled";
         }
+        // This predefined shared resource query observes only native
+        // system state; its integer ordinal is not caller memory, and it
+        // cannot retain or dispatch a Cinnabar callback.
+        __abstract_require_system_arrow_query(instance, name);
         HCURSOR cursor = LoadCursorW(instance, name);
         if (cursor != nullptr) { abstract_observe_borrowed_handle(cursor); }
         return cursor;

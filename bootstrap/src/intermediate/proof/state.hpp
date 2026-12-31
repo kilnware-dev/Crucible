@@ -510,6 +510,7 @@ struct Frame {
     std::vector<std::pair<Value,Value>> abstract_element_reads,abstract_element_writes;
     bool abstract_utf8_conversion_checked{},abstract_utf8_conversion_observed{};
     bool abstract_aligned_crt_checked{},abstract_aligned_crt_release{},abstract_aligned_crt_transition{};
+    bool abstract_system_arrow_query_checked{};
     bool abstract_nonretaining_fill_checked{},abstract_nonretaining_fill_observed{};
     std::optional<Value> abstract_nonretaining_fill_result;
     bool abstract_thread_transition{};

@@ -1137,6 +1137,33 @@ void Engine::check_call_result(const Function& fn,Outcome& outcome,Id frame_id) 
 // dispatch callbacks or retain its checked C string argument. The exact
 // supported strlen ABI and ordered proof body are also required; a name
 // or ordinary read/length guarantee alone never confers this effect.
+bool Engine::exact_system_arrow_query(const Function& fn) const {
+    auto name=identifiers.find(fn.name);
+    if (const auto sep=name.rfind("::");sep!=std::string_view::npos) name.remove_prefix(sep+2);
+    if (name!="LoadCursorW" || !fn.external || !fn.abstract_contract || fn.function_abi!="\"system\"" || fn.c_variadic || fn.dynamic_import ||
+        (!fn.native_symbol.empty() && fn.native_symbol!=name) || program.target_triple.find("windows")==std::string::npos || fn.parameters.size()!=2)
+        return false;
+    const auto opaque=[&](Type type,std::string_view role) {
+        if (type.pointer_depth!=1 || type.reference_access || type.mutable_pointee()) return false;
+        const auto* cls=program.find(type.class_type);
+        if (!cls || !cls->incomplete) return false;
+        auto type_name=identifiers.find(cls->name);
+        if (const auto sep=type_name.rfind("::");sep!=std::string_view::npos) type_name.remove_prefix(sep+2);
+        return type_name==role;
+    };
+    const auto ordinal=fn.parameters[1].type;
+    return opaque(fn.parameters[0].type,"HINSTANCE_t") && opaque(fn.return_type,"HICON_t") &&
+        ordinal.pointer_depth==1 && !ordinal.reference_access && !ordinal.mutable_pointee() &&
+        builtin(Type{ordinal.class_type})==K::kw_wchar;
+}
+
+void Engine::require_system_arrow_query(const State& state,const std::vector<Value>& args,SourceSpan span) const {
+    if (args.size()!=2 || state.observed_address_kind(args[0].address)!=AddressKind::Null ||
+        args[1].address.kind!=AddressKind::Unknown || !args[1].integer_bits ||
+        *args[1].integer_bits!=std::array<u64,2>{32512,0})
+        fail(span,"native system-arrow query requires null module and exact predefined IDC_ARROW ordinal bits");
+}
+
 bool Engine::exact_nonretaining_strlen(const Function& fn) const {
     auto name=identifiers.find(fn.name);
     if (const auto sep=name.rfind("::");sep!=std::string_view::npos) name.remove_prefix(sep+2);
@@ -6118,6 +6145,14 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     } else if (proof_operation==core::Intrinsic::AbstractAcquireScalarResource || proof_operation==core::Intrinsic::AbstractRequireScalarResource ||
                         proof_operation==core::Intrinsic::AbstractReleaseScalarResource || proof_operation==core::Intrinsic::AbstractAccessScalarResource) {
                         native_scalar_resource(state,frame,*callee,args,ins.span);
+                    } else if (proof_operation==core::Intrinsic::AbstractRequireSystemArrowQuery) {
+                        if (!exact_system_arrow_query(fn) || frame.abstract_observation || frame.abstract_system_arrow_query_checked ||
+                            args.size()!=2 || frame.abstract_native_arguments.size()!=2 ||
+                            !args[0].symbol || args[0].symbol!=frame.abstract_native_arguments[0].symbol || args[0].type!=frame.abstract_native_arguments[0].type ||
+                            !args[1].symbol || args[1].symbol!=frame.abstract_native_arguments[1].symbol || args[1].type!=frame.abstract_native_arguments[1].type)
+                            fail(ins.span,"system-arrow query claim requires its exact original native provider inputs before observation");
+                        require_system_arrow_query(state,args,ins.span);
+                        frame.abstract_system_arrow_query_checked=true;
                     } else if (proof_operation==core::Intrinsic::AbstractReadCString || proof_operation==core::Intrinsic::AbstractRequireNonretainingCStringRead) {
                         if (proof_operation==core::Intrinsic::AbstractRequireNonretainingCStringRead && !exact_nonretaining_strlen(fn))
                             fail(ins.span,"nonretaining C string read requires its exact ordered native observation and closed effect provider");
@@ -6351,7 +6386,16 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                         frame.abstract_nonretaining_fill_result=std::move(outcome.result);
                     }
                     const bool nonretaining_aligned_crt=(exact_aligned_alloc || exact_aligned_free) && !state.native_window_classes.empty();
-                    if (!spawn_model && !frame.abstract_module_isolated && !nonretaining_strlen && !nonretaining_utf8 && !nonretaining_aligned_crt && !nonretaining_fill) expose_native_arguments(state,args);
+                    // A checked predefined system resource ordinal is a
+                    // native input token, not an unknown caller address.
+                    // The explicit provider claim covers only this actual
+                    // system-arrow query; it does not mint memory or clear
+                    // earlier escape/observer flags. Other native calls,
+                    // including ones in the same abstract body, remain
+                    // subject to ordinary native interference tracking.
+                    const bool system_arrow=frame.abstract_system_arrow_query_checked && exact_system_arrow_query(fn);
+                    if (system_arrow) require_system_arrow_query(state,args,ins.span);
+                    if (!spawn_model && !frame.abstract_module_isolated && !nonretaining_strlen && !nonretaining_utf8 && !nonretaining_aligned_crt && !nonretaining_fill && !system_arrow) expose_native_arguments(state,args);
                     Value observed;
                     observed.type=fn.return_type;
                     observed.range=numeric_type_range(fn.return_type);

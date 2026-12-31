@@ -227,6 +227,15 @@ cases = [
         'description.hInstance = instance; description.hbrBackground = (win32::HBRUSH)(usize)1;').replace('BODY', release), 'CAT1010'),
     ('invalid-cursor-rejected', base.replace('description.hInstance = instance;',
         'description.hInstance = instance; description.hCursor = (win32::HCURSOR)(usize)1;').replace('BODY', release), 'CAT1010'),
+    ('arrow-claim-rejects-unrelated-provider', r'''include <windows>;
+import <windows>;
+extern "intrinsic" fn __abstract_require_system_arrow_query(win32::HINSTANCE instance, wchar* ordinal);
+extern "system" abstract fn unrelated_arrow(win32::HINSTANCE instance, wchar* ordinal) -> win32::HCURSOR {
+    __abstract_require_system_arrow_query(instance, ordinal);
+    return unrelated_arrow(instance, ordinal);
+}
+fn main(i32 argc, char** argv) -> i32 { discard unrelated_arrow(nullptr, (wchar*)(usize)32512); return 0; }
+''', 'system-arrow query claim requires'),
     ('observed-system-arrow', base.replace('description.hInstance = instance;',
         'description.hInstance = instance; description.hCursor = win32::LoadCursorW(nullptr, (wchar*)(usize)32512);').replace('BODY', release), None),
     ('unsupported-style-rejected', base.replace('description.hInstance = instance;',
