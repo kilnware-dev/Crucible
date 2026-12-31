@@ -292,7 +292,7 @@ core::Result<void> load(const Search& search, const Read& read, SourceFileTable&
                 auto bytes=read(dep.link);
                 require(bytes && artifact_fingerprint(*bytes)==dep.value.link_fingerprint &&
                     archive_excludes_source_globals(*bytes,forbidden),
-                    "native archive contains a source-owned global storage symbol/reference or cannot prove its absence: "+owner);
+                    ("native archive contains a source-owned global storage symbol/reference or cannot prove its absence: "+owner).c_str());
                 require(program.verified_source_global_archives.emplace(dep.link,std::move(bytes)).second,
                     "duplicate source-owned global archive binding");
             }
