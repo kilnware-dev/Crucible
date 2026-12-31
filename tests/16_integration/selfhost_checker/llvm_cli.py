@@ -86,6 +86,18 @@ with tempfile.TemporaryDirectory() as directory:
     assert double_free.returncode == 1 and not double_free.stdout and b"invalid abstract memory transition" in double_free.stderr
     assert b"abstract memory state established here" in double_free.stderr, double_free
 
+    wrapped = original[:original.index(b"fn main")] + b"fn acquire(usize size) -> mut void* { return malloc(size); } fn release(mut void* ptr) { free(ptr); } fn main(i32 argc, char** argv) -> i32 { mut void* ptr; ptr = acquire(1); release(ptr); return 42; }"
+    (root / "wrapped.cb").write_bytes(wrapped)
+    wrapper = invoke("wrapped.cb", "--emit-llvm", cwd=root)
+    assert wrapper.returncode == 0 and not wrapper.stderr, wrapper
+    (root / "wrapped.ll").write_bytes(wrapper.stdout)
+    subprocess.run(["llvm-as", "wrapped.ll", "-o", "wrapped.bc"], cwd=root, check=True, timeout=30)
+    subprocess.run(["opt", "-passes=verify", "-disable-output", "wrapped.bc"], cwd=root, check=True, timeout=30)
+    subprocess.run(["llc", "-filetype=obj", "-relocation-model=pic", "wrapped.bc", "-o", "wrapped.o"], cwd=root, check=True, timeout=30)
+    subprocess.run([os.environ.get("CC", "cc"), "wrapped.o", "-o", "wrapped"], cwd=root, check=True, timeout=30)
+    outcome = subprocess.run([root / "wrapped"], cwd=root, capture_output=True, timeout=10)
+    assert (outcome.returncode, outcome.stdout, outcome.stderr) == (42, b"", b""), outcome
+
     (root / "handle.cb").write_bytes((fixtures / "abstract_handle.cb").read_bytes())
     handle = invoke("handle.cb", "--emit-llvm", cwd=root)
     assert handle.returncode == 0 and not handle.stderr, handle
