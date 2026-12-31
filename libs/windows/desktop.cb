@@ -45,6 +45,7 @@ namespace win32 {
         template<typename value_t> fn abstract_require_output(mut value_t* output);
         template<typename value_t> fn abstract_observe_output(mut value_t* output, bool initialized);
         template<typename record_t> fn abstract_require_native_record(mut record_t* input);
+        fn abstract_observe_borrowed_handle(HCURSOR cursor);
     }
 
     // Copy an untrusted message address through the OS, rather than
@@ -130,7 +131,9 @@ namespace win32 {
         if (instance != nullptr || name != (LPCWSTR)(ptrdiff)32512) {
             raise "only the predefined system arrow cursor is modeled";
         }
-        return LoadCursorW(instance, name);
+        HCURSOR cursor = LoadCursorW(instance, name);
+        if (cursor != nullptr) { abstract_observe_borrowed_handle(cursor); }
+        return cursor;
     }
     // Query only the owner thread. The optional process output is not
     // used, so this native observation writes no Cinnabar memory and

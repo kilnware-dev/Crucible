@@ -1138,6 +1138,17 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
     ExecutionProfile::Invocation profiled(profile,fn.id,profile?identifiers.find(fn.name):std::string_view{},
         fn.external && !fn.abstract_contract);
     budget(call_span);
+    // The first window-class model does not assert that any unrelated native
+    // call preserves registrations or cannot dispatch the retained WndProc.
+    // Only the exact checked UnregisterClassW transition and compiler-only
+    // intrinsics are admitted until concrete native dispatch is modeled.
+    if (!state.native_window_classes.empty() && fn.external && fn.function_abi!=core::intrinsic_binding) {
+        auto name=identifiers.find(fn.name);
+        if (const auto sep=name.rfind("::");sep!=std::string_view::npos) name.remove_prefix(sep+2);
+        if (!fn.abstract_contract || fn.function_abi!="\"system\"" || name!="UnregisterClassW" ||
+            (!fn.native_symbol.empty() && fn.native_symbol!="UnregisterClassW"))
+            fail(call_span,"native operation while a window callback is retained requires a concrete callback interference contract");
+    }
     if (fn.abstract_contract) {
         state.quantified_read_ok=false;
         if (!fn.external || primitives.contains(fn.id.index()) || fn.blocks.empty())
@@ -2302,6 +2313,9 @@ std::vector<Outcome> Engine::call(const Function& fn, State state, const std::ve
     guard_native_stack(span);
     auto* call_stats=profile?profile->callee(fn.id,identifiers.find(fn.name)):nullptr;
     if (call_stats) ++call_stats->dispatches;
+    // No existing summary carries native callback registration effects or
+    // interference. Replay actual source bodies while a class is retained.
+    if (!state.native_window_classes.empty()) return invoke(fn,std::move(state),args,caller,span);
     // The local semantic body is the executable transition relation for now.
     // Summaries expose its requirements and effects; a future fixed-point
     // summary cache can replace this bounded instantiation, not weaken it.
@@ -4817,7 +4831,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     return iteration(event.block) && event.kind==Function::LifetimeEnd::Kind::IndirectRelinquish;
                 });
             };
-            if ((visits==1 || visits==16 || visits>64) && possible_class_range()) {
+            if (state.native_window_classes.empty() && (visits==1 || visits==16 || visits>64) && possible_class_range()) {
                 std::vector<LoopExit> class_exits;
                 if (summarize_class_relocation_loop(fn,state,frame,block_id,class_exits) ||
                     summarize_class_lifetime_loop(fn,state,frame,block_id,class_exits)) {
@@ -4828,7 +4842,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     continue;
                 }
             }
-            if ((visits==4 || visits>64) && !retry_trace) {
+            if (state.native_window_classes.empty() && (visits==4 || visits>64) && !retry_trace) {
                 std::vector<Outcome> retry_terminations;
                 if (summarize_readonly_retry_loop(fn,state,frame,block_id,retry_terminations)) {
                     completed.insert(completed.end(),std::make_move_iterator(retry_terminations.begin()),
@@ -4839,8 +4853,9 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
             if (early || recursive_arithmetic || visits>64) {
                 std::vector<LoopExit> loop_exits;
                 bool attempted_fill=false;
-                if (summarize_scalar_loop(fn,state,frame,block_id,loop_exits,early,recursive_arithmetic,true,&attempted_fill) ||
-                    (attempted_fill && summarize_scalar_loop(fn,state,frame,block_id,loop_exits,early,recursive_arithmetic,false))) {
+                if (state.native_window_classes.empty() &&
+                    (summarize_scalar_loop(fn,state,frame,block_id,loop_exits,early,recursive_arithmetic,true,&attempted_fill) ||
+                     (attempted_fill && summarize_scalar_loop(fn,state,frame,block_id,loop_exits,early,recursive_arithmetic,false)))) {
                     for (auto at=loop_exits.rbegin();at!=loop_exits.rend();++at) {
                         ++paths;
                         pending.emplace_back(Resume{std::move(at->state),std::move(at->frame),at->block,0});
@@ -5720,8 +5735,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     // The explicit loader isolation claim permits only
                     // checked nonretained terminated inputs and opaque module
                     // lease tokens. It cannot expose new Cinnabar storage.
-                    if (!spawn_model && !frame.abstract_module_isolated && !frame.abstract_window_registration &&
-                        !frame.abstract_window_class_token) expose_native_arguments(state,args);
+                    if (!spawn_model && !frame.abstract_module_isolated) expose_native_arguments(state,args);
                     Value observed;
                     observed.type=fn.return_type;
                     observed.range=numeric_type_range(fn.return_type);

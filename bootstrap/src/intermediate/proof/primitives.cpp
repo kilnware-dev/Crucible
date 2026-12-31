@@ -525,7 +525,7 @@ void Engine::require_module_loader_isolation(const State& state,SourceSpan span)
     if (state.has_children() || state.child_first_id || !state.mutexes.empty() ||
         !state.held_mutexes.empty() || !state.pending_mutex_acquires.empty() ||
         !state.pending_relinquish.empty() || state.independent_library_globals ||
-        !state.global_cleanup.empty() || !state.abstract_fields.empty() ||
+        !state.global_cleanup.empty() || !state.native_window_classes.empty() || !state.abstract_fields.empty() ||
         !state.abstract_distinct.empty() || !state.borrowed_native_regions.empty() ||
         std::any_of(state.native_scalar_resources.begin(),state.native_scalar_resources.end(),
             [](const auto& entry){return entry.second.live;}) ||
@@ -762,6 +762,25 @@ void Engine::native_opaque_use(State& state,Frame& frame,const Value& handle,con
     // released by the caller. Only its explicit native use contract applies.
     region.alive=Liveness::Live;region.family="native_borrowed_handle";region.owner_frame=0;
     region.read_only=true;region.readable=false;region.extent=Interval::constant(0);region.object_type=handle.type;
+    // These are exact native observation roles, not interchangeable opaque
+    // pointer handles. No user integer/pointer cast can manufacture them.
+    if (!call_stack.empty()) if (const auto* native=program.find(call_stack.back());
+        native && native->external && native->abstract_contract && native->function_abi=="\"system\"") {
+        auto name=identifiers.find(native->name);
+        if (const auto sep=name.rfind("::");sep!=std::string_view::npos) name.remove_prefix(sep+2);
+        const auto exact=[&](std::string_view expected) {
+            return name==expected && (native->native_symbol.empty() || native->native_symbol==expected);
+        };
+        if (exact("GetModuleHandleW") && frame.abstract_native_arguments.size()==1 &&
+            kind(state,frame.abstract_native_arguments[0].address)==AddressKind::Null)
+            region.native_process_instance=true;
+        if (exact("LoadCursorW") && frame.abstract_native_arguments.size()==2 &&
+            kind(state,frame.abstract_native_arguments[0].address)==AddressKind::Null) {
+            const auto& ordinal=frame.abstract_native_arguments[1];
+            if (ordinal.address.kind==AddressKind::Unknown && ordinal.integer_bits &&
+                *ordinal.integer_bits==std::array<u64,2>{32512,0}) region.native_system_arrow=true;
+        }
+    }
     state.effects.push_back("observe borrowed opaque native handle identity without ownership");
 }
 
@@ -851,7 +870,7 @@ std::vector<Outcome> Engine::native_window_class_operation(State state,Frame& fr
     };
     if (operation==IN::AbstractRequireWindowClassRegistration) {
         if (frame.abstract_observation || frame.abstract_window_registration || args.size()!=1 ||
-            frame.abstract_native_arguments.size()!=1 || !original(0,args[0]))
+            frame.abstract_native_arguments.size()!=1 || !original(0,args[0]) || !state.native_window_classes.empty())
             fail(span,"window-class registration needs its original input before native observation");
         const auto input=args[0];auto type=input.type;type.remove_pointers();type.reference_access=0;
         const auto* cls=program.find(type.class_type);
@@ -859,12 +878,25 @@ std::vector<Outcome> Engine::native_window_class_operation(State state,Frame& fr
         const auto native_width=native_size(type);
         const std::string_view fields[]={"style","lpfnWndProc","cbClsExtra","cbWndExtra","hInstance","hIcon","hCursor","hbrBackground","lpszMenuName","lpszClassName"};
         if (!cls || !record(type) || cls->fields.size()!=10 || !native_width ||
-            (pointer_size!=4 && pointer_size!=8) || *native_width!=(pointer_size==8?72:40))
+            (pointer_size!=4 && pointer_size!=8) || *native_width!=(pointer_size==8?72:40) ||
+            native_alignment(type)!=static_cast<i64>(pointer_size) || cls->id.index()>=layouts.size() ||
+            !layouts[cls->id.index()] || layouts[cls->id.index()]->field_offsets.size()!=10)
             fail(span,"window-class registration requires the complete native WNDCLASSW layout");
+        const u64 offsets64[]={0,8,16,20,24,32,40,48,56,64}, offsets32[]={0,4,8,12,16,20,24,28,32,36};
+        const auto opaque_type=[&](Type pointer,std::string_view expected) {
+            if (pointer.pointer_depth!=1 || pointer.reference_access || pointer.mutable_pointee()) return false;
+            const auto* definition=program.find(pointer.class_type);
+            if (!definition || !definition->incomplete) return false;
+            auto name=identifiers.find(definition->name);
+            if (const auto sep=name.rfind("::");sep!=std::string_view::npos) name.remove_prefix(sep+2);
+            return name==expected;
+        };
         std::vector<Value> members;
         for (usize i=0;i<10;++i) {
             const auto& field=cls->fields[i];
             if (identifiers.find(field.name)!=fields[i] || field.base || field.type.reference_access || !scalar(field.type) ||
+                layouts[cls->id.index()]->field_offsets[i]!=(pointer_size==8?offsets64[i]:offsets32[i]) ||
+                (i==0 && builtin(field.type)!=K::kw_u32) || ((i==2 || i==3) && builtin(field.type)!=K::kw_i32) ||
                 ((i==0 || i==2 || i==3)?(field.type.pointer_depth || size(field.type)!=4):field.type.pointer_depth!=1))
                 fail(span,"window-class registration requires the exact native WNDCLASSW field roles");
             members.push_back(load(state,field_address(state,input,type,i,span),field.type,span));
@@ -878,19 +910,37 @@ std::vector<Outcome> Engine::native_window_class_operation(State state,Frame& fr
             fail(span,"window-class registration requires an exact retained native-ABI callback function address");
         for (usize i=0;i<4;++i) if (entry->parameters[i].type!=signature->signature_types[i+1])
             fail(span,"window-class callback address does not match the actual native signature");
-        if (entry->return_type.pointer_depth || builtin(entry->return_type)!=K::kw_ptrdiff ||
+        if (entry->return_type.pointer_depth || entry->return_type.reference_access || builtin(entry->return_type)!=K::kw_ptrdiff ||
+            callback.type.mutable_pointee() || std::any_of(entry->parameters.begin(),entry->parameters.end(),[](const auto& p){return p.type.reference_access!=0;}) ||
+            !opaque_type(entry->parameters[0].type,"HWND_t") ||
             entry->parameters[0].type.pointer_depth!=1 || entry->parameters[1].type.pointer_depth ||
             builtin(entry->parameters[1].type)!=K::kw_u32 || entry->parameters[2].type.pointer_depth ||
             builtin(entry->parameters[2].type)!=K::kw_usize || entry->parameters[3].type.pointer_depth ||
             builtin(entry->parameters[3].type)!=K::kw_ptrdiff)
             fail(span,"only the exact Win32 WNDPROC signature is modeled");
         const auto& instance=members[4];auto class_name=members[9].type;class_name.remove_pointers();
+        const auto exact_borrowed=[&](const Value& value,bool instance_role) {
+            if (value.address.kind!=AddressKind::Region || value.address.offset_symbol || value.address.sum_member ||
+                !value.address.offset.exact() || value.address.offset.low!=0) return false;
+            const auto& region=state.regions.at(value.address.region);
+            return region.kind==RegionKind::External && region.alive==Liveness::Live && region.nullness==Nullness::NonNull &&
+                region.family=="native_borrowed_handle" && region.object_type==value.type &&
+                (instance_role?region.native_process_instance:region.native_system_arrow);
+        };
+        if (!opaque_type(members[4].type,"HINSTANCE_t") || !opaque_type(members[5].type,"HICON_t") ||
+            !opaque_type(members[6].type,"HICON_t") || !opaque_type(members[7].type,"HBRUSH_t") ||
+            !exact_borrowed(instance,true) || kind(state,members[5].address)!=AddressKind::Null ||
+            kind(state,members[7].address)!=AddressKind::Null ||
+            (kind(state,members[6].address)!=AddressKind::Null && !exact_borrowed(members[6],false)) ||
+            !state.interval(members[0]).exact() || state.interval(members[0]).low!=0)
+            fail(span,"window-class registration permits only the process instance, optional observed system arrow, null icon/brush and default style");
         if (!instance.symbol || instance.address.kind!=AddressKind::Region ||
             !instance.address.offset.exact() || instance.address.offset.low!=0 || instance.address.offset_symbol ||
             state.regions.at(instance.address.region).nullness!=Nullness::NonNull ||
             !state.interval(members[2]).exact() || state.interval(members[2]).low!=0 ||
             !state.interval(members[3]).exact() || state.interval(members[3]).low!=0 ||
-            kind(state,members[8].address)!=AddressKind::Null || builtin(class_name)!=K::kw_wchar || members[9].type.mutable_pointee())
+            kind(state,members[8].address)!=AddressKind::Null || builtin(Type{members[8].type.class_type})!=K::kw_wchar ||
+            members[8].type.mutable_pointee() || builtin(class_name)!=K::kw_wchar || members[9].type.mutable_pointee())
             fail(span,"window-class registration requires the original instance, zero extra storage and no retained menu pointer");
         (void)require_terminated_elements(state,members[9],false,span);
         frame.abstract_window_registration=State::NativeWindowClass{callback.function,instance.symbol,instance.type};

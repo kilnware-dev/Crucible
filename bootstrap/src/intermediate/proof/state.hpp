@@ -105,6 +105,8 @@ struct Region {
     bool native_synchronous{}; // proved blocking native I/O capability, never memory backing
     bool native_inheritable{}; // actual native handle capability, not a byte permission
     bool native_module_lease{}; // distinct loader reference-count lease, never host storage
+    bool native_process_instance{}; // actual GetModuleHandleW(nullptr) observation only
+    bool native_system_arrow{}; // actual LoadCursorW(null, IDC_ARROW) observation only
     std::optional<usize> parameter;
     std::string parameter_path; // semantic path within a root argument, not a byte offset
     bool parameter_typed_lifetime{}; // pointer-range facts alone do not prove a class lifetime

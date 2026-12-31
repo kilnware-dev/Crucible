@@ -68,6 +68,18 @@ cases = [
     ('retired-atom-rejected', base.replace('BODY', 'if (win32::UnregisterClassW(encoded, instance) == win32::BOOL::FALSE) { return 0; } ' + release), 'CAT1010'),
     ('failed-retirement-retains-atom', base.replace('BODY', 'if (win32::UnregisterClassW(encoded, instance) != win32::BOOL::FALSE) { return 0; } ' + release), None),
     ('wrong-instance-rejected', base.replace('BODY', 'discard win32::UnregisterClassW(encoded, nullptr); return 0;'), 'CAT1010'),
+    ('invalid-icon-rejected', base.replace('description.hInstance = instance;',
+        'description.hInstance = instance; description.hIcon = (win32::HICON)(usize)1;').replace('BODY', release), 'CAT1010'),
+    ('invalid-brush-rejected', base.replace('description.hInstance = instance;',
+        'description.hInstance = instance; description.hbrBackground = (win32::HBRUSH)(usize)1;').replace('BODY', release), 'CAT1010'),
+    ('invalid-cursor-rejected', base.replace('description.hInstance = instance;',
+        'description.hInstance = instance; description.hCursor = (win32::HCURSOR)(usize)1;').replace('BODY', release), 'CAT1010'),
+    ('observed-system-arrow', base.replace('description.hInstance = instance;',
+        'description.hInstance = instance; description.hCursor = win32::LoadCursorW(nullptr, (wchar*)(usize)32512);').replace('BODY', release), None),
+    ('unsupported-style-rejected', base.replace('description.hInstance = instance;',
+        'description.hInstance = instance; description.style = (win32::ClassStyle)1;').replace('BODY', release), 'CAT1010'),
+    ('unrelated-native-after-registration-rejected', base.replace('BODY',
+        'discard win32::GetCurrentProcess(); ' + release), 'CAT1010'),
 ]
 with tempfile.TemporaryDirectory(prefix='crucible-window-class-') as directory:
     root = Path(directory)
