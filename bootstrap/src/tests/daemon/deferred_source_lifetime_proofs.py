@@ -41,6 +41,13 @@ api = """namespace deferred_demo {
     export fn end_if(mut Box* item, bool last) {
         if (last) { discard $*item; }
     }
+    export template<typename value_t>
+    fn generic_end(mut value_t* item, bool last) {
+        if (last) { discard $*item; }
+    }
+    export fn instantiate_without_call(mut Box* item) {
+        if (false) { generic_end<Box>(item, true); }
+    }
 }
 """
 allocator = """abstract #memory memory;
@@ -104,6 +111,10 @@ with tempfile.TemporaryDirectory(prefix="deferred-source-lifetime-") as director
     cases = [
         ("concrete_caller_accepts", acquire +
          "deferred_demo::end_if(storage, true); free(storage); return 0;", 0, None),
+        ("generic_concrete_caller_accepts", acquire +
+         "deferred_demo::generic_end<deferred_demo::Box>(storage, true); free(storage); return 0;", 0, None),
+        ("generic_concrete_stack_rejected",
+         "mut deferred_demo::Box object; deferred_demo::generic_end<deferred_demo::Box>(&object, true); return 0;", 1, "CAT1010"),
         ("concrete_stack_rejected",
          "mut deferred_demo::Box object; deferred_demo::end_if(&object, true); return 0;", 1, "CAT1010"),
         ("concrete_null_rejected", "deferred_demo::end_if(nullptr, true); return 0;", 1, "CAT1010"),

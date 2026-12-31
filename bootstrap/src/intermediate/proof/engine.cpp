@@ -5490,7 +5490,8 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
             if (ins.callee) if (const auto* callee=program.find(ins.callee))
                 dependencies.insert(std::string(identifiers.find(callee->name)));
         entry["dependencies"]=dependencies;
-        const bool source_caller_probe=fn.source_replayed_caller_requirements && fn.exported &&
+        const bool source_caller_probe=fn.source_replayed_caller_requirements &&
+            (fn.exported || fn.source_replayed_template) &&
             disconnected_providers.contains(fn.id.index()) && !address_taken.contains(fn.id.index());
         if (disconnected_providers.contains(fn.id.index()) && !source_caller_probe) {
             entry["status"]="deferred_unreachable_provider";

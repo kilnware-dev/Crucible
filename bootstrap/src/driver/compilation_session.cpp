@@ -677,7 +677,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
                 if (!fn.id || fn.blocks.empty() || fn.external || fn.native_extern ||
                     fn.abstract_contract || fn.inline_imported || fn.meta_inline || fn.program_lifetime_helper ||
                     fn.anonymous_lambda || !fn.function_abi.empty() || !fn.native_symbol.empty() ||
-                    !fn.template_arguments.empty() || !fn.owner_arguments.empty() ||
+                    ((!fn.template_arguments.empty() || !fn.owner_arguments.empty()) && !fn.source_replayed_template) ||
                     interner.find(fn.name)=="main" || !sources.contains(fn.span.file)) return false;
                 const auto& file=sources.get(fn.span.file);
                 // A consumer may take the address of a retained source
@@ -726,7 +726,10 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
                 return observations==1 && effects==1;
             };
             for (const auto& root:program->functions) {
-                if (!root.exported || !source_body(root) ||
+                // A resolved generic type/instance is not an actual
+                // call. Existing source replay preserves its template
+                // declaration rather than a concrete archive symbol.
+                if ((!root.exported && !root.source_replayed_template) || !source_body(root) ||
                     std::none_of(root.parameters.begin(),root.parameters.end(),[](const auto& p) {
                         return p.type.pointer_depth || p.type.reference_access;
                     })) continue;
