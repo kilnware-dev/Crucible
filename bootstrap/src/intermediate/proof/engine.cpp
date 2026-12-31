@@ -398,6 +398,40 @@ bool Engine::byte_wrapper(const Function& fn) const {
         return ok;
     };
     if (fn.blocks.empty() || !acyclic(acyclic,fn.blocks.front().id)) return false;
+    // Source-backed native representation contracts can participate in
+    // the same producer-verified wrapper summaries as legacy primitives.
+    // Recognize only a closed straight-line observation/effect body: no
+    // abstract memory/global fields, branches or extra helpers may silently
+    // disappear from the exported byte summary.
+    const auto source_representation=[&](const Function& model) {
+        if (!model.external || !model.abstract_contract || model.blocks.size()!=1 || model.blocks.front().terminator.kind!=T::Return) return false;
+        usize observations=0,effects=0;
+        std::set<usize> model_locals;
+        for (const auto& ins:model.blocks.front().instructions) {
+            switch (ins.kind) {
+            case I::Kind::Allocate:
+                if (ins.boolean || !argument_type(ins.operand_type) || !ins.result) return false;
+                model_locals.insert(ins.result.index());break;
+            case I::Kind::Parameter:case I::Kind::Integer:case I::Kind::Boolean:case I::Kind::NullPointer:case I::Kind::ZeroInitialize:
+                if (!argument_type(ins.type)) return false;
+                break;
+            case I::Kind::Load:case I::Kind::Store:
+                if (!argument_type(ins.type) || ins.arguments.empty() || !model_locals.contains(ins.arguments.front().index())) return false;
+                break;
+            case I::Kind::Call: {
+                if (ins.callee==model.id) {++observations;break;}
+                const auto* called=program.find(ins.callee);
+                if (!called || called->function_abi!=core::intrinsic_binding || !ins.boolean) return false;
+                const auto operation=core::find_intrinsic(identifiers.find(called->name));
+                if (operation!=core::Intrinsic::AbstractObserveCopy && operation!=core::Intrinsic::AbstractObserveFill &&
+                    operation!=core::Intrinsic::AbstractObserveCompare) return false;
+                ++effects;break;
+            }
+            default:return false;
+            }
+        }
+        return observations==1 && effects==1;
+    };
     usize calls=0;
     for (const auto& block:fn.blocks) for (const auto& ins:block.instructions) {
         switch(ins.kind) {
@@ -416,7 +450,10 @@ bool Engine::byte_wrapper(const Function& fn) const {
             break;
         case I::Kind::Call: {
             const auto at=primitives.find(ins.callee.index());
-            if (at==primitives.end() || !at->second.conditions.empty() ||
+            if (at==primitives.end()) {
+                const auto* callee=program.find(ins.callee);
+                if (!callee || !source_representation(*callee)) return false;
+            } else if (!at->second.conditions.empty() ||
                 (at->second.kind!=Primitive::Kind::Copy && at->second.kind!=Primitive::Kind::Fill && at->second.kind!=Primitive::Kind::CompareBytes)) return false;
             ++calls;break;
         }
@@ -2554,7 +2591,56 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 if (core::abstract_proof_intrinsic(proof_operation)) {
                     if (!fn.abstract_contract || !ins.boolean || args.empty())
                         fail(ins.span,"abstract proof intrinsic requires an abstract contract");
-                    if (proof_operation==core::Intrinsic::AbstractObserveScalarRange) {
+                    if (proof_operation==core::Intrinsic::AbstractObserveTermination) {
+                        if (!fn.external || !frame.abstract_observation || args.size()!=1 || builtin(frame.abstract_observation->type)!=K::kw_void)
+                            fail(ins.span,"native termination requires its actual void observation");
+                        const auto cleanup=state.interval(args[0]);
+                        if (!cleanup.exact() || (cleanup.low!=0 && cleanup.low!=1)) fail(ins.span,"native termination cleanup must be known");
+                        Primitive primitive;primitive.kind=Primitive::Kind::Terminate;primitive.program_cleanup=cleanup.low==1;
+                        auto outcomes=apply_primitive(fn,primitive,std::move(state),frame.abstract_native_arguments,frame.id,ins.span);
+                        for (auto& outcome:outcomes) completed.push_back(std::move(outcome));
+                        goto next_path;
+                    } else if (proof_operation==core::Intrinsic::AbstractObserveCopy || proof_operation==core::Intrinsic::AbstractObserveFill ||
+                        proof_operation==core::Intrinsic::AbstractObserveCompare) {
+                        const bool copy=proof_operation==core::Intrinsic::AbstractObserveCopy,fill=proof_operation==core::Intrinsic::AbstractObserveFill;
+                        if (!frame.abstract_observation || args.size()!=(copy?5:4) || frame.abstract_native_arguments.size()!=3 ||
+                            args.back().symbol!=frame.abstract_observation->symbol || args.back().type!=frame.abstract_observation->type)
+                            fail(ins.span,"native representation effect requires the original arguments and actual observed result");
+                        for (usize index=0;index<3;++index) {
+                            const auto& original=frame.abstract_native_arguments[index];
+                            if (original.type!=args[index].type || !compare(state,K::punc_equalequal,original,args[index]).value_or(false))
+                                fail(ins.span,"native representation effect must designate the original arguments");
+                        }
+                        Primitive primitive;primitive.kind=copy?Primitive::Kind::Copy:fill?Primitive::Kind::Fill:Primitive::Kind::CompareBytes;
+                        primitive.address_parameter=0;primitive.source_parameter=1;primitive.extent_parameter=2;
+                        if (copy) {
+                            const auto overlap=state.interval(args[3]);
+                            if (!overlap.exact() || (overlap.low!=0 && overlap.low!=1)) fail(ins.span,"native copy overlap policy must be known");
+                            primitive.may_overlap=overlap.low==1;
+                        }
+                        // Reuse the checked representation transition. Its
+                        // mathematically derived result restricts, but never
+                        // replaces, the actual observed native result identity.
+                        Function effect=*callee;effect.return_type=args.back().type;
+                        const std::vector<Value> operands(args.begin(),args.begin()+3);
+                        auto outcomes=apply_primitive(effect,primitive,std::move(state),operands,frame.id,ins.span);
+                        if (outcomes.size()!=1 || outcomes.front().terminated) fail(ins.span,"native representation transition must have a single returning outcome");
+                        auto outcome=std::move(outcomes.front());state=std::move(outcome.state);
+                        const auto observed=*frame.abstract_observation;
+                        if (copy || fill) {
+                            // The specification guarantees the result is the
+                            // original destination address; retain its actual
+                            // observation symbol, binding only its provenance.
+                            auto alias=outcome.result;alias.symbol=observed.symbol;
+                            state.symbols.insert_or_assign(observed.symbol,std::move(alias));
+                        } else {
+                            const auto predicted=state.interval(outcome.result);auto actual=state.interval(observed);
+                            if (predicted.low_known && (!actual.low_known || predicted.low>actual.low)) {actual.low=predicted.low;actual.low_known=true;}
+                            if (predicted.high_known && (!actual.high_known || predicted.high<actual.high)) {actual.high=predicted.high;actual.high_known=true;}
+                            if (actual.bounded() && actual.low>actual.high) fail(ins.span,"native comparison contradicts its observed outcome");
+                            state.intervals.insert_or_assign(observed.symbol,actual);
+                        }
+                    } else if (proof_operation==core::Intrinsic::AbstractObserveScalarRange) {
                         if (!frame.abstract_observation || args.size()!=3 || args[0].symbol!=frame.abstract_observation->symbol ||
                             args[0].type!=frame.abstract_observation->type)
                             fail(ins.span,"native scalar guarantee requires the actual observed result");
@@ -2806,7 +2892,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
         }
         const auto& term = block.terminator;
         switch (term.kind) {
-        case Term::Kind::Return:
+        case Term::Kind::Return: {
             if (fn.abstract_contract && !fn.external) {
                 if (term.value) fail(term.span,"abstract proof helper cannot return a value");
                 AbstractHelperContext context{std::move(frame.abstract_branch_origins),std::move(frame.abstract_string_inputs),
@@ -2827,8 +2913,19 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 }
             }
             if (!frame.harness_snapshots.empty()) fail(term.span,"nested harness has an outstanding restoration boundary");
-            completed.push_back({std::move(state),lookup(frame,term.value),false,term.span});
+            auto returned=lookup(frame,term.value);
+            if (fn.abstract_contract && returned.type.pointer_depth && frame.abstract_observation &&
+                returned.symbol==frame.abstract_observation->symbol && state.symbols.contains(returned.symbol)) {
+                // The native representation contract may constrain the observed
+                // result's provenance to an existing destination. No fresh
+                // allocation or replacement of its observation is involved.
+                const auto& constrained=state.symbols.at(returned.symbol);
+                if (constrained.type==returned.type && constrained.address.region!=returned.address.region)
+                    returned=constrained;
+            }
+            completed.push_back({std::move(state),std::move(returned),false,term.span});
             goto next_path;
+        }
         case Term::Kind::Terminate:
             if (!frame.harness_snapshots.empty()) fail(term.span,"nested harness terminated before restoring the incoming state");
             completed.push_back({std::move(state),{},true,term.span});

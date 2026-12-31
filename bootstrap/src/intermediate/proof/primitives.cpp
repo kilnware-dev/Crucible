@@ -1969,6 +1969,40 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
         const bool fill=p.kind==Primitive::Kind::Fill, copy=p.kind==Primitive::Kind::Copy;
         const auto first=args.at(p.address_parameter), second=args.at(p.source_parameter);
         const auto count_value=args.at(*p.extent_parameter);
+        // Every representation branch (including bulk symbolic effects)
+        // must respect existing lifetime and interference facts. The bulk
+        // paths do not call store/load once per byte, so enforce the same
+        // enclosing-lifetime and mutation gate here.
+        const auto preflight=[&](const Value& pointer,bool write) {
+            if (pointer.address.kind!=AddressKind::Region || pointer.address.sum_member)
+                fail(span,"representation operation requires proved storage provenance");
+            const auto id=pointer.address.region;
+            const auto& region=state.regions.at(id);
+            const bool incoming=region.kind==RegionKind::Parameter && region.parameter && state.infer_requirements;
+            if (region.alive==Liveness::Dead || region.storage_ended || region.discarded_range || region.retired_typed_prefix || region.foreign_consumed ||
+                region.nullness==Nullness::Null || (write?region.read_only:!region.readable) ||
+                (!incoming && (region.alive!=Liveness::Live || region.nullness!=Nullness::NonNull)))
+                fail(span,"representation operation requires live accessible storage");
+            for (auto killed:region.possible_releases) if (!state.disjoint.contains(pair(id,killed))) {
+                if (!incoming) fail(span,"representation operation may use an invalidated allocation lifetime");
+                state.require("distinct allocation identities: "+describe_region(state,id)+" and "+describe_region(state,killed),span);
+                state.disjoint.insert(pair(id,killed));
+            }
+            std::set<Id> visited;
+            const auto enclosing=[&](auto&& self,Id owner)->void {
+                if (!owner || !visited.insert(owner).second) return;
+                const auto& item=state.regions.at(owner);
+                if (item.alive!=Liveness::Live || item.storage_ended || item.discarded_range || item.foreign_consumed ||
+                    (write?item.read_only:!item.readable)) fail(span,"representation operation requires a live enclosing lifetime");
+                thread_access(state,owner,write,span);
+                self(self,item.parent);self(self,item.backing);
+            };
+            thread_access(state,id,write,span);
+            enclosing(enclosing,region.parent);enclosing(enclosing,region.backing);
+        };
+        // Read checks occur before a mutation can invalidate borrowed facts.
+        if (!fill) preflight(second,false);
+        preflight(first,fill||copy);
         // A small exact placement can be promoted when a representation
         // operation needs a contiguous integral object range. Every live
         // scalar and every generation witness is checked before promotion.

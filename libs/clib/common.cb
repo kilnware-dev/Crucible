@@ -1,44 +1,4 @@
 export extern "C" namespace clib {
-    #["state": {"operation": "terminate"}]
-    fn abort();
-    #["state": {"operation": "terminate", "cleanup": "program", "status": "status"}]
-    fn exit(i32 status);
-    #["state": {
-        "operation": "copy",
-        "destination": "destination",
-        "source": "source",
-        "extent": "size",
-        "overlap": false
-    }]
-    fn memcpy(mut void* destination, void* source, usize size) -> discard mut void*;
-    #["state": {
-        "operation": "copy",
-        "destination": "destination",
-        "source": "source",
-        "extent": "size",
-        "overlap": true
-    }]
-    fn memmove(mut void* destination, void* source, usize size) -> discard mut void*;
-    #["state": {
-        "operation": "fill",
-        "destination": "destination",
-        "value": "value",
-        "extent": "size"
-    }]
-    fn memset(mut void* destination, i32 value, usize size) -> discard mut void*;
-    #["state": {
-        "operation": "compare_bytes",
-        "left": "lhs",
-        "right": "rhs",
-        "extent": "size"
-    }]
-    fn memcmp(void* lhs, void* rhs, usize size) -> i32;
-    #["state": {
-        "operation": "read_string",
-        "address": "text",
-        "result": "opaque"
-    }]
-    fn puts(char* text) -> discard i32;
     fn fopen(char* path, char* mode) -> mut void*;
     fn fclose(mut void* stream) -> discard i32;
     fn fread(mut void* buffer, usize size, usize count, mut void* stream) -> usize;
@@ -58,6 +18,49 @@ export namespace clib {
     extern "intrinsic" {
         fn abstract_read_cstring(char* text);
         fn abstract_observe_cstring_length(char* text, usize actual);
+        fn abstract_observe_copy(mut void* destination, void* source, usize size, bool overlap, mut void* actual);
+        fn abstract_observe_fill(mut void* destination, i32 value, usize size, mut void* actual);
+        fn abstract_observe_compare(void* lhs, void* rhs, usize size, i32 actual);
+        fn abstract_observe_termination(bool cleanup);
+    }
+
+    extern "C" abstract fn abort() {
+        abort();
+        abstract_observe_termination(false);
+    }
+
+    extern "C" abstract fn exit(i32 status) {
+        exit(status);
+        abstract_observe_termination(true);
+    }
+
+    extern "C" abstract fn memcpy(mut void* destination, void* source, usize size) -> discard mut void* {
+        mut void* result = memcpy(destination, source, size);
+        abstract_observe_copy(destination, source, size, false, result);
+        return result;
+    }
+
+    extern "C" abstract fn memmove(mut void* destination, void* source, usize size) -> discard mut void* {
+        mut void* result = memmove(destination, source, size);
+        abstract_observe_copy(destination, source, size, true, result);
+        return result;
+    }
+
+    extern "C" abstract fn memset(mut void* destination, i32 value, usize size) -> discard mut void* {
+        mut void* result = memset(destination, value, size);
+        abstract_observe_fill(destination, value, size, result);
+        return result;
+    }
+
+    extern "C" abstract fn memcmp(void* lhs, void* rhs, usize size) -> i32 {
+        i32 result = memcmp(lhs, rhs, size);
+        abstract_observe_compare(lhs, rhs, size, result);
+        return result;
+    }
+
+    extern "C" abstract fn puts(char* text) -> discard i32 {
+        abstract_read_cstring(text);
+        return puts(text);
     }
 
     extern "C" abstract fn strlen(char* text) -> usize {

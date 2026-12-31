@@ -312,7 +312,18 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
                 }
             } else if (core::abstract_proof_intrinsic(operation)) {
                 valid = result == builtin_type(K::kw_void) && !declaration.c_variadic && declaration.failure_types.empty();
-                if (operation==I::AbstractObserveScalarRange) {
+                if (operation==I::AbstractObserveCopy || operation==I::AbstractObserveFill || operation==I::AbstractObserveCompare) {
+                    const bool copy=operation==I::AbstractObserveCopy,fill=operation==I::AbstractObserveFill;
+                    const auto writable_void=[&](Type type) {return type.pointer_depth==1 && !type.reference_access && type.mutable_pointee() && builtin_kind(type)==K::kw_void;};
+                    valid &= parameters.size()==(copy?5:4);
+                    if (valid) valid=(copy || fill?writable_void(parameters[0].type):parameters[0].type==builtin_type(K::kw_void,1)) &&
+                        parameters[1].type==builtin_type(fill?K::kw_i32:K::kw_void,fill?0:1) &&
+                        parameters[2].type==builtin_type(K::kw_usize) &&
+                        (!copy || parameters[3].type==builtin_type(K::kw_bool)) &&
+                        (copy || fill?writable_void(parameters.back().type):parameters.back().type==builtin_type(K::kw_i32));
+                } else if (operation==I::AbstractObserveTermination) {
+                    valid &= parameters.size()==1 && parameters[0].type==builtin_type(K::kw_bool);
+                } else if (operation==I::AbstractObserveScalarRange) {
                     valid &= parameters.size()==3 && !parameters[0].type.pointer_depth && !parameters[0].type.reference_access &&
                         is_integer_type(parameters[0].type) && parameters[1].type==parameters[0].type && parameters[2].type==parameters[0].type;
                 } else if (operation==I::AbstractRequireWritableBytes || operation==I::AbstractObserveByteOutput) {
