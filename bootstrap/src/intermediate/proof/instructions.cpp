@@ -241,6 +241,17 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
                 }
             } else if (!scalar(ins.type) && (!cls || !cls->array_element.class_type || !scalar(cls->array_element)))
                 fail(ins.span,"zero initialization of this aggregate has no state model");
+            if (cls && cls->array_element.class_type && !cls->array_element.pointer_depth &&
+                !cls->array_element.reference_access &&
+                integer_width(builtin(cls->array_element),program.target_layout.pointer_size) &&
+                cls->array_count<=static_cast<usize>(std::numeric_limits<i64>::max())) {
+                out.array_initialized=true;
+                if (cls->array_count) {
+                    const auto n=static_cast<i64>(cls->array_count);
+                    Value::IntegralArrayRun run{n-1,1,n,0,0};
+                    if (valid_integral_array_run(ins.type,run)) out.integral_array_run=run;
+                }
+            }
             if (builtin(ins.type)==K::kw_f32 || builtin(ins.type)==K::kw_f64) out.float_bits=0;
             else out.range=Interval::constant(0);
         }

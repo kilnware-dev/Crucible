@@ -1,0 +1,9 @@
+fn main(i32 argc,char** argv)->i32 {
+    mut i32* stale=nullptr;
+    {
+        mut i32[8192] values;
+        stale=&values[4096];
+    }
+    discard *stale;
+    return 0;
+}

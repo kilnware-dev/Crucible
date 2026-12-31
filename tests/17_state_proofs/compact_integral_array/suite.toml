@@ -1,0 +1,43 @@
+# Exact compact integral array values: aggregate zero, snapshots and real write/lifetime invalidation.
+
+[large_default_zero_exact]
+source = "large_default_zero_exact.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[large_default_alias_override_preserves_other_values]
+source = "large_default_alias_override_preserves_other_values.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[stale_alias_value_not_restored]
+source = "stale_alias_value_not_restored.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "null has no such proof", line = 5, excludes = ["loop did not converge", "coverage exceeds proof budget"] }
+
+[complete_array_copy_snapshot]
+source = "complete_array_copy_snapshot.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[reverse_affine_copy_snapshot]
+source = "reverse_affine_copy_snapshot.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[actual_native_write_invalidates_old_relation]
+source = "actual_native_write_invalidates_old_relation.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "null has no such proof", line = 8, excludes = ["loop did not converge", "coverage exceeds proof budget"] }
+
+[stale_array_lifetime_rejected]
+source = "stale_array_lifetime_rejected.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "lifetime", line = 7, excludes = ["loop did not converge", "coverage exceeds proof budget"] }

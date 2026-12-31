@@ -522,9 +522,11 @@ bool Engine::summarize_affine_indexed_array_loop(const Function& fn,State& state
             (!region.cells.empty() || !region.symbolic_cells.empty() || region.has_objects() ||
                 region.initialized_all || !region.initialized_ranges.empty())) return reject(__LINE__);
     }
-    for (const auto& [offset,cell]:destination.cells)
+    for (const auto& [offset,cell]:destination.cells) {
+        if (offset==0 && cell.value.integral_array_run && compact_integral_array(destination)) continue;
         if (offset<0 || offset%stride || offset/stride>=array_count || !same_object_type(cell.type,element_type))
             return reject(__LINE__);
+    }
     const auto counters=[&](State& path,Interval i,Interval j) {
         Value rv;rv.type=rtype;rv.range=i;
         Value jv;jv.type=jtype;jv.range=j;
@@ -582,9 +584,11 @@ bool Engine::summarize_affine_indexed_array_loop(const Function& fn,State& state
     if (!checked_prefix(count)) return reject(__LINE__);
     // Induction theorem: t in [0,count), i=i0+t, j=j0-step*t.
     // Every actual step writes precisely value i into the distinct slot j.
-    // A local scalar cell map is existing exact representation; bounded
-    // retention is a precision limit only, never a body exploration bound.
+    // A complete initialized array can retain this as a single immutable
+    // typed value cell, not thousands of independent materialized facts.
     auto& result=incoming.regions.at(array_id);
+    if (const auto marker=result.cells.find(0);marker!=result.cells.end() && marker->second.value.integral_array_run)
+        result.cells.erase(marker);
     result.symbolic_cells.clear();
     const auto in_written=[&](i64 byte) {
         const auto index=byte/stride;
@@ -602,15 +606,21 @@ bool Engine::summarize_affine_indexed_array_loop(const Function& fn,State& state
         result.cells.insert_or_assign(*position,Cell{element_type,incoming.remember(value)});
         return true;
     };
-    if (count<=4096) {
-        for (i64 t=0;t<count;++t) {budget(array_store->span);if (!retain(t)) return reject(__LINE__);}
-    } else if (!retain(0) || !retain(count-1)) return reject(__LINE__);
     if (reverse_step==1) {
         const auto start=multiply_nonnegative(*last,stride),bytes=multiply_nonnegative(count,stride);
         if (!start || !bytes) return reject(__LINE__);
         if (*last==0 && reverse_start.low==array_count-1) result.initialized_all=true;
         else result.initialized_ranges.push_back({*start,Interval::constant(*bytes),0});
     }
+    const Value::IntegralArrayRun relation{reverse_start.low,reverse_step,count,rank_start.low,1};
+    if (result.initialized_all && compact_integral_array_storage(result) && result.cells.empty() &&
+        valid_integral_array_run(result.object_type,relation)) {
+        Value compact;compact.type=result.object_type;compact.array_initialized=true;
+        compact.integral_array_run=relation;
+        result.cells.emplace(0,Cell{compact.type,incoming.remember(std::move(compact))});
+    } else if (count<=4096) {
+        for (i64 t=0;t<count;++t) {budget(array_store->span);if (!retain(t)) return reject(__LINE__);}
+    } else if (!retain(0) || !retain(count-1)) return reject(__LINE__);
     Value final_r;final_r.type=rtype;final_r.range=Interval::constant(bound.low);
     Value final_reverse;final_reverse.type=jtype;final_reverse.range=Interval::constant(*final_j);
     store(incoming,rank_address,incoming.remember(final_r),rtype,head.terminator.span);

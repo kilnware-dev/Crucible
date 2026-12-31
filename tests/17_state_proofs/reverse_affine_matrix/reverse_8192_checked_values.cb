@@ -7,7 +7,7 @@ fn main(i32 argc, char** argv)->i32 {
         i+=1;
         j-=1;
     }
-    if(values[0]!=8191 || values[8191]!=0) { i32* bad=nullptr; discard *bad; }
+    if(values[0]!=8191 || values[8191]!=0 || values[4096]!=4095) { i32* bad=nullptr; discard *bad; }
     discard values[4096];
     return 0;
 }

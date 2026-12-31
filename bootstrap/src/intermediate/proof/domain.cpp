@@ -438,6 +438,79 @@ void Engine::native_retained_storage(State& state,Id id,bool write,bool lifetime
     }
 }
 
+bool Engine::valid_integral_array_run(Type array,const Value::IntegralArrayRun& run) const {
+    const auto* cls=program.find(array.class_type);
+    if (!cls || array.pointer_depth || array.reference_access || !cls->array_element.class_type ||
+        cls->array_element.pointer_depth || cls->array_element.reference_access ||
+        !integer_width(builtin(cls->array_element),program.target_layout.pointer_size) ||
+        cls->array_count>static_cast<usize>(std::numeric_limits<i64>::max()) ||
+        run.first_index<0 || run.first_index>=static_cast<i64>(cls->array_count) ||
+        run.index_step<=0 || run.count<=0 || run.first_value<0 || run.value_step<0) return false;
+    const auto indexes=multiply_nonnegative(run.count-1,run.index_step);
+    const auto values=multiply_nonnegative(run.count-1,run.value_step);
+    const auto last_value=values?add(run.first_value,*values):std::optional<i64>{};
+    return indexes && *indexes<=run.first_index && last_value &&
+        within_math(MathRange{math_integer(run.first_value),math_integer(*last_value)},
+            integer_domain(builtin(cls->array_element),integer_width(builtin(cls->array_element),
+                program.target_layout.pointer_size)));
+}
+
+std::optional<i64> Engine::integral_array_run_value(Type array,const Value::IntegralArrayRun& run,i64 index) const {
+    if (!valid_integral_array_run(array,run) || index<0 || index>run.first_index) return {};
+    const auto displacement=run.first_index-index;
+    if (displacement%run.index_step) return {};
+    const auto t=displacement/run.index_step;
+    if (t>=run.count) return {};
+    const auto change=multiply_nonnegative(t,run.value_step);
+    return change?add(run.first_value,*change):std::optional<i64>{};
+}
+
+bool Engine::compact_integral_array_storage(const Region& region) const {
+    const auto* cls=program.find(region.object_type.class_type);
+    const auto width=size(region.object_type),alignment=native_alignment(region.object_type);
+    // Initial version: exact complete frame-local scalar arrays only.
+    // No parent/backing/placement/native observer can reinterpret the
+    // marker as a different object or mutate it through hidden authority.
+    return region.kind==RegionKind::Stack && region.alive==Liveness::Live &&
+        region.nullness==Nullness::NonNull && region.storage_frame && region.owner_frame==region.storage_frame &&
+        !region.parent && !region.backing && !region.occupant && !region.placement_object && !region.storage_ended &&
+        !region.discarded_range && !region.foreign_consumed && !region.declared_bytes && !region.has_objects() &&
+        !region.native_exposed && !region.native_global_publication_blocked && !region.native_opaque &&
+        !region.native_module_lease && !region.borrowed_value && !region.initialization_forgotten &&
+        !region.parameter && !region.failure_storage && !region.object_type.reference_access &&
+        region.fields.empty() && region.ended_objects.empty() && region.scalar_lifetimes.empty() &&
+        region.object_regions.empty() && region.retired_prefixes.empty() && !region.retired_typed_prefix &&
+        region.possible_releases.empty() && cls && !region.object_type.pointer_depth &&
+        cls->array_element.class_type && !cls->array_element.pointer_depth && !cls->array_element.reference_access &&
+        integer_width(builtin(cls->array_element),program.target_layout.pointer_size) &&
+        width && region.extent.exact() && region.extent.low==*width && alignment &&
+        region.alignment && *region.alignment>=*alignment;
+}
+
+const Value* Engine::compact_integral_array(const Region& region) const {
+    if (!region.initialized_all || region.cells.size()!=1 || !region.symbolic_cells.empty() ||
+        !compact_integral_array_storage(region)) return nullptr;
+    const auto marker=region.cells.find(0);
+    if (marker==region.cells.end() || marker->second.type!=region.object_type ||
+        marker->second.value.type!=region.object_type || !marker->second.value.array_initialized ||
+        !marker->second.value.integral_array_run ||
+        !valid_integral_array_run(region.object_type,*marker->second.value.integral_array_run))
+        return nullptr;
+    const auto& value=marker->second.value;
+    if (value.array_elements) {
+        const auto* cls=program.find(region.object_type.class_type);
+        const auto width=size(cls->array_element);
+        if (!width || *width<=0 || value.array_elements->size()>Value::IntegralArrayRun::override_limit) return nullptr;
+        for (const auto& [offset,element]:*value.array_elements)
+            if (offset<0 || offset%*width || offset/ *width>=static_cast<i64>(cls->array_count) ||
+                !same_object_type(element.type,cls->array_element) || element.type.pointer_depth ||
+                element.address.kind!=AddressKind::Unknown || element.function ||
+                element.payload || element.record_elements || element.array_elements || element.integral_array_run)
+                return nullptr;
+    }
+    return &value;
+}
+
 void Engine::thread_access(State& state,Id id,bool write,SourceSpan span,bool lifetime,AccessMode mode) {
     native_retained_storage(state,id,write,lifetime,span,mode);
     if (state.regions.at(id).all_ones_address.value_or(false))
@@ -448,7 +521,15 @@ void Engine::thread_access(State& state,Id id,bool write,SourceSpan span,bool li
     // Every ordinary write/lifetime transfer passes through this gate,
     // including typed-prefix changes and direct destruction/relocation paths.
     // A native borrowed address is not assumed disjoint from that storage.
-    if (write || lifetime) invalidate_native_borrow_aliases(state,id,span);
+    if (write || lifetime) {
+        invalidate_native_borrow_aliases(state,id,span);
+        // Compact exact values are an actual whole-array typed cell. Drop
+        // it centrally on any write/lifetime access as well as ordinary
+        // overlap erasure, including modeled native writes.
+        auto& cells=state.regions.at(id).cells;
+        if (const auto marker=cells.find(0);marker!=cells.end() && marker->second.value.integral_array_run)
+            cells.erase(marker);
+    }
     if (state.independent_library_globals && (write || lifetime) && state.regions.at(id).kind==RegionKind::Global) {
         if (state.regions.at(id).read_only)
             fail(span,"independent library entry cannot change immutable global storage or its lifetime");
@@ -459,6 +540,11 @@ void Engine::thread_access(State& state,Id id,bool write,SourceSpan span,bool li
     while (state.regions.at(root).backing || state.regions.at(root).parent) {
         const auto& region=state.regions.at(root);
         root=region.backing?region.backing:region.parent;
+    }
+    if ((write || lifetime) && root!=id) {
+        auto& cells=state.regions.at(root).cells;
+        if (const auto marker=cells.find(0);marker!=cells.end() && marker->second.value.integral_array_run)
+            cells.erase(marker);
     }
     const auto protected_region=state.protected_by.find(root);
     const auto mutex=state.mutexes.find(root);
@@ -996,9 +1082,15 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
             }
         }
         Value value;value.type=type;value.array_initialized=true;
-        value.array_elements=std::make_shared<std::map<i64,Value>>();
-        for (const auto& [offset,cell]:storage.cells)
-            value.array_elements->emplace(offset,cell.value);
+        if (const auto* compact=compact_integral_array(storage)) {
+            value.integral_array_run=compact->integral_array_run;
+            value.array_elements=compact->array_elements; // immutable until copy-on-write update
+        } else {
+            value.array_elements=std::make_shared<std::map<i64,Value>>();
+            for (const auto& [offset,cell]:storage.cells)
+                if (same_object_type(cell.type,cls->array_element) && !cell.value.integral_array_run)
+                    value.array_elements->emplace(offset,cell.value);
+        }
         return state.remember(value);
     }
     access(state, pointer, type, false, span,mode);
@@ -1068,6 +1160,25 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
             value.type = type;
             return value;
         }
+    }
+    // An ordinary scalar load can recover an exact value from the
+    // compact complete array only through its actual checked aligned slot.
+    if (pointer.address.offset.exact() && !pointer.address.offset_symbol && !type.pointer_depth &&
+        !type.reference_access && !pointer.address.scalar_lifetime && !pointer.address.prefix_origin) {
+        const auto* cls=program.find(region.object_type.class_type);
+        const auto width=size(type);
+        if (cls && same_object_type(cls->array_element,type) && width && *width>0 &&
+            pointer.address.offset.low>=0 && pointer.address.offset.low%*width==0)
+            if (const auto* compact=compact_integral_array(region)) {
+                if (compact->array_elements)
+                    if (const auto found=compact->array_elements->find(pointer.address.offset.low);
+                        found!=compact->array_elements->end()) return found->second;
+                if (const auto number=integral_array_run_value(region.object_type,*compact->integral_array_run,
+                    pointer.address.offset.low/ *width)) {
+                    Value value;value.type=type;value.range=Interval::constant(*number);
+                    return state.remember(std::move(value));
+                }
+            }
     }
     // A typed write initializes its object representation. A byte view may
     // read that representation without learning an invented numeric value.
@@ -1162,6 +1273,25 @@ bool Engine::internal_source_global(const State& state,Id id) const {
 }
 
 void Engine::store(State& state, const Value& pointer, const Value& value, Type type, SourceSpan span, AccessMode mode) {
+    // Capture a pure value snapshot only for a precisely designated
+    // scalar assignment. Central write invalidation still removes the
+    // existing compact fact before the ordinary checked operation; only
+    // a successful actual single-slot write may install an updated one.
+    std::optional<Value> compact_before;
+    if (mode==AccessMode::Ordinary && pointer.address.kind==AddressKind::Region &&
+        pointer.address.offset.exact() && !pointer.address.offset_symbol && !pointer.address.sum_member &&
+        !pointer.address.scalar_lifetime && !pointer.address.prefix_origin && !type.pointer_depth &&
+        !type.reference_access && state.regions.contains(pointer.address.region)) {
+        const auto& storage=state.regions.at(pointer.address.region);
+        if (const auto* compact=compact_integral_array(storage)) {
+            const auto* cls=program.find(storage.object_type.class_type);
+            const auto width=size(type);
+            const auto offset=pointer.address.offset.low;
+            if (same_object_type(cls->array_element,type) && width && *width>0 && offset>=0 &&
+                offset%*width==0 && offset/ *width<static_cast<i64>(cls->array_count))
+                compact_before=*compact;
+        }
+    }
     if (receiver_trace) {
         const auto& address=pointer.address;
         auto& trace=*receiver_trace;
@@ -1361,10 +1491,39 @@ void Engine::store(State& state, const Value& pointer, const Value& value, Type 
         } else if ((region.kind!=RegionKind::Stack && region.kind!=RegionKind::Global) || region.alive!=Liveness::Live)
             fail(span,"array initialization requires live local or global storage");
         region.initialized_all = true;
-        region.cells.clear();
-        if (value.array_elements)
+        region.cells.clear();region.symbolic_cells.clear();
+        bool installed_compact=false;
+        if (value.integral_array_run && value.array_initialized &&
+            valid_integral_array_run(type,*value.integral_array_run)) {
+            if (compact_integral_array_storage(region)) {
+                Value snapshot;snapshot.type=type;snapshot.array_initialized=true;
+                snapshot.integral_array_run=value.integral_array_run;
+                snapshot.array_elements=value.array_elements;
+                region.cells.emplace(0,Cell{type,state.remember(std::move(snapshot))});
+                installed_compact=compact_integral_array(region)!=nullptr;
+                if (!installed_compact) region.cells.clear();
+            }
+            if (!installed_compact && value.integral_array_run->count<=4096) {
+                // Older nonlocal/semantic array storage retains its exact
+                // bounded scalar-cell representation. Larger complete
+                // arrays still retain initialization, not invented values.
+                const auto& run=*value.integral_array_run;
+                const auto width=size(cls->array_element);
+                if (width && *width>0) for (i64 t=0;t<run.count;++t) {
+                    budget(span);
+                    const auto delta=multiply_nonnegative(t,run.index_step);
+                    const auto index=delta?add(run.first_index,-*delta):std::optional<i64>{};
+                    const auto position=index?multiply_nonnegative(*index,*width):std::optional<i64>{};
+                    const auto number=index?integral_array_run_value(type,run,*index):std::optional<i64>{};
+                    if (!position || !number) fail(span,"compact array snapshot exceeds its proved scalar layout");
+                    Value element;element.type=cls->array_element;element.range=Interval::constant(*number);
+                    region.cells.emplace(*position,Cell{element.type,state.remember(std::move(element))});
+                }
+            }
+        }
+        if (!installed_compact && value.array_elements)
             for (const auto& [offset,element]:*value.array_elements)
-                region.cells.emplace(offset,Cell{cls->array_element,element});
+                region.cells.insert_or_assign(offset,Cell{cls->array_element,element});
         // Pointer elements of zero-initialized arrays are null, but a load
         // of untracked bytes never manufactures provenance.
         return;
@@ -1395,6 +1554,47 @@ void Engine::store(State& state, const Value& pointer, const Value& value, Type 
         region.symbolic_cells.insert_or_assign(pointer.address.offset_symbol, Cell{type,value});
     else if (pointer.address.offset.exact())
         region.cells.insert_or_assign(pointer.address.offset.low, Cell{type, value});
+    if (compact_before && region.initialized_all && compact_integral_array_storage(region) &&
+        region.cells.size()==1 && region.symbolic_cells.empty()) {
+        const auto offset=pointer.address.offset.low;
+        const auto updated=region.cells.find(offset);
+        if (updated!=region.cells.end() && same_object_type(updated->second.type,type) &&
+            !updated->second.value.payload && !updated->second.value.record_elements &&
+            !updated->second.value.array_elements && !updated->second.value.integral_array_run) {
+            Value snapshot=*compact_before;snapshot.symbol=0;
+            snapshot.array_elements=snapshot.array_elements?
+                std::make_shared<std::map<i64,Value>>(*snapshot.array_elements):
+                std::make_shared<std::map<i64,Value>>();
+            const auto new_cell=updated->second;
+            snapshot.array_elements->insert_or_assign(offset,new_cell.value);
+            if (snapshot.array_elements->size()<=Value::IntegralArrayRun::override_limit) {
+                region.cells.clear();
+                region.cells.emplace(0,Cell{snapshot.type,state.remember(std::move(snapshot))});
+                if (!compact_integral_array(region)) {
+                    region.cells.clear();region.cells.emplace(offset,new_cell);
+                }
+            } else {
+                // Precision-only fallback after many distinct checked
+                // writes: keep the actual overrides. For a bounded old
+                // run, retain every remaining exact value once; for a
+                // larger run keep initialized coverage, not guessed data.
+                const auto& run=*snapshot.integral_array_run;
+                const auto width=size(type);
+                for (const auto& [position,element]:*snapshot.array_elements)
+                    region.cells.insert_or_assign(position,Cell{type,element});
+                if (width && *width>0 && run.count<=4096) for (i64 t=0;t<run.count;++t) {
+                    const auto delta=multiply_nonnegative(t,run.index_step);
+                    const auto index=delta?add(run.first_index,-*delta):std::optional<i64>{};
+                    const auto position=index?multiply_nonnegative(*index,*width):std::optional<i64>{};
+                    if (!position || region.cells.contains(*position)) continue;
+                    const auto number=integral_array_run_value(snapshot.type,run,*index);
+                    if (!number) continue;
+                    budget(span);Value element;element.type=type;element.range=Interval::constant(*number);
+                    region.cells.emplace(*position,Cell{type,state.remember(std::move(element))});
+                }
+            }
+        }
+    }
     if (region.kind == RegionKind::Parameter)
         state.effects.push_back("write " + describe_region(state, pointer.address.region));
 }

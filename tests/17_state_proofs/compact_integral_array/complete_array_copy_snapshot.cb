@@ -1,0 +1,8 @@
+fn main(i32 argc,char** argv)->i32 {
+    mut i32[8192] values;
+    values[4096]=73;
+    mut i32[8192] copy = values;
+    values[4096]=19;
+    if(copy[4096]!=73 || copy[0]!=0 || copy[8191]!=0 || values[4096]!=19) { i32* bad=nullptr; discard *bad; }
+    return 0;
+}

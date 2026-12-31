@@ -423,6 +423,19 @@ core::Result<Value::ID> ast_lowerer::lower_value_initialization(FunctionBuild& b
         definition = program.find(type.class_type);
     }
     if (definition->array_element.class_type) {
+        const auto element=definition->array_element;
+        // The primitive integral default constructor is exactly zero and
+        // has no per-element lifetime side effects. One native aggregate
+        // zero is equivalent to all generated scalar default stores.
+        // Leave every record/pointer/user constructor on its prior route.
+        if (!element.pointer_depth && !element.reference_access &&
+            frontend::numeric_integer_kind(builtin_kind(element)).first) {
+            const auto result=make_value(build,type,span);
+            Function::Instruction zero{};
+            zero.kind=Function::Instruction::Kind::ZeroInitialize;
+            zero.type=type;zero.result=result;zero.span=span;
+            append_instruction(build,std::move(zero));return result;
+        }
         return lower_generated_default(build, type, span);
     }
     const usize class_index = definition->declaration.index.index();

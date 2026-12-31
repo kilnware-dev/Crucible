@@ -75,6 +75,15 @@ struct Value {
     std::optional<usize> alternative;
     std::shared_ptr<Value> payload;
     std::shared_ptr<std::map<i64,Value>> array_elements;
+    // Immutable exact scalar-array value snapshot:
+    // index = first_index - index_step*t, value = first_value + value_step*t,
+    // 0 <= t < count. No pointer/lifetime identity is encoded in it.
+    struct IntegralArrayRun {
+        static constexpr usize override_limit=64; // bound copy-on-write precision, not proof iteration
+        i64 first_index{},index_step{},count{},first_value{},value_step{};
+        bool operator==(const IntegralArrayRun&) const = default;
+    };
+    std::optional<IntegralArrayRun> integral_array_run;
     std::shared_ptr<std::map<usize,Value>> record_elements;
     bool array_initialized{};
     // A comparison refers to symbolic values by ID. Its condition can

@@ -4866,7 +4866,13 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
 std::optional<Engine::Json> Engine::preservation_value(const State& state, const Value& value) const {
     Json result = Json::array({value.type.class_type ? value.type.class_type.index()+1 : 0,
         value.type.pointer_depth, value.type.reference_access, value.type.mutable_pointers});
-    if (value.record_elements || value.array_elements || value.alternative) {
+    if (value.record_elements || value.array_elements || value.alternative || value.integral_array_run) {
+        if (value.integral_array_run) {
+            const auto& run=*value.integral_array_run;
+            if (!valid_integral_array_run(value.type,run)) return {};
+            result.push_back(Json::array({"integral_array_run",run.first_index,run.index_step,run.count,
+                run.first_value,run.value_step,value.array_initialized}));
+        }
         if (value.record_elements) for (const auto& [slot, member] : *value.record_elements) {
             auto witness = preservation_value(state, member);
             if (!witness) return {};

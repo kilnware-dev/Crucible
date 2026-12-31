@@ -254,7 +254,41 @@ void Engine::expose_native_arguments(State& state,const std::vector<Value>& args
             return observes(observes,value);
         });
     }
-    if (!native_borrows_available) return;
+    // A compact array value is just a complete typed cell, but
+    // exposure is a separate invalidation boundary from ordinary writes.
+    // Do this even when the optional native-borrow domain is unavailable.
+    // Preserve no exact compact values reachable through an actual
+    // pointer/callback observation, including lost pointer bits.
+    if (!native_borrows_available) {
+        std::set<Id> seen;
+        bool unknown=false;
+        std::function<void(const Value&)> value;
+        const auto region=[&](auto&& self,Id id)->void {
+            if (!id || !seen.insert(id).second || !state.regions.contains(id)) return;
+            auto& reached=state.regions.at(id);
+            self(self,reached.parent);self(self,reached.backing);
+            for (const auto& [slot,field]:reached.fields) self(self,field);
+            for (const auto& [offset,object]:reached.object_regions) self(self,object);
+            for (const auto& [offset,cell]:reached.cells)
+                if (!cell.value.integral_array_run) value(cell.value);
+            for (const auto& [offset,cell]:reached.symbolic_cells) value(cell.value);
+            if (const auto marker=reached.cells.find(0);marker!=reached.cells.end() &&
+                marker->second.value.integral_array_run) reached.cells.erase(marker);
+        };
+        value=[&](const Value& actual) {
+            if (actual.type.pointer_depth && (actual.address.kind==AddressKind::Unknown || actual.function))
+                unknown=true;
+            if (actual.address.kind==AddressKind::Region) region(region,actual.address.region);
+            if (actual.payload) value(*actual.payload);
+            if (actual.record_elements) for (const auto& [slot,member]:*actual.record_elements) value(member);
+            if (actual.array_elements) for (const auto& [slot,member]:*actual.array_elements) value(member);
+        };
+        for (const auto& actual:args) value(actual);
+        if (unknown) for (auto& [id,reached]:state.regions)
+            if (const auto marker=reached.cells.find(0);marker!=reached.cells.end() &&
+                marker->second.value.integral_array_run) reached.cells.erase(marker);
+        return;
+    }
     std::set<Id> visited,ambiguous;
     bool unknown_address=false,callback=false;
     std::function<void(const Value&)> expose_value;
@@ -277,8 +311,11 @@ void Engine::expose_native_arguments(State& state,const std::vector<Value>& args
         self(self,region.parent);self(self,region.backing);
         for (const auto& [slot,field]:region.fields) self(self,field);
         for (const auto& [offset,object]:region.object_regions) self(self,object);
-        for (const auto& [offset,cell]:region.cells) expose_value(cell.value);
+        for (const auto& [offset,cell]:region.cells)
+            if (!cell.value.integral_array_run) expose_value(cell.value);
         for (const auto& [offset,cell]:region.symbolic_cells) expose_value(cell.value);
+        if (const auto marker=region.cells.find(0);marker!=region.cells.end() &&
+            marker->second.value.integral_array_run) region.cells.erase(marker);
     };
     expose_value=[&](const Value& value) {
         if (!source_global_publication && value.type.pointer_depth) {
@@ -292,6 +329,9 @@ void Engine::expose_native_arguments(State& state,const std::vector<Value>& args
         if (value.array_elements) for (const auto& [slot,element]:*value.array_elements) expose_value(element);
     };
     for (const auto& arg:args) expose_value(arg);
+    if (unknown_address || callback || !ambiguous.empty()) for (auto& [id,region]:state.regions)
+        if (const auto marker=region.cells.find(0);marker!=region.cells.end() &&
+            marker->second.value.integral_array_run) region.cells.erase(marker);
     if (!source_global_publication && (unknown_address || callback || !ambiguous.empty())) {
         // Unresolved native address/callable observations can persist
         // beyond the immediate call; new global identities must not inherit
