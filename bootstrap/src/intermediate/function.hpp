@@ -174,6 +174,9 @@ struct Function {
     bool anonymous_lambda{};
     bool meta_inline{};
     bool inline_imported{};
+    // The declared function or owner has template parameters; its rich CBI
+    // retains source rather than assigning a native instance symbol.
+    bool source_replayed_template{};
 };
 
 } // namespace intermediate

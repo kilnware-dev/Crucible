@@ -73,6 +73,7 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
     build.function.abstract_contract = analyze_contract;
     build.function.meta_inline = declaration.meta_inline;
     build.function.inline_imported = declaration.inline_imported;
+    build.function.source_replayed_template = !substitution_parameters.empty();
     build.function.function_abi = declaration.function_abi;
     build.function.native_symbol = declaration.native_symbol;
     build.function.native_extern = declaration.native_extern;

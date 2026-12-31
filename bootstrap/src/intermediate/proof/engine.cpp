@@ -3518,7 +3518,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
         const bool source_template_instance=library && !fn.external && !fn.inline_imported &&
             !fn.native_extern && fn.function_abi.empty() && fn.native_symbol.empty() &&
             !fn.program_lifetime_helper && !fn.anonymous_lambda &&
-            (!fn.template_arguments.empty() || !fn.owner_arguments.empty());
+            fn.source_replayed_template;
         const bool local_contextual=private_tls_accessor || private_mutex_helper || source_template_instance ||
             ((executable || private_provider_method) && !fn.native_extern && fn.function_abi.empty() &&
             fn.native_symbol.empty() && (contextual(fn) ||
