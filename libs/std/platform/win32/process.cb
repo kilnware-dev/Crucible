@@ -54,8 +54,17 @@ namespace win32 {
         mut process_startup_info* startup,
         mut process_information* information
     ) -> BOOL;
-    extern "system" fn GetCurrentProcess() -> HANDLE;
-    extern "system" fn DuplicateHandle(
+    extern "intrinsic" {
+        fn abstract_require_handle_use(HANDLE handle, bool allow_borrowed);
+        template<typename value_t>
+        fn abstract_require_owned_handle_output(mut value_t* output);
+        template<typename value_t>
+        fn abstract_observe_owned_handle_output(mut value_t* output, bool success);
+        template<typename value_t>
+        fn abstract_observe_output(mut value_t* output, bool initialized);
+    }
+
+    extern "system" abstract fn DuplicateHandle(
         HANDLE source_process,
         HANDLE source,
         HANDLE target_process,
@@ -63,7 +72,20 @@ namespace win32 {
         u32 access,
         BOOL inherit,
         u32 options
-    ) -> BOOL;
+    ) -> BOOL {
+        if (source_process != (HANDLE)(ptrdiff)-1 || target_process != (HANDLE)(ptrdiff)-1 || options != 2 || access != 0) {
+            raise "only same-process same-access duplication without consuming the source is modeled";
+        }
+        abstract_require_handle_use(source, true);
+        abstract_require_owned_handle_output<HANDLE>(result);
+        BOOL status = DuplicateHandle(source_process, source, target_process, result, access, inherit, options);
+        if (status == BOOL::FALSE) {
+            abstract_observe_owned_handle_output<HANDLE>(result, false);
+            return status;
+        }
+        abstract_observe_owned_handle_output<HANDLE>(result, true);
+        return status;
+    }
     extern "system" fn InitializeProcThreadAttributeList(mut void* list, u32 count, u32 flags, mut usize* bytes) -> BOOL;
     extern "system" fn UpdateProcThreadAttribute(
         mut void* list,
@@ -75,7 +97,16 @@ namespace win32 {
         mut usize* returned
     ) -> BOOL;
     extern "system" fn DeleteProcThreadAttributeList(mut void* list);
-    extern "system" fn GetExitCodeProcess(HANDLE process, mut u32* status) -> BOOL;
+    extern "system" abstract fn GetExitCodeProcess(HANDLE process, mut u32* status) -> BOOL {
+        abstract_require_handle_use(process, false);
+        BOOL result = GetExitCodeProcess(process, status);
+        if (result == BOOL::FALSE) {
+            abstract_observe_output<u32>(status, false);
+            return result;
+        }
+        abstract_observe_output<u32>(status, true);
+        return result;
+    }
 }
 
 namespace std {
@@ -173,10 +204,14 @@ namespace std {
 
             win32::HANDLE process = win32::GetCurrentProcess();
             for (usize index = 0; index < 3; ++index) {
-                if (win32::DuplicateHandle(process, handles[index], process, &this.inherited[index], 0,
+                // Failed native output is unspecified. Do not write it
+                // directly into an owned field that teardown would close.
+                win32::HANDLE duplicated;
+                if (win32::DuplicateHandle(process, handles[index], process, &duplicated, 0,
                     win32::BOOL::TRUE, 2) == win32::BOOL::FALSE) {
                     return process_failure(process_failure_kind::launch, (u32)win32::GetLastError());
                 }
+                this.inherited[index] = duplicated;
             }
 
             usize bytes = 0;
@@ -237,10 +272,13 @@ namespace std {
             inherit_flag = win32::BOOL::TRUE;
             flags = 0x00080000;
         }
+        win32::process_information child;
         if (win32::CreateProcessW(application.data(), @arguments_wide.data(), nullptr, nullptr, inherit_flag,
-            flags, nullptr, nullptr, &info.startup, &setup.child) == win32::BOOL::FALSE) {
+            flags, nullptr, nullptr, &info.startup, &child) == win32::BOOL::FALSE) {
             return process_failure(process_failure_kind::launch, (u32)win32::GetLastError());
         }
+        // Transfer only successful native handle outputs into teardown state.
+        setup.child = child;
         if (win32::WaitForSingleObject(setup.child.process, win32::INFINITE) != win32::WAIT_OBJECT_0) {
             return process_failure(process_failure_kind::wait, (u32)win32::GetLastError());
         }
