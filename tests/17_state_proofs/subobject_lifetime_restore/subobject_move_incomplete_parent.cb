@@ -1,0 +1,20 @@
+// EXPECTED: REJECT - whole-parent relocation must transfer every member, including the missing one.
+class Item {
+    i32 value;
+    fn Item(i32 number) { this.value = number; }
+    fn Item(Item$ source) { this.value = source.value; }
+    fn ~Item() {}
+}
+
+class Owner {
+    Item item;
+    i32 sibling;
+    fn Owner() : this.item = Item(11), this.sibling = 7 {}
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    Owner owner;
+    Item saved = $owner.item;
+    Owner other = $owner;
+    return other.sibling;
+}
