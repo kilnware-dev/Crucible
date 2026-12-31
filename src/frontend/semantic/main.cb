@@ -131,16 +131,22 @@ namespace frontend {
                     @state.program->add_abstract_field(abstract_field_semantics(owner, symbol, resolved.type, member)) ?? void;
                     member = state.next(member);
                 }
-            } else if (kind == syntax_kind::abstract_global) {
+            } else if (kind == syntax_kind::abstract_global || kind == syntax_kind::abstract_external_global) {
                 if (state.node(current).exported || state.program->syntax().file_count() != 1) {
                     return state.omit(unsupported_semantics_kind::abstract_contract, current);
                 }
                 syntax_node_id name = state.child(current, 1);
                 identifier<usize> symbol = state.symbol(name);
-                if (state.program->lookup_abstract_space(scope, symbol) != 0) {
-                    return state.fail(semantic_error_kind::duplicate_definition, current);
+                bool external = kind == syntax_kind::abstract_external_global;
+                usize previous = state.program->lookup_abstract_space(scope, symbol);
+                if (previous == 0) {
+                    @state.program->add_abstract_space(abstract_space(symbol, scope, current, external)) ?? void;
+                } else if (!external) {
+                    if (!state.program->abstract_space_data()[previous - 1].external) {
+                        return state.fail(semantic_error_kind::duplicate_definition, current);
+                    }
+                    @state.program->define_abstract_space(previous, current);
                 }
-                @state.program->add_abstract_space(abstract_space(symbol, scope, current)) ?? void;
             } else if (kind == syntax_kind::function || kind == syntax_kind::abstract_function) {
                 check_signature(@state, current, scope) ?? void;
             } else if (kind == syntax_kind::source_registration || kind == syntax_kind::symbol_import) {
@@ -173,6 +179,11 @@ namespace frontend {
         for (usize index = 0; index < state.program->syntax().file_count(); ++index) {
             syntax_node_id file_root = state.program->syntax().file_data()[index].root;
             check_declarations(@state, file_root, semantic_namespace_id(), 0) ?? void;
+        }
+        for (usize index = 0; index < state.program->abstract_space_count(); ++index) {
+            if (state.program->abstract_space_data()[index].external) {
+                return state.fail(semantic_error_kind::invalid_abstract_memory, state.program->abstract_space_data()[index].declaration);
+            }
         }
         check_entry(state, root) ?? void;
         for (usize index = 0; index < state.program->function_count(); ++index) {

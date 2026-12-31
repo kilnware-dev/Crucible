@@ -88,8 +88,10 @@ cases=[
         "    new i64(7)", "    if (alignment < 8) { clib::free(storage); return 0; }\n    new i64(7)"),None),
     ("Linux","runtime_alignment_without_bit_guard",guarded.replace(" || (alignment & (alignment - 1)) != 0",""),"positive power of two"),
     ("Linux","runtime_extent_without_round_up",runtime.replace("    return clib::aligned_alloc(alignment, bytes);","    return clib::aligned_alloc(alignment, bytes + 1);"),"exact multiple"),
+    ("Windows","windows_guarded_runtime_alignment",guarded.replace("clib::aligned_alloc(alignment, alignment)","clib::_aligned_malloc(alignment, alignment)").replace("clib::free(storage)","clib::_aligned_free(storage)"),None),
+    ("Windows","windows_runtime_alignment_without_bit_guard",guarded.replace("clib::aligned_alloc(alignment, alignment)","clib::_aligned_malloc(alignment, alignment)").replace("clib::free(storage)","clib::_aligned_free(storage)").replace(" || (alignment & (alignment - 1)) != 0",""),"positive power of two"),
     ("Windows","windows_aligned_scalar_placement",windows,None),
-    ("Windows","windows_wrong_release",windows.replace("clib::_aligned_free(storage)","clib::free(storage)"),"release requires heap provenance"),
+    ("Windows","windows_wrong_release",windows.replace("clib::_aligned_free(storage)","clib::free(storage)"),"release requires abstract memory runtime::heap provenance"),
     ("Windows","windows_zero_extent",windows.replace("_aligned_malloc(64, 64)","_aligned_malloc(0, 64)"),"nonzero byte count"),
     ("Windows","windows_bad_alignment",windows.replace("_aligned_malloc(64, 64)","_aligned_malloc(64, 3)"),"positive power of two"),
 ]
@@ -109,6 +111,6 @@ for platform,name,source,diagnostic in cases:
             assert result.returncode==0,(name,result.stdout)
             if native:
                 assert len(artifacts)==1,(name,artifacts)
-                arguments=["a"]*7 if name in ("guarded_runtime_alignment","alignment_refined_after_acquisition") else []
+                arguments=["a"]*7 if name in ("guarded_runtime_alignment","alignment_refined_after_acquisition","windows_guarded_runtime_alignment") else []
                 assert subprocess.run([str(artifacts[0]),*arguments],timeout=10).returncode==0,name
         print(name,"PASS",flush=True)

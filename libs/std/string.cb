@@ -1,6 +1,8 @@
 import <std::limits>;
 import <std::error>;
 import <std::memory>;
+import <std::concepts>;
+import <clib>;
 
 namespace std {
     // char_t is a character code unit. Capacity excludes the trailing zero.
@@ -185,6 +187,7 @@ namespace std {
         fn empty(this) -> bool { return this.length == 0; }
 
         fn data(this) -> char_t* { return this.cstr(); }
+        fn view(this) -> basic_string_view<char_t> { return basic_string_view<char_t>(this.data, this.length); }
 
         fn cstr(this) -> char_t* {
             if (this.data == nullptr) {
@@ -262,11 +265,14 @@ namespace std {
 
         implicit fn basic_string_view(char_t* terminated) {
             this.pointer = terminated;
-            while (terminated[this.count] != char_t()) { ++this.count; }
+            this.count = this.terminated_length();
         }
 
-        implicit fn basic_string_view(basic_string<char_t>& source)
-            : this.pointer = source.data(), this.count = source.size() {}
+        implicit fn basic_string_view(basic_string<char_t>& source) {
+            basic_string_view view = source.view();
+            this.pointer = view.data();
+            this.count = view.size();
+        }
 
         fn size(this) -> usize { return this.count; }
         fn length(this) -> usize { return this.count; }
@@ -366,6 +372,19 @@ namespace std {
         fn find(this, char_t needle) -> usize { return this.find(needle, 0); }
 
       private:
+        // The native read-string contract requires live initialized storage through the terminator.
+        requires same_as<char_t, char>
+        fn terminated_length(this) -> usize {
+            return clib::strlen(this.pointer);
+        }
+
+        requires !same_as<char_t, char>
+        fn terminated_length(this) -> usize {
+            usize count = 0;
+            while (this.pointer[count] != char_t()) { ++count; }
+            return count;
+        }
+
         fn matches_at(this, basic_string_view needle, usize position) -> bool {
             for (usize index = 0; index < needle.count; ++index) {
                 if (this.pointer[position + index] != needle.pointer[index]) { return false; }

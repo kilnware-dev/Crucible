@@ -737,9 +737,16 @@ core::Result<Program> ast_lowerer::lower(std::stop_token stop, const RootFilter&
     program.abstract_spaces.clear();
     std::set<u32> abstract_space_names;
     for (const auto& space : context.abstract_spaces) {
-        if (!abstract_space_names.insert(space.name.index()).second)
+        if (!space.external && !abstract_space_names.insert(space.name.index()).second)
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, space.span,
                 "duplicate abstract memory space"});
+    }
+    for (const auto& space : context.abstract_spaces) {
+        if (space.external && !abstract_space_names.contains(space.name.index()))
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, space.span,
+                "external abstract memory space has no definition"});
+        // An external declaration has its own visibility but the same canonical
+        // proof-space identity as the definition; no native symbol is emitted.
         program.abstract_spaces.push_back(space.name);
     }
     for (const auto& global : context.globals)

@@ -135,6 +135,7 @@ namespace frontend {
                     syntax_node_id right = state.child(id, 1);
                     syntax_node_id pointer = right;
                     syntax_node_id extent;
+                    syntax_node_id alignment;
                     if (operation == token_kind::punc_plusequal) {
                         if (state.node(right).kind != syntax_kind::brace_initializer) {
                             return state.fail(semantic_error_kind::type_mismatch, right);
@@ -142,11 +143,19 @@ namespace frontend {
                         pointer = state.child(right, 0);
                         if (!pointer.valid()) { return state.fail(semantic_error_kind::type_mismatch, right); }
                         extent = state.next(pointer);
-                        if (!extent.valid() || state.next(extent).valid()) {
+                        if (!extent.valid()) {
+                            return state.fail(semantic_error_kind::type_mismatch, right);
+                        }
+                        alignment = state.next(extent);
+                        if (alignment.valid() && state.next(alignment).valid()) {
                             return state.fail(semantic_error_kind::type_mismatch, right);
                         }
                         check_expression(@state, extent, depth + 1) ?? void;
                         @state.require_type(extent, semantic_type(semantic_type_kind::abstract_size)) ?? void;
+                        if (alignment.valid()) {
+                            check_expression(@state, alignment, depth + 1) ?? void;
+                            @state.require_type(alignment, semantic_type(semantic_type_kind::abstract_size)) ?? void;
+                        }
                     } else if (operation != token_kind::punc_minusequal) {
                         return state.fail(semantic_error_kind::type_mismatch, id);
                     }
@@ -156,7 +165,7 @@ namespace frontend {
                         return state.fail(semantic_error_kind::type_mismatch, pointer);
                     }
                     @state.record(id, semantic_type(semantic_type_kind::void_value), semantic_role::discarded_effect);
-                    @state.program->add_abstract_effect(abstract_memory_effect(space, id, pointer, extent)) ?? void;
+                    @state.program->add_abstract_effect(abstract_memory_effect(space, id, pointer, extent, alignment)) ?? void;
                     return;
                 }
             }

@@ -16,7 +16,7 @@ namespace std {
     }
 
     export fn hash(string& text) -> usize {
-        string_view view(text.data(), text.size());
+        string_view view(text);
         return hash(view);
     }
 

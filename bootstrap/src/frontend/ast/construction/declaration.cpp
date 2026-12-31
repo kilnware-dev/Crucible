@@ -236,10 +236,12 @@ for (;;) {
         if (!abi.empty() || thread_local_storage)
             return unsupported(declaration_node, "abstract memory spaces cannot declare runtime linkage or thread storage");
         const auto parts = tree.children(declaration_node);
-        const auto symbol = tokens[tree.position(parts.at(2).begin()).token_index].text;
+        const bool external = parts.size() == 5 && parts.front().value.terminal == Token::Kind::kw_extern;
+        const auto identifier = parts.at(external ? 3 : 2);
+        const auto symbol = tokens[tree.position(identifier.begin()).token_index].text;
         const auto name = qualify_symbol(symbol, namespace_prefix);
-        mark_child(parts.at(2), SK::variable, true);
-        context.abstract_spaces.push_back({name, span_of(declaration_node), exported_declaration});
+        mark_child(identifier, SK::variable, !external);
+        context.abstract_spaces.push_back({name, span_of(declaration_node), exported_declaration, external});
         continue;
     }
     if (declaration_rule == syntax_kind::abstract_class) {

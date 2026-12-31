@@ -1,5 +1,8 @@
+export namespace runtime {
+    extern abstract #memory aligned_heap;
+}
+
 export namespace clib {
-    abstract #memory aligned_heap;
 
     extern "C" abstract fn _aligned_malloc(usize size, usize alignment) -> mut void* {
         if (size == 0) {
@@ -14,7 +17,7 @@ export namespace clib {
             return ptr;
         }
 
-        aligned_heap += { ptr, size, alignment };
+        runtime::aligned_heap += { ptr, size, alignment };
         return ptr;
     }
 
@@ -24,6 +27,6 @@ export namespace clib {
             return;
         }
 
-        aligned_heap -= ptr;
+        runtime::aligned_heap -= ptr;
     }
 }

@@ -44,6 +44,7 @@ namespace frontend {
         usize space;
         bool live;
         proof_atom extent;
+        proof_atom alignment;
         syntax_node_id origin;
         syntax_node_id invalidation;
         usize exclusions;
@@ -817,8 +818,22 @@ namespace frontend {
                 || instance.machine.read(extent.identity).low < 0)) {
                 return checker.fail(semantic_error_kind::invalid_abstract_memory, effect.statement);
             }
+            proof_atom alignment((i128)1);
+            if (effect.alignment.valid()) {
+                alignment = evaluate_contract(@checker, @instance, effect.alignment, 0) ?? proof_atom;
+                if (!alignment.exact && !alignment.predicate && alignment.identity != 0 && alignment.identity <= instance.machine.count) {
+                    proof_interval fact = instance.machine.read(alignment.identity);
+                    if (fact.low == fact.high) { alignment = proof_atom(fact.low); }
+                }
+                // The native checker does not yet infer symbolic bit masks.
+                // Reject rather than establish an unproved alignment.
+                if (!alignment.exact || alignment.value <= 0 || (alignment.value & (alignment.value - 1)) != 0) {
+                    return checker.fail(semantic_error_kind::invalid_abstract_memory, effect.statement);
+                }
+            }
             region.space = effect.space;
             region.live = true;
+            region.alignment = alignment;
             region.extent = extent;
             region.origin = instance.call_site;
             @instance.machine.write(pointer.identity, region) ?? void;
@@ -1090,7 +1105,8 @@ namespace frontend {
             && first.space == second.space && first.live == second.live
             && first.exclusions == second.exclusions && first.origin == second.origin
             && first.invalidation == second.invalidation
-            && same_atom_representation(first.extent, second.extent);
+            && same_atom_representation(first.extent, second.extent)
+            && same_atom_representation(first.alignment, second.alignment);
     }
 
     fn same_relevant_symbol(proof_machine& left, proof_machine& right, proof_atom atom, usize depth = 0) -> bool {

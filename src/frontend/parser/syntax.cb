@@ -14,7 +14,7 @@ namespace frontend {
         conditional_statement, while_statement, literal, group, call, prefix, postfix, binary,
         this_expression, member_access, subscript, marked_call, cast,
         abstract_function, abstract_class, abstract_global, raise_statement, brace_initializer,
-        opaque_type_declaration, opaque_type_alias
+        opaque_type_declaration, opaque_type_alias, abstract_external_global
     }
 
     // One-based arena identity, independent of the lexer's spelling symbols.

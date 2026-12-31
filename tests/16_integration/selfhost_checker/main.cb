@@ -558,6 +558,9 @@ fn abstract_memory_initializer_syntax() -> void ! assert_failure {
     @leaked.append(model.data(), model.size()) ?? { case void: yield; default: raise assert_failure(); };
     @leaked.append("fn main(i32 argc, char** argv) -> i32 { mut void* ptr = acquire(1); return 42; }") ?? { case void: yield; default: raise assert_failure(); };
     exec assert(rejected(leaked, frontend::semantic_error_kind::leaked_abstract_memory));
+    exec assert(accepted("extern abstract #memory memory; abstract #memory memory; fn main(i32 argc, char** argv) -> i32 { return 0; }"));
+    exec assert(rejected("extern abstract #memory memory; fn main(i32 argc, char** argv) -> i32 { return 0; }",
+        frontend::semantic_error_kind::invalid_abstract_memory));
     exec assert(rejected("abstract #memory memory; abstract #memory memory; fn main(i32 argc, char** argv) -> i32 { return 0; }",
         frontend::semantic_error_kind::duplicate_definition));
     exec assert(rejected("abstract #memory memory; extern \"C\" abstract fn acquire(usize size) -> mut void* { mut void* ptr = acquire(size); memory += { ptr, false }; return ptr; } fn main(i32 argc, char** argv) -> i32 { return 0; }",

@@ -332,6 +332,30 @@ Value Engine::binary(State& state, const I& ins, const Value& a, const Value& b)
             remembered.numeric_origin->no_wrap) state.strict_less.emplace(remembered.symbol,b.symbol);
         return remembered;
     };
+    // A caller may already have established the bit-test which a foreign
+    // contract repeats. Recomputing x & (x - 1) must retain that fact,
+    // rather than introduce a new unconstrained result.
+    if (unsigned_origin && ins.operation==K::punc_ampersand) {
+        const auto cleared_low_bit=[&](const Value& number,const Value& decrement) {
+            if (!decrement.numeric_origin) return false;
+            const auto& origin=*decrement.numeric_origin;
+            if (origin.operation!=K::punc_minus || origin.left!=number.symbol) return false;
+            const auto* one=symbol_value(state,origin.right);
+            return one && same_object_type(one->type,number.type) &&
+                math_constant(state,*one,ak,pointer_size,math_integer(1)) &&
+                positive_power_of_two(state,number,ak,pointer_size);
+        };
+        if (cleared_low_bit(a,b) || cleared_low_bit(b,a)) {
+            value.range=Interval::constant(0);
+            return remember_numeric(std::move(value));
+        }
+    }
+    if (unsigned_origin && ins.operation==K::punc_percent &&
+        aligned_extent(state,a,b,ak,pointer_size)) {
+        value.range=Interval::constant(0);
+        value.numeric_origin->no_wrap=true;
+        return remember_numeric(std::move(value));
+    }
     if (floating(ak) || floating(bk)) {
         if (ak!=bk || !floating(ak)) fail(ins.span,"floating proof requires matching operand formats");
         if (relation(ins.operation)) {
@@ -372,6 +396,16 @@ Value Engine::binary(State& state, const I& ins, const Value& a, const Value& b)
     }
     const auto ai=exact_integer(a,state.interval(a),ak,program.target_layout.pointer_size);
     const auto bi=exact_integer(b,state.interval(b),bk,program.target_layout.pointer_size);
+    // Integer identities retain the originating symbol and all its
+    // branch refinements. Replacing x with a fresh interval for x + 0
+    // loses relational bounds (e.g. an induction index < its limit).
+    if (!a.type.pointer_depth && !b.type.pointer_depth &&
+        ak==bk && ak==builtin(ins.type) && integer_width(ak,pointer_size) &&
+        same_object_type(a.type,b.type) && same_object_type(a.type,ins.type)) {
+        const auto preserve=[&](Value operand) {operand.type=ins.type;return operand;};
+        if (ins.operation==K::punc_plus && ai && ai->isZero()) return preserve(b);
+        if ((ins.operation==K::punc_plus || ins.operation==K::punc_minus) && bi && bi->isZero()) return preserve(a);
+    }
     if (ai && bi) {
         const auto sign=signed_integer_kind(ak);const auto& x=*ai;const auto& y=*bi;
         const auto same=x.getBitWidth()==y.getBitWidth() && ak==bk;

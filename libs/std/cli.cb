@@ -47,7 +47,9 @@ export namespace std::cli {
         return text.starts_with("-") && text.size() > 1;
     }
 
-    fn option_alias(char* alias) -> string_view {
+    // The alternate spelling is a descriptor constant, not an arbitrary runtime pointer.
+    template<char* alias>
+    fn option_alias() -> string_view {
         if (alias == nullptr) {
             return string_view();
         }
@@ -71,7 +73,7 @@ export namespace std::cli {
 
         fn cli_name(this) -> string_view { return option; }
         fn cli_binding(this) -> string_view { return binding; }
-        fn cli_alias(this) -> string_view { return option_alias(alias); }
+        fn cli_alias(this) -> string_view { return option_alias<alias>(); }
 
         fn cli_accept_option(mut this, string_view text, string_view value, bool has_value, mut bool& supplied, mut bool& consumed_value) -> bool ! duplicate_option {
             if (!matches_option(text, option, this.cli_alias())) {
@@ -107,7 +109,7 @@ export namespace std::cli {
 
         fn cli_name(this) -> string_view { return spelling; }
         fn cli_binding(this) -> string_view { return binding; }
-        fn cli_alias(this) -> string_view { return option_alias(alias); }
+        fn cli_alias(this) -> string_view { return option_alias<alias>(); }
 
         fn cli_accept_option(mut this, string_view text, string_view value, bool has_value, mut bool& supplied, mut bool& consumed_value)
             -> bool ! duplicate_option | missing_argument | error | allocation_failure | overflow {

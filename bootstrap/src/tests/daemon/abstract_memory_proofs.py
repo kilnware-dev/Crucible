@@ -67,6 +67,8 @@ cases = {
                   + releaser + entry("mut void* ptr = malloc(1); free(ptr); return 0;"), "non-null observed address"),
     "duplicate_add": (spaces + allocator.replace("memory += { ptr, size };", "memory += { ptr, size }; memory += { ptr, size };")
                       + releaser + entry("mut void* ptr = malloc(1); free(ptr); return 0;"), "fresh non-null"),
+    "external_space": (spaces + "extern abstract #memory memory;\n" + allocator + releaser + valid, None),
+    "unresolved_space": ("extern abstract #memory memory;\n" + entry("return 0;"), "external abstract memory space has no definition"),
     "duplicate_space": (spaces + "abstract #memory memory;\n" + entry("return 0;"), "duplicate abstract memory space"),
     "runtime_global_collision": (spaces + "i32 memory = 0;\n" + entry("return 0;"), "runtime global conflicts"),
     "runtime_read": (spaces + entry("discard memory; return 0;"), "not addressable runtime storage"),
