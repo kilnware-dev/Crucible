@@ -51,8 +51,8 @@ cases = {
     "affected_value_forgotten": (make(3072, "bytes[0] = 'x';",
         after="if (bytes[0] != 'x') { " + unexpected + " } return 0;"), "null"),
 }
-profile = re.compile(r"name=win32::WideCharToMultiByte invoke=(d+).*?self_us=(d+).*?self_budgets=(d+)")
-root_profile = re.compile(r"name=probe invoke=(d+).*?inclusive_us=(d+).*?inclusive_budgets=(d+)")
+profile = re.compile(r"name=win32::WideCharToMultiByte invoke=([0-9]+).*?self_us=([0-9]+).*?self_budgets=([0-9]+)")
+root_profile = re.compile(r"name=probe invoke=([0-9]+).*?inclusive_us=([0-9]+).*?inclusive_budgets=([0-9]+)")
 
 env = os.environ.copy()
 env["CRUCIBLE_PROOF_PROFILE"] = "calls"
@@ -64,45 +64,32 @@ def check(exe, label):
         root = Path(directory)
         (root / "probe.cb").write_text(text, encoding="utf-8")
         manifest = root / "cinnabar.yaml"
-        manifest.write_text(
-            'version: "2026.12"
-'
-            'compiler: ' + json.dumps(exe.as_posix()) + '
-'
-            'default_target: probe
-'
-            'platforms:
+        manifest.write_text(f"""version: "2026.12"
+compiler: {json.dumps(exe.as_posix())}
+default_target: probe
+platforms:
   host:
     triple: host
     inherit-target-types: true
-'
-            '  windows:
+  windows:
     triple: x86_64-pc-windows-msvc
     types:
       - std::platform::Windows
-'
-            'profiles:
+profiles:
   debug:
     optimization: O0
     proofs: true
-'
-            'targets:
+targets:
   probe:
     type: static
     entry: probe.cb
-'
-            '  windows:
+  windows:
     type: static
-    entry: '
-            + json.dumps((repo / "libs/windows/main.cb").as_posix()) + '
-'
-            '  clib:
+    entry: {json.dumps((repo / "libs/windows/main.cb").as_posix())}
+  clib:
     type: interface
-    entry: '
-            + json.dumps((repo / "libs/clib/main.cb").as_posix()) + '
-',
-            encoding="utf-8",
-        )
+    entry: {json.dumps((repo / "libs/clib/main.cb").as_posix())}
+""", encoding="utf-8")
         started = time.perf_counter()
         result = subprocess.run([str(exe), "--batch", "check", str(manifest), "probe"],
                                 cwd=root, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
