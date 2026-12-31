@@ -64,7 +64,8 @@ namespace frontend {
         if (state.peek() == token_kind::punc_exclamation || state.peek() == token_kind::kw_requires) {
             return state.omitted();
         }
-        if (state.peek() == token_kind::punc_semicolon && kind != syntax_kind::abstract_function) {
+        if (state.peek() == token_kind::punc_semicolon && kind != syntax_kind::abstract_function
+            && kind != syntax_kind::abstract_helper) {
             @state.advance();
         } else {
             syntax_node_id body = parse_block(@state, depth + 1) ?? syntax_node_id;
@@ -103,6 +104,12 @@ namespace frontend {
     }
     fn parse_abstract_declaration(mut syntax_parser& state, usize begin, bool exported, usize depth, bool external) -> node_result {
         @state.expect(token_kind::kw_abstract) ?? void;
+        if (!external && state.peek() == token_kind::kw_fn) {
+            state.abstract_context = true;
+            syntax_node_id result = parse_function(@state, begin, exported, depth + 1, syntax_kind::abstract_helper) ?? syntax_node_id;
+            state.abstract_context = false;
+            return $result;
+        }
         if (!external && state.peek() == token_kind::kw_class) {
             syntax_node_id id = @state.start(syntax_kind::abstract_class, begin, state.cursor + 1, exported) ?? syntax_node_id;
             @state.advance();

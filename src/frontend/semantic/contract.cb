@@ -874,6 +874,11 @@ namespace frontend {
         }
         if (kind == syntax_kind::return_statement) {
             syntax_node_id expression = checker.child(node, 0);
+            if (checker.program->function_data()[instance.function.value() - 1].abstract_helper) {
+                if (expression.valid()) { return checker.fail(semantic_error_kind::invalid_contract, node); }
+                instance.returned = true;
+                return;
+            }
             if (expression.valid()) {
                 proof_atom value = evaluate_contract(@checker, @instance, expression, depth + 1) ?? proof_atom;
                 if (value.exact || value.predicate || value.identity != instance.observation) {
@@ -911,10 +916,24 @@ namespace frontend {
     using contract_outcomes = std::vector<contract_instance> | semantic_error | unsupported_semantics | std::allocation_failure | std::overflow;
 
     fn instantiate_contract(mut semantic_checker& checker, mut contract_graph& graph, semantic_function_id target,
-        syntax_node_id call, proof_machine& machine, std::vector<proof_atom>& arguments) -> contract_outcomes {
+        syntax_node_id call, proof_machine& machine, std::vector<proof_atom>& arguments,
+        contract_instance* outer = nullptr, usize depth = 0) -> contract_outcomes {
+        checker.depth_check(call, depth) ?? void;
         function_semantics& function = checker.program->function_data()[target.value() - 1];
+        if (function.abstract_helper != (outer != nullptr)) {
+            return checker.fail(semantic_error_kind::invalid_contract_context, call);
+        }
         contract_instance instance(target);
         instance.call_site = call;
+        if (outer != nullptr) {
+            // Lexical helpers share the containing native observation and
+            // machine, but their argument bindings are local to the helper.
+            instance.call_site = outer->call_site;
+            instance.observed = outer->observed;
+            instance.observation = outer->observation;
+            instance.field_origin = outer->field_origin;
+            instance.suppress_observation = true;
+        }
         instance.first_binding = function.first_binding;
         @instance.bindings.resize(function.binding_count) ?? void;
         if (arguments.size() != function.parameter_count) {
@@ -962,12 +981,45 @@ namespace frontend {
                         break;
                     }
                 } else {
+                    syntax_kind statement_kind = checker.node(step.node).kind;
+                    if (statement_kind == syntax_kind::expression_statement || statement_kind == syntax_kind::discard_statement) {
+                        syntax_node_id helper_call = checker.child(step.node, 0);
+                        while (checker.node(helper_call).kind == syntax_kind::group) {
+                            helper_call = checker.child(helper_call, 0);
+                        }
+                        if (checker.node(helper_call).kind == syntax_kind::call) {
+                            semantic_function_id helper_id = checker.info(helper_call).callee;
+                            if (helper_id.valid() && checker.program->function_data()[helper_id.value() - 1].abstract_helper) {
+                                std::vector<proof_atom> helper_arguments;
+                                syntax_node_id supplied = checker.child(helper_call, 1);
+                                while (supplied.valid()) {
+                                    proof_atom value = evaluate_contract(@checker, @path, supplied, depth + 1) ?? proof_atom;
+                                    @helper_arguments.push_back(value) ?? void;
+                                    supplied = checker.next(supplied);
+                                }
+                                contract_graph helper_graph;
+                                std::vector<contract_instance> helper_outcomes = instantiate_contract(@checker,
+                                    @helper_graph, helper_id, helper_call, path.machine, helper_arguments,
+                                    &path, depth + 1) ?? std::vector<contract_instance>;
+                                for (usize index = 0; index < helper_outcomes.size(); ++index) {
+                                    contract_instance continuation = clone_contract(path) ?? contract_instance;
+                                    contract_instance& outcome = helper_outcomes.data()[index];
+                                    copy_machine(@continuation.machine, outcome.machine);
+                                    continuation.field_origin = outcome.field_origin;
+                                    continuation.step = step.next;
+                                    @pending.push_back($continuation) ?? void;
+                                }
+                                feasible = false;
+                                break;
+                            }
+                        }
+                    }
                     execute_contract(@checker, @path, step.node, 0) ?? void;
                     path.step = step.next;
                 }
             }
             if (feasible) {
-                if (!path.observed || (!path.returned && function.result != semantic_type(semantic_type_kind::void_value))) {
+                if (!function.abstract_helper && (!path.observed || (!path.returned && function.result != semantic_type(semantic_type_kind::void_value)))) {
                     return checker.fail(semantic_error_kind::invalid_contract, call);
                 }
                 @completed.push_back(clone_contract(path) ?? contract_instance) ?? void;
@@ -1338,7 +1390,7 @@ namespace frontend {
             if (state.node(node).kind != syntax_kind::call || !state.info(node).callee.valid()) { continue; }
             semantic_function_id target = state.info(node).callee;
             function_semantics& function = state.program->function_data()[target.value() - 1];
-            if (!function.abstract_contract) { continue; }
+            if (!function.abstract_contract || function.abstract_helper) { continue; }
             if (state.node(node).begin >= state.node(function.declaration).begin
                 && state.node(node).end <= state.node(function.declaration).end) { continue; }
             mut contract_graph& graph = @graphs.data()[target.value() - 1];
