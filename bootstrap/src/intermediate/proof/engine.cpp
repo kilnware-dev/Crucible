@@ -2748,6 +2748,7 @@ bool Engine::summarize_readonly_retry_loop(const Function& fn,State& state,Frame
                 before.parameter_typed_lifetime!=after.parameter_typed_lifetime ||
                 before.read_only!=after.read_only || before.readable!=after.readable ||
                 before.initialized_all!=after.initialized_all || before.native_exposed!=after.native_exposed || before.native_global_publication!=after.native_global_publication ||
+                        before.native_global_publication_blocked!=after.native_global_publication_blocked ||
                 before.all_ones_address!=after.all_ones_address || before.family!=after.family ||
                 before.native_synchronous!=after.native_synchronous || before.native_inheritable!=after.native_inheritable ||
                 before.requires_explicit_backing!=after.requires_explicit_backing || before.cells.size()!=after.cells.size())
@@ -2761,7 +2762,8 @@ bool Engine::summarize_readonly_retry_loop(const Function& fn,State& state,Frame
             if (!invariant.regions.contains(id) && (region.alive!=Liveness::Dead || !region.storage_ended)) return false;
         for (const auto& [id,value]:frame.values)
             if (!loop_defs.contains(id) && !value_preserved(value,value)) return false;
-        if (invariant.global_slots!=induction.global_slots || invariant.global_cleanup.size()!=induction.global_cleanup.size() ||
+        if (invariant.global_slots!=induction.global_slots || invariant.native_unknown_global_observer!=induction.native_unknown_global_observer ||
+            invariant.global_cleanup.size()!=induction.global_cleanup.size() ||
             invariant.inferred_byte_effects.size()!=induction.inferred_byte_effects.size() ||
             !std::includes(induction.disjoint.begin(),induction.disjoint.end(),invariant.disjoint.begin(),invariant.disjoint.end()) ||
             !std::includes(induction.less_equal.begin(),induction.less_equal.end(),invariant.less_equal.begin(),invariant.less_equal.end()) ||
@@ -3045,7 +3047,8 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
             if (root.kind!=RegionKind::Stack && !global) return (prefix_note("field_owner",__LINE__),std::nullopt);
             if (resource.native_exposed &&
                 (resource.native_global_publication!=child || !internal_source_global(state,child) ||
-                    resource.owner_frame || !state.native_thread_observations.empty() ||
+                    resource.owner_frame || resource.native_global_publication_blocked ||
+                    state.native_unknown_global_observer || !state.native_thread_observations.empty() ||
                     state.child_context || !state.borrowed_native_regions.empty() ||
                     !state.native_scalar_resources.empty()))
                 return (prefix_note("field_owner.native_publication",__LINE__),std::nullopt);
@@ -3170,7 +3173,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
         if (region.kind!=RegionKind::Resource || !frame.id || region.parameter ||
             region.family.empty() || region.alive!=Liveness::Live || region.nullness!=Nullness::NonNull ||
             region.read_only || !region.readable ||
-            (region.native_exposed && !region.native_global_publication) || region.storage_ended ||
+            (region.native_exposed && (!region.native_global_publication || region.native_global_publication_blocked)) || region.storage_ended ||
             region.borrowed_value || region.foreign_consumed || region.initialization_forgotten ||
             region.parent || region.backing || region.placement_object || region.occupant ||
             region.declared_bytes || region.discarded_range || region.retired_typed_prefix ||
@@ -3998,6 +4001,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                     if (before.alive!=Liveness::Live || before.nullness!=Nullness::NonNull ||
                         before.read_only || before.native_exposed!=original.native_exposed ||
                         before.native_global_publication!=original.native_global_publication ||
+                        before.native_global_publication_blocked!=original.native_global_publication_blocked ||
                         (before.native_exposed && (!field_prefix_owners.contains(at->second) ||
                             !internal_source_global(current,before.native_global_publication))) || !before.typed_prefix ||
                         !same_object_type(before.typed_prefix->type,ins.type) ||
@@ -4027,6 +4031,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                         after.alignment!=original.alignment || after.alignment_symbol!=original.alignment_symbol ||
                         after.native_exposed!=original.native_exposed ||
                         after.native_global_publication!=original.native_global_publication ||
+                        after.native_global_publication_blocked!=original.native_global_publication_blocked ||
                         after.read_only || !after.readable ||
                         !current.borrowed_native_regions.empty() ||
                         after.typed_prefix->generation!=invariant_prefixes.at(at->second).generation ||
@@ -4094,6 +4099,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                     !induction.borrowed_native_regions.empty() || !induction.native_scalar_resources.empty() ||
                     induction.has_children() || induction.child_first_id ||
                     induction.global_slots!=state.global_slots ||
+                    induction.native_unknown_global_observer!=state.native_unknown_global_observer ||
                     induction.global_cleanup.size()!=state.global_cleanup.size()) return (prefix_note("inductive_step",__LINE__),false);
                 for (const auto& [id,before]:state.regions) {
                     const auto found=induction.regions.find(id);
@@ -4106,7 +4112,8 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                         before.backing!=after.backing || before.parent!=after.parent || before.occupant!=after.occupant ||
                         before.placement_object!=after.placement_object || before.storage_ended!=after.storage_ended ||
                         before.declared_bytes!=after.declared_bytes || before.discarded_range!=after.discarded_range ||
-                        before.native_exposed!=after.native_exposed || before.native_global_publication!=after.native_global_publication || before.borrowed_value!=after.borrowed_value ||
+                        before.native_exposed!=after.native_exposed || before.native_global_publication!=after.native_global_publication ||
+                        before.native_global_publication_blocked!=after.native_global_publication_blocked || before.borrowed_value!=after.borrowed_value ||
                         before.foreign_consumed!=after.foreign_consumed || before.failure_storage!=after.failure_storage ||
                         before.failure_released!=after.failure_released || before.native_synchronous!=after.native_synchronous ||
                         before.native_inheritable!=after.native_inheritable || before.possible_releases!=after.possible_releases ||
@@ -4180,6 +4187,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                 // is not an allowed effect of this step.
                 if (induction.pending_relinquish!=state.pending_relinquish ||
                     induction.global_slots!=state.global_slots ||
+                    induction.native_unknown_global_observer!=state.native_unknown_global_observer ||
                     induction.global_cleanup.size()!=state.global_cleanup.size() ||
                     !induction.borrowed_native_regions.empty() || !induction.native_scalar_resources.empty() ||
                     induction.has_children() || induction.child_first_id || !induction.mutexes.empty() ||
@@ -4248,6 +4256,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                         before.occupant!=after.occupant || before.placement_object!=after.placement_object ||
                         before.storage_ended!=after.storage_ended || before.discarded_range!=after.discarded_range ||
                         before.declared_bytes!=after.declared_bytes || before.native_exposed!=after.native_exposed || before.native_global_publication!=after.native_global_publication ||
+                        before.native_global_publication_blocked!=after.native_global_publication_blocked ||
                         before.native_module_lease!=after.native_module_lease ||
                         before.native_synchronous!=after.native_synchronous || before.native_inheritable!=after.native_inheritable ||
                         before.read_only!=after.read_only || before.readable!=after.readable ||
@@ -4359,6 +4368,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                     if (preserved.alive!=Liveness::Live || original.object_type!=preserved.object_type ||
                         original.fields!=preserved.fields || original.read_only!=preserved.read_only ||
                         original.nullness!=preserved.nullness || original.native_exposed!=preserved.native_exposed || original.native_global_publication!=preserved.native_global_publication ||
+                        original.native_global_publication_blocked!=preserved.native_global_publication_blocked ||
                         original.symbolic_cells.size()!=preserved.symbolic_cells.size() ||
                         original.cells.size()!=preserved.cells.size()) return (prefix_note("inductive_step",__LINE__),false);
                 }
@@ -4535,7 +4545,8 @@ std::optional<Engine::Json> Engine::preservation_region(const State& state, cons
         region.storage_ended,region.placement_object,region.parent,region.sum_generation,
         region.object_type.class_type ? region.object_type.class_type.index()+1 : 0,
         region.object_type.pointer_depth,region.object_type.reference_access,region.object_type.mutable_pointers,
-        region.family,region.read_only,region.readable,region.native_module_lease});
+        region.family,region.read_only,region.readable,region.native_module_lease,region.native_exposed,
+        region.native_global_publication,region.native_global_publication_blocked});
     if (region.kind==RegionKind::Literal && region.read_only) return result;
     const auto* cls=program.find(region.object_type.class_type);
     if (record(region.object_type) || structured_array(region.object_type)) {
@@ -4577,6 +4588,7 @@ PreservationSnapshot Engine::capture_preservation(const State& state, Id exclude
         if (auto found=state.global_slots.find(*test_diagnostics.slot);found!=state.global_slots.end())
             snapshot.diagnostic=found->second;
     snapshot.global_slots=state.global_slots;
+    snapshot.native_unknown_global_observer=state.native_unknown_global_observer;
     snapshot.global_cleanup=state.global_cleanup;
     snapshot.pending_lifetimes=state.pending_relinquish;
     snapshot.native_window_classes=state.native_window_classes;
@@ -4622,7 +4634,8 @@ void Engine::check_preservation(State& after, const PreservationSnapshot& before
         if (!witness || !ending || ending->dump()!=*witness)
             fail(span,"cannot prove the shared harness test restores its incoming observable state");
     }
-    if (after.global_slots!=before.global_slots || after.global_cleanup.size()!=before.global_cleanup.size() ||
+    if (after.global_slots!=before.global_slots || after.native_unknown_global_observer!=before.native_unknown_global_observer ||
+        after.global_cleanup.size()!=before.global_cleanup.size() ||
         after.pending_relinquish!=before.pending_lifetimes || after.has_children() || !after.mutexes.empty() || !after.held_mutexes.empty() ||
         !after.pending_mutex_acquires.empty())
         fail(span,"shared harness test changes the incoming global or lifetime obligations");

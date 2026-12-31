@@ -988,6 +988,11 @@ Value Engine::convert(State& state, const I& ins, const Value& source) {
             }
         }
     } else if (source.type.pointer_depth && target_kind==K::kw_usize) {
+        // The resulting integer intentionally loses its address identity.
+        // Before that happens, revoke publication-only provenance reachable
+        // through the original pointer. Later scalar operations/native ABIs
+        // can no longer accidentally preserve that stronger capability.
+        expose_native_arguments(state,{source},0,true);
         const auto width=program.target_layout.pointer_size*8;
         const auto representation=kind(state,source.address);
         if (representation==AddressKind::Null || representation==AddressKind::Sentinel)

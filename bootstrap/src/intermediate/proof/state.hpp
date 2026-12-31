@@ -151,6 +151,7 @@ struct Region {
     // source-owned global. An actual native argument or ambiguous publication
     // irreversibly clears the witness while leaving native_exposed true.
     Id native_global_publication{};
+    bool native_global_publication_blocked{}; // actual/ambiguous observation is monotone
     bool failure_storage{}; // compiler-owned heap storage for a raised payload
     bool failure_released{}; // backing release is separate from logical lifetime end
     u64 sum_generation{};
@@ -291,6 +292,9 @@ struct State {
     std::map<std::pair<Id,usize>,AbstractFieldFact> abstract_fields;
     std::set<std::pair<Id,Id>> abstract_distinct;
     std::map<usize,Id> global_slots;
+    // A native call receiving a callable address may retain a way to re-enter
+    // source globals. Do not invent later publication-only provenance.
+    bool native_unknown_global_observer{};
     struct GlobalCleanup { Function::ID function; usize slot{}; SourceSpan span; };
     std::vector<GlobalCleanup> global_cleanup;
     bool running_program{};
@@ -460,6 +464,7 @@ struct PreservationSnapshot {
     std::map<Id,std::string> native_scalar_witnesses;
     std::map<std::pair<Id,usize>,std::optional<std::string>> abstract_witnesses;
     std::map<usize,Id> global_slots;
+    bool native_unknown_global_observer{};
     std::vector<State::GlobalCleanup> global_cleanup;
     std::map<Id,Id> pending_lifetimes;
     std::map<Id,State::NativeWindowClass> native_window_classes;

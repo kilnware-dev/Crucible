@@ -184,16 +184,28 @@ void Engine::expire_native_borrows(State& state,Id preserve_frame,Id preserve_re
     }
 }
 
-void Engine::expose_native_arguments(State& state,const std::vector<Value>& args,Id source_global_publication) {
+void Engine::expose_native_arguments(State& state,const std::vector<Value>& args,Id source_global_publication,
+    bool block_publication_only) {
     if (!native_borrows_available) return;
-    std::set<Id> visited;
+    std::set<Id> visited,ambiguous;
+    bool unknown_address=false,callback=false;
     std::function<void(const Value&)> expose_value;
     const auto expose_region=[&](auto&& self,Id id)->void {
         if (!id || !visited.insert(id).second) return;
         auto& region=state.regions.at(id);
-        if (!region.native_exposed) region.native_global_publication=source_global_publication;
-        else if (region.native_global_publication!=source_global_publication) region.native_global_publication=0;
-        region.native_exposed=true;
+        if (!source_global_publication) {
+            region.native_global_publication=0;
+            region.native_global_publication_blocked=true;
+            if (region.kind==RegionKind::Parameter || region.kind==RegionKind::External) ambiguous.insert(id);
+        } else if (!region.native_exposed && !region.native_global_publication_blocked) {
+            region.native_global_publication=source_global_publication;
+        } else if (region.native_global_publication!=source_global_publication) {
+            region.native_global_publication=0;
+            region.native_global_publication_blocked=true;
+        }
+        // Losing pointer identity in a scalar conversion blocks this extra
+        // witness but does not assert an actual old-style native exposure.
+        if (!block_publication_only) region.native_exposed=true;
         self(self,region.parent);self(self,region.backing);
         for (const auto& [slot,field]:region.fields) self(self,field);
         for (const auto& [offset,object]:region.object_regions) self(self,object);
@@ -201,12 +213,37 @@ void Engine::expose_native_arguments(State& state,const std::vector<Value>& args
         for (const auto& [offset,cell]:region.symbolic_cells) expose_value(cell.value);
     };
     expose_value=[&](const Value& value) {
+        if (!source_global_publication && value.type.pointer_depth) {
+            const auto* cls=program.find(value.type.class_type);
+            callback |= static_cast<bool>(value.function) || (cls && static_cast<bool>(cls->function_signature));
+            unknown_address |= (value.address.kind==AddressKind::Unknown && !value.function);
+        }
         if (value.address.kind==AddressKind::Region) expose_region(expose_region,value.address.region);
         if (value.payload) expose_value(*value.payload);
         if (value.record_elements) for (const auto& [slot,field]:*value.record_elements) expose_value(field);
         if (value.array_elements) for (const auto& [slot,element]:*value.array_elements) expose_value(element);
     };
     for (const auto& arg:args) expose_value(arg);
+    if (!source_global_publication && (unknown_address || callback || !ambiguous.empty())) {
+        state.native_unknown_global_observer |= callback || (block_publication_only && (unknown_address || !ambiguous.empty()));
+        std::set<Id> roots;
+        for (const auto& [slot,id]:state.global_slots)
+            if (internal_source_global(state,id)) roots.insert(id);
+        // The reachability walk above handles exact known identities. An
+        // unresolved pointer could instead alias a published object or its
+        // containing global; only explicit disjointness rules that out.
+        for (auto& [id,region]:state.regions) {
+            const auto root=region.native_global_publication;
+            if (!root && !roots.contains(id)) continue;
+            if (unknown_address || callback || std::any_of(ambiguous.begin(),ambiguous.end(),[&](Id alias) {
+                    return alias==id || !state.disjoint.contains(pair(alias,id)) ||
+                        (root && (alias==root || !state.disjoint.contains(pair(alias,root))));
+                })) {
+                region.native_global_publication=0;
+                region.native_global_publication_blocked=true;
+            }
+        }
+    }
 }
 
 void Engine::invalidate_native_borrow_aliases(State& state,Id written,SourceSpan span) {

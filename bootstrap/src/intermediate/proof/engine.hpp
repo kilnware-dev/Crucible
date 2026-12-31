@@ -273,7 +273,8 @@ private:
     std::optional<Id> cstring_relative_terminator(const State&,const Region&,i64,const Value&) const;
     void expire_native_borrows(State&,Id preserve_frame,Id preserve_region,SourceSpan);
     bool internal_source_global(const State&,Id) const;
-    void expose_native_arguments(State&,const std::vector<Value>&,Id source_global_publication=0);
+    void expose_native_arguments(State&,const std::vector<Value>&,Id source_global_publication=0,
+        bool block_publication_only=false);
     void invalidate_native_borrow_aliases(State&,Id,SourceSpan);
     void observe_native_output(State&,const Value&,std::optional<bool>,SourceSpan);
     std::vector<Outcome> apply_primitive(const Function&, const Primitive&, State, const std::vector<Value>&, Id, SourceSpan,const Value* observed=nullptr);

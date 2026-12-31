@@ -1120,6 +1120,7 @@ void Engine::store(State& state, const Value& pointer, const Value& value, Type 
                 // A previously observed root may retain aliases: never
                 // classify subsequent publication through that root as pure.
                 const bool publication=internal_source_global(state,root) &&
+                    !state.native_unknown_global_observer && !r.native_global_publication_blocked &&
                     (!r.native_exposed || r.native_global_publication==root);
                 expose_native_arguments(state,{value},publication?root:0);
             }
