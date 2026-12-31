@@ -1,0 +1,50 @@
+include <std>;
+include "../../../src/compiler.cb";
+import <std>;
+import "frontend/shared/token.cb";
+import "frontend/parser/syntax.cb";
+import "frontend/parser/main.cb";
+import "frontend/semantic/program.cb";
+import "frontend/semantic/main.cb";
+import "backend/llvm/main.cb";
+
+fn verify_graph(std::string_view entry, std::string_view second, std::string_view third) -> bool {
+    frontend::parsed_source tree;
+    frontend::parse_file(@tree, entry) ?? { case frontend::source_file_id: yield; default: return false; };
+    frontend::parse_file(@tree, second) ?? { case frontend::source_file_id: yield; default: return false; };
+    frontend::parse_file(@tree, third) ?? { case frontend::source_file_id: yield; default: return false; };
+    for (usize index = 0; index < tree.file_count(); ++index) {
+        frontend::syntax_node_id root = tree.file_data()[index].root;
+        frontend::syntax_node_id node = tree.data()[root.value() - 1].first_child;
+        while (node.valid()) {
+            frontend::syntax_node& item = tree.data()[node.value() - 1];
+            if (item.kind == frontend::syntax_kind::source_registration || item.kind == frontend::syntax_kind::symbol_import) {
+                frontend::syntax_node& literal = tree.data()[item.first_child.value() - 1];
+                std::string_view path = tree.spelling(tree.token_data()[literal.payload - 1].symbol);
+                frontend::source_file_id target;
+                if (path.equals("\"second.cb\"")) { target = frontend::source_file_id(2); }
+                else if (path.equals("\"third.cb\"")) { target = frontend::source_file_id(3); }
+                bool bound = @tree.bind_directive(node, target) ?? { case bool value: yield value; default: return false; };
+                if (!bound) { return false; }
+            }
+            node = item.next_sibling;
+        }
+    }
+    frontend::checked_program program = frontend::check_parsed($tree) ?? {
+        case frontend::checked_program value: yield $value;
+        default: return false;
+    };
+    std::string llvm = emit_llvm(program) ?? { case std::string value: yield $value; default: return false; };
+    return !llvm.view().empty();
+}
+
+fn main(i32 argc, char** argv) -> i32 {
+    std::string_view entry = "include \"second.cb\"; include \"third.cb\"; import \"third.cb\"; fn main(i32 argc, char** argv) -> i32 { return abs(42); }";
+    std::string_view helper = "export abstract fn positive(i32 value) { if (value <= 0) { raise \"nonpositive\"; } }";
+    std::string_view model = "import \"second.cb\"; export extern \"C\" abstract fn abs(i32 value) -> i32 { positive(value); return abs(value); }";
+    if (!verify_graph(entry, helper, model)) { return 1; }
+    if (verify_graph(entry, "abstract fn positive(i32 value) { if (value <= 0) { raise \"nonpositive\"; } }", model)) { return 2; }
+    if (verify_graph(entry, helper, "export extern \"C\" abstract fn abs(i32 value) -> i32 { positive(value); return abs(value); }")) { return 3; }
+    if (verify_graph("include \"second.cb\"; include \"third.cb\"; import \"third.cb\"; fn main(i32 argc, char** argv) -> i32 { return abs(0); }", helper, model)) { return 4; }
+    return 42;
+}
