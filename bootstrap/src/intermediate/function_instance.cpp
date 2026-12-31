@@ -282,6 +282,26 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
             if (core::source_location_intrinsic(operation)) {
                 valid = parameters.empty() && !declaration.c_variadic &&
                     result == (core::source_location_text(operation) ? builtin_type(K::kw_char,1) : builtin_type(K::kw_usize));
+            } else if (core::abstract_proof_intrinsic(operation)) {
+                valid = result == builtin_type(K::kw_void) && !declaration.c_variadic && declaration.failure_types.empty();
+                if (operation==I::AbstractObserveBorrowedValue) {
+                    valid &= parameters.size()==1 && parameters[0].type.pointer_depth==1 && !parameters[0].type.reference_access && is_integer_type(Type{parameters[0].type.class_type});
+                } else if (operation==I::AbstractObserveCStringLength) {
+                    valid &= parameters.size()==2 && parameters[0].type==builtin_type(K::kw_char,1) && parameters[1].type==builtin_type(K::kw_usize);
+                } else if (operation==I::AbstractReadCString || operation==I::AbstractObserveCString) {
+                    valid &= parameters.size()==1 || (operation==I::AbstractObserveCString && parameters.size()==3);
+                    if (valid) {
+                        const auto pointer=parameters[0].type;
+                        valid = pointer.pointer_depth==1 && !pointer.reference_access && builtin_kind(pointer)==K::kw_char;
+                        if (parameters.size()==3) valid &= parameters[1].type==builtin_type(K::kw_usize) && parameters[2].type==builtin_type(K::kw_bool);
+                    }
+                } else if (valid && parameters.size()==2) {
+                    const auto pointer=parameters[0].type;
+                    if (operation==I::AbstractReadBytes)
+                        valid = pointer==builtin_type(K::kw_void,1) && parameters[1].type==builtin_type(K::kw_usize);
+                    else valid = pointer.pointer_depth==1 && !pointer.reference_access && pointer.mutable_pointee() &&
+                        builtin_kind(pointer)!=K::kw_void && parameters[1].type==builtin_type(K::kw_bool);
+                } else valid=false;
             } else if (operation == I::PopulationCount) {
                 valid = parameters.size() == 1 && !result.pointer_depth && !result.reference_access &&
                     unsigned_integer && result == builtin_type(kind) && parameters.front().type == result;
@@ -502,7 +522,8 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
                 // The observation is special; other calls may only compute
                 // scalar facts. Their closed call graph is verified after
                 // all requested instances have been lowered.
-                if (ins.callee != function_id && (!abstract_value(ins.type) || ins.type.pointer_depth))
+                if (ins.callee != function_id && !(ins.boolean && !ins.arguments.empty() && ins.arguments.size()<=3 && is_void_type(ins.type)) &&
+                    (!abstract_value(ins.type) || ins.type.pointer_depth))
                     return unsupported_model(ins.span);
                 break;
             default: return unsupported_model(ins.span);

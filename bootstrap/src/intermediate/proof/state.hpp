@@ -123,6 +123,20 @@ struct Region {
     struct InitializedRange { i64 offset{}; Interval count; Id count_symbol{}; };
     std::vector<InitializedRange> initialized_ranges;
     std::optional<i64> literal_first_nul;
+    // Trusted borrowed foreign character representation, distinct from
+    // allocation ownership and placement construction. The symbol denotes
+    // a guaranteed zero byte with initialized readable prefix through it.
+    struct TerminatedString {
+        Id length; bool first; Id preserve_frame{};
+        // Each observed strlen result is a first terminator relative to its
+        // exact source offset. A later observation may share the same base
+        // first terminator, or find an earlier zero than a mere upper bound.
+        struct Suffix { Id length{}, terminator{}; };
+        std::map<i64,Suffix> suffixes;
+    };
+    std::optional<TerminatedString> terminated_string;
+    bool borrowed_value{}; // read-only native scalar, lifetime bounded by native observations
+    bool native_exposed{}; // actual native argument reached this storage identity
     bool failure_storage{}; // compiler-owned heap storage for a raised payload
     bool failure_released{}; // backing release is separate from logical lifetime end
     u64 sum_generation{};
@@ -197,6 +211,7 @@ struct State {
     std::set<Id> child_graph_roots, child_graph_regions;
     bool child_reads{}, child_writes{};
     std::map<Id, Region> regions;
+    std::set<Id> borrowed_native_regions; // active borrowed native region identities
     // Opaque facts are separate from physical storage and keyed by the
     // observed handle identity plus its declared proof-only field.
     struct AbstractFieldFact {
@@ -264,6 +279,16 @@ struct State {
         return v;
     }
     Interval extent(const Region& r) const {
+        if (r.terminated_string) {
+            auto at=intervals.find(r.terminated_string->length);
+            if (at!=intervals.end()) {
+                const auto n=at->second;
+                auto result=r.extent;
+                if (n.low_known) {result.low=n.low==std::numeric_limits<i64>::max()?n.low:n.low+1;result.low_known=true;}
+                if (n.high_known && n.high<std::numeric_limits<i64>::max()) {result.high=n.high+1;result.high_known=true;}
+                return result;
+            }
+        }
         if (r.extent_symbol) if (auto at = intervals.find(r.extent_symbol); at != intervals.end()) return at->second;
         return r.extent;
     }
@@ -320,6 +345,7 @@ struct Frame {
     std::vector<Value> arguments;
     // The true native result is observed once per modeled path.
     std::optional<Value> abstract_observation;
+    std::vector<usize> abstract_string_inputs;
     SourceSpan abstract_call_site{};
     std::vector<SourceSpan> abstract_branch_origins;
     std::map<usize, Value> values;

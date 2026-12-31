@@ -1,6 +1,7 @@
 #include "intermediate/proof/engine.hpp"
 #include "intermediate/native_symbol.hpp"
 #include "intermediate/proof/numeric.hpp"
+#include "core/intrinsic.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -561,6 +562,18 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
             fail(call_span,"abstract foreign contract requires an exclusive calling context");
     }
     if (fn.external && !fn.abstract_contract) {
+        // A legacy pure string read explicitly preserves its source. Other
+        // native calls may invalidate borrowed library-owned storage.
+        Id preserve_region=0;
+        if (auto primitive=primitives.find(fn.id.index());primitive!=primitives.end() && primitive->second.kind==Primitive::Kind::ReadString &&
+            args.at(primitive->second.address_parameter).address.kind==AddressKind::Region)
+            preserve_region=args.at(primitive->second.address_parameter).address.region;
+        expire_native_borrows(state,0,preserve_region,call_span);
+        // A verified spawn transfers its graph to a checked child, not an
+        // unknown external alias. Reject pre-existing exposure at acquisition.
+        const auto modeled=primitives.find(fn.id.index());
+        if (modeled==primitives.end() || modeled->second.kind!=Primitive::Kind::Spawn)
+            expose_native_arguments(state,args);
         // An external call without a complete abstract-state model has no
         // preservation guarantee for opaque native objects.
         if (!program.imported_scalar_contracts.contains(fn.native_symbol))
@@ -2351,6 +2364,67 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 if (!callee) fail(ins.span,"call has no state transition graph");
                 std::vector<Value> args;
                 for (usize i=first;i<ins.arguments.size();++i) args.push_back(lookup(frame,ins.arguments[i]));
+                const auto proof_operation=callee->function_abi==core::intrinsic_binding
+                    ? core::find_intrinsic(identifiers.find(callee->name)) : core::Intrinsic::None;
+                if (core::abstract_proof_intrinsic(proof_operation)) {
+                    if (!fn.abstract_contract || !ins.boolean || args.empty())
+                        fail(ins.span,"abstract proof intrinsic requires an abstract contract");
+                    if (proof_operation==core::Intrinsic::AbstractReadCString) {
+                        if (args.size()!=1 || frame.abstract_observation) fail(ins.span,"string read requirement must precede native observation");
+                        bool original=false;
+                        for (usize index=0;index<frame.arguments.size();++index) {
+                            const auto& argument=frame.arguments[index];
+                            if (argument.type==args[0].type && compare(state,K::punc_equalequal,argument,args[0]).value_or(false)) {
+                                original=true;frame.abstract_string_inputs.push_back(index);
+                            }
+                        }
+                        if (!original) fail(ins.span,"string read must designate an original native argument");
+                        (void)read_string(state,args[0],ins.span);
+                        if (args[0].address.kind==AddressKind::Region) {
+                            auto& region=state.regions.at(args[0].address.region);
+                            if (region.terminated_string) region.terminated_string->preserve_frame=frame.id;
+                        }
+                    } else if (proof_operation==core::Intrinsic::AbstractObserveCStringLength) {
+                        if (!frame.abstract_observation || args.size()!=2 || args[1].type!=frame.abstract_observation->type ||
+                            args[1].symbol!=frame.abstract_observation->symbol)
+                            fail(ins.span,"string length guarantee requires the actual observed native result");
+                        const bool checked=std::any_of(frame.abstract_string_inputs.begin(),frame.abstract_string_inputs.end(),[&](usize index) {
+                            const auto& argument=frame.arguments[index];
+                            return argument.type==args[0].type && compare(state,K::punc_equalequal,argument,args[0]).value_or(false);
+                        });
+                        if (!checked) fail(ins.span,"string length guarantee requires a pre-observation read of its native input");
+                        observe_cstring_length(state,args[0],args[1],ins.span);
+                    } else if (proof_operation==core::Intrinsic::AbstractObserveBorrowedValue) {
+                        if (!frame.abstract_observation || args.size()!=1 || args[0].type!=frame.abstract_observation->type ||
+                            args[0].address.kind!=AddressKind::Region || args[0].address.region!=frame.abstract_observation->address.region ||
+                            args[0].address.offset_symbol || !args[0].address.offset.exact() || args[0].address.offset.low!=0)
+                            fail(ins.span,"borrowed value guarantee requires the observed native return address");
+                        observe_borrowed_value(state,args[0],ins.span);
+                    } else if (proof_operation==core::Intrinsic::AbstractObserveCString) {
+                        if (!frame.abstract_observation || (args.size()!=1 && args.size()!=3) ||
+                            args[0].type!=frame.abstract_observation->type || args[0].address.kind!=AddressKind::Region ||
+                            args[0].address.region!=frame.abstract_observation->address.region ||
+                            args[0].address.offset_symbol || !args[0].address.offset.exact() || args[0].address.offset.low!=0)
+                            fail(ins.span,"string guarantee requires the observed native return address");
+                        observe_cstring(state,args[0],args,ins.span);
+                    } else if (proof_operation==core::Intrinsic::AbstractReadBytes) {
+                        if (args.size()!=2) fail(ins.span,"invalid native byte read arguments");
+                        if (frame.abstract_observation) fail(ins.span,"read requirement must precede native observation");
+                        require_read_bytes(state,args[0],args[1],ins.span);
+                    } else {
+                        if (args.size()!=2 || !frame.abstract_observation) fail(ins.span,"output effect requires native observation first");
+                        const auto initialized=state.interval(args[1]);
+                        if (!initialized.exact() || (initialized.low!=0 && initialized.low!=1))
+                            fail(ins.span,"output initialization outcome must be established on this path");
+                        bool original=false;
+                        for (const auto& argument:frame.arguments)
+                            if (argument.type==args[0].type && compare(state,K::punc_equalequal,argument,args[0]).value_or(false)) original=true;
+                        if (!original) fail(ins.span,"output effect must designate an original native argument");
+                        observe_native_output(state,args[0],initialized.low==1,ins.span);
+                    }
+                    point(fn,state,frame,ins,true);
+                    continue;
+                }
                 if (fn.abstract_contract && target!=fn.id && !closed_scalar_function(*callee))
                     fail(ins.span,"abstract contract helper is outside the initial proof model: requires a closed scalar function");
                 if (fn.abstract_contract && target==fn.id) {
@@ -2360,6 +2434,8 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                         if (args[argument].type != frame.arguments[argument].type ||
                             !compare(state,K::punc_equalequal,args[argument],frame.arguments[argument]).value_or(false))
                             fail(ins.span,"abstract contract observes different arguments than the native call");
+                    expire_native_borrows(state,frame.id,0,ins.span);
+                    expose_native_arguments(state,args);
                     Value observed;
                     observed.type=fn.return_type;
                     observed.range=numeric_type_range(fn.return_type);
@@ -2462,6 +2538,32 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
             const bool yes = assume(left,condition,true,term.span);
             const bool no = assume(state,condition,false,term.span);
             if (yes && no) {
+                // A native conditional guarantee must carry the actual
+                // status correlation back to its caller. An interior
+                // disequality is not representable by one interval; split
+                // only this bounded acyclic abstract-contract branch into
+                // the two disjoint mathematical ranges instead of losing it.
+                if (fn.abstract_contract && condition.condition) {
+                    const auto relation=*condition.condition;
+                    if (relation.operation==K::punc_equalequal || relation.operation==K::punc_exclamationequal) {
+                        auto& excluded=relation.operation==K::punc_equalequal ? state : left;
+                        const auto excluded_target=relation.operation==K::punc_equalequal ? term.alternate_target : term.target;
+                        auto value=excluded.symbols.at(relation.left), constant=excluded.symbols.at(relation.right);
+                        if (excluded.interval(value).exact()) std::swap(value,constant);
+                        const auto range=excluded.interval(value), exact=excluded.interval(constant);
+                        const auto type=builtin(value.type);
+                        const auto width=program.target_layout.pointer_size;
+                        if (!value.type.pointer_depth && !constant.type.pointer_depth && value.symbol &&
+                            integer_width(type,width) && !wide_integer(type,width) && range.bounded() && exact.exact() &&
+                            range.low<exact.low && exact.low<range.high) {
+                            auto upper=excluded;
+                            upper.intervals[value.symbol]={exact.low+1,range.high};
+                            excluded.intervals[value.symbol]={range.low,exact.low-1};
+                            ++paths;
+                            pending.emplace_back(Resume{std::move(upper),frame,excluded_target,0});
+                        }
+                    }
+                }
                 ++paths;
                 pending.emplace_back(Resume{std::move(state),frame,term.alternate_target,0});
                 state=std::move(left);

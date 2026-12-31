@@ -674,6 +674,9 @@ core::Result<Value::ID> ast_lowerer::lower_call_expression(FunctionBuild& build,
     const auto intrinsic = selected_function.function_abi == core::intrinsic_binding
         ? core::find_intrinsic(sources.identifier_table().find(selected_function.name))
         : core::Intrinsic::None;
+    if (core::abstract_proof_intrinsic(intrinsic) && !build.function.abstract_contract)
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
+            "abstract proof intrinsic is only valid in an abstract contract"});
     if (core::source_location_intrinsic(intrinsic)) {
         auto returned = resolve_function_result(selected_function, substitution, selected_function.span);
         if (!returned) return std::unexpected(returned.error());
@@ -743,6 +746,7 @@ core::Result<Value::ID> ast_lowerer::lower_call_expression(FunctionBuild& build,
     instruction.type = *transport;
     instruction.span = expression.span;
     instruction.callee = callee;
+    instruction.boolean = core::abstract_proof_intrinsic(intrinsic);
     record_discardable_operation(build, expression.span, selected_function.discardable);
     instruction.arguments = std::move(arguments);
     append_instruction(build, std::move(instruction));

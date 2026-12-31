@@ -46,12 +46,6 @@ export extern "C" namespace clib {
     fn feof(mut void* stream) -> i32;
     fn getchar() -> i32;
     fn putchar(i32 character) -> discard i32;
-    #["state": {
-        "operation": "read_string",
-        "address": "str",
-        "result": "length"
-    }]
-    fn strlen(char* str) -> usize;
 }
 
 export namespace runtime {
@@ -59,6 +53,19 @@ export namespace runtime {
 }
 
 export namespace clib {
+
+    // Proof-only native capabilities; ordinary Cinnabar cannot invoke them.
+    extern "intrinsic" {
+        fn abstract_read_cstring(char* text);
+        fn abstract_observe_cstring_length(char* text, usize actual);
+    }
+
+    extern "C" abstract fn strlen(char* text) -> usize {
+        abstract_read_cstring(text);
+        usize length = strlen(text);
+        abstract_observe_cstring_length(text, length);
+        return length;
+    }
 
     extern "C" abstract fn malloc(usize size) -> mut void* {
         mut void* ptr = malloc(size);

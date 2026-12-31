@@ -284,6 +284,10 @@ void Engine::thread_access(State& state,Id id,bool write,SourceSpan span,bool li
     const auto access_kind=state.regions.at(id).kind;
     if ((write || lifetime) && (access_kind==RegionKind::Parameter || access_kind==RegionKind::Global || access_kind==RegionKind::External))
         state.quantified_read_ok=false;
+    // Every ordinary write/lifetime transfer passes through this gate,
+    // including typed-prefix changes and direct destruction/relocation paths.
+    // A native borrowed address is not assumed disjoint from that storage.
+    if (write || lifetime) invalidate_native_borrow_aliases(state,id,span);
     if (state.independent_library_globals && (write || lifetime) && state.regions.at(id).kind==RegionKind::Global) {
         if (state.regions.at(id).read_only)
             fail(span,"independent library entry cannot change immutable global storage or its lifetime");
@@ -508,12 +512,20 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
         fail(span, "memory access requires a live region; " + describe(state, pointer) + " has no such proof");
     auto& region = state.regions.at(pointer.address.region);
     if (region.class_tail) fail(span,"raw memory access cannot bypass a summarized class lifetime range");
-    const auto offset = pointer.address.offset;
+    const auto offset = region.terminated_string && pointer.address.offset_symbol
+        ? state.interval(state.symbols.at(pointer.address.offset_symbol)) : pointer.address.offset;
     const auto end = offset.bounded() ? add(offset.high, *width) : std::optional<i64>{};
+    const auto offset_kind=pointer.address.offset_symbol && state.symbols.contains(pointer.address.offset_symbol)
+        ? builtin(state.symbols.at(pointer.address.offset_symbol).type):K::none;
+    const bool offset_nonnegative=(offset.low_known && offset.low>=0) ||
+        (integer_width(offset_kind,program.target_layout.pointer_size) && !signed_integer_kind(offset_kind));
+    const bool terminated_bound=region.terminated_string && pointer.address.offset_symbol &&
+        offset_nonnegative && *width==1 &&
+        state.proves_order(pointer.address.offset_symbol,region.terminated_string->length,false);
     const auto loop_bound=!write?inferred_loop_read_bound(state,region,pointer.address,*width):std::optional<Id>{};
     const bool infer_symbolic = region.kind==RegionKind::Parameter && !region.declared_bytes &&
         state.infer_requirements && pointer.address.offset_symbol && *width==1 && offset.low_known && offset.low>=0;
-    if ((!offset.bounded() || offset.low < 0 || !end) && !infer_symbolic && !loop_bound && !covered(state,region,pointer.address,*width))
+    if ((!offset.bounded() || offset.low < 0 || !end) && !infer_symbolic && !loop_bound && !terminated_bound && !covered(state,region,pointer.address,*width))
         fail(span, "memory access range is not proven to be in bounds");
     if (region.alive == Liveness::Dead || region.discarded_range) {
         try { fail(span, "memory access uses an invalidated lifetime: " + describe_region(state, pointer.address.region)); }
@@ -590,6 +602,18 @@ void Engine::access(State& state, const Value& designation, Type type, bool writ
         return;
     }
     if (region.alive != Liveness::Live) fail(span, "region lifetime is not proven");
+    if (region.borrowed_value) {
+        if (write || !offset.exact() || pointer.address.offset_symbol || offset.low!=0 || !same_object_type(region.object_type,type))
+            fail(span,"borrowed native value requires a read of its exact live scalar type");
+        return;
+    }
+    if (region.terminated_string) {
+        const auto n=state.interval(state.symbols.at(region.terminated_string->length));
+        if (write || !byte_type(type) || *width!=1 || !offset_nonnegative ||
+            (!terminated_bound && (!offset.high_known || !n.low_known || offset.high>n.low)))
+            fail(span,"access requires readable initialized bytes through the borrowed string terminator");
+        return;
+    }
     if (!covered(state,region,pointer.address,*width)) fail(span, end ? "access ends at byte " + std::to_string(*end) +
         " but only " + std::to_string(state.extent(region).low) + " bytes are proven available" :
         "symbolic access is not proven within the declared lifetime range");
@@ -709,6 +733,22 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
     }
     access(state, pointer, type, false, span);
     auto& region = state.regions.at(pointer.address.region);
+    if (region.terminated_string) {
+        const auto length=state.interval(state.symbols.at(region.terminated_string->length));
+        Value value;value.type=type;value.range=numeric_type_range(type);
+        const auto offset=pointer.address.offset_symbol?state.interval(state.symbols.at(pointer.address.offset_symbol)):pointer.address.offset;
+        const auto zero_at=[&](Id terminator) {
+            const auto n=state.interval(state.symbols.at(terminator));
+            return (offset.exact() && n.exact() && offset.low==n.low) || equal_symbols(state,pointer.address.offset_symbol,terminator);
+        };
+        bool zero=zero_at(region.terminated_string->length);
+        for (const auto& [start,suffix]:region.terminated_string->suffixes) zero|=zero_at(suffix.terminator);
+        if (zero) value.range=Interval::constant(0);
+        else if (region.terminated_string->first && ((offset.high_known && length.low_known && offset.high<length.low) ||
+            (pointer.address.offset_symbol && state.proves_order(pointer.address.offset_symbol,region.terminated_string->length,true))) && value.range.low_known && value.range.low==0)
+            value.range.low=1;
+        return state.remember(std::move(value));
+    }
     const bool initialized=region.initialized_all || (region.typed_prefix && same_object_type(region.typed_prefix->type,type) &&
         typed_prefix_initialized(state,region,pointer.address,*size(type))) || (byte_type(type) && initialized_range(state,region,pointer.address,1));
     if (pointer.address.offset_symbol) {
@@ -820,6 +860,17 @@ void Engine::store(State& state, const Value& pointer, const Value& value, Type 
                 };
                 if (aliases(aliases,value)) fail(span,"cannot publish an externally reachable alias to an outstanding child's exclusive heap context");
             }
+        }
+        if (native_borrows_available && (value.address.kind==AddressKind::Region || value.payload || value.record_elements || value.array_elements)) {
+            auto root=pointer.address.region;
+            while (state.regions.at(root).parent || state.regions.at(root).backing) {
+                const auto& r=state.regions.at(root);root=r.parent?r.parent:r.backing;
+            }
+            const auto& r=state.regions.at(root);
+            // Storing a stack address in native-reachable memory exposes
+            // that stack object for subsequent native observations.
+            if (r.native_exposed || r.kind==RegionKind::Global || r.kind==RegionKind::Resource || r.kind==RegionKind::External)
+                expose_native_arguments(state,{value});
         }
     }
     if (pointer.address.sum_member) {
