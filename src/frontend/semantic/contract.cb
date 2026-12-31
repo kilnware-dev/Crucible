@@ -41,6 +41,7 @@ namespace frontend {
         proof_atom extent;
         syntax_node_id origin;
         syntax_node_id invalidation;
+        usize exclusions;
         fn proof_interval() : this.low = (i128)i32::min, this.high = (i128)i32::max {}
         fn proof_interval(semantic_type type) : this.low = (i128)i32::min, this.high = (i128)i32::max {
             if (opaque_pointer_type(type) || type == semantic_type::abstract_size) {
@@ -51,15 +52,107 @@ namespace frontend {
     }
 
     class proof_exclusion {
-        usize identity;
         i128 value;
-        fn proof_exclusion(usize identity, i128 value) : this.identity = identity, this.value = value {}
+        usize previous;
+        fn proof_exclusion(i128 value, usize previous) : this.value = value, this.previous = previous {}
+    }
+
+    class proof_branch {
+        usize left;
+        usize right;
+        usize value;
+        fn proof_branch() {}
+        fn proof_branch(usize left, usize right, usize value)
+            : this.left = left, this.right = right, this.value = value {}
+    }
+
+    using proof_index = usize | std::allocation_failure | std::overflow;
+
+    // Immutable nodes are shared by all verification paths. Updating one
+    // identity copies only its path through the tree, not the entire machine.
+    class proof_arena {
+        std::vector<proof_branch> branches;
+        std::vector<proof_interval> values;
+        std::vector<proof_exclusion> exclusions;
+
+        fn add_branch(mut this, proof_branch branch) -> proof_index {
+            @this.branches.push_back(branch) ?? void;
+            return this.branches.size();
+        }
+
+        fn read(this, usize root, usize height, usize index) -> proof_interval {
+            while (height != 0) {
+                proof_branch branch = this.branches.data()[root - 1];
+                --height;
+                if (((index >> height) & 1) == 0) { root = branch.left; }
+                else { root = branch.right; }
+            }
+            return this.values.data()[this.branches.data()[root - 1].value - 1];
+        }
+
+        fn write(mut this, usize root, usize height, usize index, proof_interval value) -> proof_index {
+            if (height == 0) {
+                @this.values.push_back(value) ?? void;
+                return @this.add_branch(proof_branch(0, 0, this.values.size()));
+            }
+            proof_branch branch;
+            if (root != 0) { branch = this.branches.data()[root - 1]; }
+            --height;
+            if (((index >> height) & 1) == 0) {
+                branch.left = @this.write(branch.left, height, index, value) ?? usize;
+            } else {
+                branch.right = @this.write(branch.right, height, index, value) ?? usize;
+            }
+            return @this.add_branch(branch);
+        }
+
+        fn exclude(mut this, i128 value, usize previous) -> proof_index {
+            @this.exclusions.push_back(proof_exclusion(value, previous)) ?? void;
+            return this.exclusions.size();
+        }
+
+        fn contains_exclusion(this, usize head, i128 value) -> bool {
+            while (head != 0) {
+                proof_exclusion& excluded = this.exclusions.data()[head - 1];
+                if (excluded.value == value) { return true; }
+                head = excluded.previous;
+            }
+            return false;
+        }
     }
 
     class proof_machine {
-        std::vector<proof_interval> ranges;
-        std::vector<proof_exclusion> excluded;
-        fn proof_machine() {}
+        mut proof_arena* arena;
+        usize root;
+        usize height;
+        usize count;
+        usize capacity;
+        usize live_count;
+        fn proof_machine() : this.capacity = 1 {}
+
+        fn read(this, usize identity) -> proof_interval {
+            return this.arena->read(this.root, this.height, identity - 1);
+        }
+
+        fn write(mut this, usize identity, proof_interval value) -> void | std::allocation_failure | std::overflow {
+            proof_interval previous = this.read(identity);
+            this.root = @this.arena->write(this.root, this.height, identity - 1, value) ?? usize;
+            if (!previous.live && value.live) { ++this.live_count; }
+            if (previous.live && !value.live) { --this.live_count; }
+        }
+
+        fn append(mut this, proof_interval value) -> proof_index {
+            if (this.count == this.capacity) {
+                if (this.capacity > usize::max / 2) { return std::overflow((i128)this.capacity * 2); }
+                this.root = @this.arena->add_branch(proof_branch(this.root, 0, 0)) ?? usize;
+                this.capacity *= 2;
+                ++this.height;
+            }
+            this.root = @this.arena->write(this.root, this.height, this.count, value) ?? usize;
+            ++this.count;
+            if (value.live) { ++this.live_count; }
+            return this.count;
+        }
     }
 
     class contract_instance {
@@ -131,15 +224,13 @@ namespace frontend {
         return graph.steps.size();
     }
 
-    fn copy_machine(mut proof_machine& copy, proof_machine& source) -> void | std::allocation_failure | std::overflow {
-        @copy.ranges.clear();
-        @copy.excluded.clear();
-        for (usize index = 0; index < source.ranges.size(); ++index) {
-            @copy.ranges.push_back(source.ranges.data()[index]) ?? void;
-        }
-        for (usize index = 0; index < source.excluded.size(); ++index) {
-            @copy.excluded.push_back(source.excluded.data()[index]) ?? void;
-        }
+    fn copy_machine(mut proof_machine& copy, proof_machine& source) {
+        copy.arena = source.arena;
+        copy.root = source.root;
+        copy.height = source.height;
+        copy.count = source.count;
+        copy.capacity = source.capacity;
+        copy.live_count = source.live_count;
     }
 
     fn clone_contract(contract_instance& source) -> contract_instance | std::allocation_failure | std::overflow {
@@ -158,7 +249,7 @@ namespace frontend {
         for (usize index = 0; index < source.bindings.size(); ++index) {
             @copy.bindings.push_back(source.bindings.data()[index]) ?? void;
         }
-        copy_machine(@copy.machine, source.machine) ?? void;
+        copy_machine(@copy.machine, source.machine);
         return $copy;
     }
 
@@ -180,11 +271,8 @@ namespace frontend {
     }
 
     fn excluded_value(contract_instance& instance, usize identity, i128 value) -> bool {
-        for (usize index = 0; index < instance.machine.excluded.size(); ++index) {
-            proof_exclusion& exclusion = instance.machine.excluded.data()[index];
-            if (exclusion.identity == identity && exclusion.value == value) { return true; }
-        }
-        return false;
+        proof_interval symbol = instance.machine.read(identity);
+        return instance.machine.arena->contains_exclusion(symbol.exclusions, value);
     }
 
     fn assume_condition(mut contract_instance& instance, proof_atom condition, bool truth)
@@ -193,8 +281,9 @@ namespace frontend {
         // Unrelated symbolic operands have no interval refinement. Both
         // alternatives remain feasible; never discard an unproved path.
         if (!condition.predicate || condition.identity == 0) { return true; }
-        if (condition.identity > instance.machine.ranges.size()) { return true; }
-        mut proof_interval& range = @instance.machine.ranges.data()[condition.identity - 1];
+        if (condition.identity > instance.machine.count) { return true; }
+        proof_interval range = instance.machine.read(condition.identity);
+        proof_interval original = range;
         token_kind operation = condition.operation;
         if (!truth) { operation = negate_comparison(operation); }
         i128 value = condition.value;
@@ -207,7 +296,9 @@ namespace frontend {
             if (value == range.low) { range.low = value + 1; }
             else if (value == range.high) { range.high = value - 1; }
             else if (value > range.low && value < range.high) {
-                @instance.machine.excluded.push_back(proof_exclusion(condition.identity, value)) ?? void;
+                if (!instance.machine.arena->contains_exclusion(range.exclusions, value)) {
+                    range.exclusions = @instance.machine.arena->exclude(value, range.exclusions) ?? usize;
+                }
             }
         } else if (operation == token_kind::punc_lchevron || operation == token_kind::punc_lchevron_equal) {
             i128 highest = value;
@@ -218,8 +309,12 @@ namespace frontend {
             if (operation == token_kind::punc_rchevron) { ++lowest; }
             if (lowest > range.low) { range.low = lowest; }
         }
-        return range.low <= range.high &&
-            (range.low != range.high || !excluded_value(instance, condition.identity, range.low));
+        if (range.low > range.high || (range.low == range.high &&
+            instance.machine.arena->contains_exclusion(range.exclusions, range.low))) { return false; }
+        if (range.low != original.low || range.high != original.high || range.exclusions != original.exclusions) {
+            @instance.machine.write(condition.identity, range) ?? void;
+        }
+        return true;
     }
 
     fn queue_alternative(mut std::vector<contract_instance>& pending, contract_instance& path,
@@ -267,8 +362,8 @@ namespace frontend {
             if (argument.valid() || instance.observed) { return checker.fail(semantic_error_kind::invalid_contract, node); }
             instance.observed = true;
             semantic_type type = checker.program->function_data()[instance.function.value() - 1].result;
-            @instance.machine.ranges.push_back(proof_interval(type)) ?? void;
-            instance.observation = instance.machine.ranges.size();
+            if (type == semantic_type::void_value) { return proof_atom(); }
+            instance.observation = @instance.machine.append(proof_interval(type)) ?? usize;
             return proof_atom(instance.observation, true);
         }
         if (kind == syntax_kind::prefix && checker.op(node) == token_kind::punc_exclamation) {
@@ -312,10 +407,10 @@ namespace frontend {
         abstract_memory_effect& effect) -> check_status {
         if (!instance.observed) { return checker.fail(semantic_error_kind::invalid_abstract_memory, effect.statement); }
         proof_atom pointer = evaluate_contract(@checker, @instance, effect.pointer, 0) ?? proof_atom;
-        if (pointer.exact || pointer.predicate || pointer.identity == 0 || pointer.identity > instance.machine.ranges.size()) {
+        if (pointer.exact || pointer.predicate || pointer.identity == 0 || pointer.identity > instance.machine.count) {
             return checker.fail(semantic_error_kind::invalid_abstract_memory, effect.statement);
         }
-        mut proof_interval& region = @instance.machine.ranges.data()[pointer.identity - 1];
+        proof_interval region = instance.machine.read(pointer.identity);
         // An addition establishes backing for a fresh observed native address,
         // never for an arbitrary input or an already claimed generation.
         if (effect.extent.valid()) {
@@ -327,14 +422,15 @@ namespace frontend {
             if (extent.predicate || (extent.exact && extent.value < 0)) {
                 return checker.fail(semantic_error_kind::invalid_abstract_memory, effect.statement);
             }
-            if (!extent.exact && (extent.identity == 0 || extent.identity > instance.machine.ranges.size()
-                || instance.machine.ranges.data()[extent.identity - 1].low < 0)) {
+            if (!extent.exact && (extent.identity == 0 || extent.identity > instance.machine.count
+                || instance.machine.read(extent.identity).low < 0)) {
                 return checker.fail(semantic_error_kind::invalid_abstract_memory, effect.statement);
             }
             region.space = effect.space;
             region.live = true;
             region.extent = extent;
             region.origin = instance.call_site;
+            @instance.machine.write(pointer.identity, region) ?? void;
             return;
         }
         if (!region.live || region.space != effect.space) {
@@ -345,6 +441,7 @@ namespace frontend {
         }
         region.live = false;
         region.invalidation = instance.call_site;
+        @instance.machine.write(pointer.identity, region) ?? void;
     }
 
     fn execute_contract(mut semantic_checker& checker, mut contract_instance& instance,
@@ -405,7 +502,7 @@ namespace frontend {
         if (arguments.size() != function.parameter_count) {
             return checker.fail(semantic_error_kind::invalid_contract, call);
         }
-        copy_machine(@instance.machine, machine) ?? void;
+        copy_machine(@instance.machine, machine);
         for (usize index = 0; index < arguments.size(); ++index) {
             @instance.arguments.push_back(arguments.data()[index]) ?? void;
         }
@@ -463,7 +560,9 @@ namespace frontend {
     fn verify_contract_call(mut semantic_checker& checker, mut contract_graph& graph, syntax_node_id call) -> check_status {
         semantic_function_id target = checker.info(call).callee;
         function_semantics& function = checker.program->function_data()[target.value() - 1];
+        proof_arena arena;
         proof_machine machine;
+        machine.arena = &arena;
         std::vector<proof_atom> arguments;
         syntax_node_id argument = checker.child(call, 1);
         for (usize index = 0; index < function.parameter_count; ++index) {
@@ -471,8 +570,8 @@ namespace frontend {
             if (checker.info(argument).role == semantic_role::folded) {
                 value = proof_atom(checker.info(argument).constant);
             } else {
-                @machine.ranges.push_back(proof_interval(checker.program->parameter_data()[function.first_parameter + index].type)) ?? void;
-                value = proof_atom(machine.ranges.size(), true);
+                usize identity = @machine.append(proof_interval(checker.program->parameter_data()[function.first_parameter + index].type)) ?? usize;
+                value = proof_atom(identity, true);
             }
             @arguments.push_back(value) ?? void;
             argument = checker.next(argument);
@@ -515,11 +614,94 @@ namespace frontend {
         for (usize index = 0; index < outcomes.size(); ++index) {
             contract_instance continuation = clone_contract(path) ?? contract_instance;
             contract_instance& outcome = outcomes.data()[index];
-            copy_machine(@continuation.machine, outcome.machine) ?? void;
+            copy_machine(@continuation.machine, outcome.machine);
             bind_caller_result(@checker, @continuation, statement, outcome.result) ?? void;
             continuation.step = next;
             @pending.push_back($continuation) ?? void;
         }
+    }
+
+    class caller_checkpoint {
+        proof_machine machine;
+        std::vector<proof_atom> relevant;
+        fn caller_checkpoint() {}
+    }
+
+    class checkpoint_list {
+        std::vector<caller_checkpoint> entries;
+        fn checkpoint_list() {}
+    }
+
+    fn collect_binding_uses(semantic_checker& checker, mut std::vector<usize>& last_read,
+        syntax_node_id node, usize first_binding, usize step, usize depth) -> check_status {
+        checker.depth_check(node, depth) ?? void;
+        if (checker.info(node).role == semantic_role::designation) {
+            usize binding = checker.info(node).binding.value();
+            if (binding > first_binding && binding - first_binding <= last_read.size()) {
+                usize index = binding - first_binding - 1;
+                usize previous = last_read.data()[index];
+                if (previous == 0 || step < previous) { @last_read.data()[index] = step; }
+            }
+        }
+        syntax_node_id child = checker.child(node, 0);
+        while (child.valid()) {
+            collect_binding_uses(checker, @last_read, child, first_binding, step, depth + 1) ?? void;
+            child = checker.next(child);
+        }
+    }
+
+    fn same_atom_representation(proof_atom left, proof_atom right) -> bool {
+        return left.exact == right.exact && left.value == right.value && left.identity == right.identity
+            && left.predicate == right.predicate && left.operation == right.operation;
+    }
+
+    fn same_relevant_symbol(proof_machine& left, proof_machine& right, proof_atom atom) -> bool {
+        if (atom.exact || atom.identity == 0) { return true; }
+        if (atom.identity > left.count || atom.identity > right.count) { return false; }
+        proof_interval first = left.read(atom.identity);
+        proof_interval second = right.read(atom.identity);
+        return first.low == second.low && first.high == second.high
+            && first.space == second.space && first.live == second.live
+            && first.exclusions == second.exclusions && first.origin == second.origin
+            && first.invalidation == second.invalidation
+            && same_atom_representation(first.extent, second.extent);
+    }
+
+    // The graph is acyclic and edges point to lower numbered steps. Only
+    // bindings occurring in some future expression can distinguish two
+    // resource-free paths. Never merge live-resource states or different
+    // facts/provenance of a retained value.
+    fn already_checked(mut checkpoint_list& checkpoints, std::vector<usize>& last_read,
+        contract_instance& path) -> bool | std::allocation_failure | std::overflow {
+        if (path.machine.live_count != 0) { return false; }
+        for (usize index = 0; index < checkpoints.entries.size(); ++index) {
+            caller_checkpoint& checkpoint = checkpoints.entries.data()[index];
+            usize retained = 0;
+            bool same = true;
+            for (usize binding = 0; binding < last_read.size(); ++binding) {
+                usize last = last_read.data()[binding];
+                if (last == 0 || last > path.step) { continue; }
+                proof_atom value = path.bindings.data()[binding];
+                proof_atom previous = checkpoint.relevant.data()[retained];
+                ++retained;
+                if (!same_atom_representation(value, previous)
+                    || !same_relevant_symbol(path.machine, checkpoint.machine, value)) {
+                    same = false;
+                    break;
+                }
+            }
+            if (same) { return true; }
+        }
+        caller_checkpoint checkpoint;
+        copy_machine(@checkpoint.machine, path.machine);
+        for (usize binding = 0; binding < last_read.size(); ++binding) {
+            usize last = last_read.data()[binding];
+            if (last != 0 && last <= path.step) {
+                @checkpoint.relevant.push_back(path.bindings.data()[binding]) ?? void;
+            }
+        }
+        @checkpoints.entries.push_back($checkpoint) ?? void;
+        return false;
     }
 
     fn verify_main_contracts(mut semantic_checker& checker, mut std::vector<contract_graph>& graphs) -> check_status {
@@ -534,7 +716,26 @@ namespace frontend {
         }
         contract_graph caller_graph;
         caller_graph.entry = compile_contract(checker, @caller_graph, function.body, 0, 0) ?? usize;
+        std::vector<usize> last_read;
+        @last_read.resize(function.binding_count) ?? void;
+        for (usize index = 0; index < caller_graph.steps.size(); ++index) {
+            syntax_node_id node = caller_graph.steps.data()[index].node;
+            syntax_kind kind = checker.node(node).kind;
+            syntax_node_id expression;
+            if (kind == syntax_kind::variable) { expression = checker.child(node, 2); }
+            else if (kind == syntax_kind::conditional_statement || kind == syntax_kind::return_statement
+                || kind == syntax_kind::expression_statement || kind == syntax_kind::discard_statement) {
+                expression = checker.child(node, 0);
+            }
+            if (expression.valid()) {
+                collect_binding_uses(checker, @last_read, expression, function.first_binding, index + 1, 0) ?? void;
+            }
+        }
+        std::vector<checkpoint_list> checked;
+        @checked.resize(caller_graph.steps.size()) ?? void;
+        proof_arena arena;
         contract_instance initial(target);
+        initial.machine.arena = &arena;
         initial.caller = true;
         initial.first_binding = function.first_binding;
         initial.step = caller_graph.entry;
@@ -542,8 +743,8 @@ namespace frontend {
         for (usize index = 0; index < function.binding_count; ++index) {
             binding_semantics& binding = checker.program->binding_data()[function.first_binding + index];
             if (binding.parameter != 0 && binding.type == semantic_type::signed_32) {
-                @initial.machine.ranges.push_back(proof_interval()) ?? void;
-                @initial.bindings.data()[index] = proof_atom(initial.machine.ranges.size(), true);
+                usize identity = @initial.machine.append(proof_interval()) ?? usize;
+                @initial.bindings.data()[index] = proof_atom(identity, true);
             }
         }
         std::vector<contract_instance> pending;
@@ -556,6 +757,9 @@ namespace frontend {
             while (path.step != 0 && !path.returned) {
                 ++explored;
                 if (explored > 65536) { return checker.omit(unsupported_semantics_kind::abstract_contract, function.declaration); }
+                mut checkpoint_list& checkpoints = @checked.data()[path.step - 1];
+                bool visited = already_checked(@checkpoints, last_read, path) ?? bool;
+                if (visited) { transferred = true; break; }
                 contract_step& step = caller_graph.steps.data()[path.step - 1];
                 syntax_kind kind = checker.node(step.node).kind;
                 if (kind == syntax_kind::conditional_statement) {
@@ -594,8 +798,8 @@ namespace frontend {
                 if (!path.returned) {
                     return checker.omit(unsupported_semantics_kind::abstract_contract, function.declaration);
                 }
-                for (usize index = 0; index < path.machine.ranges.size(); ++index) {
-                    proof_interval& region = path.machine.ranges.data()[index];
+                for (usize index = 0; path.machine.live_count != 0 && index < path.machine.count; ++index) {
+                    proof_interval region = path.machine.read(index + 1);
                     if (region.live) {
                         return checker.fail(semantic_error_kind::leaked_abstract_memory, function.body,
                             semantic_type::unknown, semantic_type::unknown, region.origin);

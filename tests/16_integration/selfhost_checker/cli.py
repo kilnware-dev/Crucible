@@ -65,6 +65,19 @@ with tempfile.TemporaryDirectory() as directory:
         write("memory-case.cb", prefix + b"fn main(i32 argc, char** argv) -> i32 { " + body + b" }")
         outcome = subprocess.run([executable, "--check", "memory-case.cb"], cwd=root, capture_output=True, timeout=30)
         assert outcome.returncode == expected, (body, outcome)
+    # Repeated successful/failed allocations must not multiply historical
+    # paths after their resources and values are no longer relevant.
+    sequential = b"".join(f"mut void* ptr{index} = malloc(1); free(ptr{index}); ".encode()
+                          for index in range(1000))
+    write("many-memory-effects.cb", prefix + b"fn main(i32 argc, char** argv) -> i32 { " + sequential + b"return 42; }")
+    run("--check", "many-memory-effects.cb")
+    # Keep one retired pointer reachable across the same joins. The checker
+    # must preserve the branch on which it is dangling.
+    stale = b"mut void* stale = malloc(1); free(stale); " + b"".join(
+        f"mut void* ptr{index} = malloc(1); free(ptr{index}); ".encode() for index in range(25)) + b"free(stale); return 42;"
+    write("retained-stale.cb", prefix + b"fn main(i32 argc, char** argv) -> i32 { " + stale + b" }")
+    retained = subprocess.run([executable, "--check", "retained-stale.cb"], cwd=root, capture_output=True, timeout=30)
+    assert retained.returncode == 1 and b"invalid abstract memory transition" in retained.stderr, retained
     renamed = memory_source.replace(b"malloc", b"acquire_backing").replace(b"free", b"release_backing")
     write("renamed-memory.cb", renamed)
     run("--check", "renamed-memory.cb")
