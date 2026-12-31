@@ -377,54 +377,58 @@ bool Engine::summarize_affine_indexed_array_loop(const Function& fn,State& state
         Value next_r,next_j,element;
         bool wrote_r=false,wrote_j=false,wrote_array=false;
         for (const auto& ins:body.instructions) {
-            for (auto argument:ins.arguments) if (!argument || !environment.values.contains(argument.index())) return false;
+            for (auto argument:ins.arguments) if (!argument || !environment.values.contains(argument.index())) return reject(__LINE__);
             switch (ins.kind) {
             case I::Kind::Integer:instruction(fn,ins,path,environment);break;
             case I::Kind::Load: {
-                if (ins.arguments.size()!=1) return false;
+                if (ins.arguments.size()!=1) return reject(__LINE__);
                 const auto pointer=lookup(environment,ins.arguments.front());
                 if (!exact_base(pointer.address) ||
-                    (pointer.address.region!=rank_id && pointer.address.region!=reverse_id)) return false;
+                    (pointer.address.region!=rank_id && pointer.address.region!=reverse_id)) return reject(__LINE__);
                 instruction(fn,ins,path,environment);break;
             }
             case I::Kind::Conversion: {
-                if (ins.arguments.size()!=1) return false;
+                if (ins.arguments.size()!=1) return reject(__LINE__);
                 const auto before=lookup(environment,ins.arguments.front());
                 // Never convert a pointer into integer bits or otherwise
                 // lose provenance. Array decay/qualification is checked by
                 // the ordinary instruction, and must preserve the identity.
-                if (bool(before.type.pointer_depth)!=bool(ins.type.pointer_depth)) return false;
-                if (!before.type.pointer_depth && (!integral(before.type) || !integral(ins.type))) return false;
+                if (bool(before.type.pointer_depth)!=bool(ins.type.pointer_depth)) return reject(__LINE__);
+                if (!before.type.pointer_depth && (!integral(before.type) || !integral(ins.type))) return reject(__LINE__);
                 instruction(fn,ins,path,environment);
                 const auto after=lookup(environment,ins.result);
                 if (before.type.pointer_depth) {
                     if (!exact_base(before.address) || !exact_base(after.address) ||
-                        before.address.region!=after.address.region) return false;
-                } else if (!same_value(path,before,after)) return false;
+                        before.address.region!=after.address.region) return reject(__LINE__);
+                } else if (!same_value(path,before,after)) return reject(__LINE__);
                 break;
             }
             case I::Kind::Binary: {
-                if (ins.arguments.size()!=2) return false;
+                if (ins.arguments.size()!=2) return reject(__LINE__);
                 const auto right_def=definitions.find(ins.arguments[1].index());
-                if (right_def==definitions.end() || right_def->second->kind!=I::Kind::Integer) return false;
+                if (right_def==definitions.end() || right_def->second->kind!=I::Kind::Integer) return reject(__LINE__);
                 const auto left=lookup(environment,ins.arguments[0]);
-                const auto right=path.interval(lookup(environment,ins.arguments[1]));
-                if (!right.exact() || right.low<=0) return false;
+                const auto right_value=lookup(environment,ins.arguments[1]);
+                const auto right=path.interval(right_value);
+                if (!right.exact() || right.low<=0) return reject(__LINE__);
                 if (!inc && ins.operation==K::punc_plus && right.low==1 &&
-                    same_object_type(ins.type,rtype) && left.symbol && left.symbol==r.symbol) {
+                    same_object_type(ins.type,rtype) && same_object_type(ins.operand_type,rtype) &&
+                    same_object_type(left.type,rtype) && same_object_type(right_value.type,rtype) &&
+                    left.symbol && left.symbol==r.symbol) {
                     inc=&ins;instruction(fn,ins,path,environment);next_r=lookup(environment,ins.result);
                 } else if (!dec && ins.operation==K::punc_minus && same_object_type(ins.type,jtype) &&
-                    left.symbol && left.symbol==j.symbol && (identify || right.low==reverse_step)) {
+                    same_object_type(ins.operand_type,jtype) && same_object_type(left.type,jtype) &&
+                    same_object_type(right_value.type,jtype) && left.symbol && left.symbol==j.symbol && (identify || right.low==reverse_step)) {
                     dec=&ins;if (identify) reverse_step=right.low;
                     instruction(fn,ins,path,environment);next_j=lookup(environment,ins.result);
-                } else return false;
+                } else return reject(__LINE__);
                 break;
             }
             case I::Kind::PointerOffset: {
-                if (indexed || ins.arguments.size()!=2 || ins.operation==K::punc_minus) return false;
+                if (indexed || ins.arguments.size()!=2 || ins.operation==K::punc_minus) return reject(__LINE__);
                 const auto base=lookup(environment,ins.arguments[0]),index=lookup(environment,ins.arguments[1]);
                 if (!exact_base(base.address) || !same_value(path,index,j) || !local(path,base.address.region) ||
-                    base.address.region==rank_id || base.address.region==reverse_id) return false;
+                    base.address.region==rank_id || base.address.region==reverse_id) return reject(__LINE__);
                 const auto& storage=path.regions.at(base.address.region);
                 const auto* cls=program.find(storage.object_type.class_type);
                 const auto width=size(ins.operand_type);
@@ -433,47 +437,65 @@ bool Engine::summarize_affine_indexed_array_loop(const Function& fn,State& state
                     !same_object_type(ins.operand_type,rtype) || !width || *width<=0 ||
                     cls->array_count>static_cast<usize>(std::numeric_limits<i64>::max()) ||
                     !storage.extent.exact() || !multiply_nonnegative(static_cast<i64>(cls->array_count),*width) ||
-                    storage.extent.low!=*multiply_nonnegative(static_cast<i64>(cls->array_count),*width)) return false;
+                    storage.extent.low!=*multiply_nonnegative(static_cast<i64>(cls->array_count),*width)) return reject(__LINE__);
                 if (identify) {array_id=base.address.region;element_type=ins.operand_type;
                     stride=*width;array_count=static_cast<i64>(cls->array_count);}
                 else if (array_id!=base.address.region || !same_object_type(element_type,ins.operand_type) ||
-                    stride!=*width || array_count!=static_cast<i64>(cls->array_count)) return false;
+                    stride!=*width || array_count!=static_cast<i64>(cls->array_count)) return reject(__LINE__);
                 indexed=&ins;instruction(fn,ins,path,environment);element=lookup(environment,ins.result);
                 if (element.address.kind!=AddressKind::Region || element.address.region!=array_id ||
-                    element.address.sum_member || element.address.scalar_lifetime || element.address.prefix_origin) return false;
+                    element.address.sum_member || element.address.scalar_lifetime || element.address.prefix_origin) return reject(__LINE__);
                 const auto actual=typed_prefix_index(path,element.address,stride),expected=affine_value(path,j);
-                if (!actual || !expected || !affine_equal(path,*actual,*expected)) return false;
+                if (!actual || !expected || !affine_equal(path,*actual,*expected)) return reject(__LINE__);
                 break;
             }
             case I::Kind::Store: {
-                if (ins.arguments.size()!=2) return false;
+                if (ins.arguments.size()!=2) return reject(__LINE__);
                 const auto target=lookup(environment,ins.arguments[0]),value=lookup(environment,ins.arguments[1]);
                 if (exact_base(target.address) && target.address.region==rank_id) {
-                    if (wrote_r || !inc || ins.arguments[1]!=inc->result || !same_object_type(ins.type,rtype)) return false;
+                    if (wrote_r || !inc || ins.arguments[1]!=inc->result || !same_object_type(ins.type,rtype)) return reject(__LINE__);
                     wrote_r=true;
                 } else if (exact_base(target.address) && target.address.region==reverse_id) {
-                    if (wrote_j || !dec || ins.arguments[1]!=dec->result || !same_object_type(ins.type,jtype)) return false;
+                    if (wrote_j || !dec || ins.arguments[1]!=dec->result || !same_object_type(ins.type,jtype)) return reject(__LINE__);
                     wrote_j=true;
                 } else {
                     if (wrote_array || !indexed || ins.arguments[0]!=indexed->result ||
                         !same_object_type(ins.type,element_type) || !same_value(path,value,r) ||
-                        (identify?false:array_store!=&ins)) return false;
+                        (identify?false:array_store!=&ins)) return reject(__LINE__);
                     wrote_array=true;if (identify) array_store=&ins;
                 }
                 instruction(fn,ins,path,environment);break;
             }
-            default:return false;
+            default:return reject(__LINE__);
             }
         }
         if (!wrote_r || !wrote_j || !wrote_array || !inc || !dec || !indexed ||
             path.regions.at(rank_id).cells.at(0).value.symbol!=next_r.symbol ||
-            path.regions.at(reverse_id).cells.at(0).value.symbol!=next_j.symbol) return false;
-        const auto old_r=affine_value(path,r),old_j=affine_value(path,j);
-        const auto updated_r=affine_value(path,next_r),updated_j=affine_value(path,next_j);
-        const auto expected_r=old_r?affine_add(*old_r,AffineBound{{},1}):std::optional<AffineBound>{};
-        const auto expected_j=old_j?affine_add(*old_j,AffineBound{{},-reverse_step}):std::optional<AffineBound>{};
-        return updated_r && updated_j && expected_r && expected_j &&
-            affine_equal(path,*updated_r,*expected_r) && affine_equal(path,*updated_j,*expected_j);
+            path.regions.at(reverse_id).cells.at(0).value.symbol!=next_j.symbol) return reject(__LINE__);
+        // The general arithmetic domain intentionally attaches affine
+        // origin only to checked unsigned operations. Signed operations
+        // were just checked on their entire typed enclosing interval;
+        // their exact opcode, old input symbol, literal and stored result
+        // identity establish the translation, without inventing a global
+        // numeric_origin. Require the actual output interval to equal
+        // that mathematical translation (and independently retain the
+        // ordinary unsigned relational witness).
+        const auto translated=[&](const Value& old,const Value& updated,i64 delta,Type type) {
+            if (signed_integer_kind(builtin(type))) {
+                const auto x=path.interval(old),y=path.interval(updated);
+                const auto low=x.bounded()?add(x.low,delta):std::optional<i64>{};
+                const auto high=x.bounded()?add(x.high,delta):std::optional<i64>{};
+                return low && high && y==Interval{*low,*high} &&
+                    within_math(MathRange{math_integer(*low),math_integer(*high)},
+                        integer_domain(builtin(type),integer_width(builtin(type),program.target_layout.pointer_size)));
+            }
+            const auto prior=affine_value(path,old),actual=affine_value(path,updated);
+            const auto expected=prior?affine_add(*prior,AffineBound{{},delta}):std::optional<AffineBound>{};
+            return actual && expected && affine_equal(path,*actual,*expected);
+        };
+        if (!translated(r,next_r,1,rtype) || !translated(j,next_j,-reverse_step,jtype))
+            return reject(__LINE__);
+        return true;
     };
     State first=incoming;Frame first_frame=values;
     try { if (!run_body(first,first_frame,true)) return reject(__LINE__); }
@@ -523,9 +545,10 @@ bool Engine::summarize_affine_indexed_array_loop(const Function& fn,State& state
         State induction=incoming;Frame iteration=values;
         counters(induction,{rank_start.low,*top_rank},{*bottom,reverse_start.low});
         try {
-            return run_head(induction,iteration) &&
-                assume(induction,lookup(iteration,head.terminator.condition),true,head.terminator.span) &&
-                run_body(induction,iteration,false);
+            if (!run_head(induction,iteration)) return reject(__LINE__);
+            if (!assume(induction,lookup(iteration,head.terminator.condition),true,head.terminator.span))
+                return reject(__LINE__);
+            return run_body(induction,iteration,false);
         } catch (const Failure& error) {
             if (trace) std::fprintf(stderr,"PROOF_AFFINE_ARRAY_TRACE widened=%s\n",error.error.message().c_str());
             return false;
