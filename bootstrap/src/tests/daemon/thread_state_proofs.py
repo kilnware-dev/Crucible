@@ -18,6 +18,7 @@ if sys.platform=="win32":
         manifest += "  clib:\n    type: interface\n    entry: "+json.dumps((libraries/"clib/main.cb").as_posix())+"\n"
     cases={
         "windows_joined_write":(source,None),
+        "windows_thread_id_output":(source.replace("mut void* thread =", "u32 id;\n    mut void* thread =").replace("&value, 0, nullptr)","&value, 0, &id)").replace("// Successful join", "discard id;\n    // Successful join"),None),
         "windows_read_race":(source.replace("// i32 before_join = alias;","i32 before_join = alias;"),"access conflicts with an outstanding child thread"),
         "windows_write_race":(source.replace("// alias = 9;","alias = 9;"),"access conflicts with an outstanding child thread"),
         "windows_close_before_join":(source.replace("if (win32::WaitForSingleObject(thread, win32::INFINITE) != win32::WAIT_OBJECT_0) {\n        clib::abort();\n    }", ""),"foreign effects while a child thread is active"),
@@ -110,6 +111,47 @@ cases={
     "wrong_argument_value":(source.replace('pthread_create(&thread, nullptr,','pthread_create(&thread, &value,'),"requires parameter 'attributes' to be nullptr"),
     "string_status":(source.replace('"success": 0','"success": "0"'),"state result condition must be an actual integral or Boolean value"),
 }
+
+# Portable check-only witness for a foreign spawn ABI that returns its
+# pointer handle and also optionally initializes a separate integral ID.
+# Runtime behavior of this signature is exercised with CreateThread above.
+output_source=r"""#["state": {"operation": "spawn", "family": "native_thread", "entry": "entry", "context": "context", "output": "thread_id", "failure": nullptr}]
+extern "C" fn create_thread((extern "C" fn(mut void*) -> mut void*)* entry, mut void* context, mut u32* thread_id) -> mut void*;
+#["state": {"operation": "join", "family": "native_thread", "handle": "handle", "success": 0}]
+extern "C" fn join_thread(mut void* handle) -> i32;
+#["state": {"operation": "release", "family": "native_thread", "address": "handle"}]
+extern "C" fn close_thread(mut void* handle);
+#["state": {"operation": "terminate"}]
+extern "C" fn abort();
+extern "C" fn worker(mut void* context) -> mut void* { return nullptr; }
+fn main(i32 argc, char** argv) -> i32 {
+    u32 value = 2;
+    u32 thread_id = 0;
+    mut void* thread = create_thread(&worker, &value, &thread_id);
+    if (thread == nullptr) { return 0; }
+    if (join_thread(thread) != 0) { abort(); }
+    close_thread(thread);
+    discard thread_id;
+    return 0;
+}
+"""
+output_cases={
+    "output_success":(output_source,None),
+    "optional_null":(output_source.replace("&value, &thread_id)","&value, nullptr)"),None),
+    "failed_output":(output_source.replace("if (thread == nullptr) { return 0; }","if (thread == nullptr) { discard thread_id; return 0; }"),"initialized"),
+    "aliased_output":(output_source.replace("&value, &thread_id)","&value, &value)"),"distinct from child context"),
+    "invalid_lifetime_output":(output_source.replace("u32 thread_id = 0;","mut u32* thread_id = nullptr; { u32 output = 0; thread_id = &output; }").replace("&value, &thread_id)","&value, thread_id)"),"scalar stack storage"),
+    "wrong_typed_output":(output_source.replace('"output": "thread_id"','"output": "context"'),"distinct writable integral pointer"),
+    "conflicting_output_contract":(output_source.replace('"failure": nullptr','"failure": nullptr, "arguments": {"thread_id": nullptr}'),"modeled thread parameter cannot also have a fixed argument contract"),
+}
+for name,(code,diagnostic) in output_cases.items():
+    with tempfile.TemporaryDirectory(prefix="thread-output-proof-"+name+"-") as temp:
+        p=pathlib.Path(temp)
+        (p/"main.cb").write_text(code)
+        (p/"cinnabar.yaml").write_text(manifest)
+        result=subprocess.run([str(compiler),"--batch","check",str(p/"cinnabar.yaml"),"app"],text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=30)
+        assert (result.returncode==0 if diagnostic is None else result.returncode!=0 and diagnostic in result.stdout),(name,result.stdout)
+        print(name,"PASS",flush=True)
 
 def build(p):
     return subprocess.run([str(compiler),"--batch","build",str(p/"cinnabar.yaml"),"app"],text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=30)

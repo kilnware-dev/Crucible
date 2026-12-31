@@ -22,6 +22,7 @@ struct Primitive {
     usize source_parameter{};
     usize context_parameter{};
     bool thread_pointer_handle{};
+    std::optional<usize> thread_output_parameter; // optional independent scalar output on successful spawn
     i64 status_literal{};
     bool status_exact_success{true};
     bool may_overlap{};

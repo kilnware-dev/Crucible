@@ -349,6 +349,16 @@ void Engine::register_primitives() {
                     signature->signature_types.size()!=2 || signature->signature_types[1]!=context ||
                     p.source_parameter==p.context_parameter || !context.pointer_depth)
                     fail(fn.span,"thread spawn requires a callback with a matching context parameter");
+                p.thread_output_parameter=parameter("state.output",false);
+                if (p.thread_output_parameter) {
+                    const auto index=*p.thread_output_parameter;
+                    auto output=fn.parameters[index].type;
+                    const bool writable=output.pointer_depth==1 && !output.reference_access && output.mutable_pointee();
+                    if (output.pointer_depth) output.remove_pointers();
+                    if (!writable || !integer_width(builtin(output),program.target_layout.pointer_size) ||
+                        !scalar(output) || index==p.source_parameter || index==p.context_parameter || (handle && index==*handle))
+                        fail(fn.span,"optional thread output requires a distinct writable integral pointer parameter");
+                }
                 p.thread_pointer_handle=!handle;
                 if (p.thread_pointer_handle) {
                     if (failure!="null" || !fn.return_type.pointer_depth)
@@ -400,7 +410,13 @@ void Engine::register_primitives() {
         if (p.kind==Primitive::Kind::Spawn || p.kind==Primitive::Kind::Join) {
             const bool spawn=p.kind==Primitive::Kind::Spawn;
             for (usize index=0;index<fn.parameters.size();++index) {
-                if ((!(spawn && p.thread_pointer_handle) && index==p.address_parameter) || (spawn && (index==p.source_parameter || index==p.context_parameter))) continue;
+                if ((!(spawn && p.thread_pointer_handle) && index==p.address_parameter) ||
+                    (spawn && (index==p.source_parameter || index==p.context_parameter ||
+                        (p.thread_output_parameter && index==*p.thread_output_parameter)))) {
+                    if (std::any_of(p.conditions.begin(),p.conditions.end(),[&](const auto& c){return c.index==index;}))
+                        fail(fn.span,"modeled thread parameter cannot also have a fixed argument contract");
+                    continue;
+                }
                 if (std::none_of(p.conditions.begin(),p.conditions.end(),[&](const auto& c){return c.index==index;}))
                     fail(fn.span,"unmodeled native thread arguments must be fixed by contract");
             }
@@ -787,6 +803,20 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
         const auto context_id=context.address.kind==AddressKind::Null?0:complete_stack(context);
         if (handle_id && context_id==handle_id) fail(span,"thread handle storage must be distinct from child context");
         if (handle_id) access(state,handle_address,handle_type,true,span);
+        Value output_address;Type output_type;Id output_id{};
+        if (p.thread_output_parameter) {
+            output_address=args.at(*p.thread_output_parameter);
+            output_type=fn.parameters[*p.thread_output_parameter].type;output_type.remove_pointers();
+            // A null optional output is not written. Every non-null output
+            // must refer to a complete live scalar stack object and cannot
+            // alias either the context or the handle's output storage.
+            if (output_address.address.kind!=AddressKind::Null) {
+                output_id=complete_stack(output_address);
+                if (output_id==context_id || output_id==handle_id)
+                    fail(span,"thread output storage must be distinct from child context and handle storage");
+                access(state,output_address,output_type,true,span);
+            }
+        }
         const auto* entry=program.find(args.at(p.source_parameter).function);
         const auto* signature=program.find(fn.parameters[p.source_parameter].type.class_type);
         if (!entry || entry->external || entry->inline_imported || !signature || entry->function_abi!=signature->function_abi || entry->parameters.size()!=1 ||
@@ -795,6 +825,17 @@ std::vector<Outcome> Engine::apply_primitive(const Function& fn,const Primitive&
         // Failed creation provides no usable handle. Model its output as
         // uninitialized instead of assuming preservation of the old value.
         auto failed=state;
+        if (output_id) {
+            // The native API may modify its output even on failure. Forget
+            // all value/initialization evidence on that path; success only
+            // initializes an unknown scalar, never a resource identity.
+            auto& output=failed.regions.at(output_id);
+            output.cells.clear();output.symbolic_cells.clear();output.initialized_all=false;
+            output.initialized_ranges.clear();
+            Value id;id.type=output_type;id.range=numeric_type_range(output_type);
+            id=state.remember(std::move(id));
+            store(state,output_address,id,output_type,span);
+        }
         Value handle;handle.type=handle_type;handle.range=numeric_type_range(handle_type);
         Id handle_region{};
         if (p.thread_pointer_handle) {
