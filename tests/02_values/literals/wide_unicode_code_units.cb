@@ -8,6 +8,7 @@ fn main(i32 argc, char** argv) -> i32 {
     if (raw[0] != value[0] || raw[1] != (wchar)92 || raw[2] != (wchar)117 || raw[7] != (wchar)0) { return 3; }
     wchar* actual = L"é😀";
     if (actual[0] != value[0] || actual[1] != value[2] || actual[2] != value[3] || actual[3] != (wchar)0) { return 4; }
-    if (L""[0] != (wchar)0) { return 5; }
+    wchar* empty = L"";
+    if (empty[0] != (wchar)0) { return 5; }
     return 0;
 }
