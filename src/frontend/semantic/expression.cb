@@ -183,7 +183,15 @@ namespace frontend {
         }
         function = selected;
         if (state.in_abstract_contract() && function != state.checking_function) {
-            return state.omit(unsupported_semantics_kind::abstract_contract, id);
+            function_semantics& helper = state.program->function_data()[function.value() - 1];
+            if (helper.abstract_contract || !contract_scalar_helper_type(helper.result)) {
+                return state.omit(unsupported_semantics_kind::abstract_contract, id);
+            }
+            for (usize index = 0; index < helper.parameter_count; ++index) {
+                if (!contract_scalar_helper_type(state.program->parameter_data()[helper.first_parameter + index].type)) {
+                    return state.omit(unsupported_semantics_kind::abstract_contract, id);
+                }
+            }
         }
         usize first = state.program->function_data()[function.value() - 1].first_parameter;
         semantic_type result = state.program->function_data()[function.value() - 1].result;

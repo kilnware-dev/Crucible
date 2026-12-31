@@ -53,6 +53,12 @@ namespace frontend {
             || type == semantic_type(semantic_type_kind::abstract_null_pointer);
     }
 
+    export fn contract_scalar_helper_type(semantic_type type) -> bool {
+        return type == semantic_type(semantic_type_kind::signed_32)
+            || type == semantic_type(semantic_type_kind::boolean)
+            || type == semantic_type(semantic_type_kind::abstract_size);
+    }
+
     export fn contract_abi_type(semantic_type type) -> bool {
         if (type.kind == semantic_type_kind::opaque_handle && type.nominal != 0) { return true; }
         return type == semantic_type(semantic_type_kind::signed_32) || type == semantic_type(semantic_type_kind::abstract_size)
