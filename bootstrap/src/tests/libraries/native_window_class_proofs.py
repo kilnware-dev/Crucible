@@ -131,7 +131,21 @@ extern "C" abstract fn unrelated_strlen(char* text) -> usize {
     return actual;
 }
 '''
+dpi_query = r'''include <windows>;
+import <windows>;
+fn main(i32 argc, char** argv) -> i32 {
+    win32::desktop_dpi_context prior = win32::SetThreadDpiAwarenessContext((win32::desktop_dpi_context)(ptrdiff)-4);
+    if (prior == nullptr) { return 0; }
+    discard win32::SetThreadDpiAwarenessContext(prior);
+    return 0;
+}
+'''
 cases = [
+    ('dpi-context-restores-observed-token', dpi_query, None),
+    ('dpi-context-rejects-forged-token', dpi_query.replace('SetThreadDpiAwarenessContext(prior)', 'SetThreadDpiAwarenessContext((win32::desktop_dpi_context)(ptrdiff)-6)'), 'actual observed nonnull previous context token'),
+    ('dpi-context-rejects-caller-storage', dpi_query.replace('discard win32::SetThreadDpiAwarenessContext(prior);', 'i32 local; discard win32::SetThreadDpiAwarenessContext((win32::desktop_dpi_context)&local);'), 'actual observed nonnull previous context token'),
+    ('dpi-context-preserves-later-compact-name', base.replace('wchar[2] name;', 'win32::desktop_dpi_context prior = win32::SetThreadDpiAwarenessContext((win32::desktop_dpi_context)(ptrdiff)-4); if (prior == nullptr) { return 0; } wchar[2] name;').replace('name[1] = (wchar)0;','').replace('BODY',release), None),
+    ('dpi-context-preserves-existing-compact-name', base.replace('name[1] = (wchar)0;', 'win32::desktop_dpi_context prior = win32::SetThreadDpiAwarenessContext((win32::desktop_dpi_context)(ptrdiff)-4); if (prior == nullptr) { return 0; }').replace('BODY',release), None),
     ('registered-compact-default-terminator', base.replace('name[1] = (wchar)0;','').replace('BODY',release), None),
     ('registered-compact-no-terminator', base.replace('name[1] = (wchar)0;', 'name[1] = (wchar)66;').replace('BODY',release), 'proved reachable zero'),
     ('registered-compact-terminator-before-start', base.replace('name[0] = (wchar)65;', 'name[0] = (wchar)0;').replace('name[1] = (wchar)0;', 'name[1] = (wchar)66;').replace('&name[0]','&name[1]').replace('BODY',release), 'proved reachable zero'),

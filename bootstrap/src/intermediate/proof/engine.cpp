@@ -1137,6 +1137,49 @@ void Engine::check_call_result(const Function& fn,Outcome& outcome,Id frame_id) 
 // dispatch callbacks or retain its checked C string argument. The exact
 // supported strlen ABI and ordered proof body are also required; a name
 // or ordinary read/length guarantee alone never confers this effect.
+bool Engine::exact_thread_dpi_context(const Function& fn) const {
+    auto name=identifiers.find(fn.name);
+    if (const auto sep=name.rfind("::");sep!=std::string_view::npos) name.remove_prefix(sep+2);
+    if (name!="SetThreadDpiAwarenessContext" || !fn.external || !fn.abstract_contract || fn.function_abi!="\"system\"" || fn.c_variadic || fn.dynamic_import ||
+        (!fn.native_symbol.empty() && fn.native_symbol!=name) || program.target_triple.find("windows")==std::string::npos || fn.parameters.size()!=1 ||
+        fn.parameters[0].type!=fn.return_type || fn.return_type.pointer_depth!=1 || fn.return_type.reference_access || fn.return_type.mutable_pointee())
+        return false;
+    const auto* cls=program.find(fn.return_type.class_type);
+    if (!cls || !cls->incomplete) return false;
+    auto type_name=identifiers.find(cls->name);
+    if (const auto sep=type_name.rfind("::");sep!=std::string_view::npos) type_name.remove_prefix(sep+2);
+    return type_name=="desktop_dpi_context_t";
+}
+
+void Engine::require_thread_dpi_context(const State& state,const std::vector<Value>& args,SourceSpan span) const {
+    if (args.size()!=1) fail(span,"native thread DPI change requires one exact opaque context argument");
+    const auto& value=args[0];
+    // The supported predefined per-monitor-v2 token is -4 sign-extended
+    // to the actual native pointer width. No pointer provenance is added.
+    const auto width=program.target_layout.pointer_size;
+    if (value.address.kind==AddressKind::Unknown && value.integer_bits &&
+        ((width==8 && *value.integer_bits==std::array<u64,2>{0xfffffffffffffffcULL,0}) ||
+         (width==4 && *value.integer_bits==std::array<u64,2>{0xfffffffcULL,0}))) return;
+    // Restoring an actual earlier native observation is also an opaque
+    // context operation. The token need not be a valid current context;
+    // the actual API result remains unknown including failure/null.
+    if (value.address.kind==AddressKind::Region && !value.address.offset_symbol && !value.address.sum_member &&
+        value.address.offset.exact() && value.address.offset.low==0) {
+        const auto found=state.regions.find(value.address.region);
+        if (found!=state.regions.end()) {
+            const auto& region=found->second;
+            if (region.native_thread_dpi_context && region.kind==RegionKind::External && region.requires_explicit_backing &&
+                region.alive!=Liveness::Dead && region.nullness==Nullness::NonNull && !region.parent && !region.backing &&
+                !region.occupant && !region.has_objects() && region.fields.empty() && !region.declared_bytes &&
+                !region.typed_prefix && !region.borrowed_value && !region.terminated_string && !region.native_opaque &&
+                !region.native_module_lease && !region.discarded_range && !region.foreign_consumed && !region.storage_ended &&
+                !region.initialized_all && region.cells.empty() && region.symbolic_cells.empty() && region.initialized_ranges.empty() &&
+                !region.object_type.class_type && !region.extent_symbol && !region.parameter) return;
+        }
+    }
+    fail(span,"native thread DPI change requires predefined per-monitor-v2 or actual observed nonnull previous context token");
+}
+
 bool Engine::exact_system_arrow_query(const Function& fn) const {
     auto name=identifiers.find(fn.name);
     if (const auto sep=name.rfind("::");sep!=std::string_view::npos) name.remove_prefix(sep+2);
@@ -3142,7 +3185,7 @@ bool Engine::summarize_readonly_retry_loop(const Function& fn,State& state,Frame
                 before.initialized_all!=after.initialized_all || before.native_exposed!=after.native_exposed || before.native_global_publication!=after.native_global_publication ||
                         before.native_global_publication_blocked!=after.native_global_publication_blocked || before.compact_array_blocked!=after.compact_array_blocked ||
                 before.all_ones_address!=after.all_ones_address || before.family!=after.family ||
-                before.native_synchronous!=after.native_synchronous || before.native_inheritable!=after.native_inheritable ||
+                before.native_synchronous!=after.native_synchronous || before.native_inheritable!=after.native_inheritable || before.native_thread_dpi_context!=after.native_thread_dpi_context ||
                 before.requires_explicit_backing!=after.requires_explicit_backing || before.cells.size()!=after.cells.size())
                 return false;
             for (const auto& [offset,cell]:before.cells) {
@@ -4509,7 +4552,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                         before.native_global_publication_blocked!=after.native_global_publication_blocked || before.compact_array_blocked!=after.compact_array_blocked || before.borrowed_value!=after.borrowed_value ||
                         before.foreign_consumed!=after.foreign_consumed || before.failure_storage!=after.failure_storage ||
                         before.failure_released!=after.failure_released || before.native_synchronous!=after.native_synchronous ||
-                        before.native_inheritable!=after.native_inheritable || before.possible_releases!=after.possible_releases ||
+                        before.native_inheritable!=after.native_inheritable || before.native_thread_dpi_context!=after.native_thread_dpi_context || before.possible_releases!=after.possible_releases ||
                         before.objects!=after.objects || before.object_regions!=after.object_regions ||
                         before.ended_objects!=after.ended_objects || before.scalar_lifetimes!=after.scalar_lifetimes ||
                         before.retired_typed_prefix!=after.retired_typed_prefix ||
@@ -4651,7 +4694,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                         before.declared_bytes!=after.declared_bytes || before.native_exposed!=after.native_exposed || before.native_global_publication!=after.native_global_publication ||
                         before.native_global_publication_blocked!=after.native_global_publication_blocked || before.compact_array_blocked!=after.compact_array_blocked ||
                         before.native_module_lease!=after.native_module_lease ||
-                        before.native_synchronous!=after.native_synchronous || before.native_inheritable!=after.native_inheritable ||
+                        before.native_synchronous!=after.native_synchronous || before.native_inheritable!=after.native_inheritable || before.native_thread_dpi_context!=after.native_thread_dpi_context ||
                         before.read_only!=after.read_only || before.readable!=after.readable ||
                         before.parameter_typed_lifetime!=after.parameter_typed_lifetime ||
                         before.borrowed_value!=after.borrowed_value || before.initialization_forgotten!=after.initialization_forgotten ||
@@ -4950,7 +4993,7 @@ std::optional<Engine::Json> Engine::preservation_region(const State& state, cons
         !region.symbolic_cells.empty() || !region.initialized_ranges.empty()) return {};
     Json result = Json::array({static_cast<int>(region.kind),static_cast<int>(region.nullness),
         region.all_ones_address.has_value()?(*region.all_ones_address?2:1):0,
-        region.native_synchronous,region.native_inheritable,
+        region.native_synchronous,region.native_inheritable,region.native_thread_dpi_context,
         region.owner_frame,region.storage_frame,region.backing,region.backing_offset,region.occupant,
         region.storage_ended,region.placement_object,region.parent,region.sum_generation,
         region.object_type.class_type ? region.object_type.class_type.index()+1 : 0,
@@ -6197,6 +6240,13 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     } else if (proof_operation==core::Intrinsic::AbstractAcquireScalarResource || proof_operation==core::Intrinsic::AbstractRequireScalarResource ||
                         proof_operation==core::Intrinsic::AbstractReleaseScalarResource || proof_operation==core::Intrinsic::AbstractAccessScalarResource) {
                         native_scalar_resource(state,frame,*callee,args,ins.span);
+                    } else if (proof_operation==core::Intrinsic::AbstractRequireThreadDpiContext) {
+                        if (!exact_thread_dpi_context(fn) || frame.abstract_observation || frame.abstract_thread_dpi_context_checked ||
+                            args.size()!=1 || frame.abstract_native_arguments.size()!=1 || !args[0].symbol ||
+                            args[0].symbol!=frame.abstract_native_arguments[0].symbol || args[0].type!=frame.abstract_native_arguments[0].type)
+                            fail(ins.span,"thread DPI context claim requires its exact original native provider input before observation");
+                        require_thread_dpi_context(state,args,ins.span);
+                        frame.abstract_thread_dpi_context_checked=true;
                     } else if (proof_operation==core::Intrinsic::AbstractRequireSystemArrowQuery) {
                         if (!exact_system_arrow_query(fn) || frame.abstract_observation || frame.abstract_system_arrow_query_checked ||
                             args.size()!=2 || frame.abstract_native_arguments.size()!=2 ||
@@ -6447,7 +6497,9 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     // subject to ordinary native interference tracking.
                     const bool system_arrow=frame.abstract_system_arrow_query_checked && exact_system_arrow_query(fn);
                     if (system_arrow) require_system_arrow_query(state,args,ins.span);
-                    if (!spawn_model && !frame.abstract_module_isolated && !nonretaining_strlen && !nonretaining_utf8 && !nonretaining_aligned_crt && !nonretaining_fill && !system_arrow) expose_native_arguments(state,args);
+                    const bool dpi_context=frame.abstract_thread_dpi_context_checked && exact_thread_dpi_context(fn);
+                    if (dpi_context) require_thread_dpi_context(state,args,ins.span);
+                    if (!spawn_model && !frame.abstract_module_isolated && !nonretaining_strlen && !nonretaining_utf8 && !nonretaining_aligned_crt && !nonretaining_fill && !system_arrow && !dpi_context) expose_native_arguments(state,args);
                     Value observed;
                     observed.type=fn.return_type;
                     observed.range=numeric_type_range(fn.return_type);
@@ -6457,6 +6509,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                         region.kind=RegionKind::External;
                         region.owner_frame=frame.id;
                         region.requires_explicit_backing=true;
+                        region.native_thread_dpi_context=dpi_context;
                         // Observing a native address is not proof of backing
                         // storage, and creates no constructed object.
                         state.regions.emplace(id,std::move(region));

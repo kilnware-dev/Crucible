@@ -115,6 +115,7 @@ struct Region {
     bool native_inheritable{}; // actual native handle capability, not a byte permission
     bool native_module_lease{}; // distinct loader reference-count lease, never host storage
     bool native_process_instance{}; // actual GetModuleHandleW(nullptr) observation only
+    bool native_thread_dpi_context{}; // actual SetThreadDpiAwarenessContext result only
     bool native_system_arrow{}; // actual LoadCursorW(null, IDC_ARROW) observation only
     std::optional<usize> parameter;
     std::string parameter_path; // semantic path within a root argument, not a byte offset
@@ -510,7 +511,7 @@ struct Frame {
     std::vector<std::pair<Value,Value>> abstract_element_reads,abstract_element_writes;
     bool abstract_utf8_conversion_checked{},abstract_utf8_conversion_observed{};
     bool abstract_aligned_crt_checked{},abstract_aligned_crt_release{},abstract_aligned_crt_transition{};
-    bool abstract_system_arrow_query_checked{};
+    bool abstract_system_arrow_query_checked{},abstract_thread_dpi_context_checked{};
     bool abstract_nonretaining_fill_checked{},abstract_nonretaining_fill_observed{};
     std::optional<Value> abstract_nonretaining_fill_result;
     bool abstract_thread_transition{};

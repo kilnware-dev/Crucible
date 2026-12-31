@@ -308,6 +308,8 @@ private:
     std::vector<Outcome> imported_scalar_call(const Function&, const ScalarContract&, State, const std::vector<Value>&, SourceSpan);
     bool exact_nonretaining_strlen(const Function&) const;
     bool exact_system_arrow_query(const Function&) const;
+    bool exact_thread_dpi_context(const Function&) const;
+    void require_thread_dpi_context(const State&,const std::vector<Value>&,SourceSpan) const;
     void require_system_arrow_query(const State&,const std::vector<Value>&,SourceSpan) const;
     bool exact_nonretaining_memset(const Function&) const;
     bool exact_nonretaining_utf8_conversion(const Function&) const;

@@ -28,6 +28,7 @@ enum class Intrinsic {
     AbstractReadCString,
     AbstractRequireNonretainingCStringRead,
     AbstractRequireSystemArrowQuery,
+    AbstractRequireThreadDpiContext,
     AbstractRequireNonretainingFill,
     AbstractRequireNonretainingUtf8Conversion,
     AbstractRequireDefaultAlignedCrtAllocation,
@@ -120,6 +121,7 @@ inline constexpr Intrinsic find_intrinsic(std::string_view name) {
     if (name == "abstract_read_cstring") return Intrinsic::AbstractReadCString;
     if (name == "__abstract_require_nonretaining_cstring_read") return Intrinsic::AbstractRequireNonretainingCStringRead;
     if (name == "__abstract_require_system_arrow_query") return Intrinsic::AbstractRequireSystemArrowQuery;
+    if (name == "__abstract_require_thread_dpi_context") return Intrinsic::AbstractRequireThreadDpiContext;
     if (name == "__abstract_require_nonretaining_fill") return Intrinsic::AbstractRequireNonretainingFill;
     if (name == "__abstract_require_nonretaining_utf8_conversion") return Intrinsic::AbstractRequireNonretainingUtf8Conversion;
     if (name == "__abstract_require_default_aligned_crt_allocation") return Intrinsic::AbstractRequireDefaultAlignedCrtAllocation;
@@ -216,7 +218,7 @@ inline constexpr bool abstract_proof_intrinsic(Intrinsic operation) {
         operation == Intrinsic::AbstractRequireOutput ||
         operation == Intrinsic::AbstractObserveCString || operation == Intrinsic::AbstractReadCString ||
         operation == Intrinsic::AbstractRequireNonretainingCStringRead || operation == Intrinsic::AbstractRequireNonretainingUtf8Conversion ||
-        operation == Intrinsic::AbstractRequireNonretainingFill || operation == Intrinsic::AbstractRequireSystemArrowQuery ||
+        operation == Intrinsic::AbstractRequireNonretainingFill || operation == Intrinsic::AbstractRequireSystemArrowQuery || operation == Intrinsic::AbstractRequireThreadDpiContext ||
         operation == Intrinsic::AbstractRequireDefaultAlignedCrtAllocation || operation == Intrinsic::AbstractRequireDefaultAlignedCrtRelease ||
         operation == Intrinsic::AbstractObserveCStringLength || operation == Intrinsic::AbstractObserveBorrowedValue ||
         operation == Intrinsic::AbstractAcquireScalarResource || operation == Intrinsic::AbstractRequireScalarResource ||

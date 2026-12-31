@@ -486,6 +486,12 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
                         const auto pointer=parameters[0].type;
                         valid = pointer.pointer_depth==1 && !pointer.reference_access && pointer.mutable_pointee() && builtin_kind(pointer)==K::kw_void;
                     }
+                } else if (operation==I::AbstractRequireThreadDpiContext) {
+                    valid &= parameters.size()==1;
+                    if (valid) {
+                        const auto context=parameters[0].type;
+                        valid=context.pointer_depth==1 && !context.reference_access && !context.mutable_pointee();
+                    }
                 } else if (operation==I::AbstractRequireSystemArrowQuery) {
                     valid &= parameters.size()==2;
                     if (valid) {

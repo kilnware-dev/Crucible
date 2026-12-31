@@ -31,7 +31,12 @@ namespace win32 {
     // Cinnabar address. This operation changes only the calling thread's
     // native DPI context; preserve exactly the observed previous token
     // (or null on failure), with no backing or ownership guarantee.
+    extern "intrinsic" fn __abstract_require_thread_dpi_context(desktop_dpi_context context);
     export extern "system" abstract fn SetThreadDpiAwarenessContext(desktop_dpi_context context) -> desktop_dpi_context {
+        // Predefined per-monitor-v2 or a previous observed opaque context.
+        // This thread-local native state change neither touches Cinnabar
+        // storage nor dispatches/retains a Cinnabar callback.
+        __abstract_require_thread_dpi_context(context);
         return SetThreadDpiAwarenessContext(context);
     }
     // These queries inspect the window manager's state, not caller storage.
