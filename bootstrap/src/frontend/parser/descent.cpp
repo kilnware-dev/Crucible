@@ -689,7 +689,12 @@ class descent {
         std::vector<ID> parts{take(K::kw_extern)};
         bool foreign = peek() == K::string_literal;
         if (foreign) parts.push_back(take(K::string_literal));
-        if (peek() == K::kw_dynamic) return dynamic_function(parts);
+        const bool abstract_contract = peek() == K::kw_abstract;
+        if (abstract_contract) {
+            if (!foreign) fail({}, "abstract foreign contract requires explicit linkage");
+            parts.push_back(take(K::kw_abstract));
+        }
+        if (!abstract_contract && peek() == K::kw_dynamic) return dynamic_function(parts);
         parts.push_back(take(K::kw_fn));
         parts.push_back(take(K::identifier));
         parts.push_back(take(K::punc_lparen));
@@ -703,7 +708,7 @@ class descent {
             returned.push_back(result_tail());
         }
         parts.push_back(make(foreign ? L::foreign_return_type : L::return_type, returned));
-        parts.push_back(peek() == K::punc_lbrace?block():take(K::punc_semicolon));
+        parts.push_back(abstract_contract ? block() : peek() == K::punc_lbrace ? block() : take(K::punc_semicolon));
         return make(L::foreign_function, parts);
     }
     ID qualified_constant() {
@@ -1269,7 +1274,7 @@ class descent {
         return make(L::declaration_block, {take(K::punc_lbrace), declarations(), take(K::punc_rbrace)});
     }
     ID external_declaration() {
-        if (ahead() != K::string_literal || is(ahead(2), {K::kw_fn, K::kw_dynamic}))
+        if (ahead() != K::string_literal || is(ahead(2), {K::kw_fn, K::kw_dynamic, K::kw_abstract}))
             return foreign_function();
         auto keyword = take(K::kw_extern);
         auto abi = take(K::string_literal);
@@ -1386,6 +1391,16 @@ class descent {
                     module.push_back(declarations());
                     module.push_back(take(K::punc_rbrace));
                     item.push_back(make(L::module_declaration, module));
+                    break;
+                }
+                case K::kw_abstract: {
+                    auto qualifier = take(K::kw_abstract);
+                    if (peek() == K::kw_class) {
+                        item.push_back(make(L::abstract_class, {qualifier, class_declaration(templ)}));
+                    } else if (peek() == K::kw_memory) {
+                        item.push_back(make(L::abstract_global, {qualifier, take(K::kw_memory),
+                            take(K::identifier), take(K::punc_semicolon)}));
+                    } else fail({K::kw_class, K::kw_memory}, "expected abstract class or memory space");
                     break;
                 }
                 case K::kw_union: case K::kw_class: item.push_back(class_declaration(templ)); break;

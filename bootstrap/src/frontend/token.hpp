@@ -173,6 +173,8 @@ namespace frontend {
             kw_call,
             kw_error,
             kw_exec,                     // "exec"
+            kw_abstract,                 // "abstract"
+            kw_memory,                   // "#memory"
         };
 
         using Symbol = IdentifierTable::Symbol;

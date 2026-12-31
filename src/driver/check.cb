@@ -82,6 +82,7 @@ fn unsupported_message(frontend::unsupported_semantics_kind value) -> std::strin
     if (value == frontend::unsupported_semantics_kind::meta_fractional) { return "fractional meta computation"; }
     if (value == frontend::unsupported_semantics_kind::ambiguous_binding) { return "this binding collision"; }
     if (value == frontend::unsupported_semantics_kind::assignment_value) { return "assignment as a value"; }
+    if (value == frontend::unsupported_semantics_kind::abstract_contract) { return "abstract contract requires verifier-only lowering"; }
     if (value == frontend::unsupported_semantics_kind::nesting_limit) { return "semantic nesting beyond the checker limit"; }
     return "unrecognized semantics";
 }

@@ -23,6 +23,9 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
 
     const frontend::ast::decl::Function::ID declaration_id{static_cast<u32>(queued.key.declaration.index.index() + 1)};
     const frontend::ast::decl::Function& declaration = function(declaration_id);
+    if (declaration.abstract_contract)
+        return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, declaration.span,
+            "abstract foreign contract requires verifier-only lowering"});
     if (declaration.execution_phase == frontend::Token::Kind::kw_meta)
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, declaration.span, "meta function has no runtime callable instance"});
     if (declaration.deleted) return std::unexpected(core::Error{core::ErrorCode::SemanticError, declaration.span, "selected function is deleted"});

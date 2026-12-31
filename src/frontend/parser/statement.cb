@@ -105,10 +105,13 @@ namespace frontend {
             syntax_node_id value = @state.leaf(syntax_kind::empty_statement) ?? syntax_node_id;
             return $value;
         }
-        if (current == token_kind::kw_return || current == token_kind::kw_discard) {
+        if (current == token_kind::kw_return || current == token_kind::kw_discard
+            || (state.abstract_context && current == token_kind::kw_raise)) {
             syntax_kind kind = syntax_kind::return_statement;
             if (current == token_kind::kw_discard) {
                 kind = syntax_kind::discard_statement;
+            } else if (current == token_kind::kw_raise) {
+                kind = syntax_kind::raise_statement;
             }
             syntax_node_id id = @state.start(kind, state.cursor, state.cursor + 1, false) ?? syntax_node_id;
             @state.advance();
@@ -120,7 +123,7 @@ namespace frontend {
             @state.complete(id);
             return $id;
         }
-        if (state.builtin_declaration()) {
+        if (state.builtin_declaration() || (state.abstract_context && state.named_declaration())) {
             return parse_variable(@state, depth + 1);
         }
         if (state.named_declaration() || omitted_declaration(current) || current == token_kind::kw_auto

@@ -38,6 +38,12 @@ with tempfile.TemporaryDirectory() as directory:
     write("type_mismatch.cb", mismatch)
     run("--check", "ordinary.cb")
     run("--check", "--", "ordinary.cb")
+    abstract_source = (fixtures / "abstract_contract.cb").read_bytes()
+    write("abstract_contract.cb", abstract_source)
+    expected_abstract = diagnostic("abstract_contract.cb", abstract_source, 0, len(b"abstract #memory memory;"),
+                                   "unsupported semantics", b"outside native checker subset: abstract contract requires verifier-only lowering")
+    run("--check", "abstract_contract.cb", expected=3, stderr=expected_abstract)
+    run("--emit-llvm", "abstract_contract.cb", expected=3, stderr=expected_abstract)
     write("namespaces.cb", (fixtures / "namespaces.cb").read_bytes())
     run("--check", "namespaces.cb")
     write("overloads.cb", (fixtures / "overloads.cb").read_bytes())

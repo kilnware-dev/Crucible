@@ -12,6 +12,8 @@ namespace frontend {
 
     const std::unordered_map<std::string_view, Token::Kind> keyword_lookup = {
         {"abandon", Token::Kind::kw_abandon},
+        {"abstract", Token::Kind::kw_abstract},
+        {"#memory", Token::Kind::kw_memory},
         {"alignas", Token::Kind::kw_alignas},
         {"#countof", Token::Kind::kw_countof},
         {"#alignof", Token::Kind::kw_alignof},
@@ -294,6 +296,7 @@ namespace frontend {
             token = lex_identifier_or_keyword();
             if (token.kind != Token::Kind::kw_sizeof && token.kind != Token::Kind::kw_alignof && token.kind != Token::Kind::kw_countof &&
                 token.kind != Token::Kind::kw_ignore && token.kind != Token::Kind::kw_identifier &&
+                token.kind != Token::Kind::kw_memory &&
                 !(token.kind >= Token::Kind::kw_length && token.kind <= Token::Kind::kw_error))
                 token = Token::make_illegal(interner.intern(source.substr(start, position - start)));
         } else if (can_start_identifier(current)) {
