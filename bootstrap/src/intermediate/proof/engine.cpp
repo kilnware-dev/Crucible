@@ -5295,71 +5295,6 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
     // only licenses continued ordinary execution of a finite natural
     // loop under the unchanged global step/path/cancellation budgets.
     // Cache only immutable control-flow shape for this exact Function.
-    std::map<usize,std::optional<std::vector<usize>>> exact_loop_bodies;
-    const auto exact_loop_body=[&](usize header)->const std::vector<usize>* {
-        auto [memo,inserted]=exact_loop_bodies.try_emplace(header);
-        if (!inserted) return memo->second?&*memo->second:nullptr;
-        const auto& head=fn.blocks.at(header);
-        if (head.terminator.kind!=Term::Kind::ConditionalBranch || head.instructions.empty()) return nullptr;
-        const auto& cmp=head.instructions.back();
-        if (cmp.kind!=I::Kind::Binary || cmp.operation!=K::punc_lchevron ||
-            cmp.result!=head.terminator.condition || cmp.arguments.size()!=2 ||
-            cmp.operand_type.pointer_depth || cmp.operand_type.reference_access ||
-            !integer_width(builtin(cmp.operand_type),program.target_layout.pointer_size) ||
-            signed_integer_kind(builtin(cmp.operand_type))) return nullptr;
-        const auto count=fn.blocks.size();
-        const auto valid=[&](auto id){return id && id.index()<count;};
-        if (!valid(head.terminator.target) || !valid(head.terminator.alternate_target)) return nullptr;
-        const auto first=head.terminator.target.index(),outside=head.terminator.alternate_target.index();
-        if (first==header || outside==header || first==outside) return nullptr;
-        std::vector<std::vector<usize>> forward(count),reverse(count);
-        for (usize index=0;index<count;++index) {
-            const auto& term=fn.blocks[index].terminator;
-            const auto link=[&](auto target) {
-                if (!valid(target)) return false;
-                forward[index].push_back(target.index());reverse[target.index()].push_back(index);
-                return true;
-            };
-            if ((term.kind==Term::Kind::Branch || term.kind==Term::Kind::ConditionalBranch) && !link(term.target))
-                return nullptr;
-            if (term.kind==Term::Kind::ConditionalBranch && !link(term.alternate_target)) return nullptr;
-        }
-        // Select only the true successor's region that can reach the
-        // actual header again. An enclosing/reentering loop or outside
-        // entry is not admitted for visit accounting.
-        std::set<usize> returns{header};std::vector<usize> work{header};
-        while (!work.empty()) {
-            const auto next=work.back();work.pop_back();
-            for (auto pred:reverse[next]) if (returns.insert(pred).second) work.push_back(pred);
-        }
-        if (!returns.contains(first) || returns.contains(outside)) return nullptr;
-        std::set<usize> members{first};work.push_back(first);
-        while (!work.empty()) {
-            const auto next=work.back();work.pop_back();
-            for (auto successor:forward[next]) if (successor!=header && returns.contains(successor) &&
-                members.insert(successor).second) work.push_back(successor);
-        }
-        // Removing the header must cut every cycle. In particular no
-        // nested subloop's visit counter can be reset by this fallback.
-        std::map<usize,usize> indegree;
-        for (auto node:members) {
-            usize degree=0;
-            for (auto pred:reverse[node]) {
-                if (pred==header) continue;
-                if (!members.contains(pred)) return nullptr;
-                ++degree;
-            }
-            indegree.emplace(node,degree);if (!degree) work.push_back(node);
-        }
-        usize acyclic=0;
-        while (!work.empty()) {
-            const auto node=work.back();work.pop_back();++acyclic;
-            for (auto successor:forward[node]) if (members.contains(successor) &&
-                !--indegree.at(successor)) work.push_back(successor);
-        }
-        if (acyclic!=members.size()) return nullptr;
-        memo->second=std::vector<usize>(members.begin(),members.end());return &*memo->second;
-    };
     // Visit limits apply to an activation, not to the total number of
     // times a closed inner loop is called by its enclosing loop.  Only a
     // single-entry, single-exit loop with acyclic body can retire its
@@ -5411,6 +5346,89 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
         }
         if (acyclic!=members.size()) return nullptr;
         memo->second=std::vector<usize>(members.begin(),members.end());return &*memo->second;
+    };
+    std::map<usize,std::optional<std::vector<usize>>> exact_loop_bodies;
+    const auto exact_loop_body=[&](usize header)->const std::vector<usize>* {
+        auto [memo,inserted]=exact_loop_bodies.try_emplace(header);
+        if (!inserted) return memo->second?&*memo->second:nullptr;
+        const auto& head=fn.blocks.at(header);
+        if (head.terminator.kind!=Term::Kind::ConditionalBranch || head.instructions.empty()) return nullptr;
+        const auto& cmp=head.instructions.back();
+        if (cmp.kind!=I::Kind::Binary || cmp.operation!=K::punc_lchevron ||
+            cmp.result!=head.terminator.condition || cmp.arguments.size()!=2 ||
+            cmp.operand_type.pointer_depth || cmp.operand_type.reference_access ||
+            !integer_width(builtin(cmp.operand_type),program.target_layout.pointer_size) ||
+            signed_integer_kind(builtin(cmp.operand_type))) return nullptr;
+        const auto count=fn.blocks.size();
+        const auto valid=[&](auto id){return id && id.index()<count;};
+        if (!valid(head.terminator.target) || !valid(head.terminator.alternate_target)) return nullptr;
+        const auto first=head.terminator.target.index(),outside=head.terminator.alternate_target.index();
+        if (first==header || outside==header || first==outside) return nullptr;
+        std::vector<std::vector<usize>> forward(count),reverse(count);
+        for (usize index=0;index<count;++index) {
+            const auto& term=fn.blocks[index].terminator;
+            const auto link=[&](auto target) {
+                if (!valid(target)) return false;
+                forward[index].push_back(target.index());reverse[target.index()].push_back(index);
+                return true;
+            };
+            if ((term.kind==Term::Kind::Branch || term.kind==Term::Kind::ConditionalBranch) && !link(term.target))
+                return nullptr;
+            if (term.kind==Term::Kind::ConditionalBranch && !link(term.alternate_target)) return nullptr;
+        }
+        // Select only the true successor's region that can reach the
+        // actual header again. An enclosing/reentering loop or outside
+        // entry is not admitted for visit accounting.
+        std::set<usize> returns{header};std::vector<usize> work{header};
+        while (!work.empty()) {
+            const auto next=work.back();work.pop_back();
+            for (auto pred:reverse[next]) if (returns.insert(pred).second) work.push_back(pred);
+        }
+        if (!returns.contains(first) || returns.contains(outside)) return nullptr;
+        std::set<usize> members{first};work.push_back(first);
+        while (!work.empty()) {
+            const auto next=work.back();work.pop_back();
+            for (auto successor:forward[next]) if (successor!=header && returns.contains(successor) &&
+                members.insert(successor).second) work.push_back(successor);
+        }
+        // Every recurrent node must have only an outer-header or body
+        // predecessor. A side-entry could otherwise evade its visit cap.
+        for (auto node:members) for (auto pred:reverse[node])
+            if (pred!=header && !members.contains(pred)) return nullptr;
+        // Contract only independently verified closed, acyclic-body inner
+        // loops, retaining each inner header as a DAG node. The exact
+        // outer rank does not license resetting any inner counter. Each
+        // inner proof still executes normally and retires its own counts
+        // only after its actual exact false guard. Unsupported cyclic or
+        // overlapping regions are rejected by the remaining DAG check.
+        std::set<usize> inner_headers,inner_members;
+        for (auto node:members) {
+            const auto* nested=closed_loop_body(node);
+            if (!nested || !std::all_of(nested->begin(),nested->end(),[&](usize member){return members.contains(member);})) continue;
+            if (inner_headers.contains(node) || inner_members.contains(node)) return nullptr;
+            for (auto member:*nested)
+                if (inner_headers.contains(member) || !inner_members.insert(member).second) return nullptr;
+            inner_headers.insert(node);
+        }
+        std::set<usize> spine;
+        for (auto node:members) if (!inner_members.contains(node)) spine.insert(node);
+        std::map<usize,usize> indegree;
+        for (auto node:spine) {
+            usize degree=0;
+            for (auto pred:reverse[node]) if (spine.contains(pred)) ++degree;
+            indegree.emplace(node,degree);if (!degree) work.push_back(node);
+        }
+        usize acyclic=0;
+        while (!work.empty()) {
+            const auto node=work.back();work.pop_back();++acyclic;
+            for (auto successor:forward[node]) if (spine.contains(successor) && !--indegree.at(successor)) work.push_back(successor);
+        }
+        if (acyclic!=spine.size()) return nullptr;
+        // Leave every nested cyclic member/header untouched, even when
+        // this exact outer backedge proves another finite iteration.
+        std::vector<usize> resettable;
+        for (auto node:spine) if (!inner_headers.contains(node)) resettable.push_back(node);
+        memo->second=std::move(resettable);return &*memo->second;
     };
     const auto exact_rank_context=[&](const State& path) {
         return !path.infer_requirements && !fn.abstract_contract && !receiver_trace && !retry_trace &&

@@ -41,3 +41,21 @@ source = "nested_no_exit.cb"
 basis = "implementation"
 state-proofs = true
 reject = { code = "CAT1010", message = "loop did not converge" }
+
+[nested_outer_exact_rank]
+source = "nested_outer_exact_rank.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[nested_outer_late_invalid]
+source = "nested_outer_late_invalid.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "null", line = 5 }
+
+[nested_outer_late_no_exit]
+source = "nested_outer_late_no_exit.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", message = "loop did not converge", line = 4 }
