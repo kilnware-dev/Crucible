@@ -75,8 +75,9 @@ with tempfile.TemporaryDirectory(prefix="crucible-pointer-interface-") as name:
 
 # Retained source semantics changed at schema 8. Build actual native bytes,
 # then consume only the external CBI/archive (no producer source target).
-# Renaming just the valid descriptor's header to schema 7 must fail before
-# parsing retained source, even though its paired archive still matches.
+# Restore the former schema's outer-mut spelling (same byte length) and
+# header. It must fail before retained source parsing, even though the
+# native archive remains the one for that spelling under the old rule.
 with tempfile.TemporaryDirectory(prefix="crucible-component-cbi-") as name:
     import json
     root = pathlib.Path(name)
@@ -106,7 +107,8 @@ with tempfile.TemporaryDirectory(prefix="crucible-component-cbi-") as name:
     fresh = run_process(args, cwd=consumer, capture_output=True, timeout=30)
     assert fresh.returncode == 0, fresh
     assert (consumer / ".build/debug" / ("app.exe" if os.name == "nt" else "app")).is_file()
-    descriptor.write_bytes(current.replace(b"CINNABAR-CBI-8\n", b"CINNABAR-CBI-7\n", 1))
+    obsolete_descriptor = current.replace(b"i32 mut**", b"mut i32**")
+    descriptor.write_bytes(obsolete_descriptor.replace(b"CINNABAR-CBI-8\n", b"CINNABAR-CBI-7\n", 1))
     obsolete = run_process([str(exe), "--batch", "check", str(consumer / "cinnabar.yaml"), "app"],
                            cwd=consumer, capture_output=True, timeout=30)
     assert obsolete.returncode != 0 and b"incompatible Cinnabar interface schema; rebuild the library" in (
