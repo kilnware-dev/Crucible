@@ -2771,7 +2771,8 @@ bool Engine::summarize_readonly_retry_loop(const Function& fn,State& state,Frame
 // An early exit is kept as a separate outcome, not merged into the backedge.
 // Ordinary native code is untouched. Only an explicit proof-only nonalertable
 // sleep claim can admit its checked single native observation into induction.
-bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,Function::BasicBlock::ID& block_id,std::vector<LoopExit>& side_exits,bool early,bool recursive_arithmetic) {
+bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,Function::BasicBlock::ID& block_id,std::vector<LoopExit>& side_exits,bool early,bool recursive_arithmetic,bool allow_uniform_fill,bool* attempted_fill) {
+    if (attempted_fill) *attempted_fill=false;
     if (!state.abstract_fields.empty() || !state.abstract_distinct.empty()) return false;
     using Block=Function::BasicBlock::ID;
     if (state.has_children() || state.child_first_id || !state.mutexes.empty()) return false;
@@ -2941,6 +2942,73 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
         return a.region;
     };
 
+    // A concrete resource can be reached through an actual non-overlapping
+    // semantic field chain, without being owned by the current call frame.
+    // This is a candidate designation, not an ownership transfer: retain
+    // the existing resource owner and the exact field carrying its base.
+    std::map<Id,Id> field_prefix_owners;
+    const auto field_owner=[&](Id target,Type element)->std::optional<Id> {
+        const auto& resource=state.regions.at(target);
+        std::optional<Id> result;
+        for (const auto& [id,slot]:state.regions) {
+            if (slot.alive!=Liveness::Live || !slot.parent || !slot.object_type.pointer_depth ||
+                slot.cells.size()!=1 || !slot.cells.contains(0)) continue;
+            const auto& pointer=slot.cells.at(0).value;
+            if (pointer.address.kind!=AddressKind::Region || pointer.address.region!=target ||
+                pointer.address.sum_member || pointer.address.offset_symbol ||
+                !pointer.address.offset.exact() || pointer.address.offset.low!=0) continue;
+            auto pointee=slot.object_type;pointee.remove_pointers();pointee.reference_access=0;
+            if (!same_object_type(pointee,element) || slot.object_type.pointer_depth!=1 ||
+                slot.read_only || slot.native_exposed || slot.storage_ended || slot.discarded_range ||
+                slot.backing || slot.placement_object || slot.occupant || slot.has_objects() ||
+                !slot.symbolic_cells.empty() || !slot.initialized_ranges.empty() || !slot.possible_releases.empty())
+                return {};
+            std::set<Id> visited{id};
+            auto child=id;
+            for (;;) {
+                const auto& member=state.regions.at(child);
+                if (!member.parent) break;
+                const auto parent=member.parent;
+                if (!visited.insert(parent).second || visited.size()>64 || !state.regions.contains(parent)) return {};
+                const auto& owner=state.regions.at(parent);
+                const auto* cls=program.find(owner.object_type.class_type);
+                if (!record(owner.object_type) || !cls || owner.alive!=Liveness::Live ||
+                    owner.nullness!=Nullness::NonNull || owner.storage_ended || owner.discarded_range ||
+                    owner.kind!=member.kind || owner.owner_frame!=member.owner_frame ||
+                    owner.backing || owner.placement_object || owner.occupant || owner.native_exposed ||
+                    owner.has_objects() || owner.declared_bytes || !owner.cells.empty() ||
+                    !owner.symbolic_cells.empty() || !owner.initialized_ranges.empty() ||
+                    !owner.object_regions.empty() || !owner.possible_releases.empty())
+                    return {};
+                usize slots=0;
+                for (const auto& [index,field]:owner.fields) if (field==child) {
+                    if (index>=cls->fields.size() || !same_object_type(cls->fields[index].type,member.object_type))
+                        return {};
+                    ++slots;
+                }
+                if (slots!=1) return {};
+                child=parent;
+            }
+            const auto& root=state.regions.at(child);
+            const bool global=root.kind==RegionKind::Global && state.running_program &&
+                !state.independent_library_globals &&
+                std::any_of(state.global_slots.begin(),state.global_slots.end(),[&](const auto& entry){return entry.second==child;});
+            if (root.kind!=RegionKind::Stack && !global) return {};
+            if (resource.owner_frame!=frame.id && resource.owner_frame!=root.owner_frame) return {};
+            if (result) return {}; // no ambiguous second semantic owner field
+            result=id;
+        }
+        // Incoming/foreign storage with an unresolved physical alias must
+        // not retain conflicting representation facts across our write.
+        for (const auto& [id,other]:state.regions)
+            if (id!=target && other.alive!=Liveness::Dead &&
+                (other.kind==RegionKind::Parameter || other.kind==RegionKind::External) &&
+                (!other.cells.empty() || !other.symbolic_cells.empty() || other.has_objects() ||
+                    other.initialized_all || !other.initialized_ranges.empty()) &&
+                !state.disjoint.contains(pair(id,target))) return {};
+        return result;
+    };
+
     // Counted stores into an already initialized scalar scratch allocation
     // need not preserve element values. They must preserve the allocation,
     // every live typed lifetime and the full initialized prefix. Accept only
@@ -2955,7 +3023,16 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
         const auto& offset=*definition->second;
         if (offset.kind!=I::Kind::PointerOffset || offset.arguments.size()!=2 ||
             !same_object_type(offset.operand_type,type)) return {};
-        const auto base=stable_address(stable_address,offset.arguments.front(),0);
+        auto base=stable_address(stable_address,offset.arguments.front(),0);
+        const bool candidate_only=!base;
+        if (!base) {
+            // Previous concrete iteration identifies a candidate resource.
+            // The widened iteration reevaluates the actual pointer-producing
+            // field/read-only accessor and independently checks its target.
+            const auto found=frame.values.find(offset.arguments.front().index());
+            if (found==frame.values.end()) return {};
+            base=found->second;
+        }
         if (!base || base->address.kind!=AddressKind::Region || base->address.offset_symbol ||
             base->address.sum_member || !base->address.offset.exact() || base->address.offset.low!=0)
             return {};
@@ -2963,13 +3040,13 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
         const auto at=state.regions.find(id);
         if (at==state.regions.end()) return {};
         const auto& region=at->second;
-        if (region.kind!=RegionKind::Resource || !frame.id || region.owner_frame!=frame.id || region.parameter ||
+        if (region.kind!=RegionKind::Resource || !frame.id || region.parameter ||
             region.family.empty() || region.alive!=Liveness::Live || region.nullness!=Nullness::NonNull ||
             region.read_only || !region.readable || region.native_exposed || region.storage_ended ||
             region.borrowed_value || region.foreign_consumed || region.initialization_forgotten ||
             region.parent || region.backing || region.placement_object || region.occupant ||
             region.declared_bytes || region.discarded_range || region.retired_typed_prefix ||
-            region.class_tail || region.native_opaque || !region.typed_prefix ||
+            region.class_tail || region.native_opaque || region.native_module_lease || !region.typed_prefix ||
             !region.objects.empty() || !region.object_regions.empty() || !region.fields.empty() ||
             !region.ended_objects.empty() || !region.scalar_lifetimes.empty() || !region.retired_prefixes.empty() ||
             !region.possible_releases.empty() || state.pending_relinquish.contains(id))
@@ -2979,6 +3056,11 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
             !affine_equal(state,prefix.initialized,prefix.count)) return {};
         for (const auto& [other_id,other]:state.regions)
             if (other_id!=id && (other.parent==id || other.backing==id)) return {};
+        if (candidate_only || region.owner_frame!=frame.id) {
+            const auto owner=field_owner(id,type);
+            if (!owner) return {};
+            field_prefix_owners.emplace(id,*owner);
+        }
         return id;
     };
     std::map<const I*,Id> prefix_stores;
@@ -3207,6 +3289,56 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
         }) || std::any_of(body->begin(),body->end(),[&](Block block){
             return fn.blocks.at(block.index()).terminator.kind!=Term::Kind::Branch;
         }))) return false;
+    struct UniformFill {
+        Id resource{}, rank{};
+        Type type;
+        i64 count{}, stride{};
+        IntegerBits bits{};
+    };
+    std::optional<UniformFill> fill;
+    // This extra precise projection is confined to the new field-owned
+    // slice. Existing frame-local scratch inductions retain their exact
+    // previous behavior and bounds.
+    if (allow_uniform_fill && !field_prefix_owners.empty() &&
+        prefix_writes.size()==1 && prefix_stores.size()==1 && carried.size()==1) {
+        const auto target=*prefix_writes.begin(),rank=carried.begin()->first;
+        const auto& region=state.regions.at(target);
+        const auto& counter=state.regions.at(rank).cells.at(0).value;
+        const auto& type=region.typed_prefix->type;
+        const auto count=affine_normalize(state,region.typed_prefix->count);
+        const auto index=state.interval(counter);
+        const auto stride=size(type);
+        // Keep exact values only when the representation can be bounded.
+        // This is not a loop exploration bound: one inductive step will
+        // prove all remaining elements, irrespective of concrete count.
+        if (count.terms.empty() && count.constant>0 && count.constant<=4096 &&
+            index.exact() && index.low>0 && index.low<=count.constant && stride && *stride>0 &&
+            carried.begin()->second.stores.size()==1) {
+            std::optional<llvm::APInt> constant;
+            bool base=true;
+            for (i64 j=0;j<index.low;++j) {
+                const auto location=affine_product(j,*stride);
+                const auto found=location?region.cells.find(*location):region.cells.end();
+                if (found==region.cells.end() || !same_object_type(found->second.type,type)) {base=false;break;}
+                const auto bits=exact_integer(found->second.value,state.interval(found->second.value),builtin(type),pointer_size);
+                if (!bits || (constant && *constant!=*bits)) {base=false;break;}
+                constant=*bits;
+            }
+            if (base && constant) {
+                UniformFill candidate;candidate.resource=target;candidate.rank=rank;candidate.type=type;
+                candidate.count=count.constant;candidate.stride=*stride;
+                for (unsigned word=0;word<constant->getNumWords();++word)
+                    candidate.bits[word]=constant->getRawData()[word];
+                const auto domain=integer_domain(builtin(counter.type),integer_width(builtin(counter.type),pointer_size));
+                const MathRange invariant{math_integer(0),math_integer(count.constant)};
+                if (within_math(invariant,domain)) {
+                    carried.begin()->second.invariant=invariant;
+                    fill=candidate;
+                    if (attempted_fill) *attempted_fill=true;
+                }
+            }
+        }
+    }
     if (recursive_arithmetic) {
         // A recursive invocation with a symbolic caller-owned integer can
         // otherwise multiply one outcome per arithmetic loop iteration at
@@ -3362,6 +3494,15 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                     const auto value=lookup(values,ins.arguments.at(1));
                     if (!same_object_type(value.type,ins.type) || value.address.kind!=AddressKind::Unknown ||
                         value.function || value.payload || value.array_elements || value.record_elements) return false;
+                    if (fill) {
+                        const auto rank=affine_value(current,entry_values.at(fill->rank));
+                        const auto actual=typed_prefix_index(current,address,*width);
+                        const auto bits=exact_integer(value,current.interval(value),builtin(value.type),pointer_size);
+                        const auto expected=llvm::APInt(integer_width(builtin(fill->type),pointer_size),
+                            llvm::ArrayRef<u64>(fill->bits.data(),(integer_width(builtin(fill->type),pointer_size)+63)/64));
+                        if (at->second!=fill->resource || !rank || !actual ||
+                            !affine_equal(current,*rank,*actual) || !bits || *bits!=expected) return false;
+                    }
                     // Ordinary checked store evaluates alignment, bounds,
                     // retained-native storage and the exact lifetime
                     // generation. No memory transfer rule is bypassed.
@@ -3438,6 +3579,8 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                     const auto& after=found->second;
                     if ((before.alive==Liveness::Live && after.alive!=Liveness::Live) ||
                         before.owner_frame!=after.owner_frame || before.storage_frame!=after.storage_frame ||
+                        (!field_prefix_owners.empty() && (before.fields!=after.fields ||
+                            before.object_type!=after.object_type || before.native_module_lease!=after.native_module_lease)) ||
                         before.backing!=after.backing || before.parent!=after.parent || before.occupant!=after.occupant ||
                         before.placement_object!=after.placement_object || before.storage_ended!=after.storage_ended ||
                         before.declared_bytes!=after.declared_bytes || before.discarded_range!=after.discarded_range ||
@@ -3475,6 +3618,49 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                         !(region.kind==RegionKind::Parameter && region.quantified_read_origin &&
                           !region.owner_frame && !region.has_objects())) return false;
             }
+            for (const auto& [target,slot]:field_prefix_owners) {
+                const auto& before=state.regions.at(slot);
+                const auto& after=induction.regions.at(slot);
+                if (after.alive!=Liveness::Live || !after.cells.contains(0) ||
+                    after.object_type!=before.object_type || after.fields!=before.fields) return false;
+                const auto a=preservation_value(state,before.cells.at(0).value);
+                const auto b=preservation_value(induction,after.cells.at(0).value);
+                if (!a || !b || *a!=*b) return false;
+                for (auto ancestor=slot;ancestor;ancestor=state.regions.at(ancestor).parent) {
+                    const auto& original=state.regions.at(ancestor);
+                    const auto& preserved=induction.regions.at(ancestor);
+                    if (preserved.alive!=Liveness::Live || original.object_type!=preserved.object_type ||
+                        original.fields!=preserved.fields || original.read_only!=preserved.read_only ||
+                        original.nullness!=preserved.nullness || original.native_exposed!=preserved.native_exposed ||
+                        original.symbolic_cells.size()!=preserved.symbolic_cells.size() ||
+                        original.cells.size()!=preserved.cells.size()) return false;
+                }
+            }
+            if (fill) {
+                const auto& next=induction.regions.at(fill->rank).cells.at(0).value;
+                const auto prior=affine_value(induction,entry_values.at(fill->rank));
+                const auto after=affine_value(induction,next);
+                const auto successor=prior?affine_add(*prior,AffineBound{{},1}):std::optional<AffineBound>{};
+                const AffineBound count{{},fill->count};
+                if (!after || !successor || !affine_equal(induction,*after,*successor) ||
+                    !affine_order(induction,{},*after) || !affine_order(induction,*after,count)) return false;
+                // The normal exit is the actual false loop guard, not a
+                // fabricated termination. It must prove the whole prefix.
+                const auto exit_index=affine_value(exiting,entry_values.at(fill->rank));
+                if (!can_exit || !exit_index || !affine_equal(exiting,*exit_index,count)) return false;
+                auto& region=exiting.regions.at(fill->resource);
+                Value constant;constant.type=fill->type;constant.range=numeric_type_range(fill->type);
+                const auto kind=builtin(fill->type);
+                const auto width=integer_width(kind,pointer_size);
+                const llvm::APInt bits(width,llvm::ArrayRef<u64>(fill->bits.data(),(width+63)/64));
+                set_exact_integer(constant,bits,signed_integer_kind(kind));
+                constant=exiting.remember(std::move(constant));
+                for (i64 j=0;j<fill->count;++j) {
+                    const auto location=affine_product(j,fill->stride);
+                    if (!location) return false;
+                    region.cells.insert_or_assign(*location,Cell{fill->type,constant});
+                }
+            }
             bool widen=false;
             for (auto& [id,cell]:carried) {
                 const auto& r=induction.regions.at(id);
@@ -3483,6 +3669,10 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                 const auto width=integer_width(kind,pointer_size);
                 const auto next=mathematical_range(induction,r.cells.at(0).value,kind,pointer_size);
                 const auto domain=integer_domain(kind,width);
+                if (fill && id==fill->rank) {
+                    if (next.low.slt(cell.invariant.low) || next.high.sgt(cell.invariant.high)) return false;
+                    continue;
+                }
                 if (next.low.slt(cell.invariant.low)) {cell.invariant.low=domain.low;widen=true;}
                 if (next.high.sgt(cell.invariant.high)) {cell.invariant.high=domain.high;widen=true;}
             }
@@ -3492,7 +3682,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
             // changes strictly in the same direction on every backedge.
             // Check the actual arithmetic range, including unsigned wrap,
             // rather than treating a syntactic subtraction as progress.
-            bool progresses=false;
+            bool progresses=fill.has_value(); // its actual nonwrapping +1 step was proved above
             for (const auto& [id,cell]:carried) {
                 if (cell.stores.size()!=1) continue;
                 auto source=loop_defs.find(cell.stores.front()->arguments.at(1).index());
@@ -3529,9 +3719,11 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                     alternative.state.require(requirement.message,requirement.span);
                 alternative.state.effects.push_back("verified side exit of inductive loop");
             }
-            exiting.effects.push_back(prefix_writes.empty()?
-                "verified inductive loop with a strictly progressing finite integer bound and checked read-only memory access":
-                "verified finite integer loop with checked stores into initialized owned scalar scratch; element values conservatively forgotten");
+            exiting.effects.push_back(fill?
+                "verified constant scalar prefix by base, actual checked store, successor and normal-exit induction":
+                (prefix_writes.empty()?
+                    "verified inductive loop with a strictly progressing finite integer bound and checked read-only memory access":
+                    "verified finite integer loop with checked stores into initialized owned scalar scratch; element values conservatively forgotten"));
             exiting.quantified_read_ok &= induction.quantified_read_ok;
             // Discard speculative body facts; the continuing state is the
             // widened header filtered by its actual exit condition.
@@ -3941,7 +4133,9 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
             }
             if (early || recursive_arithmetic || visits>64) {
                 std::vector<LoopExit> loop_exits;
-                if (summarize_scalar_loop(fn,state,frame,block_id,loop_exits,early,recursive_arithmetic)) {
+                bool attempted_fill=false;
+                if (summarize_scalar_loop(fn,state,frame,block_id,loop_exits,early,recursive_arithmetic,true,&attempted_fill) ||
+                    (attempted_fill && summarize_scalar_loop(fn,state,frame,block_id,loop_exits,early,recursive_arithmetic,false))) {
                     for (auto at=loop_exits.rbegin();at!=loop_exits.rend();++at) {
                         ++paths;
                         pending.emplace_back(Resume{std::move(at->state),std::move(at->frame),at->block,0});
