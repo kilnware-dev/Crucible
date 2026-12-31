@@ -247,6 +247,8 @@ struct PreservationSnapshot {
 struct Frame {
     Id id{};
     std::vector<Value> arguments;
+    // The true native result is observed once per modeled path.
+    std::optional<Value> abstract_observation;
     std::map<usize, Value> values;
     std::map<usize, usize> visits;
     std::map<usize,std::shared_ptr<const PreservationSnapshot>> harness_snapshots;

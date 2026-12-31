@@ -84,9 +84,9 @@ namespace frontend {
         if (state.node(parent).kind == syntax_kind::namespace_declaration) { current = state.next(current); }
         while (current.valid()) {
             syntax_kind kind = state.node(current).kind;
-            if (kind == syntax_kind::abstract_function || kind == syntax_kind::abstract_class || kind == syntax_kind::abstract_global) {
+            if (kind == syntax_kind::abstract_class || kind == syntax_kind::abstract_global) {
                 return state.omit(unsupported_semantics_kind::abstract_contract, current);
-            } else if (kind == syntax_kind::function) {
+            } else if (kind == syntax_kind::function || kind == syntax_kind::abstract_function) {
                 check_signature(@state, current, scope) ?? void;
             } else if (kind == syntax_kind::source_registration || kind == syntax_kind::symbol_import) {
                 if (depth != 0 || !state.program->syntax().directive_target(current).valid()) {
@@ -122,6 +122,12 @@ namespace frontend {
         check_entry(state, root) ?? void;
         for (usize index = 0; index < state.program->function_count(); ++index) {
             check_function(@state, semantic_function_id(index + 1)) ?? void;
+        }
+        for (usize index = 0; index < state.program->function_count(); ++index) {
+            function_semantics& function = state.program->function_data()[index];
+            if (function.abstract_contract) {
+                return state.omit(unsupported_semantics_kind::abstract_contract, function.declaration);
+            }
         }
     }
 

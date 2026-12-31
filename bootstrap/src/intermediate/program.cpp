@@ -727,12 +727,26 @@ core::Result<Program> ast_lowerer::lower(std::stop_token stop, const RootFilter&
         return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, {}, "compilation cancelled"});
     };
     if (stop.stop_requested()) return cancelled();
-    // Do not allow an unimplemented contract to disappear through ordinary
-    // declaration coalescing, including in a proof-disabled build.
-    for (const auto& declaration : context.declarations.pool<frontend::ast::decl::Function>())
-        if (declaration.abstract_contract)
+    // A native model must not disappear through ordinary declaration
+    // coalescing or a proof-disabled compilation.
+    const auto& contract_declarations = context.declarations.pool<frontend::ast::decl::Function>();
+    std::unordered_map<u32, usize> abstract_name_counts;
+    for (const auto& declaration : contract_declarations)
+        if (declaration.abstract_contract) abstract_name_counts.emplace(declaration.name.index(), 0);
+    for (const auto& declaration : contract_declarations)
+        if (auto at = abstract_name_counts.find(declaration.name.index()); at != abstract_name_counts.end()) ++at->second;
+    for (const auto& declaration : contract_declarations) {
+        if (!declaration.abstract_contract) continue;
+        if (!program.state_proofs)
             return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, declaration.span,
-                "abstract foreign contract requires verifier-only lowering"});
+                "abstract foreign contract requires verifier-only lowering with proofs enabled"});
+        if (abstract_name_counts.at(declaration.name.index()) != 1)
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, declaration.span,
+                "abstract foreign contract must be the single declaration of its native callable"});
+        if (declaration.exported && !program.library_name.empty())
+            return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, declaration.span,
+                "exporting an abstract foreign contract requires a serialized verified model"});
+    }
     if (auto indexed = index_class_identities(); !indexed) return std::unexpected(indexed.error());
     // Check names even when no specialization is requested.
     const auto validate_type = [&](auto && self, frontend::ast::Type::ID id, SourceSpan span) -> core::Result<void> {

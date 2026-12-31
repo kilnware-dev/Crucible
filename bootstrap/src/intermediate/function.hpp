@@ -59,6 +59,8 @@ struct Function {
             ID target;
             ID alternate_target;
             SourceSpan span;
+            // Only abstract bodies may attach a diagnostic to unreachable.
+            std::optional<std::string> abstract_diagnostic;
         };
 
         ID id;
@@ -158,6 +160,7 @@ struct Function {
     bool has_return{};
     bool exported{};
     bool external{};
+    bool abstract_contract{}; // blocks are proof-only when external is true
     std::string function_abi;
     std::string native_symbol;
     bool native_extern{};

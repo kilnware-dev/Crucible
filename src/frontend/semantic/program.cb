@@ -98,6 +98,7 @@ namespace frontend {
         usize parameter_count;
         semantic_type result;
         bool exported;
+        bool abstract_contract;
         semantic_function_id next_overload;
         semantic_function_id next_name_scope;
 
@@ -109,10 +110,11 @@ namespace frontend {
             usize first_parameter,
             usize parameter_count,
             semantic_type result,
-            bool exported
+            bool exported,
+            bool abstract_contract
         ) : this.name_symbol = name_symbol, this.scope = scope, this.declaration = declaration,
             this.body = body, this.first_parameter = first_parameter,
-            this.parameter_count = parameter_count, this.result = result, this.exported = exported,
+            this.parameter_count = parameter_count, this.result = result, this.exported = exported, this.abstract_contract = abstract_contract,
             this.next_overload = semantic_function_id(), this.next_name_scope = semantic_function_id() {}
     }
 

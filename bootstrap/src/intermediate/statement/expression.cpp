@@ -8,6 +8,8 @@
 #include "frontend/ast/expr/reference.hpp"
 #include "frontend/ast/expr/call.hpp"
 #include "frontend/ast/expr/conversion.hpp"
+#include "frontend/ast/expr/string.hpp"
+#include "frontend/narrow_string.hpp"
 #include "frontend/ast/stmt/block.hpp"
 #include "frontend/ast/stmt/declaration.hpp"
 #include "frontend/ast/stmt/return.hpp"
@@ -143,6 +145,21 @@ core::Result<void> ast_lowerer::emit_return(FunctionBuild& build, Value::ID valu
 }
 
 core::Result<void> ast_lowerer::lower_raise(FunctionBuild& build, frontend::ast::Expression::ID expression, SourceSpan span) {
+    if (build.function.abstract_contract) {
+        if (expression.kind != context.expressions.kind<frontend::ast::expr::String>())
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
+                "abstract contract raise requires a diagnostic string literal"});
+        const auto& literal = context.expressions.get<frontend::ast::expr::String>(expression);
+        auto message = literal.decoded ? literal.decoded : frontend::decode_narrow_string(sources.identifier_table().find(literal.value));
+        if (!message)
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
+                "abstract contract diagnostic requires a narrow string"});
+        auto& term = build.function.blocks.at(build.current_block.index()).terminator;
+        term.kind = Function::BasicBlock::Terminator::Kind::Unreachable;
+        term.span = span;
+        term.abstract_diagnostic = std::move(*message);
+        return {};
+    }
     PayloadExpression full_expression(build);
     const auto saved = build.raise_operand;
     build.raise_operand = expression.span;

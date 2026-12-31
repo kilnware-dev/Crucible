@@ -530,7 +530,13 @@ void Engine::check_call_result(const Function& fn,Outcome& outcome,Id frame_id) 
 std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::vector<Value>& args,
     Id caller_frame, SourceSpan call_span) {
     budget(call_span);
-    if (fn.external) {
+    if (fn.abstract_contract) {
+        if (!fn.external || primitives.contains(fn.id.index()) || fn.blocks.empty())
+            fail(call_span,"abstract foreign contract has a conflicting or incomplete model");
+        if (state.active_child || state.child_first_id || state.independent_library_globals)
+            fail(call_span,"abstract foreign contract requires an exclusive calling context");
+    }
+    if (fn.external && !fn.abstract_contract) {
         // Independent mutable state is a sequential Cinnabar transition.
         // An arbitrary native call can re-enter a library or arrange an
         // unseen writer; only a verified scalar-only CBI operation is closed.
@@ -674,6 +680,8 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
     check_call_inputs(fn,state,args,call_span);
     const auto frame_id = frame.id;
     auto outcomes = execute(fn,std::move(state),std::move(frame),fn.blocks.front().id,0);
+    if (fn.abstract_contract && outcomes.empty())
+        fail(call_span,"abstract contract has no modeled native outcome");
     for (auto& outcome : outcomes) {
         check_call_result(fn,outcome,frame_id);
         leave_frame(outcome.state,frame_id,caller_frame,outcome.result,
@@ -2052,6 +2060,23 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 if (!callee) fail(ins.span,"call has no state transition graph");
                 std::vector<Value> args;
                 for (usize i=first;i<ins.arguments.size();++i) args.push_back(lookup(frame,ins.arguments[i]));
+                if (fn.abstract_contract) {
+                    if (target != fn.id || frame.abstract_observation || args.size() != frame.arguments.size())
+                        fail(ins.span,"abstract contract requires exactly one observation of its own native call");
+                    for (usize argument=0;argument<args.size();++argument)
+                        if (args[argument].type != frame.arguments[argument].type ||
+                            !compare(state,K::punc_equalequal,args[argument],frame.arguments[argument]).value_or(false))
+                            fail(ins.span,"abstract contract observes different arguments than the native call");
+                    Value observed;
+                    observed.type=fn.return_type;
+                    observed.range=numeric_type_range(fn.return_type);
+                    observed=state.remember(std::move(observed));
+                    frame.abstract_observation=observed;
+                    assign(frame,ins.result,std::move(observed));
+                    state.effects.push_back("observe native result in abstract contract");
+                    point(fn,state,frame,ins,true);
+                    continue;
+                }
                 // Only the synthetic closed runner marks these call boundaries.
                 // All pre-existing live identities (ancestors, their resources,
                 // and global state) belong to the incoming test environment.
@@ -2087,6 +2112,16 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
         const auto& term = block.terminator;
         switch (term.kind) {
         case Term::Kind::Return:
+            if (fn.abstract_contract) {
+                if (!frame.abstract_observation)
+                    fail(term.span,"abstract contract returned without observing its native call");
+                if (term.value) {
+                    auto returned=lookup(frame,term.value);
+                    if (returned.type != frame.abstract_observation->type ||
+                        !compare(state,K::punc_equalequal,returned,*frame.abstract_observation).value_or(false))
+                        fail(term.span,"abstract contract must return the observed native result, not replace it");
+                }
+            }
             if (!frame.harness_snapshots.empty()) fail(term.span,"nested harness has an outstanding restoration boundary");
             completed.push_back({std::move(state),lookup(frame,term.value),false,term.span});
             goto next_path;
@@ -2095,6 +2130,8 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
             completed.push_back({std::move(state),{},true,term.span});
             goto next_path;
         case Term::Kind::Unreachable:
+            if (fn.abstract_contract && term.abstract_diagnostic)
+                fail(term.span,"abstract contract rejected this calling context: " + *term.abstract_diagnostic);
             // Unreachable is a compiler assertion, not a way to make an
             // unknown path disappear from the proof.
             fail(term.span,"reachable path reaches an unproved unreachable terminator");
