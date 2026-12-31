@@ -19,10 +19,14 @@ inline bool source_global_projection_eligible(const Program& program,const front
         frontend::symbol_context(file,global.declaration.span.offset) || file.imported_library_source!=imported ||
         file.library_owner.empty()==imported || !variable.type || variable.initializer.kind ||
         variable.has_constructor_initializer || !variable.constructor_arguments.empty() || variable.constructor_dispatch.kind ||
-        variable.shared || variable.thread_local_storage) return false;
+        variable.shared) return false;
     const auto type=program.globals[slot];const auto* cls=program.find(type.class_type);
     if (!cls || type.reference_access) return false;
-    if (type.pointer_depth) return type.pointer_depth==1 && cls->incomplete && !cls->function_signature;
+    // A same-thread TLS pointer starts as a real null pointer. Later
+    // writes to it carry the actual owner graph in the consumer State;
+    // no independent live graph is synthesized by this projection.
+    if (type.pointer_depth) return type.pointer_depth==1 && !cls->function_signature &&
+        (variable.thread_local_storage || cls->incomplete);
     using K=frontend::Token::Kind;
     switch (cls->builtin_type) {
     case K::kw_bool:case K::kw_i08:case K::kw_u08:case K::kw_i16:case K::kw_u16:

@@ -5824,6 +5824,11 @@ std::set<usize> unreachable_provider_functions(const Program& program, const fro
             if ((ins.kind==I::Kind::FunctionAddress || ins.kind==I::Kind::VirtualFunctionAddress) && ins.callee)
                 address_taken.insert(ins.callee.index());
     const auto candidate = [&](const Function& fn) {
+        if (fn.source_private_tls_accessor && fn.source_replayed_caller_requirements && fn.id &&
+            !fn.blocks.empty() && !fn.external && !fn.native_extern && fn.function_abi.empty() &&
+            std::any_of(program.thread_local_accessors.begin(),program.thread_local_accessors.end(),[&](const auto& entry) {
+                return entry.second==fn.id;
+            })) return true;
         if (fn.source_private_abi_callback && fn.source_replayed_caller_requirements && fn.id &&
             !fn.blocks.empty() && !fn.external && !fn.native_extern && !fn.exported &&
             !fn.function_abi.empty() && fn.native_symbol.empty()) return true;
@@ -5848,7 +5853,10 @@ std::set<usize> unreachable_provider_functions(const Program& program, const fro
             !fn.source_private_abi_callback && !is_private_provider_abi_definition(program, identifiers, fn))))
             pending_roots.push_back(fn.id);
     for (auto id : program.startup_functions) pending_roots.push_back(id);
-    for (const auto& [slot, id] : program.thread_local_accessors) pending_roots.push_back(id);
+    for (const auto& [slot, id] : program.thread_local_accessors) {
+        const auto* accessor=program.find(id);
+        if (!accessor || !accessor->source_private_tls_accessor) pending_roots.push_back(id);
+    }
     if (test_entry) pending_roots.push_back(test_entry);
     while (!pending_roots.empty()) {
         const auto id = pending_roots.back();

@@ -700,6 +700,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             fn.source_standalone_contracts_allowed=false;
             fn.source_replayed_caller_requirements=false;
             fn.source_private_abi_callback=false;
+            fn.source_private_tls_accessor=false;
             if (!project->state_proofs || !fn.id || fn.blocks.empty() || fn.external ||
                 fn.native_extern || fn.abstract_contract || fn.inline_imported || fn.meta_inline ||
                 fn.program_lifetime_helper || fn.anonymous_lambda ||
@@ -770,6 +771,36 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
                 fn.source_defer_candidate=true;
                 fn.source_standalone_contracts_allowed=standalone_source_contracts;
             } else fn.source_replayed_caller_requirements=true;
+        }
+    }
+
+    // The compiler-generated private source TLS accessor has no independent
+    // execution simply because its storage type was resolved. Like other
+    // source bodies, every actual call is checked in its own thread state.
+    // Producer-only accessors may be omitted only outside the final native
+    // reference closure; final-consumer accessors materialize one real TLS
+    // slot and guard and are never externally callable ABI bindings.
+    if (project->state_proofs) {
+        const bool own_module=std::any_of(sources.all().begin(),sources.all().end(),[](const auto& file) {
+            return !file->imported_library_source && file->library_owner.empty() && !file->modules.empty();
+        });
+        for (const auto& [slot,id]:program->thread_local_accessors) {
+            if (!id || id.index()>=program->functions.size()) continue;
+            auto& accessor=program->functions.at(id.index());
+            if (accessor.external || accessor.native_extern || accessor.blocks.empty() || !accessor.function_abi.empty()) continue;
+            const bool source_producer=validation_target==backend::ArtifactKind::static_library && own_module &&
+                !native_test_target && project->native_objects.empty() &&
+                std::all_of(project->native_links.begin(),project->native_links.end(),source_project_link) &&
+                std::none_of(sources.all().begin(),sources.all().end(),[](const auto& file){return file->foreign_source;}) &&
+                intermediate::source_global_projection_eligible(*program,context,sources,slot,false);
+            const bool source_consumer=validation_target==backend::ArtifactKind::executable &&
+                program->materialized_source_global_slots.contains(slot) &&
+                intermediate::source_global_projection_eligible(*program,context,sources,slot,true);
+            if (source_producer || source_consumer) {
+                accessor.source_private_tls_accessor=true;
+                accessor.source_replayed_caller_requirements=true;
+                accessor.source_defer_candidate=false;
+            }
         }
     }
 
@@ -896,6 +927,38 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             for (auto id:program->startup_functions) if (id) startup_ids.insert(id.index());
             for (usize slot=0;slot<context.globals.size();++slot) {
                 if (!intermediate::source_global_projection_eligible(*program,context,sources,slot,false)) continue;
+                if (auto tls=program->thread_local_accessors.find(slot);tls!=program->thread_local_accessors.end()) {
+                    const auto* accessor=program->find(tls->second);
+                    if (!accessor || !accessor->source_private_tls_accessor) continue;
+                    if (!omitted_private_functions.contains(accessor->id.index())) {
+                        proof.diagnostics.emplace_back(core::ErrorCode::StateProofFailed,accessor->span,
+                            "source-owned TLS accessor has a retained native reference; an executable inter-thread storage contract is required");
+                        continue;
+                    }
+                    std::set<usize> guard_slots;
+                    bool valid=true;
+                    for (const auto& block:accessor->blocks) for (const auto& ins:block.instructions) {
+                        if (ins.kind==Kind::RegisterDestruction && ins.field_index==slot) valid=false;
+                        if (ins.kind==Kind::GlobalAddress && ins.field_index!=slot) {
+                            if (ins.field_index<program->named_storage.size() || !program->thread_local_slots.contains(ins.field_index)) valid=false;
+                            else guard_slots.insert(ins.field_index);
+                        }
+                    }
+                    // The generated guard and TLS object are private to the
+                    // exact omitted accessor; no native body may use either.
+                    for (const auto& fn:program->functions) if (!omitted_private_functions.contains(fn.id.index()))
+                        for (const auto& block:fn.blocks) for (const auto& ins:block.instructions)
+                            if ((ins.kind==Kind::GlobalAddress || ins.kind==Kind::RegisterDestruction) &&
+                                (ins.field_index==slot || guard_slots.contains(ins.field_index))) valid=false;
+                    if (!valid || guard_slots.size()!=1) {
+                        proof.diagnostics.emplace_back(core::ErrorCode::StateProofFailed,accessor->span,
+                            "source-owned TLS accessor lacks its exact private default storage and initialization guard");
+                        continue;
+                    }
+                    program->omitted_source_global_slots.insert(slot);
+                    program->omitted_source_global_slots.insert(guard_slots.begin(),guard_slots.end());
+                    continue;
+                }
                 bool valid=true;unsigned initializers=0;
                 for (const auto& function:program->functions) {
                     if (!function.id || omitted_private_functions.contains(function.id.index())) continue;
@@ -1045,6 +1108,10 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             return finish(CompilationStatus::diagnostics_error);
         }
         for (const auto& [slot, id] : program->thread_local_accessors) if (omitted_private_functions.contains(id.index())) {
+            const auto* accessor=program->find(id);
+            if (accessor && accessor->source_private_tls_accessor &&
+                (program->omitted_source_global_slots.contains(slot) || program->materialized_source_global_slots.contains(slot)))
+                continue; // no retained native reference; this is a source-only initializer
             diagnostics.errors.emplace_back(core::ErrorCode::StateProofFailed, SourceSpan{},
                 "native TLS accessor references a deferred source-provider body");
             return finish(CompilationStatus::diagnostics_error);

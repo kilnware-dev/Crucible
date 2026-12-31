@@ -286,6 +286,7 @@ core::Result<void> load(const Search& search, const Read& read, SourceFileTable&
                     "source-owned global lacks its producer static archive");
                 require(program.source_global_declarations.emplace(owner,global).second,"duplicate source-owned global identity");
                 forbidden.insert(owner+"::storage::"+global);
+                forbidden.insert(owner+"::tls::"+global);
             }
             if (!forbidden.empty()) for (const auto& [owner,dep]:resolved) {
                 if (dep.link.empty() || !dep.runtime.empty()) continue;

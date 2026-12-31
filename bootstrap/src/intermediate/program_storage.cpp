@@ -1040,10 +1040,12 @@ core::Result<void> ast_lowerer::lower_global_variables() {
         accessor.id = Function::ID{static_cast<u32>(program.functions.size() + 1)};
         accessor.name = global.name;
         accessor.span = global.declaration.span;
-        accessor.external = !named.import_library.empty();
-        accessor.dynamic_import = named.dynamic_import;
+        const bool source_materialized=program.materialized_source_global_slots.contains(index);
+        accessor.external = !named.import_library.empty() && !source_materialized;
+        accessor.dynamic_import = named.dynamic_import && !source_materialized;
         if (accessor.external) accessor.native_symbol = named.import_library + "::tls::" + std::string(sources.identifier_table().find(global.name));
-        else accessor.native_symbol = "$tls::" + std::string(sources.identifier_table().find(global.name));
+        else accessor.native_symbol = "$tls::" + (source_materialized?named.import_library+"::":std::string{}) +
+            std::string(sources.identifier_table().find(global.name));
         accessor.return_type = program.globals[index];
         ++accessor.return_type.pointer_depth;
         accessor.return_type.reference_access = 0;

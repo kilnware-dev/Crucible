@@ -63,7 +63,12 @@ core::Result<Interface> build(std::string name, backend::ArtifactKind kind, cons
         });
     };
     for (auto slot:program.omitted_source_global_slots) {
-        if (slot>=program.named_storage.size()) return fail("invalid source-only global declaration");
+        // Unnamed TLS initialization guards are compiler-owned auxiliary
+        // storage, omitted with their source accessor, never CBI declarations.
+        if (slot>=program.named_storage.size()) {
+            if (!program.thread_local_slots.contains(slot)) return fail("invalid source-only global declaration");
+            continue;
+        }
         value.source_owned_globals.insert(std::string(sources.identifier_table().find(program.named_storage[slot].name)));
     }
     if (!value.source_owned_globals.empty()) value.source_replay_requires_proofs=true;
