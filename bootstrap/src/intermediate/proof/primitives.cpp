@@ -466,6 +466,86 @@ std::vector<Outcome> Engine::primitive_call(const Function& fn, State state, con
         state.effects.push_back("atomic fence without inter-thread proof");
         return single_outcome({std::move(state),{}});
     }
+    if (fn.function_abi==core::intrinsic_binding) {
+        using Atomic = core::Intrinsic;
+        const auto operation=core::find_intrinsic(identifiers.find(fn.name));
+        if (operation>=Atomic::AtomicLoad && operation<=Atomic::AtomicFetchXor) {
+            // These are actual compiler-generated integral operations, not
+            // native effects inferred from a similarly named user function.
+            // The existing concurrency gate above still rejects concurrent
+            // execution: no synchronization or interference facts follow.
+            auto type=fn.parameters.at(0).type;
+            type.remove_pointers();type.reference_access=0;
+            const auto pointer=resolve_designation(state,args.at(0),type);
+            const auto width=native_alignment(type);
+            access(state,pointer,type,operation!=Atomic::AtomicLoad,span);
+            const auto& region=state.regions.at(pointer.address.region);
+            if (!width || pointer.address.offset_symbol || !pointer.address.offset.exact())
+                fail(span,"atomic access requires a proved aligned object address");
+            if (const auto alignment=proved_alignment(state,region);
+                alignment && *alignment>=*width && pointer.address.offset.low%*width==0) {
+                // Concrete native storage has the required alignment.
+            } else if (region.kind==RegionKind::Parameter && region.parameter && state.infer_requirements &&
+                pointer.address.offset.low==0 && !region.declared_bytes) {
+                // This is an incoming obligation, rechecked when the
+                // contextual reference-taking function is invoked.
+                state.require(describe_region(state,pointer.address.region)+" requires atomic alignment "+std::to_string(*width),span);
+            } else fail(span,"atomic access requires a proved aligned object address");
+
+            // Unsupported memory orderings trap in the intrinsic lowering.
+            // This models the normally returning path only. In this
+            // sequential slice ordering changes no state or permissions.
+            if (operation==Atomic::AtomicStore) {
+                store(state,pointer,args.at(1),type,span);
+                return single_outcome({std::move(state),{}});
+            }
+            const auto observed=load(state,pointer,type,span);
+            if (operation==Atomic::AtomicLoad)
+                return single_outcome({std::move(state),observed});
+            if (operation==Atomic::AtomicExchange) {
+                store(state,pointer,args.at(1),type,span);
+                return single_outcome({std::move(state),observed});
+            }
+            if (operation==Atomic::AtomicCompareExchange) {
+                // A strong compare-exchange returns the old value whether
+                // or not it writes. Unknown equality has two outcomes, not
+                // an unconditional write or a fabricated successful result.
+                const auto equal=compare(state,K::punc_equalequal,observed,args.at(1));
+                std::vector<Outcome> outcomes;
+                if (!equal || *equal) {
+                    auto success=state;
+                    store(success,pointer,args.at(2),type,span);
+                    outcomes.push_back({std::move(success),args.at(1)});
+                }
+                if (!equal || !*equal) outcomes.push_back({std::move(state),observed});
+                return outcomes;
+            }
+            // LLVM atomic integer RMW arithmetic wraps at its actual bit
+            // width even for signed integers, unlike checked source-level
+            // arithmetic. Preserve exact bit results; otherwise forget the
+            // value while retaining the established object's lifetime.
+            Value next;next.type=type;next.range=numeric_type_range(type);
+            const auto kind=builtin(type);
+            const auto pointer_size=program.target_layout.pointer_size;
+            const auto old=exact_integer(observed,state.interval(observed),kind,pointer_size);
+            const auto operand=exact_integer(args.at(1),state.interval(args.at(1)),kind,pointer_size);
+            if (old && operand) {
+                auto bits=*old;
+                switch (operation) {
+                case Atomic::AtomicFetchAdd:bits+=*operand;break;
+                case Atomic::AtomicFetchSub:bits-=*operand;break;
+                case Atomic::AtomicFetchAnd:bits&=*operand;break;
+                case Atomic::AtomicFetchOr:bits|=*operand;break;
+                case Atomic::AtomicFetchXor:bits^=*operand;break;
+                default:fail(span,"unsupported atomic integer operation");
+                }
+                set_exact_integer(next,bits,signed_integer_kind(kind));
+            }
+            next=state.remember(std::move(next));
+            store(state,pointer,next,type,span);
+            return single_outcome({std::move(state),observed});
+        }
+    }
     if (at == primitives.end()) return opaque_call(fn,std::move(state),args,caller_frame,span);
     return apply_primitive(fn,at->second,std::move(state),args,caller_frame,span);
 }

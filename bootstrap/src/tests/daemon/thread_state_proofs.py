@@ -86,7 +86,11 @@ spawn="    if (pthread_create(&thread, nullptr, &worker, &value) != 0) { return 
 join="    if (pthread_join(thread, nullptr) != 0) { abort(); }"
 worker="    *pointer = 7;"
 read_only=source.replace(worker,"    if (*pointer != 2) { return context; }").replace("return value - 7;","return value - 2;")
+atomic_load='extern "intrinsic" fn atomic_load(i32& object, u08 ordering) -> i32;\n'
+atomic_store='extern "intrinsic" fn atomic_store(mut i32& object, i32 value, u08 ordering);\n'
 cases={
+    "atomic_parent_unmodeled":(atomic_load+source.replace(join,"    discard atomic_load(argc, 4);\n"+join),"foreign effects while a child thread is active"),
+    "atomic_child_unmodeled":(atomic_store+source.replace(worker,"    atomic_store(@*pointer, 7, 4);"),"foreign effects are outside the initial child thread proof slice"),
     "joined_write":(source,None),
     "disjoint_parent_write":(source.replace(join,"    mut i32 other = 10; other = 11;\n"+join).replace("return value - 7;","return value + other - 18;"),None),
     "read_read":(read_only.replace(join,"    i32 before = value;\n"+join).replace("return value - 2;","return value + before - 4;"),None),

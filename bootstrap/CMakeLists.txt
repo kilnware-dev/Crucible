@@ -405,6 +405,9 @@ if(BUILD_TESTING)
     add_test(NAME daemon_class_state_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/class_state_proofs.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_class_state_proofs PROPERTIES LABELS integration TIMEOUT 120)
+    add_test(NAME daemon_atomic_state_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/atomic_state_proofs.py" $<TARGET_FILE:Crucible>)
+    set_tests_properties(daemon_atomic_state_proofs PROPERTIES LABELS integration TIMEOUT 120)
     add_test(NAME daemon_thread_state_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/thread_state_proofs.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_thread_state_proofs PROPERTIES LABELS integration TIMEOUT 120)
@@ -420,6 +423,9 @@ if(BUILD_TESTING)
     add_test(NAME daemon_refined_extent_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/refined_extent_proofs.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_refined_extent_proofs PROPERTIES LABELS integration TIMEOUT 120)
+    add_test(NAME daemon_readonly_nested_loop_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/readonly_nested_loop_proofs.py" $<TARGET_FILE:Crucible>)
+    set_tests_properties(daemon_readonly_nested_loop_proofs PROPERTIES LABELS integration TIMEOUT 120)
     add_test(NAME daemon_cbi_byte_proofs COMMAND "${Python3_EXECUTABLE}" -E -u
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/cbi_byte_proofs.py" $<TARGET_FILE:Crucible>)
     set_tests_properties(daemon_cbi_byte_proofs PROPERTIES LABELS integration TIMEOUT 120)

@@ -1272,6 +1272,76 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
         return a.region;
     };
 
+    // A branching read-only helper may be used inside an induction.
+    // Prove its entire call graph has no externally observable writes or
+    // escaping local storage; the helper still executes through the ordinary
+    // checker. This is intentionally narrower than a general call summary.
+    std::map<usize,bool> checked_read_only;
+    const auto readonly_helper=[&](const Function& callee)->bool {
+        if (auto found=checked_read_only.find(callee.id.index());found!=checked_read_only.end()) return found->second;
+        if (!integer(callee.return_type)) return false;
+        std::set<usize> visited;
+        std::vector<const Function*> pending{&callee};
+        const auto reject=[&]{checked_read_only.emplace(callee.id.index(),false);return false;};
+        while (!pending.empty()) {
+            const auto& current=*pending.back();pending.pop_back();
+            if (!visited.insert(current.id.index()).second) continue;
+            if (const auto* linear=linear_summary(current);linear && !linear->writes_external) continue;
+            if (closed_scalar_function(current)) continue;
+            if (current.external || current.inline_imported || current.native_extern || current.c_variadic ||
+                current.meta_inline || !current.function_abi.empty() || current.program_lifetime_helper ||
+                current.id==test_entry || primitives.contains(current.id.index()) || current.blocks.empty() ||
+                !current.lifetime_transitions.empty() || !integer(current.return_type)) return reject();
+            for (const auto& parameter:current.parameters)
+                if (!scalar(parameter.type) || parameter.type.reference_access>1) return reject();
+            std::set<usize> locals;
+            for (const auto& block:current.blocks) for (const auto& ins:block.instructions)
+                if (ins.kind==I::Kind::Allocate) {
+                    if (!ins.result || ins.boolean || !scalar(ins.operand_type)) return reject();
+                    locals.insert(ins.result.index());
+                }
+            for (const auto& event:current.lifetime_ends)
+                if (!event.address || !locals.contains(event.address.index()) || event.member_index ||
+                    (event.kind!=Function::LifetimeEnd::Kind::Scope && event.kind!=Function::LifetimeEnd::Kind::ConditionalScope)) return reject();
+            for (const auto& block:current.blocks) {
+                if (block.terminator.kind!=Term::Kind::Return && block.terminator.kind!=Term::Kind::Branch &&
+                    block.terminator.kind!=Term::Kind::ConditionalBranch) return reject();
+                for (const auto& ins:block.instructions) switch (ins.kind) {
+                case I::Kind::Parameter:case I::Kind::Integer:case I::Kind::Boolean:case I::Kind::ZeroInitialize:
+                case I::Kind::NullPointer:case I::Kind::SizeOf:case I::Kind::AlignOf:
+                    if (!scalar(ins.type)) return reject();
+                    break;
+                case I::Kind::FieldAddress:case I::Kind::PointerOffset:
+                    if (!ins.type.pointer_depth) return reject();
+                    break;
+                case I::Kind::Conversion:case I::Kind::Binary:
+                    if (!scalar(ins.type) || !scalar(ins.operand_type)) return reject();
+                    break;
+                case I::Kind::Load:
+                    if (!scalar(ins.type) || ins.arguments.size()!=1) return reject();
+                    break;
+                case I::Kind::Store:
+                    if (!scalar(ins.type) || ins.arguments.size()!=2 || !locals.contains(ins.arguments.front().index()))
+                        return reject();
+                    break;
+                case I::Kind::Allocate:break;
+                case I::Kind::Call: {
+                    const auto* nested=program.find(ins.callee);
+                    if (!nested || !scalar(ins.type)) return reject();
+                    // A mutating receiver can impose access requirements even
+                    // when its implementation happens not to store a field.
+                    if (std::any_of(nested->parameters.begin(),nested->parameters.end(),[](const auto& p) {
+                        return p.type.reference_access>1;
+                    })) return reject();
+                    pending.push_back(nested);break;
+                }
+                default:return reject();
+                }
+            }
+        }
+        checked_read_only.emplace(callee.id.index(),true);
+        return true;
+    };
     struct Carried { Type type; MathRange invariant; std::vector<const I*> stores; };
     std::map<Id,Carried> carried;
     std::set<usize> seen;
@@ -1320,7 +1390,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                 const auto* linear=linear_summary(*callee);
                 const bool read_only=linear && !linear->writes_external;
                 const bool trusted=primitive!=primitives.end() && primitive->second.kind==Primitive::Kind::Scalar;
-                if (!closed && !read_only && (is_header || !trusted)) return false;
+                if (!closed && !read_only && (is_header || (!trusted && !readonly_helper(*callee)))) return false;
                 for (const auto& p:callee->parameters) if (!scalar(p.type)) return false;
                 break;
             }
@@ -1364,8 +1434,8 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
         for (const auto& [id,definition]:loop_defs) iteration.values.erase(id);
         std::vector<LoopExit> candidate_exits;
         induction.infer_requirements=false;
-        induction.loop_read_bounds.clear();
-        if (state.infer_requirements) {
+        induction.loop_read_bounds=state.loop_read_bounds;
+        if (state.infer_requirements || !state.loop_read_bounds.empty()) {
             const auto stable=[&](const Value& value) {
                 if (value.symbol && integer(value.type) && state.interval(value).low_known && state.interval(value).low>=0)
                     induction.loop_read_bounds.insert(value.symbol);
@@ -1411,12 +1481,36 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                         args.push_back(std::move(value));
                     }
                     const auto* linear=linear_summary(*callee);
-                    auto outcomes=(closed_scalar_function(*callee) || (linear && !linear->writes_external))
-                        ? call(*callee,std::move(current),args,frame.id,ins.span)
-                        : primitive_call(*callee,std::move(current),args,frame.id,ins.span);
-                    if (outcomes.size()!=1 || outcomes.front().terminated) return false;
-                    current=std::move(outcomes.front().state);
-                    assign(values,ins.result,std::move(outcomes.front().result));
+                    const bool branching_readonly=readonly_helper(*callee) && !closed_scalar_function(*callee) &&
+                        (!linear || linear->writes_external);
+                    if (branching_readonly) {
+                        auto outcomes=call(*callee,current,args,frame.id,ins.span);
+                        if (outcomes.empty() || std::any_of(outcomes.begin(),outcomes.end(),[](const auto& result) {return result.terminated;}))
+                            return false;
+                        // The effect check forbids all observable writes.
+                        // Preserve the entry state, collect every path's
+                        // requirements, and conservatively join only the
+                        // scalar return range (never pointer identity).
+                        const auto kind=builtin(ins.type);
+                        auto joined=mathematical_range(outcomes.front().state,outcomes.front().result,kind,pointer_size);
+                        for (const auto& result:outcomes) {
+                            const auto range=mathematical_range(result.state,result.result,kind,pointer_size);
+                            joined.low=math_min(joined.low,range.low);joined.high=math_max(joined.high,range.high);
+                            for (const auto& requirement:result.state.requirements)
+                                current.require(requirement);
+                            for (const auto& requirement:result.state.requirement_origins)
+                                current.require(requirement.message,requirement.span);
+                        }
+                        Value result;result.type=ins.type;set_math_range(result,joined);
+                        assign(values,ins.result,current.remember(std::move(result)));
+                    } else {
+                        auto outcomes=(closed_scalar_function(*callee) || (linear && !linear->writes_external))
+                            ? call(*callee,std::move(current),args,frame.id,ins.span)
+                            : primitive_call(*callee,std::move(current),args,frame.id,ins.span);
+                        if (outcomes.size()!=1 || outcomes.front().terminated) return false;
+                        current=std::move(outcomes.front().state);
+                        assign(values,ins.result,std::move(outcomes.front().result));
+                    }
                 } else instruction(fn,ins,current,values);
             }
             return true;
@@ -1498,7 +1592,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
             }
             if (!progresses) return false;
             exiting.infer_requirements=state.infer_requirements;
-            exiting.loop_read_bounds.clear();
+            exiting.loop_read_bounds=state.loop_read_bounds;
             // The quantified read obligation is part of the function's
             // inferred entry contract even though the body snapshot itself
             // is intentionally discarded when we produce the loop exit.
@@ -1506,7 +1600,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                 exiting.require(requirement.message,requirement.span);
             for (auto& alternative:candidate_exits) {
                 alternative.state.infer_requirements=state.infer_requirements;
-                alternative.state.loop_read_bounds.clear();
+                alternative.state.loop_read_bounds=state.loop_read_bounds;
                 for (const auto& requirement:induction.requirement_origins)
                     alternative.state.require(requirement.message,requirement.span);
                 alternative.state.effects.push_back("verified side exit of inductive loop");
@@ -1699,7 +1793,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
             // attempt a symbolic-bound induction before unrolling all 64
             // iterations. Exact-bound and closed caller states retain the
             // original exploration threshold.
-            const bool early=state.infer_requirements && (visits==4 || visits==16 || visits==32) && paths>=2;
+            const bool early=(state.infer_requirements || !state.loop_read_bounds.empty()) && (visits==4 || visits==16 || visits==32) && paths>=2;
             const bool recursive_arithmetic=visits==1 && fn.blocks.at(block_id.index()).terminator.kind==Term::Kind::ConditionalBranch && !active_invocations.empty() &&
                 active_invocations.back().function==fn.id && active_invocations.back().ranking_parameter.has_value();
             if (early || recursive_arithmetic || visits>64) {
