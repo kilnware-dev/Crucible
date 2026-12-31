@@ -1064,12 +1064,59 @@ bool Engine::summarize_class_relocation_loop(const Function& fn,State& state,Fra
                     r.retired_prefixes.empty() && r.ended_objects.empty() && r.fields.empty() &&
                     r.object_regions.empty() && r.possible_releases.empty();
             };
-            if (!closed_backing(old) || !closed_backing(fresh) ||
-                fresh.owner_frame!=frame.id || fresh.native_exposed || fresh.native_global_publication_blocked ||
-                fresh.typed_prefix || !fresh.objects.empty() || !fresh.scalar_lifetimes.empty() ||
+            if (!closed_backing(old)) return reject(__LINE__);
+            if (!closed_backing(fresh)) return reject(__LINE__);
+            if (fresh.owner_frame!=frame.id || fresh.native_exposed || fresh.native_global_publication_blocked)
+                return reject(__LINE__);
+            if (fresh.typed_prefix || !fresh.objects.empty() || !fresh.scalar_lifetimes.empty() ||
                 !fresh.cells.empty() || !fresh.symbolic_cells.empty() || fresh.initialized_all ||
-                !fresh.initialized_ranges.empty() || !source.type.mutable_pointee() ||
-                !destination.type.mutable_pointee()) return reject(__LINE__);
+                !fresh.initialized_ranges.empty()) return reject(__LINE__);
+            // Placement lowering may insert a non-widening pointer
+            // qualification conversion before the generated element offset.
+            // Recover only the *actual* already-evaluated mutable original
+            // allocation designation. The count helper consumes that proof
+            // of write authority; the generated address/load/store remain
+            // checked with their actual lowered types. Never manufacture a
+            // mutable capability from a read-only pointer slot or reinterpret
+            // a previously bound/stale element address as the allocation.
+            const auto mutable_origin=[&](intermediate::Value::ID id,const Value& lowered)->std::optional<Value> {
+                const auto raw=[&](const Value& value) {
+                    const auto& a=value.address;
+                    return value.type.pointer_depth==1 && !value.type.reference_access &&
+                        a.kind==AddressKind::Region && a.region==lowered.address.region &&
+                        a.offset.exact() && a.offset.low==0 && !a.offset_symbol && !a.sum_member &&
+                        !a.scalar_lifetime && !a.prefix_origin;
+                };
+                if (!raw(lowered)) return {};
+                auto witness=lowered;
+                for (usize depth=0;depth<16;++depth) {
+                    const auto* conversion=defined(id);
+                    if (!conversion || conversion->kind!=I::Kind::Conversion) {
+                        if (!witness.type.mutable_pointee()) return {};
+                        return witness;
+                    }
+                    if (conversion->arguments.size()!=1 || conversion->type!=witness.type ||
+                        !same_object_type(conversion->operand_type,conversion->type) ||
+                        !conversion->operand_type.permits_pointer_qualification(conversion->type))
+                        return {};
+                    id=conversion->arguments.front();
+                    if (!evaluate(evaluate,id)) return {};
+                    const auto original=lookup(values,id);
+                    if (original.type!=conversion->operand_type || !raw(original) ||
+                        !original.type.permits_pointer_qualification(witness.type)) return {};
+                    witness=original;
+                }
+                return {};
+            };
+            const auto source_authority=mutable_origin(src_offset->arguments.front(),source);
+            const auto destination_authority=mutable_origin(dst_offset->arguments.front(),destination);
+            if (!source_authority || !destination_authority) {
+                if (trace) std::fprintf(stderr,
+                    "PROOF_RELOCATION_TRACE authority source=%d destination=%d lowered_source_mutable=%d lowered_destination_mutable=%d\n",
+                    static_cast<int>(source_authority.has_value()),static_cast<int>(destination_authority.has_value()),
+                    static_cast<int>(source.type.mutable_pointee()),static_cast<int>(destination.type.mutable_pointee()));
+                return reject(__LINE__);
+            }
             if (old.native_exposed &&
                 (old.owner_frame || old.native_global_publication_blocked || incoming.native_unknown_global_observer ||
                     !internal_source_global(incoming,old.native_global_publication))) return reject(__LINE__);
@@ -1150,11 +1197,11 @@ bool Engine::summarize_class_relocation_loop(const Function& fn,State& state,Fra
             // and its own index, and the original source generations remain
             // invalidated by the full checked retirement.
             count_value.integer_bits.reset();
-            typed_prefix_transition(incoming,destination,count_value,type,true,placement->span,true);
+            typed_prefix_transition(incoming,*destination_authority,count_value,type,true,placement->span,true);
             if (!fresh.typed_prefix || !affine_equal(incoming,fresh.typed_prefix->count,*count)) return reject(__LINE__);
             fresh.typed_prefix->initialized=*count;
             fresh.cells=std::move(copied);
-            typed_prefix_transition(incoming,source,bound,type,false,discard->span,true);
+            typed_prefix_transition(incoming,*source_authority,bound,type,false,discard->span,true);
             if (old.has_objects() || !old.scalar_lifetimes.empty()) return reject(__LINE__);
             store(incoming,counter_address,bound,counter.type,head.terminator.span);
             incoming.effects.push_back("relocate live initialized integral prefix by actual same-index move and retire source lifetimes");
