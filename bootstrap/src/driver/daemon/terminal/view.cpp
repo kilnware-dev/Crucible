@@ -260,7 +260,7 @@ struct TerminalView::Impl {
             const auto live_elapsed = tests.elapsed + (tests.finished ? std::chrono::milliseconds{} :
                 std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - test_updated_at));
             const auto last = tests.last.count() == 0 ?
-                (tests.passed || tests.failed ? std::string("<1ms") : std::string("—")) : terminal_duration(tests.last);
+                (tests.passed || tests.failed ? std::string("<1ms") : utf8_text(u8"\u2014")) : terminal_duration(tests.last);
             elapsed = "Elapsed " + terminal_duration(live_elapsed) + " / Last " + last;
             if (characters(elapsed) > right_width) elapsed = terminal_duration(live_elapsed) + " / last " + last;
             if (characters(counters) > right_width) {
@@ -404,7 +404,7 @@ struct TerminalView::Impl {
         if (focus == Focus::input) row(height - 1, theme.command(layout, std::string_view(input).substr(offset), ghost()));
         else {
             const auto focused = focus == Focus::log ? "LOG" : focus == Focus::diagnostics ? "DIAGNOSTICS" : "HELP";
-            const auto label = std::string("[") + focused + " SCROLL] ↑↓ PgUp/PgDn Home/End" +
+            const auto label = std::string("[") + focused + utf8_text(u8" SCROLL] \u2191\u2193 PgUp/PgDn Home/End") +
                 (layout.split && focus != Focus::help ? "  Tab switch" : "") + "  Ctrl+C copy  Esc/F2 input";
             row(height - 1, theme.inset_panes(TerminalFrame(width, 6), theme.paint(padded(label, width - 4), TerminalTone::accent), {}));
         }

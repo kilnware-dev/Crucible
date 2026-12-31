@@ -59,7 +59,7 @@ inline std::string terminal_ellipsis(std::string_view text, std::size_t width) {
     text = safe;
     if (characters(text) <= width) return safe;
     if (width <= 1) return clipped(text, width);
-    return clipped(text, width - 1) + utf8_text(u8"…");
+    return clipped(text, width - 1) + utf8_text(u8"\u2026");
 }
 
 } // namespace driver::daemon
