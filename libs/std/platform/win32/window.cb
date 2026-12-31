@@ -76,13 +76,7 @@ namespace std::desktop {
         wchar[16] name;
         char* ascii_name = "CinnabarDesktop";
         for (usize index = 0; index < 15; ++index) { name[index] = (wchar)(u08)ascii_name[index]; }
-        win32::WNDCLASSW description;
-        description.style = win32::ClassStyle::NONE;
-        description.lpfnWndProc = window_procedure();
-        description.hInstance = handle;
-        description.hCursor = win32::LoadCursorW(nullptr, (wchar*)(usize)32512);
-        description.lpszClassName = &name[0];
-        win32::ATOM registered = win32::RegisterClassW(&description);
+        win32::ATOM registered = register_desktop_class(handle, &name[0]);
         if ((u16)registered == 0) {
             u32 code = (u32)win32::GetLastError();
             discard win32::SetThreadDpiAwarenessContext(prior);

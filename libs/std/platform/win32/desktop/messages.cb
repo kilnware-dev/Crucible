@@ -297,7 +297,15 @@ namespace std::desktop {
         return win32::DefWindowProcW(window, raw_message, w_param, l_param);
     }
 
-    export fn window_procedure() -> win32::WNDPROC {
-        return &desktop_window_proc;
+    // The callback address exists only in this private, synchronous
+    // registration record. Win32 retains it only on successful registration.
+    export fn register_desktop_class(win32::HINSTANCE instance, wchar* name) -> win32::ATOM {
+        win32::WNDCLASSW description;
+        description.style = win32::ClassStyle::NONE;
+        description.lpfnWndProc = &desktop_window_proc;
+        description.hInstance = instance;
+        description.hCursor = win32::LoadCursorW(nullptr, (wchar*)(usize)32512);
+        description.lpszClassName = name;
+        return win32::RegisterClassW(&description);
     }
 }

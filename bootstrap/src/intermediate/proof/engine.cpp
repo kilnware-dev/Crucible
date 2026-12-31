@@ -6354,6 +6354,30 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
     // unrelated native entry receives this permission.
     std::map<usize,std::set<usize>> spawn_callback_sites;
     std::set<usize> escaped_spawn_callbacks;
+    std::map<usize,std::set<usize>> registered_callback_sites;
+    std::set<usize> escaped_registered_callbacks;
+    // Registration is an exact native capability, not a proof of arbitrary
+    // dispatch. Only its modeled single native observation can consume a
+    // local WNDCLASS record containing a private callback address.
+    const auto exact_registration=[&](const Function& fn) {
+        if (!fn.external || !fn.abstract_contract || fn.function_abi!= "\"system\"" ||
+            fn.parameters.size()!=1 || fn.blocks.size()!=1) return false;
+        usize requires_registration=0,observes_registration=0,native_calls=0;
+        for (const auto& ins:fn.blocks.front().instructions) {
+            if (ins.kind==I::Kind::IndirectCall || ins.kind==I::Kind::FunctionAddress ||
+                ins.kind==I::Kind::VirtualFunctionAddress || ins.kind==I::Kind::GlobalAddress) return false;
+            if (ins.kind!=I::Kind::Call) continue;
+            if (ins.callee==fn.id) {++native_calls;continue;}
+            const auto* op=program.find(ins.callee);
+            if (!op || op->function_abi!=core::intrinsic_binding) return false;
+            const auto intrinsic=core::find_intrinsic(identifiers.find(op->name));
+            if (intrinsic==core::Intrinsic::AbstractRequireWindowClassRegistration) ++requires_registration;
+            else if (intrinsic==core::Intrinsic::AbstractObserveWindowClassRegistration) ++observes_registration;
+            else return false;
+        }
+        return requires_registration==1 && observes_registration==1 && native_calls==1 &&
+            fn.blocks.front().terminator.kind==Function::BasicBlock::Terminator::Kind::Return;
+    };
     if (executable) for (const auto& owner:program.functions) {
         if (!owner.id || owner.external || owner.blocks.empty() || disconnected_providers.contains(owner.id.index())) continue;
         if (std::none_of(owner.blocks.begin(),owner.blocks.end(),[](const auto& block) {
@@ -6363,24 +6387,87 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
         })) continue;
         struct Use { const I* consumer{}; usize argument{},count{}; };
         std::map<usize,Use> uses;
+        std::map<usize,std::vector<Use>> instruction_uses;
+        std::map<usize,const I*> definitions;
+        std::set<usize> terminator_uses;
         const auto use=[&](intermediate::Value::ID value,const I* consumer=nullptr,usize argument=0) {
             if (!value) return;
             auto& found=uses[value.index()];found.consumer=consumer;found.argument=argument;++found.count;
         };
         for (const auto& block:owner.blocks) {
-            for (const auto& instruction:block.instructions) for (usize index=0;index<instruction.arguments.size();++index)
-                use(instruction.arguments[index],&instruction,index);
+            for (const auto& instruction:block.instructions) {
+                if (instruction.result) definitions[instruction.result.index()]=&instruction;
+                for (usize index=0;index<instruction.arguments.size();++index) {
+                    const auto value=instruction.arguments[index];
+                    use(value,&instruction,index);
+                    if (value) instruction_uses[value.index()].push_back(Use{&instruction,index,1});
+                }
+            }
             use(block.terminator.value);use(block.terminator.condition);
+            if (block.terminator.value) terminator_uses.insert(block.terminator.value.index());
+            if (block.terminator.condition) terminator_uses.insert(block.terminator.condition.index());
         }
+        // Walk only identity-preserving pointer qualification conversions.
+        // No integer cast, loaded pointer, aliasing address or aggregate copy
+        // is admitted in the registration escape proof.
+        const auto qualification=[](const I& ins) {
+            return ins.kind==I::Kind::Conversion && ins.arguments.size()==1 &&
+                ins.type.pointer_depth==1 && ins.operand_type.pointer_depth==1 &&
+                ins.type.class_type==ins.operand_type.class_type;
+        };
+        const auto origin=[&](intermediate::Value::ID value) -> const I* {
+            std::set<usize> seen;
+            while (value && seen.insert(value.index()).second) {
+                const auto found=definitions.find(value.index());
+                if (found==definitions.end()) return nullptr;
+                if (!qualification(*found->second)) return found->second;
+                value=found->second->arguments.front();
+            }
+            return nullptr;
+        };
+        const auto local_registration=[&](const I& store) {
+            if (store.kind!=I::Kind::Store || store.arguments.size()!=2) return false;
+            const auto* field=origin(store.arguments[0]);
+            if (!field || field->kind!=I::Kind::FieldAddress || field->field_index!=1 || field->arguments.size()!=1) return false;
+            const auto* allocation=origin(field->arguments.front());
+            if (!allocation || allocation->kind!=I::Kind::Allocate || allocation->boolean || !allocation->result ||
+                allocation->operand_type!=field->operand_type) return false;
+            // Every use of the local record and each derived field address
+            // is classified. A record may be initialized in-place, but may
+            // neither be loaded/copied nor passed to any other operation.
+            std::vector<std::pair<intermediate::Value::ID,bool>> pending_values{{allocation->result,false}};
+            std::set<usize> seen;
+            usize registrations=0;
+            while (!pending_values.empty()) {
+                const auto [value,is_field]=pending_values.back();pending_values.pop_back();
+                if (!value || !seen.insert(value.index()).second || terminator_uses.contains(value.index())) return false;
+                if (const auto found=instruction_uses.find(value.index());found!=instruction_uses.end()) for (const auto& use:found->second) {
+                    const auto& ins=*use.consumer;
+                    if (use.argument!=0) return false;
+                    if (qualification(ins)) {pending_values.emplace_back(ins.result,is_field);continue;}
+                    if (ins.kind==I::Kind::Store && ins.arguments.size()==2) continue;
+                    if (!is_field && ins.kind==I::Kind::FieldAddress && ins.arguments.size()==1 &&
+                        ins.operand_type==allocation->operand_type) {pending_values.emplace_back(ins.result,true);continue;}
+                    if (!is_field && ins.kind==I::Kind::Call && ins.arguments.size()==1) {
+                        if (const auto* callee=program.find(ins.callee);callee && exact_registration(*callee)) {++registrations;continue;}
+                    }
+                    return false;
+                }
+            }
+            // Lifetime instructions cannot publish the address. Any native
+            // destruction registration is an ordinary instruction above and
+            // is therefore rejected, as are all terminator uses.
+            return registrations==1;
+        };
         for (const auto& end:owner.lifetime_ends) use(end.address);
         for (const auto& transition:owner.lifetime_transitions) {use(transition.address);use(transition.count);}
         for (const auto& block:owner.blocks) for (const auto& address:block.instructions) {
             if ((address.kind!=I::Kind::FunctionAddress && address.kind!=I::Kind::VirtualFunctionAddress) || !address.callee || !address.result) continue;
             const auto target=address.callee.index();
-            if (address.kind!=I::Kind::FunctionAddress) {escaped_spawn_callbacks.insert(target);continue;}
+            if (address.kind!=I::Kind::FunctionAddress) {escaped_spawn_callbacks.insert(target);escaped_registered_callbacks.insert(target);continue;}
             auto value=address.result;
             std::set<usize> seen;
-            bool modeled=false;
+            bool modeled=false,registered=false;
             while (value && seen.insert(value.index()).second) {
                 const auto used=uses.find(value.index());
                 if (used==uses.end() || used->second.count!=1 || !used->second.consumer) break;
@@ -6389,6 +6476,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
                 if (consumer->kind==I::Kind::Conversion && consumer->type.pointer_depth==1 && consumer->operand_type.pointer_depth==1) {
                     value=consumer->result;continue;
                 }
+                if (consumer->kind==I::Kind::Store && argument==1) registered=local_registration(*consumer);
                 if (consumer->kind==I::Kind::Call && consumer->callee) {
                     const auto found=primitives.find(consumer->callee.index());
                     modeled=found!=primitives.end() && found->second.kind==Primitive::Kind::Spawn &&
@@ -6426,6 +6514,8 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
             }
             if (modeled) spawn_callback_sites[target].insert(owner.id.index());
             else escaped_spawn_callbacks.insert(target);
+            if (registered) registered_callback_sites[target].insert(owner.id.index());
+            else escaped_registered_callbacks.insert(target);
         }
     }
     const auto spawn_callback_candidate=[&](const Function& fn) {
@@ -6439,6 +6529,12 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
         return executable && fn.id && fn.id!=test_entry && !fn.exported && !fn.external && !fn.native_extern &&
             !fn.function_abi.empty() && !fn.program_lifetime_helper && (!fn.anonymous_lambda || generated_system_lambda) &&
             spawn_callback_sites.contains(fn.id.index()) && !escaped_spawn_callbacks.contains(fn.id.index());
+    };
+    const auto registered_callback_candidate=[&](const Function& fn) {
+        return executable && fn.id && fn.id!=test_entry && !fn.exported && !fn.external && !fn.native_extern &&
+            fn.source_private_abi_callback && fn.function_abi=="\"system\"" && fn.native_symbol.empty() &&
+            !fn.program_lifetime_helper && !fn.anonymous_lambda &&
+            registered_callback_sites.contains(fn.id.index()) && !escaped_registered_callbacks.contains(fn.id.index());
     };
     const auto thread_transition_candidate=[&](const Function& fn) {
         if (!executable || !fn.id || fn.id==test_entry || fn.exported || fn.external ||
@@ -6513,7 +6609,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
     std::vector<Function::ID> direct_pending;
     for (const auto& fn:program.functions) {
         if (!fn.id || fn.external || fn.abstract_contract || fn.blocks.empty() || disconnected_providers.contains(fn.id.index())) continue;
-        if (!existing_contextual(fn) && !callback_candidate(fn) && !recursive_candidate(fn) && !spawn_callback_candidate(fn) && !thread_transition_candidate(fn)) direct_pending.push_back(fn.id);
+        if (!existing_contextual(fn) && !callback_candidate(fn) && !recursive_candidate(fn) && !spawn_callback_candidate(fn) && !registered_callback_candidate(fn) && !thread_transition_candidate(fn)) direct_pending.push_back(fn.id);
     }
     direct_pending.insert(direct_pending.end(),program.startup_functions.begin(),program.startup_functions.end());
     while (!direct_pending.empty()) {
@@ -6533,6 +6629,12 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
         const auto& sites=spawn_callback_sites.at(fn.id.index());
         if (!sites.empty() && std::all_of(sites.begin(),sites.end(),[&](usize owner){return direct_reachable.contains(owner);}))
             contextual_spawn_callbacks.insert(fn.id.index());
+    }
+    std::set<usize> contextual_registered_callbacks;
+    for (const auto& fn:program.functions) if (registered_callback_candidate(fn)) {
+        const auto& sites=registered_callback_sites.at(fn.id.index());
+        if (!sites.empty() && std::all_of(sites.begin(),sites.end(),[&](usize owner){return direct_reachable.contains(owner);}))
+            contextual_registered_callbacks.insert(fn.id.index());
     }
     // A library's startup is an actual once-only transition, not an
     // independently callable function with unknown initial storage. Prove it
@@ -6731,6 +6833,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
         // acquire this permission by annotation or contextual skipping.
         if (!source_caller_probe && (existing_contextual(fn) || contextual_callbacks.contains(fn.id.index()) ||
             contextual_recursive.contains(fn.id.index()) || contextual_spawn_callbacks.contains(fn.id.index()) ||
+            contextual_registered_callbacks.contains(fn.id.index()) ||
             contextual_thread_transitions.contains(fn.id.index()))) {
             entry["status"]="requires_execution_context";
             summaries.push_back(std::move(entry));
