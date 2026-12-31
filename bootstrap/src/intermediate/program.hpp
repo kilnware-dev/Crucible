@@ -7,6 +7,7 @@
 #include "intermediate/function.hpp"
 #include "intermediate/proof/scalar_contract.hpp"
 #include "intermediate/proof/byte_contract.hpp"
+#include "intermediate/proof/thread_contract.hpp"
 #include <map>
 #include "intermediate/instantiation/instantiator.hpp"
 
@@ -113,6 +114,9 @@ struct Program {
     std::map<usize,proof::ByteContract> exported_byte_contracts;
     std::map<std::string,std::string> imported_record_contracts;
     std::map<usize,std::string> exported_record_contracts;
+    std::map<std::string,proof::ThreadContract> imported_thread_contracts;
+    std::map<usize,proof::ThreadContract> exported_thread_contracts;
+    std::map<std::filesystem::path,std::shared_ptr<const std::string>> verified_thread_archives;
     struct DebugSource {
         std::filesystem::path path;
         std::shared_ptr<const std::string> raw;

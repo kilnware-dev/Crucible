@@ -14,6 +14,7 @@ struct Verification {
     std::map<usize,ScalarContract> scalar_contracts;
     std::map<usize,ByteContract> byte_contracts;
     std::map<usize,std::string> record_contracts;
+    std::map<usize,ThreadContract> thread_contracts;
     bool cancelled{};
 };
 

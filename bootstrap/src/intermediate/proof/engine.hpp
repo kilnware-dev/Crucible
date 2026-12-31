@@ -179,6 +179,8 @@ private:
     bool closed_scalar_function(const Function&);
     std::optional<std::vector<Outcome>> reuse_scalar_summary(const Function&,State&,const std::vector<Value>&,SourceSpan);
     const LinearSummary* linear_summary(const Function&,bool native_callback=false);
+    std::optional<ThreadContract> infer_thread_contract(const Function&);
+    std::vector<Outcome> imported_thread_call(const Function&,const ThreadContract&,State,const std::vector<Value>&,Id,SourceSpan);
     std::vector<Outcome> apply_linear_summary(const Function&,const LinearSummary&,State,const std::vector<Value>&,SourceSpan,bool native_callback,Id caller_frame);
     void check_call_inputs(const Function&,State&,const std::vector<Value>&,SourceSpan);
     void check_call_result(const Function&,Outcome&,Id frame_id);

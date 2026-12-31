@@ -40,6 +40,9 @@ core::Result<Interface> build(std::string name, backend::ArtifactKind kind, cons
         if (scalar_contracts && ordinary_record)
             if (auto at=program.exported_record_contracts.find(fn.id.index());at!=program.exported_record_contracts.end())
                 value.record_contracts.emplace(symbol,at->second);
+        if (scalar_contracts)
+            if (auto at=program.exported_thread_contracts.find(fn.id.index());at!=program.exported_thread_contracts.end())
+                value.thread_contracts.emplace(symbol,at->second);
         if (kind==backend::ArtifactKind::static_library && program.state_proofs)
             if (auto at=program.exported_byte_contracts.find(fn.id.index());at!=program.exported_byte_contracts.end())
                 value.byte_contracts.emplace(symbol,at->second);
@@ -105,6 +108,7 @@ core::Result<Interface> build(std::string name, backend::ArtifactKind kind, cons
     if (own_abstract_model) rich = true;
     if (is_library(kind) && !has_module) {
         if (!program.exported_byte_contracts.empty()) return fail("inferred byte contracts require a public Cinnabar interface");
+        if (!program.exported_thread_contracts.empty()) return fail("thread forwarding contracts require a public Cinnabar interface");
         return value;
     }
     // The compact interface cannot carry attributed declarations; retain the
@@ -187,6 +191,7 @@ core::Result<Interface> build(std::string name, backend::ArtifactKind kind, cons
             fn.native_symbol = std::move(symbol);
         }
         if (value.byte_contracts.size()!=program.exported_byte_contracts.size()) return fail("could not publish all inferred byte contracts");
+        if (value.thread_contracts.size()!=program.exported_thread_contracts.size()) return fail("could not publish all verified thread forwarding contracts");
         return value;
     }
 
@@ -247,6 +252,7 @@ core::Result<Interface> build(std::string name, backend::ArtifactKind kind, cons
     }
     if (value.modules.empty())return fail("library must declare at least one module");
     if (value.byte_contracts.size()!=program.exported_byte_contracts.size()) return fail("could not publish all inferred byte contracts");
+    if (!program.exported_thread_contracts.empty()) return fail("thread forwarding contracts require a source-backed interface");
     return value;
 }
 void write_interface(const std::filesystem::path& file, const Interface& value) {

@@ -2,6 +2,7 @@
 #include "intermediate/native_symbol.hpp"
 #include "intermediate/proof/numeric.hpp"
 #include "core/intrinsic.hpp"
+#include "core/integer_literal.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -599,7 +600,9 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
         // A verified spawn transfers its graph to a checked child, not an
         // unknown external alias. Reject pre-existing exposure at acquisition.
         const auto modeled=primitives.find(fn.id.index());
-        if (modeled==primitives.end() || modeled->second.kind!=Primitive::Kind::Spawn)
+        const auto verified_thread=program.imported_thread_contracts.find(fn.native_symbol);
+        if ((modeled==primitives.end() || modeled->second.kind!=Primitive::Kind::Spawn) &&
+            (verified_thread==program.imported_thread_contracts.end() || !verified_thread->second.spawn))
             expose_native_arguments(state,args);
         // An external call without a complete abstract-state model has no
         // preservation guarantee for opaque native objects.
@@ -617,6 +620,8 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
         // never to an imported/user-provided state transition.
         if (test_diagnostics.reporters.contains(fn.id.index()))
             return report_test_diagnostic(fn,std::move(state),args,call_span);
+        if (auto contract=program.imported_thread_contracts.find(fn.native_symbol);contract!=program.imported_thread_contracts.end())
+            return imported_thread_call(fn,contract->second,std::move(state),args,caller_frame,call_span);
         if (auto contract=program.imported_record_contracts.find(fn.native_symbol);contract!=program.imported_record_contracts.end())
             return imported_record_call(fn,contract->second,std::move(state),args,caller_frame,call_span);
         if (auto contract=program.imported_byte_contracts.find(fn.native_symbol);contract!=program.imported_byte_contracts.end())
@@ -1156,6 +1161,126 @@ const Engine::LinearSummary* Engine::linear_summary(const Function& fn,bool nati
     else if (slot->second->thread_transition) ++thread_summary_builds;
     else ++linear_summary_builds;
     return &*slot->second;
+}
+
+std::optional<ThreadContract> Engine::infer_thread_contract(const Function& fn) {
+    if (!static_contracts || !fn.exported || fn.external || fn.inline_imported || fn.native_extern ||
+        !fn.function_abi.empty() || !fn.declaration.index || !fn.template_arguments.empty() || !fn.owner_arguments.empty() ||
+        fn.meta_inline || fn.c_variadic || fn.program_lifetime_helper || !program.globals.empty() || !program.startup_functions.empty() ||
+        !program.native_links.empty() || !program.native_objects.empty() || !program.foreign_sources.empty() || !sources.library_dependencies().empty() ||
+        !sources.contains(fn.span.file) || sources.get(fn.span.file).imported_library_source || !sources.get(fn.span.file).library_owner.empty()) return {};
+    const auto* plan=linear_summary(fn);
+    if (!plan || !plan->thread_transition) return {};
+    using Role=ThreadContract::Argument;
+    using Kind=ThreadContract::ArgumentKind;
+    std::map<usize,Role> roles;
+    std::set<usize> returned;
+    std::optional<ThreadContract> contract;
+    const NativeMangler mangler(program,identifiers);
+    for (const auto& action:plan->actions) {
+        const auto& ins=*action.instruction;
+        if (action.forwarded) {
+            if (auto at=roles.find(action.forwarded.index());at!=roles.end()) roles.emplace(ins.result.index(),at->second);
+            else if (returned.contains(action.forwarded.index())) returned.insert(ins.result.index());
+            else return {};
+            continue;
+        }
+        if (ins.kind==I::Kind::Parameter) {
+            roles.emplace(ins.result.index(),Role{Kind::Parameter,ins.parameter_index,0});continue;
+        }
+        if (ins.kind==I::Kind::NullPointer) {
+            roles.emplace(ins.result.index(),Role{Kind::Null,0,0});continue;
+        }
+        if (ins.kind==I::Kind::Integer || ins.kind==I::Kind::Boolean) {
+            i64 number=ins.boolean?1:0;
+            if (ins.kind==I::Kind::Integer) {
+                auto digits=ins.integer;const auto radix=core::normalize_integer_digits(digits);
+                const auto [end,error]=std::from_chars(digits.data(),digits.data()+digits.size(),number,radix);
+                if (error!=std::errc{} || end!=digits.data()+digits.size()) return {};
+            }
+            roles.emplace(ins.result.index(),Role{Kind::Integer,0,number});continue;
+        }
+        if (ins.kind==I::Kind::Conversion && ins.arguments.size()==1) {
+            const auto arg=ins.arguments[0].index();
+            if (auto at=roles.find(arg);at!=roles.end()) {
+                if (at->second.kind!=Kind::Null && !same_object_type(ins.type,ins.operand_type)) return {};
+                roles.emplace(ins.result.index(),at->second);continue;
+            }
+            if (returned.contains(arg) && ins.type==ins.operand_type) {returned.insert(ins.result.index());continue;}
+            return {};
+        }
+        if (ins.kind!=I::Kind::Call || contract || !ins.result) return {};
+        const auto operation=primitives.find(ins.callee.index());
+        const auto* callee=program.find(ins.callee);
+        if (operation==primitives.end() || !callee || !callee->external || callee->abstract_contract ||
+            (operation->second.kind!=Primitive::Kind::Spawn && operation->second.kind!=Primitive::Kind::Join) ||
+            fn.return_type!=callee->return_type) return {};
+        ThreadContract candidate;
+        candidate.wrapper_signature=mangler.function(fn);candidate.callee_signature=mangler.function(*callee);
+        candidate.callee_abi=callee->function_abi;candidate.spawn=operation->second.kind==Primitive::Kind::Spawn;
+        for (usize index=0;index<ins.arguments.size();++index) {
+            const auto at=roles.find(ins.arguments[index].index());if (at==roles.end()) return {};
+            const auto& role=at->second;const auto type=callee->parameters[index].type;
+            if (role.kind==Kind::Parameter) {
+                if (role.parameter>=fn.parameters.size() || !same_object_type(fn.parameters[role.parameter].type,type)) return {};
+            } else if (role.kind==Kind::Null) {if (!type.pointer_depth) return {};}
+            else {
+                const auto range=numeric_type_range(type);
+                if (type.pointer_depth || !integer_width(builtin(type),program.target_layout.pointer_size) ||
+                    (range.low_known && role.number<range.low) || (range.high_known && role.number>range.high)) return {};
+            }
+            if (candidate.spawn && index==operation->second.source_parameter) {
+                if (role.kind!=Kind::Parameter || !plan->spawn_callback_parameters.contains(role.parameter)) return {};
+                candidate.callback_parameter=role.parameter;
+            }
+            candidate.arguments.push_back(role);
+        }
+        if (candidate.spawn && !candidate.callback_parameter) return {};
+        returned.insert(ins.result.index());contract=std::move(candidate);
+    }
+    if (!contract || !fn.blocks.front().terminator.value || !returned.contains(fn.blocks.front().terminator.value.index())) return {};
+    return contract;
+}
+
+std::vector<Outcome> Engine::imported_thread_call(const Function& fn,const ThreadContract& contract,State state,
+    const std::vector<Value>& args,Id caller_frame,SourceSpan span) {
+    const NativeMangler mangler(program,identifiers);
+    if (!fn.external || fn.inline_imported || fn.native_extern || !fn.function_abi.empty() || fn.c_variadic ||
+        args.size()!=fn.parameters.size() || mangler.function(fn)!=contract.wrapper_signature)
+        fail(span,"producer-verified thread contract does not match the caller signature");
+    const Function* callee=nullptr;
+    for (const auto& candidate:program.functions) if (candidate.id && primitives.contains(candidate.id.index()) &&
+        candidate.function_abi==contract.callee_abi && mangler.function(candidate)==contract.callee_signature) {
+        if (callee) fail(span,"producer-verified thread contract has an ambiguous native binding");
+        callee=&candidate;
+    }
+    if (!callee || callee->return_type!=fn.return_type || callee->parameters.size()!=contract.arguments.size())
+        fail(span,"producer-verified thread contract has no matching native binding");
+    const auto& primitive=primitives.at(callee->id.index());
+    if (primitive.kind!=(contract.spawn?Primitive::Kind::Spawn:Primitive::Kind::Join))
+        fail(span,"producer-verified thread contract has different native effects");
+    check_call_inputs(fn,state,args,span);
+    std::vector<Value> actual;
+    for (usize index=0;index<contract.arguments.size();++index) {
+        const auto& role=contract.arguments[index];const auto type=callee->parameters[index].type;
+        Value value;value.type=type;
+        switch (role.kind) {
+        case ThreadContract::ArgumentKind::Parameter:
+            if (role.parameter>=args.size() || !same_object_type(fn.parameters[role.parameter].type,type))
+                fail(span,"producer-verified thread contract argument role mismatch");
+            value=args[role.parameter];value.type=type;break;
+        case ThreadContract::ArgumentKind::Null:
+            if (!type.pointer_depth) fail(span,"producer-verified thread contract null role mismatch");
+            value.address.kind=AddressKind::Null;value=state.remember(std::move(value));break;
+        case ThreadContract::ArgumentKind::Integer:
+            if (type.pointer_depth || !integer_width(builtin(type),program.target_layout.pointer_size))
+                fail(span,"producer-verified thread contract literal role mismatch");
+            value.range=Interval::constant(role.number);value=state.remember(std::move(value));break;
+        }
+        actual.push_back(std::move(value));
+    }
+    state.effects.push_back("apply producer-verified native thread forwarding transition");
+    return call(*callee,std::move(state),actual,caller_frame,span);
 }
 
 std::vector<Outcome> Engine::apply_linear_summary(const Function& fn,const LinearSummary& plan,
@@ -2991,6 +3116,8 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
                     modeled=found!=primitives.end() && found->second.kind==Primitive::Kind::Spawn &&
                         argument==found->second.source_parameter;
                     if (!modeled) if (const auto* wrapper=program.find(consumer->callee)) {
+                        if (auto imported=program.imported_thread_contracts.find(wrapper->native_symbol);imported!=program.imported_thread_contracts.end())
+                            modeled=imported->second.spawn && imported->second.callback_parameter==argument;
                         const bool contains_spawn=std::any_of(wrapper->blocks.begin(),wrapper->blocks.end(),[&](const auto& candidate) {
                             return std::any_of(candidate.instructions.begin(),candidate.instructions.end(),[&](const auto& ins) {
                                 if (ins.kind!=I::Kind::Call || !ins.callee) return false;
@@ -3295,6 +3422,14 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
             continue;
         }
         try {
+            if (!address_taken.contains(fn.id.index()) && !global_dependent.contains(fn.id.index()))
+                if (auto contract=infer_thread_contract(fn)) {
+                    output.thread_contracts.emplace(fn.id.index(),std::move(*contract));
+                    entry["status"]="verified_parameterized_thread_transition";
+                    entry["interfaceState"]="requires exact producer evidence and caller-dischargeable thread graph/handle obligations";
+                    summaries.push_back(std::move(entry));
+                    continue;
+                }
             State state;
             const bool mutable_scalar_entry=fn.id != test_entry && library && mutable_scalar_dependent.contains(fn.id.index());
             if (mutable_scalar_entry && (fn.native_extern || !fn.native_symbol.empty() || !fn.function_abi.empty() ||

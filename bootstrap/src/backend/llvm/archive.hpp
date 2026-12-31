@@ -17,7 +17,8 @@ struct ObjectCleanup {
 inline core::Result<void> archive_objects(const std::filesystem::path& output,
     const std::filesystem::path& object_path, const std::vector<std::filesystem::path>& foreign_objects,
     const std::vector<std::shared_ptr<const std::string>>& native_objects,
-    llvm::StringRef object_extension, CompilationTimings& timings, std::stop_token stop) {
+    llvm::StringRef object_extension, CompilationTimings& timings, std::stop_token stop,
+    std::shared_ptr<const std::string>* captured_thread_archive = nullptr) {
     const auto fail = [](std::string message) -> core::Result<void> {
         return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, {}, std::move(message)});
     };
@@ -65,6 +66,16 @@ inline core::Result<void> archive_objects(const std::filesystem::path& output,
     const int result = execute_captured(archiver, arguments, 0, error, failed);
     timings.linking = std::chrono::steady_clock::now() - archiving;
     if (failed || result != 0) { std::filesystem::remove(temporary, cleanup); return fail("LLVM archive creation failed: "+error); }
+    if (captured_thread_archive) {
+        const auto length=std::filesystem::file_size(temporary,cleanup);
+        if (cleanup || length>16*1024*1024) {std::filesystem::remove(temporary,cleanup);return fail("thread forwarding archive exceeds bounded producer evidence");}
+        std::ifstream input(temporary,std::ios::binary);
+        std::string bytes(static_cast<usize>(length),'\0');
+        if (!input.read(bytes.data(),static_cast<std::streamsize>(length))) {
+            std::filesystem::remove(temporary,cleanup);return fail("cannot capture compiler-emitted thread archive");
+        }
+        *captured_thread_archive=std::make_shared<const std::string>(std::move(bytes));
+    }
     // Avoid retaining obsolete archive members on rebuild.
     std::filesystem::rename(temporary, output, cleanup);
     if (cleanup) { std::filesystem::remove(temporary, cleanup); return fail("cannot publish static library"); }

@@ -84,7 +84,7 @@ core::Result<std::vector<std::string>> discover_project_dependencies(
 core::Result<void> load(const Search& search, const Read& read, SourceFileTable& sources,
                         ast::ast_context& context, intermediate::Program& program) {
     try {
-        struct Resolved{Interface value; std::filesystem::path descriptor, link, runtime;};
+        struct Resolved{Interface value; std::filesystem::path descriptor, link, runtime; std::shared_ptr<const std::string> verified_thread_archive;};
         std::map<std::string, Resolved> resolved;
         std::vector<std::string> order;
         // A source-only contract has no native artifact to wait for. Snapshot its
@@ -247,11 +247,16 @@ core::Result<void> load(const Search& search, const Read& read, SourceFileTable&
             }
             require(value.name == name, "library interface identifier mismatch");
             std::filesystem::path link;
+            std::shared_ptr<const std::string> verified_thread_archive;
             if (!search.editor_only && !value.link_file.empty()) {
             link = SourceFileTable::canonicalize(descriptor.parent_path() / value.link_file);
             auto native = read(link);
             if (!native)throw std::runtime_error("missing native library: "+link.string());
             require(artifact_fingerprint(*native) == value.link_fingerprint, "native library does not match its Cinnabar interface");
+            if (program.state_proofs && !value.foreign && value.runtime_file.empty()) {
+                value.thread_contracts=checked_thread_evidence(descriptor,*data,*native);
+                if (!value.thread_contracts.empty()) verified_thread_archive=std::move(native);
+            }
             }
             std::filesystem::path runtime;
             if (!search.editor_only && !value.runtime_file.empty()) {
@@ -260,7 +265,7 @@ core::Result<void> load(const Search& search, const Read& read, SourceFileTable&
                 if (!native_runtime)throw std::runtime_error("missing runtime library: "+runtime.string());
                 require(artifact_fingerprint(*native_runtime) == value.runtime_fingerprint, "runtime library does not match its Cinnabar interface");
             }
-            resolved.emplace(name, Resolved{value, descriptor, link, runtime});
+            resolved.emplace(name, Resolved{value, descriptor, link, runtime, std::move(verified_thread_archive)});
             if (sources.collect_semantic) sources.library_navigation_paths[name] = descriptor;
             for (const auto& dep:value.dependencies)self(self, dep, scope);
             order.push_back(name);
@@ -327,6 +332,13 @@ core::Result<void> load(const Search& search, const Read& read, SourceFileTable&
         for (const auto& name:order) {
             const auto& dep = resolved.at(name);
             if (program.state_proofs && !search.editor_only && !dep.link.empty() && !dep.value.foreign && dep.runtime.empty()) {
+                if (dep.verified_thread_archive) {
+                    require(program.verified_thread_archives.emplace(dep.link,dep.verified_thread_archive).second,"duplicate verified thread archive");
+                    for (const auto& [symbol,contract]:dep.value.thread_contracts)
+                        require(!dep.value.scalar_contracts.contains(symbol) && !dep.value.byte_contracts.contains(symbol) &&
+                            !dep.value.record_contracts.contains(symbol) && program.imported_thread_contracts.emplace(symbol,contract).second,
+                            "duplicate producer-verified thread contract symbol");
+                }
                 for (const auto& [symbol,contract]:dep.value.record_contracts)
                     require(!program.imported_scalar_contracts.contains(symbol) && !program.imported_byte_contracts.contains(symbol) && program.imported_record_contracts.emplace(symbol,contract).second,"duplicate imported state contract symbol");
                 for (const auto& [symbol,contract]:dep.value.scalar_contracts)
