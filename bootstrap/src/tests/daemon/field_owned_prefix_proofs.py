@@ -75,8 +75,32 @@ class owned_buffer {
     u32 preserved;
 }
 """
+# Designated nested member accesses can emit an unused checked aggregate
+# load during lowering. The actual field-owned store/filled values should
+# still prove, including when a second record field remains unchanged.
+nested = source.replace("fn main(i32 argc, char** argv) -> i32 {", """class outer_buffer {
+  public:
+    fn outer_buffer() {}
+    fn fill(mut this, usize count) {
+        for (usize index = 0; index < count; ++index) {
+            @this.inner.data()[index] = 'B';
+        }
+    }
+    owned_buffer inner;
+}
+fn main(i32 argc, char** argv) -> i32 {""").replace(
+    "owned_buffer buffer;", "outer_buffer buffer;").replace(
+    "buffer.preserved", "buffer.inner.preserved").replace(
+    "buffer.storage", "buffer.inner.storage")
+nested_baseline = "--nested-baseline" in sys.argv[2:]
+
 cases = [
     ("field_owned_constant_fill", source, None),
+    ("nested_field_owned_constant_fill", nested, None),
+    ("nested_field_future_oob",
+     nested.replace("index < count; ++index", "index <= count; ++index"), "CAT1010"),
+    ("nested_field_wrong_constant",
+     nested.replace("scratch[127] != 'B'", "scratch[127] != 'A'"), "CAT1010"),
     ("field_owned_future_oob",
      source.replace("index < count; ++index", "index <= count; ++index"), "CAT1010"),
     ("field_owned_wrong_constant_is_not_preserved",
@@ -89,6 +113,8 @@ cases = [
      source.replace("    for (usize index = 0; index < 128; ++index) { discard $scratch[index]; }\n    clib::free(scratch);\n    buffer.storage = nullptr;\n",""), "CAT1010"),
 ]
 for label, text, diagnostic in cases:
+    if nested_baseline and label != "nested_field_owned_constant_fill":
+        continue
     if baseline and label != "field_owned_constant_fill":
         continue
     if constructor_baseline and not label.startswith("constructor_"):
@@ -123,7 +149,7 @@ targets:
         result = subprocess.run([str(exe), "--batch", "check", str(manifest), "probe"],
                                 cwd=root, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
         output = (result.stdout + result.stderr).decode("utf-8", errors="replace")
-        if baseline or constructor_baseline:
+        if baseline or constructor_baseline or nested_baseline:
             assert result.returncode == 1 and "CAT1010" in output and "loop did not converge" in output, (
                 label, result.returncode, output)
             print(label, "reproduced missing field-owned induction", flush=True)
