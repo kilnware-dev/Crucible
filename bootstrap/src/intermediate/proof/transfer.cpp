@@ -80,6 +80,20 @@ std::optional<bool> Engine::compare(const State& state, K op, const Value& a, co
         if (op != K::punc_equalequal && op != K::punc_exclamationequal) return {};
         const auto x = kind(state,a.address), y = kind(state,b.address);
         std::optional<bool> equal;
+        // Passing or copying one opaque pointer value preserves its actual
+        // representation even when no memory provenance is known. Unknown
+        // pointers cannot be offset, and integer-to-pointer conversion gets
+        // a new symbolic value. This proves equality of the same copied
+        // value only; it establishes no nonnullness, backing or lifetime.
+        if (a.type==b.type && a.symbol && a.symbol==b.symbol &&
+            x==AddressKind::Unknown && y==AddressKind::Unknown &&
+            !a.address.region && !b.address.region &&
+            !a.address.offset_symbol && !b.address.offset_symbol &&
+            !a.address.sum_member && !b.address.sum_member &&
+            a.address.offset.exact() && a.address.offset.low==0 &&
+            b.address.offset.exact() && b.address.offset.low==0 &&
+            !a.function && !b.function)
+            return op==K::punc_equalequal;
         // A retained concrete code address cannot be null. Distinct function
         // identities need not have distinct physical addresses (native/linker
         // aliases), so only equality of the same identity is exact.
