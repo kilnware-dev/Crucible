@@ -1,5 +1,6 @@
 #include "frontend/ast/expr/numeric.hpp"
 #include "frontend/narrow_string.hpp"
+#include "frontend/wide_string.hpp"
 #include "intermediate/expression_lowering.hpp"
 #include "intermediate/ast_lowerer.hpp"
 
@@ -355,10 +356,15 @@ core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, 
         if (encoding == frontend::StringLiteralEncoding::narrow && !frontend::decode_narrow_string(spelling))
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
                 "invalid narrow string literal code-unit encoding"});
+        const bool wide=frontend::utf16_string_literal(spelling);
+        if (encoding==frontend::StringLiteralEncoding::wide &&
+            (wide?!frontend::decode_wide_string_units(spelling):!frontend::decode_wide_string_bytes(spelling)))
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError,expression.span,
+                "invalid wide string literal code-unit encoding"});
         if (encoding == frontend::StringLiteralEncoding::unrecognized)
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
                 "invalid string literal encoding prefix"});
-        const auto type = builtin_type(spelling.starts_with("L\"") ? frontend::Token::Kind::kw_wchar : frontend::Token::Kind::kw_char, 1);
+        const auto type = builtin_type(wide ? frontend::Token::Kind::kw_wchar : frontend::Token::Kind::kw_char, 1);
         const Value::ID result = make_value(build, type, expression.span);
         Function::Instruction instruction{};
         instruction.kind = Function::Instruction::Kind::String;

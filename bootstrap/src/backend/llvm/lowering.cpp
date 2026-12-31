@@ -102,10 +102,6 @@ bool llvm_lowerer::is_floating(frontend::Token::Kind type) const noexcept {
     return type == frontend::Token::Kind::kw_f32 || type == frontend::Token::Kind::kw_f64;
 }
 
-std::string llvm_lowerer::decode_string_literal(std::string_view spelling) const {
-    return frontend::decode_wide_string_bytes(spelling);
-}
-
 core::Result<intermediate::ObjectLayouts> llvm_lowerer::object_layouts() {
     if (auto declared=declare_classes();!declared) return std::unexpected(declared.error());
     if (auto lowered=lower_classes();!lowered) return std::unexpected(lowered.error());

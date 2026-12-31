@@ -91,7 +91,6 @@ private:
 
     llvm::Type* lower_type(const intermediate::Type& type) const;
     frontend::Token::Kind builtin_kind(const intermediate::Type& type) const noexcept;
-    std::string decode_string_literal(std::string_view spelling) const;
     bool is_signed_integer(frontend::Token::Kind type) const noexcept;
     bool is_floating(frontend::Token::Kind type) const noexcept;
     std::string function_name(const intermediate::Function& function) const;

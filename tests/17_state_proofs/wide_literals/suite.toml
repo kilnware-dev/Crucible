@@ -1,0 +1,11 @@
+[exact_wide_units]
+basis = "implementation"
+state-proofs = true
+source = "exact_wide_units.cb"
+check = true
+
+[actual_wide_unit_branch_rejected]
+basis = "implementation"
+state-proofs = true
+source = "actual_wide_unit_branch_rejected.cb"
+reject = { code = "CAT1010", message = "null" }
