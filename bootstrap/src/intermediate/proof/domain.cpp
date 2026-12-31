@@ -1242,6 +1242,58 @@ Value Engine::load(State& state, const Value& pointer, Type type, SourceSpan spa
         if (!initialized && (region.kind!=RegionKind::Parameter || region.declared_bytes || region.typed_prefix || region.initialization_forgotten))
             fail(span,"load requires initialization of this symbolic object or byte");
     }
+    // A checked bounded integral array index selects one of the actual
+    // initialized element values. Join their numeric intervals; never
+    // assign the identity of any arbitrarily chosen element to the load.
+    // Missing/stale representation falls back to the ordinary full-type
+    // range. Both explicit cells and compact runs use current values only.
+    if (initialized && pointer.address.offset_symbol && !pointer.address.scalar_lifetime &&
+        !pointer.address.prefix_origin && !type.pointer_depth && !type.reference_access &&
+        integer_width(builtin(type),program.target_layout.pointer_size) &&
+        compact_integral_array_storage(state,region)) {
+        const auto* cls=program.find(region.object_type.class_type);
+        const auto width=size(type);
+        if (cls && same_object_type(cls->array_element,type) && width && *width>0 &&
+            cls->array_count<=4096 && typed_prefix_index(state,pointer.address,*width)) {
+            const auto* compact=compact_integral_array(state,region);
+            auto offsets=pointer.address.offset;
+            if (const auto actual=state.symbols.find(pointer.address.offset_symbol);actual!=state.symbols.end()) {
+                const auto refined=state.interval(actual->second);
+                if (refined.low_known && (!offsets.low_known || refined.low>offsets.low)) {
+                    offsets.low_known=true;offsets.low=refined.low;
+                }
+                if (refined.high_known && (!offsets.high_known || refined.high<offsets.high)) {
+                    offsets.high_known=true;offsets.high=refined.high;
+                }
+            }
+            std::optional<Interval> joined;
+            bool complete=true;
+            for (usize index=0;index<cls->array_count;++index) {
+                const auto offset=multiply_nonnegative(static_cast<i64>(index),*width);
+                if (!offset) {complete=false;break;}
+                if ((offsets.low_known && *offset<offsets.low) || (offsets.high_known && *offset>offsets.high)) continue;
+                budget(span);
+                std::optional<Interval> element;
+                if (compact) {
+                    if (compact->array_elements) {
+                        if (const auto at=compact->array_elements->find(*offset);at!=compact->array_elements->end())
+                            element=state.interval(at->second);
+                    }
+                    if (!element) if (const auto number=integral_array_run_value(region.object_type,*compact->integral_array_run,static_cast<i64>(index)))
+                        element=Interval::constant(*number);
+                } else if (const auto at=region.cells.find(*offset);at!=region.cells.end() &&
+                    same_object_type(at->second.type,type) && same_object_type(at->second.value.type,type) && !at->second.value.integral_array_run)
+                    element=state.interval(at->second.value);
+                if (!element || !element->bounded() || element->low>element->high) {complete=false;break;}
+                if (!joined) joined=*element;
+                else {joined->low=std::min(joined->low,element->low);joined->high=std::max(joined->high,element->high);}
+            }
+            if (complete && joined) {
+                Value value;value.type=type;value.range=*joined;
+                return state.remember(std::move(value));
+            }
+        }
+    }
     if (pointer.address.offset.exact() && !pointer.address.offset_symbol) {
         auto at = region.cells.find(pointer.address.offset.low);
         if (at != region.cells.end() && same_object_type(at->second.type, type)) {
