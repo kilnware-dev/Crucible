@@ -25,8 +25,8 @@ namespace std {
             return process_failure(process_failure_kind::argument_limit, 0);
         }
         usize total = executable.size() + 1;
-        for (usize index = 0; index < executable.size(); ++index) {
-            if (executable.data()[index] == '\0') { return process_failure(process_failure_kind::invalid_executable, 0); }
+        if (executable.find('\0') != string_view::npos) {
+            return process_failure(process_failure_kind::invalid_executable, 0);
         }
         for (usize index = 0; index < arguments.size(); ++index) {
             string_view& text = arguments.data()[index];
@@ -34,8 +34,8 @@ namespace std {
                 return process_failure(process_failure_kind::argument_limit, 0);
             }
             total += text.size() + 1;
-            for (usize byte = 0; byte < text.size(); ++byte) {
-                if (text.data()[byte] == '\0') { return process_failure(process_failure_kind::invalid_argument, 0); }
+            if (text.find('\0') != string_view::npos) {
+                return process_failure(process_failure_kind::invalid_argument, 0);
             }
         }
         return execute_native(executable, $arguments);
