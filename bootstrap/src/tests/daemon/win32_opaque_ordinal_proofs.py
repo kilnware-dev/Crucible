@@ -19,6 +19,10 @@ platforms:
   host:
     triple: host
     inherit-target-types: true
+  windows:
+    triple: x86_64-pc-windows-msvc
+    types:
+      - std::platform::Windows
 profiles:
   checked:
     optimization: O0
