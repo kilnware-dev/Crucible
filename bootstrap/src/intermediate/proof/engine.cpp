@@ -261,6 +261,12 @@ void Engine::budget(SourceSpan span) {
     if (++steps > 200000 || paths > 4096 || call_stack.size() > 64)
         fail(span,"state exploration budget exhausted after "+std::to_string(steps)+" steps, "+
             std::to_string(paths)+" paths and "+std::to_string(call_stack.size())+" call frames; no proof was established");
+    // A public source-only declaration does not need expensive speculative
+    // independent exploration to be usable. The small optimization budget
+    // only decides whether to retain a native binding; actual caller proof
+    // is still mandatory and uses its ordinary safety budget.
+    if (optional_source_inference && (steps>4096 || paths>128))
+        fail(span,"optional native contract inference budget exhausted; exact source replay required");
     if (scalar_partition_probe_depth && (steps>8192 || paths>128))
         fail(span,"speculative scalar summary exceeded its exploration budget");
     if (recursive_budget_start && ((steps>=recursive_budget_start->first && steps-recursive_budget_start->first>16384) ||
@@ -5490,9 +5496,11 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
             if (ins.callee) if (const auto* callee=program.find(ins.callee))
                 dependencies.insert(std::string(identifiers.find(callee->name)));
         entry["dependencies"]=dependencies;
-        const bool source_caller_probe=fn.source_defer_candidate &&
-            (fn.exported || fn.source_replayed_template) &&
-            disconnected_providers.contains(fn.id.index()) && !address_taken.contains(fn.id.index());
+        // An optional independent inference is not an execution root.
+        // The exact native graph separately checks every actual reachable
+        // call. Even a source body retained as an internal callee need not
+        // establish an independent public native contract.
+        const bool source_caller_probe=fn.source_defer_candidate && !address_taken.contains(fn.id.index());
         if (disconnected_providers.contains(fn.id.index()) && !source_caller_probe) {
             entry["status"]="deferred_unreachable_provider";
             entry["reason"]="outside all retained native, address-taken, setup, and test reference closures; native body omitted";
@@ -5527,6 +5535,12 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
             }
             ~SourceProbeCalls() {if (active) calls.swap(saved);}
         } source_probe_calls{contextual_calls,source_caller_probe};
+        struct OptionalSourceInference {
+            bool& flag;
+            bool previous;
+            OptionalSourceInference(bool& target,bool active):flag(target),previous(target){flag=active;}
+            ~OptionalSourceInference(){flag=previous;}
+        } optional_source_probe{optional_source_inference,source_caller_probe};
         ExecutionProfile::Root profile_root(profile,fn.id.index()+1,identifiers.find(fn.name),steps,paths);
         try {
             if (!fn.source_replayed_caller_requirements &&
@@ -5536,6 +5550,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
                     entry["status"]="verified_parameterized_thread_transition";
                     entry["interfaceState"]="requires exact producer evidence and caller-dischargeable thread graph/handle obligations";
                     profile_root.status="proved_parameterized";
+                    if (source_caller_probe) output.verified_source_roots.insert(fn.id.index());
                     summaries.push_back(std::move(entry));
                     continue;
                 }
@@ -5716,17 +5731,30 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
             }
             entry["status"]="proved_under_requirements";
             profile_root.status="proved";
+            if (source_caller_probe) output.verified_source_roots.insert(fn.id.index());
         } catch (Failure& error) {
             if (stop.stop_requested()) { output.cancelled=true; profile_root.status="cancelled"; break; }
-            if (source_caller_probe && error.caller_object_capability) {
-                const auto& requirement=*error.caller_object_capability;
-                const auto* cls=program.find(requirement.type.class_type);
+            if (source_caller_probe) {
+                // No native interface can be established from an incomplete
+                // inference. This is not a successful proof of the body:
+                // consumers must instantiate and verify its actual source.
+                // Do not publish partial contracts from a failed probe.
+                const auto index=fn.id.index();
+                output.byte_contracts.erase(index);
+                output.scalar_contracts.erase(index);
+                output.record_contracts.erase(index);
+                output.thread_contracts.erase(index);
+                verified_requirements.erase(index);
                 entry["status"]="deferred_source_caller_obligation";
-                entry["interfaceState"]="source-only declaration; no native callable body; actual consumer must verify the exact source";
-                entry["callerRequirement"]={{"parameter",requirement.parameter+1},{"path",requirement.path},
-                    {"type",cls?identifiers.find(cls->name):std::string_view{}},
-                    {"requires","independent complete-object lifetime and destruction authority"},
-                    {"origin",location(requirement.origin)}};
+                entry["interfaceState"]="source-only declaration; no callable native binding; actual consumer must verify the exact source";
+                if (error.caller_object_capability) {
+                    const auto& requirement=*error.caller_object_capability;
+                    const auto* cls=program.find(requirement.type.class_type);
+                    entry["callerRequirement"]={{"parameter",requirement.parameter+1},{"path",requirement.path},
+                        {"type",cls?identifiers.find(cls->name):std::string_view{}},
+                        {"requires","independent complete-object lifetime and destruction authority"},
+                        {"origin",location(requirement.origin)}};
+                }
                 entry["unresolvedProof"]=error.error.message();
                 output.deferred_source_roots.insert(fn.id.index());
                 ++deferred_source_caller_obligations;

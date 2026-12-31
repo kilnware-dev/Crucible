@@ -70,6 +70,7 @@ class Engine {
     Json points = Json::array();
     std::vector<Function::ID> call_stack;
     usize steps{}, paths{};
+    bool optional_source_inference{}; // native binding optimization only; actual roots keep full proof budget
     usize independent_object_inference_probe_depth{}; // no new ownership obligations in speculative loop replay
     ExecutionProfile* profile{}; // opt-in diagnostics only, scoped to run()
     std::uintptr_t native_stack_low{},native_stack_high{};

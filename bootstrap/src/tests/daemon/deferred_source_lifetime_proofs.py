@@ -168,13 +168,30 @@ with tempfile.TemporaryDirectory(prefix="deferred-source-lifetime-") as director
     assert code != 0 and "source replay requires enabled state verification" in output, output
     print("unchecked_consumer_rejected PASS", flush=True)
 
-    # A definite local defect is not a missing caller capability.
+    # An uncalled source-only defect is never a verified native body.
+    # Its actual caller must diagnose it; a native ABI entry invoking it
+    # must also reject the producer itself.
     bad = root / "bad-producer"
-    producer(bad, api.replace("if (last) { discard $*item; }",
-        "mut i32* bad = nullptr; *bad = 1; if (last) { discard $*item; }"))
-    code, output = run(bad, "check", "producer")
+    bad_source = api.replace("if (last) { discard $*item; }",
+        "mut i32* bad = nullptr; *bad = 1; if (last) { discard $*item; }")
+    producer(bad, bad_source)
+    code, output = run(bad, "build", "producer")
+    assert code == 0, output
+    bad_descriptors = list((bad / ".build").rglob("producer.cbi"))
+    assert len(bad_descriptors) == 1, bad_descriptors
+    bad_data = bad_descriptors[0].read_text(encoding="utf-8")
+    assert not re.search(r'^\d+ "[^\r\n]*end_if', bad_data, re.MULTILINE), bad_data
+    actual = root / "actual_bad_producer_call"
+    consumer(actual, bad_descriptors[0].parent, acquire +
+        "deferred_demo::end_if(storage, true); free(storage); return 0;")
+    code, output = run(actual, "check", "app")
     assert code == 1 and "CAT1010" in output, output
-    print("local_defect_not_deferred PASS", flush=True)
+    print("source_only_local_defect_actual_call_rejected PASS", flush=True)
+    native = root / "native-bad-producer"
+    producer(native, bad_source + '\nexport extern "C" fn native_entry() { deferred_demo::end_if(nullptr, true); }')
+    code, output = run(native, "check", "producer")
+    assert code == 1 and "CAT1010" in output, output
+    print("native_actual_call_defect_rejected PASS", flush=True)
 
     # Changed source must be checked as source, not blessed by the old
     # matching native archive for this unbound function.
