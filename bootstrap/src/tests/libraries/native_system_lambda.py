@@ -115,7 +115,7 @@ cases = [
 with tempfile.TemporaryDirectory(prefix="crucible-system-lambda-") as directory:
     root = pathlib.Path(directory)
     (root / "cinnabar.yaml").write_text(manifest, encoding="utf-8")
-    for library in ("windows", "clib"):
+    for library in ("windows", "clib", "runtime"):
         shutil.copytree(source / "libs" / library, root / "libs" / library)
     for name, body, valid, diagnostic in cases:
         (root / "app.cb").write_text(body, encoding="utf-8")
