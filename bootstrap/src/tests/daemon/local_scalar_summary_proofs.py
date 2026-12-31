@@ -76,7 +76,85 @@ fn main(i32 argc, char** argv) -> i32 {
     return (i32)values[argc];
 }
 '''
-cases=[('exact_call_chain',chain,None,'exactHits',249),
+recursive='''fn fibonacci(u32 count) -> u32 {
+    if (count < 2) { return count; }
+    return fibonacci(count - 1) + fibonacci(count - 2);
+}
+fn main(i32 argc, char** argv) -> i32 {
+    if (fibonacci(20) != 6765) { return 1; }
+    return (i32)fibonacci(20) - 6765;
+}
+'''
+mutual='''fn even(u32 count) -> bool {
+    if (count == 0) { return true; }
+    return odd(count - 1);
+}
+fn odd(u32 count) -> bool {
+    if (count == 0) { return false; }
+    return even(count - 1);
+}
+fn main(i32 argc, char** argv) -> i32 {
+    if (!even(20) || odd(20)) { return 1; }
+    return 0;
+}
+'''
+recursive_memory='''fn fill(mut u08* pointer, usize count) {
+    if (count == 0) { return; }
+    pointer[count - 1] = 7;
+    fill(pointer,count - 1);
+}
+fn main(i32 argc, char** argv) -> i32 {
+    u08[8] bytes;
+    fill((mut u08*)&bytes[0],8);
+    return (i32)bytes[7] - 7;
+}
+'''
+no_progress='''fn recurse(u32 count) -> u32 { return recurse(count); }
+fn main(i32 argc, char** argv) -> i32 { return (i32)recurse(1); }
+'''
+oscillating=no_progress.replace('recurse(count);','recurse(1 - count);')
+recursive_global='''mut u32 counter = 0;
+fn touch(u32 count) -> u32 {
+    if (count == 0) { return counter; }
+    counter = counter + 1;
+    return touch(count - 1);
+}
+fn main(i32 argc, char** argv) -> i32 {
+    if (touch(3) != 3) { return 1; }
+    return (i32)touch(3) - 6;
+}
+'''
+recursive_caller_loop='''fn drain(mut u32& value, u32 depth) {
+    if (depth > 0) { drain(@value,depth - 1); return; }
+    while (value > 0) { value = value - 1; }
+}
+fn main(i32 argc, char** argv) -> i32 {
+    if (argc < 0) { return 0; }
+    u32 value = (u32)argc;
+    drain(@value,2);
+    u08[1] bytes;
+    return (i32)bytes[value];
+}
+'''
+recursive_independent=recursive_caller_loop[:recursive_caller_loop.index('fn main')]+"""export fn run(u32 value) -> u32 {
+    drain(@value,2);
+    return value;
+}
+fn main(i32 argc, char** argv) -> i32 { return 0; }
+"""
+cases=[('recursive_exact_memoization',recursive,None,'exactHits',18),
+       ('mutual_exact_recursion',mutual,None,None,0),
+       ('recursive_memory_transition',recursive_memory,None,None,0),
+       ('recursive_caller_scalar_loop',recursive_caller_loop,None,None,0),
+       ('recursive_independent_effect_needs_summary',recursive_independent,'effectful recursive function requires a converged recursive state summary',None,0),
+       ('recursive_caller_scalar_oob',recursive_caller_loop.replace('bytes[value]','bytes[value + 1]'),'CAT1010',None,0),
+       ('recursive_caller_nonterminating_loop',recursive_caller_loop.replace('value > 0','value >= 0'),'loop did not converge',None,0),
+       ('recursive_memory_bad_extent',recursive_memory.replace('(mut u08*)&bytes[0],8','(mut u08*)&bytes[0],9'),'CAT1010',None,0),
+       ('recursive_no_progress',no_progress,'strictly progressing exact argument',None,0),
+       ('recursive_oscillating_rank',oscillating,'strictly progressing exact argument',None,0),
+       ('recursive_export_requires_symbolic_proof',recursive.replace('fn fibonacci','export fn fibonacci',1),'recursive state summary',None,0),
+       ('recursive_global_never_memoized',recursive_global,None,None,0),
+       ('exact_call_chain',chain,None,'exactHits',249),
        ('partition_refines_caller',partition,None,'partitionHits',1),
        ('partition_reused_for_distinct_inputs',partition_reused,None,'partitionHits',100),
        ('partition_rejects_bad_range',partition.replace('!in_bounds','in_bounds'),'CAT1010',None,0),
@@ -97,7 +175,7 @@ for name,source,diagnostic,counter,minimum in cases:
         else:
             assert result.returncode==0,(name,result.stdout)
             assert subprocess.run([str(binary)],timeout=10).returncode==0,name
-            if counter or name=='global_mutation_never_memoized':
+            if counter or name in ('global_mutation_never_memoized','recursive_global_never_memoized'):
                 # A fresh workspace forces a revision-owned verification
                 # rather than returning a persisted native artifact receipt.
                 with tempfile.TemporaryDirectory(prefix='local-summary-report-') as report_dir:

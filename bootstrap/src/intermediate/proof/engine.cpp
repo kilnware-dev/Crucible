@@ -36,6 +36,9 @@ void Engine::budget(SourceSpan span) {
         fail(span,"state exploration budget exhausted; no proof was established");
     if (scalar_partition_probe_depth && (steps>8192 || paths>128))
         fail(span,"speculative scalar summary exceeded its exploration budget");
+    if (recursive_budget_start && ((steps>=recursive_budget_start->first && steps-recursive_budget_start->first>16384) ||
+        (paths>=recursive_budget_start->second && paths-recursive_budget_start->second>512)))
+        fail(span,"recursive state expansion needs a reusable summary; state exploration budget exhausted");
 }
 
 Engine::Json Engine::location(SourceSpan span) const {
@@ -551,12 +554,82 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
         return primitive_call(fn,std::move(state),args,caller_frame,call_span);
     }
     if (fn.inline_imported) fail(call_span,"imported function needs a verified state contract in its CBI");
-    if (std::find(call_stack.begin(),call_stack.end(),fn.id) != call_stack.end())
-        fail(call_span,"recursive function requires a converged recursive state summary");
     if (fn.blocks.empty() || args.size() != fn.parameters.size()) fail(call_span,"function body or parameter contract is incomplete");
+    ActiveInvocation invocation;
+    invocation.function=fn.id;
+    const bool may_recurse=recursive_functions.contains(fn.id.index());
+    if (may_recurse) invocation.exact_arguments.resize(args.size());
+    const auto pointer_size=program.target_layout.pointer_size;
+    for (usize index=0;may_recurse && index<args.size();++index) {
+        const auto type=fn.parameters[index].type;
+        if (type.pointer_depth || type.reference_access || args[index].type!=type) continue;
+        if (auto bits=exact_integer(args[index],state.interval(args[index]),builtin(type),pointer_size)) {
+            IntegerBits packed{};
+            for (unsigned word=0;word<bits->getNumWords();++word) packed[word]=bits->getRawData()[word];
+            invocation.exact_arguments[index]=packed;
+        }
+    }
+    if (auto ancestor=std::find_if(active_invocations.rbegin(),active_invocations.rend(),[&](const auto& entry){return entry.function==fn.id;});
+        ancestor!=active_invocations.rend()) {
+        if (!may_recurse || ancestor->exact_arguments.size()!=args.size())
+            fail(call_span,"indirect recursive function requires a converged recursive state summary");
+        // Bounded recursive unfolding is valid only with an exact mathematical
+        // ranking value which moves strictly in one direction on this chain.
+        // The actual body is still interpreted at every uncached call; reaching
+        // the depth/path budget is a rejection, never an assumed base case.
+        const auto direction=[&](usize index)->int {
+            if (!invocation.exact_arguments[index] || !ancestor->exact_arguments[index]) return 0;
+            const auto kind=builtin(fn.parameters[index].type);
+            const auto width=integer_width(kind,pointer_size);
+            const auto previous=llvm::APInt(width,llvm::ArrayRef<u64>(ancestor->exact_arguments[index]->data(),(width+63)/64));
+            const auto next=llvm::APInt(width,llvm::ArrayRef<u64>(invocation.exact_arguments[index]->data(),(width+63)/64));
+            if (previous==next) return 0;
+            return (signed_integer_kind(kind)?previous.slt(next):previous.ult(next))?1:-1;
+        };
+        if (ancestor->ranking_parameter) {
+            const auto index=*ancestor->ranking_parameter;
+            if (direction(index)==ancestor->ranking_direction) {
+                invocation.ranking_parameter=index;invocation.ranking_direction=ancestor->ranking_direction;
+            }
+        } else for (usize index=0;index<args.size();++index) if (const auto change=direction(index)) {
+            invocation.ranking_parameter=index;invocation.ranking_direction=change;break;
+        }
+        if (!invocation.ranking_parameter)
+            fail(call_span,"recursive function requires a converged recursive state summary or strictly progressing exact argument");
+        if ((!executable_target || !state.running_program) && !closed_scalar_function(fn)) {
+            // Exact recursion in a closed caller is checked against its real
+            // storage. An independent inferred entry may instead contain
+            // arbitrary symbolic pointee values or unresolved object state;
+            // exhaustive recursive unfolding of those states is not a
+            // reusable proof and can explode exponentially. Preserve the
+            // boundary until a relational recursive summary is available.
+            const bool symbolic=std::any_of(args.begin(),args.end(),[&](const Value& argument) {
+                if (!argument.type.pointer_depth) {
+                    const auto kind=builtin(argument.type);
+                    return integer_width(kind,pointer_size) && !exact_integer(argument,state.interval(argument),kind,pointer_size);
+                }
+                if (argument.address.kind!=AddressKind::Region || argument.address.offset_symbol || !argument.address.offset.exact()) return true;
+                const auto& region=state.regions.at(argument.address.region);
+                if (region.kind==RegionKind::Parameter || region.kind==RegionKind::External || region.alive!=Liveness::Live) return true;
+                if (const auto cell=region.cells.find(argument.address.offset.low);cell!=region.cells.end() && !cell->second.type.pointer_depth) {
+                    const auto kind=builtin(cell->second.type);
+                    if (integer_width(kind,pointer_size) && !exact_integer(cell->second.value,state.interval(cell->second.value),kind,pointer_size)) return true;
+                }
+                return false;
+            });
+            if (symbolic) fail(call_span,"effectful recursive function requires a converged recursive state summary for symbolic caller state");
+        }
+    }
     contextual_calls.insert(fn.id.index());
+    const bool begins_recursive_budget=invocation.ranking_parameter.has_value() && !recursive_budget_start;
+    if (begins_recursive_budget) recursive_budget_start=std::pair{steps,paths};
     call_stack.push_back(fn.id);
-    struct Pop { std::vector<Function::ID>& stack; ~Pop(){stack.pop_back();} } pop{call_stack};
+    active_invocations.push_back(std::move(invocation));
+    struct Pop {
+        std::vector<Function::ID>& stack;std::vector<ActiveInvocation>& active;
+        std::optional<std::pair<usize,usize>>& budget;bool owns_budget;
+        ~Pop(){active.pop_back();stack.pop_back();if (owns_budget) budget.reset();}
+    } pop{call_stack,active_invocations,recursive_budget_start,begins_recursive_budget};
     Frame frame;
     frame.id = state.fresh();
     frame.arguments = args;
@@ -617,51 +690,61 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
 }
 
 // A closed value-only call graph cannot observe caller memory or transfer
-// ownership. Classify the actual lowered graph, not its name or declaration
-// annotations. Recursive graphs and opaque/indirect calls retain the existing
-// contextual proof path.
-bool Engine::closed_scalar_function(const Function& fn,usize depth) {
-    if (depth>=64) return false;
+// ownership. Check the entire reachable graph, including recursive SCCs,
+// before caching any member as closed. A provisional visit is not a proof.
+bool Engine::closed_scalar_function(const Function& fn) {
     if (auto found=closed_scalar_functions.find(fn.id.index());found!=closed_scalar_functions.end()) return found->second;
-    auto [candidate,inserted]=closed_scalar_functions.emplace(fn.id.index(),false);
     const auto integer=[&](Type type) {
         return !type.pointer_depth && !type.reference_access && integer_width(builtin(type),program.target_layout.pointer_size);
     };
-    if (fn.external || fn.inline_imported || fn.native_extern || fn.c_variadic || fn.meta_inline ||
-        !fn.function_abi.empty() || fn.program_lifetime_helper || fn.id==test_entry ||
-        primitives.contains(fn.id.index()) || fn.blocks.empty() || !fn.lifetime_transitions.empty() ||
-        !integer(fn.return_type) || fn.parameters.size()>16) return false;
-    for (const auto& parameter:fn.parameters) if (!integer(parameter.type)) return false;
-    std::set<usize> locals;
-    for (const auto& block:fn.blocks) for (const auto& ins:block.instructions) if (ins.kind==I::Kind::Allocate) {
-        if (ins.boolean || !ins.result || !integer(ins.operand_type) || ins.type.pointer_depth!=1) return false;
-        locals.insert(ins.result.index());
-    }
-    for (const auto& event:fn.lifetime_ends) if (!event.address || !locals.contains(event.address.index()) ||
-        (event.kind!=Function::LifetimeEnd::Kind::Scope && event.kind!=Function::LifetimeEnd::Kind::ConditionalScope)) return false;
-    for (const auto& block:fn.blocks) {
-        if (block.terminator.kind==Term::Kind::Terminate) return false;
-        for (const auto& ins:block.instructions) switch (ins.kind) {
-        case I::Kind::Integer:case I::Kind::Boolean:case I::Kind::Parameter:case I::Kind::ZeroInitialize:
-        case I::Kind::SizeOf:case I::Kind::AlignOf:
-            if (!integer(ins.type)) return false;
-            break;
-        case I::Kind::Load:case I::Kind::Store:
-            if (!integer(ins.type) || ins.arguments.empty() || !locals.contains(ins.arguments.front().index())) return false;
-            break;
-        case I::Kind::Conversion:case I::Kind::Binary:
-            if (!integer(ins.type) || !integer(ins.operand_type)) return false;
-            break;
-        case I::Kind::Allocate:break;
-        case I::Kind::Call: {
-            const auto* callee=program.find(ins.callee);
-            if (!callee || !integer(ins.type) || !closed_scalar_function(*callee,depth+1)) return false;
-            break;
+    std::set<usize> visited;
+    std::vector<const Function*> pending{&fn};
+    const auto reject=[&]{closed_scalar_functions.emplace(fn.id.index(),false);return false;};
+    while (!pending.empty()) {
+        const auto& current=*pending.back();pending.pop_back();
+        if (!visited.insert(current.id.index()).second) continue;
+        if (auto found=closed_scalar_functions.find(current.id.index());found!=closed_scalar_functions.end()) {
+            if (!found->second) return reject();
+            continue;
         }
-        default:return false;
+        if (current.external || current.inline_imported || current.native_extern || current.c_variadic || current.meta_inline ||
+            !current.function_abi.empty() || current.program_lifetime_helper || current.id==test_entry ||
+            primitives.contains(current.id.index()) || current.blocks.empty() || !current.lifetime_transitions.empty() ||
+            !integer(current.return_type) || current.parameters.size()>16) return reject();
+        for (const auto& parameter:current.parameters) if (!integer(parameter.type)) return reject();
+        std::set<usize> locals;
+        for (const auto& block:current.blocks) for (const auto& ins:block.instructions) if (ins.kind==I::Kind::Allocate) {
+            if (ins.boolean || !ins.result || !integer(ins.operand_type) || ins.type.pointer_depth!=1) return reject();
+            locals.insert(ins.result.index());
+        }
+        for (const auto& event:current.lifetime_ends) if (!event.address || !locals.contains(event.address.index()) ||
+            (event.kind!=Function::LifetimeEnd::Kind::Scope && event.kind!=Function::LifetimeEnd::Kind::ConditionalScope)) return reject();
+        for (const auto& block:current.blocks) {
+            if (block.terminator.kind==Term::Kind::Terminate) return reject();
+            for (const auto& ins:block.instructions) switch (ins.kind) {
+            case I::Kind::Integer:case I::Kind::Boolean:case I::Kind::Parameter:case I::Kind::ZeroInitialize:
+            case I::Kind::SizeOf:case I::Kind::AlignOf:
+                if (!integer(ins.type)) return reject();
+                break;
+            case I::Kind::Load:case I::Kind::Store:
+                if (!integer(ins.type) || ins.arguments.empty() || !locals.contains(ins.arguments.front().index())) return reject();
+                break;
+            case I::Kind::Conversion:case I::Kind::Binary:
+                if (!integer(ins.type) || !integer(ins.operand_type)) return reject();
+                break;
+            case I::Kind::Allocate:break;
+            case I::Kind::Call: {
+                const auto* callee=program.find(ins.callee);
+                if (!callee || !integer(ins.type)) return reject();
+                pending.push_back(callee);break;
+            }
+            default:return reject();
+            }
         }
     }
-    return candidate->second=true;
+    // Every reachable function's own reachable subset is now proved closed.
+    for (auto id:visited) closed_scalar_functions.emplace(id,true);
+    return true;
 }
 
 std::optional<std::vector<Outcome>> Engine::reuse_scalar_summary(const Function& fn,State& state,
@@ -693,6 +776,7 @@ std::optional<std::vector<Outcome>> Engine::reuse_scalar_summary(const Function&
     // Abandon an imprecise speculative summary, never a proof obligation.
     // The existing contextual evaluator remains the fallback for every
     // function or argument state outside the verified fragment.
+    const bool active=std::find(call_stack.begin(),call_stack.end(),fn.id)!=call_stack.end();
     const auto isolated=[&](State input,const std::vector<Value>& values,bool probe)->std::optional<std::vector<Outcome>> {
         const auto old_steps=steps,old_paths=paths;
         const auto old_points=record_points;
@@ -707,14 +791,14 @@ std::optional<std::vector<Outcome>> Engine::reuse_scalar_summary(const Function&
             return results;
         } catch (const Failure&) {
             record_points=old_points;steps=old_steps;paths=old_paths;
-            if (stop.stop_requested()) throw;
+            if (stop.stop_requested() || (active && !probe)) throw;
             return {};
         }
     };
     // A total, disjoint partition with exact results (or original-argument
     // identity) is a reusable relation for every incoming value. Candidate
     // probes are bounded by the existing verifier and only attempted once.
-    if (!summary.partition_attempted && (!exact || summary.exact.size()>=2)) {
+    if (!active && !summary.partition_attempted && (!exact || summary.exact.size()>=2)) {
         summary.partition_attempted=true;
         usize instructions=0;
         bool small=scalar_contract_domain(builtin(fn.return_type)).has_value();
@@ -997,7 +1081,7 @@ std::vector<Outcome> Engine::call(const Function& fn, State state, const std::ve
 // converging internal branches or foreign memory effects are summarized.
 // An early exit is kept as a separate outcome, not merged into the backedge.
 // Ordinary native code is untouched, including every scalar foreign call.
-bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,Function::BasicBlock::ID& block_id,std::vector<LoopExit>& side_exits,bool early) {
+bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,Function::BasicBlock::ID& block_id,std::vector<LoopExit>& side_exits,bool early,bool recursive_arithmetic) {
     using Block=Function::BasicBlock::ID;
     if (state.active_child || state.child_first_id) return false;
     const auto header=block_id;
@@ -1118,19 +1202,46 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
             (event.kind!=Function::LifetimeEnd::Kind::Scope && event.kind!=Function::LifetimeEnd::Kind::ConditionalScope))
             return false;
     }
-    // A modeled cell must be a complete frame-owned scalar allocation,
-    // with an initialized value and no overlays or pending responsibility.
+    // A carried cell is a complete, known scalar stack object. A caller
+    // reference is also safe to widen when its exact storage identity is
+    // established and the loop does not change any address used to find it.
+    std::set<Id> stable_address_cells;
+    const auto stable_address=[&](auto&& self,intermediate::Value::ID address,usize depth)->std::optional<Value> {
+        if (!address || depth>8) return {};
+        auto definition=loop_defs.find(address.index());
+        if (definition==loop_defs.end()) {
+            auto at=frame.values.find(address.index());
+            if (at==frame.values.end()) return {};
+            return at->second;
+        }
+        // A pointer loaded from an unchanged, known stack slot is an
+        // invariant designation, not an arbitrary previous-iteration SSA
+        // value. Every write is classified below and checked against it.
+        const auto& ins=*definition->second;
+        if (ins.kind!=I::Kind::Load || !ins.type.pointer_depth || ins.arguments.size()!=1) return {};
+        auto source=self(self,ins.arguments.front(),depth+1);
+        if (!source || source->address.kind!=AddressKind::Region || source->address.sum_member || source->address.offset_symbol ||
+            !source->address.offset.exact() || source->address.offset.low!=0) return {};
+        const auto& region=state.regions.at(source->address.region);
+        if (region.kind!=RegionKind::Stack || region.alive!=Liveness::Live || region.storage_ended || region.parent || region.backing ||
+            region.placement_object || region.occupant || region.declared_bytes || region.discarded_range || !region.objects.empty() ||
+            !region.fields.empty() || !region.object_regions.empty() || region.cells.size()!=1 || !region.cells.contains(0) ||
+            !same_object_type(region.cells.at(0).type,ins.type) || !region.symbolic_cells.empty()) return {};
+        stable_address_cells.insert(source->address.region);
+        return region.cells.at(0).value;
+    };
     const auto local_cell=[&](intermediate::Value::ID address,Type type)->std::optional<Id> {
-        if (!address || !local_allocations.contains(address.index()) || !scalar(type)) return {};
-        const auto* allocation=local_allocations.at(address.index());
-        if (allocation->boolean || !same_object_type(allocation->operand_type,type)) return {};
-        auto at=frame.values.find(address.index());
-        if (at==frame.values.end()) return {};
-        const auto& a=at->second.address;
+        if (!address || !scalar(type)) return {};
+        if (auto allocation=local_allocations.find(address.index());allocation!=local_allocations.end()) {
+            if (allocation->second->boolean || !same_object_type(allocation->second->operand_type,type)) return {};
+        }
+        auto resolved=stable_address(stable_address,address,0);
+        if (!resolved) return {};
+        const auto& a=resolved->address;
         if (a.kind!=AddressKind::Region || a.sum_member || a.offset_symbol || !a.offset.exact() || a.offset.low!=0) return {};
         const auto& r=state.regions.at(a.region);
-        if (r.kind!=RegionKind::Stack || r.alive!=Liveness::Live || r.storage_ended ||
-            r.storage_frame!=frame.id || r.owner_frame!=frame.id || r.parent || r.backing || r.placement_object ||
+        if (r.kind!=RegionKind::Stack || r.alive!=Liveness::Live || r.storage_ended || r.read_only ||
+            !r.storage_frame || r.owner_frame!=r.storage_frame || r.parent || r.backing || r.placement_object ||
             r.declared_bytes || r.discarded_range || r.occupant || !r.objects.empty() || !r.object_regions.empty() ||
             !r.fields.empty() || state.pending_relinquish.contains(a.region) ||
             !same_object_type(r.object_type,type) || r.cells.size()!=1 || !r.cells.contains(0) ||
@@ -1166,9 +1277,9 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                 if (temporaries.contains(address.index())) {
                     if (is_header || !same_object_type(local_allocations.at(address.index())->operand_type,ins.type)) return false;
                 } else if (write) {
-                    // Only direct, complete, frame-owned integer cells may
-                    // change across the induction step. An indirect store
-                    // could alias any cell or alter an external region.
+                    // Only a proved complete integer stack cell may change.
+                    // Unknown addresses and arbitrary external memory writes
+                    // have no such induction.
                     auto id=local_cell(address,ins.type);
                     if (!id || !integer(ins.type)) return false;
                     auto [at,inserted]=carried.try_emplace(*id,Carried{ins.type,
@@ -1200,6 +1311,16 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
     if (!check_block(test,true)) return false;
     for (auto block:*body) if (!check_block(fn.blocks.at(block.index()),false)) return false;
     if (carried.empty() || carried.size()>8) return false;
+    for (auto region:stable_address_cells) if (carried.contains(region)) return false;
+    if (recursive_arithmetic) {
+        // A recursive invocation with a symbolic caller-owned integer can
+        // otherwise multiply one outcome per arithmetic loop iteration at
+        // every recursion level. Only widen when actual shared stack cells
+        // are carried; closed/exact local computations keep their precision.
+        if (std::none_of(carried.begin(),carried.end(),[&](const auto& entry) {
+            return state.regions.at(entry.first).owner_frame!=frame.id && !entry.second.invariant.exact();
+        })) return false;
+    }
     // The widened iteration discards old loop SSA definitions. Do not lose
     // the ordinary allocation-site rejection for a previous live temporary.
     for (auto temporary:temporaries) {
@@ -1328,7 +1449,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                 if (next.high.sgt(cell.invariant.high)) {cell.invariant.high=domain.high;widen=true;}
             }
             if (widen) continue;
-            if (!can_exit || (early && candidate_exits.empty())) return false;
+            if (!can_exit || (early && candidate_exits.empty()) || (recursive_arithmetic && !candidate_exits.empty())) return false;
             // A finite mathematical ranking measure: one carried integer
             // changes strictly in the same direction on every backedge.
             // Check the actual arithmetic range, including unsigned wrap,
@@ -1541,9 +1662,11 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
             // iterations. Exact-bound and closed caller states retain the
             // original exploration threshold.
             const bool early=state.infer_requirements && (visits==4 || visits==16 || visits==32) && paths>=2;
-            if (early || visits>64) {
+            const bool recursive_arithmetic=visits==1 && fn.blocks.at(block_id.index()).terminator.kind==Term::Kind::ConditionalBranch && !active_invocations.empty() &&
+                active_invocations.back().function==fn.id && active_invocations.back().ranking_parameter.has_value();
+            if (early || recursive_arithmetic || visits>64) {
                 std::vector<LoopExit> loop_exits;
-                if (summarize_scalar_loop(fn,state,frame,block_id,loop_exits,early)) {
+                if (summarize_scalar_loop(fn,state,frame,block_id,loop_exits,early,recursive_arithmetic)) {
                     for (auto at=loop_exits.rbegin();at!=loop_exits.rend();++at) {
                         ++paths;
                         pending.emplace_back(Resume{std::move(at->state),std::move(at->frame),at->block,0});
@@ -2264,11 +2387,58 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
             identifiers.find(fn.name)=="main") return false;
         return takes_callback(fn);
     };
-    std::set<usize> direct_reachable, contextual_callbacks;
+    // A private recursive component can be instantiated in its actual
+    // callers, just like a private callback body. Exported/native/address-
+    // taken entries still require independent arbitrary-input proofs. Find
+    // SCCs iteratively so a large source graph cannot exhaust the host stack.
+    std::map<usize,std::vector<usize>> calls,callers;
+    for (const auto& fn:program.functions) {
+        if (!fn.id || fn.external || fn.blocks.empty()) continue;
+        auto& edges=calls[fn.id.index()];
+        for (const auto& block:fn.blocks) for (const auto& ins:block.instructions) {
+            if (ins.kind!=I::Kind::Call || !ins.callee) continue;
+            const auto* callee=program.find(ins.callee);
+            if (!callee || callee->external || callee->blocks.empty()) continue;
+            edges.push_back(callee->id.index());callers[callee->id.index()].push_back(fn.id.index());
+        }
+    }
+    std::set<usize> visited;
+    recursive_functions.clear();
+    std::vector<usize> finish_order;
+    for (const auto& [root,edges]:calls) {
+        if (!visited.insert(root).second) continue;
+        std::vector<std::pair<usize,usize>> exploration{{root,0}};
+        while (!exploration.empty()) {
+            auto& [id,next]=exploration.back();
+            const auto& successors=calls.at(id);
+            if (next==successors.size()) {finish_order.push_back(id);exploration.pop_back();continue;}
+            const auto successor=successors[next++];
+            if (visited.insert(successor).second) exploration.emplace_back(successor,0);
+        }
+    }
+    visited.clear();
+    for (auto at=finish_order.rbegin();at!=finish_order.rend();++at) {
+        if (!visited.insert(*at).second) continue;
+        std::vector<usize> component{*at},pending_component{*at};
+        while (!pending_component.empty()) {
+            const auto id=pending_component.back();pending_component.pop_back();
+            if (auto incoming=callers.find(id);incoming!=callers.end()) for (auto predecessor:incoming->second)
+                if (visited.insert(predecessor).second) {component.push_back(predecessor);pending_component.push_back(predecessor);}
+        }
+        const auto& root_edges=calls.at(*at);
+        if (component.size()>1 || std::find(root_edges.begin(),root_edges.end(),*at)!=root_edges.end())
+            recursive_functions.insert(component.begin(),component.end());
+    }
+    const auto recursive_candidate=[&](const Function& fn) {
+        return fn.id && recursive_functions.contains(fn.id.index()) && fn.id!=test_entry && !fn.exported &&
+            !fn.native_extern && fn.function_abi.empty() && fn.native_symbol.empty() && !fn.program_lifetime_helper &&
+            !address_taken.contains(fn.id.index()) && identifiers.find(fn.name)!="main";
+    };
+    std::set<usize> direct_reachable, contextual_callbacks,contextual_recursive;
     std::vector<Function::ID> direct_pending;
     for (const auto& fn:program.functions) {
         if (!fn.id || fn.external || fn.blocks.empty() || disconnected_providers.contains(fn.id.index())) continue;
-        if (!existing_contextual(fn) && !callback_candidate(fn)) direct_pending.push_back(fn.id);
+        if (!existing_contextual(fn) && !callback_candidate(fn) && !recursive_candidate(fn)) direct_pending.push_back(fn.id);
     }
     direct_pending.insert(direct_pending.end(),program.startup_functions.begin(),program.startup_functions.end());
     while (!direct_pending.empty()) {
@@ -2277,6 +2447,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
         const auto* fn=program.find(id);
         if (!fn || fn->external || fn->blocks.empty()) continue;
         if (callback_candidate(*fn)) contextual_callbacks.insert(id.index());
+        if (recursive_candidate(*fn)) contextual_recursive.insert(id.index());
         for (const auto& block:fn->blocks) for (const auto& ins:block.instructions)
             if ((ins.kind==I::Kind::Call || ins.kind==I::Kind::RegisterDestruction) && ins.callee)
                 direct_pending.push_back(ins.callee);
@@ -2447,7 +2618,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
         // declaration can be instantiated in its actual calling context.
         // Foreign/native entry points or exported library boundaries never
         // acquire this permission by annotation or contextual skipping.
-        if (existing_contextual(fn) || contextual_callbacks.contains(fn.id.index())) {
+        if (existing_contextual(fn) || contextual_callbacks.contains(fn.id.index()) || contextual_recursive.contains(fn.id.index())) {
             entry["status"]="requires_execution_context";
             summaries.push_back(std::move(entry));
             continue;
