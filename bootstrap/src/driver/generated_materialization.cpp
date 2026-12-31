@@ -352,7 +352,7 @@ core::Result<intermediate::proof::ImmutableNativeStorage> GeneratedInterfaces::b
             for (const auto& ins:block.instructions) for (auto argument:ins.arguments) used(argument);
             used(block.terminator.value); used(block.terminator.condition);
         }
-        for (const auto& end:fn.lifetime_ends) used(end.address);
+        for (const auto& end:fn.lifetime_ends) {used(end.address);used(end.relocation_destination);}
         for (const auto& transition:fn.lifetime_transitions) {used(transition.address);used(transition.count);}
         for (const auto& binding:fn.debug_bindings) used(binding.address);
         for (auto& block:fn.blocks) for (usize index=0;index<block.instructions.size();++index) {

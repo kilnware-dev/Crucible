@@ -141,6 +141,12 @@ void Engine::check_generated_sum_payload_destination(State& state,Id source,cons
     const auto copied_scalar=[&](const Value& from,const Value& into) {
         if (from.type!=into.type) return false;
         const bool same_symbol=from.symbol && from.symbol==into.symbol;
+        const auto token=[&](Id symbol) {
+            return symbol && (state.native_window_classes.contains(symbol) || state.native_window_class_encodings.contains(symbol) ||
+                state.native_scalar_resources.contains(symbol) || state.native_thread_observations.contains(symbol) ||
+                state.pending_mutex_acquires.contains(symbol));
+        };
+        if ((token(from.symbol) || token(into.symbol)) && !same_symbol) return false;
         if (from.type.pointer_depth) {
             const auto& a=from.address;const auto& b=into.address;
             const bool same_prefix=(!a.prefix_origin && !b.prefix_origin) ||

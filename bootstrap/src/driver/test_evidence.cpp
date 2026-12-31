@@ -177,7 +177,7 @@ public:
         number(bytes,fn.lifetime_ends.size());
         for (const auto& event:fn.lifetime_ends) {
             number(bytes,wire(event.block));number(bytes,event.before_instruction);number(bytes,wire(event.address));
-            number(bytes,event.kind);number(bytes,event.member_index);
+            number(bytes,event.kind);number(bytes,event.member_index);number(bytes,wire(event.relocation_destination));
             if (event.kind!=Function::LifetimeEnd::Kind::Scope && event.kind!=Function::LifetimeEnd::Kind::ConditionalScope)
                 disallow("non-local lifetime transition");
         }

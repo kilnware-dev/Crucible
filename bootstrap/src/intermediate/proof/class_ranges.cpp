@@ -648,8 +648,8 @@ bool Engine::summarize_integral_suffix_loop(const Function& fn,State& state,Fram
         direct_end=&event;
     }
     for (const auto& event:fn.lifetime_ends) {
-        if (event.block==header || (event.block!=body_id && body_value(event.address))) return reject(__LINE__);
-        if (event.block==body_id) endings.push_back(&event);
+        if (event.block==header || (event.block!=body_id && (body_value(event.address)||body_value(event.relocation_destination)))) return reject(__LINE__);
+        if (event.block==body_id) {if (event.relocation_destination) return reject(__LINE__);endings.push_back(&event);}
     }
     if (trace) {
         std::fprintf(stderr,"PROOF_SUFFIX_TRACE body=%zu direct_end=%d endpoints=%zu\n",
@@ -1165,9 +1165,9 @@ bool Engine::summarize_class_lifetime_loop(const Function& fn,State& state,Frame
     }
     std::vector<const Function::LifetimeEnd*> endings;
     for (const auto& event:fn.lifetime_ends) {
-        if (event.block==header || (event.block!=body_id && body_value(event.address))) return false;
+        if (event.block==header || (event.block!=body_id && (body_value(event.address)||body_value(event.relocation_destination)))) return false;
         if (event.block!=body_id) continue;
-        if (begin || event.before_instruction>body.instructions.size()) return false;
+        if (event.relocation_destination || begin || event.before_instruction>body.instructions.size()) return false;
         endings.push_back(&event);
     }
     if (begin!=bool(placement) || (!begin && endings.empty())) return false;
@@ -1685,8 +1685,9 @@ bool Engine::summarize_class_relocation_loop(const Function& fn,State& state,Fra
         placement_value=event;
     }
     for (auto event:fn.lifetime_ends) {
-        if (event.block==header || (!in_loop(event.block) && body_value(event.address))) return reject(__LINE__);
+        if (event.block==header || (!in_loop(event.block) && (body_value(event.address)||body_value(event.relocation_destination)))) return reject(__LINE__);
         if (!in_loop(event.block)) continue;
+        if (event.relocation_destination) return reject(__LINE__);
         if (latch && event.block==latch) event.before_instruction+=latch_start;
         if (event.before_instruction>body.instructions.size()) return reject(__LINE__);
         if (event.kind==End::IndirectRelinquish && !relinquish_value && !discard_value) relinquish_value=event;

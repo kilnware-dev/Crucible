@@ -2909,7 +2909,7 @@ bool Engine::summarize_readonly_retry_loop(const Function& fn,State& state,Frame
         if (in_loop(event.block) || body_value(event.address) || body_value(event.count)) return false;
     for (const auto& event:fn.lifetime_ends) {
         if (!in_loop(event.block)) {
-            if (body_value(event.address)) return false;
+            if (body_value(event.address) || body_value(event.relocation_destination)) return false;
             continue;
         }
         if (!event.address || !temporaries.contains(event.address.index()) || event.member_index ||
@@ -3299,7 +3299,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
             (refers_to_body(event.address) || refers_to_body(event.count)))) return false;
     for (const auto& event:fn.lifetime_ends) {
         if (!in_loop(event.block)) {
-            if (normal_exit_blocks.contains(event.block.index()) && refers_to_body(event.address)) return false;
+            if (normal_exit_blocks.contains(event.block.index()) && (refers_to_body(event.address) || refers_to_body(event.relocation_destination))) return false;
             continue;
         }
         if (event.block==header || !event.address || !temporaries.contains(event.address.index()) ||
@@ -3766,7 +3766,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
         }
         for (const auto& event:fn.lifetime_transitions)
             if (event.address==ins.result || event.count==ins.result) return false;
-        for (const auto& event:fn.lifetime_ends) if (event.address==ins.result) return false;
+        for (const auto& event:fn.lifetime_ends) if (event.address==ins.result || event.relocation_destination==ins.result) return false;
         return true;
     };
     const auto check_block=[&](const Function::BasicBlock& block,bool is_header)->bool {
@@ -4247,6 +4247,7 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
             for (usize index=0;index<=block.instructions.size();++index) {
                 budget(fn.span);
                 for (const auto& event:fn.lifetime_ends) if (event.block==block.id && event.before_instruction==index) {
+                    if (event.relocation_destination) return (prefix_note("inductive_step",__LINE__),false);
                     const auto a=lookup(values,event.address).address;
                     if (a.kind!=AddressKind::Region || a.sum_member || a.offset_symbol || !a.offset.exact() || a.offset.low!=0) return (prefix_note("inductive_step",__LINE__),false);
                     auto& r=current.regions.at(a.region);
@@ -5387,7 +5388,7 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                 if (receiver_trace && event.kind!=End::Scope && event.kind!=End::ConditionalScope)
                     fail(event.span,"receiver induction cannot change existing object lifetimes");
                 const auto span=event.span.file?event.span:fn.span;
-                if (!event.address || event.kind==End::Unsupported) fail(span,
+                if (!event.address || event.kind==End::Unsupported || (event.relocation_destination && event.kind!=End::SumPayloadEnd)) fail(span,
                     "physical relocation, explicit destruction or placement construction needs an object-lifetime transition proof");
                 if (event.kind==End::ConditionalScope) {
                     // This endpoint belongs to compiler-materialized trivial
@@ -7097,7 +7098,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
             if (tracing_registration) std::fprintf(stderr,"PROOF_REGISTRATION_TRACE registration calls=%zu\n",registrations);
             return registrations==1;
         };
-        for (const auto& end:owner.lifetime_ends) use(end.address);
+        for (const auto& end:owner.lifetime_ends) {use(end.address);use(end.relocation_destination);}
         for (const auto& transition:owner.lifetime_transitions) {use(transition.address);use(transition.count);}
         for (const auto& block:owner.blocks) for (const auto& address:block.instructions) {
             if ((address.kind!=I::Kind::FunctionAddress && address.kind!=I::Kind::VirtualFunctionAddress) || !address.callee || !address.result) continue;

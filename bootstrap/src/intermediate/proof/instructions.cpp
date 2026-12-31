@@ -429,7 +429,7 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
             for (const auto& event:fn.lifetime_ends) {
                 if (!scan_budget) return;
                 --scan_budget;
-                if (event.block==block_id && uses(event.address)) return;
+                if (event.block==block_id && (uses(event.address) || uses(event.relocation_destination))) return;
             }
             if (term.kind==Term::Kind::Branch || term.kind==Term::Kind::ConditionalBranch) pending.emplace_back(term.target,0);
             if (term.kind==Term::Kind::ConditionalBranch) pending.emplace_back(term.alternate_target,0);

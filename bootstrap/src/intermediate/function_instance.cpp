@@ -697,7 +697,7 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
             if (ins.kind==I::Kind::FieldAddress && ins.result) native_fields.insert(ins.result.index());
         if (!build.function.lifetime_transitions.empty()) return unsupported_model(declaration.span);
         for (const auto& event : build.function.lifetime_ends)
-            if (!event.address || !locals.contains(event.address.index()) ||
+            if (event.relocation_destination || !event.address || !locals.contains(event.address.index()) ||
                 (event.kind != Function::LifetimeEnd::Kind::Scope && event.kind != Function::LifetimeEnd::Kind::ConditionalScope))
                 return unsupported_model(event.span);
         for (const auto& block : build.function.blocks) {
