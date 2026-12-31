@@ -9,5 +9,5 @@ fn main(i32 argc, char** argv) -> i32 {
         ptrdiff bits = win32::GetWindowLongPtrW(nullptr, -21);
         i32* pointer = (i32*)bits;
         return *pointer;
-    
+
 }

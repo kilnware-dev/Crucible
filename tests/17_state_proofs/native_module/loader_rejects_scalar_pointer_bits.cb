@@ -16,6 +16,6 @@ extern "C" fn abort();
 
         i32 value = 7;
         discard loader_with_scalar((usize)&value);
-    
+
 return 0;
 }

@@ -8,5 +8,5 @@ fn main(i32 argc, char** argv) -> i32 {
 
         discard win32::LoadCursorW(nullptr, (win32::LPCWSTR)(usize)32512);
         return 0;
-    
+
 }

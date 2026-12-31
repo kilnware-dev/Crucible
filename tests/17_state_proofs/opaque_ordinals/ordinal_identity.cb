@@ -11,5 +11,5 @@ fn main(i32 argc, char** argv) -> i32 {
         wchar* other = (wchar*)(usize)32513;
         if (one != same || one == other) { i32* bad = nullptr; return *bad; }
         return 0;
-    
+
 }

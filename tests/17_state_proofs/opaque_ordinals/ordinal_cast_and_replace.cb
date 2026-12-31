@@ -14,5 +14,5 @@ fn main(i32 argc, char** argv) -> i32 {
             if (selected != (wchar*)(usize)32512) { i32* bad = nullptr; return *bad; }
         }
         return 0;
-    
+
 }

@@ -14,6 +14,6 @@ win32::HMODULE handle = win32::LoadLibraryA("fixture.dll");
             discard win32::GetProcAddress(handle, "symbol");
             if (win32::FreeLibrary(handle) == win32::BOOL::FALSE) { abort(); }
         }
-    
+
 return 0;
 }
