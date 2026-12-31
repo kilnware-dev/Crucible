@@ -1,8 +1,10 @@
 fn main(i32 argc, char** argv)->i32 {
     mut usize index=0;
+    mut usize side=0;
     while(index<128) {
-        if(index<70) { index=index+1; }
-        else { index=index; }
+        side=side+1;
+        if(side!=71) { index=index+1; }
+        if(side==72) { i32* bad=nullptr; discard *bad; }
     }
     return 0;
 }

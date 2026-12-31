@@ -10,7 +10,7 @@ check = true
 source = "late_distinct_entry_invalid.cb"
 basis = "implementation"
 state-proofs = true
-reject = { code = "CAT1010", message = "nonnull" }
+reject = { code = "CAT1010", message = "null", line = 9 }
 
 [nondecreasing_rank_not_approved]
 source = "nondecreasing_rank_not_approved.cb"
