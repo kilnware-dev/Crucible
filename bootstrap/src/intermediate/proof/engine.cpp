@@ -2005,6 +2005,15 @@ bool Engine::summarize_readonly_retry_loop(const Function& fn,State& state,Frame
             for (const auto& requirement:outcome.state.requirements) exiting.require(requirement);
             for (const auto& requirement:outcome.state.requirement_origins) exiting.require(requirement.message,requirement.span);
         }
+        for (auto& outcome:speculative_terminations) {
+            for (const auto& requirement:exiting.requirements) outcome.state.require(requirement);
+            for (const auto& requirement:exiting.requirement_origins) outcome.state.require(requirement.message,requirement.span);
+        }
+        // The exit comparison constrains the actual observed load, not a
+        // later independent atomic observation of this address. Keep the
+        // header SSA result and loosen only the stored value identity.
+        Value subsequent;subsequent.type=type;subsequent.range=numeric_type_range(type);
+        exiting.regions.at(target).cells.at(0).value=exiting.remember(std::move(subsequent));
         exiting.quantified_read_ok &= induction.quantified_read_ok;
         exiting.effects.push_back("verified read-only address retry invariant; no termination or mutex acquisition guarantee");
         for (auto id:body_defs) exit_frame.values.erase(id);
