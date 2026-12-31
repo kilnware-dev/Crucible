@@ -219,27 +219,30 @@ namespace std::desktop {
                 case allocation_failure failure: raise $failure;
             };
             mut window_state* allocated = @owned.get();
-            native_window created;
-            {
-                callback_pin creating = @allocated->pin_callback();
-                created = win32::CreateWindowExW(win32::ExtendedWindowStyle::NONE, class_identifier(), wide.data(),
-                    win32::WindowStyle::OVERLAPPEDWINDOW, i32::min, i32::min, (i32)size.width, (i32)size.height,
-                    nullptr, nullptr, instance, allocated);
-                if (created == nullptr) { raise creation_failed((u32)win32::GetLastError()); }
+            if (!begin_creation(@*allocated)) { raise creation_failed(error_busy); }
+            native_window created = win32::CreateWindowExW(win32::ExtendedWindowStyle::NONE, class_identifier(), wide.data(),
+                win32::WindowStyle::OVERLAPPEDWINDOW, i32::min, i32::min, (i32)size.width, (i32)size.height,
+                nullptr, nullptr, instance, allocated);
+            u32 creation_code = (u32)win32::GetLastError();
+            finish_creation(@*allocated, created);
+            if (created == nullptr) { raise creation_failed(creation_code); }
 
-                set_client_size(created, size) ?? {
-                    case void: yield;
-                    case resize_failed failure: {
-                        if (win32::DestroyWindow(created) == win32::BOOL::FALSE) { clib::abort(); }
-                        raise creation_failed(failure.code);
-                    }
-                };
-                win32::ShowWindow(created, win32::ShowCommand::SHOW);
-                if (!update_framebuffer(created, @*allocated)) {
-                    u32 code = (u32)win32::GetLastError();
-                    if (win32::DestroyWindow(created) == win32::BOOL::FALSE) { clib::abort(); }
-                    raise creation_failed(code);
+            // The local unique owner retains allocated throughout all
+            // synchronous creation/resize/show callbacks, even on failure.
+            set_client_size(created, size) ?? {
+                case void: yield;
+                case resize_failed failure: {
+                    if (state_for(created) != allocated || win32::DestroyWindow(created) == win32::BOOL::FALSE ||
+                        !retire_window_state(@*allocated)) { clib::abort(); }
+                    raise creation_failed(failure.code);
                 }
+            };
+            win32::ShowWindow(created, win32::ShowCommand::SHOW);
+            if (!update_framebuffer(created, @*allocated)) {
+                u32 code = (u32)win32::GetLastError();
+                if (state_for(created) != allocated || win32::DestroyWindow(created) == win32::BOOL::FALSE ||
+                    !retire_window_state(@*allocated)) { clib::abort(); }
+                raise creation_failed(code);
             }
             this.handle = created;
             @this.state.reset(@owned.release());
@@ -318,16 +321,16 @@ namespace std::desktop {
                 // A failed native query is not proof of destruction. Keep
                 // both HWND and callback storage intact until a retry.
                 if (current == nullptr && code != 0) { return destroy_failed(code); }
-                if (current == this.state.get()) {
-                    // DestroyWindow can dispatch closing messages and user
-                    // hooks. A nested destroy cannot release this state
-                    // until this native operation has returned.
-                    callback_pin destroying = @owned->pin_callback();
-                    if (win32::DestroyWindow(this.handle) == win32::BOOL::FALSE) {
-                        return destroy_failed((u32)win32::GetLastError());
-                    }
+                if (current != this.state.get()) { return destroy_failed(error_invalid_handle); }
+                // DestroyWindow can dispatch closing messages and user
+                // hooks. A nested destroy cannot release this state
+                // until this native operation has returned.
+                callback_pin destroying = @owned->pin_callback();
+                if (win32::DestroyWindow(this.handle) == win32::BOOL::FALSE) {
+                    return destroy_failed((u32)win32::GetLastError());
                 }
             }
+            if (!retire_window_state(@*owned)) { return destroy_failed(error_invalid_handle); }
             this.handle = nullptr;
             @this.state.reset();
             --live_windows;

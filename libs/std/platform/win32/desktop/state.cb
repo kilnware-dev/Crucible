@@ -2,6 +2,7 @@ import "input.cb";
 import "event_queue.cb";
 import "callback_pin.cb";
 
+import <windows>;
 import <std::atomic>;
 import <std::math>;
 import <std::error>;
@@ -43,6 +44,11 @@ namespace std::desktop {
         fn callbacks_active(this) -> bool {
             return this.callback_depth != 0;
         }
+
+        // Intrusive owner-thread registry links. No native scalar is ever
+        // converted into a pointer to a window_state.
+        win32::HWND registered_window;
+        mut window_state* registry_next;
 
         fn set_framebuffer(mut this, u32 width, u32 height) {
             u64 packed = (u64)width | ((u64)height << 32);
