@@ -9,7 +9,7 @@ release = sys.argv[2]
 expected = (
     f"Crucible {release}\n"
     "Cinnabar edition 12-2026\n"
-    "CBI format: CINNABAR-CBI-7\n"
+    "CBI format: CINNABAR-CBI-8\n"
 )
 with tempfile.TemporaryDirectory(prefix="crucible-version-") as directory:
     root = pathlib.Path(directory)
