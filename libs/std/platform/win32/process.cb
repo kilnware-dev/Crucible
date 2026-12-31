@@ -132,6 +132,9 @@ namespace std {
         @result.resize((usize)count + 1) ?? void;
         i32 converted = win32::MultiByteToWideChar(65001, 8, text.data(), length, @result.data(), count);
         if (converted != count) { return process_failure(process_failure_kind::invalid_argument, (u32)win32::GetLastError()); }
+        // Counted conversion leaves the extra UTF-16 code unit untouched.
+        mut wchar* terminated = @result.data();
+        terminated[(usize)count] = (wchar)0;
         return $result;
     }
 

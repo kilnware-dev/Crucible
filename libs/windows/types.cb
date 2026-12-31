@@ -51,6 +51,18 @@ namespace win32 {
         fn abstract_require_writable_terminated_elements(mut element_t* pointer);
         template<typename element_t>
         fn abstract_observe_terminated_mutation(mut element_t* pointer);
+        fn abstract_acquire_handle(HANDLE handle);
+    }
+
+    export extern "system" abstract fn CreateFileW(wchar* path, u32 access, u32 sharing, mut void* security, u32 creation, u32 attributes, HANDLE template_file) -> HANDLE {
+        if (security != nullptr || template_file != nullptr || attributes != 128) {
+            raise "only synchronous file opens without external security or template storage are modeled";
+        }
+        abstract_read_terminated_elements<wchar>(path);
+        HANDLE handle = CreateFileW(path, access, sharing, security, creation, attributes, template_file);
+        if (handle == (HANDLE)(ptrdiff)-1) { return handle; }
+        abstract_acquire_handle(handle);
+        return handle;
     }
 
     export extern "system" abstract fn MultiByteToWideChar(u32 code_page, u32 flags, char* source, i32 source_count, mut wchar* destination, i32 destination_count) -> i32 {
