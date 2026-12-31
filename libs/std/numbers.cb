@@ -4,23 +4,21 @@ import <std::string>;
 
 namespace std {
     export enum class byte : u08 {}
-    // Visit decimal places from most significant to least significant.
-    // Avoid wide integer division (which can require non-MSVC runtime helpers).
-    fn append_decimal(mut char* output, mut usize& count, mut u128& remaining, u128 place) {
-        u128 limit = u128::max / 10;
-        if (place <= limit) {
-            u128 next = place * 10;
-            if (remaining >= next) {
-                append_decimal(output, @count, @remaining, next);
-            }
-        }
-        u128 digit = 0;
-        while (remaining >= place) {
-            remaining = remaining - place;
-            ++digit;
-        }
-        output[count] = (char)(digit + 48);
-        ++count;
+    // Divide a 128-bit magnitude by ten in base 2^32, using only
+    // native 64-bit division so the MSVC ABI requires no wide helpers.
+    fn decimal_digit(mut u128& magnitude) -> char {
+        u64 base = (u64)1 << 32;
+        u64 upper = (u64)(magnitude >> 64);
+        u64 lower = (u64)magnitude;
+        u64 quotient_high = upper / 10;
+        u64 middle = (upper % 10) * base + (lower >> 32);
+        u64 quotient_middle = middle / 10;
+        u64 bottom = (middle % 10) * base + (lower & (base - 1));
+        u64 quotient_low = bottom / 10;
+        magnitude = ((u128)quotient_high << 64)
+                  | ((u128)quotient_middle << 32)
+                  | (u128)quotient_low;
+        return (char)(bottom % 10 + (u64)'0');
     }
 
     // Inline, length-bounded decimal text. A 128-bit magnitude needs at
@@ -51,13 +49,24 @@ namespace std {
 
       private:
         fn assign(mut this, u128 magnitude, bool negative) {
-            usize count = 0;
+            usize start = 0;
             if (negative) {
-                this.units[count] = '-';
-                ++count;
+                this.units[0] = '-';
+                start = 1;
             }
-            append_decimal(&this.units[0], @count, @magnitude, 1);
-            this.count = count;
+            usize count = 0;
+            for (usize digit = 0; digit < 39; ++digit) {
+                this.units[start + digit] = decimal_digit(@magnitude);
+                ++count;
+                if (magnitude == 0) { break; }
+            }
+            for (usize index = 0; index < count / 2; ++index) {
+                char front = this.units[start + index];
+                usize back = start + count - 1 - index;
+                this.units[start + index] = this.units[back];
+                this.units[back] = front;
+            }
+            this.count = start + count;
         }
 
         char[40] units;

@@ -32,6 +32,16 @@ fn main(i32 argc, char** argv) -> i32 {
         !matches(largest, "170141183460469231731687303715884105727")) { return 2; }
     if (maximum.view().size() != 39 || smallest.view().size() != 40) { return 3; }
 
+    // Cross the base-2^32 limb boundaries used by the wide formatter.
+    std::decimal_text limb32 = std::format((u128)4294967296);
+    std::decimal_text limb64 = std::format((u128)18446744073709551616);
+    std::decimal_text limb96 = std::format((u128)79228162514264337593543950336);
+    std::decimal_text carry = std::format((u128)792281625142643375935439503359);
+    if (!matches(limb32, "4294967296") ||
+        !matches(limb64, "18446744073709551616") ||
+        !matches(limb96, "79228162514264337593543950336") ||
+        !matches(carry, "792281625142643375935439503359")) { return 10; }
+
     std::decimal_text signed_byte = std::format(i08::min);
     std::decimal_text unsigned_byte = std::format(u08::max);
     std::decimal_text signed_short = std::format(i16::min);
