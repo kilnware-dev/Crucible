@@ -177,6 +177,7 @@ struct Function {
     // The declared function or owner has template parameters; its rich CBI
     // retains source rather than assigning a native instance symbol.
     bool source_replayed_template{};
+    bool source_replayed_atomic_fence{}; // pure Cinnabar wrapper replayed in each source consumer
 };
 
 } // namespace intermediate

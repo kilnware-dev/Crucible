@@ -146,3 +146,19 @@ with tempfile.TemporaryDirectory(prefix='cbi-template-context-') as tmp:
     assert rejected.returncode!=0 and 'CAT1010' in rejected.stdout,rejected.stdout
     assert not (bad/'.build/proof/base.cbi').exists(),rejected.stdout
     print('template_context_invalid_real_library_root PASS',flush=True)
+
+    # A finite compiler-fence requirement belongs to the source caller, not
+    # to an arbitrary u08 sampled while publishing an ordinary native entry.
+    fence_api = '''extern "intrinsic" fn atomic_fence(u08 ordering);
+export fn fence(u08 ordering) { atomic_fence(ordering); }
+'''
+    fence_lib=producer(root/'fence',fence_api)
+    fence_consumer='''include <base>;
+import <base>;
+fn main(i32 argc, char** argv) -> i32 { fence(4); return 0; }
+'''
+    app(root/'fence_valid',fence_lib,fence_consumer)
+    app(root/'fence_invalid',fence_lib,fence_consumer.replace('fence(4)', 'fence(0)'),
+        diagnostic='proved valid memory order')
+    app(root/'fence_unknown',fence_lib,fence_consumer.replace('fence(4)', 'fence((u08)argc)'),
+        diagnostic='proved valid memory order')

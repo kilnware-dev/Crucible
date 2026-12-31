@@ -6,6 +6,7 @@
 #include "backend/llvm/native_cache.hpp"
 #include "driver/generated_materialization.hpp"
 #include "core/native_target.hpp"
+#include "core/intrinsic.hpp"
 #include "driver/test_runner.hpp"
 #include "frontend/library/interface.hpp"
 #include "frontend/ast/builder.hpp"
@@ -602,6 +603,67 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             recover_independent_semantic_errors(context, sources, diagnostics, instantiator, intermediate_program,
                 retain_root, request.cancellation);
         return finish(CompilationStatus::diagnostics_error);
+    }
+
+    // A Cinnabar wrapper around a single compiler fence is not a native
+    // entry. Its finite ordering obligation must be discharged at real
+    // calls. A static producer can retain the complete source instead of
+    // publishing a native symbol, and each consumer re-lowers it. Restrict
+    // this projection to a scalar-only body without any hidden native,
+    // global, callback, or reference identity.
+    {
+        using Kind=intermediate::Function::Instruction::Kind;
+        using Term=intermediate::Function::BasicBlock::Terminator::Kind;
+        std::set<usize> address_taken;
+        for (const auto& owner:program->functions)
+            for (const auto& block:owner.blocks) for (const auto& ins:block.instructions)
+                if ((ins.kind==Kind::FunctionAddress || ins.kind==Kind::VirtualFunctionAddress) && ins.callee)
+                    address_taken.insert(ins.callee.index());
+        const bool source_module=std::any_of(sources.all().begin(),sources.all().end(),[](const auto& file) {
+            return !file->imported_library_source && file->library_owner.empty() && !file->modules.empty();
+        });
+        for (auto& fn:program->functions) {
+            fn.source_replayed_atomic_fence=false;
+            if (!project->state_proofs || !fn.id || fn.blocks.empty() || !fn.exported || fn.external ||
+                fn.native_extern || fn.abstract_contract || fn.inline_imported || fn.meta_inline ||
+                fn.program_lifetime_helper || fn.anonymous_lambda || !fn.function_abi.empty() ||
+                !fn.native_symbol.empty() || !fn.template_arguments.empty() || !fn.owner_arguments.empty() ||
+                address_taken.contains(fn.id.index()) || fn.parameters.size()!=1 ||
+                fn.parameters[0].type.pointer_depth || fn.parameters[0].type.reference_access ||
+                fn.return_type!=intermediate::Type{program->find_builtin(frontend::Token::Kind::kw_void)->id} ||
+                !sources.contains(fn.span.file)) continue;
+            const auto& file=sources.get(fn.span.file);
+            const bool static_source=validation_target==backend::ArtifactKind::static_library &&
+                (source_module || file.imported_library_source || sources.is_source_library(file.library_owner));
+            const bool executable_source=validation_target==backend::ArtifactKind::executable &&
+                (file.imported_library_source || sources.is_source_library(file.library_owner));
+            if (!static_source && !executable_source) continue;
+            usize fences=0;
+            bool closed=true;
+            for (const auto& block:fn.blocks) {
+                if (block.terminator.kind!=Term::Return && block.terminator.kind!=Term::Branch &&
+                    block.terminator.kind!=Term::ConditionalBranch) closed=false;
+                for (const auto& ins:block.instructions) {
+                    switch (ins.kind) {
+                    case Kind::Parameter:case Kind::Integer:case Kind::Boolean:
+                    case Kind::ZeroInitialize:case Kind::Conversion:case Kind::Load:case Kind::Store:
+                        break;
+                    case Kind::Allocate:
+                        if (ins.boolean) closed=false; // no dynamic stack storage
+                        break;
+                    case Kind::Call: {
+                        const auto* callee=ins.callee?program->find(ins.callee):nullptr;
+                        if (!callee || callee->function_abi!=core::intrinsic_binding ||
+                            core::find_intrinsic(interner.find(callee->name))!=core::Intrinsic::AtomicFence) closed=false;
+                        else ++fences;
+                        break;
+                    }
+                    default:closed=false;break;
+                    }
+                }
+            }
+            if (closed && fences==1) fn.source_replayed_atomic_fence=true;
+        }
     }
 
     // A directory source provider exposes names to this target's source
