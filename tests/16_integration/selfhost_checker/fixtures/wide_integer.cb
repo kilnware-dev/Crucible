@@ -1,0 +1,14 @@
+fn twice(i128 value) -> i128 { return value * 2; }
+fn twice(u128 value) -> u128 { return value * 2; }
+
+fn main(i32 argc, char** argv) -> i32 {
+    i128 signed_seed = -9223372036854775808;
+    i128 negative = twice(signed_seed);
+    if (negative >= signed_seed || negative / 2 != signed_seed) { return 1; }
+    u128 unsigned_seed = 9223372036854775808;
+    u128 positive = twice(unsigned_seed);
+    if (positive <= unsigned_seed || positive / 2 != unsigned_seed) { return 2; }
+    if (positive % 3 != 1) { return 3; }
+    if (negative % 3 != -1) { return 4; }
+    return 42;
+}

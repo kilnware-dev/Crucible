@@ -1,0 +1,15 @@
+fn shift_unsigned(u08 value) -> u08 { return value << 7; }
+fn shift_signed(i32 value) -> i32 { return value >> 1; }
+
+fn main(i32 argc, char** argv) -> i32 {
+    if (shift_unsigned(1) != 128) { return 1; }
+    if (shift_signed(-9) != -5) { return 2; }
+    u128 wide = 1;
+    wide <<= 127;
+    wide >>= 127;
+    if (wide != 1) { return 3; }
+    u08 narrow = 128;
+    narrow >>= 7;
+    if (narrow != 1) { return 4; }
+    return 42;
+}

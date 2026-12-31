@@ -282,10 +282,13 @@ namespace frontend {
         bool left_meta = state.info(left).role == semantic_role::meta_integer;
         bool right_meta = state.info(right).role == semantic_role::meta_integer;
         if (shift(operation)) {
-            if (left_meta || right_meta) {
+            if (left_meta) {
                 return state.omit(unsupported_semantics_kind::meta_numeric_form, id);
             }
             semantic_type left_type = state.info(left).type;
+            if (right_meta) {
+                @state.require_type(right, left_type) ?? void;
+            }
             semantic_type right_type = state.info(right).type;
             if (!integer_type(left_type) || !integer_type(right_type)) {
                 return state.fail(semantic_error_kind::type_mismatch, id);

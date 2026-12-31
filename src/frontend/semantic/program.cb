@@ -10,8 +10,8 @@ namespace frontend {
     // in the entry signature; its value cannot be used by checked code.
     export enum class semantic_type : u08 {
         unknown, void_value, boolean,
-        signed_8, signed_16, signed_32, signed_64,
-        unsigned_8, unsigned_16, unsigned_32, unsigned_64,
+        signed_8, signed_16, signed_32, signed_64, signed_128,
+        unsigned_8, unsigned_16, unsigned_32, unsigned_64, unsigned_128,
         argument_vector
     }
 

@@ -115,10 +115,6 @@ namespace frontend {
         if (operation != token_kind::punc_equal && !integer_type(type)) {
             return state.fail(semantic_error_kind::type_mismatch, left, semantic_type::unknown, type);
         }
-        if (operation == token_kind::punc_lchevron_lchevron_equal
-            || operation == token_kind::punc_rchevron_rchevron_equal) {
-            return state.omit(unsupported_semantics_kind::expression_form, id);
-        }
         if (!increment(operation)) {
             syntax_node_id right = state.child(id, 1);
             check_expression(@state, right, depth + 1) ?? void;

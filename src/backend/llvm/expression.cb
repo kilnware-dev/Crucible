@@ -2,6 +2,7 @@ import <std>;
 import "frontend/shared/token.cb";
 import "frontend/parser/syntax.cb";
 import "frontend/semantic/program.cb";
+import "frontend/semantic/types.cb";
 
 import "backend/llvm/operation.cb";
 import "backend/llvm/context.cb";
@@ -45,7 +46,14 @@ export fn emit_binary_value(mut llvm_emitter& state, frontend::token_kind operat
     frontend::semantic_type result
     ) -> llvm_value {
     std::string_view instruction = llvm_binary(operation, left.type);
-    if (instruction.empty() || left.type != right.type) {
+    if (frontend::shift(operation)) {
+        if (right.register.valid() || !llvm_shift_safe(left.type, frontend::semantic_role::folded, right.constant)) {
+            return state.problem(llvm_emission_error_kind::unsupported_operation, state.current_node);
+        }
+    } else if (left.type != right.type) {
+        return state.problem(llvm_emission_error_kind::internal_state, state.current_node);
+    }
+    if (instruction.empty()) {
         return state.problem(llvm_emission_error_kind::internal_state, state.current_node);
     }
     llvm_operand value = @state.value(result);
