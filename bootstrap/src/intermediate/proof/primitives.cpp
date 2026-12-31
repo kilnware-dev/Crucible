@@ -418,6 +418,8 @@ void Engine::release(State& state, const Primitive& primitive, const std::vector
         pointer.address.offset.low != 0)
         fail(span, "release requires the base address of an owned " + primitive.family + " resource");
     auto& region = state.regions.at(pointer.address.region);
+    if (state.inferred_array_subobject(pointer.address.region))
+        fail(span,"release requires the original allocation, not an inferred typed array element");
     if (region.nullness == Nullness::Null || region.alive == Liveness::Dead)
         fail(span, "release requires a live resource, not a null or dangling address");
     if (region.kind == RegionKind::Parameter && state.infer_requirements && region.parameter) {

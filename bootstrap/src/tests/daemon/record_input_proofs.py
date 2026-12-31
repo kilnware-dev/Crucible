@@ -67,7 +67,36 @@ array_receiver = '''export class number {
     char[2] units;
 }
 '''
+typed_array = header + """fn read(pair* values) -> i32 { return values[1].get(); }
+fn main(i32 argc, char** argv) -> i32 {
+    pair[2] values;
+    @values[1].set(7);
+    return read(&values[0]) - 7;
+}
+"""
+typed_rebase=typed_array.replace('return values[1].get();','pair* next = values + 1; return (next + 1)->get();').replace('pair[2] values','pair[3] values').replace('@values[1]','@values[2]')
+typed_bad=typed_array.replace('pair[2] values','pair[1] values').replace('    @values[1].set(7);\n','')
+typed_stale=typed_array[:typed_array.index('fn main')]+"""fn main(i32 argc, char** argv) -> i32 {
+    pair* pointer;
+    { pair[2] values; pointer = &values[0]; }
+    return read(pointer);
+}
+"""
+typed_release=header.replace('class pair','export class pair',1)+"""#[ "state.operation": "release" ]
+#[ "state.family": "heap" ]
+#[ "state.address": 0 ]
+#[ "state.failure": "none" ]
+extern "C" fn free(mut void* pointer);
+export fn bad(mut pair* values) { free((mut void*)(values + 1)); }
+"""
 cases = [
+    ('typed_input_array_element',typed_array,False,None),
+    ('typed_input_array_rebase',typed_rebase,False,None),
+    ('typed_input_array_missing_element',typed_bad,False,'structured array offset'),
+    ('typed_input_array_ended',typed_stale,False,'object lifetime has ended'),
+    ('typed_input_element_is_not_owned_backing',typed_release,True,'release requires the original allocation'),
+    ('typed_input_element_lifetime_cannot_end',typed_release.replace('free((mut void*)(values + 1));','discard $values[1];'),True,'inferred typed input element'),
+    ('typed_input_element_field_is_not_owned_backing',typed_release.replace('(values + 1)','&values[1].value'),True,'release requires the original allocation'),
     ('exported_array_member_construction',array_receiver+'''export fn run() -> i32 { number value; return (i32)value.first(); }
 ''',True,None),
     ('concrete_array_member_construction',array_receiver.replace('export class','class')+'''fn main(i32 argc, char** argv) -> i32 { number value; return (i32)value.first(); }

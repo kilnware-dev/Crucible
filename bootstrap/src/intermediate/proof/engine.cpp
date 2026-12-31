@@ -1695,6 +1695,8 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     fail(span,"lifetime endpoint lacks complete-object storage provenance");
                 auto& region = state.regions.at(address.address.region);
                 const auto id=address.address.region;
+                if (state.inferred_array_subobject(id))
+                    fail(span,"changing the lifetime of an inferred typed input element requires verified backing storage");
                 thread_access(state,id,true,span,true);
                 if (event.kind==End::SumPayloadEnd) {
                     if (!region.parent || region.alive!=Liveness::Live || region.owner_frame!=frame.id ||

@@ -180,6 +180,13 @@ struct State {
     std::set<Id> loop_read_bounds;
 
     Id fresh() { return next_id++; }
+    bool inferred_array_subobject(Id id) const {
+        for (;id;id=regions.at(id).parent) {
+            const auto& region=regions.at(id);
+            if (region.kind==RegionKind::Parameter && region.backing && region.parent==region.backing) return true;
+        }
+        return false;
+    }
     Value remember(Value v) {
         v.symbol = fresh();
         symbols.emplace(v.symbol, v);
