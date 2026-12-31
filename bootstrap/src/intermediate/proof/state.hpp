@@ -67,6 +67,7 @@ struct Value {
     std::optional<std::array<u64,2>> integer_bits; // exact up-to-128-bit integer representation
     std::optional<u64> float_bits; // exact IEEE representation, otherwise unknown
     Id symbol{}; // preserves identity through loads/copies for branch refinement
+    Id diagnostic_pointer_slot{}; // actual local pointer load provenance, diagnostics only
     SourceSpan abstract_origin{}; // where a proof-only field fact was established
     Function::ID function; // statically known indirect-call target
     std::optional<usize> alternative;
@@ -157,6 +158,8 @@ struct Region {
     // Diagnostic-only witness; never grants ownership or changes acceptance.
     SourceSpan owner_overwrite_origin{};
     Id owner_overwrite_replacement{};
+    SourceSpan alias_assignment_origin{}; // diagnostics only, not a proof fact
+    Id alias_assignment_slot{}, first_release_slot{};
     SourceSpan abandonment_origin{};
     SourceSpan construction_origin{}; // first explicit byte-lifetime obligation
     bool foreign_consumed{};

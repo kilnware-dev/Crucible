@@ -55,7 +55,22 @@ suffix = """
     return 0;
 }
 """
+unchecked = """
+fn main(i32 argc, char** argv) -> i32 {
+    mut void* p = malloc(64);
+    mut void* q = malloc(64);
+    if (argc == 2) {
+        mut void* tmp = p;
+        q = tmp; // causal assignment
+    }
+    free(p);
+    free(q); // expected primary
+    return 0;
+}
+"""
 cases = [
+    ("unchecked_valid_swap", unchecked.replace("        q = tmp;", "        p = q;\n        q = tmp;"), None, None),
+    ("unchecked_null_alias_release", unchecked, "release requires a live owned resource", "free(q); // expected primary"),
     ("valid_swap", prefix + """
     if (argc == 2) {
         mut void* tmp = p;
@@ -116,4 +131,8 @@ with tempfile.TemporaryDirectory(prefix="owned-overwrite-diagnostics-") as direc
             assert result.returncode != 0 and "CAT1010" in output and expected in output, (name, output)
             line = next(i for i, text in enumerate(source.splitlines(),1) if marked in text)
             assert re.search(r"main\.cb\(" + str(line) + r",\d+\): error CAT1010", output), (name, line, output)
+            if name == "unchecked_null_alias_release":
+                assert "assignment makes this pointer refer to an allocation already referenced" in output, (name, output)
+                assert "release a shared allocation only once" in output, (name, output)
+
         print(name, "PASS", flush=True)

@@ -41,20 +41,50 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
             effect.kind=Primitive::Kind::Release;
             effect.family=family;
             effect.address_parameter=0;
-            // If an already-invalid second release is the consequence of an
-            // earlier exact pointer overwrite, report the actionable source
-            // first while retaining the actual failing caller location.
-            if (address.kind==AddressKind::Region && !address.sum_member && !address.offset_symbol && address.offset.exact() && address.offset.low==0 &&
-                state.regions.at(address.region).alive==Liveness::Dead) {
+            // Match the exact caller slot, not a callee's parameter
+            // temporary. This is diagnostic provenance only.
+            Id caller_slot{};
+            for (const auto& input:frame.abstract_native_arguments)
+                if (input.address.kind==AddressKind::Region && input.address.region==address.region &&
+                    input.diagnostic_pointer_slot) {
+                    if (caller_slot && caller_slot!=input.diagnostic_pointer_slot) {caller_slot={};break;}
+                    caller_slot=input.diagnostic_pointer_slot;
+                }
+            const bool exact=address.kind==AddressKind::Region && !address.sum_member &&
+                !address.offset_symbol && address.offset.exact() && address.offset.low==0;
+            // A confirmed duplicate release may follow a lost nonnull
+            // allocation, or a harmless-to-retire null slot being replaced
+            // by an alias. Distinguish those two causes.
+            if (exact && state.regions.at(address.region).alive==Liveness::Dead) {
                 for (const auto& [id,resource]:state.regions)
                     if (resource.kind==RegionKind::Resource && resource.alive==Liveness::Live &&
                         resource.owner_overwrite_origin.file && resource.owner_overwrite_replacement==address.region)
                         overwritten_resource(frame.abstract_call_site.file?frame.abstract_call_site:ins.span,state,id,
                             "release attempts to free the replacement address again");
-                if (frame.abstract_call_site.file)
-                    fail(frame.abstract_call_site,"release requires a live resource, not a null or dangling address");
+                const auto& released=state.regions.at(address.region);
+                const auto call=frame.abstract_call_site.file?frame.abstract_call_site:ins.span;
+                if (released.alias_assignment_origin.file && caller_slot &&
+                    released.alias_assignment_slot==caller_slot && released.first_release_slot &&
+                    released.first_release_slot!=caller_slot) {
+                    core::Error error{core::ErrorCode::StateProofFailed,call,
+                        "release requires a live owned resource; this allocation was already released"};
+                    error.add_label(released.alias_assignment_origin,
+                        "assignment makes this pointer refer to an allocation already referenced by another pointer");
+                    error.add_label(ins.span,"required predicate: release needs a live owned resource");
+                    error.add_help("Preserve distinct allocation addresses when swapping, or release a shared allocation only once.");
+                    throw Failure(std::move(error));
+                }
+                if (frame.abstract_call_site.file) {
+                    core::Error error{core::ErrorCode::StateProofFailed,call,
+                        "release requires a live resource, not a null or dangling address"};
+                    error.add_label(ins.span,"required predicate: original owned resource must still be live");
+                    error.add_help("Pass the live unreleased base address of an allocation you own; do not release it again after it has been freed.");
+                    throw Failure(std::move(error));
+                }
             }
             release(state,effect,{pointer},ins.span);
+            if (exact && caller_slot && state.regions.at(address.region).alive==Liveness::Dead)
+                state.regions.at(address.region).first_release_slot=caller_slot;
             return;
         }
         if (address.kind!=AddressKind::Region || address.sum_member || address.offset_symbol ||
@@ -216,6 +246,15 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
     case I::Kind::Load: {
         const auto pointer=arg(0);
         auto value=load(state,pointer,ins.type,ins.span);
+        value.diagnostic_pointer_slot={};
+        if (ins.type.pointer_depth && pointer.address.kind==AddressKind::Region &&
+            !pointer.address.sum_member && !pointer.address.offset_symbol && pointer.address.offset.exact() &&
+            pointer.address.offset.low==0) {
+            const auto& slot=state.regions.at(pointer.address.region);
+            if (slot.kind==RegionKind::Stack && slot.owner_frame==frame.id && slot.storage_frame==frame.id &&
+                !slot.parent && !slot.backing && same_object_type(slot.object_type,ins.type))
+                value.diagnostic_pointer_slot=pointer.address.region;
+        }
         if (fn.abstract_contract && frame.abstract_native_field_addresses.contains(pointer.symbol)) {
             if (frame.abstract_observation) fail(ins.span,"native record field inspection must precede observation");
             frame.abstract_native_field_values.insert(value.symbol);
@@ -231,7 +270,7 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
             const auto& a=value.address;
             return a.kind==AddressKind::Region && !a.sum_member && !a.offset_symbol && a.offset.exact() && a.offset.low==0;
         };
-        Id old{};
+        Id old{}, assigned_alias{};
         if (!fn.abstract_contract && call_stack.size()==1 && ins.type.pointer_depth && base(target) &&
             (replacement.address.kind==AddressKind::Null || base(replacement)) &&
             !state.has_children() && state.pending_relinquish.empty() && state.abstract_fields.empty()) {
@@ -239,8 +278,29 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
             if (slot.kind==RegionKind::Stack && slot.owner_frame==frame.id && slot.storage_frame==frame.id &&
                 slot.alive==Liveness::Live && !slot.parent && !slot.backing && !slot.native_exposed &&
                 slot.cells.size()==1 && slot.cells.contains(0) && slot.symbolic_cells.empty() &&
-                same_object_type(slot.cells.at(0).type,ins.type) && base(slot.cells.at(0).value)) {
-                const auto id=slot.cells.at(0).value.address.region;
+                same_object_type(slot.cells.at(0).type,ins.type) &&
+                (base(slot.cells.at(0).value) || slot.cells.at(0).value.address.kind==AddressKind::Null)) {
+                const auto prior=slot.cells.at(0).value;
+                if (base(replacement) && (!base(prior) || prior.address.region!=replacement.address.region)) {
+                    const auto& resource=state.regions.at(replacement.address.region);
+                    if (resource.kind==RegionKind::Resource && resource.owner_frame==frame.id && !resource.parameter &&
+                        resource.alive==Liveness::Live && resource.nullness==Nullness::NonNull && !resource.native_exposed &&
+                        !resource.parent && !resource.backing && !resource.native_opaque && !resource.native_module_lease) {
+                        usize scanned=0;
+                        for (const auto& [id,other]:state.regions) {
+                            if (++scanned>512) break;
+                            if (id!=target.address.region && other.kind==RegionKind::Stack &&
+                                other.owner_frame==frame.id && other.storage_frame==frame.id &&
+                                other.alive==Liveness::Live && other.cells.size()==1 && other.cells.contains(0) &&
+                                base(other.cells.at(0).value) &&
+                                other.cells.at(0).value.address.region==replacement.address.region) {
+                                assigned_alias=replacement.address.region;break;
+                            }
+                        }
+                    }
+                }
+                if (base(prior)) {
+                const auto id=prior.address.region;
                 const auto& resource=state.regions.at(id);
                 if (resource.kind==RegionKind::Resource && resource.owner_frame==frame.id && !resource.parameter &&
                     resource.alive==Liveness::Live && resource.nullness==Nullness::NonNull &&
@@ -248,10 +308,16 @@ void Engine::instruction(const Function& fn, const I& ins, State& state, Frame& 
                     !resource.has_objects() && !resource.declared_bytes && !resource.native_module_lease &&
                     (replacement.address.kind==AddressKind::Null || replacement.address.region!=id))
                     old=id;
+                }
             }
         }
         // No diagnostic can be recorded for an invalid store.
         store(state,target,replacement,ins.type,ins.span);
+        if (assigned_alias && ins.span.file) {
+            auto& resource=state.regions.at(assigned_alias);
+            resource.alias_assignment_origin=ins.span;
+            resource.alias_assignment_slot=target.address.region;
+        }
         // A later recovered exact address invalidates any earlier witness.
         if (base(replacement)) {
             auto& resource=state.regions.at(replacement.address.region);
