@@ -15,6 +15,7 @@ struct Verification {
     std::map<usize,ByteContract> byte_contracts;
     std::map<usize,std::string> record_contracts;
     std::map<usize,ThreadContract> thread_contracts;
+    std::set<usize> deferred_source_roots; // typed disconnected caller-bound obligations, never native bodies
     bool cancelled{};
 };
 

@@ -33,20 +33,31 @@ profiles:
 targets:
 """
 api = """namespace deferred_demo {
-    export class Box {
+    export template<typename value_t>
+    class Box {
       public:
-        i32 value;
-        fn ~Box() { this.value = 0; }
+        value_t value;
+        fn ~Box() { this.value = value_t(); }
     }
-    export fn end_if(mut Box* item, bool last) {
+    export fn end_if(mut Box<i32>* item, bool last) {
         if (last) { discard $*item; }
     }
     export template<typename value_t>
     fn generic_end(mut value_t* item, bool last) {
         if (last) { discard $*item; }
     }
-    export fn instantiate_without_call(mut Box* item) {
-        if (false) { generic_end<Box>(item, true); }
+    export fn instantiate_without_call() {
+        if (false) {
+            mut Box<i32>* absent = nullptr;
+            generic_end<Box<i32>>(absent, true);
+        }
+    }
+    export class Plain {
+      public:
+        i32 value;
+    }
+    export fn proved_end(mut Plain* item, bool last) {
+        if (last) { discard $*item; }
     }
 }
 """
@@ -63,9 +74,9 @@ extern "C" abstract fn free(mut void* ptr) {
     memory -= ptr;
 }
 """
-acquire = """mut deferred_demo::Box* storage = (mut deferred_demo::Box*)malloc(#sizeof(deferred_demo::Box));
+acquire = """mut deferred_demo::Box<i32>* storage = (mut deferred_demo::Box<i32>*)malloc(#sizeof(deferred_demo::Box<i32>));
 if (storage == nullptr) { return 0; }
-new deferred_demo::Box() @ (storage);
+new deferred_demo::Box<i32>() @ (storage);
 storage->value = 7;
 """
 def run(root, action, target):
@@ -106,17 +117,19 @@ with tempfile.TemporaryDirectory(prefix="deferred-source-lifetime-") as director
     assert "STATE-SOURCE-REPLAY-1 1" in data, data
     # The source contains the name; an ordinal/symbol entry must not bind it.
     assert not re.search(r'^\d+ "[^\r\n]*end_if', data, re.MULTILINE), data
-    print("producer_source_only PASS", flush=True)
+    assert re.search(r'^\d+ "[^\r\n]*proved_end', data, re.MULTILINE), (
+        "successfully independently proved public helper lost its original native binding", data)
+    print("producer_source_only_and_verified_binding PASS", flush=True)
 
     cases = [
         ("concrete_caller_accepts", acquire +
          "deferred_demo::end_if(storage, true); free(storage); return 0;", 0, None),
         ("generic_concrete_caller_accepts", acquire +
-         "deferred_demo::generic_end<deferred_demo::Box>(storage, true); free(storage); return 0;", 0, None),
+         "deferred_demo::generic_end<deferred_demo::Box<i32>>(storage, true); free(storage); return 0;", 0, None),
         ("generic_concrete_stack_rejected",
-         "mut deferred_demo::Box object; deferred_demo::generic_end<deferred_demo::Box>(&object, true); return 0;", 1, "CAT1010"),
+         "mut deferred_demo::Box<i32> object; deferred_demo::generic_end<deferred_demo::Box<i32>>(&object, true); return 0;", 1, "CAT1010"),
         ("concrete_stack_rejected",
-         "mut deferred_demo::Box object; deferred_demo::end_if(&object, true); return 0;", 1, "CAT1010"),
+         "mut deferred_demo::Box<i32> object; deferred_demo::end_if(&object, true); return 0;", 1, "CAT1010"),
         ("concrete_null_rejected", "deferred_demo::end_if(nullptr, true); return 0;", 1, "CAT1010"),
         ("unused_consumer_source", "return 0;", 0, None),
     ]

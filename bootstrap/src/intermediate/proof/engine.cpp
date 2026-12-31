@@ -4931,7 +4931,7 @@ std::set<usize> unreachable_provider_functions(const Program& program, const fro
             if ((ins.kind==I::Kind::FunctionAddress || ins.kind==I::Kind::VirtualFunctionAddress) && ins.callee)
                 address_taken.insert(ins.callee.index());
     const auto candidate = [&](const Function& fn) {
-        if ((fn.source_replayed_atomic_fence || fn.source_replayed_caller_requirements) &&
+        if ((fn.source_replayed_atomic_fence || fn.source_replayed_caller_requirements || fn.source_defer_candidate) &&
             fn.id && !fn.blocks.empty() && !fn.external &&
             !fn.native_extern && fn.function_abi.empty() && fn.native_symbol.empty())
             return true;
@@ -5490,7 +5490,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
             if (ins.callee) if (const auto* callee=program.find(ins.callee))
                 dependencies.insert(std::string(identifiers.find(callee->name)));
         entry["dependencies"]=dependencies;
-        const bool source_caller_probe=fn.source_replayed_caller_requirements &&
+        const bool source_caller_probe=fn.source_defer_candidate &&
             (fn.exported || fn.source_replayed_template) &&
             disconnected_providers.contains(fn.id.index()) && !address_taken.contains(fn.id.index());
         if (disconnected_providers.contains(fn.id.index()) && !source_caller_probe) {
@@ -5728,6 +5728,7 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
                     {"requires","independent complete-object lifetime and destruction authority"},
                     {"origin",location(requirement.origin)}};
                 entry["unresolvedProof"]=error.error.message();
+                output.deferred_source_roots.insert(fn.id.index());
                 ++deferred_source_caller_obligations;
                 profile_root.status="deferred";
             } else {

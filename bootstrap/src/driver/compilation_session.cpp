@@ -671,7 +671,10 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         // never bind its archived body as a callable native symbol. This
         // classification alone establishes no proof and cannot defer a
         // diagnostic: the verifier must identify the exact caller boundary.
-        for (auto& fn:program->functions) fn.source_replayed_caller_requirements=false;
+        for (auto& fn:program->functions) {
+            fn.source_defer_candidate=false;
+            fn.source_replayed_caller_requirements=false;
+        }
         if (project->state_proofs) {
             const auto source_body=[&](const intermediate::Function& fn) {
                 if (!fn.id || fn.blocks.empty() || fn.external || fn.native_extern ||
@@ -763,7 +766,15 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
                                 const auto* callee=ins.callee?program->find(ins.callee):nullptr;
                                 if (!callee) {closed=false;break;}
                                 if (intrinsic(*callee) || modeled_memory(*callee)) break;
-                                if (!source_body(*callee)) {closed=false;break;}
+                                // Preserve every ordinary helper's existing
+                                // public native binding. The first bounded
+                                // closure may call only helpers whose generic
+                                // or atomic-fence source is already replayed
+                                // independently of this candidate.
+                                if (!source_body(*callee) ||
+                                    (!callee->source_replayed_template && !callee->source_replayed_atomic_fence)) {
+                                    closed=false;break;
+                                }
                                 pending.push_back(callee->id);break;
                             }
                             default:break;
@@ -774,7 +785,13 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
                     }
                 }
                 if (!closed || !has_endpoint) continue;
-                for (auto index:closure) program->functions.at(index).source_replayed_caller_requirements=true;
+                auto& candidate=program->functions.at(root.id.index());
+                if (root_file.imported_library_source)
+                    // No native binding already exists for this retained
+                    // source body. Consumer-generated code stays internal.
+                    candidate.source_replayed_caller_requirements=true;
+                if (!address_taken.contains(root.id.index()))
+                    candidate.source_defer_candidate=true;
             }
         }
     }
@@ -858,6 +875,31 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         if (native_provider_elision)
             omitted_private_functions = intermediate::proof::unreachable_provider_functions(verification_program, sources, interner, test_entry);
         auto proof = intermediate::proof::verify(verification_program, sources, interner, *layouts, request.cancellation, validation_target==backend::ArtifactKind::static_library,test_entry,preserving_tests,harness_boundaries,test_diagnostics,validation_target==backend::ArtifactKind::executable,omitted_private_functions,*immutable_storage,validation_target==backend::ArtifactKind::shared_library);
+        if (!proof.cancelled && proof.diagnostics.empty() &&
+            std::any_of(program->functions.begin(),program->functions.end(),[](const auto& fn) {return fn.source_defer_candidate;})) {
+            // The preliminary omission graph was only a diagnostic probe.
+            // A successful independent candidate retains its original ABI.
+            // Only roots that actually failed the typed incoming capability
+            // test may become source-only. Recompute the real native graph
+            // before removing code, and reject any deferred root reached
+            // from a restored verified/native caller.
+            for (auto index:proof.deferred_source_roots) {
+                auto& deferred=program->functions.at(index);
+                if (!deferred.source_defer_candidate) {
+                    proof.diagnostics.emplace_back(core::ErrorCode::StateProofFailed,deferred.span,
+                        "deferred caller obligation lacks its exact source replay candidate");
+                    continue;
+                }
+                deferred.source_replayed_caller_requirements=true;
+            }
+            for (auto& fn:program->functions) fn.source_defer_candidate=false;
+            if (native_provider_elision)
+                omitted_private_functions=intermediate::proof::unreachable_provider_functions(*program,sources,interner,test_entry);
+            for (auto index:proof.deferred_source_roots)
+                if (!omitted_private_functions.contains(index))
+                    proof.diagnostics.emplace_back(core::ErrorCode::StateProofFailed,program->functions.at(index).span,
+                        "caller-bound deferred source body is referenced by a retained native producer root; an executable caller contract is required");
+        }
         if (source_interface && !proof.cancelled && proof.diagnostics.empty())
             proof.report="{\"status\":\"deferred_source_interface\","
                 "\"reason\":\"source-only CBI carries no native bodies; executable transitions are verified in the consuming target\","

@@ -178,6 +178,7 @@ struct Function {
     // retains source rather than assigning a native instance symbol.
     bool source_replayed_template{};
     bool source_replayed_atomic_fence{}; // pure Cinnabar wrapper replayed in each source consumer
+    bool source_defer_candidate{}; // diagnostic-only disconnected source probe, not an ABI decision
     bool source_replayed_caller_requirements{}; // source-only caller-bound lifetime closure; never link an archived body
 };
 
