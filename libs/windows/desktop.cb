@@ -71,7 +71,7 @@ namespace win32 {
     // is a MAKEINTRESOURCE ordinal, not a Cinnabar pointer to text, and
     // the returned shared cursor is not an acquired ownership identity.
     export extern "system" abstract fn LoadCursorW(HINSTANCE instance, LPCWSTR name) -> HCURSOR {
-        if (instance != nullptr || (usize)name != 32512) {
+        if (instance != nullptr || name != (LPCWSTR)(ptrdiff)32512) {
             raise "only the predefined system arrow cursor is modeled";
         }
         return LoadCursorW(instance, name);
