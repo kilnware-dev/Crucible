@@ -39,7 +39,11 @@ enum class Intrinsic {
     AbstractObserveElementOutput,
     AbstractThreadSpawn,
     AbstractThreadJoin,
-    AbstractThreadClose
+    AbstractThreadClose,
+    AbstractObserveCopy,
+    AbstractObserveFill,
+    AbstractObserveCompare,
+    AbstractObserveTermination
 };
 
 inline constexpr std::string_view intrinsic_binding = "\"intrinsic\"";
@@ -81,6 +85,10 @@ inline constexpr Intrinsic find_intrinsic(std::string_view name) {
     if (name == "abstract_thread_spawn") return Intrinsic::AbstractThreadSpawn;
     if (name == "abstract_thread_join") return Intrinsic::AbstractThreadJoin;
     if (name == "abstract_thread_close") return Intrinsic::AbstractThreadClose;
+    if (name == "abstract_observe_copy") return Intrinsic::AbstractObserveCopy;
+    if (name == "abstract_observe_fill") return Intrinsic::AbstractObserveFill;
+    if (name == "abstract_observe_compare") return Intrinsic::AbstractObserveCompare;
+    if (name == "abstract_observe_termination") return Intrinsic::AbstractObserveTermination;
     return Intrinsic::None;
 }
 
@@ -103,7 +111,10 @@ inline constexpr bool abstract_proof_intrinsic(Intrinsic operation) {
         operation == Intrinsic::AbstractObserveScalarRange ||
         operation == Intrinsic::AbstractReadElements || operation == Intrinsic::AbstractRequireWritableElements ||
         operation == Intrinsic::AbstractObserveElementOutput ||
-        abstract_thread_intrinsic(operation);
+        abstract_thread_intrinsic(operation) ||
+        operation == Intrinsic::AbstractObserveCopy ||
+        operation == Intrinsic::AbstractObserveFill || operation == Intrinsic::AbstractObserveCompare ||
+        operation == Intrinsic::AbstractObserveTermination;
 }
 
 inline constexpr bool source_location_text(Intrinsic operation) {
