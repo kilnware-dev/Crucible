@@ -18,39 +18,40 @@ namespace std {
     }
 
     fn utf8_transition(native_utf8_state expected, u08 byte) -> native_utf8_state {
-        if (expected == native_utf8_state::complete) {
-            if (byte < 0x80) { return native_utf8_state::complete; }
-            if (byte >= 0xc2 && byte <= 0xdf) { return native_utf8_state::one; }
-            if (byte == 0xe0) { return native_utf8_state::after_e0; }
-            if (byte == 0xed) { return native_utf8_state::after_ed; }
-            if (byte >= 0xe1 && byte <= 0xef) { return native_utf8_state::two; }
-            if (byte == 0xf0) { return native_utf8_state::after_f0; }
-            if (byte == 0xf4) { return native_utf8_state::after_f4; }
-            if (byte >= 0xf1 && byte <= 0xf3) { return native_utf8_state::three; }
-            return native_utf8_state::invalid;
-        }
+        // Decode the finite state without branching on every possible
+        // incoming byte. Each indicator is 0 or 1, and the valid-result
+        // lanes are mutually exclusive. No data-dependent memory access
+        // or additional input-byte read is needed.
+        u08 start = (u08)(expected == native_utf8_state::complete);
+        u08 continuation = (u08)(byte >= 0x80) & (u08)(byte <= 0xbf);
 
-        if (byte < 0x80 || byte > 0xbf) { return native_utf8_state::invalid; }
-        if (expected == native_utf8_state::after_e0) {
-            if (byte < 0xa0) { return native_utf8_state::invalid; }
-            return native_utf8_state::one;
-        }
-        if (expected == native_utf8_state::after_ed) {
-            if (byte > 0x9f) { return native_utf8_state::invalid; }
-            return native_utf8_state::one;
-        }
-        if (expected == native_utf8_state::after_f0) {
-            if (byte < 0x90) { return native_utf8_state::invalid; }
-            return native_utf8_state::two;
-        }
-        if (expected == native_utf8_state::after_f4) {
-            if (byte > 0x8f) { return native_utf8_state::invalid; }
-            return native_utf8_state::two;
-        }
-        if (expected == native_utf8_state::one) { return native_utf8_state::complete; }
-        if (expected == native_utf8_state::two) { return native_utf8_state::one; }
-        if (expected == native_utf8_state::three) { return native_utf8_state::two; }
-        return native_utf8_state::invalid;
+        u08 complete = (start & (u08)(byte < 0x80)) |
+            (continuation & (u08)(expected == native_utf8_state::one));
+        u08 one = (start & (u08)(byte >= 0xc2) & (u08)(byte <= 0xdf)) |
+            (continuation & ((u08)(expected == native_utf8_state::two) |
+                ((u08)(expected == native_utf8_state::after_e0) & (u08)(byte >= 0xa0)) |
+                ((u08)(expected == native_utf8_state::after_ed) & (u08)(byte <= 0x9f))));
+        u08 two = (start & (u08)(byte >= 0xe1) & (u08)(byte <= 0xef) & (u08)(byte != 0xed)) |
+            (continuation & ((u08)(expected == native_utf8_state::three) |
+                ((u08)(expected == native_utf8_state::after_f0) & (u08)(byte >= 0x90)) |
+                ((u08)(expected == native_utf8_state::after_f4) & (u08)(byte <= 0x8f))));
+        u08 three = start & (u08)(byte >= 0xf1) & (u08)(byte <= 0xf3);
+        u08 after_e0 = start & (u08)(byte == 0xe0);
+        u08 after_ed = start & (u08)(byte == 0xed);
+        u08 after_f0 = start & (u08)(byte == 0xf0);
+        u08 after_f4 = start & (u08)(byte == 0xf4);
+
+        u08 valid = complete | one | two | three | after_e0 | after_ed | after_f0 | after_f4;
+        u08 result = ((u08)(valid == 0) * (u08)native_utf8_state::invalid) |
+            (complete * (u08)native_utf8_state::complete) |
+            (one * (u08)native_utf8_state::one) |
+            (two * (u08)native_utf8_state::two) |
+            (three * (u08)native_utf8_state::three) |
+            (after_e0 * (u08)native_utf8_state::after_e0) |
+            (after_ed * (u08)native_utf8_state::after_ed) |
+            (after_f0 * (u08)native_utf8_state::after_f0) |
+            (after_f4 * (u08)native_utf8_state::after_f4);
+        return (native_utf8_state)result;
     }
 
     fn valid_native_utf8_path(string_view path) -> bool {
