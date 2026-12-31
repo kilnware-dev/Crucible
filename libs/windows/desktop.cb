@@ -77,7 +77,14 @@ namespace win32 {
         return LoadCursorW(instance, name);
     }
     export extern "system" fn SetWindowLongPtrW(HWND window, i32 index, ptrdiff value) -> ptrdiff;
-    export extern "system" fn GetWindowLongPtrW(HWND window, i32 index) -> ptrdiff;
+    // GWLP_USERDATA retrieves a scalar value stored by the window's
+    // creator. This observation does not recover the provenance of any
+    // pointer that may have been stored there, nor prove the window is live.
+    // Other indices (notably WNDPROC) require their own native contracts.
+    export extern "system" abstract fn GetWindowLongPtrW(HWND window, i32 index) -> ptrdiff {
+        if (index != -21) { raise "only the opaque user-data observation is modeled"; }
+        return GetWindowLongPtrW(window, index);
+    }
     // The setter changes the current thread's OS last-error value only.
     // The matching GetLastError observation remains unconstrained.
     export extern "system" abstract fn SetLastError(DWORD error) { SetLastError(error); }
