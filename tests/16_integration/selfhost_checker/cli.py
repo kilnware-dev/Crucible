@@ -40,10 +40,21 @@ with tempfile.TemporaryDirectory() as directory:
     run("--check", "--", "ordinary.cb")
     abstract_source = (fixtures / "abstract_contract.cb").read_bytes()
     write("abstract_contract.cb", abstract_source)
-    expected_abstract = diagnostic("abstract_contract.cb", abstract_source, 0, len(b"abstract #memory memory;"),
+    expected_abstract = diagnostic("abstract_contract.cb", abstract_source, abstract_source.index(b"abstract class"), len(abstract_source[abstract_source.index(b"abstract class"):abstract_source.index(b"\n\nextern")]),
                                    "unsupported semantics", b"outside native checker subset: abstract contract requires verifier-only lowering")
     run("--check", "abstract_contract.cb", expected=3, stderr=expected_abstract)
     run("--emit-llvm", "abstract_contract.cb", expected=3, stderr=expected_abstract)
+    memory_source = (fixtures / "abstract_memory.cb").read_bytes()
+    write("abstract_memory.cb", memory_source)
+    expected_memory = diagnostic("abstract_memory.cb", memory_source, 0, len(b"abstract #memory memory;"),
+                                 "unsupported semantics", b"outside native checker subset: abstract contract requires verifier-only lowering")
+    run("--check", "abstract_memory.cb", expected=3, stderr=expected_memory)
+    run("--emit-llvm", "abstract_memory.cb", expected=3, stderr=expected_memory)
+    bad_memory = memory_source.replace(b"{ ptr, size }", b"{ ptr, false }")
+    write("bad-memory.cb", bad_memory)
+    run("--check", "bad-memory.cb", expected=1,
+        stderr=diagnostic("bad-memory.cb", bad_memory, bad_memory.index(b"false"), 5,
+                          "semantic error", b"type mismatch; expected usize, got bool"))
     write("namespaces.cb", (fixtures / "namespaces.cb").read_bytes())
     run("--check", "namespaces.cb")
     write("overloads.cb", (fixtures / "overloads.cb").read_bytes())
