@@ -2884,15 +2884,18 @@ void Engine::project_closed_call(Outcome& outcome,Id first_fresh,const std::vect
     };
     prune_order(state.less_equal);prune_order(state.strict_less);
     projected_regions+=prior_regions-state.regions.size();projected_symbols+=prior_symbols-state.symbols.size();
-    if (std::getenv("CRUCIBLE_PROOF_FRAME_PROJECTION_TRACE") &&
-        (prior_regions!=state.regions.size() || prior_symbols!=state.symbols.size()))
+    if ((prior_regions!=state.regions.size() || prior_symbols!=state.symbols.size()) &&
+        std::getenv("CRUCIBLE_PROOF_FRAME_PROJECTION_TRACE"))
         std::fprintf(stderr,"PROOF_FRAME_PROJECTION fresh=%llu regions=%zu->%zu symbols=%zu->%zu\n",
             static_cast<unsigned long long>(first_fresh),prior_regions,state.regions.size(),prior_symbols,state.symbols.size());
 }
 
 std::vector<Outcome> Engine::call(const Function& fn, State state, const std::vector<Value>& args, Id caller, SourceSpan span) {
     const auto first_fresh=state.next_id;
-    const bool project=caller && !fn.external && !fn.abstract_contract && !fn.native_extern && !fn.inline_imported &&
+    // Opt-out for an exact same-executable differential measurement. This
+    // only retains more historical state; all existing safety checks remain.
+    static const bool projection_disabled=std::getenv("CRUCIBLE_DISABLE_CLOSED_FRAME_PROJECTION")!=nullptr;
+    const bool project=!projection_disabled && caller && !fn.external && !fn.abstract_contract && !fn.native_extern && !fn.inline_imported &&
         fn.function_abi.empty() && !fn.program_lifetime_helper && state.running_program && !state.infer_requirements;
     const auto finish=[&](std::vector<Outcome> outcomes) {
         if (project) for (auto& outcome:outcomes) project_closed_call(outcome,first_fresh,args);
