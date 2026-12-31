@@ -50,6 +50,8 @@ void Engine::lifetime_transition(State& state, Frame& frame, const Function::Lif
     if (pointer.address.kind != AddressKind::Region || pointer.address.sum_member)
         fail(event.span,"placement lifetime needs a trackable address identity");
     const auto id = pointer.address.region;
+    if (state.inferred_array_subobject(id))
+        fail(event.span,"changing the lifetime of an inferred typed input element requires verified backing storage");
     thread_access(state,id,true,event.span,true);
     auto& region = state.regions.at(id);
     const auto* event_class=program.find(event.type.class_type);

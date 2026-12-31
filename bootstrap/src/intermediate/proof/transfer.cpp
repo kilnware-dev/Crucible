@@ -657,6 +657,19 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
             base.address={AddressKind::Region,object.backing,{object.backing_offset,object.backing_offset}};
             return offset(state,ins,base,index);
         }
+        // An inferred element of a typed input array is not a new backing
+        // allocation. Derive subsequent offsets from its original data
+        // pointer, retaining the shared allocation identity.
+        if (object.kind==RegionKind::Parameter && object.backing && object.parent==object.backing &&
+            record(ins.operand_type) && same_object_type(object.object_type,ins.operand_type) &&
+            !pointer.address.sum_member && !pointer.address.offset_symbol &&
+            pointer.address.offset.exact() && pointer.address.offset.low==0) {
+            if (!state.infer_requirements || state.regions.at(object.backing).alive==Liveness::Dead)
+                fail(ins.span,"typed input array offset requires live original backing");
+            auto base=pointer;
+            base.address={AddressKind::Region,object.backing,{object.backing_offset,object.backing_offset}};
+            return offset(state,ins,base,index);
+        }
         const auto array=object.object_type;
         if (structured_array(array)) {
             const auto* cls=program.find(array.class_type);
@@ -733,6 +746,38 @@ Value Engine::offset(State& state, const I& ins, const Value& pointer, const Val
         state.require(describe_region(state,pointer.address.region) +
             " requires a live region extending through offset " + std::to_string(*high),ins.span);
         region.alive=Liveness::Live;region.nullness=Nullness::NonNull;
+    }
+    // Distinguish an exact nonzero element of a symbolic typed input
+    // from the first object. It is an incoming lifetime/read obligation,
+    // not proof of constructed storage. The concrete call still replays
+    // this operation against an actual array or placement identity.
+    if (region.kind==RegionKind::Parameter && state.infer_requirements && region.parameter &&
+        !region.parent && !region.backing && !region.declared_bytes && record(ins.operand_type) &&
+        same_object_type(region.object_type,ins.operand_type) && *width>0 && *low==*high && *low>0 && *low%*width==0) {
+        Id element{};
+        if (auto found=region.object_regions.find(*low);found!=region.object_regions.end()) {
+            element=found->second;
+            const auto& existing=state.regions.at(element);
+            if (existing.kind!=RegionKind::Parameter || existing.backing!=pointer.address.region ||
+                existing.parent!=pointer.address.region || existing.backing_offset!=*low ||
+                !same_object_type(existing.object_type,ins.operand_type) || existing.alive==Liveness::Dead)
+                fail(ins.span,"typed input element has no established lifetime identity");
+        } else {
+            element=state.fresh();
+            Region input;
+            input.kind=RegionKind::Parameter;input.parameter=region.parameter;
+            input.parameter_path=region.parameter_path+"["+std::to_string(*low / *width)+"]";
+            input.parent=pointer.address.region;input.backing=pointer.address.region;input.backing_offset=*low;
+            input.object_type=ins.operand_type;input.extent=Interval::constant(*width);
+            input.alignment=native_alignment(ins.operand_type);
+            // This initial slice supports observation, not writes or
+            // transferring ownership of an inferred array element.
+            input.read_only=true;input.readable=region.readable;
+            state.regions.emplace(element,std::move(input));
+            region.object_regions.emplace(*low,element);
+        }
+        auto value=pointer;value.type=ins.type;value.address={AddressKind::Region,element,{0,0}};
+        return state.remember(std::move(value));
     }
     auto value = pointer;
     value.type = ins.type;
