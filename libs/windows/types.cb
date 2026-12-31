@@ -31,7 +31,15 @@ namespace win32 {
     };
 
     export extern "system" fn GetModuleHandleA(char* name) -> HMODULE;
-    export extern "system" fn GetModuleHandleW(LPCWSTR name) -> HMODULE;
+    // The null-name case returns the current executable image, whose
+    // lifetime is the process. Named module identities can be invalidated
+    // by a concurrent unload and require a separate loader contract.
+    export extern "system" abstract fn GetModuleHandleW(LPCWSTR name) -> HMODULE {
+        if (name != nullptr) { raise "named module lookup requires a verified loader lifetime contract"; }
+        HMODULE handle = GetModuleHandleW(name);
+        if (handle != nullptr) { abstract_observe_borrowed_handle(handle); }
+        return handle;
+    }
     export extern "system" fn GetModuleHandleExA(ModuleHandleFlags flags, char* name, mut HMODULE* handle) -> BOOL;
     export extern "system" fn GetModuleHandleExW(ModuleHandleFlags flags, LPCWSTR name, mut HMODULE* handle) -> BOOL;
     export extern "system" fn GetModuleFileNameA(HMODULE handle, mut char* filename, DWORD size) -> DWORD;
@@ -53,6 +61,7 @@ namespace win32 {
         fn abstract_observe_terminated_mutation(mut element_t* pointer);
         fn abstract_acquire_handle(HANDLE handle);
         fn abstract_observe_borrowed_handle(HANDLE handle);
+        fn abstract_observe_borrowed_handle(HMODULE handle);
         fn abstract_observe_pointer_representation(HANDLE handle, usize representation);
         fn abstract_observe_synchronous_handle(HANDLE handle);
     }

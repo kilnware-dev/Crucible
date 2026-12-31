@@ -28,17 +28,59 @@ namespace win32 {
     export using desktop_dpi_context = class desktop_dpi_context_t*;
 
     export extern "system" fn SetThreadDpiAwarenessContext(desktop_dpi_context context) -> desktop_dpi_context;
-    export extern "system" fn GetDpiForWindow(HWND window) -> u32;
-    export extern "system" fn AdjustWindowRectExForDpi(mut desktop_rect* rect, WindowStyle style, BOOL menu, ExtendedWindowStyle ex_style, u32 dpi) -> BOOL;
-    export extern "system" fn GetClientRect(HWND window, mut desktop_rect* rect) -> BOOL;
+    // These queries inspect the window manager's state, not caller storage.
+    // An invalid HWND is allowed to fail; no ownership or lifetime of an
+    // HWND is inferred from its bit pattern or the returned scalar.
+    export extern "system" abstract fn GetDpiForWindow(HWND window) -> u32 {
+        return GetDpiForWindow(window);
+    }
+
+    extern "intrinsic" {
+        template<typename value_t> fn abstract_require_output(mut value_t* output);
+        template<typename value_t> fn abstract_observe_output(mut value_t* output, bool initialized);
+        template<typename record_t> fn abstract_require_native_record(mut record_t* input);
+    }
+
+    export extern "system" abstract fn AdjustWindowRectExForDpi(mut desktop_rect* rect, WindowStyle style, BOOL menu, ExtendedWindowStyle ex_style, u32 dpi) -> BOOL {
+        // RECT is an in/out scalar record. Check its complete live input
+        // and writable designation before the native call.
+        abstract_require_native_record<desktop_rect>(rect);
+        abstract_require_output<desktop_rect>(rect);
+        BOOL status = AdjustWindowRectExForDpi(rect, style, menu, ex_style, dpi);
+        if (status == BOOL::FALSE) { abstract_observe_output<desktop_rect>(rect, false); }
+        else { abstract_observe_output<desktop_rect>(rect, true); }
+        return status;
+    }
+
+    export extern "system" abstract fn GetClientRect(HWND window, mut desktop_rect* rect) -> BOOL {
+        // Output-only RECT. No initialized coordinates are required on
+        // entry, and no coordinates are promised on failure.
+        abstract_require_output<desktop_rect>(rect);
+        BOOL status = GetClientRect(window, rect);
+        if (status == BOOL::FALSE) { abstract_observe_output<desktop_rect>(rect, false); }
+        else { abstract_observe_output<desktop_rect>(rect, true); }
+        return status;
+    }
     export extern "system" fn LoadCursorW(HINSTANCE instance, LPCWSTR name) -> HCURSOR;
     export extern "system" fn SetWindowLongPtrW(HWND window, i32 index, ptrdiff value) -> ptrdiff;
     export extern "system" fn GetWindowLongPtrW(HWND window, i32 index) -> ptrdiff;
-    export extern "system" fn SetLastError(DWORD error);
+    // The setter changes the current thread's OS last-error value only.
+    // The matching GetLastError observation remains unconstrained.
+    export extern "system" abstract fn SetLastError(DWORD error) { SetLastError(error); }
     export extern "system" fn MsgWaitForMultipleObjectsEx(u32 count, HANDLE* handles, u32 milliseconds, u32 wake_mask, u32 flags) -> u32;
     export extern "system" fn PostThreadMessageW(u32 thread, UINT message, WPARAM w_param, LPARAM l_param) -> BOOL;
-    export extern "system" fn GetKeyState(i32 key) -> i16;
-    export extern "system" fn ScreenToClient(HWND window, mut POINT* point) -> BOOL;
+    export extern "system" abstract fn GetKeyState(i32 key) -> i16 {
+        return GetKeyState(key);
+    }
+
+    export extern "system" abstract fn ScreenToClient(HWND window, mut POINT* point) -> BOOL {
+        abstract_require_native_record<POINT>(point);
+        abstract_require_output<POINT>(point);
+        BOOL status = ScreenToClient(window, point);
+        if (status == BOOL::FALSE) { abstract_observe_output<POINT>(point, false); }
+        else { abstract_observe_output<POINT>(point, true); }
+        return status;
+    }
     export extern "system" fn GetCapture() -> HWND;
     export extern "system" fn SetCapture(HWND window) -> HWND;
     export extern "system" fn ReleaseCapture() -> BOOL;
