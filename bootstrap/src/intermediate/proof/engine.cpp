@@ -671,6 +671,15 @@ std::vector<Outcome> Engine::invoke(const Function& fn, State state, const std::
             fail(call_span,"abstract foreign contract requires an exclusive calling context");
     }
     if (fn.external && !fn.abstract_contract) {
+        // Compiler-bound atomic instructions are not foreign calls: the
+        // primitive interpreter checks the exact ordering, storage, access
+        // mode and any mutex permissions itself. They cannot expose a
+        // pointer to unknown native code or re-enter a library.
+        const auto intrinsic=fn.function_abi==core::intrinsic_binding?
+            core::find_intrinsic(identifiers.find(fn.name)):core::Intrinsic::None;
+        if ((intrinsic>=core::Intrinsic::AtomicLoad && intrinsic<=core::Intrinsic::AtomicFetchXor) ||
+            intrinsic==core::Intrinsic::AtomicFence)
+            return primitive_call(fn,std::move(state),args,caller_frame,call_span);
         // A legacy pure string read explicitly preserves its source. Other
         // native calls may invalidate borrowed library-owned storage.
         Id preserve_region=0;
