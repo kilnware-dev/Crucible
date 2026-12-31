@@ -3036,6 +3036,49 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
         return result;
     };
 
+    // The exact scalar placement representation and a counted typed
+    // prefix describe the same live elements when every existing object
+    // is homogeneous, contiguous and initialized. Retain every original
+    // scalar_lifetime generation: old aliases must continue to refer to
+    // those identities, and later prefix retirement must invalidate them
+    // through the existing typed-prefix transition. A compact generation
+    // is installed only in the speculative induction/accepted exit.
+    std::map<Id,Region::TypedPrefix> prefix_models;
+    const auto explicit_prefix=[&](const Region& region,Type type)->std::optional<Region::TypedPrefix> {
+        const auto stride=size(type),alignment=native_alignment(type);
+        if (!stride || *stride<=0 || !alignment || *alignment<=0 ||
+            region.objects.empty() || region.objects.size()>4096 ||
+            region.objects.size()!=region.scalar_lifetimes.size()) return {};
+        const auto known=proved_alignment(state,region);
+        if (!known || *known<*alignment) return {};
+        i64 elements=0;
+        for (const auto& [offset,object]:region.objects) {
+            const auto generation=region.scalar_lifetimes.find(offset);
+            if (generation==region.scalar_lifetimes.end() || !generation->second || !same_object_type(object,type) ||
+                offset<0 || offset%*stride) return {};
+            if (region.typed_prefix) {
+                // Older independent witnesses can occupy a proper subset
+                // of a previously promoted prefix. They must still lie
+                // within its established count and have the same type.
+                const auto end=add(offset / *stride,1);
+                if (!end || !affine_order(state,AffineBound{{},*end},region.typed_prefix->count)) return {};
+            } else {
+                const auto expected=affine_product(elements,*stride);
+                if (!expected || offset!=*expected) return {};
+                const auto cell=region.cells.find(offset);
+                if (!region.initialized_all &&
+                    (cell==region.cells.end() || !same_object_type(cell->second.type,type))) return {};
+            }
+            ++elements;
+        }
+        if (region.typed_prefix) return region.typed_prefix;
+        const AffineBound count{{},elements};
+        if (!counted_extent_fits(state,region,count,*stride)) return {};
+        // generation zero denotes an uncommitted representation witness,
+        // never a value used to validate an existing pointer.
+        return Region::TypedPrefix{type,count,count,0};
+    };
+
     // Counted stores into an already initialized scalar scratch allocation
     // need not preserve element values. They must preserve the allocation,
     // every live typed lifetime and the full initialized prefix. Accept only
@@ -3073,21 +3116,24 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
             region.borrowed_value || region.foreign_consumed || region.initialization_forgotten ||
             region.parent || region.backing || region.placement_object || region.occupant ||
             region.declared_bytes || region.discarded_range || region.retired_typed_prefix ||
-            region.class_tail || region.native_opaque || region.native_module_lease || !region.typed_prefix ||
-            !region.objects.empty() || !region.object_regions.empty() || !region.fields.empty() ||
-            !region.ended_objects.empty() || !region.scalar_lifetimes.empty() || !region.retired_prefixes.empty() ||
+            region.class_tail || region.native_opaque || region.native_module_lease ||
+            !region.object_regions.empty() || !region.fields.empty() ||
+            !region.ended_objects.empty() || !region.retired_prefixes.empty() ||
             !region.possible_releases.empty() || state.pending_relinquish.contains(id))
             return {};
-        const auto& prefix=*region.typed_prefix;
-        if (!same_object_type(prefix.type,type) ||
-            !affine_equal(state,prefix.initialized,prefix.count)) return {};
+        const bool explicit_lifetimes=!region.objects.empty() || !region.scalar_lifetimes.empty();
+        auto prefix=region.typed_prefix;
+        if (explicit_lifetimes) prefix=explicit_prefix(region,type);
+        if (!prefix || !same_object_type(prefix->type,type) ||
+            !affine_equal(state,prefix->initialized,prefix->count)) return {};
         for (const auto& [other_id,other]:state.regions)
             if (other_id!=id && (other.parent==id || other.backing==id)) return {};
-        if (candidate_only || region.owner_frame!=frame.id) {
+        if (candidate_only || region.owner_frame!=frame.id || explicit_lifetimes) {
             const auto owner=field_owner(id,type);
             if (!owner) return {};
             field_prefix_owners.emplace(id,*owner);
         }
+        prefix_models.emplace(id,*prefix);
         return id;
     };
     std::map<const I*,Id> prefix_stores;
@@ -3331,8 +3377,9 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
         const auto target=*prefix_writes.begin(),rank=carried.begin()->first;
         const auto& region=state.regions.at(target);
         const auto& counter=state.regions.at(rank).cells.at(0).value;
-        const auto& type=region.typed_prefix->type;
-        const auto count=affine_normalize(state,region.typed_prefix->count);
+        const auto& model=prefix_models.at(target);
+        const auto& type=model.type;
+        const auto count=affine_normalize(state,model.count);
         const auto index=state.interval(counter);
         const auto stride=size(type);
         // Keep exact values only when the representation can be bounded.
@@ -3415,8 +3462,16 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
         // scalar values and data-dependent termination evidence at the
         // invariant header, including the eventual normal loop exit.
         // Live and initialized extent are already established and survive.
+        std::map<Id,Region::TypedPrefix> invariant_prefixes;
         for (auto id:prefix_writes) {
             auto& region=induction.regions.at(id);
+            if (!region.typed_prefix) {
+                auto representation=prefix_models.at(id);
+                if (representation.generation) return false;
+                representation.generation=induction.fresh();
+                region.typed_prefix=std::move(representation);
+            }
+            invariant_prefixes.emplace(id,*region.typed_prefix);
             region.cells.clear();region.symbolic_cells.clear();
             region.initialized_ranges.clear();
             region.literal_first_nul.reset();region.terminated_string.reset();
@@ -3545,10 +3600,10 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                         after.alignment!=original.alignment || after.alignment_symbol!=original.alignment_symbol ||
                         after.native_exposed || after.read_only || !after.readable ||
                         !current.borrowed_native_regions.empty() ||
-                        after.typed_prefix->generation!=original.typed_prefix->generation ||
-                        !same_object_type(after.typed_prefix->type,original.typed_prefix->type) ||
-                        after.typed_prefix->count!=original.typed_prefix->count ||
-                        after.typed_prefix->initialized!=original.typed_prefix->initialized)
+                        after.typed_prefix->generation!=invariant_prefixes.at(at->second).generation ||
+                        !same_object_type(after.typed_prefix->type,invariant_prefixes.at(at->second).type) ||
+                        after.typed_prefix->count!=invariant_prefixes.at(at->second).count ||
+                        after.typed_prefix->initialized!=invariant_prefixes.at(at->second).initialized)
                         return false;
                 } else instruction(fn,ins,current,values);
             }
@@ -3621,17 +3676,20 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                         before.ended_objects!=after.ended_objects || before.scalar_lifetimes!=after.scalar_lifetimes ||
                         before.retired_typed_prefix!=after.retired_typed_prefix ||
                         before.retired_prefixes.size()!=after.retired_prefixes.size() ||
-                        before.typed_prefix.has_value()!=after.typed_prefix.has_value() ||
+                        (!invariant_prefixes.contains(id) && before.typed_prefix.has_value()!=after.typed_prefix.has_value()) ||
                         before.class_tail.has_value()!=after.class_tail.has_value() ||
                         before.native_opaque.has_value()!=after.native_opaque.has_value()) return false;
                     for (usize index=0;index<before.retired_prefixes.size();++index) {
                         const auto& a=before.retired_prefixes[index];const auto& b=after.retired_prefixes[index];
                         if (a.first!=b.first || a.last!=b.last || a.generation!=b.generation) return false;
                     }
-                    if (before.typed_prefix && (before.typed_prefix->generation!=after.typed_prefix->generation ||
-                        before.typed_prefix->type!=after.typed_prefix->type ||
-                        before.typed_prefix->count!=after.typed_prefix->count ||
-                        before.typed_prefix->initialized!=after.typed_prefix->initialized)) return false;
+                    const auto expected=invariant_prefixes.find(id);
+                    const auto* prefix=expected==invariant_prefixes.end()?
+                        (before.typed_prefix?&*before.typed_prefix:nullptr):&expected->second;
+                    if (prefix && (!after.typed_prefix || prefix->generation!=after.typed_prefix->generation ||
+                        prefix->type!=after.typed_prefix->type ||
+                        prefix->count!=after.typed_prefix->count ||
+                        prefix->initialized!=after.typed_prefix->initialized)) return false;
                     if (before.class_tail && (before.class_tail->type!=after.class_tail->type ||
                         before.class_tail->first!=after.class_tail->first || before.class_tail->end!=after.class_tail->end ||
                         before.class_tail->end_symbol!=after.class_tail->end_symbol ||
