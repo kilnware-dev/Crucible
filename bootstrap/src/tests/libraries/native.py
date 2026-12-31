@@ -105,18 +105,20 @@ if sys.platform.startswith("linux") or os.name == "nt":
         repo = pathlib.Path(__file__).resolve().parents[4]
         shutil.copytree(repo / "libs/std", root / "std")
         shutil.copytree(repo / "libs/clib", root / "clib")
-        if os.name == "nt":
-            shutil.copytree(repo / "libs/windows", root / "windows")
+        shutil.copytree(repo / "libs/runtime", root / "runtime")
+        platform_library = "windows" if os.name == "nt" else "linux"
+        shutil.copytree(repo / "libs" / platform_library, root / platform_library)
         source = (repo / "tests/15_library/containers/bytes.cb").read_text()
         (root / "app.cb").write_text(source)
         write_legacy_manifest(root / "cinnabar.yaml", 'version: "2026.12"\ndefault_target: app\nplatforms:\n  host:\n    triple: host\n    inherit-target-types: true\n  windows:\n    triple: x86_64-pc-windows-msvc\n    types:\n      - std::platform::Windows\n  linux:\n    triple: x86_64-unknown-linux-gnu\n    types:\n      - std::platform::Linux\ntargets:\n  clib:\n    type: interface\n    entry: clib/main.cb\n  std:\n    type: static\n    entry: std/main.cb\n  app:\n    entry: app.cb\n')
-        if os.name == "nt":
-            with (root / "cinnabar.yaml").open("a") as manifest:
-                manifest.write("  windows:\n    type: static\n    entry: windows/main.cb\n")
+        with (root / "cinnabar.yaml").open("a") as manifest:
+            manifest.write(f"  {platform_library}:\n    type: static\n    entry: {platform_library}/main.cb\n")
         result = run_shell([str(exe)], cwd=root, input="build std\nbuild app\nrun --inline app\nexit\n", capture_output=True, text=True, timeout=30)
         assert result.returncode == 0 and "Process exited with code 0\n" in result.stdout and "ok" in result.stdout.splitlines(), (result.stdout, result.stderr)
         output = root / ".build/debug"
         assert (output / "std.cbi").is_file()
+        assert (output / (platform_library + ".cbi")).is_file()
+        assert (output / (platform_library + (".lib" if os.name == "nt" else ".a"))).is_file()
         assert any(p.suffix in (".lib", ".a") for p in output.iterdir())
         print("PASS unified std interface and archive")
 

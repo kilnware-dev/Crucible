@@ -136,8 +136,9 @@ class RunnerTests(unittest.TestCase):
     def test_project_library_contracts(self):
         for source, expected in (("include <clib>;", {"clib"}),
                                  ("include <windows>;", {"windows"}),
-                                 ("include <std>;", {"std", "clib"} | ({"windows"} if run.os.name == "nt" else set())),
-                                 ("include <amalgam>;", {"amalgam", "std", "clib"} | ({"windows"} if run.os.name == "nt" else set()))):
+                                 ("include <linux>;", {"linux"}),
+                                 ("include <std>;", {"std", "clib"} | ({"windows"} if run.os.name == "nt" else {"linux"})),
+                                 ("include <amalgam>;", {"amalgam", "std", "clib"} | ({"windows"} if run.os.name == "nt" else {"linux"}))):
             with self.subTest(source=source):
                 self.source.write_text(source, encoding="utf-8")
                 result = subprocess.CompletedProcess([], 0, b"Check failed\nerror CAT1009: constraints", b"")
@@ -145,7 +146,7 @@ class RunnerTests(unittest.TestCase):
                     run.run_case(Path("compiler"), ("test", self.source, "reject", "CAT1009"), self.root, 1)
                 manifest = (self.root / "cinnabar.yaml").read_text(encoding="utf-8")
                 targets = manifest.split("\ntargets:\n", 1)[1]
-                for name in ("clib", "std", "windows", "amalgam"):
+                for name in ("clib", "std", "windows", "linux", "amalgam"):
                     self.assertEqual(f"  {name}:\n" in targets, name in expected)
                 self.assertNotIn("  std_win32:\n", targets)
                 if "clib" in expected:
@@ -155,7 +156,7 @@ class RunnerTests(unittest.TestCase):
         compiler = self.root / "compiler"
         compiler.write_bytes(b"compiler fixture")
         repo = self.root / "repository"
-        for name in ("clib", "std", "windows"):
+        for name in ("clib", "std", "windows", "linux"):
             library = repo / "libs" / name
             library.mkdir(parents=True)
             (library / "main.cb").write_text(f"source for {name}", encoding="utf-8")

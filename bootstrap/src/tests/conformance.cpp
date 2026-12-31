@@ -328,7 +328,7 @@ struct Fixtures {
             return;
         }
         try {
-            for (const std::string name : {"clib", "windows", "std", "amalgam"}) {
+            for (const std::string name : {"clib", "windows", "linux", "std", "amalgam"}) {
                 if (!libraries.contains(name)) continue;
                 auto configuration = settings(snapshot / "libs" / name / "main.cb", work, libraries);
                 configuration.library_name = name;
@@ -353,7 +353,7 @@ struct Fixtures {
         if (state_proofs || existing == prepared.end()) {
             const auto directory = state_proofs ? work / "proof-libraries" : cache / std::to_string(prepared.size());
             fs::create_directories(directory);
-            for (const std::string name : {"clib", "windows", "std", "amalgam"}) {
+            for (const std::string name : {"clib", "windows", "linux", "std", "amalgam"}) {
                 if (!libraries.contains(name)) continue;
                 const auto kind = name == "clib" ? Kind::library_interface : Kind::static_library;
                 auto configuration = settings(snapshot / "libs" / name / "main.cb", directory, libraries);

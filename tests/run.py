@@ -114,7 +114,7 @@ def normalized_output(value):
     return value.replace(b"\r\n", b"\n")
 
 
-LIBRARY_TARGETS = (("clib", "interface"), ("windows", "static"), ("std", "static"), ("amalgam", "static"))
+LIBRARY_TARGETS = (("clib", "interface"), ("windows", "static"), ("linux", "static"), ("std", "static"), ("amalgam", "static"))
 
 
 def manifest_header(compiler, default_target, state_proofs=False):
@@ -146,7 +146,7 @@ def library_targets(libraries, repo):
 
 def library_requirements(source, host_windows=None):
     # Preserve the existing runner's registration policy and exact closure.
-    libraries = set(re.findall(r"\binclude\s*<\s*(std|clib|windows|amalgam)\s*>\s*;",
+    libraries = set(re.findall(r"\binclude\s*<\s*(std|clib|windows|linux|amalgam)\s*>\s*;",
                                source.read_text(encoding="utf-8")))
     if host_windows is None:
         host_windows = os.name == "nt"
@@ -154,8 +154,7 @@ def library_requirements(source, host_windows=None):
         libraries.add("std")
     if "std" in libraries:
         libraries.add("clib")
-        if host_windows:
-            libraries.add("windows")
+        libraries.add("windows" if host_windows else "linux")
     return libraries
 
 
