@@ -65,6 +65,12 @@ fn main(i32 argc, char** argv) -> i32 {
 }
 """
 negative = {
+    "invalid_load_order": (main("i32 value = 0; discard atomic_load(value, 2); return 0;"), "proved valid memory order"),
+    "invalid_store_order": (main("i32 value = 0; atomic_store(@value, 1, 1); return 0;"), "proved valid memory order"),
+    "unknown_order": (main("i32 value = 0; discard atomic_load(value, (u08)argc); return 0;"), "proved valid memory order"),
+    "invalid_cas_failure": (main("i32 value = 0; discard atomic_compare_exchange(@value, 0, 1, 2, 1); return 0;"), "valid success and failure memory orders"),
+    "invalid_cas_release_failure": (main("i32 value = 0; discard atomic_compare_exchange(@value, 0, 1, 4, 2); return 0;"), "valid success and failure memory orders"),
+    "invalid_rmw_order": (main("i32 value = 0; discard atomic_fetch_add(@value, 1, 5); return 0;"), "proved valid memory order"),
     "uninitialized": ("""abstract #memory memory;
 extern "C" abstract fn malloc(usize size) -> mut void* {
     mut void* ptr = malloc(size);
