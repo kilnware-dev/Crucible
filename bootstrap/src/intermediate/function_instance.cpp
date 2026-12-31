@@ -308,7 +308,8 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request, std:
                 } else {
                     valid &= parameters.size()==1 && (parameters[0].type.pointer_depth==1 ||
                         (!parameters[0].type.pointer_depth && is_integer_type(parameters[0].type)));
-                    if (operation==I::AbstractThreadClose) valid &= parameters[0].type.pointer_depth==1;
+                    if (operation==I::AbstractAcquireHandle || operation==I::AbstractReleaseHandle)
+                        valid &= parameters[0].type.pointer_depth==1;
                 }
             } else if (core::abstract_proof_intrinsic(operation)) {
                 valid = result == builtin_type(K::kw_void) && !declaration.c_variadic && declaration.failure_types.empty();

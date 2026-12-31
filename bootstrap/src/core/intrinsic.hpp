@@ -43,7 +43,9 @@ enum class Intrinsic {
     AbstractObserveCopy,
     AbstractObserveFill,
     AbstractObserveCompare,
-    AbstractObserveTermination
+    AbstractObserveTermination,
+    AbstractAcquireHandle,
+    AbstractReleaseHandle
 };
 
 inline constexpr std::string_view intrinsic_binding = "\"intrinsic\"";
@@ -89,6 +91,8 @@ inline constexpr Intrinsic find_intrinsic(std::string_view name) {
     if (name == "abstract_observe_fill") return Intrinsic::AbstractObserveFill;
     if (name == "abstract_observe_compare") return Intrinsic::AbstractObserveCompare;
     if (name == "abstract_observe_termination") return Intrinsic::AbstractObserveTermination;
+    if (name == "abstract_acquire_handle") return Intrinsic::AbstractAcquireHandle;
+    if (name == "abstract_release_handle") return Intrinsic::AbstractReleaseHandle;
     return Intrinsic::None;
 }
 
@@ -99,7 +103,7 @@ inline constexpr bool source_location_intrinsic(Intrinsic operation) {
 
 inline constexpr bool abstract_thread_intrinsic(Intrinsic operation) {
     return operation == Intrinsic::AbstractThreadSpawn || operation == Intrinsic::AbstractThreadJoin ||
-        operation == Intrinsic::AbstractThreadClose;
+        operation == Intrinsic::AbstractThreadClose || operation == Intrinsic::AbstractAcquireHandle || operation == Intrinsic::AbstractReleaseHandle;
 }
 inline constexpr bool abstract_proof_intrinsic(Intrinsic operation) {
     return operation == Intrinsic::AbstractReadBytes || operation == Intrinsic::AbstractObserveOutput ||
