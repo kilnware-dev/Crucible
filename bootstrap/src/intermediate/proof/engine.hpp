@@ -316,6 +316,7 @@ private:
     std::vector<Outcome> run_program(const Function&, State, const std::vector<Value>& args);
     std::vector<Outcome> execute(const Function&, State, Frame, Function::BasicBlock::ID, usize);
     struct LoopExit { State state; Frame frame; Function::BasicBlock::ID block; };
+    bool summarize_affine_indexed_array_loop(const Function&,State&,Frame&,Function::BasicBlock::ID&);
     bool summarize_integral_suffix_loop(const Function&,State&,Frame&,Function::BasicBlock::ID&,std::vector<LoopExit>&);
     bool summarize_class_lifetime_loop(const Function&,State&,Frame&,Function::BasicBlock::ID&,std::vector<LoopExit>&);
     bool summarize_class_relocation_loop(const Function&,State&,Frame&,Function::BasicBlock::ID&,std::vector<LoopExit>&);

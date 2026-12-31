@@ -5329,6 +5329,8 @@ std::vector<Outcome> Engine::execute(const Function& fn, State state, Frame fram
                     return iteration(event.block) && event.kind==Function::LifetimeEnd::Kind::IndirectRelinquish;
                 });
             };
+            if (state.native_window_classes.empty() && (visits==1 || visits==16 || visits>64) &&
+                summarize_affine_indexed_array_loop(fn,state,frame,block_id)) continue;
             if (state.native_window_classes.empty() && (visits==1 || visits==16 || visits>64) && possible_class_range()) {
                 std::vector<LoopExit> class_exits;
                 if (summarize_integral_suffix_loop(fn,state,frame,block_id,class_exits) ||

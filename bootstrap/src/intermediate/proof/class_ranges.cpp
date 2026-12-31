@@ -227,6 +227,365 @@ bool Engine::input_class_destructor_probe(const Function* method,Type type,Sourc
 // Descending scalar lifetime induction. Only the exact generated
 // terminal-element retirement is summarized; no destructor calls, value
 // reads from the retired backing, or unrelated writes are admitted.
+// Checked affine traversal of a local scalar array. This is a true
+// two-counter induction, not execution of every concrete iteration.
+bool Engine::summarize_affine_indexed_array_loop(const Function& fn,State& state,Frame& frame,
+    Function::BasicBlock::ID& block_id) {
+    const auto header=block_id;
+    const auto* filter=std::getenv("CRUCIBLE_PROOF_AFFINE_ARRAY_TRACE");
+    const auto name=identifiers.find(fn.name);
+    const bool trace=filter && *filter && name.find(filter)!=std::string_view::npos;
+    const auto reject=[&](int line) {
+        if (trace) std::fprintf(stderr,"PROOF_AFFINE_ARRAY_TRACE function=%.*s header=%zu line=%d\n",
+            static_cast<int>(name.size()),name.data(),header.index(),line);
+        return false;
+    };
+    if (state.infer_requirements || state.has_children() || state.child_first_id || state.child_context ||
+        receiver_trace || retry_trace || fn.abstract_contract || !state.pending_relinquish.empty() ||
+        !state.mutexes.empty() || !state.held_mutexes.empty() || !state.pending_mutex_acquires.empty() ||
+        !state.borrowed_native_regions.empty() || !state.native_scalar_resources.empty() ||
+        !state.native_window_classes.empty() || !state.abstract_fields.empty() || !state.abstract_distinct.empty())
+        return reject(__LINE__);
+    const auto& head=fn.blocks.at(header.index());
+    if (head.terminator.kind!=Term::Kind::ConditionalBranch || head.instructions.empty()) return reject(__LINE__);
+    const auto& cmp=head.instructions.back();
+    if (cmp.kind!=I::Kind::Binary || cmp.operation!=K::punc_lchevron || cmp.arguments.size()!=2 ||
+        cmp.result!=head.terminator.condition) return reject(__LINE__);
+    const auto body_id=head.terminator.target,exit=head.terminator.alternate_target;
+    if (!body_id || body_id==header || !exit || exit==header || exit==body_id) return reject(__LINE__);
+    const auto& body=fn.blocks.at(body_id.index());
+    if (body.terminator.kind!=Term::Kind::Branch || body.terminator.target!=header) return reject(__LINE__);
+    std::map<usize,const I*> definitions;
+    usize stores=0,offsets=0,binaries=0;
+    for (const auto& ins:body.instructions) {
+        if (ins.result) definitions.emplace(ins.result.index(),&ins);
+        switch (ins.kind) {
+        case I::Kind::Store:++stores;break;
+        case I::Kind::PointerOffset:++offsets;break;
+        case I::Kind::Binary:++binaries;break;
+        case I::Kind::Load:case I::Kind::Integer:case I::Kind::Conversion:break;
+        default:return reject(__LINE__);
+        }
+    }
+    if (trace) for (usize pos=0;pos<body.instructions.size();++pos) {
+        const auto& ins=body.instructions[pos];
+        std::fprintf(stderr,"PROOF_AFFINE_ARRAY_TRACE ir pos=%zu kind=%d op=%d type=%d ptr=%u result=%zu args=",pos,
+            static_cast<int>(ins.kind),static_cast<int>(ins.operation),static_cast<int>(builtin(ins.type)),
+            static_cast<unsigned>(ins.type.pointer_depth),ins.result?ins.result.index():0);
+        for (auto arg:ins.arguments) std::fprintf(stderr,"%zu,",arg?arg.index():0);
+        std::fprintf(stderr,"\n");
+    }
+    if (stores!=3 || offsets!=1 || binaries!=2) return reject(__LINE__);
+    const auto body_value=[&](intermediate::Value::ID id){return id && definitions.contains(id.index());};
+    for (const auto& block:fn.blocks) if (block.id!=body_id) {
+        if (block.id!=header && ((block.terminator.kind==Term::Kind::Branch || block.terminator.kind==Term::Kind::ConditionalBranch) &&
+            (block.terminator.target==body_id || block.terminator.alternate_target==body_id))) return reject(__LINE__);
+        if (body_value(block.terminator.condition) || body_value(block.terminator.value)) return reject(__LINE__);
+        for (const auto& ins:block.instructions) for (auto arg:ins.arguments) if (body_value(arg)) return reject(__LINE__);
+    }
+    for (const auto& event:fn.lifetime_transitions)
+        if (event.block==header || event.block==body_id || body_value(event.address) || body_value(event.count))
+            return reject(__LINE__);
+    for (const auto& event:fn.lifetime_ends)
+        if (event.block==header || event.block==body_id || body_value(event.address)) return reject(__LINE__);
+    const auto integral=[&](Type type) {
+        return !type.pointer_depth && !type.reference_access && integer_width(builtin(type),program.target_layout.pointer_size) &&
+            !wide_integer(builtin(type),program.target_layout.pointer_size) && builtin(type)!=K::kw_bool;
+    };
+    const auto exact_base=[](const Address& address) {
+        return address.kind==AddressKind::Region && !address.sum_member && !address.offset_symbol &&
+            address.offset.exact() && address.offset.low==0 && !address.scalar_lifetime && !address.prefix_origin;
+    };
+    const auto local=[&](const State& path,Id id) {
+        const auto found=path.regions.find(id);
+        if (found==path.regions.end()) return false;
+        const auto& r=found->second;
+        return r.kind==RegionKind::Stack && r.alive==Liveness::Live && r.nullness==Nullness::NonNull &&
+            r.owner_frame==frame.id && r.storage_frame==frame.id && !r.parent && !r.backing &&
+            !r.placement_object && !r.occupant && !r.storage_ended && !r.read_only &&
+            !r.declared_bytes && !r.discarded_range && !r.foreign_consumed && !r.native_exposed &&
+            !r.native_global_publication_blocked && !r.native_opaque && !r.native_module_lease &&
+            !r.borrowed_value && !r.parameter && !r.has_objects() && !r.fields.size() &&
+            !r.object_regions.size() && r.possible_releases.empty();
+    };
+    const I* rank_load{};
+    for (const auto& ins:head.instructions) if (ins.kind==I::Kind::Load && ins.result==cmp.arguments[0]) rank_load=&ins;
+    if (!rank_load || rank_load->arguments.size()!=1 || !rank_load->arguments.front() ||
+        !frame.values.contains(rank_load->arguments.front().index()) || !integral(rank_load->type)) return reject(__LINE__);
+    const auto rank_address=lookup(frame,rank_load->arguments.front());
+    if (!exact_base(rank_address.address) || !local(state,rank_address.address.region)) return reject(__LINE__);
+    const auto rank_id=rank_address.address.region;
+    Value reverse_address;
+    // The only non-indexed stores are the two actual local counters.
+    // Identify their stable storage, not a symbol with the same value.
+    for (const auto& ins:body.instructions) if (ins.kind==I::Kind::Store && ins.arguments.size()==2 &&
+        !body_value(ins.arguments[0])) {
+        if (!ins.arguments[0] || !frame.values.contains(ins.arguments[0].index())) return reject(__LINE__);
+        const auto pointer=lookup(frame,ins.arguments[0]);
+        if (!exact_base(pointer.address) || !local(state,pointer.address.region)) return reject(__LINE__);
+        if (pointer.address.region!=rank_id) {
+            if (reverse_address.address.kind!=AddressKind::Unknown) return reject(__LINE__);
+            reverse_address=pointer;
+        }
+    }
+    if (!exact_base(reverse_address.address) || reverse_address.address.region==rank_id) return reject(__LINE__);
+    const auto reverse_id=reverse_address.address.region;
+    const auto& rslot=state.regions.at(rank_id);const auto& jslot=state.regions.at(reverse_id);
+    const auto scalar_slot=[&](const Region& slot) {
+        return integral(slot.object_type) && slot.cells.size()==1 && slot.cells.contains(0) &&
+            same_object_type(slot.cells.at(0).type,slot.object_type) &&
+            slot.symbolic_cells.empty() && slot.initialized_ranges.empty();
+    };
+    if (!scalar_slot(rslot) || !scalar_slot(jslot)) return reject(__LINE__);
+    const auto rtype=rslot.object_type,jtype=jslot.object_type;
+    if (!same_object_type(rtype,rank_load->type)) return reject(__LINE__);
+    State incoming=state;Frame values=frame;
+    const auto run_head=[&](State& path,Frame& environment) {
+        for (const auto& ins:head.instructions) {
+            if (&ins!=rank_load && &ins!=&cmp && ins.kind!=I::Kind::Integer) return false;
+            instruction(fn,ins,path,environment);
+        }
+        return true;
+    };
+    try { if (!run_head(incoming,values)) return reject(__LINE__); }
+    catch (const Failure&) { return reject(__LINE__); }
+    const auto rank_start=incoming.interval(lookup(values,cmp.arguments[0]));
+    const auto bound=incoming.interval(lookup(values,cmp.arguments[1]));
+    const auto reverse_start=incoming.interval(incoming.regions.at(reverse_id).cells.at(0).value);
+    if (!rank_start.exact() || !bound.exact() || !reverse_start.exact() || rank_start.low<0 ||
+        bound.low<=rank_start.low || reverse_start.low<0 ||
+        !same_object_type(lookup(values,cmp.arguments[1]).type,rtype) ||
+        !incoming.interval(lookup(values,head.terminator.condition)).exact() ||
+        !incoming.interval(lookup(values,head.terminator.condition)).low) return reject(__LINE__);
+    const auto count=bound.low-rank_start.low;
+    Id array_id{};Type element_type{};i64 stride{},reverse_step{},array_count{};
+    const I* array_store{};
+    const auto same_value=[&](const State& path,const Value& x,const Value& y) {
+        const auto a=affine_value(path,x),b=affine_value(path,y);
+        return a && b && affine_equal(path,*a,*b);
+    };
+    // Execute the actual source iteration. First identify precise wiring
+    // from a real concrete base, then check it again on a universal
+    // enclosing interval (all relevant arithmetic and memory operations).
+    const auto run_body=[&](State& path,Frame& environment,bool identify) {
+        for (const auto& [id,definition]:definitions) environment.values.erase(id);
+        const auto r=path.regions.at(rank_id).cells.at(0).value;
+        const auto j=path.regions.at(reverse_id).cells.at(0).value;
+        const I* inc{};const I* dec{};const I* indexed{};
+        Value next_r,next_j,element;
+        bool wrote_r=false,wrote_j=false,wrote_array=false;
+        for (const auto& ins:body.instructions) {
+            for (auto argument:ins.arguments) if (!argument || !environment.values.contains(argument.index())) return false;
+            switch (ins.kind) {
+            case I::Kind::Integer:instruction(fn,ins,path,environment);break;
+            case I::Kind::Load: {
+                if (ins.arguments.size()!=1) return false;
+                const auto pointer=lookup(environment,ins.arguments.front());
+                if (!exact_base(pointer.address) ||
+                    (pointer.address.region!=rank_id && pointer.address.region!=reverse_id)) return false;
+                instruction(fn,ins,path,environment);break;
+            }
+            case I::Kind::Conversion: {
+                if (ins.arguments.size()!=1) return false;
+                const auto before=lookup(environment,ins.arguments.front());
+                // Never convert a pointer into integer bits or otherwise
+                // lose provenance. Array decay/qualification is checked by
+                // the ordinary instruction, and must preserve the identity.
+                if (bool(before.type.pointer_depth)!=bool(ins.type.pointer_depth)) return false;
+                if (!before.type.pointer_depth && (!integral(before.type) || !integral(ins.type))) return false;
+                instruction(fn,ins,path,environment);
+                const auto after=lookup(environment,ins.result);
+                if (before.type.pointer_depth) {
+                    if (!exact_base(before.address) || !exact_base(after.address) ||
+                        before.address.region!=after.address.region) return false;
+                } else if (!same_value(path,before,after)) return false;
+                break;
+            }
+            case I::Kind::Binary: {
+                if (ins.arguments.size()!=2) return false;
+                const auto right_def=definitions.find(ins.arguments[1].index());
+                if (right_def==definitions.end() || right_def->second->kind!=I::Kind::Integer) return false;
+                const auto left=lookup(environment,ins.arguments[0]);
+                const auto right=path.interval(lookup(environment,ins.arguments[1]));
+                if (!right.exact() || right.low<=0) return false;
+                if (!inc && ins.operation==K::punc_plus && right.low==1 &&
+                    same_object_type(ins.type,rtype) && left.symbol && left.symbol==r.symbol) {
+                    inc=&ins;instruction(fn,ins,path,environment);next_r=lookup(environment,ins.result);
+                } else if (!dec && ins.operation==K::punc_minus && same_object_type(ins.type,jtype) &&
+                    left.symbol && left.symbol==j.symbol && (identify || right.low==reverse_step)) {
+                    dec=&ins;if (identify) reverse_step=right.low;
+                    instruction(fn,ins,path,environment);next_j=lookup(environment,ins.result);
+                } else return false;
+                break;
+            }
+            case I::Kind::PointerOffset: {
+                if (indexed || ins.arguments.size()!=2 || ins.operation==K::punc_minus) return false;
+                const auto base=lookup(environment,ins.arguments[0]),index=lookup(environment,ins.arguments[1]);
+                if (!exact_base(base.address) || !same_value(path,index,j) || !local(path,base.address.region) ||
+                    base.address.region==rank_id || base.address.region==reverse_id) return false;
+                const auto& storage=path.regions.at(base.address.region);
+                const auto* cls=program.find(storage.object_type.class_type);
+                const auto width=size(ins.operand_type);
+                if (!cls || !cls->array_element.class_type || storage.object_type.pointer_depth ||
+                    !integral(ins.operand_type) || !same_object_type(cls->array_element,ins.operand_type) ||
+                    !same_object_type(ins.operand_type,rtype) || !width || *width<=0 ||
+                    cls->array_count>static_cast<usize>(std::numeric_limits<i64>::max()) ||
+                    !storage.extent.exact() || !multiply_nonnegative(static_cast<i64>(cls->array_count),*width) ||
+                    storage.extent.low!=*multiply_nonnegative(static_cast<i64>(cls->array_count),*width)) return false;
+                if (identify) {array_id=base.address.region;element_type=ins.operand_type;
+                    stride=*width;array_count=static_cast<i64>(cls->array_count);}
+                else if (array_id!=base.address.region || !same_object_type(element_type,ins.operand_type) ||
+                    stride!=*width || array_count!=static_cast<i64>(cls->array_count)) return false;
+                indexed=&ins;instruction(fn,ins,path,environment);element=lookup(environment,ins.result);
+                if (element.address.kind!=AddressKind::Region || element.address.region!=array_id ||
+                    element.address.sum_member || element.address.scalar_lifetime || element.address.prefix_origin) return false;
+                const auto actual=typed_prefix_index(path,element.address,stride),expected=affine_value(path,j);
+                if (!actual || !expected || !affine_equal(path,*actual,*expected)) return false;
+                break;
+            }
+            case I::Kind::Store: {
+                if (ins.arguments.size()!=2) return false;
+                const auto target=lookup(environment,ins.arguments[0]),value=lookup(environment,ins.arguments[1]);
+                if (exact_base(target.address) && target.address.region==rank_id) {
+                    if (wrote_r || !inc || ins.arguments[1]!=inc->result || !same_object_type(ins.type,rtype)) return false;
+                    wrote_r=true;
+                } else if (exact_base(target.address) && target.address.region==reverse_id) {
+                    if (wrote_j || !dec || ins.arguments[1]!=dec->result || !same_object_type(ins.type,jtype)) return false;
+                    wrote_j=true;
+                } else {
+                    if (wrote_array || !indexed || ins.arguments[0]!=indexed->result ||
+                        !same_object_type(ins.type,element_type) || !same_value(path,value,r) ||
+                        (identify?false:array_store!=&ins)) return false;
+                    wrote_array=true;if (identify) array_store=&ins;
+                }
+                instruction(fn,ins,path,environment);break;
+            }
+            default:return false;
+            }
+        }
+        if (!wrote_r || !wrote_j || !wrote_array || !inc || !dec || !indexed ||
+            path.regions.at(rank_id).cells.at(0).value.symbol!=next_r.symbol ||
+            path.regions.at(reverse_id).cells.at(0).value.symbol!=next_j.symbol) return false;
+        const auto old_r=affine_value(path,r),old_j=affine_value(path,j);
+        const auto updated_r=affine_value(path,next_r),updated_j=affine_value(path,next_j);
+        const auto expected_r=old_r?affine_add(*old_r,AffineBound{{},1}):std::optional<AffineBound>{};
+        const auto expected_j=old_j?affine_add(*old_j,AffineBound{{},-reverse_step}):std::optional<AffineBound>{};
+        return updated_r && updated_j && expected_r && expected_j &&
+            affine_equal(path,*updated_r,*expected_r) && affine_equal(path,*updated_j,*expected_j);
+    };
+    State first=incoming;Frame first_frame=values;
+    try { if (!run_body(first,first_frame,true)) return reject(__LINE__); }
+    catch (const Failure& error) {
+        if (trace) std::fprintf(stderr,"PROOF_AFFINE_ARRAY_TRACE first=%s\n",error.error.message().c_str());
+        return reject(__LINE__); // ordinary base path will report a real first-step failure
+    }
+    if (!array_id || !array_store || reverse_step<=0 || stride<=0 || array_count<=0) return reject(__LINE__);
+    const auto walked=multiply_nonnegative(count-1,reverse_step),finished=multiply_nonnegative(count,reverse_step);
+    const auto last=walked?add(reverse_start.low,-*walked):std::optional<i64>{};
+    const auto final_j=finished?add(reverse_start.low,-*finished):std::optional<i64>{};
+    if (!last || !final_j ||
+        !within_math(MathRange{math_integer(rank_start.low),math_integer(bound.low)},
+            integer_domain(builtin(rtype),integer_width(builtin(rtype),program.target_layout.pointer_size))) ||
+        !within_math(MathRange{math_integer(*final_j),math_integer(reverse_start.low)},
+            integer_domain(builtin(jtype),integer_width(builtin(jtype),program.target_layout.pointer_size)))) return reject(__LINE__);
+    const auto& destination=incoming.regions.at(array_id);
+    // No implicit subobject/native/foreign alias can be erased by the
+    // mathematical closed form. Scalar direct array storage only.
+    for (const auto& [id,region]:incoming.regions) if (id!=array_id && region.alive!=Liveness::Dead) {
+        if (region.parent==array_id || region.backing==array_id || region.parent==rank_id ||
+            region.backing==rank_id || region.parent==reverse_id || region.backing==reverse_id) return reject(__LINE__);
+        if ((region.kind==RegionKind::Parameter || region.kind==RegionKind::External) &&
+            (!region.cells.empty() || !region.symbolic_cells.empty() || region.has_objects() ||
+                region.initialized_all || !region.initialized_ranges.empty())) return reject(__LINE__);
+    }
+    for (const auto& [offset,cell]:destination.cells)
+        if (offset<0 || offset%stride || offset/stride>=array_count || !same_object_type(cell.type,element_type))
+            return reject(__LINE__);
+    const auto counters=[&](State& path,Interval i,Interval j) {
+        Value rv;rv.type=rtype;rv.range=i;
+        Value jv;jv.type=jtype;jv.range=j;
+        path.regions.at(rank_id).cells.at(0).value=path.remember(rv);
+        path.regions.at(reverse_id).cells.at(0).value=path.remember(jv);
+        path.integer_expression_values.clear();path.integer_expression_correlation_disabled=true;
+    };
+    // A mathematically derived concrete first out-of-bounds iteration
+    // is reachable after the checked unit-rank/constant-index recurrence.
+    // The body has no array reads, calls or additional effects; replay
+    // this actual witness rather than emit a convergence diagnostic.
+    if (*last<0 || reverse_start.low>=array_count) {
+        if (*last>=0 || reverse_start.low>=array_count) return reject(__LINE__);
+        const auto witness=reverse_start.low/reverse_step+1;
+        const auto displacement=multiply_nonnegative(witness,reverse_step);
+        if (!displacement || witness>=count) return reject(__LINE__);
+        const auto index=add(reverse_start.low,-*displacement);
+        const auto rank=add(rank_start.low,witness);
+        if (!index || !rank || *index>=0) return reject(__LINE__);
+        State bad=incoming;Frame bad_frame=values;
+        counters(bad,Interval::constant(*rank),Interval::constant(*index));
+        if (!run_head(bad,bad_frame) || !assume(bad,lookup(bad_frame,head.terminator.condition),true,head.terminator.span))
+            return reject(__LINE__);
+        // Actual ordinary offset/store must reject the reachable witness.
+        // Never accept the loop if the expected witness did not fail.
+        (void)run_body(bad,bad_frame,false);
+        return reject(__LINE__);
+    }
+    // Universal checked step. i and j may independently range across
+    // their enclosing intervals; this only strengthens all arithmetic,
+    // lifetime, alignment and bounds checks. Their exact relation follows
+    // from the separately checked affine recurrences, not range guessing.
+    State induction=incoming;Frame iteration=values;
+    counters(induction,{rank_start.low,bound.low-1},{*last,reverse_start.low});
+    try {
+        if (!run_head(induction,iteration) ||
+            !assume(induction,lookup(iteration,head.terminator.condition),true,head.terminator.span) ||
+            !run_body(induction,iteration,false)) return reject(__LINE__);
+    } catch (const Failure& error) {
+        if (trace) std::fprintf(stderr,"PROOF_AFFINE_ARRAY_TRACE widened=%s\n",error.error.message().c_str());
+        return reject(__LINE__);
+    }
+    // Induction theorem: t in [0,count), i=i0+t, j=j0-step*t.
+    // Every actual step writes precisely value i into the distinct slot j.
+    // A local scalar cell map is existing exact representation; bounded
+    // retention is a precision limit only, never a body exploration bound.
+    auto& result=incoming.regions.at(array_id);
+    result.symbolic_cells.clear();
+    const auto in_written=[&](i64 byte) {
+        const auto index=byte/stride;
+        return index>=*last && index<=reverse_start.low && (reverse_start.low-index)%reverse_step==0;
+    };
+    for (auto at=result.cells.begin();at!=result.cells.end();)
+        if (in_written(at->first)) at=result.cells.erase(at);else ++at;
+    const auto retain=[&](i64 t) {
+        const auto delta=multiply_nonnegative(t,reverse_step);
+        const auto index=delta?add(reverse_start.low,-*delta):std::optional<i64>{};
+        const auto position=index?multiply_nonnegative(*index,stride):std::optional<i64>{};
+        const auto number=add(rank_start.low,t);
+        if (!position || !number) return false;
+        Value value;value.type=element_type;value.range=Interval::constant(*number);
+        result.cells.insert_or_assign(*position,Cell{element_type,incoming.remember(value)});
+        return true;
+    };
+    if (count<=4096) {
+        for (i64 t=0;t<count;++t) {budget(array_store->span);if (!retain(t)) return reject(__LINE__);}
+    } else if (!retain(0) || !retain(count-1)) return reject(__LINE__);
+    if (reverse_step==1) {
+        const auto start=multiply_nonnegative(*last,stride),bytes=multiply_nonnegative(count,stride);
+        if (!start || !bytes) return reject(__LINE__);
+        if (*last==0 && reverse_start.low==array_count-1) result.initialized_all=true;
+        else result.initialized_ranges.push_back({*start,Interval::constant(*bytes),0});
+    }
+    Value final_r;final_r.type=rtype;final_r.range=Interval::constant(bound.low);
+    Value final_reverse;final_reverse.type=jtype;final_reverse.range=Interval::constant(*final_j);
+    store(incoming,rank_address,incoming.remember(final_r),rtype,head.terminator.span);
+    store(incoming,reverse_address,incoming.remember(final_reverse),jtype,head.terminator.span);
+    for (const auto& [id,definition]:definitions) values.values.erase(id);
+    if (!run_head(incoming,values) || !assume(incoming,lookup(values,head.terminator.condition),false,head.terminator.span))
+        return reject(__LINE__);
+    incoming.effects.push_back("prove affine reverse indexed scalar array writes by checked two-counter induction");
+    if (trace) std::fprintf(stderr,"PROOF_AFFINE_ARRAY_TRACE proved=%lld\n",static_cast<long long>(count));
+    state=std::move(incoming);frame=std::move(values);block_id=exit;return true;
+}
+
 bool Engine::summarize_integral_suffix_loop(const Function& fn,State& state,Frame& frame,
     Function::BasicBlock::ID& block_id,std::vector<LoopExit>& alternatives) {
     using End=Function::LifetimeEnd::Kind;
