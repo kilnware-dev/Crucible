@@ -70,7 +70,12 @@ fn main(i32 argc, char** argv) -> i32 {
 """
 cases = [
     ("unchecked_valid_swap", unchecked.replace("        q = tmp;", "        p = q;\n        q = tmp;"), None, None),
-    ("unchecked_null_alias_release", unchecked, "release requires a live owned resource", "free(q); // expected primary"),
+    ("unchecked_missing_swap", unchecked, "CAT1010", None),
+    ("forced_null_alias_release", unchecked.replace("    if (argc == 2) {",
+        "    if (p == nullptr) { free(q); return 0; }\n"
+        "    if (q != nullptr) { free(p); free(q); return 0; }\n"
+        "    if (argc == 2) {"),
+        "release requires a live owned resource", "free(q); // expected primary"),
     ("valid_swap", prefix + """
     if (argc == 2) {
         mut void* tmp = p;
@@ -129,9 +134,17 @@ with tempfile.TemporaryDirectory(prefix="owned-overwrite-diagnostics-") as direc
             assert result.returncode == 0, (name, output)
         else:
             assert result.returncode != 0 and "CAT1010" in output and expected in output, (name, output)
+            if name == "unchecked_missing_swap":
+                if "assignment overwrites the last tracked address" in output:
+                    marked = "q = tmp; // causal assignment"
+                    assert "release attempts to free the replacement address again" in output, (name, output)
+                else:
+                    marked = "free(q); // expected primary"
+                    assert "release requires a live owned resource" in output, (name, output)
+                    assert "assignment makes this pointer refer to an allocation already referenced" in output, (name, output)
             line = next(i for i, text in enumerate(source.splitlines(),1) if marked in text)
             assert re.search(r"main\.cb\(" + str(line) + r",\d+\): error CAT1010", output), (name, line, output)
-            if name == "unchecked_null_alias_release":
+            if name == "forced_null_alias_release":
                 assert "assignment makes this pointer refer to an allocation already referenced" in output, (name, output)
                 assert "release a shared allocation only once" in output, (name, output)
 
