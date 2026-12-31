@@ -1,0 +1,19 @@
+# Exact user case: invariant i+j=4095, 0<=i<=4096.
+# Rejected by f4af2d7 due incomplete bounded traversal; expectation deliberately retained.
+[reverse_index_fill]
+source = "reverse_index_fill.cb"
+basis = "implementation"
+state-proofs = true
+check = true
+
+[reverse_index_off_by_one]
+source = "reverse_index_off_by_one.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", excludes = ["loop did not converge"], line = 5 }
+
+[reverse_index_nonunit]
+source = "reverse_index_nonunit.cb"
+basis = "implementation"
+state-proofs = true
+reject = { code = "CAT1010", excludes = ["loop did not converge"], line = 5 }

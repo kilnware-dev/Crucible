@@ -1,0 +1,9 @@
+fn main(i32 argc, char** argv) -> i32 {
+    mut i32[4096] values;
+    mut i32 i=0;
+    mut i32 j=4095;
+    while(i<4096){values[j]=i; i+=1; j-=1;}
+    if(values[0]==4095 && values[4095]==0){return 0;}
+    return 1;
+}
+
