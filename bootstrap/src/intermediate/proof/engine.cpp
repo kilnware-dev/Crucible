@@ -2308,7 +2308,7 @@ std::vector<Outcome> Engine::call(const Function& fn, State state, const std::ve
             return std::move(*reused);
         }
         const bool native_callback=state.child_first_id && state.child_entry==fn.id;
-        if (const auto* plan=linear_summary(fn,native_callback)) {
+        if (!receiver_trace) if (const auto* plan=linear_summary(fn,native_callback)) {
             if (call_stats) ++call_stats->linear_summary_calls;
             return apply_linear_summary(fn,*plan,std::move(state),args,span,native_callback,caller);
         }
@@ -3402,7 +3402,15 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
         if (recursive_arithmetic || nonlocal_calls!=1 || !prefix_writes.empty() || carried.size()!=1 ||
             !state.pending_relinquish.empty() || !state.native_scalar_resources.empty() ||
             !state.borrowed_native_regions.empty() || !state.held_mutexes.empty() ||
-            !state.pending_mutex_acquires.empty() || std::any_of(body->begin(),body->end(),[&](Block block){
+            !state.pending_mutex_acquires.empty() || !state.native_thread_observations.empty() ||
+            // Keep this source-only proof isolated from native-domain
+            // and retained registry identities, including unrelated
+            // outstanding opaque/module/borrowed native generations.
+            std::any_of(state.regions.begin(),state.regions.end(),[](const auto& entry){
+                const auto& region=entry.second;
+                return region.alive!=Liveness::Dead &&
+                    (region.native_opaque || region.native_module_lease || region.borrowed_value);
+            }) || std::any_of(body->begin(),body->end(),[&](Block block){
                 return fn.blocks.at(block.index()).terminator.kind!=Term::Kind::Branch;
             })) return false;
         const auto rank=carried.begin()->first;
@@ -3925,7 +3933,52 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                     !induction.borrowed_native_regions.empty() || !induction.native_scalar_resources.empty() ||
                     induction.has_children() || induction.child_first_id || !induction.mutexes.empty() ||
                     !induction.held_mutexes.empty() || !induction.pending_mutex_acquires.empty() ||
-                    !induction.abstract_fields.empty() || !induction.abstract_distinct.empty()) return false;
+                    !induction.abstract_fields.empty() || !induction.abstract_distinct.empty() ||
+                    induction.native_thread_observations!=state.native_thread_observations ||
+                    induction.current_thread_identity!=state.current_thread_identity ||
+                    induction.child_context!=state.child_context || induction.child_entry!=state.child_entry ||
+                    induction.child_graph_roots!=state.child_graph_roots || induction.child_graph_regions!=state.child_graph_regions ||
+                    induction.child_shared_mutex_regions!=state.child_shared_mutex_regions ||
+                    induction.child_reads!=state.child_reads || induction.child_writes!=state.child_writes ||
+                    induction.child_atomic_reads!=state.child_atomic_reads || induction.child_atomic_writes!=state.child_atomic_writes ||
+                    induction.protected_by!=state.protected_by || induction.lock_order!=state.lock_order ||
+                    induction.running_program!=state.running_program || induction.normal_termination!=state.normal_termination ||
+                    induction.independent_library_globals!=state.independent_library_globals ||
+                    induction.inferred_byte_effects.size()!=state.inferred_byte_effects.size() ||
+                    induction.inferred_independent_object_ends.size()!=state.inferred_independent_object_ends.size())
+                    return false;
+                for (usize index=0;index<state.global_cleanup.size();++index)
+                    if (state.global_cleanup[index].function!=induction.global_cleanup[index].function ||
+                        state.global_cleanup[index].slot!=induction.global_cleanup[index].slot) return false;
+                const auto same_value=[&](auto&& self,const Value& before,const Value& after)->bool {
+                    const auto a=preservation_value(state,before),b=preservation_value(induction,after);
+                    if (!a || !b || *a!=*b) return false;
+                    if (before.address.prefix_origin || after.address.prefix_origin) {
+                        if (!before.address.prefix_origin || !after.address.prefix_origin ||
+                            *before.address.prefix_origin!=*after.address.prefix_origin) return false;
+                    }
+                    if (before.payload && (!after.payload || !self(self,*before.payload,*after.payload))) return false;
+                    if (before.record_elements && !after.record_elements) return false;
+                    if (before.record_elements) for (const auto& [slot,value]:*before.record_elements) {
+                        const auto found=after.record_elements->find(slot);
+                        if (found==after.record_elements->end() || !self(self,value,found->second)) return false;
+                    }
+                    if (before.array_elements && !after.array_elements) return false;
+                    if (before.array_elements) for (const auto& [slot,value]:*before.array_elements) {
+                        const auto found=after.array_elements->find(slot);
+                        if (found==after.array_elements->end() || !self(self,value,found->second)) return false;
+                    }
+                    return true;
+                };
+                const auto same_cells=[&](const auto& before,const auto& after) {
+                    if (before.size()!=after.size()) return false;
+                    for (const auto& [offset,cell]:before) {
+                        const auto match=after.find(offset);
+                        if (match==after.end() || match->second.type!=cell.type ||
+                            !same_value(same_value,cell.value,match->second.value)) return false;
+                    }
+                    return true;
+                };
                 for (const auto& [id,before]:state.regions) {
                     const auto found=induction.regions.find(id);
                     if (found==induction.regions.end()) return false;
@@ -3933,6 +3986,13 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                     if (before.alive!=after.alive || before.kind!=after.kind ||
                         before.owner_frame!=after.owner_frame || before.storage_frame!=after.storage_frame ||
                         before.object_type!=after.object_type || before.nullness!=after.nullness ||
+                        before.family!=after.family || before.parameter!=after.parameter ||
+                        before.parameter_path!=after.parameter_path || before.all_ones_address!=after.all_ones_address ||
+                        before.backing_offset!=after.backing_offset || before.alignment_by_extent!=after.alignment_by_extent ||
+                        before.requires_explicit_backing!=after.requires_explicit_backing ||
+                        before.class_range_known!=after.class_range_known ||
+                        before.quantified_read_origin!=after.quantified_read_origin || before.quantified_index!=after.quantified_index ||
+                        before.sum_generation!=after.sum_generation ||
                         before.parent!=after.parent || before.backing!=after.backing || before.fields!=after.fields ||
                         before.occupant!=after.occupant || before.placement_object!=after.placement_object ||
                         before.storage_ended!=after.storage_ended || before.discarded_range!=after.discarded_range ||
@@ -3961,6 +4021,43 @@ bool Engine::summarize_scalar_loop(const Function& fn,State& state,Frame& frame,
                         const auto& original=before.retired_prefixes[index];const auto& preserved=after.retired_prefixes[index];
                         if (original.first!=preserved.first || original.last!=preserved.last ||
                             original.generation!=preserved.generation) return false;
+                    }
+                    if (before.class_tail) {
+                        const auto& x=*before.class_tail;const auto& y=*after.class_tail;
+                        if (x.type!=y.type || x.first!=y.first || x.end!=y.end || x.end_symbol!=y.end_symbol ||
+                            x.opaque_input!=y.opaque_input ||
+                            ((!x.opaque_input || x.prototype.type.class_type || y.prototype.type.class_type ||
+                                x.prototype.symbol || y.prototype.symbol) &&
+                                !same_value(same_value,x.prototype,y.prototype))) return false;
+                    }
+                    if (before.native_opaque) {
+                        const auto& x=*before.native_opaque;const auto& y=*after.native_opaque;
+                        if (x.domain!=y.domain || x.generation!=y.generation ||
+                            x.retained_storage!=y.retained_storage || x.retained_handles!=y.retained_handles ||
+                            x.handles_installed!=y.handles_installed) return false;
+                    }
+                    if (id!=coupled->backing) {
+                        if (before.initialized_all!=after.initialized_all ||
+                            before.initialized_ranges.size()!=after.initialized_ranges.size() ||
+                            before.literal_first_nul!=after.literal_first_nul ||
+                            before.terminated_string.has_value()!=after.terminated_string.has_value()) return false;
+                        for (usize index=0;index<before.initialized_ranges.size();++index) {
+                            const auto& x=before.initialized_ranges[index];const auto& y=after.initialized_ranges[index];
+                            if (x.offset!=y.offset || x.count!=y.count || x.count_symbol!=y.count_symbol) return false;
+                        }
+                        if (before.terminated_string) {
+                            const auto& x=*before.terminated_string;const auto& y=*after.terminated_string;
+                            if (x.length!=y.length || x.first!=y.first || x.preserve_frame!=y.preserve_frame ||
+                                x.suffixes.size()!=y.suffixes.size()) return false;
+                            for (const auto& [offset,suffix]:x.suffixes) {
+                                const auto match=y.suffixes.find(offset);
+                                if (match==y.suffixes.end() || suffix.length!=match->second.length ||
+                                    suffix.terminator!=match->second.terminator) return false;
+                            }
+                        }
+                        if (id!=coupled->rank && id!=coupled->length && before.alive!=Liveness::Dead &&
+                            (!same_cells(before.cells,after.cells) || !same_cells(before.symbolic_cells,after.symbolic_cells)))
+                            return false;
                     }
                 }
                 for (const auto& [id,region]:induction.regions)
