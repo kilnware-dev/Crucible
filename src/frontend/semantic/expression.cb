@@ -108,7 +108,7 @@ namespace frontend {
             function = state.lookup_function(name);
         } else {
             semantic_namespace_id owner = state.qualified_scope(state.scope, callee);
-            if (owner.valid()) { function = state.lookup_function_in(owner, name); }
+            if (owner.valid()) { function = state.visible_group(owner, name); }
         }
         if (!function.valid()) {
             return state.fail(semantic_error_kind::unknown_name, callee);
@@ -126,7 +126,7 @@ namespace frontend {
         semantic_function_id candidate = function;
         while (candidate.valid()) {
             function_semantics& signature = state.program->function_data()[candidate.value() - 1];
-            if (signature.parameter_count == argument_count) {
+            if (state.function_visible(candidate) && signature.parameter_count == argument_count) {
                 ++arity_matches;
                 selected = candidate;
             }
@@ -148,7 +148,7 @@ namespace frontend {
             candidate = function;
             while (candidate.valid()) {
                 function_semantics& signature = state.program->function_data()[candidate.value() - 1];
-                if (signature.parameter_count == argument_count) {
+                if (state.function_visible(candidate) && signature.parameter_count == argument_count) {
                     bool viable = true;
                     argument = state.next(callee);
                     for (usize index = 0; index < argument_count; ++index) {

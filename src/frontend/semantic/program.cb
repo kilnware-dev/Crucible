@@ -194,6 +194,16 @@ namespace frontend {
             this.extent = source_extent(offset, length, file) {}
     }
 
+    export class source_dependency {
+        source_file_id target;
+        usize offset;
+        bool exported;
+        usize next;
+
+        fn source_dependency(source_file_id target, usize offset, bool exported, usize next)
+            : this.target = target, this.offset = offset, this.exported = exported, this.next = next {}
+    }
+
     // Whole owner from parse through checking and later IR. There is no
     // member extraction, custom move, or borrowed source text in the result.
     export class checked_program {
@@ -230,10 +240,28 @@ namespace frontend {
         fn binding_count(this) -> usize { return this.bindings.size(); }
         fn entry(this) -> semantic_function_id { return this.entry_index; }
 
+        fn dependency_head(this, source_file_id file, bool registration) -> usize {
+            if (registration) { return this.registration_heads.data()[file.value() - 1]; }
+            return this.import_heads.data()[file.value() - 1];
+        }
+        fn dependency_data(this) -> source_dependency* { return this.dependencies.data(); }
+        fn add_dependency(mut this, source_file_id file, source_file_id target, usize offset,
+            bool registration, bool exported) -> void | std::allocation_failure | std::overflow {
+            usize previous = this.dependency_head(file, registration);
+            @this.dependencies.push_back(source_dependency(target, offset, exported, previous)) ?? void;
+            if (registration) {
+                @this.registration_heads.data()[file.value() - 1] = this.dependencies.size();
+            } else {
+                @this.import_heads.data()[file.value() - 1] = this.dependencies.size();
+            }
+        }
+
         // Construction operations for the native checker. Annotations are
         // allocated once to the exact syntax arena size.
         fn prepare(mut this) -> void | std::allocation_failure | std::overflow {
-            return @this.annotations.resize(this.source.size());
+            @this.annotations.resize(this.source.size()) ?? void;
+            @this.registration_heads.resize(this.source.file_count()) ?? void;
+            @this.import_heads.resize(this.source.file_count()) ?? void;
         }
 
         fn annotate(
@@ -302,6 +330,9 @@ namespace frontend {
         fn set_entry(mut this, semantic_function_id function) { this.entry_index = function; }
 
       private:
+        std::vector<usize> registration_heads;
+        std::vector<usize> import_heads;
+        std::vector<source_dependency> dependencies;
         parsed_source source;
         std::vector<node_semantics> annotations;
         namespace_registry namespaces;
