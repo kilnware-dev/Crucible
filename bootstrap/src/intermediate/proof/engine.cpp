@@ -1182,9 +1182,6 @@ bool Engine::exact_nonretaining_strlen(const Function& fn) const {
     return false;
 }
 
-// This explicit native claim is limited to the supported counted UTF-8
-// conversion ABI. No ordinary conversion or read/write marker alone can
-// authorize nonretention/non-dispatch while a WndProc is retained.
 // A trusted counted representation fill must explicitly claim that the
 // exact native operation cannot dispatch callbacks or retain its destination.
 // This effect is not represented by the existing byte-wrapper CBI summary:
@@ -1233,6 +1230,9 @@ bool Engine::exact_nonretaining_memset(const Function& fn) const {
     }
     return false;
 }
+// This explicit native claim is limited to the supported counted UTF-8
+// conversion ABI. No ordinary conversion or read/write marker alone can
+// authorize nonretention/non-dispatch while a WndProc is retained.
 bool Engine::exact_nonretaining_utf8_conversion(const Function& fn) const {
     auto name=identifiers.find(fn.name);
     if (const auto sep=name.rfind("::");sep!=std::string_view::npos) name.remove_prefix(sep+2);
