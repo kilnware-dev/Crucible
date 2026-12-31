@@ -219,7 +219,9 @@ with tempfile.TemporaryDirectory(prefix="source-record-projection-") as temp:
         ("readonly_cast",record_main.replace("    return 0;","    mut record_demo::Writer* alias=(mut record_demo::Writer*)&record_demo::out; alias->selector=9; return 0;")),
     ):
         app=root/name;prebuilt_consumer(app,descriptor.parent,source)
-        code,out=run(app,"check","app");assert code!=0 and "CAT1010" in out,(name,code,out)
+        code,out=run(app,"check","app")
+        expected="CAT1006: pointer cast cannot remove readonly qualification" if name=="readonly_cast" else "CAT1010"
+        assert code!=0 and expected in out,(name,code,out)
         print(name,"PASS",flush=True)
 
     # A constructor reading or changing unrelated source storage is not a

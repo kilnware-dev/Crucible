@@ -4,6 +4,8 @@
 #include "frontend/ast/decl/variable.hpp"
 #include "frontend/source_registration.hpp"
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 
 namespace intermediate {
 // A public ordinary record declaration is only a projection candidate here.
@@ -64,7 +66,13 @@ inline bool source_global_record_initializer(const Program& program,usize slot) 
     using K=frontend::Token::Kind;
     using I=Function::Instruction;
     using T=Function::BasicBlock::Terminator;
-    if (slot>=program.globals.size()) return false;
+    const auto* trace_value=std::getenv("CRUCIBLE_SOURCE_GLOBAL_TRACE");
+    const bool trace=trace_value && *trace_value;
+    const auto reject=[&](int line) {
+        if (trace) std::fprintf(stderr,"SOURCE_GLOBAL_TRACE slot=%zu line=%d\n",slot,line);
+        return false;
+    };
+    if (slot>=program.globals.size()) return reject(__LINE__);
     const auto object=program.globals[slot];
     const auto* cls=program.find(object.class_type);
     const auto scalar=[&](Type type) {
@@ -82,119 +90,129 @@ inline bool source_global_record_initializer(const Program& program,usize slot) 
         cls->function_signature || cls->result_type || cls->untagged_union || cls->array_count ||
         cls->lambda_closure || !cls->virtual_slots.empty() || cls->fields.empty() ||
         !std::all_of(cls->fields.begin(),cls->fields.end(),[&](const auto& field){return !field.base && scalar(field.type);}))
-        return false;
+        return reject(__LINE__);
     const auto own_receiver=[&](Type type) {
         return type.class_type==object.class_type && type.pointer_depth==1 && type.reference_access!=3;
     };
     const auto pure_constructor=[&](const Function& fn) {
         const auto* result=program.find(fn.return_type.class_type);
+        if (trace) std::fprintf(stderr,"SOURCE_GLOBAL_TRACE slot=%zu ctor=%zu external=%d ABI=%s symbol=%s params=%zu blocks=%zu lifetime_transitions=%zu\n",
+            slot,fn.id?fn.id.index():0,fn.external,fn.function_abi.c_str(),fn.native_symbol.c_str(),fn.parameters.size(),fn.blocks.size(),fn.lifetime_transitions.size());
         if (fn.external || fn.native_extern || fn.abstract_contract || !fn.native_symbol.empty() ||
             !fn.function_abi.empty() || !result || result->builtin_type!=K::kw_void ||
             fn.return_type.pointer_depth || fn.return_type.reference_access || fn.parameters.empty() ||
             !own_receiver(fn.parameters[0].type) || fn.blocks.empty() || !fn.lifetime_transitions.empty() ||
-            !std::all_of(fn.parameters.begin()+1,fn.parameters.end(),[&](const auto& p){return scalar(p.type);})) return false;
+            !std::all_of(fn.parameters.begin()+1,fn.parameters.end(),[&](const auto& p){return scalar(p.type);})) return reject(__LINE__);
         std::map<usize,Type> values;
         std::set<usize> pointer_slots,seen;
         auto current=fn.blocks.front().id;
         while (current && current.index()<fn.blocks.size() && seen.insert(current.index()).second) {
             const auto& block=fn.blocks.at(current.index());
             for (const auto& ins:block.instructions) {
-                for (auto arg:ins.arguments) if (!arg || !values.contains(arg.index())) return false;
+                if (trace) std::fprintf(stderr,"SOURCE_GLOBAL_TRACE ctor block=%zu kind=%u type=%zu depth=%u result=%zu args=%zu\n",
+                    current.index(),static_cast<unsigned>(ins.kind),ins.type.class_type?ins.type.class_type.index():0,
+                    ins.type.pointer_depth,ins.result?ins.result.index():0,ins.arguments.size());
+                for (auto arg:ins.arguments) if (!arg || !values.contains(arg.index())) return reject(__LINE__);
                 switch(ins.kind) {
                 case I::Kind::Parameter:
                     if (ins.parameter_index>=fn.parameters.size() ||
-                        !(scalar(ins.type) || (ins.parameter_index==0 && own_receiver(ins.type)))) return false;
+                        !(scalar(ins.type) || (ins.parameter_index==0 && own_receiver(ins.type)))) return reject(__LINE__);
                     break;
                 case I::Kind::Allocate:
-                    if (ins.boolean || !(scalar(ins.operand_type) || own_receiver(ins.operand_type))) return false;
+                    if (ins.boolean || !(scalar(ins.operand_type) || own_receiver(ins.operand_type))) return reject(__LINE__);
                     if (own_receiver(ins.operand_type)) pointer_slots.insert(ins.result.index());
                     break;
                 case I::Kind::Integer:case I::Kind::Boolean:case I::Kind::ZeroInitialize:
-                    if (!scalar(ins.type)) return false;
+                    if (!scalar(ins.type)) return reject(__LINE__);
                     break;
                 case I::Kind::Load:
                     if (!(scalar(ins.type) || (own_receiver(ins.type) && ins.arguments.size()==1 &&
-                          pointer_slots.contains(ins.arguments.front().index())))) return false;
+                          pointer_slots.contains(ins.arguments.front().index())))) return reject(__LINE__);
                     break;
                 case I::Kind::Store:
                     if (!(scalar(ins.type) || (own_receiver(ins.type) && ins.arguments.size()==2 &&
-                          pointer_slots.contains(ins.arguments.front().index())))) return false;
+                          pointer_slots.contains(ins.arguments.front().index())))) return reject(__LINE__);
                     break;
                 case I::Kind::FieldAddress:
                     if (ins.operand_type.class_type!=object.class_type || ins.operand_type.pointer_depth ||
                         ins.field_index>=cls->fields.size() || ins.arguments.size()!=1 ||
-                        !own_receiver(values.at(ins.arguments.front().index()))) return false;
+                        !own_receiver(values.at(ins.arguments.front().index()))) return reject(__LINE__);
                     break;
                 case I::Kind::Conversion:
-                    if (ins.arguments.size()!=1) return false;
+                    if (ins.arguments.size()!=1) return reject(__LINE__);
                     if (!(scalar(ins.type) && scalar(values.at(ins.arguments.front().index()))) &&
-                        !(own_receiver(ins.type) && own_receiver(values.at(ins.arguments.front().index())))) return false;
+                        !(own_receiver(ins.type) && own_receiver(values.at(ins.arguments.front().index())))) return reject(__LINE__);
                     break;
-                default:return false;
+                default:return reject(__LINE__);
                 }
                 if (ins.result) values.emplace(ins.result.index(),ins.type);
             }
             if (block.terminator.kind==T::Kind::Return)
-                return !block.terminator.value && seen.size()==fn.blocks.size();
-            if (block.terminator.kind!=T::Kind::Branch) return false;
+                return (!block.terminator.value && seen.size()==fn.blocks.size()) || reject(__LINE__);
+            if (block.terminator.kind!=T::Kind::Branch) return reject(__LINE__);
             current=block.terminator.target;
         }
-        return false;
+        return reject(__LINE__);
     };
     const auto found=program.source_global_initializers.find(slot);
-    if (found==program.source_global_initializers.end()) return false;
+    if (found==program.source_global_initializers.end()) return reject(__LINE__);
     const auto& range=found->second;
     const auto* startup=program.find(range.function);
-    if (!startup || !range.block || range.block.index()>=startup->blocks.size()) return false;
+    if (trace) std::fprintf(stderr,"SOURCE_GLOBAL_TRACE slot=%zu startup=%zu block=%zu begin=%zu end=%zu\n",
+        slot,range.function?range.function.index():0,range.block?range.block.index():0,range.begin,range.end);
+    if (!startup || !range.block || range.block.index()>=startup->blocks.size()) return reject(__LINE__);
     const auto& block=startup->blocks.at(range.block.index());
-    if (range.begin>=range.end || range.end>block.instructions.size()) return false;
+    if (range.begin>=range.end || range.end>block.instructions.size()) return reject(__LINE__);
     std::map<usize,Type> values;
     std::set<usize> receiver_aliases;
     unsigned designations=0,constructors=0;
     for (usize index=range.begin;index<range.end;++index) {
         const auto& ins=block.instructions[index];
-        for (auto arg:ins.arguments) if (!arg || !values.contains(arg.index())) return false;
+        if (trace) std::fprintf(stderr,"SOURCE_GLOBAL_TRACE startup ins=%zu kind=%u type=%zu depth=%u result=%zu args=%zu\n",
+            index,static_cast<unsigned>(ins.kind),ins.type.class_type?ins.type.class_type.index():0,
+            ins.type.pointer_depth,ins.result?ins.result.index():0,ins.arguments.size());
+        for (auto arg:ins.arguments) if (!arg || !values.contains(arg.index())) return reject(__LINE__);
         switch(ins.kind) {
         case I::Kind::GlobalAddress:
             if (++designations!=1 || !ins.boolean || ins.operation!=K::kw_const ||
-                ins.field_index!=slot || !ins.result || !own_receiver(ins.type)) return false;
+                ins.field_index!=slot || !ins.result || !own_receiver(ins.type)) return reject(__LINE__);
             receiver_aliases.insert(ins.result.index());
             break;
         case I::Kind::Allocate:
-            if (ins.boolean || !scalar(ins.operand_type)) return false;
+            if (ins.boolean || !scalar(ins.operand_type)) return reject(__LINE__);
             break;
         case I::Kind::Integer:case I::Kind::Boolean:case I::Kind::ZeroInitialize:
         case I::Kind::Load:case I::Kind::Store:
-            if (!scalar(ins.type)) return false;
-            for (auto arg:ins.arguments) if (receiver_aliases.contains(arg.index())) return false;
+            if (!scalar(ins.type)) return reject(__LINE__);
+            for (auto arg:ins.arguments) if (receiver_aliases.contains(arg.index())) return reject(__LINE__);
             break;
         case I::Kind::Conversion:
-            if (ins.arguments.size()!=1) return false;
+            if (ins.arguments.size()!=1) return reject(__LINE__);
             if (receiver_aliases.contains(ins.arguments.front().index()) && own_receiver(ins.type))
                 receiver_aliases.insert(ins.result.index());
-            else if (!scalar(ins.type) || !scalar(values.at(ins.arguments.front().index()))) return false;
+            else if (!scalar(ins.type) || !scalar(values.at(ins.arguments.front().index()))) return reject(__LINE__);
             break;
         case I::Kind::Call: {
             const auto* constructor=program.find(ins.callee);
             if (++constructors!=1 || ins.result || !constructor || ins.arguments.empty() ||
-                !receiver_aliases.contains(ins.arguments.front().index()) || !pure_constructor(*constructor)) return false;
-            for (usize n=1;n<ins.arguments.size();++n) if (!scalar(values.at(ins.arguments[n].index()))) return false;
+                !receiver_aliases.contains(ins.arguments.front().index()) || !pure_constructor(*constructor)) return reject(__LINE__);
+            for (usize n=1;n<ins.arguments.size();++n) if (!scalar(values.at(ins.arguments[n].index()))) return reject(__LINE__);
             break;
         }
-        default:return false;
+        default:return reject(__LINE__);
         }
         if (ins.result) values.emplace(ins.result.index(),ins.type);
     }
-    if (designations!=1 || constructors!=1) return false;
+    if (designations!=1 || constructors!=1) return reject(__LINE__);
     // No result/address/local from this slice may survive in another
     // initializer, branch or runtime cleanup, even if its value is immutable.
     for (const auto& other:startup->blocks) {
         if ((other.terminator.value && values.contains(other.terminator.value.index())) ||
-            (other.terminator.condition && values.contains(other.terminator.condition.index()))) return false;
+            (other.terminator.condition && values.contains(other.terminator.condition.index()))) return reject(__LINE__);
         for (usize index=0;index<other.instructions.size();++index) {
             if (other.id==range.block && index>=range.begin && index<range.end) continue;
             for (auto arg:other.instructions[index].arguments)
-                if (arg && values.contains(arg.index())) return false;
+                if (arg && values.contains(arg.index())) return reject(__LINE__);
         }
     }
     return true;
