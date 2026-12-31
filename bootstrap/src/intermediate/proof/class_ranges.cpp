@@ -312,6 +312,22 @@ bool Engine::summarize_integral_suffix_loop(const Function& fn,State& state,Fram
     }
     if (indexed->kind!=I::Kind::PointerOffset || indexed->operation==K::punc_minus || indexed->arguments.size()!=2)
         return reject(__LINE__);
+    // Actual placement lowering drops mutable pointee qualification
+    // before calculating the placement pointer. Identify only an
+    // implicit non-widening same-pointee conversion chain, preserving the
+    // ordinary generated offset/lifetime/store below. The unconverted
+    // raw pointer is separate authority for the counted transition.
+    auto base_authority=indexed->arguments[0];
+    if (begin) for (usize depth=0;depth<64;++depth) {
+        const auto found=body_defs.find(base_authority.index());
+        if (found==body_defs.end() || found->second->kind!=I::Kind::Conversion) break;
+        const auto& conversion=*found->second;
+        if (conversion.conversion==I::ConversionKind::Explicit || conversion.arguments.size()!=1 ||
+            !conversion.type.pointer_depth || !same_object_type(conversion.type,conversion.operand_type) ||
+            !conversion.operand_type.permits_pointer_qualification(conversion.type)) return reject(__LINE__);
+        base_authority=conversion.arguments.front();
+        if (depth==63) return reject(__LINE__);
+    }
     const auto type=indexed->operand_type;
     const auto stride=size(type),alignment=native_alignment(type);
     const auto scalar_integer=[&](Type t) {
@@ -408,6 +424,9 @@ bool Engine::summarize_integral_suffix_loop(const Function& fn,State& state,Fram
                 lifetime_transition(step,step_frame,*direct_end);
             }
             switch (ins.kind) {
+            case I::Kind::ZeroInitialize:
+                if (!begin || !same_object_type(ins.type,type)) return reject(__LINE__);
+                instruction(fn,ins,step,step_frame);break;
             case I::Kind::FieldAddress:case I::Kind::Integer:
                 instruction(fn,ins,step,step_frame);break;
             case I::Kind::Load: {
@@ -447,7 +466,8 @@ bool Engine::summarize_integral_suffix_loop(const Function& fn,State& state,Fram
                     // Only a literal default value, not a varying load that
                     // happens to equal zero on the representative iteration.
                     const auto found=body_defs.find(ins.arguments[1].index());
-                    if (found==body_defs.end() || found->second->kind!=I::Kind::Integer)
+                    if (found==body_defs.end() || (found->second->kind!=I::Kind::Integer &&
+                        found->second->kind!=I::Kind::ZeroInitialize))
                         return reject(__LINE__);
                     element_store=&ins;instruction(fn,ins,step,step_frame);break;
                 }
@@ -459,7 +479,10 @@ bool Engine::summarize_integral_suffix_loop(const Function& fn,State& state,Fram
             }
             case I::Kind::PointerOffset: {
                 if (&ins!=indexed || (begin?bool(counter_store):!counter_store)) return reject(__LINE__);
-                base=lookup(step_frame,ins.arguments[0]);
+                const auto lowered_base=lookup(step_frame,ins.arguments[0]);
+                base=lookup(step_frame,base_authority);
+                if (!exact_base(lowered_base.address) || lowered_base.address.region!=base.address.region ||
+                    !same_object_type(lowered_base.type,base.type)) return reject(__LINE__);
                 const auto index=lookup(step_frame,ins.arguments[1]);
                 const auto a=affine_value(step,index),b=affine_value(step,begin?counter:next);
                 if (!exact_base(base.address) || !base.type.mutable_pointee() || !a || !b ||
@@ -599,7 +622,10 @@ bool Engine::summarize_integral_suffix_loop(const Function& fn,State& state,Fram
             instruction(fn,ins,incoming,values);return true;
         };
         if (!recover(recover,indexed->arguments[0])) return reject(__LINE__);
-        const auto actual_base=lookup(values,indexed->arguments[0]);
+        const auto lowered_base=lookup(values,indexed->arguments[0]);
+        const auto actual_base=lookup(values,base_authority);
+        if (!exact_base(lowered_base.address) || lowered_base.address.region!=actual_base.address.region ||
+            !same_object_type(lowered_base.type,actual_base.type)) return reject(__LINE__);
         if (!exact_base(actual_base.address) || actual_base.address.region!=backing ||
             !actual_base.type.mutable_pointee()) return reject(__LINE__);
         base=actual_base;
@@ -646,7 +672,11 @@ bool Engine::summarize_integral_suffix_loop(const Function& fn,State& state,Fram
             const auto tail_index=typed_prefix_index(incoming,tail.address,*stride);
             if (tail.address.kind!=AddressKind::Region || tail.address.region!=backing ||
                 !tail_index || !affine_equal(incoming,*tail_index,*current) ||
-                !element.type.mutable_pointee() || !tail.type.mutable_pointee()) return reject(__LINE__);
+                !same_object_type(tail.type,base.type) || !base.type.mutable_pointee()) return reject(__LINE__);
+            // Only the already-checked original raw mutable pointer
+            // authorizes the exact same indexed designation. Keep the
+            // actual generated readonly offset and its first store checked.
+            tail.type=base.type;
             check_scalar_lifetime(incoming,tail,span);thread_access(incoming,backing,true,span,true);
             added.integer_bits.reset();
             typed_prefix_transition(incoming,tail,added,type,true,span,true);
