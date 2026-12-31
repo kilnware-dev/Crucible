@@ -5163,30 +5163,84 @@ Verification Engine::run(const std::set<usize>& disconnected_providers,
     };
     for (auto& failure:pending) {
         auto diagnostic=std::move(failure.error);
-        for (const auto& call:failure.calls) {
-            if (same_span(call.call,diagnostic.span())) continue;
-            auto verified=verified_requirements.find(call.callee.index());
-            const auto* callee=program.find(call.callee);
-            std::string requirement;
-            if (verified!=verified_requirements.end()) {
-                const auto origin=std::find_if(verified->second.begin(),verified->second.end(),[&](const auto& item) {
-                    return same_span(item.span,diagnostic.span());
-                });
-                if (origin!=verified->second.end()) requirement=origin->message;
+        // A requirement propagated through wrappers belongs at the
+        // outermost actual caller whose independently established contract
+        // contains this exact original operation. Do not equate an
+        // arbitrary failure in a context-dependent body with a precondition.
+        const auto internal_span=diagnostic.span();
+        const auto actual=diagnostic.message();
+        const auto contains=[](std::string_view text,std::string_view token){return text.find(token)!=std::string_view::npos;};
+        const bool completeness_failure=contains(actual,"budget exhausted") || contains(actual,"stack") ||
+            contains(actual,"did not converge") || contains(actual,"not supported") ||
+            contains(actual,"unsupported") || contains(actual,"cancelled") ||
+            contains(actual,"could not establish a proof");
+        std::optional<SourceSpan> caller;
+        const Function* callee=nullptr;
+        std::vector<std::string> predicates;
+        if (!completeness_failure) for (const auto& call:failure.calls) {
+            if (same_span(call.call,internal_span)) continue;
+            const auto checked=verified_requirements.find(call.callee.index());
+            const auto* called=program.find(call.callee);
+            if (checked==verified_requirements.end() || !called) continue;
+            std::vector<std::string> at_origin;
+            for (const auto& origin:checked->second)
+                if (same_span(origin.span,internal_span) &&
+                    std::find(at_origin.begin(),at_origin.end(),origin.message)==at_origin.end())
+                    at_origin.push_back(origin.message);
+            if (at_origin.empty()) continue;
+            // Keep the most specific known predicate if its wording also
+            // identifies the actual failing check; otherwise keep all
+            // requirements at this operation rather than inventing one.
+            auto exact=std::find_if(at_origin.begin(),at_origin.end(),[&](const auto& requirement) {
+                return contains(requirement,actual) || contains(actual,requirement);
+            });
+            if (exact!=at_origin.end()) {
+                auto predicate=*exact;at_origin={std::move(predicate)};
             }
-            if (requirement.empty() && callee && contextual(*callee))
-                requirement="receiver and arguments must establish this operation's state";
-            if (requirement.empty()) continue;
-            core::Error at_call{core::ErrorCode::StateProofFailed,call.call,
+            caller=call.call;callee=called;predicates=std::move(at_origin);
+        }
+        if (caller && callee) {
+            core::Error at_call{core::ErrorCode::StateProofFailed,*caller,
                 "call to " + std::string(identifiers.find(callee->name)) +
-                " does not satisfy inferred requirement: " + diagnostic.message()};
-            at_call.add_label(diagnostic.span(),"requirement originates here: " + requirement);
+                " does not satisfy inferred requirement: " + actual};
+            for (const auto& predicate:predicates)
+                at_call.add_label(internal_span,"requirement originates here: " + predicate);
             for (const auto& label:diagnostic.labels()) at_call.add_label(label.span,label.message,label.style);
             for (const auto& note:diagnostic.notes()) at_call.add_note(note);
             for (const auto& help:diagnostic.help()) at_call.add_help(help);
             for (const auto& suggestion:diagnostic.suggestions())
                 at_call.add_suggestion(suggestion.message,suggestion.insertion_point,suggestion.insertion);
-            diagnostic=std::move(at_call); break;
+            std::string relevant=actual;
+            for (const auto& predicate:predicates) {
+                at_call.add_help("Establish before this call: " + predicate);
+                relevant+=" "+predicate;
+            }
+            if (contains(relevant,"ownership") || contains(relevant,"owned resource"))
+                at_call.add_help("Pass the live unreleased base address of the resource you own. Do not release the same allocation twice.");
+            else if (contains(relevant,"distinct allocation") || contains(relevant,"disjoint") || contains(relevant,"non-overlap"))
+                at_call.add_help("Pass distinct, non-overlapping storage identities for the arguments that require them.");
+            else if (contains(actual,"null pointer") || contains(actual,"non-null"))
+                at_call.add_help("Check that the pointer is not null before calling, and pass storage with the required live lifetime and extent.");
+            else if (contains(relevant,"alignment") || contains(relevant,"aligned"))
+                at_call.add_help("Pass storage whose alignment meets the required type or native operation.");
+            else if (contains(relevant,"initialized"))
+                at_call.add_help("Initialize the required live elements before calling; prove the accessed range lies within their bounds.");
+            else if (contains(relevant,"byte range") || contains(relevant,"byte offset") ||
+                contains(relevant,"index") || contains(relevant,"extent") || contains(relevant,"bounds"))
+                at_call.add_help("Check the index and count against the actual live storage extent before calling.");
+            else if (contains(relevant,"representable") || contains(relevant,"overflow"))
+                at_call.add_help("Guard the input range so the required arithmetic or conversion stays representable.");
+            diagnostic=std::move(at_call);
+        } else {
+            // Context-dependent code may have an actual internal bug or an
+            // incomplete proof. Keep its original diagnostic and give the
+            // concrete call site as context, not a fictional requirement.
+            const auto contextual_call=std::find_if(failure.calls.begin(),failure.calls.end(),[&](const auto& call) {
+                const auto* called=program.find(call.callee);
+                return called && contextual(*called) && !same_span(call.call,internal_span);
+            });
+            if (contextual_call!=failure.calls.end())
+                diagnostic.add_label(contextual_call->call,"while checking this concrete call; no independent inferred predicate was established");
         }
         if (std::none_of(output.diagnostics.begin(),output.diagnostics.end(),[&](const core::Error& prior) {
             if (!same_span(prior.span(),diagnostic.span()) || prior.message()!=diagnostic.message() ||
