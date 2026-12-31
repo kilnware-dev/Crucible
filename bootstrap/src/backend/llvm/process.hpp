@@ -3,16 +3,46 @@
 #include <llvm/ADT/SmallVector.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/Program.h>
+#include <llvm/Support/Path.h>
 
 #include <algorithm>
 #include <array>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <initializer_list>
 #include <optional>
 #include <string>
 
 namespace backend {
+
+// Native builds may be relocated to a different machine. Prefer tools next
+// to the running compiler, then the host PATH, and finally the configured
+// build-machine path if it is still executable. Never invoke a shell.
+inline std::optional<std::string> resolve_native_tool(std::initializer_list<llvm::StringRef> names,
+    llvm::StringRef configured = {}) {
+    static int image_anchor;
+    const auto executable = llvm::sys::fs::getMainExecutable("", &image_anchor);
+    const auto usable = [](llvm::StringRef path) {
+        return !path.empty() && llvm::sys::path::is_absolute(path) &&
+            llvm::sys::fs::is_regular_file(path) && llvm::sys::fs::can_execute(path);
+    };
+    if (!executable.empty()) {
+        const auto directory = llvm::sys::path::parent_path(executable);
+        for (auto name : names) {
+            llvm::SmallString<256> candidate(directory);
+            llvm::sys::path::append(candidate, name);
+#ifdef _WIN32
+            if (!llvm::sys::path::has_extension(candidate)) candidate += ".exe";
+#endif
+            if (usable(candidate)) return candidate.str().str();
+        }
+    }
+    for (auto name : names)
+        if (auto resolved = llvm::sys::findProgramByName(name); resolved && usable(*resolved)) return *resolved;
+    if (usable(configured)) return configured.str();
+    return std::nullopt;
+}
 
 inline int execute_captured(llvm::StringRef executable, llvm::ArrayRef<llvm::StringRef> arguments,
     unsigned timeout, std::string& error, bool& failed) {

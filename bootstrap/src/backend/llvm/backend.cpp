@@ -656,7 +656,9 @@ static core::Result<void> compile_impl(const intermediate::Program& program, con
 
     return {};
 #elif defined(CRUCIBLE_LINKER_DRIVER)
-    std::string linker{CRUCIBLE_LINKER_DRIVER};
+    const auto tool = resolve_native_tool({"c++", "clang++", "g++"}, CRUCIBLE_LINKER_DRIVER);
+    if (!tool) return fail("native C++ linker driver not found; supply c++, clang++ or g++ beside crucible or on PATH");
+    const auto& linker = *tool;
     std::vector<std::string> argument_storage{linker};
     if (native_archive) argument_storage.push_back("-Wl,--whole-archive");
     argument_storage.push_back(object_path.string());
